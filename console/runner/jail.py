@@ -34,6 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
+JAIL_MOONLIGHT_LAUNCH = "/run/couchmix/stream-launch.json"
+JAIL_MOONLIGHT_CREDS = "/run/couchmix/moonlight-creds"
 TMP_BYTES = 256 << 20
 RUN_BYTES = 16 << 20
 # The game's own cache directory (the supervisor's caches/<id>/), split into
@@ -269,6 +271,24 @@ def dri_nodes():
     return [os.path.join("/dev/dri", n) for n in sorted(names) if n.startswith(("renderD", "card"))]
 
 
+def video_decoder_nodes(dev_root="/dev"):
+    """Hardware video decoder nodes exposed EXCLUSIVELY to couchmix-moonlight:
+    Pi 5 V4L2 stateless HEVC (/dev/video*, /dev/media*, /dev/dma_heap) and
+    Radxa ROCK 5C RK3588 MPP/RGA (/dev/mpp_service, /dev/rga, /dev/dma_heap,
+    /dev/video*). Never exposed to .cmx carts or any other built-in runtime."""
+    try:
+        names = os.listdir(dev_root)
+    except OSError:
+        return []
+    matched = []
+    for name in sorted(names):
+        if (name.startswith("video")
+                or name.startswith("media")
+                or name in ("mpp_service", "rga", "dma_heap")):
+            matched.append(os.path.join(dev_root, name))
+    return matched
+
+
 def seccomp_filter_fd():
     """A memfd holding the filter's BPF program, at offset 0, inheritable."""
     if seccomp is None:
@@ -341,12 +361,56 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, network=False, require_shim=True, runtimes_dir=None):
+                 die_with_parent=True, cache_dir=None, network=False, require_shim=True, runtimes_dir=None,
+                 network_mode=None, lan_stream_host=None, moonlight_launch=None, moonlight_creds_dir=None,
+                 native_scale=None, video_decoders=None):
+        from runner import manifest, network_linux
         self.root = os.path.abspath(root)
-        self.save_dir = os.path.abspath(save_dir)
+        self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
         self.man = man
+        self.is_moonlight = man.runtime == "couchmix-moonlight"
+        if network_mode not in (None, "public-internet", "lan_stream"):
+            raise ValueError(f"unsupported network_mode: {network_mode!r}")
+        if network_mode == "lan_stream":
+            if not self.is_moonlight:
+                raise manifest.Refused("runtime_unsupported",
+                                       f"runtime {man.runtime} may not use network_mode='lan_stream'")
+            if not lan_stream_host:
+                raise ValueError("lan_stream_host is required for network_mode='lan_stream'")
+            try:
+                lan_stream_host = network_linux.validate_lan_stream_host(lan_stream_host)
+            except network_linux.NetworkError as e:
+                raise ValueError(str(e)) from e
+            network = True
+        elif lan_stream_host is not None:
+            if not self.is_moonlight:
+                raise manifest.Refused("runtime_unsupported",
+                                       f"runtime {man.runtime} may not set lan_stream_host")
+            raise ValueError("lan_stream_host requires network_mode='lan_stream'")
+        elif network_mode == "public-internet" and self.is_moonlight:
+            raise manifest.Refused("runtime_unsupported",
+                                   "couchmix-moonlight may not use network_mode='public-internet'")
+        if moonlight_launch is not None and not self.is_moonlight:
+            raise manifest.Refused("runtime_unsupported",
+                                   f"runtime {man.runtime} may not mount moonlight_launch")
+        if moonlight_creds_dir is not None and not self.is_moonlight:
+            raise manifest.Refused("runtime_unsupported",
+                                   f"runtime {man.runtime} may not mount moonlight_creds_dir")
+        if video_decoders is not None and not self.is_moonlight:
+            raise manifest.Refused("runtime_unsupported",
+                                   f"runtime {man.runtime} may not mount hardware video decoder devices")
+        self.network_mode = network_mode
+        self.lan_stream_host = lan_stream_host
+        self.moonlight_launch = os.path.abspath(moonlight_launch) if moonlight_launch else None
+        self.moonlight_creds_dir = os.path.abspath(moonlight_creds_dir) if moonlight_creds_dir else None
+        self.native_scale = man.native_scale if native_scale is None else bool(native_scale)
+        self.has_writable_save = bool(self.save_dir) and man.save_max > 0 and not self.is_moonlight
+        self.video_decoders = (
+            (video_decoder_nodes() if video_decoders is None else list(video_decoders))
+            if self.is_moonlight else []
+        )
         self.heartbeat_fd = heartbeat_fd
         self.control_fd = control_fd
         self.fullscreen = fullscreen
@@ -358,7 +422,7 @@ class Jail:
         # The supervisor's jails outlive it, as the old runner did: the next
         # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
-        self.network = network
+        self.network = bool(network)
         self.network_block_r = None
         self.network_block_w = None
         self.resolv_fd = None
@@ -389,7 +453,8 @@ class Jail:
             if k.startswith(PASS_PREFIXES) or k in PASS_KEYS:
                 e[k] = v
         e.update({
-            "HOME": "/save", "PATH": "/usr/bin:/bin", "USER": self.user, "LOGNAME": self.user,
+            "HOME": "/save" if self.has_writable_save else "/tmp",
+            "PATH": "/usr/bin:/bin", "USER": self.user, "LOGNAME": self.user,
             "TMPDIR": "/tmp", "XDG_RUNTIME_DIR": f"/run/user/{uid}",
             # Caches (fontconfig's, a game's own) aren't saves: without a
             # persistent cache_dir they live in /tmp; with one, both Mesa's
@@ -422,7 +487,7 @@ class Jail:
             # do not duplicate compiled shaders into /save.
             "COUCHMIX_HIDE_SHADER_CACHE": "1",
         })
-        if not self.man.native_scale:
+        if not self.native_scale:
             # Every output at scale 1, at its logical size: a 4K TV, which
             # couchmix-system runs at scale 2, is a 1920x1080 screen to
             # the game, and labwc scales what it draws up to the TV.
@@ -456,6 +521,10 @@ class Jail:
             e["LD_LIBRARY_PATH"] = "/app/lib"
         e.update(self.extra_env)
         e.update(self.man.env)  # the manifest can't set any key above
+        if self.is_moonlight:
+            e["COUCHMIX_LIVE_STREAM"] = "1"
+        else:
+            e.pop("COUCHMIX_LIVE_STREAM", None)
         return e
 
     def runtime_dir(self):
@@ -496,20 +565,32 @@ class Jail:
         for p in ETC:
             a += ["--ro-bind-try", p, p]
         if self.network:
-            a += ["--ro-bind-data", str(self.resolv_fd), "/etc/resolv.conf",
-                  "--block-fd", str(self.network_block_r)]
+            if self.network_mode == "lan_stream":
+                a += ["--block-fd", str(self.network_block_r)]
+            else:
+                a += ["--ro-bind-data", str(self.resolv_fd), "/etc/resolv.conf",
+                      "--block-fd", str(self.network_block_r)]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
-              "--ro-bind", self.root, "/app", "--bind", self.save_dir, "/save",
-              "--size", str(TMP_BYTES), "--tmpfs", "/tmp",
+              "--ro-bind", self.root, "/app"]
+        if self.has_writable_save:
+            a += ["--bind", self.save_dir, "/save"]
+        else:
+            a += ["--dir", "/save"]
+        a += ["--size", str(TMP_BYTES), "--tmpfs", "/tmp",
               "--proc", "/proc", "--dev", "/dev"]
         if self.cache_dir:
             a += ["--bind", os.path.join(self.cache_dir, "mesa"), JAIL_CACHE,
                   "--bind", os.path.join(self.cache_dir, "xdg"), JAIL_XDG_CACHE]
         for node in self.dri:
             a += ["--dev-bind", node, node]
-        if self.dri:
+        if self.is_moonlight:
+            for node in self.video_decoders:
+                a += ["--dev-bind", node, node]
+        if self.dri or (self.is_moonlight and self.video_decoders):
             for p in SYSFS:
                 a += ["--ro-bind-try", p, p]
+        if self.is_moonlight and self.video_decoders:
+            a += ["--ro-bind-try", "/sys/class/video4linux", "/sys/class/video4linux"]
         if self.input_dir and os.path.isdir(self.input_dir):
             a += ["--dev-bind", self.input_dir, "/dev/input"]
         else:  # no pads to give it: an empty /dev/input, which SDL watches
@@ -525,6 +606,10 @@ class Jail:
         a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
+        if self.is_moonlight and self.moonlight_launch:
+            a += ["--ro-bind", self.moonlight_launch, JAIL_MOONLIGHT_LAUNCH]
+        if self.is_moonlight and self.moonlight_creds_dir:
+            a += ["--ro-bind", self.moonlight_creds_dir, JAIL_MOONLIGHT_CREDS]
         from runner import manifest
         if getattr(self.man, "is_builtin_runtime", False):
             if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
@@ -571,7 +656,8 @@ class Jail:
         audio = self.disk_audio()
         if audio and not os.path.exists(audio):
             open(audio, "ab").close()
-        passwd = (f"{self.user}:x:{self.uid}:{self.gid}:Couchmix game:/save:/usr/sbin/nologin\n"
+        home_dir = "/save" if self.has_writable_save else "/tmp"
+        passwd = (f"{self.user}:x:{self.uid}:{self.gid}:Couchmix game:{home_dir}:/usr/sbin/nologin\n"
                   "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n").encode()
         group = f"{self.user}:x:{self.gid}:\nnogroup:x:65534:\n".encode()
         sec = seccomp_filter_fd()
@@ -584,8 +670,11 @@ class Jail:
         self.fds = [sec, pw, gr, info_w]
         if self.network:
             self.network_block_r, self.network_block_w = os.pipe()
-            self.resolv_fd = _memfd("couchmix-resolv", b"nameserver 127.0.0.53\noptions timeout:1 attempts:2\n")
-            self.fds.extend((self.network_block_r, self.resolv_fd))
+            if self.network_mode == "lan_stream":
+                self.fds.append(self.network_block_r)
+            else:
+                self.resolv_fd = _memfd("couchmix-resolv", b"nameserver 127.0.0.53\noptions timeout:1 attempts:2\n")
+                self.fds.extend((self.network_block_r, self.resolv_fd))
         argv = self.argv(sec, pw, gr, info_w)
         fds = list(self.fds)
         for fd in (self.heartbeat_fd, self.control_fd):

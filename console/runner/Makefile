@@ -45,6 +45,9 @@ tests/libpulse-stub.so: tests/pulse_stub.c
 tests/shim_pulse_test: tests/shim_pulse_test.c shim_pulse.c shim_pulse.h tests/libpulse-stub.so
 	$(CC) $(CFLAGS) -DCOUCHMIX_PULSE_TEST -o $@ tests/shim_pulse_test.c shim_pulse.c -Ltests -lpulse-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
 
+tests/shim_live_stream_test: tests/shim_live_stream_test.c tests/libSDL2-stub.so tests/libpulse-stub.so
+	$(CC) $(CFLAGS) -o $@ $< -Ltests -lSDL2-stub -lpulse-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
+
 tests/shim_scale_test: tests/shim_scale_test.c tests/libnative-stub.so
 	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -ldl
 
@@ -101,7 +104,7 @@ tests/shim_shader_cache_direct_test: tests/shim_shader_cache_test.c tests/shader
 
 test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test tests/shim_notice_test \
       tests/shim_scale_test tests/shim_local_test tests/shim_idle_test tests/shim_pulse_test \
-      tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan/layer.so $(LOCAL_LIBS) \
+      tests/shim_live_stream_test tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan/layer.so $(LOCAL_LIBS) \
       tests/shim_shader_cache_test tests/shim_shader_cache_direct_test \
       tests/shadercache/libegl-gl-stub.so tests/shadercache/libvulkan.so.1 tests/shadercache/layer.so
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_test
@@ -117,6 +120,8 @@ test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test t
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.0
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_idle_test tests/libnative-stub.so
 	tests/shim_pulse_test tests/libpulse-stub.so
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_live_stream_test
+	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_live_stream_test quit-playing
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_direct_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_vulkan_test tests/vulkan/libvulkan.so.1 tests/vulkan/layer.so inactive
@@ -155,7 +160,7 @@ density: tests/density/bin/density
 clean:
 	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
 	  tests/libnative-stub.so tests/shim_native_test tests/shim_notice_test tests/shim_scale_test tests/local \
-	  tests/shim_idle_test tests/libpulse-stub.so tests/shim_pulse_test \
+	  tests/shim_idle_test tests/libpulse-stub.so tests/shim_pulse_test tests/shim_live_stream_test \
 	  tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan \
 	  tests/shim_shader_cache_test tests/shim_shader_cache_direct_test tests/shadercache \
 	  tests/shim_local_test tests/walls tests/toplevel tests/density

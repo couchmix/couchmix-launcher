@@ -92,7 +92,7 @@ def _check_central_directory(cmx, archive_size, *, max_entries, max_directory_by
                 raise manifest.Refused("too_large", f"the cartridge has more than {max_entries} files")
 
 
-def read_manifest(root):
+def read_manifest(root, *, allow_internal_runtime=False):
     """Read and parse root/manifest.json with MANIFEST_MAX enforced before full read."""
     mpath = os.path.join(root, "manifest.json")
     try:
@@ -111,7 +111,7 @@ def read_manifest(root):
     finally:
         if fd >= 0:
             os.close(fd)
-    return manifest.Manifest(manifest.loads(raw))
+    return manifest.Manifest(manifest.loads(raw), allow_internal_runtime=allow_internal_runtime)
 
 
 def check_bundled_libs(root, man):

@@ -267,6 +267,7 @@ static const char *app_id; /* COUCHMIX_APP_ID: every window's, whatever the game
 static int hide_cursor;    /* COUCHMIX_HIDE_CURSOR=1: no pointer over the game */
 static int hide_scale;     /* COUCHMIX_HIDE_SCALE=1: every output at scale 1, its logical size */
 static int hide_shader_cache; /* COUCHMIX_HIDE_SHADER_CACHE=1: let Mesa own driver shader/pipeline caches */
+static int live_stream;    /* COUCHMIX_LIVE_STREAM=1: keep frames presenting while Home is open */
 static uint64_t vram_budget; /* COUCHMIX_VRAM_BUDGET: max bytes per Vulkan heap; 0 disables */
 static _Atomic uint64_t frame;
 static _Atomic int started;
@@ -275,7 +276,7 @@ static __thread int depth; /* a hooked call inside another counts once */
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
-static int pause_wanted, quitting;
+static int pause_wanted, quitting, live_paused;
 /* The pause notice (couchmix_pause_notice, below), under mu. */
 static int notice_frames;    /* asked for: 0, stop at the next present, or 1 */
 static int notice_left = -1; /* presents left before this pause stops the game; -1: no notice under way */
@@ -453,7 +454,9 @@ __attribute__((constructor)) static void shim_init(void)
     int fd = (int)envnum("COUCHMIX_HEARTBEAT_FD", -1);
     atomic_store(&hb_fd, fd);
     atomic_store(&raw_clock_enabled, fd >= 0);
+    live_stream = envnum("COUCHMIX_LIVE_STREAM", 0) == 1;
     cm_pulse_enable(fd >= 0);
+    cm_pulse_set_live_stream(live_stream);
     ctl_fd = (int)envnum("COUCHMIX_CONTROL_FD", -1);
     save_max = envnum("COUCHMIX_SAVE_MAX", 0);
     fullscreen = envnum("COUCHMIX_FULLSCREEN", 0) == 1;
@@ -574,6 +577,7 @@ static raw5 SDL_OpenAudioDevice_next;
 static int (*SDL_OpenAudio_next)(sdl_audio_spec *, sdl_audio_spec *);
 static void (*SDL_CloseAudioDevice_next)(uint32_t);
 static void (*SDL_CloseAudio_next)(void);
+static int (*SDL_QueueAudio_next)(uint32_t, const void *, uint32_t);
 static void *(*SDL_OpenAudioDeviceStream_next)(uint32_t, const void *, void *, void *);
 static raw1 SDL_PollEvent_next;
 static void (*SDL_PumpEvents_next)(void);
@@ -612,17 +616,88 @@ static void *sdl_find(const char *name)
 
 /* ── the control thread ────────────────────────────────────────────────── */
 
+static void audio_pause(int pause, int quit);
 static void audio_quit(void);
 
 static void *control(void *arg)
 {
     char c;
     for (;;) {
+        if (live_stream) {
+            pthread_mutex_lock(&mu);
+            int lp = live_paused && !quitting;
+            pthread_mutex_unlock(&mu);
+            struct pollfd pfd = {ctl_fd, POLLIN, 0};
+            int pr = poll(&pfd, 1, lp ? 100 : -1);
+            if (pr < 0) {
+                if (errno == EINTR)
+                    continue;
+                break;
+            }
+            if (pr == 0) {
+                uint64_t now = now_us();
+                int emit_p = 0;
+                pthread_mutex_lock(&mu);
+                if (live_paused && !quitting && now > pause_beat_us && now - pause_beat_us >= 500000) {
+                    pause_beat_us = now;
+                    emit_p = 1;
+                }
+                pthread_mutex_unlock(&mu);
+                if (emit_p)
+                    beat('P', atomic_load(&frame), now);
+                continue;
+            }
+        }
         ssize_t n = read(ctl_fd, &c, 1);
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
             break; /* the supervisor is gone: the next one SIGTERMs the game */
+        if (live_stream) {
+            int do_pause = 0, do_resume = 0, do_quit_paused = 0, do_quit_playing = 0;
+            uint64_t ts = 0;
+            pthread_mutex_lock(&mu);
+            if (c == 'S') {
+                if (!quitting && !live_paused) {
+                    pause_seq++;
+                    pause_wanted = 1;
+                    live_paused = 1;
+                    pause_beat_us = ts = now_us();
+                    do_pause = 1;
+                }
+            } else if (c == 'R') {
+                if (!quitting && live_paused) {
+                    pause_wanted = 0;
+                    live_paused = 0;
+                    resumes++;
+                    do_resume = 1;
+                }
+            } else if (c == 'Q') {
+                if (!quitting) {
+                    if (live_paused)
+                        do_quit_paused = 1;
+                    else
+                        do_quit_playing = 1;
+                }
+                quitting = 1;
+                pause_wanted = 0;
+                live_paused = 0;
+            }
+            pthread_cond_broadcast(&cv);
+            pthread_mutex_unlock(&mu);
+            if (do_pause) {
+                beat('S', atomic_load(&frame), ts);
+                audio_pause(1, 0);
+            } else if (do_resume) {
+                audio_pause(0, 0);
+                beat('R', atomic_load(&frame), now_us());
+            } else if (do_quit_paused) {
+                audio_pause(0, 1);
+            } else if (do_quit_playing) {
+                audio_quit();
+            }
+            continue;
+        }
         int fade_now = 0;
         pthread_mutex_lock(&mu);
         if (c == 'S') {
@@ -657,6 +732,7 @@ struct device {
     uint16_t format;
     uint8_t channels;
     uint8_t silence;
+    int queued;  /* live_stream SDL_QueueAudio device (cb == NULL) */
     _Atomic int state;
 };
 
@@ -704,6 +780,8 @@ static void wrapped_cb(void *userdata, uint8_t *stream, int len)
     struct device *d = userdata;
     int st = atomic_load(&d->state);
     if (st == MUTED) {
+        if (live_stream)
+            d->cb(d->userdata, stream, len);
         memset(stream, d->silence, (size_t)len);
         return;
     }
@@ -719,14 +797,25 @@ static void wrapped_cb(void *userdata, uint8_t *stream, int len)
     }
 }
 
+static int live_initial_audio_state(void)
+{
+    if (!live_stream)
+        return PLAYING;
+    pthread_mutex_lock(&mu);
+    int st = quitting ? QUIET : live_paused ? MUTED : PLAYING;
+    pthread_mutex_unlock(&mu);
+    return st;
+}
+
 static struct device *wrap_spec(const sdl_audio_spec *desired, sdl_audio_spec *copy)
 {
     if (hb_fd < 0 || !desired || !desired->callback)
         return NULL; /* inactive, or queued audio: SDL drains the queue */
+    int init_state = live_initial_audio_state();
     pthread_mutex_lock(&dev_mu);
     struct device *d = NULL;
     for (int i = 0; i < MAX_DEVICES && !d; i++)
-        if (devices[i].cb == NULL)
+        if (devices[i].cb == NULL && !devices[i].queued)
             d = &devices[i];
     if (d) {
         d->cb = desired->callback;
@@ -734,7 +823,8 @@ static struct device *wrap_spec(const sdl_audio_spec *desired, sdl_audio_spec *c
         d->format = desired->format;
         d->channels = desired->channels;
         d->silence = 0;
-        atomic_store(&d->state, PLAYING);
+        d->queued = 0;
+        atomic_store(&d->state, init_state);
         *copy = *desired;
         copy->callback = wrapped_cb;
         copy->userdata = d;
@@ -743,12 +833,35 @@ static struct device *wrap_spec(const sdl_audio_spec *desired, sdl_audio_spec *c
     return d;
 }
 
+static void track_queued_sdl2(uint32_t id, const sdl_audio_spec *spec)
+{
+    if (!live_stream || !id || !spec || hb_fd < 0)
+        return;
+    int init_state = live_initial_audio_state();
+    pthread_mutex_lock(&dev_mu);
+    for (int i = 0; i < MAX_DEVICES; i++) {
+        if (devices[i].cb == NULL && !devices[i].queued) {
+            devices[i].id = id;
+            devices[i].cb = NULL;
+            devices[i].userdata = NULL;
+            devices[i].format = spec->format;
+            devices[i].channels = spec->channels;
+            devices[i].silence = spec->silence;
+            devices[i].queued = 1;
+            atomic_store(&devices[i].state, init_state);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&dev_mu);
+}
+
 static void opened(struct device *d, uint32_t id, const sdl_audio_spec *obtained)
 {
     if (!d)
         return;
     if (!id) { /* the open failed: free the slot */
         d->cb = NULL;
+        d->queued = 0;
         return;
     }
     d->id = id;
@@ -787,15 +900,65 @@ EXPORT uint64_t SDL_OpenAudioDevice(uint64_t r0, uint64_t r1, uint64_t r2, uint6
     uint32_t (*next2)(const char *, int, const sdl_audio_spec *, sdl_audio_spec *, int) = (void *)next;
     sdl_audio_spec copy;
     struct device *d = iscapture ? NULL : wrap_spec(desired, &copy);
+    int want_queued = !iscapture && !d && live_stream && hb_fd >= 0 && desired && !desired->callback;
     sdl_audio_spec got;
-    uint32_t id = next2(device, iscapture, d ? &copy : desired, obtained ? obtained : (d ? &got : NULL),
+    uint32_t id = next2(device, iscapture, d ? &copy : desired,
+                        obtained ? obtained : ((d || want_queued) ? &got : NULL),
                         allowed_changes);
     opened(d, id, obtained ? obtained : (d ? &got : NULL));
+    if (want_queued && id)
+        track_queued_sdl2(id, obtained ? obtained : &got);
     if (d && obtained) { /* the game sees its own callback in what it got */
         obtained->callback = d->cb;
         obtained->userdata = d->userdata;
     }
     return id;
+}
+
+EXPORT int SDL_QueueAudio(uint32_t id, const void *data, uint32_t len)
+{
+    int (*next)(uint32_t, const void *, uint32_t) = __atomic_load_n(&SDL_QueueAudio_next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        next = real("SDL_QueueAudio");
+        __atomic_store_n(&SDL_QueueAudio_next, next, __ATOMIC_RELEASE);
+    }
+    if (!live_stream || hb_fd < 0 || !data || !len)
+        return next(id, data, len);
+    struct device snap = {0};
+    int st = PLAYING;
+    int found = 0;
+    pthread_mutex_lock(&dev_mu);
+    for (int i = 0; i < MAX_DEVICES; i++) {
+        if (devices[i].queued && devices[i].id == id) {
+            snap.format = devices[i].format;
+            snap.channels = devices[i].channels;
+            snap.silence = devices[i].silence;
+            st = atomic_load(&devices[i].state);
+            if (st == FADING_OUT)
+                atomic_store(&devices[i].state, MUTED);
+            else if (st == FADING_QUIET)
+                atomic_store(&devices[i].state, QUIET);
+            else if (st == FADING_IN)
+                atomic_store(&devices[i].state, PLAYING);
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&dev_mu);
+    if (!found || st == PLAYING)
+        return next(id, data, len);
+    uint8_t *buf = malloc(len);
+    if (!buf)
+        return next(id, data, len);
+    if (st == MUTED || st == QUIET) {
+        memset(buf, snap.silence, len);
+    } else {
+        memcpy(buf, data, len);
+        ramp(&snap, buf, (int)len, st == FADING_IN);
+    }
+    int rc = next(id, buf, len);
+    free(buf);
+    return rc;
 }
 
 EXPORT int SDL_OpenAudio(sdl_audio_spec *desired, sdl_audio_spec *obtained)
@@ -837,7 +1000,7 @@ EXPORT void SDL_CloseAudioDevice(uint32_t id)
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++)
         if (devices[i].id == id)
-            devices[i].id = 0, devices[i].cb = NULL;
+            devices[i].id = 0, devices[i].cb = NULL, devices[i].queued = 0;
     pthread_mutex_unlock(&dev_mu);
 }
 
@@ -1101,7 +1264,7 @@ static void sdl3_begin(struct fade *f, int pause, int quit)
  * outside it: OpenAL's calls take its own lock, which OpenAL Soft's SDL2
  * backend holds as it opens a device through SDL's, the shim's hooks, which
  * take dev_mu. fade_mu keeps the pausing threads to one at a time. */
-static void al_begin(struct fade *f, int pause, int quit)
+static void al_begin(struct fade *f, int pause, int quit, int live)
 {
     void *ctx[MAX_DEVICES], *dev[MAX_DEVICES];
     int n = 0;
@@ -1113,12 +1276,12 @@ static void al_begin(struct fade *f, int pause, int quit)
     if (!n)
         return;
     pthread_once(&oal_once, oal_init);
-    if (!oal.has_ext || (!quit && (!oal.pause || !oal.resume)))
+    if (!oal.has_ext || (!quit && !live && (!oal.pause || !oal.resume)))
         return;
     int can[MAX_DEVICES] = {0};
     float gain[MAX_DEVICES] = {0};
     for (int k = 0; pause && k < n; k++) {
-        can[k] = quit || oal.has_ext(dev[k], "ALC_SOFT_pause_device") != 0; /* a quit's fade pauses nothing */
+        can[k] = quit || live || oal.has_ext(dev[k], "ALC_SOFT_pause_device") != 0; /* a quit/live fade pauses nothing */
         gain[k] = can[k] ? al_gain(ctx[k], 0, 1) : 1.0f;
     }
     pthread_mutex_lock(&dev_mu);
@@ -1151,21 +1314,25 @@ static void al_devices(struct fade *f, int pause)
 
 /* FADE_PAUSE: gain down, then paused; FADE_RESUME: resumed, then gain up;
  * FADE_RESUME_QUIET (a paused game let go for a quit): resumed, the gain
- * left down; FADE_QUIT (a quit while it plays): gain down, nothing paused.
- * Over FADE_MS. */
-enum { FADE_PAUSE, FADE_RESUME, FADE_RESUME_QUIET, FADE_QUIT };
+ * left down; FADE_QUIT (a quit while it plays): gain down, nothing paused;
+ * FADE_LIVE_PAUSE / FADE_LIVE_RESUME: live-stream Home menu fade without
+ * pausing audio devices. Over FADE_MS. */
+enum { FADE_PAUSE, FADE_RESUME, FADE_RESUME_QUIET, FADE_QUIT, FADE_LIVE_PAUSE, FADE_LIVE_RESUME };
 static void fade(int mode)
 {
-    int pause = mode == FADE_PAUSE || mode == FADE_QUIT;
+    int pause = mode == FADE_PAUSE || mode == FADE_QUIT || mode == FADE_LIVE_PAUSE;
+    int live = mode == FADE_LIVE_PAUSE || mode == FADE_LIVE_RESUME || (live_stream && mode == FADE_RESUME_QUIET);
     struct fade f = {0};
     sdl3_begin(&f, pause, mode == FADE_QUIT);
-    al_begin(&f, pause, mode == FADE_QUIT);
+    al_begin(&f, pause, mode == FADE_QUIT, live);
     if (!f.n3 && !f.nal)
         return;
     if (!pause) {
-        for (int i = 0; i < f.n3; i++)
-            sdl3.resume(f.id3[i]);
-        al_devices(&f, 0);
+        if (!live) {
+            for (int i = 0; i < f.n3; i++)
+                sdl3.resume(f.id3[i]);
+            al_devices(&f, 0);
+        }
         if (mode == FADE_RESUME_QUIET)
             return;
     }
@@ -1214,11 +1381,13 @@ static void audio_pause(int pause, int quit)
         pthread_mutex_unlock(&mu);
     }
     cm_pulse_pause(pause, quit);
-    fade(pause ? FADE_PAUSE : quit ? FADE_RESUME_QUIET : FADE_RESUME);
+    int fmode = live_stream ? (pause ? FADE_LIVE_PAUSE : quit ? FADE_RESUME_QUIET : FADE_LIVE_RESUME)
+                            : (pause ? FADE_PAUSE : quit ? FADE_RESUME_QUIET : FADE_RESUME);
+    fade(fmode);
     pthread_mutex_lock(&dev_mu);
     for (int i = 0; i < MAX_DEVICES; i++) {
         struct device *d = &devices[i];
-        if (!d->cb)
+        if (!d->cb && !d->queued)
             continue;
         if (pause) {
             int want = PLAYING;
@@ -1259,7 +1428,7 @@ static void audio_quit(void)
         for (int i = 0; i < MAX_DEVICES; i++) {
             struct device *d = &devices[i];
             int want = PLAYING;
-            if (d->cb && !atomic_compare_exchange_strong(&d->state, &want, FADING_QUIET)) {
+            if ((d->cb || d->queued) && !atomic_compare_exchange_strong(&d->state, &want, FADING_QUIET)) {
                 want = FADING_IN;
                 atomic_compare_exchange_strong(&d->state, &want, FADING_QUIET);
             }
@@ -1392,7 +1561,7 @@ EXPORT int couchmix_pause_notice(int frames)
 EXPORT unsigned couchmix_pause_state(void)
 {
     pthread_mutex_lock(&mu);
-    unsigned st = resumes << 1 | (pause_wanted && !quitting && notice_left >= 0);
+    unsigned st = resumes << 1 | (live_stream ? (live_paused && !quitting) : (pause_wanted && !quitting && notice_left >= 0));
     pthread_mutex_unlock(&mu);
     return st;
 }
@@ -1426,14 +1595,38 @@ static void presented(void)
             uint64_t f = atomic_fetch_add(&frame, 1) + 1;
             beat('F', f, now_us());
             atomic_store(&started, 1);
+            pthread_mutex_unlock(&mu);
+            if (live_stream)
+                return;
         } else {
+            pthread_mutex_unlock(&mu);
+            goto emit_subsequent;
+        }
+    } else {
+    emit_subsequent:
+        {
             uint64_t f = atomic_fetch_add(&frame, 1) + 1;
+            if (live_stream) {
+                uint64_t now = now_us();
+                int emit_f = 0, emit_p = 0;
+                pthread_mutex_lock(&mu);
+                if (live_paused && !quitting) {
+                    if (now > pause_beat_us && now - pause_beat_us >= 500000) {
+                        pause_beat_us = now;
+                        emit_p = 1;
+                    }
+                } else {
+                    emit_f = 1;
+                }
+                pthread_mutex_unlock(&mu);
+                if (emit_p)
+                    beat('P', f, now);
+                else if (emit_f)
+                    beat('F', f, now);
+                return;
+            }
             beat('F', f, now_us());
         }
-        pthread_mutex_unlock(&mu);
-    } else {
-        uint64_t f = atomic_fetch_add(&frame, 1) + 1;
-        beat('F', f, now_us());
     }
     pthread_mutex_lock(&mu);
     int p = pause_wanted && !quitting;
@@ -3073,7 +3266,13 @@ static void pumped(void)
     uint64_t last = __atomic_load_n(&last_line_us, __ATOMIC_ACQUIRE), t = now_us();
     pthread_mutex_lock(&mu);
     int p = pause_wanted && !quitting;
+    int lp = live_paused && !quitting;
     pthread_mutex_unlock(&mu);
+    if (live_stream) {
+        if (!lp && t > last && t - last >= 500000)
+            beat('H', atomic_load(&frame), t);
+        return;
+    }
     if (p && t > last && t - last >= 100000)
         pause_here();
     else if (t > last && t - last >= 500000)
@@ -3267,6 +3466,7 @@ static const struct {
     {"SDL_OpenAudio", (void *)SDL_OpenAudio, (void **)&SDL_OpenAudio_next},
     {"SDL_CloseAudioDevice", (void *)SDL_CloseAudioDevice, (void **)&SDL_CloseAudioDevice_next},
     {"SDL_CloseAudio", (void *)SDL_CloseAudio, (void **)&SDL_CloseAudio_next},
+    {"SDL_QueueAudio", (void *)SDL_QueueAudio, (void **)&SDL_QueueAudio_next},
     {"SDL_OpenAudioDeviceStream", (void *)SDL_OpenAudioDeviceStream, (void **)&SDL_OpenAudioDeviceStream_next},
     {"SDL_PollEvent", (void *)SDL_PollEvent, (void **)&SDL_PollEvent_next},
     {"SDL_PumpEvents", (void *)SDL_PumpEvents, (void **)&SDL_PumpEvents_next},

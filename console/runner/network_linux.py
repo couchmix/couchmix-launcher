@@ -53,9 +53,48 @@ FORBIDDEN4 = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
               "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
               "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4")
 
+# Dedicated LAN streaming scope for the console-owned couchmix-moonlight
+# runtime only (docs/MILESTONE_023.md). Public-internet cart policy above
+# remains completely unchanged.
+LAN_STREAM_TCP_PORTS = (47984, 47989, 48010)
+LAN_STREAM_UDP_PORTS = (47998, 47999, 48000, 48010)
+LAN_STREAM_FORBIDDEN4 = (
+    "0.0.0.0/8",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+)
+_LAN_STREAM_FORBIDDEN_NETS = tuple(ipaddress.ip_network(s) for s in LAN_STREAM_FORBIDDEN4)
+_LAN_STREAM_FORBIDDEN_HOSTS = frozenset((
+    ipaddress.IPv4Address(GATEWAY),
+    ipaddress.IPv4Address(TAP_ADDRESS),
+))
+
 
 class NetworkError(RuntimeError):
     """A fail-closed network setup or control failure."""
+
+
+def validate_lan_stream_host(host):
+    """Validate a single unicast IPv4 target for couchmix-moonlight lan_stream.
+
+    Rejects loopback, unspecified (0.0.0.0/8), link-local (169.254.0.0/16),
+    multicast, broadcast/reserved (240.0.0.0/4), pasta gateway (10.0.2.2),
+    pasta TAP address (10.0.2.100), IPv6, CIDR, hostnames, and non-canonical
+    forms.
+    """
+    if not isinstance(host, str) or not host:
+        raise NetworkError("invalid lan_stream host")
+    try:
+        ip = ipaddress.IPv4Address(host)
+    except (ValueError, TypeError, ipaddress.AddressValueError):
+        raise NetworkError("lan_stream host must be a single IPv4 address") from None
+    if str(ip) != host:
+        raise NetworkError("lan_stream host must be a canonical IPv4 address")
+    if ip in _LAN_STREAM_FORBIDDEN_HOSTS or any(ip in net for net in _LAN_STREAM_FORBIDDEN_NETS):
+        raise NetworkError(f"forbidden lan_stream host: {host}")
+    return str(ip)
 
 
 def _endpoints(values):
@@ -471,6 +510,180 @@ def _replace_rules(values, published_at=None, now=None):
     return "\n".join(commands) + "\n"
 
 
+def _lan_stream_rules(host, generation):
+    """Strict default-drop nftables ruleset for couchmix-moonlight lan_stream.
+
+    Allows ONLY established/related return traffic + outbound TCP to <host> on
+    LAN_STREAM_TCP_PORTS and outbound UDP to <host> on LAN_STREAM_UDP_PORTS via
+    cmx0. Blocks DNS, loopback (127.0.0.1), pasta gateway (10.0.2.2), TAP
+    (10.0.2.100), every other LAN IP, and the public internet.
+    """
+    if type(generation) is not int or not 1 <= generation <= 0x7FFFFFFF:
+        raise ValueError("invalid network generation")
+    target = validate_lan_stream_host(host)
+    tcp_ports = ", ".join(str(p) for p in LAN_STREAM_TCP_PORTS)
+    udp_ports = ", ".join(str(p) for p in LAN_STREAM_UDP_PORTS)
+    return f"""add table inet {TABLE}
+add set inet {TABLE} active {{ type nf_proto; elements = {{ ipv4 }}; }}
+add chain inet {TABLE} gate
+add rule inet {TABLE} gate meta nfproto @active return
+add rule inet {TABLE} gate drop
+add chain inet {TABLE} admit
+add rule inet {TABLE} admit ct count over 64 drop
+add rule inet {TABLE} admit meta l4proto {{ tcp, udp }} ct mark set {generation} accept
+add chain inet {TABLE} output {{ type filter hook output priority filter; policy drop; }}
+add chain inet {TABLE} input {{ type filter hook input priority filter; policy drop; }}
+add chain inet {TABLE} forward {{ type filter hook forward priority filter; policy drop; }}
+add rule inet {TABLE} output jump gate
+add rule inet {TABLE} input jump gate
+add rule inet {TABLE} output ct state invalid drop
+add rule inet {TABLE} input ct state invalid drop
+add rule inet {TABLE} output oifname != "{TAP_NAME}" drop
+add rule inet {TABLE} input iifname != "{TAP_NAME}" drop
+add rule inet {TABLE} output ip daddr != {target} drop
+add rule inet {TABLE} input ip saddr != {target} drop
+add rule inet {TABLE} input ct mark {generation} ct state related ip protocol icmp icmp type {{ destination-unreachable, time-exceeded, parameter-problem }} accept
+add rule inet {TABLE} output ct mark {generation} ct state {{ new, established }} ct direction original meta l4proto {{ tcp, udp }} accept
+add rule inet {TABLE} input ct mark {generation} ct state established ct direction reply meta l4proto {{ tcp, udp }} accept
+add rule inet {TABLE} output ct mark 0 ct state new ct direction original ip daddr {target} tcp dport {{ {tcp_ports} }} tcp flags & (fin | syn | rst | ack) == syn jump admit
+add rule inet {TABLE} output ct mark 0 ct state new ct direction original ip daddr {target} udp dport {{ {udp_ports} }} jump admit
+"""
+
+
+lan_stream_rules = _lan_stream_rules
+
+
+class LanStreamBackend:
+    """Dedicated pasta + nftables backend pinned to one paired Sunshine IP.
+
+    Used exclusively by the console-owned couchmix-moonlight runtime. Never
+    exposes DNS, loopback, pasta gateway, other LAN hosts, or public internet.
+    """
+
+    def __init__(self, target_pid, host, namespace_ids=None, generation=1, setup_timeout=3.0):
+        if type(target_pid) is not int or target_pid <= 0:
+            raise ValueError("invalid network namespace process")
+        if type(generation) is not int or not 1 <= generation <= 0x7FFFFFFF:
+            raise ValueError("invalid network generation")
+        self.target_pid = target_pid
+        self.host = validate_lan_stream_host(host)
+        self.namespace_ids = namespace_ids
+        self.generation = generation
+        self.setup_timeout = max(0.1, min(float(setup_timeout), 10.0))
+        self._control = self._helper = self._transport = None
+        self._pidfd = None
+        self._closed = False
+        self._sequence = 0
+        self._error = None
+
+    def start(self):
+        if self._closed or self._helper is not None:
+            raise NetworkError("lan_stream backend already started or closed")
+        netfd = ownerfd = child = None
+        try:
+            self._pidfd = os.pidfd_open(self.target_pid)
+            netfd = os.open(f"/proc/{self.target_pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+            inode = os.fstat(netfd).st_ino
+            if inode == os.stat("/proc/self/ns/net").st_ino:
+                raise NetworkError("refusing the host network namespace")
+            if self.namespace_ids is not None:
+                expected = self.namespace_ids.get("net-namespace")
+                if type(expected) is not int or expected != inode:
+                    raise NetworkError("network namespace identity changed")
+            if select.select([self._pidfd], [], [], 0)[0]:
+                raise NetworkError("game namespace process exited")
+            ownerfd = fcntl.ioctl(netfd, NS_GET_USERNS)
+            self._control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self._control.settimeout(self.setup_timeout)
+            self._helper = subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "--lan-helper", str(child.fileno()),
+                 str(ownerfd), str(netfd), str(self._pidfd), str(self.generation), self.host],
+                pass_fds=(child.fileno(), ownerfd, netfd, self._pidfd),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True)
+            child.close()
+            child = None
+            message, _ = _receive(self._control, 0)
+            if message != {"ready": self.generation}:
+                raise NetworkError("invalid lan_stream helper readiness")
+            if self._helper.poll() is not None:
+                raise NetworkError("lan_stream helper exited")
+            self._start_transport(self._helper.pid)
+            if not self.alive():
+                raise NetworkError(self._error or "lan_stream helper exited")
+            return self
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            if child is not None:
+                child.close()
+            for fd in (netfd, ownerfd):
+                if fd is not None:
+                    os.close(fd)
+
+    def _start_transport(self, helper_pid):
+        pid_dir = tempfile.mkdtemp(prefix="couchmix-pasta-")
+        pidfile = os.path.join(pid_dir, "pasta.pid")
+        stderr_path = os.path.join(pid_dir, "pasta.stderr")
+        try:
+            argv = _pasta_command(helper_pid, pidfile)
+            with open(stderr_path, "wb") as err_file:
+                self._transport = subprocess.Popen(
+                    [sys.executable, os.path.abspath(__file__), "--transport", str(os.getpid()), *argv],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=err_file, env=dict(PASTA_ENV), start_new_session=True)
+            _wait_for_pidfile(self._transport, pidfile, self.setup_timeout, stderr_path=stderr_path)
+        finally:
+            shutil.rmtree(pid_dir, ignore_errors=True)
+
+    def _request(self, command, **kwargs):
+        if self._closed or self._control is None:
+            raise NetworkError("lan_stream session is closed")
+        self._sequence += 1
+        _send(self._control, {"cmd": command, "generation": self.generation,
+                              "sequence": self._sequence, **kwargs})
+        response, _ = _receive(self._control)
+        if response != {"ack": self._sequence, "generation": self.generation}:
+            raise NetworkError("invalid lan_stream helper acknowledgement")
+
+    def poll(self):
+        if self._closed:
+            return self._error or "lan_stream session closed"
+        for name, process in (("helper", self._helper), ("transport", self._transport)):
+            if process is None or process.poll() is not None:
+                self._error = f"lan_stream {name} exited"
+                return self._error
+        if self._pidfd is not None and select.select([self._pidfd], [], [], 0)[0]:
+            self._error = "game namespace process exited"
+            return self._error
+        return None
+
+    def alive(self):
+        return self.poll() is None
+
+    def close(self):
+        if self._closed:
+            return
+        if self._control is not None and self._helper is not None and self._helper.poll() is None:
+            try:
+                self._control.settimeout(0.4)
+                self._request("revoke")
+            except (OSError, ValueError, EOFError, NetworkError):
+                pass
+        self._closed = True
+        if self._control is not None:
+            self._control.close()
+            self._control = None
+        try:
+            _stop(self._transport)
+        finally:
+            _stop(self._helper)
+            if self._pidfd is not None:
+                os.close(self._pidfd)
+                self._pidfd = None
+
+
 def _check_c(result, operation):
     if result < 0:
         code = ctypes.get_errno()
@@ -658,9 +871,62 @@ def _helper(control_fd, ownerfd, netfd, pidfd, generation):
         os.close(pidfd)
 
 
+def _lan_helper(control_fd, ownerfd, netfd, pidfd, generation, host):
+    _limits()
+    control = socket.socket(fileno=control_fd)
+    nft = None
+    configured = False
+    try:
+        target = validate_lan_stream_host(host)
+        _setns(ownerfd, CLONE_NEWUSER)
+        _setns(netfd, CLONE_NEWNET)
+        os.close(ownerfd)
+        os.close(netfd)
+        nft = _Nft()
+        nft.run(_lan_stream_rules(target, generation))
+        configured = True
+        _configure_sysctls()
+        _restrict_helper()
+        _send(control, {"ready": generation})
+        sequence = 0
+        while True:
+            ready, _, _ = select.select([control, pidfd], [], [])
+            if pidfd in ready:
+                break
+            message, _ = _receive(control)
+            if message.get("generation") != generation or message.get("sequence") != sequence + 1:
+                raise NetworkError("stale network generation or sequence")
+            sequence += 1
+            command = message.get("cmd")
+            if command == "revoke" and set(message) == {"cmd", "generation", "sequence"}:
+                nft.run(f"flush set inet {TABLE} active\n")
+                _flush_conntrack()
+                _send(control, {"ack": sequence, "generation": generation})
+                break
+            raise NetworkError("invalid lan_stream helper command")
+    except BaseException as exc:
+        try:
+            _send(control, {"error": str(exc)[:512]})
+        except (OSError, ValueError):
+            pass
+    finally:
+        if configured:
+            try:
+                nft.run(f"flush set inet {TABLE} active\n")
+                _flush_conntrack()
+            except (OSError, NetworkError):
+                pass
+        if nft is not None:
+            nft.close()
+        control.close()
+        os.close(pidfd)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 7 and sys.argv[1] == "--helper":
         _helper(*(int(value) for value in sys.argv[2:]))
+    elif len(sys.argv) == 8 and sys.argv[1] == "--lan-helper":
+        _lan_helper(*(int(value) for value in sys.argv[2:7]), sys.argv[7])
     elif len(sys.argv) > 3 and sys.argv[1] == "--transport":
         _parent_death(int(sys.argv[2]))
         _transport_limits()
