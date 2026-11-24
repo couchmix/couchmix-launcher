@@ -175,10 +175,10 @@ suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone.
 
-Up from the carousel or the first grid row focuses the Library icon. Left and Right move the pulse between
-Library, Profile, and Settings. The page heading identifies the open section. Press A
+Up from the carousel or the first grid row focuses the Library icon. Left and Right move focus between
+Library, Profile, and Settings. The focused icon expands into a labeled pill in the room’s accent color. The page heading identifies the open section. Press A
 to open the focused tab, Down to return to the visible page, or B to return
-to the home row. The focused item grows and gently pulses. When focus
+to the home row. A focused game tile grows and gently pulses. When focus
 moves to the top bar, the game tile returns to its normal size.
 
 Every dialog has two buttons, the action at the left and Cancel at the

@@ -699,6 +699,30 @@ class Headless(Driver, unittest.TestCase):
         self.shot("library-toast")
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "", timeout=6))
 
+    def test_nav_pills_keep_their_gap_when_focus_reverses_mid_slide(self):
+        self.ready()
+        self.tap("up")
+        self.tap("right")
+        self.draw()
+        clock, avatar, gear = [self.item(name) for name in ("clock", "avatar", "gear")]
+        clock_left = self.box(clock)[0]
+        gap = 28 * self.view.rootObject().property("u")
+        for direction in ("right", "left", "right"):
+            self.tap(direction)
+            for _ in range(4):
+                self.pump(timeout=0.016)
+                self.view.grabWindow()
+                c, a, g = (self.box(it) for it in (clock, avatar, gear))
+                self.assertAlmostEqual(c[0], clock_left, delta=1)
+                self.assertAlmostEqual(a[0] - c[2], gap, delta=1)
+                self.assertAlmostEqual(g[0] - a[2], gap, delta=1)
+        self.draw()
+        self.assertGreater(gear.width(), avatar.width() * 3)
+        settled = self.box(gear)
+        for _ in range(4):
+            self.pump(timeout=0.22)
+            self.assertEqual(self.box(gear), settled)
+
     def test_up_to_the_top_bar_the_tile_goes_back_to_its_size(self):
         """With the avatar or gear focused, the selected game tile is the
         others' size and has no ring: only what A presses is highlighted.

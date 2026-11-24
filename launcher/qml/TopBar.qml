@@ -16,6 +16,21 @@ Item {
     readonly property real u: root.u
 
     readonly property real controlsLeft: x + controls.x
+    // Transfer one label's worth of space between the two right-hand buttons.
+    readonly property bool motion: visible && root.live
+    property real rightExpansion: focused === "avatar" || focused === "gear" ? 1 : 0
+    property real gearShare: 0
+    onFocusedChanged: {
+        if (focused === "avatar" || focused === "gear")
+            gearShare = focused === "gear" ? 1 : 0
+    }
+    Behavior on gearShare { NavSlide {} }
+    Behavior on rightExpansion { NavSlide {} }
+    component NavSlide: NumberAnimation {
+        duration: bar.motion ? 180 : 0
+        easing.type: Easing.InOutCubic
+    }
+
     onZoneChanged: clock.tick()
 
     x: root.pageMargin
@@ -36,13 +51,17 @@ Item {
         font.pixelSize: 28 * bar.u
     }
 
-    HeaderIcon {
+    HeaderButton {
         id: libraryButton
         visible: bar.buttons && bar.step === ""
         objectName: "library"
         on: bar.focused === "library"
+        title: "Library"
+        property real reveal: on ? 1 : 0
+        Behavior on reveal { NavSlide {} }
+        expansion: reveal
         // The grid path spans 15 of its 24 units, plus the centered stroke.
-        x: (glyph.width * glyph.scale * (15 + glyph.stroke) / 24 - width) / 2
+        x: (40 * bar.u * (15 + 1.6) / 24 - 56 * bar.u) / 2
         path: Theme.icons.all
         Accessible.name: "Game library"
     }
@@ -89,70 +108,103 @@ Item {
             objectName: "avatar"
             visible: bar.buttons
             on: bar.focused === "avatar"
-            Rectangle {
-                anchors.fill: parent
-                visible: !backend.header.art
-                radius: width / 2
-                color: Theme.raised2
-            }
-            Avatar {
-                objectName: "headerAvatar"
-                anchors.fill: parent
-                art: backend.header.art || ""
-            }
-            Text {
-                visible: !backend.header.art
-                objectName: "avatarInitial"
-                anchors.centerIn: parent
-                textFormat: Text.PlainText
-                text: backend.header.initial || ""
-                color: backend.header.ink || Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.bold
-                font.pixelSize: 28 * bar.u
-            }
+            title: "Profile"
+            expansion: bar.rightExpansion * (1 - bar.gearShare)
+            avatar: true
         }
 
-        HeaderIcon {
+        HeaderButton {
             id: settingsButton
             objectName: "gear"
             on: bar.focused === "gear"
+            title: "Settings"
+            expansion: bar.rightExpansion * bar.gearShare
             path: Theme.icons.gear
-            Accessible.name: "Settings"
         }
     }
 
-    component HeaderIcon: HeaderButton {
-        required property string path
-        readonly property alias glyph: symbol
-        id: button
-        visible: bar.buttons
-        Accessible.role: Accessible.Button
-        Icon {
-            id: symbol
-            anchors.centerIn: parent
-            width: 80 * bar.u
-            height: width
-            scale: 0.5
-            path: button.path
-            color: Theme.text
-            stroke: 1.6
-        }
-    }
-
-    // Keep the layout fixed while the small header icons pulse in place.
     component HeaderButton: Item {
         id: btn
-        property bool on
+        required property string title
+        required property bool on
+        required property real expansion
+        property string path: ""
+        property bool avatar: false
+        visible: bar.buttons
+        Accessible.role: Accessible.Button
+        Accessible.name: title
         anchors.verticalCenter: parent.verticalCenter
-        width: 56 * bar.u
-        height: width
+        height: 64 * bar.u
+        width: (56 + 158 * expansion) * bar.u
 
-        transform: FocusLift {
-            item: btn
-            selected: btn.on
-            gain: 0.18
-            pulseGain: btn.on ? 6 * root.focusPulseAmount : 0
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            color: Theme.focusTint
+            opacity: btn.expansion
+        }
+
+        Item {
+            id: emblem
+            x: 12 * bar.u * btn.expansion
+            anchors.verticalCenter: parent.verticalCenter
+            width: 56 * bar.u
+            height: width
+            Icon {
+                anchors.centerIn: parent
+                visible: !btn.avatar
+                width: 80 * bar.u
+                height: width
+                scale: 0.5
+                path: btn.path
+                stroke: 1.6
+                color: btn.expansion > 0.5 ? Theme.focusText : Theme.text
+            }
+            Loader {
+                anchors.fill: parent
+                active: btn.avatar
+                sourceComponent: Item {
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: !backend.header.art
+                        radius: width / 2
+                        color: Theme.raised2
+                    }
+                    Avatar {
+                        objectName: "headerAvatar"
+                        anchors.fill: parent
+                        art: backend.header.art || ""
+                    }
+                    Text {
+                        objectName: "avatarInitial"
+                        anchors.centerIn: parent
+                        visible: !backend.header.art
+                        text: backend.header.initial || ""
+                        color: backend.header.ink || Theme.text
+                        font.family: Theme.sans
+                        font.weight: Theme.bold
+                        font.pixelSize: 28 * bar.u
+                    }
+                }
+            }
+        }
+
+        Item {
+            x: emblem.x + emblem.width + 5 * bar.u
+            width: Math.max(0, btn.width - x - 12 * bar.u)
+            height: parent.height
+            clip: true
+            // Reveal the whole word once it fits, including on a mid-slide reversal.
+            opacity: Math.max(0, Math.min(1, (width - label.implicitWidth) / (12 * bar.u)))
+            Text {
+                id: label
+                anchors.verticalCenter: parent.verticalCenter
+                text: btn.title
+                color: Theme.focusText
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 30 * bar.u
+            }
         }
     }
 }
