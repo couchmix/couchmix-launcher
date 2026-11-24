@@ -9,7 +9,7 @@ if LAUNCHER not in sys.path:
     sys.path.insert(0, LAUNCHER)
 
 from couchmix_launcher import qr  # noqa: E402
-from couchmix_launcher.console import SECTIONS, Console  # noqa: E402
+from couchmix_launcher.console import Console  # noqa: E402
 
 
 class FakeSock:
@@ -227,14 +227,10 @@ class ConsoleItchUiTests(unittest.TestCase):
         sup.sent.clear()
         return c, sup, clock
 
-    def test_settings_accounts_qr_auth_flow(self):
+    def test_profile_linked_accounts_qr_auth_flow(self):
         c, sup, _ = self.make_console()
-        c.open_settings("accounts")
-        self.assertEqual(c.section(), "accounts")
-        sv = c.settings_view()
-        self.assertEqual(sv["sections"][[s for s, _ in SECTIONS].index("accounts")]["label"], "Accounts")
-
-        # Enter Accounts pane -> A on "Link itch.io account"
+        c.open_pmenu()
+        c.press("up", "pad")
         c.press("confirm", "pad")
         c.press("confirm", "pad")
         self.assertEqual(c.screen, "itchauth")
@@ -253,12 +249,16 @@ class ConsoleItchUiTests(unittest.TestCase):
         self.assertEqual(av["user_code"], "KX7T-4MPB")
         self.assertGreaterEqual(av["qr"]["size"], 21)
 
-        # Authorized event returns to settings & shows @username
+        # Authorized event returns to Linked accounts and shows @username
         c.on_sup({"event": "itch_auth", "state": "authorized", "profile": "default",
                   "user": {"id": 42, "username": "couchplayer", "display_name": "Couch Player"}})
-        self.assertEqual(c.screen, "settings")
-        self.assertEqual(c.settings_view()["sections"][[s for s, _ in SECTIONS].index("accounts")]["detail"],
-                         "@couchplayer")
+        self.assertEqual(c.screen, "home")
+        self.assertEqual(c.pmenu_view()["user"], "couchplayer")
+        c.press("confirm", "pad")
+        self.assertEqual(c.dialog_view()["focus"], "no")
+        c.press("left", "pad")
+        c.press("confirm", "pad")
+        self.assertIsNotNone(sup.last("itch_sign_out"))
 
     def test_browse_picks_and_paid_purchase_poll_auto_download(self):
         c, sup, clock = self.make_console()

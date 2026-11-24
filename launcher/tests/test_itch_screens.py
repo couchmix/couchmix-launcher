@@ -55,7 +55,8 @@ class ItchScreens(Base, unittest.TestCase):
 
         with patch.object(Fake, "handle", handle):
             console = self.start()
-            console.open_settings("accounts")
+            console.open_pmenu()
+            self.tap("up")
             self.tap("a", 2)
             self.assertTrue(self.pump(lambda: console.itchauth_view().get("user_code") == "TEST-1234"))
             self.check_rendered_qr("itchAuthQr", console.itchauth_view()["qr"])
@@ -63,8 +64,10 @@ class ItchScreens(Base, unittest.TestCase):
             linked = True
             self.fake.broadcast({"event": "itch_auth", "state": "authorized", "profile": console.current()["id"],
                                  "user": {"username": "couchplayer"}})
-            self.assertTrue(self.pump(lambda: console.screen == "settings"))
-            console.open_all()
+            self.assertTrue(self.pump(lambda: console.screen == "home" and console.pmenu_view().get("linked")))
+            self.tap("b", 2)
+            self.tap("left")
+            self.tap("a")  # Library tab
             self.tap("y")
             self.assertTrue(self.pump(lambda: len(console.itch_view()["games"]) == 1))
             self.both("itch-browse")

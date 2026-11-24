@@ -56,9 +56,8 @@ nothing else. B on the starting screen cancels a slow launch.
 Profiles (milestone 017): the supervisor keeps them and the active one, and
 saves, playtime and the library's recent order are the active profile's.
 The top bar's avatar is the active profile's; A on it opens the profile
-grid (pmenu): select or edit a player, or add a profile. Add and Edit are a
-screen of their own (profile): a name keyboard and an avatar picker, and
-Edit has Delete profile. Choosing another profile with a game suspended
+pane (pmenu) to edit the active player, manage linked accounts or change
+profiles. Adding a player opens the name and avatar form (profile). Choosing another profile with a game suspended
 asks to close it first. With two or more profiles, Who's playing (whos)
 comes up at boot and when the screen wakes from off. With one profile it
 never does, and nothing else asks anything.
@@ -224,7 +223,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # Settings, as the milestone 014 mockup draws it: these sections at the
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
-            ("accounts", "Accounts"), ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
+            ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
             ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
@@ -236,7 +235,7 @@ POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 # taken back: then on Cancel, and A takes a move left first (milestone 015;
 # Restart and Shut down since milestone 012). Forget is one: the pad has to
 # be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download", "devmode_off")
+DESTRUCTIVE = ("remove", "clear_save", "forget", "itch_unlink", "delete_profile", "forget_net", "discard_download", "devmode_off")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 # The hints on a Settings row whose A isn't Select, by what the row does.
 SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
@@ -993,6 +992,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if cmd == "devmode_off":
             return self.devmode_off_answered()
         self.confirm = None
+        if cmd == "itch_unlink":
+            if c["id"] == self.profile and not self.sup.send(cmd="itch_sign_out"):
+                self.say(NOT_ANSWERING)
+            return
         if cmd == "delete_profile":
             self.log("delete_profile_press", id=c["id"])
             if self.sup.send(cmd="delete_profile", id=c["id"]):
@@ -1950,6 +1953,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         prompt is over the keyboard: that takes yes or no."""
         if not self.typing():
             return
+        if self.pmenu and self.pmenu.get("editor") == "name":
+            form = self.pmenu["form"]
+            if form.pending is None and form.kb.type_text(text, paste=paste):
+                form.kb.focus_field()
+                form.error = None
+            return
         if self.screen == "profile":
             f = self.pform
             if f.pending or self.confirm:
@@ -1983,6 +1992,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def text_kb(self):
         """The keyboard a real keyboard types into here, or None."""
+        if self.pmenu and self.pmenu.get("editor") == "name":
+            return self.pmenu["form"].kb
         if self.screen == "add":
             return self.kb
         if self.screen == "profile" and self.pform and self.pform.area != "avatars":
@@ -2083,6 +2094,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.log("profile", id=new, **{"from": old}, ours=self.profile_sent == new)
         self.itch_lib_games = []
         self.itch_lib_collections = []
+        self.itch_acct = {}
+        self.pmenu = None
         self.refresh_itch_status()
         if self.profile_sent == new:
             self.profile_sent = None
@@ -2149,7 +2162,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.send_profile(pid)
 
     def on_profile_reply(self, rt, msg):
-        f = self.pform
+        inline = self.pmenu.get("form") if self.pmenu and rt == "edit_profile" else None
+        f = inline or self.pform
         if f and rt in ("add_profile", "edit_profile"):
             f.pending = None
         if not msg.get("ok"):
@@ -2159,7 +2173,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 text = f"Close {self.title_of({'game': self.game, 'cart': self.cart})} first."
             else:
                 text = PROFILE_ERRORS.get(err) or safe(msg.get("detail") or err or "That didn't work.", 200)
-            if f and rt in ("add_profile", "edit_profile") and self.screen == "profile":
+            if f and rt in ("add_profile", "edit_profile") and (inline or self.screen == "profile"):
                 f.error = text
             else:
                 self.say(text)
@@ -2178,6 +2192,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.close_pform("added")
             if pid:
                 self.choose_profile(pid, "added")
+        elif inline:
+            self.pmenu.pop("form")
+            self.pmenu.pop("editor")
         elif rt == "edit_profile" and f and self.screen == "profile" and f.setup:
             self.log("profile_form_close", why="saved", setup=True)
             self.pform = None
@@ -2207,10 +2224,36 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not self.has_profiles or not self.current():
             return
         ids = [p["id"] for p in self.profiles]
-        self.pmenu = {"idx": ids.index(self.profile)}
+        self.pmenu = {"idx": ids.index(self.profile), "section": 2, "inside": False}
+        self.refresh_itch_status()
         self.log("profile_menu_open", profiles=len(ids), active=self.profile)
 
     def press_pmenu(self, action):
+        menu = self.pmenu
+        if not menu["inside"]:
+            if action == "back" or (action == "up" and menu["section"] == 0):
+                self.focus_tab("avatar")
+            elif action in ("up", "down"):
+                menu["section"] = min(2, max(0, menu["section"] + (1 if action == "down" else -1)))
+            elif action in ("confirm", "right"):
+                menu["inside"] = True
+                if menu["section"] == 0:
+                    self.log("profile_form_open", id=self.profile, deletable=self.profile_deletable())
+            return
+        if menu["section"] == 0:
+            return self.press_profile_editor(action)
+        if action == "back" or (action == "left" and
+                                (menu["section"] == 1 or menu["idx"] % prof.GRID_COLUMNS == 0)):
+            menu["inside"] = False
+            return
+        if menu["section"] == 1:
+            if action == "confirm":
+                if self.itch_acct.get("linked"):
+                    self.confirm = {"cmd": "itch_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
+                else:
+                    self.pmenu = None
+                    self.open_itch_auth(back_to="profile_menu")
+            return
         tiles = self.pmenu_items()
         last = len(tiles) - 1
         i = self.pmenu["idx"]
@@ -2232,18 +2275,67 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 # Truncate half-column ties symmetrically for the return trip.
                 offset = int((next_count - count) / 2)
                 j = next_start + max(0, min(next_count - 1, i % columns + offset))
-        elif action == "back":
-            self.focus_tab("avatar")
         elif action == "confirm":
             kind, pid = tiles[i]
             if kind == "add":
                 self.pmenu = None
                 self.open_pform(None)
             else:
-                self.open_picker("profile", pid=pid)
+                self.choose_profile(pid, "menu")
         if j != i:
             self.pmenu["idx"] = j
             self.log("focus_moved", screen="profile_menu", **{"from": i, "to": j})
+
+    def press_profile_editor(self, action):
+        menu = self.pmenu
+        form = menu.get("form")
+        if form:
+            if form.pending is not None:
+                return
+            if action == "back":
+                menu.pop("form")
+                menu.pop("editor")
+                return
+            kb = form.kb
+            if menu["editor"] == "avatar":
+                if action in osk.MOVES:
+                    form.move(*osk.MOVES[action])
+                elif action == "confirm":
+                    form.avatar = form.avatar_cursor
+                    self.submit_pform(form)
+            elif action in osk.MOVES:
+                kb.move(*osk.MOVES[action])
+            elif action == "x":
+                kb.backspace()
+            elif action == "delete":
+                kb.delete()
+            elif action == "y":
+                kb.toggle_shift()
+            elif action in ("lb", "rb"):
+                kb.caret(-1 if action == "lb" else 1)
+            elif action == "start" or (action == "confirm" and kb.press() == "submit"):
+                self.submit_pform(form)
+            return
+
+        last = 2 if self.profile_deletable() else 1
+        row = min(menu.get("editRow", 0), last)
+        if action in ("back", "left"):
+            menu["inside"] = False
+        elif action in ("up", "down"):
+            menu["editRow"] = min(last, max(0, row + (1 if action == "down" else -1)))
+        elif action == "confirm":
+            player = self.current()
+            if row == 2:
+                self.confirm = {"cmd": "delete_profile", "id": self.profile, "name": player["name"]}
+                self.log("confirm_open", cmd="delete_profile", id=self.profile)
+            else:
+                form = prof.Form(self.profile, player["name"], avatar=player["avatar"])
+                if row == 1:
+                    form.area = "avatars"
+                menu.update(editor="avatar" if row else "name", form=form)
+
+    def profile_deletable(self):
+        return len(self.profiles) > 1 and self.state != "paused"
 
     # Add profile and Edit profile.
     def open_pform(self, pid):
@@ -2319,8 +2411,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if kb.text != before:
             f.error = None
 
-    def submit_pform(self):
-        f = self.pform
+    def submit_pform(self, form=None):
+        f = form or self.pform
         name = f.kb.value()
         if not name:
             f.error = "Type a name first."
@@ -2343,14 +2435,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.log("profile_submit", id=f.pid, name=name, avatar=f.avatar)
         if self.sup.send(**cmd, name=name, avatar=f.avatar):
             sent = f.pending = self.clock()
-            self.timer(ADD_TIMEOUT_S, lambda: self.pform_timeout(sent))
+            self.timer(ADD_TIMEOUT_S, lambda: self.pform_timeout(f, sent))
         else:
             f.error = NOT_ANSWERING
 
-    def pform_timeout(self, sent):
-        if self.pform and self.pform.pending == sent:
-            self.pform.pending = None
-            self.pform.error = "The console didn't answer. Try again."
+    def pform_timeout(self, form, sent):
+        if form.pending == sent:
+            form.pending = None
+            form.error = "The console didn't answer. Try again."
 
     # Who's playing.
     def open_whos(self, why):
@@ -2960,9 +3052,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.switch = None
         self.closing = False
         self.profile_sent = self.profile_deleting = None
-        if self.pform and self.pform.pending:
-            self.pform.pending = None
-            self.pform.error = "Lost touch with the console. Try again in a moment."
+        form = self.pform or (self.pmenu or {}).get("form")
+        if form and form.pending is not None:
+            form.pending = None
+            form.error = "Lost touch with the console. Try again in a moment."
         self.raise_held = False  # a supervisor that comes back holds nothing
         if self.add_pending:
             self.add_error = "Lost touch with the console. Try again in a moment."
@@ -3481,7 +3574,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  "art": prof.avatar(p)["art"]} for p in self.profiles]
         if len(rows) < prof.MAX:
             rows.append({"kind": "add", "label": "Add profile", "check": False})
-        return {"rows": rows, "focus": self.pmenu["idx"], "columns": prof.GRID_COLUMNS}
+        form = self.pmenu.get("form")
+        kb = form.kb if form else None
+        return {"editRow": min(self.pmenu.get("editRow", 0), 2 if self.profile_deletable() else 1),
+                "editor": self.pmenu.get("editor", ""), "avatars": list(prof.AVATARS),
+                "columns": prof.GRID_COLUMNS, "art": prof.avatar(self.current())["art"],
+                "cursor": form.avatar_cursor if form else 0, "keyRow": kb.row if kb else 0,
+                "keyCol": kb.focused().col if kb and kb.focused() else -1,
+                "before": kb.before() if kb else "", "after": kb.after() if kb else "",
+                "note": (form.error or ("Saving…" if form.pending is not None else "")) if form else "",
+                "shift": kb.shift if kb else False, "deletable": self.profile_deletable(),
+                "rows": rows, "focus": self.pmenu["idx"], "section": self.pmenu["section"],
+                "inside": self.pmenu["inside"], "player": self.profile_name(self.profile),
+                "linked": self.itch_acct.get("linked", False),
+                "user": (self.itch_acct.get("user") or {}).get("username", "")}
 
     def whos_view(self):
         """Who's playing: every profile's avatar, the focused one."""
@@ -3679,6 +3785,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {"kind": "confirm", "title": safe(f"Close {c['paused']} and switch to {c['name']}?", 300),
                     "body": safe(f"{c['paused']} is saved and closed first. Its save stays with {who}.", 400),
                     "yes": "Close and switch", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "itch_unlink":
+            return {"kind": "confirm", "title": f"Unlink itch.io from {self.confirm['name']}?",
+                    "body": "Installed games stay playable offline.", "yes": "Unlink", "no": "Cancel"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "delete_profile":
             name = self.confirm["name"]
             return {"kind": "confirm", "title": safe(f"Delete {name} and {name}'s saves?", 300),
@@ -3746,6 +3855,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return more
         if self.state == "paused" and self.quitting():
             return []  # nothing to press until the suspended game has gone
+        if self.pmenu and self.pmenu.get("editor") == "name":
+            kb = self.pmenu["form"].kb
+            save = kb.row == osk.FIELD or kb.focused().action == osk.DONE
+            return [("B", "Cancel"), ("X", "Delete"), ("Start", "Save"), ("A", "Save" if save else "Type")]
+        if self.pmenu and self.pmenu.get("editor") == "avatar":
+            return [("B", "Cancel"), ("A", "Select")]
         if self.opts or self.pmenu:
             return HINTS["options"]
         if self.screen == "profile" and self.pform:
@@ -4293,8 +4408,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sup.send(cmd="storage")
         elif what == "network":
             self.scan_now()
-        elif what == "accounts":
-            self.refresh_itch_status()
         elif what == "timezone":
             self.ask_zones()  # the pickers' list, before A asks for it
 
@@ -4374,12 +4487,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.version_press()  # developer mode's way in (devmode.py)
         elif what == "tz":
             self.open_tz()  # the regions, then the cities (timezone.py)
-        elif what == "itch_link":
-            self.open_itch_auth(back_to="settings")
-        elif what == "itch_browse":
-            self.open_itch_browse(back_to="settings")
-        elif what == "itch_sign_out":
-            self.sup.send(cmd="itch_sign_out")
         elif what == "netjoin":
             x = self.network_of(act[1])
             if x and x["saved"]:
@@ -4575,7 +4682,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def setting_groups(self, what=None):
         what = what or self.section()
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "network": self.network_groups, "accounts": self.accounts_groups,
+                "network": self.network_groups,
                 "storage": self.storage_groups, "timezone": self.tz_groups,
                 "about": self.about_groups, "power": self.power_groups}[what]()
 
@@ -4763,10 +4870,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 g["rows"] = g["rows"][first:first + w]
                 g["more"] = f"{first + 1}–{first + w} of {n}"
         free = lib.fmt_size((self.storage or {}).get("free"))
-        itch_user = (self.itch_acct.get("user") or {}).get("username") if self.itch_acct.get("linked") else ""
         # Developer mode on says so beside About (milestone 020).
-        detail = {"accounts": f"@{itch_user}" if itch_user else "",
-                  "storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
+        detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
                   "about": "Developer mode on" if self.dev.get("on") else ""}
         return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
                 "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}

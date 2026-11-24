@@ -859,6 +859,7 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     ctx.check("avatar_opens_the_profile_menu", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=1))
     ctx.shot("57-profile-menu")
     pad.press("right", 0.1)
+    pad.press("right", 0.1)
     t = pad.press("confirm", 0.3)  # Add profile
     ctx.check("add_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=None))
     ctx.shot("58-profile-add")
@@ -881,12 +882,12 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     pad.press("confirm", 0.3)
     ctx.check("menu_with_two", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=2))
     ctx.shot("61-profile-menu-two")
-    pad.press("confirm", 0.1)
-    pad.press("down", 0.1)
-    t = pad.press("confirm", 0.3)  # Edit profile
-    ctx.check("edit_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=sam, deletable=True))
     pad.press("up", 0.1)
-    pad.press("right", 0.1)
+    pad.press("up", 0.1)
+    t = pad.press("right", 0.2)
+    ctx.check("edit_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=sam, deletable=True))
+    pad.press("down", 0.1)
+    pad.press("down", 0.1)
     ctx.shot("62-profile-edit")
     t = pad.press("confirm", 0.3)
     ctx.check("delete_asks", ctx.wait_log("confirm_open", t, timeout=2, cmd="delete_profile"))
@@ -910,8 +911,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     pad.press("up", 0.1)
     pad.press("right", 0.2)
     t = pad.press("confirm", 0.2)
+    pad.press("right", 0.1)
     pad.press("left", 0.1)
-    pad.press("confirm", 0.1)
     t = pad.press("confirm", 0.3)  # Player 1
     ctx.check("switch_asks_first", ctx.wait_log("confirm_open", t, timeout=2, cmd="profile_switch"))
     ctx.shot("64-dialog-profile-switch")
@@ -961,19 +962,18 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     pad.press("up", 0.1)
     pad.press("right", 0.2)
     pad.press("confirm", 0.2)
-    pad.press("confirm", 0.1)
-    pad.press("down", 0.1)
-    pad.press("confirm", 0.3)  # Edit profile
     pad.press("up", 0.1)
-    for _ in range(9):
-        pad.press("right", 0.04)
+    pad.press("up", 0.1)
+    pad.press("right", 0.1)
+    pad.press("down", 0.1)
+    pad.press("down", 0.1)
     pad.press("confirm", 0.2)
     pad.press("left", 0.1)
     t = pad.press("confirm", 0.5)  # Delete
     ps = (sup.call("profiles") or {})
     ctx.check("deleted_one_left", ctx.wait_log("delete_profile_press", t, timeout=2)
               and [p["id"] for p in ps.get("profiles") or []] == ["default"] and ps.get("active") == "default", ps)
-    ctx.check("deleted_back_home", ctx.wait_log("screen", t, timeout=2, screen="home"))
+    ctx.check("deleted_back_home", ctx.wait_log("profile", t, timeout=2, id="default"))
     ctx.shot("67-home-after-delete", 0.6)
 
 

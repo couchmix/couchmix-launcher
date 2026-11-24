@@ -2,7 +2,7 @@
 
 Pure logic (no Qt dependency) mixed into Console just like devmode.py,
 netsetup.py, and timezone.py. Covers:
-  - Settings > Accounts > itch.io (per-profile linking & sign-out)
+  - Profile > Linked accounts > itch.io (per-profile linking & sign-out)
   - ItchAuth.qml (QR Device Grant + PKCE sign-in screen)
   - ItchBrowse.qml (Couchmix Picks + Your itch.io Library tabs)
   - GamePage.qml itch.io preview, attribution, and update actions
@@ -59,11 +59,11 @@ def safe_qr(url):
 
 
 class ItchMixin:
-    """itch.io screens and Settings > Accounts state for Console."""
+    """itch.io screens and Profile > Linked accounts state for Console."""
 
     def init_itch(self):
         self.itch_acct = {"linked": False, "user": None, "auth": {"state": "idle"}, "client_configured": False}
-        self.itch_auth_from = "settings"
+        self.itch_auth_from = "profile_menu"
         self.itch_auth_state = {"state": "idle"}
         self.itch_tab = "picks"  # "picks" | "library"
         self.itch_from = "all"
@@ -85,41 +85,28 @@ class ItchMixin:
         if self.sup.up:
             self.sup.send(cmd="itch_status")
 
-    # ── Settings > Accounts ──
-    def accounts_groups(self):
-        R, G = self.setting_row, self.setting_group
-        who = (self.current() or {}).get("name") or "this profile"
-        linked = bool(self.itch_acct.get("linked"))
-        user = self.itch_acct.get("user") if isinstance(self.itch_acct.get("user"), dict) else {}
-        if linked:
-            uname = user.get("display_name") or user.get("username") or "Signed in"
-            rows = [
-                R("info", "itch.io account", f"@{user.get('username')}" if user.get("username") else uname),
-                R("action", "Browse itch.io", "", ("itch_browse",)),
-                R("action", "Sign out of itch.io", "", ("itch_sign_out",), tone="coral"),
-            ]
-            return [G(f"Accounts ({who})", rows,
-                      note="Games you download are shared on this console; each profile keeps its own saves.")]
-        rows = [
-            R("action", "Link itch.io account", "QR code", ("itch_link",)),
-            R("action", "Browse itch.io", "Couchmix Picks", ("itch_browse",)),
-        ]
-        return [G(f"Accounts ({who})", rows,
-                  note="Link your itch.io account to download games you own and browse your library.")]
-
     # ── OAuth screen (ItchAuth.qml) ──
-    def open_itch_auth(self, back_to="settings", method="device"):
+    def open_itch_auth(self, back_to="profile_menu", method="device"):
         self.itch_auth_from = back_to
         self.itch_auth_state = {"state": "starting", "method": method}
         self.set_screen("itchauth")
         if not self.sup.send(cmd="itch_auth_start", method=method):
             self.itch_auth_state = {"state": "error", "detail": "The console isn't answering."}
 
+    def return_from_itch_auth(self):
+        if self.itch_auth_from == "profile_menu":
+            self.set_screen("home")
+            self.open_pmenu()
+            if self.pmenu:
+                self.pmenu.update(section=1, inside=True)
+        else:
+            self.set_screen(self.itch_auth_from)
+
     def close_itch_auth(self):
         if self.itch_auth_state.get("state") in ("starting", "pending"):
             self.sup.send(cmd="itch_auth_cancel")
         self.itch_auth_state = {"state": "idle"}
-        self.set_screen(self.itch_auth_from)
+        self.return_from_itch_auth()
 
     def press_itchauth(self, action):
         st = self.itch_auth_state.get("state")
@@ -409,7 +396,7 @@ class ItchMixin:
                 who = (msg.get("user") or {}).get("username") or "itch.io"
                 self.say(f"Linked itch.io account (@{who}).")
                 if self.screen == "itchauth":
-                    self.set_screen(self.itch_auth_from)
+                    self.return_from_itch_auth()
                     if self.itch_auth_from == "itch":
                         self.fetch_itch_tab(force=True)
             elif st == "signed_out":
@@ -419,7 +406,7 @@ class ItchMixin:
             return True
 
         if rt == "itch_status":
-            if msg.get("ok"):
+            if msg.get("ok") and msg.get("profile") in (None, self.profile):
                 self.itch_acct = dict(msg)
                 if isinstance(msg.get("auth"), dict) and msg["auth"].get("state") not in (None, "idle"):
                     self.itch_auth_state = dict(msg["auth"])
@@ -437,7 +424,7 @@ class ItchMixin:
                     self.itch_acct = dict(msg)
                     self.itch_auth_state = {"state": "authorized", "user": msg.get("user")}
                     if self.screen == "itchauth":
-                        self.set_screen(self.itch_auth_from)
+                        self.return_from_itch_auth()
             else:
                 self.itch_auth_state = {"state": "error", "detail": msg.get("detail") or msg.get("error") or "Sign-in failed."}
             return True

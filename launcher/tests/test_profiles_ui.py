@@ -237,7 +237,7 @@ class Profiles(Driver, unittest.TestCase):
         self.assertGreater(top, resting_bounds[1])
         self.assertLess(right, resting_bounds[2])
         self.assertLess(bottom, resting_bounds[3])
-        self.tap("up")
+        self.tap("b")
         self.tap("left")
         self.tap("a")
         self.assertTrue(self.pump(lambda: not glass.property("resizing") and self.box(glass) == resting_bounds))
@@ -285,12 +285,14 @@ class Profiles(Driver, unittest.TestCase):
             t = self.backend.views["theme"]
             if it.objectName() == "profileMenu":
                 return t["ground"]
+            if it.property("focused") and it.property("fill"):
+                return it.property("fill").name()
             if it.objectName() == "profileCaption" and it.property("color").alpha():
                 return it.property("color").name()
             return fill
         self.both("profile-menu", lambda m: (self.on_screen("profileMenu"),
                                              self.readable("profileMenu", menu_fill)))
-        self.tap("right")
+        self.tap("right", 2)
         self.tap("a")  # Add profile
         self.assertEqual(la.screen, "profile")
         self.assertEqual(self.backend.views["pform"]["title"], "Add profile")
@@ -326,22 +328,28 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("right")
         self.tap("a")
         self.both("profile-menu-two")
-        self.tap("a")
-        self.tap("down")
-        self.tap("a")  # Edit profile: Sam's
-        v = self.backend.views["pform"]
-        self.assertEqual((v["title"], v["text"], v["deletable"]), ("Edit profile", "Sam", True))
-        while la.pform.area != "avatar":
-            self.tap("up")
+        self.tap("up", 2)
         self.tap("right")
-        self.assertEqual(la.pform.area, "delete")
-        self.both("profile-edit", lambda m: (self.on_screen("profileActions"), self.clear_of_hints("profileKeys")))
+        self.tap("down")
+        self.both("profile-edit")
+        self.tap("a")
+        self.assertEqual(la.pmenu_view()["editor"], "avatar")
+        grid = self.item("profileAvatarGrid")
+        self.both("profile-avatar-grid", lambda _: self.clear_of_hints("profileAvatarGrid"))
+        panel = self.item("profileMenu")
+        self.assertAlmostEqual(self.box(grid)[1] - self.box(panel)[1], panel.property("padding"), delta=1)
+        self.assertEqual(sum(it.objectName() == "avatarArt" for it, _ in self.drawn(grid)), len(prof.AVATARS))
+        self.assertFalse(any(it.inherits("QQuickText") for it, _ in self.drawn(grid)))
+        self.assertFalse(any(it.inherits("QQuickText") and it.property("text") == "Choose avatar"
+                             for it, _ in self.drawn(self.item("profileMenu"))))
+        self.tap("b")
+        self.tap("down")
         self.tap("a")
         d = self.backend.views["dialog"]
         self.assertEqual((d["title"], d["focus"]), ("Delete Sam and Sam's saves?", "no"))
         self.both("dialog-delete-profile")
         self.tap("a")  # Cancel
-        self.assertEqual((la.screen, len(self.fake.profiles)), ("profile", 2))
+        self.assertEqual((la.screen, len(self.fake.profiles)), ("home", 2))
         self.tap("a")
         self.tap("left")
         self.tap("a")  # Delete
@@ -401,7 +409,7 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(len(tops), 2)
         self.assertEqual(sum(round(self.box(label)[1]) == tops[0] for label in labels), prof.GRID_COLUMNS)
         tiles = [self.box(label.parentItem().parentItem()) for label in labels]
-        left, top, right, bottom = self.box(menu)
+        left, top, right, bottom = self.box(self.item("profileGrid"))
         for row_top in {box[1] for box in tiles}:
             row = [box for box in tiles if box[1] == row_top]
             self.assertAlmostEqual(min(box[0] for box in row) - left,
@@ -425,8 +433,7 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("up")
         self.tap("right")
         self.tap("a")
-        self.tap("right")
-        self.tap("a")
+        self.tap("right", 2)
         self.tap("a")  # Sam
         d = self.backend.views["dialog"]
         self.assertEqual((d["title"], d["yes"], d["focus"]), ("Close Breakout and switch to Sam?", "Close and switch",

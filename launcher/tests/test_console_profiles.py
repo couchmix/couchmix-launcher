@@ -240,7 +240,7 @@ class Menu(ProfileBase):
     def test_choose_another(self):
         c = self.join(TWO)
         self.press("confirm")  # Who's playing: Player 1
-        self.press("right", "up", "right", "confirm", "right", "confirm", "confirm")
+        self.press("right", "up", "right", "confirm", "right", "right", "confirm")
         self.assertEqual(self.sup.last("set_profile"), {"cmd": "set_profile", "id": "p1"})
         self.switch_to(TWO, "p1")
         self.assertEqual((c.screen, c.bar, c.row_index()), ("home", None, 0), "home, from the start of the row")
@@ -250,7 +250,7 @@ class Menu(ProfileBase):
         self.press("confirm")
         c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        self.press("up", "right", "confirm", "right", "confirm", "confirm")
+        self.press("up", "right", "confirm", "right", "right", "confirm")
         self.assertEqual(c.dialog_view()["title"], "Close Alpha and switch to Sam?")
         self.press("confirm")
         self.assertEqual(c.switch, ("profile", "p1"))
@@ -260,7 +260,7 @@ class Menu(ProfileBase):
 
     def test_a_refusal_says_why(self):
         c = self.join(TWO)
-        self.press("confirm", "up", "right", "confirm", "right", "confirm", "confirm")
+        self.press("confirm", "up", "right", "confirm", "right", "right", "confirm")
         self.assertEqual(self.sup.last("set_profile")["id"], "p1")
         c.on_sup({"reply_to": "set_profile", "ok": False, "error": "game", "detail": "close the game first"})
         self.assertEqual((c.profile, c.profile_sent), ("default", None))
@@ -277,21 +277,14 @@ class Menu(ProfileBase):
     def test_second_row_actions_follow_the_player(self):
         people = [{"id": f"p{i}", "name": f"Player {i}"} for i in range(7)]
         c = self.join(people, active="p0")
-        self.press("confirm", "up", "right", "confirm", "right", "right", "down", "confirm")
-        self.assertEqual(c.picker_view()["title"], "Player 6")
-        self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["Select", "Edit"])
-        self.press("back")
+        self.press("confirm", "up", "right", "confirm", "right", "right", "right", "down")
         self.assertEqual(c.pmenu_view()["focus"], 6)
-        self.press("confirm", "down", "confirm")
-        self.assertEqual((c.pform.pid, c.profile), ("p6", "p0"))
-        self.press("back")
-        self.assertEqual(c.pmenu_view()["focus"], 6)
-        self.press("confirm", "down")
         c.on_sup(profiles_msg(people[:-1], active="p0", reply=False))
-        self.assertIsNone(c.picker)
         self.assertEqual(c.pmenu_items()[c.pmenu_view()["focus"]], ("add", None))
         self.press("up")
         self.assertEqual(c.pmenu_view()["focus"], 2)
+        self.press("confirm")
+        self.assertEqual(self.sup.last("set_profile")["id"], "p2")
 
     def test_closes_when_a_game_takes_the_screen(self):
         c = self.join()
@@ -306,6 +299,7 @@ class Form(ProfileBase):
         if c.screen == "whos":
             self.press("confirm")
         self.press("up", "right", "confirm")
+        self.press("right")
         items = c.pmenu_items()
         for _ in range([k for k, _ in items].index("add")):
             self.press("right")
@@ -421,19 +415,26 @@ class Form(ProfileBase):
 
     def test_edit_saves_the_name_and_avatar(self):
         c = self.join()
-        self.press("up", "right", "confirm", "confirm", "down", "confirm")
-        v = c.pform_view()
-        self.assertEqual((v["title"], v["text"], v["deletable"]), ("Edit profile", "Player 1", False),
-                         "the last profile can't be deleted")
-        self.assertFalse(v["shift"], "mid-name")
-        self.press("x", "x", "x", "x", "x", "x", "x", "x")
-        self.type_name("Chris")
-        self.press("start")
+        self.press("up", "right", "confirm", "up", "up", "right", "confirm")
+        self.assertFalse(c.pmenu_view()["deletable"])
+        self.assertEqual(c.pmenu_view()["before"], "Player 1")
+        self.press(*(["x"] * 8))
+        c.type_text("Chris")
+        self.assertEqual(c.pmenu_view()["keyRow"], osk.FIELD)
+        self.press("confirm")
         self.assertEqual(self.sup.last("edit_profile"),
                          {"cmd": "edit_profile", "id": "default", "name": "Chris", "avatar": 0})
         c.on_sup(profiles_msg([{"id": "default", "name": "Chris", "avatar": 0}], reply=False))
         c.on_sup({"reply_to": "edit_profile", "ok": True})
-        self.assertEqual((c.screen, c.bar, c.header_view()["art"]), ("home", "avatar", "Fox"))
+        self.press("down", "confirm", "right", "confirm")
+        self.assertEqual(self.sup.last("edit_profile"),
+                         {"cmd": "edit_profile", "id": "default", "name": "Chris", "avatar": 1})
+        c.on_sup({"reply_to": "edit_profile", "ok": False, "error": "busy"})
+        self.assertEqual(c.pmenu_view()["editor"], "avatar")
+        self.assertTrue(c.pmenu_view()["note"])
+        self.press("confirm")
+        c.on_sup({"reply_to": "edit_profile", "ok": True})
+        self.assertEqual(c.pmenu_view()["editor"], "")
 
 
 class Delete(ProfileBase):
@@ -442,30 +443,23 @@ class Delete(ProfileBase):
         if c.screen == "whos":
             self.press("confirm")
         self.press("up", "right", "confirm")
-        self.press("confirm", "down", "confirm")
+        self.press("up", "up", "right")
         return c
 
     def to_delete(self):
-        f = self.c.pform
-        while f.area != "avatar":
-            self.press("up")
-        self.press("right")
-        self.assertEqual(f.area, "delete")
+        self.press("down", "down")
+        self.assertEqual(self.c.pmenu_view()["editRow"], 2)
 
     def test_asks_starting_on_cancel_then_deletes(self):
         c = self.edit()
-        self.assertTrue(c.pform_view()["deletable"])
+        self.assertTrue(c.pmenu_view()["deletable"])
         self.to_delete()
-        # Not "Delete", which X is in the same hints (milestone 018).
-        hints = c.hints()
-        self.assertEqual(hints[-1], ("A", "Delete profile"))
-        self.assertIn(("X", "Delete"), hints)
         self.press("confirm")
         d = c.dialog_view()
         self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]),
                          ("Delete Sam and Sam's saves?", "Delete", "Cancel", "no"))
         self.press("confirm")  # Cancel
-        self.assertEqual((c.screen, c.confirm, self.sup.last("delete_profile")), ("profile", None, None))
+        self.assertEqual((c.screen, c.confirm, self.sup.last("delete_profile")), ("home", None, None))
         self.press("confirm", "left", "confirm")
         self.assertEqual(self.sup.last("delete_profile"), {"cmd": "delete_profile", "id": "p1"})
         c.on_sup(profiles_msg(ONE, reply=False))
@@ -487,8 +481,8 @@ class Delete(ProfileBase):
         self.press("confirm")
         c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        self.press("up", "right", "confirm", "confirm", "down", "confirm")
-        self.assertEqual((c.screen, c.pform_view()["deletable"]), ("profile", False))
+        self.press("up", "right", "confirm", "up", "up", "right")
+        self.assertFalse(c.pmenu_view()["deletable"])
 
     def test_a_refusal_is_said(self):
         c = self.edit()
@@ -496,7 +490,7 @@ class Delete(ProfileBase):
         self.press("confirm", "left", "confirm")
         c.on_sup({"reply_to": "delete_profile", "ok": False, "error": "last_profile"})
         self.assertEqual(c.toasts_said[-1], "The last profile can't be deleted.")
-        self.assertEqual(c.screen, "profile")
+        self.assertEqual(c.screen, "home")
 
 
 class Place(ProfileBase):
@@ -507,11 +501,11 @@ class Place(ProfileBase):
         self.press("confirm")  # Who's playing: Player 1
         self.press("right", "right")
         self.assertEqual(c.row_items()[c.row_index()][0], ("game", "b2"))
-        self.press("up", "right", "confirm", "right", "confirm", "confirm")
+        self.press("up", "right", "confirm", "right", "right", "confirm")
         self.switch_to(TWO, "p1")
         self.assertEqual(c.row_index(), 0, "Sam's own place: the start")
         self.press("right")
-        self.press("up", "right", "confirm", "left", "confirm", "confirm")
+        self.press("up", "right", "confirm", "right", "left", "confirm")
         self.switch_to(TWO, "default")
         self.assertEqual(c.row_items()[c.row_index()][0], ("game", "b2"), "Player 1's, back")
         self.advance(1)

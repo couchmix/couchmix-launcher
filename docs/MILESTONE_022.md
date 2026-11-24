@@ -165,7 +165,7 @@ in `manifest.json`. Instead:
     polling with push events), `itch_auth_cancel`, `itch_status`, and
     `itch_sign_out` over its existing JSON-lines socket.
   - Launcher draws a clean QR code + short verification URL + user code on the
-    TV (`Settings > Accounts > itch.io`, and reachable inline from Browse / Add
+    TV (`Profile > Linked accounts > itch.io`, and reachable inline from Browse / Add
     Game when unlinked).
   - Fallback for dev/Mac: standard OAuth PKCE redirect on `127.0.0.1` or pasting
     an API key in developer mode for automated/manual testing.

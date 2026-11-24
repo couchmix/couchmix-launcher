@@ -2697,13 +2697,22 @@ def menu_choose(ctx, kind, pid=None):
     opened = ctx.wait_launcher("profile_menu_open", t, timeout=2)
     if not opened:
         return None
+    if kind == "edit":
+        ctx.pad.tap("up")
+        ctx.pad.tap("up")
+        ctx.pad.tap("right")
+        return opened
     said = ctx.sup.call("profiles")
     ids = [p["id"] for p in said["profiles"]]
-    rows = ids + (["add"] if len(ids) < said.get("max", 8) else []) + ["edit"]
-    want = rows.index(pid if kind == "profile" else kind)
+    want = len(ids) if kind == "add" else ids.index(pid)
     at = ids.index(said["active"])
+    ctx.pad.tap("right")
+    if want < at and at >= 4:
+        ctx.pad.tap("up")
+        count = min(8, len(ids) + 1) - 4
+        at = at % 4 + (4 - count) // 2
     for _ in range(abs(want - at)):
-        ctx.pad.tap("down" if want > at else "up")
+        ctx.pad.tap("right" if want > at else "left")
         time.sleep(0.15)
     ctx.pad.tap("a")
     time.sleep(0.3)
@@ -2858,9 +2867,9 @@ def sc_profile_delete(ctx):
         t = time.monotonic()
         menu_choose(ctx, "edit")
         opened = ctx.wait_launcher("profile_form_open", t, timeout=2, id=bp.other, deletable=True)
-        ctx.pad.tap("up")  # Choose avatar
+        ctx.pad.tap("down")  # Avatar
         time.sleep(0.2)
-        ctx.pad.tap("right")  # Delete profile
+        ctx.pad.tap("down")  # Delete profile
         time.sleep(0.08)
         t = ctx.pad.tap("a")
         asked = ctx.wait_launcher("confirm_open", t, timeout=2, cmd="delete_profile")

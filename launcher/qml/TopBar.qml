@@ -228,6 +228,7 @@ Item {
                     }
                     Text {
                         objectName: "avatarInitial"
+                        textFormat: Text.PlainText
                         anchors.centerIn: parent
                         visible: !backend.header.art
                         text: backend.header.initial || ""
@@ -254,6 +255,7 @@ Item {
                 // Align the capitals with the icon. Descenders hang below the shared baseline.
                 y: Math.round((parent.height + capital.tightBoundingRect.height) / 2 - baselineOffset)
                 text: btn.title
+                textFormat: Text.PlainText
                 color: Theme.focusText
                 font.family: Theme.sans
                 font.weight: Theme.semibold
