@@ -71,6 +71,12 @@ RUNTIMES_PLACES = (
 ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
        "/etc/gai.conf", "/etc/vulkan")
 
+# Minimal host /etc entries exposed read-only ONLY to console-owned streaming
+# runtimes (couchmix-chiaki, couchmix-cloud) when streaming network is enabled.
+STREAM_ETC = ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl/certs")
+STREAMING_RUNTIMES = frozenset(("couchmix-chiaki", "couchmix-cloud"))
+STREAMING_NET_MODES = frozenset(("lan_stream", "cloud_stream"))
+
 # What Mesa needs to find the GPU from its render node (libdrm reads the
 # device's sysfs entry). Read-only.
 SYSFS = ("/sys/dev/char", "/sys/devices", "/sys/class/drm", "/sys/bus/platform")
@@ -200,7 +206,9 @@ def check_program(root, man, runtimes_dir=None):
                 raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't a regular file")
             if st.st_size <= 0:
                 raise manifest.Refused("bad_exec", f"the payload {man.payload} is empty")
-            if st.st_size > rt_spec["max_payload_bytes"]:
+            ad_spec = rt_spec["adapters"].get(man.adapter, {})
+            max_payload = ad_spec.get("max_payload_bytes", rt_spec["max_payload_bytes"])
+            if st.st_size > max_payload:
                 raise manifest.Refused("file_too_large", f"the payload {man.payload} exceeds the runtime cap")
         finally:
             os.close(pfd)
@@ -341,7 +349,8 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, network=False, require_shim=True, runtimes_dir=None):
+                 die_with_parent=True, cache_dir=None, network=False, stream_network=None,
+                 require_shim=True, runtimes_dir=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir)
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
@@ -358,7 +367,20 @@ class Jail:
         # The supervisor's jails outlive it, as the old runner did: the next
         # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
-        self.network = False if getattr(man, "is_builtin_runtime", False) else bool(network)
+        is_builtin = bool(getattr(man, "is_builtin_runtime", False))
+        man_rt = getattr(man, "runtime", None)
+        man_net_mode = getattr(man, "network_mode", "offline")
+        can_stream = (
+            is_builtin
+            and man_rt in STREAMING_RUNTIMES
+            and man_net_mode in STREAMING_NET_MODES
+        )
+        if stream_network is None:
+            self.stream_network = can_stream
+        else:
+            self.stream_network = bool(stream_network) and can_stream
+        self.network_mode = man_net_mode if self.stream_network else "offline"
+        self.network = False if is_builtin else bool(network)
         self.network_block_r = None
         self.network_block_w = None
         self.resolv_fd = None
@@ -484,18 +506,23 @@ class Jail:
     def argv(self, seccomp_fd, passwd_fd, group_fd, info_fd):
         rt = f"/run/user/{self.uid}"
         a = [self.bwrap,
-             "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
+             "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
              "--unshare-cgroup-try", "--disable-userns", "--assert-userns-disabled",
              "--hostname", "couchmix", "--clearenv",
              "--ro-bind", "/usr", "/usr",
              "--symlink", "usr/lib", "/lib", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin"]
+        if not self.stream_network:
+            a.insert(3, "--unshare-net")
         if self.die_with_parent:
             a.insert(1, "--die-with-parent")
         if os.path.isdir("/usr/lib64"):
             a += ["--symlink", "usr/lib64", "/lib64"]
         for p in ETC:
             a += ["--ro-bind-try", p, p]
-        if self.network:
+        if self.stream_network:
+            for p in STREAM_ETC:
+                a += ["--ro-bind-try", p, p]
+        elif self.network:
             a += ["--ro-bind-data", str(self.resolv_fd), "/etc/resolv.conf",
                   "--block-fd", str(self.network_block_r)]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",

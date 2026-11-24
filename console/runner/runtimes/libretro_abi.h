@@ -6,6 +6,11 @@
 /* ── Minimal libretro v1 ABI definitions (public domain / MIT libretro.h) ── */
 #define RETRO_API_VERSION 1
 #define RETRO_DEVICE_JOYPAD 1
+#define RETRO_DEVICE_ANALOG 5
+#define RETRO_DEVICE_INDEX_ANALOG_LEFT  0
+#define RETRO_DEVICE_INDEX_ANALOG_RIGHT 1
+#define RETRO_DEVICE_ID_ANALOG_X 0
+#define RETRO_DEVICE_ID_ANALOG_Y 1
 #define RETRO_DEVICE_ID_JOYPAD_B      0
 #define RETRO_DEVICE_ID_JOYPAD_Y      1
 #define RETRO_DEVICE_ID_JOYPAD_SELECT 2
@@ -23,21 +28,57 @@
 #define RETRO_DEVICE_ID_JOYPAD_L3    14
 #define RETRO_DEVICE_ID_JOYPAD_R3    15
 
-#define RETRO_MEMORY_SAVE_RAM 0
+#define RETRO_MEMORY_SAVE_RAM   0
+#define RETRO_MEMORY_SYSTEM_RAM 2
 
 #define RETRO_PIXEL_FORMAT_0RGB1555 0
 #define RETRO_PIXEL_FORMAT_XRGB8888 1
 #define RETRO_PIXEL_FORMAT_RGB565   2
 
-#define RETRO_ENVIRONMENT_SET_PIXEL_FORMAT   10
-#define RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY 9
-#define RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY 31
-#define RETRO_ENVIRONMENT_GET_CAN_DUPE        3
-#define RETRO_ENVIRONMENT_GET_VARIABLE       15
-#define RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE 17
-#define RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME 18
-#define RETRO_ENVIRONMENT_SET_GEOMETRY       37
-#define RETRO_ENVIRONMENT_GET_LOG_INTERFACE  27
+#define RETRO_ENVIRONMENT_SET_PIXEL_FORMAT          10
+#define RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY       9
+#define RETRO_ENVIRONMENT_SET_HW_RENDER             14
+#define RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY        31
+#define RETRO_ENVIRONMENT_GET_CAN_DUPE               3
+#define RETRO_ENVIRONMENT_GET_VARIABLE              15
+#define RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE       17
+#define RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME       18
+#define RETRO_ENVIRONMENT_SET_GEOMETRY              37
+#define RETRO_ENVIRONMENT_GET_LOG_INTERFACE         27
+#define RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER   56
+
+#define RETRO_HW_FRAME_BUFFER_VALID ((void *)-1)
+
+enum retro_hw_context_type {
+    RETRO_HW_CONTEXT_NONE             = 0,
+    RETRO_HW_CONTEXT_OPENGL           = 1,
+    RETRO_HW_CONTEXT_OPENGLES2        = 2,
+    RETRO_HW_CONTEXT_OPENGL_CORE      = 3,
+    RETRO_HW_CONTEXT_OPENGLES3        = 4,
+    RETRO_HW_CONTEXT_OPENGLES_VERSION = 5,
+    RETRO_HW_CONTEXT_VULKAN           = 6,
+    RETRO_HW_CONTEXT_DUMMY            = 0x7fffffff
+};
+
+typedef void (*retro_hw_context_reset_t)(void);
+typedef uintptr_t (*retro_hw_get_current_framebuffer_t)(void);
+typedef void (*retro_proc_address_t)(void);
+typedef retro_proc_address_t (*retro_hw_get_proc_address_t)(const char *sym);
+
+struct retro_hw_render_callback {
+    enum retro_hw_context_type context_type;
+    retro_hw_context_reset_t context_reset;
+    retro_hw_get_current_framebuffer_t get_current_framebuffer;
+    retro_hw_get_proc_address_t get_proc_address;
+    bool depth;
+    bool stencil;
+    bool bottom_left_origin;
+    unsigned version_major;
+    unsigned version_minor;
+    bool cache_context;
+    retro_hw_context_reset_t context_destroy;
+    bool debug_context;
+};
 
 struct retro_game_geometry {
     unsigned base_width;

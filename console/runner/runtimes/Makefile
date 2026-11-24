@@ -13,6 +13,8 @@ endif
 
 SDL2_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
 SDL2_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
+GLES2_CFLAGS := $(shell pkg-config --cflags glesv2 2>/dev/null)
+GLES2_LIBS := $(shell pkg-config --libs glesv2 2>/dev/null)
 WPE_CFLAGS := $(shell pkg-config --cflags wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 wayland-server 2>/dev/null)
 WPE_LIBS := $(shell pkg-config --libs wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 wayland-server 2>/dev/null)
 
@@ -25,10 +27,10 @@ $(error REQUIRE_FULL=1: missing pkg-config wpe-webkit-2.0 wpebackend-fdo-1.0 egl
 endif
 endif
 
-all: couchmix-tic80 couchmix-love couchmix-web couchmix-godot couchmix-ruffle couchmix-portmaster $(if $(SDL2_LIBS),couchmix-libretro,)
+all: couchmix-tic80 couchmix-love couchmix-web couchmix-godot couchmix-ruffle couchmix-portmaster couchmix-chiaki couchmix-cloud $(if $(SDL2_LIBS),couchmix-libretro,)
 
 couchmix-libretro: couchmix_libretro.c libretro_abi.h
-	$(CC) $(CFLAGS) $(SDL2_CFLAGS) $(LDFLAGS_ALIGN) -o $@ $< $(SDL2_LIBS) -ldl -lm
+	$(CC) $(CFLAGS) $(SDL2_CFLAGS) $(if $(GLES2_LIBS),-DHAVE_GLES2 $(GLES2_CFLAGS),) $(LDFLAGS_ALIGN) -o $@ $< $(SDL2_LIBS) $(if $(GLES2_LIBS),$(GLES2_LIBS),) -ldl -lm
 
 couchmix-tic80: couchmix_tic80.c
 	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
@@ -48,6 +50,12 @@ couchmix-ruffle: couchmix_ruffle.c
 couchmix-portmaster: couchmix_portmaster.c
 	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
 
+couchmix-chiaki: couchmix_chiaki.c
+	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
+
+couchmix-cloud: couchmix_cloud.c
+	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
+
 install: all
 	install -d $(DESTDIR)/usr/lib/couchmix/runtimes
 	install -m 755 couchmix-tic80 $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-tic80
@@ -56,11 +64,13 @@ install: all
 	install -m 755 couchmix-godot $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-godot
 	install -m 755 couchmix-ruffle $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-ruffle
 	install -m 755 couchmix-portmaster $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-portmaster
+	install -m 755 couchmix-chiaki $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-chiaki
+	install -m 755 couchmix-cloud $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-cloud
 	if [ -f couchmix-libretro ]; then \
 	  install -m 755 couchmix-libretro $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-libretro; \
 	fi
 
 clean:
-	rm -f couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-godot couchmix-ruffle couchmix-portmaster
+	rm -f couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-godot couchmix-ruffle couchmix-portmaster couchmix-chiaki couchmix-cloud
 
 .PHONY: all install clean
