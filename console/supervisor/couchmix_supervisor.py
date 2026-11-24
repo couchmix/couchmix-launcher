@@ -340,7 +340,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import dev_install, itch, store, validate  # noqa: E402
+from library import curation, dev_install, itch, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
@@ -3971,9 +3971,9 @@ def arg_parser():
                    help="itch.io OAuth application client_id")
     p.add_argument("--itch-allow-web", action="store_true",
                    help="enable Phase 2 HTML5 web uploads via couchmix-web")
-    p.add_argument("--itch-curation-index", default=os.environ.get("COUCHMIX_ITCH_CURATION_INDEX") or None,
+    p.add_argument("--itch-curation-index", default=os.environ.get("COUCHMIX_ITCH_CURATION_INDEX") or curation.BUNDLED_INDEX,
                    help="path to Ed25519-signed curation metadata JSON (Phase 2)")
-    p.add_argument("--itch-curation-pubkey", default=os.environ.get("COUCHMIX_ITCH_CURATION_PUBKEY") or None,
+    p.add_argument("--itch-curation-pubkey", default=os.environ.get("COUCHMIX_ITCH_CURATION_PUBKEY") or curation.PUBLIC_KEY,
                    help="base64-encoded 32-byte Ed25519 public key for --itch-curation-index")
     p.add_argument("--fetch-python", default=sys.executable or "python3")
     p.add_argument("--fetch-cpu-weight", type=int, default=20)

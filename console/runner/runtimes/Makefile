@@ -13,21 +13,21 @@ endif
 
 SDL2_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
 SDL2_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
-WPE_CFLAGS := $(shell pkg-config --cflags wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 2>/dev/null)
-WPE_LIBS := $(shell pkg-config --libs wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 2>/dev/null)
+WPE_CFLAGS := $(shell pkg-config --cflags wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 wayland-server 2>/dev/null)
+WPE_LIBS := $(shell pkg-config --libs wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 wayland-server 2>/dev/null)
 
 ifeq ($(REQUIRE_FULL),1)
 ifeq ($(strip $(SDL2_LIBS)),)
 $(error REQUIRE_FULL=1: missing pkg-config sdl2 (install libsdl2-dev))
 endif
 ifeq ($(strip $(WPE_LIBS)),)
-$(error REQUIRE_FULL=1: missing pkg-config wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2)
+$(error REQUIRE_FULL=1: missing pkg-config wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 wayland-server)
 endif
 endif
 
 all: couchmix-tic80 couchmix-love couchmix-web $(if $(SDL2_LIBS),couchmix-libretro,)
 
-couchmix-libretro: couchmix_libretro.c
+couchmix-libretro: couchmix_libretro.c libretro_abi.h
 	$(CC) $(CFLAGS) $(SDL2_CFLAGS) $(LDFLAGS_ALIGN) -o $@ $< $(SDL2_LIBS) -ldl -lm
 
 couchmix-tic80: couchmix_tic80.c

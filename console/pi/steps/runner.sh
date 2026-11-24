@@ -28,12 +28,12 @@ step_runner() {
     say "runner: built-in runtimes"
     local rstamp rbuild rpkgs
     rpkgs=$(pkg-config --modversion sdl2 wpe-webkit-2.0 wpebackend-fdo-1.0 2>/dev/null || true)
-    rstamp=$( (cat "$CONSOLE/runner/runtimes/Makefile" "$CONSOLE/runner/runtimes/"*.c 2>/dev/null; printf '%s\n' "$rpkgs") | sha256sum | cut -d' ' -f1)
+    rstamp=$( (cat "$CONSOLE/runner/runtimes/Makefile" "$CONSOLE/runner/runtimes/"*.c "$CONSOLE/runner/runtimes/"*.h 2>/dev/null; printf '%s\n' "$rpkgs") | sha256sum | cut -d' ' -f1)
     if [ -d /usr/lib/couchmix/runtimes ] && [ "$(cat "$CM/lib/couchmix-runtimes.stamp" 2>/dev/null)" = "$rstamp" ]; then
       echo "runtimes up to date"
     else
       rbuild=$(mktemp -d)
-      cp "$CONSOLE/runner/runtimes/Makefile" "$CONSOLE/runner/runtimes/"*.c "$rbuild/"
+      cp "$CONSOLE/runner/runtimes/Makefile" "$CONSOLE/runner/runtimes/"*.c "$CONSOLE/runner/runtimes/"*.h "$rbuild/"
       make -s -C "$rbuild" REQUIRE_FULL=1 all
       if live; then
         sudo install -d -m 755 /usr/lib/couchmix/runtimes /usr/lib/couchmix/runtimes/cores

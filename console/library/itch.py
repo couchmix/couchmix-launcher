@@ -28,7 +28,7 @@ import urllib.parse
 import urllib.request
 
 from library import fetch as fetch_mod
-from library import urls
+from library import curation, urls
 from runner import manifest as mf
 
 API_BASE_DEFAULT = "https://api.itch.io"
@@ -48,40 +48,6 @@ DEFAULT_PICKS = (
 # Metadata-only fallback for collection 8552871 when itch.io OAuth tokens lack
 # collection:view (or when browsing unlinked). Zero download URLs or binaries —
 # all uploads/downloads are fetched live per-user via GET /games/<id>/uploads.
-DEFAULT_COLLECTION_SEEDS = {
-    8552871: (
-        {"id": 1110109, "title": "Varooom 3D", "url": "https://gvaliente.itch.io/varooom-3d",
-         "short_text": "3D GBA homebrew racer", "min_price": 0,
-         "user": {"username": "gvaliente", "display_name": "GValiente"}},
-        {"id": 1025316, "title": "Goodboy Galaxy DEMO", "url": "https://goodboygalaxy.itch.io/goodboy-galaxy-demo",
-         "short_text": "Exploration platformer for GBA", "min_price": 0,
-         "user": {"username": "goodboygalaxy", "display_name": "Goodboy Galaxy"}},
-        {"id": 400060, "title": "Tobu Tobu Girl Deluxe", "url": "https://tangramgames.itch.io/tobu-tobu-girl-deluxe",
-         "short_text": "Arcade platformer for Game Boy Color", "min_price": 0,
-         "user": {"username": "tangramgames", "display_name": "Tangram Games"}},
-        {"id": 464254, "title": "Deadeus", "url": "https://izma.itch.io/deadeus",
-         "short_text": "Authentic Game Boy horror adventure", "min_price": 0,
-         "user": {"username": "izma", "display_name": "IZMA"}},
-        {"id": 809762, "title": "Böbl", "url": "https://morphcatgames.itch.io/bobl",
-         "short_text": "Bubble-floating NES metroidvania", "min_price": 0,
-         "user": {"username": "morphcatgames", "display_name": "Morphcat Games"}},
-        {"id": 702978, "title": "FROM BELOW", "url": "https://mhughson.itch.io/from-below",
-         "short_text": "NES falling-block puzzle game with a Kraken", "min_price": 0,
-         "user": {"username": "mhughson", "display_name": "Matt Hughson"}},
-        {"id": 756868, "title": "Bokdown (TIC-80 edition)", "url": "https://jf1x.itch.io/bokdown-tic80",
-         "short_text": "TIC-80 arcade action", "min_price": 0,
-         "user": {"username": "jf1x", "display_name": "jf1x"}},
-        {"id": 788977, "title": "Labyrinth of Legendary Loot", "url": "https://dominaxis-games.itch.io/labyrinth-of-legendary-loot",
-         "short_text": "Turn-based roguelike built in LÖVE", "min_price": 0,
-         "user": {"username": "dominaxis-games", "display_name": "Dominaxis Games"}},
-        {"id": 156522, "title": "cityglitch", "url": "https://mindfungus.itch.io/cityglitch",
-         "short_text": "Minimalist LÖVE adventure", "min_price": 0,
-         "user": {"username": "mindfungus", "display_name": "mindfungus"}},
-        {"id": 415749, "title": "Micro Mages", "url": "https://morphcatgames.itch.io/micromages",
-         "short_text": "4-player NES platformer (paid on itch.io)", "min_price": 999,
-         "user": {"username": "morphcatgames", "display_name": "Morphcat Games"}},
-    ),
-}
 COLLECTION_TTL_S = 15 * 60
 UPLOADS_TTL_S = 5 * 60
 OWNED_TTL_S = 2 * 60
@@ -203,7 +169,10 @@ def configured_picks():
 
 def seed_games_for_collection(collection_id):
     """Return metadata-only seed game dicts for a curated collection, if known."""
-    return [dict(g) for g in DEFAULT_COLLECTION_SEEDS.get(int(collection_id), ())]
+    if int(collection_id) != 8552871:
+        return []
+    with open(os.path.join(os.path.dirname(__file__), "itch-picks.json"), encoding="utf-8") as src:
+        return json.load(src)
 
 
 # ─── per-profile token store ──────────────────────────────────────────────
@@ -485,11 +454,15 @@ def classify_upload(upload, game=None, *, allow_web=False):
     return base
 
 
-def select_best_upload(uploads, game=None, *, allow_web=False):
+def select_best_upload(uploads, game=None, *, allow_web=False, curated=None):
     """Classify all uploads and return (best_playable_or_None, all_classified)."""
     classified = [classify_upload(u, game=game, allow_web=allow_web) for u in (uploads or [])]
     playable = [c for c in classified if c["playable"]]
     playable.sort(key=lambda c: (-c["priority"], -(c.get("upload_id") or 0)))
+    if curated:
+        for upload in playable:
+            if curation.entry_matches_upload(curated, adapter=upload["adapter"], filename=upload["filename"]):
+                return upload, classified
     return (playable[0] if playable else None), classified
 
 

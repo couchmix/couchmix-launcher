@@ -56,6 +56,7 @@ in replies, are the active profile's.
 
 import base64
 import collections
+import http.client
 import json
 import os
 import re
@@ -431,6 +432,13 @@ class Library:
             getattr(a, "itch_curation_index", None),
             getattr(a, "itch_curation_pubkey", None),
         )
+        self.published_index = None
+        if (getattr(a, "itch_curation_index", None) == curation.BUNDLED_INDEX
+                and getattr(a, "itch_curation_pubkey", None) == curation.PUBLIC_KEY):
+            self.published_index = curation.PublishedIndex(self.caches_root, curation.PUBLIC_KEY)
+            cached = self.published_index.cached()
+            if cached is not None:
+                self.itch_curation = cached
         self.itch_accounts = itch.AccountStore(self.accounts_root)
         self.itch_client = itch.ItchClient(
             client_id=getattr(a, "itch_client_id", None),
@@ -1290,6 +1298,13 @@ class Library:
 
         def work():
             try:
+                if self.published_index:
+                    try:
+                        refreshed = self.published_index.refresh()
+                        if refreshed is not None:
+                            self.itch_curation = refreshed
+                    except (OSError, ValueError, http.client.HTTPException) as exc:
+                        self.sup.events.write("curation_refresh_failed", error=str(exc))
                 owned_map = {}
                 if tok:
                     try:
@@ -1423,12 +1438,14 @@ class Library:
                 classified = []
                 if tok and purchase["can_download"]:
                     uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=force)
-                    best, classified = itch.select_best_upload(uploads, game=game, allow_web=allow_web)
+                    best, classified = itch.select_best_upload(
+                        uploads, game=game, allow_web=allow_web, curated=self.itch_curation.get(igid))
                 elif tok and not purchase["can_download"]:
                     # Paid & unowned: inspect metadata if visible, but never expose download permission
                     try:
                         uploads = self.itch_client.list_game_uploads(igid, token=tok, force=force)
-                        best, classified = itch.select_best_upload(uploads, game=game, allow_web=allow_web)
+                        best, classified = itch.select_best_upload(
+                            uploads, game=game, allow_web=allow_web, curated=self.itch_curation.get(igid))
                     except itch.ItchError:
                         pass
                 cpath = self._existing_itch_cover(igid)
@@ -1529,19 +1546,11 @@ class Library:
                                  f"Buy or claim this game on itch.io ({purchase['price_text']}) before downloading.")
 
         uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=True)
-        best, classified = itch.select_best_upload(uploads, game=game, allow_web=allow_web)
-        curated = self.itch_curation.get(int(igid)) or {}
-        chosen = None
+        curated = self.itch_curation.get(igid) or {}
+        best, classified = itch.select_best_upload(uploads, game=game, allow_web=allow_web, curated=curated)
+        chosen = best
         if upload_id is not None:
-            chosen = next((c for c in classified if c.get("upload_id") == int(upload_id) and c.get("playable")), None)
-        if chosen is None and curated and (curated.get("adapter") or curated.get("upload_match")):
-            chosen = next(
-                (c for c in classified if c.get("playable")
-                 and curation.entry_matches_upload(curated, adapter=c.get("adapter"), filename=c.get("filename"))),
-                None,
-            )
-        if chosen is None:
-            chosen = best
+            chosen = next((c for c in classified if c["upload_id"] == int(upload_id) and c["playable"]), best)
         if chosen is None:
             reason = next((c.get("reason") for c in classified if c.get("reason")), "Not supported on Couchmix.")
             raise itch.ItchError("unsupported_upload", reason)
@@ -1733,7 +1742,8 @@ class Library:
                     try:
                         dkey = self.itch_client.find_download_key(tok, igid)
                         uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=True)
-                        best, classified = itch.select_best_upload(uploads, allow_web=allow_web)
+                        best, classified = itch.select_best_upload(
+                            uploads, allow_web=allow_web, curated=self.itch_curation.get(igid))
                     except itch.ItchError:
                         failed += 1
                         continue

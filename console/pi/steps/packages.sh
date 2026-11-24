@@ -45,7 +45,7 @@ PKGS_CONSOLE=(
 # console-owned built-in runtime hosts (console/runner/runtimes/), and
 # native ARM64 TIC-80 (v1.4.1). The image builds them, then removes what
 # these brought in (image/customize.sh).
-PKGS_BUILD=(make gcc g++ cmake git libc6-dev pkg-config libsdl2-dev libegl-dev libgles-dev libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev)
+PKGS_BUILD=(make gcc g++ cmake git libc6-dev pkg-config libsdl2-dev libegl-dev libgles-dev libwayland-dev libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev)
 # The bench's: not in the image, where developer mode adds them.
 PKGS_BENCH=(evtest iperf3 python3-venv)
 # Board-specific packages for Radxa ROCK 5C (GPT partitioning tools for

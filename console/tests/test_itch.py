@@ -22,6 +22,7 @@ import unittest
 import urllib.parse
 import urllib.request
 import zipfile
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -639,6 +640,35 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
         self.assertTrue(r_out["ok"])
         self.assertFalse(lib.cmd_itch_status({})["linked"])
         self.assertIsNone(lib.check_installed(gba_id))
+
+    def test_published_catalog_and_offline_cache(self):
+        with open(curation.BUNDLED_INDEX, "rb") as src:
+            raw = src.read()
+        published = curation.PublishedIndex(self.tmp, curation.PUBLIC_KEY)
+        with patch.object(fetch, "build_opener") as opener:
+            opener.return_value.open.return_value = io.BytesIO(raw)
+            entries = published.refresh()
+            self.assertGreaterEqual(len(entries), 25)
+            seeds = itch.seed_games_for_collection(8552871)
+            self.assertTrue(set(entries).issubset({game["id"] for game in seeds}))
+            for entry in entries.values():
+                classified = itch.classify_upload({"filename": entry["upload_match"]})
+                self.assertEqual(classified["adapter"], entry["adapter"])
+            preferred = next(iter(entries.values()))
+            name = preferred["upload_match"]
+            uploads = [{"id": 1, "filename": name}, {"id": 2, "filename": "other.gba"}]
+            best, _ = itch.select_best_upload(uploads, curated=preferred)
+            self.assertEqual(best["filename"], name)
+            self.assertFalse(curation.entry_matches_upload(preferred, filename="old-" + name))
+            self.assertEqual(published.cached(), entries)
+            self.assertIsNone(published.refresh())
+            published.next_check = 0
+            doc = json.loads(raw)
+            doc["payload"]["games"].clear()
+            opener.return_value.open.return_value = io.BytesIO(json.dumps(doc).encode())
+            with self.assertRaises(curation.CurationError):
+                published.refresh()
+            self.assertEqual(published.cached(), entries)
 
     def test_curation_ed25519_verify_and_store_integration(self):
         seed = bytes(range(32))

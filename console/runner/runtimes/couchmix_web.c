@@ -2,12 +2,12 @@
  * couchmix-web: Phase 2 sandboxed ARM64 HTML5/WebGL runner (docs/MILESTONE_022.md).
  *
  * Architecture:
- *   1. Starts an in-jail loopback-only HTTP server on 127.0.0.1:<ephemeral>
+ *   1. Starts an in-jail loopback-only HTTP server on 127.0.0.1:18421
  *      serving /app/payload/ read-only with COOP/COEP/CSP headers, SIGPIPE
  *      protection (MSG_NOSIGNAL), socket timeouts, concurrent client threads,
  *      and percent-decoding + traversal/symlink refusal.
  *   2. Uses WPE WebKit (libwpewebkit-2.0 + wpebackend-fdo-1.0) rendering
- *      exported EGL frames onto a Couchmix-owned SDL2/EGL surface so
+ *      exported EGL or shared-memory frames onto a Couchmix-owned SDL2/EGL surface so
  *      couchmix-shim.so observes frames, cooperative pause, and PulseAudio fade.
  *   3. Bridges SDL2 GameController state from /dev/couchmix-pads into both:
  *        - W3C navigator.getGamepads() inside the udev-less bwrap jail, and
@@ -44,11 +44,13 @@
 #include <wpe/webkit.h>
 #include <wpe/fdo.h>
 #include <wpe/fdo-egl.h>
+#include <wayland-server.h>
 
 typedef struct {
     struct wpe_view_backend_exportable_fdo *exportable;
     struct wpe_fdo_egl_exported_image *pending_img;
     struct wpe_fdo_egl_exported_image *bound_img;
+    bool shm_frame;
     GLuint tex;
     GLuint prog;
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES;
@@ -60,6 +62,30 @@ static void on_export_egl_image(void *data, struct wpe_fdo_egl_exported_image *i
         wpe_view_backend_exportable_fdo_egl_dispatch_release_exported_image(st->exportable, st->pending_img);
     }
     st->pending_img = img;
+}
+
+/* WPE can export wl_shm frames on software and headless compositors. */
+static void on_export_shm(void *data, struct wpe_fdo_shm_exported_buffer *exported) {
+    WpeGlState *st = data;
+    struct wl_shm_buffer *buf = wpe_fdo_shm_exported_buffer_get_shm_buffer(exported);
+    int width = wl_shm_buffer_get_width(buf), height = wl_shm_buffer_get_height(buf);
+    int stride = wl_shm_buffer_get_stride(buf);
+    uint32_t format = wl_shm_buffer_get_format(buf);
+    if (width > 0 && height > 0 && (format == WL_SHM_FORMAT_ARGB8888 || format == WL_SHM_FORMAT_XRGB8888)) {
+        wl_shm_buffer_begin_access(buf);
+        glBindTexture(GL_TEXTURE_2D, st->tex);
+        const unsigned char *pixels = wl_shm_buffer_get_data(buf);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, width, height, 0, GL_BGRA_EXT,
+                     GL_UNSIGNED_BYTE, stride == width * 4 ? pixels : NULL);
+        if (stride != width * 4) {
+            for (int y = 0; y < height; y++)
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, width, 1, GL_BGRA_EXT,
+                                GL_UNSIGNED_BYTE, pixels + (size_t)y * stride);
+        }
+        wl_shm_buffer_end_access(buf);
+        st->shm_frame = true;
+    }
+    wpe_view_backend_exportable_fdo_egl_dispatch_release_shm_exported_buffer(st->exportable, exported);
 }
 
 static GLuint compile_shader(GLenum type, const char *src) {
@@ -415,16 +441,8 @@ static int start_loopback_server(uint16_t preferred_port, uint16_t *out_port) {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(preferred_port);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        if (preferred_port != 0 && errno == EADDRINUSE) {
-            addr.sin_port = 0;
-            if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-                close(fd);
-                return -1;
-            }
-        } else {
-            close(fd);
-            return -1;
-        }
+        close(fd);
+        return -1;
     }
     if (listen(fd, 32) != 0) {
         close(fd);
@@ -557,6 +575,7 @@ int main(int argc, char **argv) {
     SDL_GL_GetDrawableSize(win, &win_w, &win_h);
     static const struct wpe_view_backend_exportable_fdo_egl_client egl_client = {
         .export_fdo_egl_image = on_export_egl_image,
+        .export_shm_buffer = on_export_shm,
     };
     glst.exportable = wpe_view_backend_exportable_fdo_egl_create(&egl_client, &glst, (uint32_t)win_w, (uint32_t)win_h);
     struct wpe_view_backend *wpe_backend = wpe_view_backend_exportable_fdo_get_view_backend(glst.exportable);
@@ -619,6 +638,8 @@ int main(int argc, char **argv) {
         "user-content-manager", ucm,
         NULL));
     WebKitSettings *settings = webkit_web_view_get_settings(view);
+    wpe_view_backend_add_activity_state(wpe_backend, wpe_view_activity_state_visible |
+                                        wpe_view_activity_state_focused | wpe_view_activity_state_in_window);
     webkit_settings_set_enable_webgl(settings, TRUE);
     webkit_settings_set_enable_webaudio(settings, TRUE);
     webkit_settings_set_media_playback_requires_user_gesture(settings, FALSE);
@@ -800,7 +821,8 @@ int main(int argc, char **argv) {
         while (g_main_context_iteration(NULL, FALSE)) {}
         if (g_quit) break;
 
-        bool has_new_frame = false;
+        bool has_new_frame = glst.shm_frame;
+        glst.shm_frame = false;
         if (glst.pending_img && glst.glEGLImageTargetTexture2DOES) {
             if (glst.bound_img) {
                 wpe_view_backend_exportable_fdo_egl_dispatch_release_exported_image(glst.exportable, glst.bound_img);
@@ -815,7 +837,7 @@ int main(int argc, char **argv) {
 
         /* Only present when WebKit actually exported a new frame so a failed load
          * or dead web process never emits bogus frame heartbeats to the shim. */
-        if (has_new_frame && glst.bound_img) {
+        if (has_new_frame) {
             SDL_GL_GetDrawableSize(win, &win_w, &win_h);
             glViewport(0, 0, win_w, win_h);
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);

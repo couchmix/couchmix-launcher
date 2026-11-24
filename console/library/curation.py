@@ -9,10 +9,15 @@ Phase 2 HTML5 controller-to-key preset, local player count, and tested boards.
 """
 
 import base64
+import fnmatch
 import hashlib
 import json
 import os
+import tempfile
+import threading
 import time
+
+from library import fetch
 
 from runner import manifest as mf
 
@@ -20,6 +25,10 @@ INDEX_MAX_BYTES = 2 * 1024 * 1024
 INDEX_VERSION = 1
 VALID_BOARDS = frozenset(("pi5", "rock5c"))
 
+
+BUNDLED_INDEX = os.path.join(os.path.dirname(__file__), "itch-curation-v1.json")
+PUBLISHED_INDEX = "https://gist.githubusercontent.com/criccomini/9579a90c77a4da0af97e6184f4d859ee/raw/itch-curation-v1.json"
+PUBLIC_KEY = "mx4I00Q/0U33DDLTfh7B4z9xUFXiu3uBwuQbY434aD8="
 
 class CurationError(ValueError):
     def __init__(self, code, detail):
@@ -244,10 +253,9 @@ def entry_matches_upload(entry, *, adapter=None, filename=None):
         return False
     want_match = entry.get("upload_match")
     if want_match and filename:
-        import fnmatch
         fn = str(filename).lower()
         pat = str(want_match).lower()
-        if not (fnmatch.fnmatch(fn, pat) or pat in fn):
+        if not fnmatch.fnmatchcase(fn, pat):
             return False
     return True
 
@@ -272,3 +280,39 @@ def apply_curation(summary, entry, *, upload_filename=None):
     if entry.get("boards"):
         out["boards"] = list(entry["boards"])
     return out
+
+class PublishedIndex:
+    """Use the last verified local copy offline. Refresh only when browsing picks."""
+
+    def __init__(self, cache_dir, public_key):
+        self.path = os.path.join(cache_dir, "itch-curation-v1.json")
+        self.keys = [base64.b64decode(public_key, validate=True)]
+        self.next_check = 0
+        self.lock = threading.Lock()
+
+    def cached(self):
+        try:
+            with open(self.path, "rb") as src:
+                return verify_and_parse_index(src.read(INDEX_MAX_BYTES + 1), self.keys)
+        except (OSError, ValueError):
+            return None
+
+    def refresh(self):
+        with self.lock:
+            if time.monotonic() < self.next_check:
+                return None
+            self.next_check = time.monotonic() + 900
+            with fetch.build_opener([]).open(PUBLISHED_INDEX, timeout=4) as src:
+                raw = src.read(INDEX_MAX_BYTES + 1)
+            entries = verify_and_parse_index(raw, self.keys)
+            directory = os.path.dirname(self.path)
+            os.makedirs(directory, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=directory)
+            try:
+                with os.fdopen(fd, "wb") as dest:
+                    dest.write(raw)
+                os.replace(tmp, self.path)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            return entries

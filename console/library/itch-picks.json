@@ -1,0 +1,328 @@
+[
+  {
+    "id": 1110109,
+    "title": "Varooom 3D",
+    "url": "https://gvaliente.itch.io/varooom-3d",
+    "short_text": "3D GBA homebrew racer",
+    "min_price": 0,
+    "user": {
+      "username": "gvaliente",
+      "display_name": "GValiente"
+    }
+  },
+  {
+    "id": 1025316,
+    "title": "Goodboy Galaxy DEMO",
+    "url": "https://goodboygalaxy.itch.io/goodboy-galaxy-demo",
+    "short_text": "Exploration platformer for GBA",
+    "min_price": 0,
+    "user": {
+      "username": "goodboygalaxy",
+      "display_name": "Goodboy Galaxy"
+    }
+  },
+  {
+    "id": 400060,
+    "title": "Tobu Tobu Girl Deluxe",
+    "url": "https://tangramgames.itch.io/tobu-tobu-girl-deluxe",
+    "short_text": "Arcade platformer for Game Boy Color",
+    "min_price": 0,
+    "user": {
+      "username": "tangramgames",
+      "display_name": "Tangram Games"
+    }
+  },
+  {
+    "id": 464254,
+    "title": "Deadeus",
+    "url": "https://izma.itch.io/deadeus",
+    "short_text": "Authentic Game Boy horror adventure",
+    "min_price": 0,
+    "user": {
+      "username": "izma",
+      "display_name": "IZMA"
+    }
+  },
+  {
+    "id": 809762,
+    "title": "Böbl",
+    "url": "https://morphcatgames.itch.io/bobl",
+    "short_text": "Bubble-floating NES metroidvania",
+    "min_price": 0,
+    "user": {
+      "username": "morphcatgames",
+      "display_name": "Morphcat Games"
+    }
+  },
+  {
+    "id": 702978,
+    "title": "FROM BELOW",
+    "url": "https://mhughson.itch.io/from-below",
+    "short_text": "NES falling-block puzzle game with a Kraken",
+    "min_price": 0,
+    "user": {
+      "username": "mhughson",
+      "display_name": "Matt Hughson"
+    }
+  },
+  {
+    "id": 756868,
+    "title": "Bokdown (TIC-80 edition)",
+    "url": "https://jf1x.itch.io/bokdown-tic80",
+    "short_text": "TIC-80 arcade action",
+    "min_price": 0,
+    "user": {
+      "username": "jf1x",
+      "display_name": "jf1x"
+    }
+  },
+  {
+    "id": 788977,
+    "title": "Labyrinth of Legendary Loot",
+    "url": "https://dominaxis-games.itch.io/labyrinth-of-legendary-loot",
+    "short_text": "Turn-based roguelike built in LÖVE",
+    "min_price": 0,
+    "user": {
+      "username": "dominaxis-games",
+      "display_name": "Dominaxis Games"
+    }
+  },
+  {
+    "id": 156522,
+    "title": "cityglitch",
+    "url": "https://mindfungus.itch.io/cityglitch",
+    "short_text": "Minimalist LÖVE adventure",
+    "min_price": 0,
+    "user": {
+      "username": "mindfungus",
+      "display_name": "mindfungus"
+    }
+  },
+  {
+    "id": 415749,
+    "title": "Micro Mages",
+    "url": "https://morphcatgames.itch.io/micromages",
+    "short_text": "4-player NES platformer (paid on itch.io)",
+    "min_price": 999,
+    "user": {
+      "username": "morphcatgames",
+      "display_name": "Morphcat Games"
+    }
+  },
+  {
+    "id": 2661299,
+    "url": "https://playinstinct.itch.io/capybara-village",
+    "title": "Capybara Village",
+    "user": {
+      "display_name": "playinstinct"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 1548077,
+    "url": "https://gumpyfunction.itch.io/super-jacked-up-tomato-face-johnson",
+    "title": "Super Jacked Up Tomato Face Johnson",
+    "user": {
+      "display_name": "Gumpy Function"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 4071829,
+    "url": "https://allalonegamez.itch.io/a-20-second-metroidvania",
+    "title": "A 20 Second Metroidvania",
+    "user": {
+      "display_name": "allalonegamez"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 3207171,
+    "url": "https://michirin.itch.io/akumanor-gaiden-dx",
+    "title": "Akumanor Gaiden DX",
+    "user": {
+      "display_name": "Michirin"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 2457225,
+    "url": "https://rubenretro.itch.io/pazaak-battles",
+    "title": "The Pazaak Battles",
+    "user": {
+      "display_name": "Rubenretro"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 2391081,
+    "url": "https://zenzoa.itch.io/piropa",
+    "title": "Piropa",
+    "user": {
+      "display_name": "sg"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 3544402,
+    "url": "https://shikisketch.itch.io/uma-musume-delish-derby",
+    "title": "Uma Musume Delish Derby",
+    "user": {
+      "display_name": "shiki"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 2085278,
+    "url": "https://astoryinpieces.itch.io/battledeckersgb",
+    "title": "Cyber Dreamscape Battle-Deckers 2199",
+    "user": {
+      "display_name": "astoryinpieces"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 730201,
+    "url": "https://gabeswarr.itch.io/rainy-day",
+    "title": "Life In The Analog Age: Rainy Day",
+    "user": {
+      "display_name": "Gabe Swarr"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 464572,
+    "url": "https://taylormccue.itch.io/do-i-pass",
+    "title": "Do I Pass?",
+    "user": {
+      "display_name": "Taylor McCue"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 818797,
+    "url": "https://evandahm.itch.io/usurper-ghoul",
+    "title": "USURPER GHOUL",
+    "user": {
+      "display_name": "evandahm"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 3849303,
+    "url": "https://allalonegamez.itch.io/zoryad",
+    "title": "Zoryad",
+    "user": {
+      "display_name": "allalonegamez"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 2262656,
+    "url": "https://gortyncode.itch.io/chantey-prologue",
+    "title": "Chantey - DEMO",
+    "user": {
+      "display_name": "Gortyn Code"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 4271817,
+    "url": "https://walfie.itch.io/walfies-nonograms",
+    "title": "Walfie's Nonograms",
+    "user": {
+      "display_name": "walfie"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 2066393,
+    "url": "https://kblm-studio.itch.io/fnaf-gameboy",
+    "title": "Five Nights at Freddy's GAMEBOY",
+    "user": {
+      "display_name": "KBLM Studio"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 1740229,
+    "url": "https://horatiunyc.itch.io/cargo",
+    "title": "Cargo",
+    "user": {
+      "display_name": "Horatiu.nyc"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 1215614,
+    "url": "https://alliemackie.itch.io/hauntsfield",
+    "title": "Hauntsfield",
+    "user": {
+      "display_name": "AllieMackie"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 752561,
+    "url": "https://grafxkid.itch.io/robbys-day-out",
+    "title": "Robby's Day Out",
+    "user": {
+      "display_name": "GrafxKid"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 2989721,
+    "url": "https://polyducks.itch.io/graveyard-oracle",
+    "title": "Graveyard Oracle",
+    "user": {
+      "display_name": "Polyducks"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 1193123,
+    "url": "https://eishiya.itch.io/dawn-will-come",
+    "title": "Dawn Will Come",
+    "user": {
+      "display_name": "eishiya"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 2699426,
+    "url": "https://electrictiti.itch.io/gb-dash",
+    "title": "GB Dash",
+    "user": {
+      "display_name": "TiTi"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 3842387,
+    "url": "https://benjelter.itch.io/ormblok",
+    "title": "OrmBlok",
+    "user": {
+      "display_name": "BenJelter"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 1717594,
+    "url": "https://wombok.itch.io/children-of-the-flower",
+    "title": "Children of the Flower",
+    "user": {
+      "display_name": "wombok"
+    },
+    "min_price": 0
+  },
+  {
+    "id": 1818931,
+    "url": "https://nickyflowers.itch.io/you-are-a-skeleton-and-that-is-a-problem",
+    "title": "You Are a Skeleton & That Is a Problem (for Game Boy)",
+    "user": {
+      "display_name": "Nicky Flowers"
+    },
+    "min_price": 0
+  }
+]

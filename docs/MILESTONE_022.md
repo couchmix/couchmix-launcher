@@ -424,6 +424,11 @@ console illusion intact.
   - `couchmix-love` (`/usr/bin/love-11.5`),
   - `couchmix-web` (WPE WebKit `2.48.3-1` + `wpebackend-fdo-1.0` `1.16.0-1` + in-jail loopback COOP/COEP HTTP server with `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` inside Couchmix's outer `bwrap` jail).
 
+- The controller-driven launcher test checks the two rendered QR matrices, navigates the game page, and observes the automatic install request after a simulated purchase. Run `python3 -m unittest tests.test_itch_screens` from `launcher/` with PySide6 installed. The eight 1920×1080 captures are in `docs/design/shots/itch/`.
+- Run `python3 console/runner/tests/acceptance/run.py libretro` for the virtual pad, frame pacing, and two-launch SRAM fixture. Run the same command with `web` under a Wayland compositor with EGL for the two-launch localStorage, key release, and web process termination checks. Both fixtures passed on the ROCK 5C using temporary saves. The web fixture used a headless labwc output.
+- The built-in Picks fallback contains 34 games. The first signed index matches 25 creator-listed Game Boy uploads by filename and adapter. Each entry records whether the individual upload has passed console testing. Unknown player counts are null and untested boards are omitted. [Published curation index](https://gist.github.com/criccomini/9579a90c77a4da0af97e6184f4d859ee)
+- The console verifies the bundled index at startup and refreshes it over HTTPS when Picks opens. A failed refresh preserves the last verified copy. The release signing seed is kept outside the repository. A custom index path and public key continue to select a local index.
+
 ---
 
 ## Success criteria
