@@ -15,6 +15,7 @@ Item {
     // changes (Qt reads /etc/localtime afresh), not at the next minute.
     readonly property string zone: backend.header.zone || ""
     readonly property real u: root.u
+    readonly property real dividerGap: 48 * u
 
     readonly property real navRight: x + libraryButton.x + libraryButton.width
     readonly property real clockLeft: x + rightGroup.x
@@ -66,16 +67,24 @@ Item {
         font.weight: Theme.medium
         font.pixelSize: 38 * bar.u
         TextMetrics { id: headingMetrics; font: pageHeading.font; text: pageHeading.text }
+        readonly property real naturalInkWidth: headingMetrics.tightBoundingRect.width
+        property real inkWidth: naturalInkWidth
+        Behavior on inkWidth {
+            enabled: pageHeading.visible && pageHeading.inkWidth > 0
+            NavSlide {}
+        }
+        // Keep the left ink edge fixed as the title and its neighbors resize together.
+        transform: Scale {
+            origin.x: headingMetrics.tightBoundingRect.x
+            xScale: pageHeading.naturalInkWidth > 0 ? pageHeading.inkWidth / pageHeading.naturalInkWidth : 1
+        }
     }
 
     Rectangle {
         id: divider
         objectName: "headerDivider"
         visible: pageHeading.visible
-        // Split the visible space, including the grid's transparent inset when collapsed.
-        readonly property real libraryEdge: libraryButton.x + (56 * bar.u - libraryButton.iconInk)
-                                            / 2 * (1 - libraryButton.expansion)
-        x: Math.round((headingMetrics.tightBoundingRect.width + libraryEdge - width) / 2)
+        x: pageHeading.inkWidth + bar.dividerGap
         anchors.verticalCenter: parent.verticalCenter
         width: 2 * bar.u
         height: 39 * bar.u
@@ -87,7 +96,9 @@ Item {
         id: libraryButton
         objectName: "library"
         visible: bar.buttons && bar.step === ""
-        x: divider.visible ? 202 * bar.u : 0
+        // Measure to the visible grid when collapsed and the pill edge when expanded.
+        x: divider.visible ? divider.x + divider.width + bar.dividerGap
+                             - (56 * bar.u - iconInk) / 2 * (1 - expansion) : 0
         on: bar.focused === "library"
         title: "Library"
         path: Theme.icons.all

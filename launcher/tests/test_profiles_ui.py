@@ -192,6 +192,31 @@ class Profiles(Driver, unittest.TestCase):
                 self.assertAlmostEqual(right - max(xs) - 1, 20, delta=3)
         self.assertLessEqual(max(baselines) - min(baselines), 0.01)
 
+    def test_header_divider_tracks_the_title_during_a_pane_change(self):
+        self.ready(ONE)
+        self.tap("up")
+        self.tap("right")
+        self.draw()
+        heading = self.item("pageHeading")
+        divider = self.item("headerDivider")
+        library = self.item("library")
+        initial_width = heading.property("inkWidth")
+        self.tap("a")
+        self.assertEqual(heading.property("text"), "Profile")
+        target = heading.property("naturalInkWidth")
+        self.assertTrue(self.pump(lambda: target < heading.property("inkWidth") < initial_width))
+
+        def check_gaps():
+            left, _, right, _ = self.box(divider)
+            title_end = self.item("topBar").x() + heading.property("inkWidth")
+            grid_start = self.box(library)[0] + (library.width() - library.property("iconInk")) / 2
+            self.assertAlmostEqual(left - title_end, 48, delta=0.1)
+            self.assertAlmostEqual(grid_start - right, 48, delta=0.1)
+
+        check_gaps()
+        self.assertTrue(self.pump(lambda: heading.property("inkWidth") == target))
+        check_gaps()
+
     def test_glass_follows_selected_pane_through_a_quick_reversal(self):
         self.ready()
         glass = self.item("mainPaneGlass")
