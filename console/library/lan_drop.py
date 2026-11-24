@@ -19,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import tempfile
 import threading
@@ -31,6 +32,7 @@ from library import identify
 RESERVED_PORTS = frozenset((22, 2222, 3773, 8188, 13305))
 DEFAULT_MAX_UPLOAD_BYTES = 1 << 30  # 1 GiB
 DEFAULT_IDLE_TIMEOUT_S = 900.0      # 15 minutes
+DEFAULT_SOCKET_TIMEOUT_S = 30
 STREAM_CHUNK = 64 * 1024
 MAX_PART_HEADER_BYTES = 16 * 1024
 MAX_FILENAME_BYTES = 200
@@ -793,6 +795,8 @@ class LanDropServer:
         target_name=None,
         port_title=None,
         required_files=None,
+        present_files=None,
+        missing_files=None,
         byod_instructions="",
     ):
         self.staging_dir = staging_dir
@@ -812,18 +816,21 @@ class LanDropServer:
 
         self._lock = threading.RLock()
         self._active = False
+        self._stopping = False
         self._httpd = None
         self._server_thread = None
         self._watchdog_thread = None
         self._stop_event = threading.Event()
+        self._stopped_event = threading.Event()
+        self._stopped_event.set()
         self._token = None
         self._port = None
         self._url = None
         self._last_activity = 0.0
         self._drops = []
         self._byod_staged = []
-        self._byod_present = []
-        self._byod_missing = list(self.required_files)
+        self._byod_present = list(present_files) if present_files is not None else []
+        self._byod_missing = list(missing_files) if missing_files is not None else list(self.required_files)
 
     @property
     def active(self):
@@ -865,7 +872,9 @@ class LanDropServer:
                 os.makedirs(self.staging_dir, exist_ok=True)
 
             self._token = secrets.token_urlsafe(16)
+            self._stopping = False
             self._stop_event.clear()
+            self._stopped_event.clear()
             handler_cls = self._make_handler()
 
             httpd = None
@@ -919,7 +928,7 @@ class LanDropServer:
     def _watchdog(self):
         while not self._stop_event.is_set():
             with self._lock:
-                if not self._active:
+                if not self._active or self._stopping:
                     return
                 elapsed = time.monotonic() - self._last_activity
                 remaining = self.idle_timeout_s - elapsed
@@ -934,31 +943,48 @@ class LanDropServer:
 
     def stop(self):
         """Stop the server cleanly. Idempotent and safe from any thread."""
+        wait_ev = None
         with self._lock:
-            if not self._active and self._httpd is None:
+            if not self._active and self._httpd is None and not self._stopping:
                 return self.status()
-            self._active = False
-            self._stop_event.set()
-            httpd = self._httpd
-            srv_thread = self._server_thread
-            self._httpd = None
-            self._server_thread = None
-            self._url = None
-            self._port = None
+            if self._stopping:
+                wait_ev = self._stopped_event
+            else:
+                self._stopping = True
+                self._stop_event.set()
+                httpd = self._httpd
+                srv_thread = self._server_thread
+                staging_to_clean = self.staging_dir
+                self._httpd = None
+                self._server_thread = None
 
-        if httpd is not None:
-            try:
-                httpd.shutdown()
-            except OSError:
-                pass
-            try:
-                httpd.server_close()
-            except OSError:
-                pass
-        if srv_thread is not None and srv_thread is not threading.current_thread():
-            srv_thread.join(timeout=2.0)
+        if wait_ev is not None:
+            wait_ev.wait(timeout=3.0)
+            return self.status()
 
-        st = self.status()
+        try:
+            if httpd is not None:
+                try:
+                    httpd.shutdown()
+                except OSError:
+                    pass
+                try:
+                    httpd.server_close()
+                except OSError:
+                    pass
+            if srv_thread is not None and srv_thread is not threading.current_thread():
+                srv_thread.join(timeout=2.0)
+            if staging_to_clean:
+                shutil.rmtree(staging_to_clean, ignore_errors=True)
+        finally:
+            with self._lock:
+                self._active = False
+                self._stopping = False
+                self._url = None
+                self._port = None
+                st = self.status()
+            self._stopped_event.set()
+
         self._notify_change(st)
         return st
 
@@ -972,6 +998,8 @@ class LanDropServer:
                 "target_game_id": self.target_game_id,
                 "target_name": self.target_name,
                 "required_files": list(self.required_files),
+                "present_files": list(self._byod_present),
+                "missing_files": list(self._byod_missing),
                 "byod_instructions": self.byod_instructions,
                 "drops": [_public_drop(d) for d in self._drops],
             }
@@ -986,7 +1014,7 @@ class LanDropServer:
     def _verify_token(self, provided):
         with self._lock:
             expected = self._token
-            active = self._active
+            active = self._active and not self._stopping
         if not active or not expected or not isinstance(provided, str):
             return False
         return secrets.compare_digest(provided, expected)
@@ -998,22 +1026,37 @@ class LanDropServer:
         if self.target_game_id is not None:
             staged_paths = [dest for _, dest, _, _ in staged_items]
             with self._lock:
-                self._byod_staged.extend(staged_paths)
-                all_staged = list(self._byod_staged)
-            check = _check_byod_required(all_staged, self.required_files, self.staging_dir)
+                candidate_staged = list(self._byod_staged) + staged_paths
+            check = _check_byod_required(candidate_staged, self.required_files, self.staging_dir)
             cb_error = None
             cb_res = None
             if self.on_byod_drop is not None:
                 try:
                     cb_res = self.on_byod_drop(self.target_game_id, staged_paths)
-                    if isinstance(cb_res, dict) and "missing" in cb_res:
-                        check = {
-                            "ready": bool(cb_res.get("ready", len(cb_res["missing"]) == 0)),
-                            "present": list(cb_res.get("present", check["present"])),
-                            "missing": list(cb_res["missing"]),
-                        }
+                    if isinstance(cb_res, dict):
+                        if cb_res.get("ok") is False:
+                            cb_error = str(cb_res.get("detail") or cb_res.get("error") or "Failed to install PortMaster data")
+                        elif "missing" in cb_res or "missing_files" in cb_res:
+                            cb_missing = cb_res["missing"] if "missing" in cb_res else cb_res["missing_files"]
+                            cb_present = (
+                                cb_res["present"] if "present" in cb_res
+                                else cb_res.get("present_files", check["present"])
+                            )
+                            check = {
+                                "ready": bool(cb_res.get("ready", len(cb_missing) == 0)),
+                                "present": list(cb_present),
+                                "missing": list(cb_missing),
+                            }
                 except Exception as e:  # noqa: BLE001
                     cb_error = str(e)
+
+            if cb_error is not None:
+                with self._lock:
+                    check = {
+                        "ready": len(self._byod_missing) == 0 if self.required_files else False,
+                        "present": list(self._byod_present),
+                        "missing": list(self._byod_missing),
+                    }
 
             batch = []
             for filename, dest, size, sha256 in staged_items:
@@ -1038,8 +1081,10 @@ class LanDropServer:
 
             with self._lock:
                 self._drops.extend(batch)
-                self._byod_present = list(check["present"])
-                self._byod_missing = list(check["missing"])
+                if cb_error is None:
+                    self._byod_staged.extend(staged_paths)
+                    self._byod_present = list(check["present"])
+                    self._byod_missing = list(check["missing"])
                 st = self.status()
             self._notify_change(st)
             pub_batch = [_public_drop(d) for d in batch]
@@ -1115,6 +1160,11 @@ class LanDropServer:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = DEFAULT_SOCKET_TIMEOUT_S
+
+            def setup(self):
+                self.request.settimeout(self.timeout)
+                super().setup()
 
             def log_message(self, fmt, *args):
                 # Never log paths or tokens to stderr/stdout.
@@ -1240,6 +1290,11 @@ class LanDropServer:
                         )
                 except UploadError as e:
                     return self._send_json(e.status, {"ok": False, "error": e.code, "detail": e.detail})
+                except (socket.timeout, TimeoutError):
+                    try:
+                        return self._send_json(408, {"ok": False, "error": "timeout", "detail": "Upload timed out"})
+                    except OSError:
+                        return
                 except OSError as e:
                     return self._send_json(500, {"ok": False, "error": "io_error", "detail": str(e)})
 

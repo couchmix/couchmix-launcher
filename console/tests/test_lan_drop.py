@@ -382,6 +382,24 @@ class IdentifyTests(unittest.TestCase):
         self.assertEqual(swf_z["adapter"], "ruffle-swf")
         self.assertTrue(swf_z["wrapped_zip"])
 
+        # Compound .cmx.zip (valid and invalid nested .cmx)
+        cmx_inner = _make_cmx(name="Couch Dash", creator="Indie Devs", players=4)
+        cmx_z = identify.identify_file(self._write("dash.cmx.zip", _zip_bytes({"dash.cmx": cmx_inner})))
+        self.assertTrue(cmx_z["supported"])
+        self.assertEqual(cmx_z["runtime"], "couchmix-1")
+        self.assertIsNone(cmx_z["adapter"])
+        self.assertEqual(cmx_z["label"], "Cartridge")
+        self.assertEqual(cmx_z["title"], "Couch Dash")
+        self.assertEqual(cmx_z["creator"], "Indie Devs")
+        self.assertEqual(cmx_z["players"], 4)
+        self.assertTrue(cmx_z["wrapped_zip"])
+
+        bad_cmx_inner = _zip_bytes({"readme.txt": b"missing manifest"})
+        bad_cmx_z = identify.identify_file(self._write("bad.cmx.zip", _zip_bytes({"bad.cmx": bad_cmx_inner})))
+        self.assertFalse(bad_cmx_z["supported"])
+        self.assertTrue(bad_cmx_z["wrapped_zip"])
+        self.assertIn("manifest.json", bad_cmx_z["reason"])
+
     def test_unsupported_formats_rejected(self):
         exe = identify.identify_file(self._write("setup.exe", b"MZ\x90\x00" + b"\x00" * 64))
         self.assertFalse(exe["supported"])
@@ -468,6 +486,10 @@ class LanDropServerTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(srv.active)
         self.assertIsNone(srv.status()["url"])
+        # Staging dir is cleaned up on idle-watchdog stop
+        self.assertFalse(os.path.exists(self.staging))
+        # Handler enforces socket timeout (30s)
+        self.assertEqual(srv._make_handler().timeout, 30)
         # stop() is idempotent
         self.assertFalse(srv.stop()["active"])
 
@@ -661,6 +683,11 @@ class LanDropServerTests(unittest.TestCase):
         self.assertIn("Celeste.exe", page)
         self.assertIn("Content/Graphics/Atlases/Gameplay.meta", page)
 
+        # Initial status() includes present_files and missing_files
+        st0 = srv.status()
+        self.assertEqual(st0["present_files"], [])
+        self.assertEqual(st0["missing_files"], ["Celeste.exe", "Content/Graphics/Atlases/Gameplay.meta"])
+
         # First upload: single file Celeste.exe -> partial (still missing Gameplay.meta)
         st1, _h, raw1 = _http_request(
             srv.port,
@@ -676,6 +703,9 @@ class LanDropServerTests(unittest.TestCase):
         self.assertEqual(res1["missing_files"], ["Content/Graphics/Atlases/Gameplay.meta"])
         self.assertEqual(len(byod_calls), 1)
         self.assertEqual(byod_calls[0][0], "pm-celeste-1234")
+        st_mid = srv.status()
+        self.assertEqual(st_mid["present_files"], ["Celeste.exe"])
+        self.assertEqual(st_mid["missing_files"], ["Content/Graphics/Atlases/Gameplay.meta"])
 
         # Second upload: .zip bundle containing the missing nested file -> ready=True!
         bundle = _zip_bytes({"Content/Graphics/Atlases/Gameplay.meta": b"META_BYTES"})
@@ -695,11 +725,38 @@ class LanDropServerTests(unittest.TestCase):
         self.assertEqual(res2["missing_files"], [])
         self.assertEqual(len(byod_calls), 2)
 
-        # Verify server status() reflects targeted BYOD metadata
+        # Verify server status() reflects targeted BYOD metadata and updated present/missing lists
         st = srv.status()
         self.assertEqual(st["target_game_id"], "pm-celeste-1234")
         self.assertEqual(st["target_name"], "Celeste <BYOD>")
+        self.assertEqual(st["present_files"], ["Celeste.exe", "Content/Graphics/Atlases/Gameplay.meta"])
+        self.assertEqual(st["missing_files"], [])
         self.assertEqual(len(st["drops"]), 2)
+
+    def test_byod_rejected_drop_does_not_mark_missing_file_present(self):
+        def failing_byod(_gid, _paths):
+            raise RuntimeError("refused protected file")
+
+        srv = self._start_server(
+            target_game_id="pm-balatro",
+            target_name="Balatro",
+            required_files=["gamedata/Balatro.exe"],
+            on_byod_drop=failing_byod,
+        )
+        st_code, _h, raw = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/upload",
+            body=b"BAD",
+            headers={"X-Filename": "Balatro.exe"},
+        )
+        self.assertEqual(st_code, 200, raw)
+        body = json.loads(raw)
+        self.assertFalse(body["ok"])
+        self.assertIn("refused protected file", body["error"])
+        st = srv.status()
+        self.assertEqual(st["present_files"], [])
+        self.assertEqual(st["missing_files"], ["gamedata/Balatro.exe"])
 
 
 if __name__ == "__main__":

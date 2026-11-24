@@ -1184,10 +1184,14 @@ class Fetch:
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
         # Bind itch.io and catalog installation to the selected upload's adapter:
-        # only an explicit couchmix-1 (.cmx) upload enters native cartridge validation,
-        # so an HTML5 or PortMaster archive is never misrouted and bounded ZIP caps
-        # always run before ZipFile inspection.
-        if self.is_wrapped_job and self.source.get("adapter") != "couchmix-1":
+        # only an explicit direct couchmix-1 (.cmx) upload enters native cartridge
+        # validation directly; wrapped .cmx.zip and other formats enter _wrap_payload()
+        # so bounded ZIP caps always run before ZipFile inspection.
+        is_direct_cmx = (
+            self.source.get("adapter") in ("couchmix-1", "cmx")
+            and not str(self.source.get("filename") or "").lower().endswith(".zip")
+        )
+        if self.is_wrapped_job and not is_direct_cmx:
             res = self._wrap_payload(size, sha, hashed + size, to_check)
             extra = {}
             if "byod_missing" in res:
@@ -1339,6 +1343,19 @@ def wrap_local_payload(
         ".swf": ("couchmix-ruffle", "ruffle-swf"),
         ".pck": ("couchmix-godot", "godot-4"),
     }
+    adapter_direct_map = {
+        "libretro-gba": (".gba", "couchmix-libretro"),
+        "libretro-gbc": (".gbc", "couchmix-libretro"),
+        "libretro-gb": (".gb", "couchmix-libretro"),
+        "libretro-nes": (".nes", "couchmix-libretro"),
+        "libretro-snes": (".sfc", "couchmix-libretro"),
+        "libretro-genesis": (".md", "couchmix-libretro"),
+        "tic80": (".tic", "couchmix-tic80"),
+        "love": (".love", "couchmix-love"),
+        "ruffle-swf": (".swf", "couchmix-ruffle"),
+        "godot-3": (".pck", "couchmix-godot"),
+        "godot-4": (".pck", "couchmix-godot"),
+    }
 
     def check_dest_space(need_bytes):
         if reserve_bytes > 0:
@@ -1421,12 +1438,35 @@ def wrap_local_payload(
         return out
 
     try:
-        # Case 1: direct non-zip file (ROM, .tic, .love, .swf, .pck)
+        # Case 1: direct non-zip file (ROM, .tic, .love, .swf, .pck), including
+        # magic-sniffed extensionless drops when wanted_adapter is provided.
         direct_match = next(((ext, rt, ad) for ext, (rt, ad) in ext_map.items() if low.endswith(ext)), None)
+        if (
+            direct_match is None
+            and wanted_adapter in adapter_direct_map
+            and not low.endswith(".zip")
+            and not godot_extract
+        ):
+            with open(src_path, "rb") as _hf:
+                _magic = _hf.read(4)
+            if _magic != b"PK\x03\x04" or wanted_adapter == "love":
+                _ext, _rt = adapter_direct_map[wanted_adapter]
+                direct_match = (_ext, _rt, wanted_adapter)
         if direct_match is not None:
             ext, runtime, adapter = direct_match
-            if ext == ".md" and _MD_DOC_NAME_RE.search(low):
-                raise Fail("invalid_cart", "Markdown documentation file is not a Sega Genesis ROM", reason="bad_exec")
+            if ext == ".md":
+                if low.endswith(".md") and _MD_DOC_NAME_RE.search(low):
+                    raise Fail("invalid_cart", "Markdown documentation file is not a Sega Genesis ROM", reason="bad_exec")
+                if not low.endswith(".md"):
+                    with open(src_path, "rb") as f:
+                        head = f.read(0x120)
+                    if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
+                        raise Fail("invalid_cart", "not a valid Sega Genesis ROM", reason="bad_exec")
+            if ext == ".nes" and not low.endswith(".nes"):
+                with open(src_path, "rb") as f:
+                    head = f.read(4)
+                if head != b"NES\x1a":
+                    raise Fail("invalid_cart", "not a valid iNES ROM", reason="bad_exec")
             if ext == ".bin" and wanted_adapter != "libretro-genesis":
                 with open(src_path, "rb") as f:
                     head = f.read(0x120)
@@ -1642,7 +1682,7 @@ def wrap_local_payload(
                     return write_manifest_and_sync(manifest_obj, 1, size)
 
             # 2d. Nested .cmx inside zip (only when caller selected explicit .cmx or generic zip-inspect)
-            if wanted_adapter in (None, "", "zip-inspect", "couchmix-1"):
+            if wanted_adapter in (None, "", "zip-inspect", "couchmix-1", "cmx"):
                 cmx_entries = [p for p in zfiles if p.lower().endswith(".cmx")]
                 if len(cmx_entries) == 1:
                     inner = os.path.join(scratch_dir or dest_parent, f"{scratch_id}.inner.cmx")

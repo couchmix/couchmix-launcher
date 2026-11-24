@@ -2209,23 +2209,47 @@ class Library:
                 return {"ok": False, "error": "no_such_game", "detail": "No such game"}
             if self.sup.running_game_id() == gid:
                 return {"ok": False, "error": "running", "detail": "quit the game first"}
+            if rec.get("runtime") != "couchmix-portmaster":
+                return {"ok": False, "error": "not_portmaster", "detail": "Target game is not a PortMaster port."}
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
             payload_dir = os.path.join(self.cart(gid), "payload")
             if os.path.islink(self.cart(gid)) or os.path.islink(payload_dir) or not os.path.isdir(payload_dir):
                 return {"ok": False, "error": "not_installed", "detail": "Install the PortMaster wrapper first."}
             required_files = list(src.get("required_files") or rec.get("byod_missing") or [])
+            prog_path = str(((rec.get("validation") or {}).get("program") or {}).get("path") or "")
 
         if not isinstance(paths, (list, tuple)) or not paths:
             return {"ok": False, "error": "bad_request", "detail": "paths must be a non-empty list"}
 
+        if prog_path.startswith("payload/"):
+            entry_rel_fold = prog_path[len("payload/"):].replace("\\", "/").lstrip("/").casefold()
+        else:
+            entry_rel_fold = prog_path.replace("\\", "/").lstrip("/").casefold()
+        req_fold = {
+            str(r).replace("\\", "/").lstrip("/").casefold()
+            for r in required_files
+            if isinstance(r, str) and r.strip()
+        }
+
+        def is_protected_rel(dest_rel):
+            norm_fold = str(dest_rel or "").replace("\\", "/").lstrip("/").casefold()
+            if norm_fold in req_fold:
+                return False
+            if entry_rel_fold and norm_fold == entry_rel_fold:
+                return True
+            base_fold = os.path.basename(norm_fold)
+            return base_fold.endswith(".sh") or base_fold == "port.json"
+
         payload_real = os.path.realpath(payload_dir)
         max_bytes = mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"]
-        written_total = 0
+        written_total = du(payload_dir)
         dirty_dirs = {payload_dir}
         zip_caps = {**self.sup.caps, "entry_bytes": max(self.sup.caps.get("entry_bytes", 0), max_bytes)}
 
         def write_stream(rf, dest, mode=0o644):
             nonlocal written_total
+            if written_total > max_bytes:
+                raise ValueError("supplied game data exceeds PortMaster size cap")
             flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC
             if hasattr(os, "O_NOFOLLOW"):
                 flags |= os.O_NOFOLLOW
@@ -2241,8 +2265,8 @@ class Library:
                             raise ValueError("supplied game data exceeds PortMaster size cap")
                         wf.write(chunk)
                     wf.flush()
+                    os.fchmod(wf.fileno(), mode)
                     os.fsync(wf.fileno())
-                os.chmod(dest, mode)
             except BaseException:
                 unlink(dest)
                 raise
@@ -2264,12 +2288,17 @@ class Library:
                         if written_total + unpacked_total > max_bytes:
                             return {"ok": False, "error": "too_large", "detail": "archive exceeds PortMaster size cap"}
                         validate._inflate_all(z)
+                        planned = []
                         for p in sorted(zfiles):
                             if p.lower().startswith("__macosx/") or os.path.basename(p) == ".DS_Store":
                                 continue
                             dest_rel = self._resolve_byod_rel(p, required_files)
                             if not dest_rel:
                                 return {"ok": False, "error": "bad_tree", "detail": f"disallowed path {p!r}"}
+                            if is_protected_rel(dest_rel):
+                                return {"ok": False, "error": "protected_file", "detail": f"refused overwriting protected port file: {dest_rel!r}"}
+                            planned.append((p, dest_rel))
+                        for p, dest_rel in planned:
                             dest, parent = self._safe_byod_dest(payload_dir, payload_real, dest_rel)
                             dirty_dirs.add(parent)
                             info = zfiles[p]
@@ -2287,6 +2316,8 @@ class Library:
                     dest_rel = self._resolve_byod_rel(base, required_files)
                     if not dest_rel:
                         return {"ok": False, "error": "bad_filename", "detail": f"disallowed path {base!r}"}
+                    if is_protected_rel(dest_rel):
+                        return {"ok": False, "error": "protected_file", "detail": f"refused overwriting protected port file: {dest_rel!r}"}
                     dest, parent = self._safe_byod_dest(payload_dir, payload_real, dest_rel)
                     dirty_dirs.add(parent)
                     with open(raw_path, "rb") as rf:
@@ -2393,7 +2424,7 @@ class Library:
 
         root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
         try:
-            if ident.get("runtime") == "couchmix-1":
+            if ident.get("runtime") == "couchmix-1" and not ident.get("wrapped_zip"):
                 res = validate.validate(staged_path, url=ident_uri, caps=self.sup.caps)
                 if not res["ok"]:
                     return {"ok": False, "error": res["reason"] or "invalid_cart", "detail": res["detail"]}
@@ -2510,18 +2541,51 @@ class Library:
             raise RuntimeError(res.get("detail") or res.get("error") or "Failed to install PortMaster data")
         return res
 
+    def _release_sup_lock_all(self):
+        """Release self.sup.lock if owned by the current thread (RLock), returning count."""
+        lock = getattr(self.sup, "lock", None)
+        rlock_types = tuple(
+            t for t in (type(threading.RLock()), getattr(threading, "_PyRLock", None)) if t is not None
+        )
+        if lock is None or not isinstance(lock, rlock_types):
+            return 0
+        released = 0
+        while True:
+            try:
+                lock.release()
+                released += 1
+            except RuntimeError:
+                break
+        return released
+
+    def _reacquire_sup_lock(self, count):
+        lock = getattr(self.sup, "lock", None)
+        if lock is not None:
+            for _ in range(count):
+                lock.acquire()
+
     def cmd_lan_drop_start(self, msg, reply=None):
         target_game_id = msg.get("target_game_id") or None
         target_name = None
         required_files = []
+        present_files = []
+        missing_files = []
         byod_instructions = ""
         if target_game_id is not None:
             rec = self.games.get(target_game_id)
             if not rec:
                 return {"ok": False, "error": "no_such_game", "detail": "Target game not found"}
+            if rec.get("runtime") != "couchmix-portmaster":
+                return {"ok": False, "error": "not_portmaster", "detail": "Target game is not a PortMaster port."}
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
             target_name = rec.get("name") or target_game_id
-            required_files = list(rec.get("byod_missing") or src.get("required_files") or [])
+            required_files = list(src.get("required_files") or rec.get("byod_missing") or [])
+            if src.get("required_files"):
+                byod = self._check_portmaster_byod(target_game_id, rec)
+                present_files = list(byod["present"])
+                missing_files = list(byod["missing"])
+            else:
+                missing_files = list(required_files)
             byod_instructions = str(rec.get("byod_instructions") or src.get("byod_instructions") or "")
 
         bind_host = msg.get("bind_host") or getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
@@ -2530,6 +2594,8 @@ class Library:
         max_upload_bytes = msg.get("max_upload_bytes", lan_drop.DEFAULT_MAX_UPLOAD_BYTES)
 
         self.stop_lan_drop()
+        if target_game_id is not None and target_game_id not in self.games:
+            return {"ok": False, "error": "no_such_game", "detail": "Target game not found"}
         staging_dir = os.path.join(self.caches_root, "lan-drop-staging", secrets.token_hex(6))
         srv = lan_drop.LanDropServer(
             staging_dir=staging_dir,
@@ -2543,6 +2609,8 @@ class Library:
             target_game_id=target_game_id,
             target_name=target_name,
             required_files=required_files,
+            present_files=present_files,
+            missing_files=missing_files,
             byod_instructions=byod_instructions,
         )
         try:
@@ -2562,11 +2630,13 @@ class Library:
         if srv is None:
             return False
         staging_dir = srv.staging_dir
+        released = self._release_sup_lock_all()
         try:
             srv.stop()
         finally:
             if staging_dir:
                 shutil.rmtree(staging_dir, ignore_errors=True)
+            self._reacquire_sup_lock(released)
         return True
 
     def cmd_lan_drop_stop(self, msg=None):
@@ -2580,6 +2650,8 @@ class Library:
                 "target_game_id": None,
                 "target_name": None,
                 "required_files": [],
+                "present_files": [],
+                "missing_files": [],
                 "byod_instructions": "",
                 "drops": [],
             })
@@ -2599,6 +2671,8 @@ class Library:
             "target_game_id": None,
             "target_name": None,
             "required_files": [],
+            "present_files": [],
+            "missing_files": [],
             "byod_instructions": "",
             "drops": [],
         }
@@ -2842,6 +2916,7 @@ class Library:
             else:
                 byod_missing = list(msg.get("byod_missing") or [])
             final_state = "needs_data" if byod_missing else "installed"
+            state = dl.state = final_state
             rec.update(state=final_state, size=msg.get("size"), sha256=msg.get("sha256"),
                        etag=msg.get("etag"), last_modified=msg.get("last_modified"),
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
@@ -2865,7 +2940,7 @@ class Library:
                 # a restart.
                 self.reconcile_one(rec, [])
                 if rec["state"] in ("installed", "needs_data"):
-                    state, err = "installed", None
+                    state, err = rec["state"], None
                     dl.state = state
         elif state == "installed":
             # Says installed, but there's no tree: removed underneath it.
@@ -3303,8 +3378,34 @@ class Library:
                 "itch-covers", "itch-meta.json",
                 "catalog-covers", "homebrew-hub-meta.json",
                 "tic80-surf-meta.json", "portmaster-meta.json",
-                "lan-drop-staging",
             ):
+                continue
+            if name == "lan-drop-staging":
+                with self._lan_drop_lock:
+                    srv = self._lan_drop_server
+                    active_staging = (
+                        os.path.realpath(srv.staging_dir)
+                        if srv is not None and srv.active and srv.staging_dir
+                        else None
+                    )
+                if os.path.isdir(path) and not os.path.islink(path):
+                    removed_any = False
+                    for child in sorted(os.listdir(path)):
+                        cpath = os.path.join(path, child)
+                        if active_staging and os.path.realpath(cpath) == active_staging:
+                            continue
+                        if os.path.isdir(cpath) and not os.path.islink(cpath):
+                            shutil.rmtree(cpath, ignore_errors=True)
+                        else:
+                            unlink(cpath)
+                        removed_any = True
+                        notes.append(("lan_drop_staging_removed", child))
+                    if removed_any:
+                        self.writer.dirty(path)
+                elif os.path.lexists(path):
+                    unlink(path)
+                    self.writer.dirty(self.caches_root)
+                    notes.append(("cache_removed", name))
                 continue
             if name.startswith("dev-") and name[4:] in dev:
                 continue

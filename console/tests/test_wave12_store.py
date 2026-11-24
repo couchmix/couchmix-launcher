@@ -26,6 +26,7 @@ if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
 from library import fetch, store, urls, validate  # noqa: E402
+from runner import manifest as mf  # noqa: E402
 from supervisor import couchmix_supervisor  # noqa: E402
 
 PNG_TINY = (
@@ -684,6 +685,8 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             self.assertTrue(st["ok"], st)
             self.assertEqual(st["target_game_id"], gid)
             self.assertEqual(st["required_files"], ["gamedata/Balatro.exe"])
+            self.assertEqual(st["present_files"], [])
+            self.assertEqual(st["missing_files"], ["gamedata/Balatro.exe"])
 
             # Upload Balatro.exe over real HTTP loopback
             req = urllib.request.Request(
@@ -699,11 +702,310 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             self.assertTrue(body["ready"], body)
             self.assertEqual(body["missing_files"], [])
 
+            st_after = lib.cmd_lan_drop_status({})
+            self.assertEqual(st_after["present_files"], ["gamedata/Balatro.exe"])
+            self.assertEqual(st_after["missing_files"], [])
+
             self.assertEqual(lib.games[gid]["state"], "installed")
             self.assertEqual(lib.games[gid]["byod_missing"], [])
             self.assertIsNone(lib.check_installed(gid))
             self.assertTrue(any(ev.get("event") == "library_changed" and ev.get("id") == gid for ev in sup.broadcasts))
-            self.assertTrue(any(ev.get("event") == "lan_drop" for ev in sup.broadcasts))
+            self.assertTrue(any(
+                ev.get("event") == "lan_drop"
+                and ev.get("present_files") == ["gamedata/Balatro.exe"]
+                and ev.get("missing_files") == []
+                for ev in sup.broadcasts
+            ))
+        finally:
+            lib.close()
+
+    def test_portmaster_byod_download_emits_needs_data_event(self):
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            r_byod = lib.cmd_catalog_add({"catalog": "portmaster", "item_id": "balatro"})
+            self.assertTrue(r_byod["ok"], r_byod)
+            gid = r_byod["id"]
+            rec = self._wait_dl(sup, lib, gid)
+            self.assertEqual(rec["state"], "needs_data", rec)
+
+            dl_events = [
+                ev for ev in sup.broadcasts
+                if ev.get("event") == "download" and ev.get("id") == gid
+            ]
+            self.assertTrue(dl_events, sup.broadcasts)
+            self.assertEqual(dl_events[-1]["state"], "needs_data", dl_events)
+            self.assertFalse(any(ev.get("state") == "installed" for ev in dl_events), dl_events)
+
+            # Simulate killed-worker recovery where installed.json already exists on disk:
+            # on_exit() -> reconcile_one() must also emit state="needs_data", not "installed".
+            sup.broadcasts.clear()
+            dl = store.Download(gid)
+            dl.final = None
+            lib.games[gid]["state"] = "downloading"
+            lib.on_exit(dl, -9)
+            self.assertEqual(dl.state, "needs_data")
+            self.assertEqual(lib.games[gid]["state"], "needs_data")
+            rec_events = [
+                ev for ev in sup.broadcasts
+                if ev.get("event") == "download" and ev.get("id") == gid
+            ]
+            self.assertEqual(rec_events[-1]["state"], "needs_data", rec_events)
+        finally:
+            lib.close()
+
+    def test_fetch_accepts_cmx_adapter_for_direct_and_wrapped_cmx(self):
+        cmx_bytes = _zip_bytes({
+            "manifest.json": json.dumps({
+                "couchmix": 1,
+                "name": "Itch Cartridge",
+                "runtime": "couchmix-libretro",
+                "adapter": "libretro-gba",
+                "payload": "payload/game.gba",
+                "players": 1,
+                "net": {"endpoints": []},
+            }).encode("utf-8"),
+            "payload/game.gba": _make_gba_rom("ITCH CMX", "ICMX"),
+        })
+        self.srv.blobs["itch-cart.cmx"] = cmx_bytes
+        self.srv.blobs["itch-cart.cmx.zip"] = _zip_bytes({"itch-cart.cmx": cmx_bytes})
+
+        lib_dir = os.path.join(self.tmp, "cmx-lib")
+        dl_dir = os.path.join(self.tmp, "cmx-dl")
+        os.makedirs(lib_dir, exist_ok=True)
+        os.makedirs(dl_dir, exist_ok=True)
+
+        for ident, filename in (
+            ("itch://9201", "itch-cart.cmx"),
+            ("itch://9202", "itch-cart.cmx.zip"),
+        ):
+            with self.subTest(filename=filename):
+                gid = urls.game_id(ident)
+                os.makedirs(os.path.join(lib_dir, gid), exist_ok=True)
+                job = {
+                    "identity_url": ident,
+                    "download_url": f"{self.srv.base}/files/{filename}",
+                    "headers": {},
+                    "wrap": True,
+                    "source": {
+                        "kind": "itch",
+                        "adapter": "cmx",
+                        "runtime": "couchmix-1",
+                        "filename": filename,
+                    },
+                    "game_meta": {"name": "Itch Cartridge"},
+                    "allow_web": False,
+                }
+                job_file = os.path.join(self.tmp, f"job-{gid}.json")
+                with open(job_file, "w", encoding="utf-8") as jf:
+                    json.dump(job, jf)
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        store.FETCH,
+                        "--catalog-job", job_file,
+                        "--id", gid,
+                        "--library", lib_dir,
+                        "--downloads", dl_dir,
+                        "--reserve", str(1 << 20),
+                        "--allow-private",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                lines = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+                final = lines[-1] if lines else {}
+                self.assertEqual(proc.returncode, 0, f"{final}\nstderr={proc.stderr}")
+                self.assertEqual(final.get("state"), "installed", final)
+                self.assertTrue(os.path.isfile(os.path.join(lib_dir, gid, "root", "payload", "game.gba")))
+
+    def test_byod_hardening_runtime_check_protected_files_and_cumulative_cap(self):
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            # 1. Non-PortMaster game must be refused by both portmaster_install_data and targeted lan_drop_start
+            r_hh = lib.cmd_catalog_add({"catalog": "homebrew_hub", "item_id": "apotris-test"})
+            self.assertTrue(r_hh["ok"], r_hh)
+            gba_gid = r_hh["id"]
+            self._wait_dl(sup, lib, gba_gid)
+
+            dummy_data = os.path.join(self.tmp, "extra.bin")
+            with open(dummy_data, "wb") as f:
+                f.write(b"EXTRA")
+            r_wrong_rt = lib.cmd_portmaster_install_data({"id": gba_gid, "paths": [dummy_data]})
+            self.assertFalse(r_wrong_rt["ok"])
+            self.assertEqual(r_wrong_rt["error"], "not_portmaster")
+
+            r_wrong_ld = lib.cmd_lan_drop_start({"target_game_id": gba_gid, "bind_host": "127.0.0.1"})
+            self.assertFalse(r_wrong_ld["ok"])
+            self.assertEqual(r_wrong_ld["error"], "not_portmaster")
+
+            # 2. PortMaster port refuses overwriting entrypoint (.sh), any .sh, or port.json
+            r_byod = lib.cmd_catalog_add({"catalog": "portmaster", "item_id": "balatro"})
+            self.assertTrue(r_byod["ok"], r_byod)
+            pm_gid = r_byod["id"]
+            self._wait_dl(sup, lib, pm_gid)
+
+            payload_dir = os.path.join(lib.cart(pm_gid), "payload")
+            orig_sh_path = os.path.join(payload_dir, "Balatro.sh")
+            with open(orig_sh_path, "rb") as f:
+                orig_sh = f.read()
+
+            evil_sh = os.path.join(self.tmp, "Balatro.sh")
+            with open(evil_sh, "wb") as f:
+                f.write(b"#!/bin/sh\necho PWNED\n")
+            r_sh = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [evil_sh]})
+            self.assertFalse(r_sh["ok"])
+            self.assertEqual(r_sh["error"], "protected_file")
+            with open(orig_sh_path, "rb") as f:
+                self.assertEqual(f.read(), orig_sh)
+
+            evil_pj = os.path.join(self.tmp, "port.json")
+            with open(evil_pj, "wb") as f:
+                f.write(b'{"entry": "evil.sh"}')
+            r_pj = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [evil_pj]})
+            self.assertFalse(r_pj["ok"])
+            self.assertEqual(r_pj["error"], "protected_file")
+
+            # Zip containing protected Balatro.sh (with +x mode) + real Balatro.exe must be rejected atomically
+            sh_info = zipfile.ZipInfo("Balatro.sh")
+            sh_info.external_attr = (stat.S_IFREG | 0o755) << 16
+            evil_zip = os.path.join(self.tmp, "evil_override.zip")
+            with open(evil_zip, "wb") as f:
+                f.write(_zip_bytes({
+                    sh_info: b"#!/bin/sh\necho PWNED_ZIP\n",
+                    "gamedata/Balatro.exe": b"VALID_EXE",
+                }))
+            r_zip = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [evil_zip]})
+            self.assertFalse(r_zip["ok"])
+            self.assertEqual(r_zip["error"], "protected_file")
+            with open(orig_sh_path, "rb") as f:
+                self.assertEqual(f.read(), orig_sh)
+            self.assertFalse(os.path.exists(os.path.join(payload_dir, "gamedata", "Balatro.exe")))
+
+            # 3. Cumulative max_bytes cap counts existing payload_dir bytes across repeated calls
+            existing_bytes = store.du(payload_dir)
+            orig_cap = mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"]
+            mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"] = existing_bytes + 1000
+            try:
+                part1 = os.path.join(self.tmp, "chunk1.dat")
+                part2 = os.path.join(self.tmp, "chunk2.dat")
+                with open(part1, "wb") as f:
+                    f.write(b"1" * 600)
+                with open(part2, "wb") as f:
+                    f.write(b"2" * 600)
+                r_ok1 = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [part1]})
+                self.assertTrue(r_ok1["ok"], r_ok1)
+                r_over = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [part2]})
+                self.assertFalse(r_over["ok"], r_over)
+                self.assertIn("cap", r_over.get("detail", "").lower())
+            finally:
+                mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"] = orig_cap
+        finally:
+            lib.close()
+
+    def test_lan_drop_cmx_zip_extensionless_magic_reconcile_and_lock_hygiene(self):
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            # 1. Stale lan-drop-staging entries are cleaned by reconcile_caches()
+            stale_dir = os.path.join(lib.caches_root, "lan-drop-staging", "stale-crash-dir")
+            os.makedirs(stale_dir, exist_ok=True)
+            with open(os.path.join(stale_dir, "leftover.part"), "wb") as f:
+                f.write(b"stale")
+            notes = lib.reconcile()
+            self.assertFalse(os.path.exists(stale_dir))
+            self.assertIn(("lan_drop_staging_removed", "stale-crash-dir"), notes)
+
+            # 2. LAN Drop handles .cmx.zip and magic-sniffed extensionless drops cleanly
+            st = lib.cmd_lan_drop_start({"bind_host": "127.0.0.1"})
+            self.assertTrue(st["ok"], st)
+
+            cmx_inner = _zip_bytes({
+                "manifest.json": json.dumps({
+                    "couchmix": 1,
+                    "name": "Wrapped Cart",
+                    "runtime": "couchmix-libretro",
+                    "adapter": "libretro-gba",
+                    "payload": "payload/game.gba",
+                    "players": 1,
+                    "net": {"endpoints": []},
+                }).encode("utf-8"),
+                "payload/game.gba": _make_gba_rom("WRAPPED", "WRPD"),
+            })
+            cmx_zip = _zip_bytes({"wrapped.cmx": cmx_inner})
+            req_cmx = urllib.request.Request(
+                st["url"] + "/upload",
+                data=cmx_zip,
+                headers={"X-Filename": "wrapped.cmx.zip", "Content-Type": "application/octet-stream"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cmx, timeout=5.0) as resp:
+                body_cmx = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body_cmx["ok"], body_cmx)
+            gid_cmx = body_cmx["drop"]["id"]
+            self.assertEqual(lib.games[gid_cmx]["state"], "installed")
+            self.assertEqual(lib.games[gid_cmx]["name"], "Wrapped Cart")
+            self.assertIsNone(lib.check_installed(gid_cmx))
+
+            # Magic-sniffed extensionless NES ROM and Flash SWF
+            nes_bytes = b"NES\x1a\x02\x01\x00\x00" + b"\x00" * 248
+            req_nes = urllib.request.Request(
+                st["url"] + "/upload",
+                data=nes_bytes,
+                headers={"X-Filename": "mystery_nes", "Content-Type": "application/octet-stream"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_nes, timeout=5.0) as resp:
+                body_nes = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body_nes["ok"], body_nes)
+            gid_nes = body_nes["drop"]["id"]
+            self.assertEqual(lib.games[gid_nes]["state"], "installed")
+            self.assertEqual(lib.games[gid_nes]["adapter"], "libretro-nes")
+            self.assertTrue(os.path.isfile(os.path.join(lib.cart(gid_nes), "payload", "mystery_nes.nes")))
+            self.assertIsNone(lib.check_installed(gid_nes))
+
+            swf_bytes = _make_swf(b"\x77" * 64)
+            req_swf = urllib.request.Request(
+                st["url"] + "/upload",
+                data=swf_bytes,
+                headers={"X-Filename": "mystery_swf", "Content-Type": "application/octet-stream"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_swf, timeout=5.0) as resp:
+                body_swf = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body_swf["ok"], body_swf)
+            gid_swf = body_swf["drop"]["id"]
+            self.assertEqual(lib.games[gid_swf]["state"], "installed")
+            self.assertEqual(lib.games[gid_swf]["adapter"], "ruffle-swf")
+            self.assertTrue(os.path.isfile(os.path.join(lib.cart(gid_swf), "payload", "mystery_swf.swf")))
+            self.assertIsNone(lib.check_installed(gid_swf))
+
+            # 3. stop_lan_drop() releases sup.lock before calling srv.stop()
+            srv = lib._lan_drop_server
+            orig_stop = srv.stop
+            lock_was_free = []
+
+            def wrapped_stop():
+                def probe():
+                    got = sup.lock.acquire(blocking=False)
+                    lock_was_free.append(got)
+                    if got:
+                        sup.lock.release()
+                t = threading.Thread(target=probe)
+                t.start()
+                t.join(timeout=2.0)
+                return orig_stop()
+
+            srv.stop = wrapped_stop
+            with sup.lock:
+                res_stop = lib.cmd_lan_drop_stop({})
+            self.assertTrue(res_stop["ok"])
+            self.assertEqual(lock_was_free, [True])
         finally:
             lib.close()
 

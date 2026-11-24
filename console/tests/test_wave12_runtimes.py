@@ -378,6 +378,9 @@ class TestWave12CompiledRuntimes(unittest.TestCase):
             ("--adapter", "godot-2", "/app/payload/game.pck"),
             ("--adapter", "godot-5", "/app/payload/game.pck"),
             ("--adapter", "godot-4", "/app/payload/../etc/passwd.pck"),
+            ("--adapter", "godot-4", "/app/payload/./game.pck"),
+            ("--adapter", "godot-4", "/app/payload//game.pck"),
+            ("--adapter", "godot-4", "/app/payload/"),
             ("--adapter", "godot-4", "/tmp/game.pck"),
             ("--adapter", "godot-4", "/app/payload/game.exe"),
             ("--adapter", "godot-4", "/app/payload/sub\\game.pck"),
@@ -393,7 +396,7 @@ class TestWave12CompiledRuntimes(unittest.TestCase):
                 os.access(p, os.X_OK)
                 for p in (f"/usr/lib/couchmix/runtimes/bin/{tpl}", f"/usr/bin/{tpl}", f"/usr/local/bin/{tpl}")
             )
-            if not installed:
+            if not installed or not os.path.exists("/app/payload/game.pck"):
                 res = self._run("couchmix-godot", "--adapter", adapter, "/app/payload/game.pck")
                 self.assertEqual(res.returncode, 127, res.stderr)
 
@@ -406,6 +409,9 @@ class TestWave12CompiledRuntimes(unittest.TestCase):
             ("--unknown", "/app/payload/game.swf"),
             ("--keymap", "none", "--keymap", "arrows-zx", "/app/payload/game.swf"),
             ("/app/payload/../escape.swf",),
+            ("/app/payload/./game.swf",),
+            ("/app/payload//game.swf",),
+            ("/app/payload/",),
             ("/etc/passwd.swf",),
             ("/app/payload/game.exe",),
             ("/app/payload/a\\b.swf",),
@@ -420,7 +426,7 @@ class TestWave12CompiledRuntimes(unittest.TestCase):
             os.access(p, os.X_OK)
             for p in ("/usr/lib/couchmix/runtimes/bin/ruffle", "/usr/bin/ruffle", "/usr/local/bin/ruffle")
         )
-        if not installed:
+        if not installed or not os.path.exists("/app/payload/game.swf"):
             for args in (
                 ("/app/payload/game.swf",),
                 ("--keymap", "none", "/app/payload/game.swf"),
@@ -430,6 +436,14 @@ class TestWave12CompiledRuntimes(unittest.TestCase):
                 with self.subTest(args=args):
                     res = self._run("couchmix-ruffle", *args)
                     self.assertEqual(res.returncode, 127, res.stderr)
+
+    def test_godot_and_ruffle_enforce_nofollow_and_regular_file(self):
+        for src_name in ("couchmix_godot.c", "couchmix_ruffle.c"):
+            with open(os.path.join(RUNTIMES_SRC, src_name), encoding="utf-8") as f:
+                src = f.read()
+            self.assertIn("O_NOFOLLOW", src, src_name)
+            self.assertIn("S_ISREG", src, src_name)
+            self.assertIn("fstat(", src, src_name)
 
     def test_couchmix_portmaster_arg_validation_and_missing_entry(self):
         bad_invocations = [

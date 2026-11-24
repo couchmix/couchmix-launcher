@@ -34,6 +34,7 @@ MAX_CONF_LUA_BYTES = 64 * 1024
 MAX_SNES_PEEK_BYTES = 0x10200 + 64
 MAX_HEADER_PEEK_BYTES = 1024
 MAX_NESTED_LOVE_BYTES = 64 * (1 << 20)
+MAX_NESTED_CMX_BYTES = 64 * (1 << 20)
 
 ZIP_MAGIC = b"PK\x03\x04"
 INES_MAGIC = b"NES\x1a"
@@ -490,9 +491,9 @@ def _bounded_zip_read(z, info, max_bytes):
         raise ValueError(f"ZIP entry {info.filename!r} cannot be read ({e})") from None
 
 
-def _parse_cmx_zip(path, fallback_title):
+def _parse_cmx_zip(file_obj_or_path, fallback_title):
     try:
-        z, infos = _safe_open_zip(path)
+        z, infos = _safe_open_zip(file_obj_or_path)
     except ValueError as e:
         return {"supported": False, "reason": f"Invalid .cmx cartridge: {e}"}
     try:
@@ -633,6 +634,21 @@ def _parse_generic_zip(path, fallback_title, crc32):
                 continue
             ext = _split_ext(info.filename)
             inner_fallback = fallback_title if fallback_title != "Untitled game" else _stem_title(info.filename)
+            if ext == ".cmx":
+                if info.file_size <= MAX_NESTED_CMX_BYTES:
+                    cmx_bytes = _bounded_zip_read(z, info, MAX_NESTED_CMX_BYTES + 1)
+                    if len(cmx_bytes) <= MAX_NESTED_CMX_BYTES:
+                        res = _parse_cmx_zip(io.BytesIO(cmx_bytes), inner_fallback)
+                        res["wrapped_zip"] = True
+                        return res
+                return {
+                    "supported": True,
+                    "runtime": "couchmix-1",
+                    "adapter": None,
+                    "label": "Cartridge",
+                    "title": inner_fallback,
+                    "wrapped_zip": True,
+                }
             if ext in (".gb", ".gbc"):
                 head = _bounded_zip_read(z, info, MAX_HEADER_PEEK_BYTES)
                 res = _parse_gb(head, ext, inner_fallback, crc32)
