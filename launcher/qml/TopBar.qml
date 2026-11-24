@@ -8,6 +8,7 @@ import QtQuick
 Item {
     id: bar
     property string focused: ""  // "avatar", "library", "gear" or ""
+    required property string heading
     property bool buttons: true
     readonly property string step: backend.header.step || ""
     // The console's time zone: the clock is drawn again as soon as it
@@ -15,17 +16,9 @@ Item {
     readonly property string zone: backend.header.zone || ""
     readonly property real u: root.u
 
-    readonly property real controlsLeft: x + controls.x
-    // Transfer one label's worth of space between the two right-hand buttons.
+    readonly property real navRight: x + controls.x + controls.width
+    readonly property real clockLeft: x + clock.x
     readonly property bool motion: visible && root.live
-    property real rightExpansion: focused === "avatar" || focused === "gear" ? 1 : 0
-    property real gearShare: 0
-    onFocusedChanged: {
-        if (focused === "avatar" || focused === "gear")
-            gearShare = focused === "gear" ? 1 : 0
-    }
-    Behavior on gearShare { NavSlide {} }
-    Behavior on rightExpansion { NavSlide {} }
     component NavSlide: NumberAnimation {
         duration: bar.motion ? 180 : 0
         easing.type: Easing.InOutCubic
@@ -51,79 +44,92 @@ Item {
         font.pixelSize: 28 * bar.u
     }
 
-    HeaderButton {
-        id: libraryButton
-        visible: bar.buttons && bar.step === ""
-        objectName: "library"
-        on: bar.focused === "library"
-        title: "Library"
-        property real reveal: on ? 1 : 0
-        Behavior on reveal { NavSlide {} }
-        expansion: reveal
-        // The grid path spans 15 of its 24 units, plus the centered stroke.
-        x: (40 * bar.u * (15 + 1.6) / 24 - 56 * bar.u) / 2
-        path: Theme.icons.all
-        Accessible.name: "Game library"
+    Text {
+        id: pageHeading
+        objectName: "pageHeading"
+        visible: text !== "" && bar.step === ""
+        text: bar.heading
+        textFormat: Text.PlainText
+        Accessible.role: Accessible.Heading
+        x: -headingMetrics.tightBoundingRect.x
+        anchors.verticalCenter: parent.verticalCenter
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.medium
+        font.pixelSize: 38 * bar.u
+        TextMetrics { id: headingMetrics; font: pageHeading.font; text: pageHeading.text }
+    }
+
+    Rectangle {
+        id: divider
+        objectName: "headerDivider"
+        visible: pageHeading.visible
+        x: 169 * bar.u
+        anchors.verticalCenter: parent.verticalCenter
+        width: 2 * bar.u
+        height: 39 * bar.u
+        radius: width / 2
+        color: Qt.alpha(Theme.text, 0.36)
+    }
+
+    Text {
+        id: clock
+        objectName: "clock"
+        visible: bar.step === ""
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.semibold
+        font.pixelSize: 28 * bar.u
+
+        function tick() {
+            const now = new Date()
+            backend.setLocalHour(Number(Qt.formatTime(now, "HH")))
+            text = Qt.formatTime(now, "h:mm AP")
+            // Wake again at the next minute, not before.
+            minute.interval = 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50
+        }
+
+        Component.onCompleted: tick()
+        // Not while a game is in front, or the screen sleeps: nothing
+        // is drawn then, and nothing should wake.
+        Timer {
+            id: minute
+            running: (root.screens || root.look === "launching") && !root.frozen && !root.asleep
+            repeat: true  // a new interval each time: to the next minute
+            onTriggered: clock.tick()
+            onRunningChanged: if (running) clock.tick()
+        }
     }
 
     Row {
         id: controls
-        visible: bar.step === ""
-        anchors.right: parent.right
+        visible: bar.buttons && bar.step === ""
+        x: divider.visible ? divider.x + 33 * bar.u : 0
         anchors.verticalCenter: parent.verticalCenter
         spacing: 28 * bar.u
 
-        Text {
-            id: clock
-            objectName: "clock"
-            // Reserve the wider label while focus moves between the two buttons.
-            rightPadding: bar.rightExpansion
-                * Math.max(playerButton.extraWidth, settingsButton.extraWidth)
-                - playerButton.extraWidth * playerButton.expansion
-                - settingsButton.extraWidth * settingsButton.expansion
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            color: Theme.text
-            font.family: Theme.sans
-            font.weight: Theme.semibold
-            font.pixelSize: 28 * bar.u
-
-            function tick() {
-                const now = new Date()
-                backend.setLocalHour(Number(Qt.formatTime(now, "HH")))
-                text = Qt.formatTime(now, "h:mm AP")
-                // Wake again at the next minute, not before.
-                minute.interval = 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50
-            }
-
-            Component.onCompleted: tick()
-            // Not while a game is in front, or the screen sleeps: nothing
-            // is drawn then, and nothing should wake.
-            Timer {
-                id: minute
-                running: (root.screens || root.look === "launching") && !root.frozen && !root.asleep
-                repeat: true  // a new interval each time: to the next minute
-                onTriggered: clock.tick()
-                onRunningChanged: if (running) clock.tick()
-            }
+        HeaderButton {
+            objectName: "library"
+            on: bar.focused === "library"
+            title: "Library"
+            path: Theme.icons.all
+            Accessible.name: "Game library"
         }
 
         HeaderButton {
-            id: playerButton
             objectName: "avatar"
-            visible: bar.buttons
             on: bar.focused === "avatar"
             title: "Profile"
-            expansion: bar.rightExpansion * (1 - bar.gearShare)
             avatar: true
         }
 
         HeaderButton {
-            id: settingsButton
             objectName: "gear"
             on: bar.focused === "gear"
             title: "Settings"
-            expansion: bar.rightExpansion * bar.gearShare
             path: Theme.icons.gear
         }
     }
@@ -132,7 +138,8 @@ Item {
         id: btn
         required property string title
         required property bool on
-        required property real expansion
+        property real expansion: on ? 1 : 0
+        Behavior on expansion { NavSlide {} }
         property string path: ""
         property bool avatar: false
         visible: bar.buttons
@@ -141,7 +148,8 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         height: 64 * bar.u
         readonly property real inset: 20 * bar.u
-        readonly property real iconInk: (avatar ? 44 : path === Theme.icons.all ? 27.7 : 32) * bar.u
+        // The avatar canvas includes transparent margins. Fit the pill to the visible art.
+        readonly property real iconInk: (avatar ? 38 : path === Theme.icons.all ? 27.7 : 34) * bar.u
         readonly property real extraWidth: 2 * inset + iconInk + 12 * bar.u
                                            + metrics.tightBoundingRect.width - 56 * bar.u
         width: 56 * bar.u + expansion * extraWidth

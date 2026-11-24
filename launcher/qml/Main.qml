@@ -19,8 +19,7 @@ Item {
     // narrower shape than 16:9 scales by its width.
     readonly property real u: Math.min(height / 1080, width / 1920)
     readonly property real pageMargin: 120 * u
-    readonly property real pageGap: 28 * u
-    readonly property real pagePaneTop: pageHeading.y + pageHeading.height + pageGap
+    readonly property real pagePaneTop: 160 * u
     property real focusPulseAmount: 0.045
     readonly property bool frozen: backend.frozen
     readonly property string look: backend.look
@@ -176,24 +175,10 @@ Item {
                      || root.screen === "setupwifi" || root.screen === "setuptv"
                      || root.screen === "devmode" || root.screen === "itch"
                      || root.screen === "itchauth"
+            heading: root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
+                     : root.screen === "home" || root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
             buttons: root.screen !== "whos"
-        }
-
-        Text {
-            id: pageHeading
-            objectName: "pageHeading"
-            textFormat: Text.PlainText
-            x: root.pageMargin - headingMetrics.tightBoundingRect.x
-            TextMetrics { id: headingMetrics; font: pageHeading.font; text: pageHeading.text }
-            y: bar.y + bar.height + root.pageGap
-            visible: ["home", "all", "settings"].includes(root.screen)
-            text: root.profilePage ? "Profile" : root.screen === "settings" ? "Settings" : "Library"
-            Accessible.role: Accessible.Heading
-            color: Theme.text
-            font.family: Theme.sans
-            font.weight: Theme.bold
-            font.pixelSize: 48 * root.u
         }
 
         Home { id: home; anchors.fill: parent; active: root.screen === "home" && !root.profilePage }
@@ -266,7 +251,8 @@ Item {
     }
 
     Toast {
-        rightLimit: bar.visible && !bar.step ? bar.controlsLeft - 20 * root.u : root.width
+        leftLimit: bar.visible && bar.buttons && !bar.step ? bar.navRight + 20 * root.u : 0
+        rightLimit: bar.visible && !bar.step ? bar.clockLeft - 20 * root.u : root.width
         shown: root.screens
     }
 

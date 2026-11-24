@@ -38,7 +38,7 @@ ONE = [{"id": "default", "name": "Player 1"}]
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Profiles(Driver, unittest.TestCase):
-    CLOCK = (1396, 38, 1566, 94)
+    CLOCK = (1620, 34, 1802, 98)
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="m17ui-")
@@ -140,7 +140,7 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual((la.screen, la.whos, la.profile), ("home", None, "default"))
         self.assertEqual(self.item("headerAvatar").property("art"), prof.AVATARS[self.fake.profiles[0]["avatar"]])
         img = self.draw_still()
-        share = self.differs(img, os.path.join(MOCKS, "G-Home-light.png"), skip=(self.CLOCK, (1546, 28, 1646, 104)))
+        share = self.differs(img, os.path.join(MOCKS, "G-Home-light.png"), skip=(self.CLOCK, (398, 28, 474, 104)))
         self.assertLess(share, 0.01, f"{share:.2%} of home differs from its mockup, the avatar aside")
         self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Start"]])
 

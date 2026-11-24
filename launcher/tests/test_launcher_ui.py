@@ -704,7 +704,11 @@ class Headless(Driver, unittest.TestCase):
         self.tap("up")
         self.tap("right")
         self.draw()
-        clock, avatar, gear = [self.item(name) for name in ("clock", "avatar", "gear")]
+        clock, library, avatar, gear = [self.item(name) for name in ("clock", "library", "avatar", "gear")]
+        heading, divider, first = (self.box(self.item(name)) for name in ("pageHeading", "headerDivider", "library"))
+        self.assertLess(heading[2], divider[0])
+        self.assertLess(divider[2], first[0])
+        self.assertAlmostEqual(heading[1] + heading[3], first[1] + first[3], delta=2)
         clock_left = self.box(clock)[0]
         gap = 28 * self.view.rootObject().property("u")
         for direction in ("right", "left", "right"):
@@ -712,9 +716,9 @@ class Headless(Driver, unittest.TestCase):
             for _ in range(4):
                 self.pump(timeout=0.016)
                 self.view.grabWindow()
-                c, a, g = (self.box(it) for it in (clock, avatar, gear))
+                c, l, a, g = (self.box(it) for it in (clock, library, avatar, gear))
                 self.assertAlmostEqual(c[0], clock_left, delta=1)
-                self.assertAlmostEqual(a[0] - c[2], gap, delta=1)
+                self.assertAlmostEqual(a[0] - l[2], gap, delta=1)
                 self.assertAlmostEqual(g[0] - a[2], gap, delta=1)
         self.draw()
         self.assertGreater(gear.width(), avatar.width() * 3)
@@ -1479,7 +1483,7 @@ class Design(Driver, unittest.TestCase):
     letters, drawn by Qt here and by Chrome there."""
 
     MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
-    CLOCK = ((1396, 38, 1566, 94),)
+    CLOCK = ((1620, 34, 1802, 98),)
     MOST = 0.01  # of pixels that may differ by more than 40 in a channel
 
     def setUp(self):

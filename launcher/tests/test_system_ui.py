@@ -48,7 +48,7 @@ def design_tv():
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Screens(Driver, unittest.TestCase):
-    CLOCK = (1396, 38, 1566, 94)  # it says the time
+    CLOCK = (1620, 34, 1802, 98)  # it says the time
     MOST = 0.01  # of pixels that may differ from a mockup by more than 40 in a channel
 
     def setUp(self):
@@ -164,7 +164,7 @@ class Screens(Driver, unittest.TestCase):
         v = la.settings_view()
         self.assertEqual([(r["label"], r["detail"]) for r in v["groups"][0]["rows"]],
                          [("Automatic", "1920 × 1080 at 60 Hz")])
-        self.assertEqual(v["sections"][4]["detail"], "41.2 GB free")
+        self.assertIn({"label": "Storage", "detail": "41.2 GB free"}, v["sections"])
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
         pane = (700, 250, 1920, 960)
         # Network comes after Controllers (milestone 018), and Time zone
@@ -614,7 +614,9 @@ class Screens(Driver, unittest.TestCase):
                                   "which is how the sim and the tests run the console's power button.", True)
         self.assertTrue(self.pump(lambda: self.backend.views.get("toastQuiet")))
         self.pump(timeout=0.4)
-        self.assertLess(self.box(self.item("toastText").parentItem())[2], self.box(self.item("clock"))[0])
+        long_toast = self.box(self.item("toastText").parentItem())
+        self.assertGreater(long_toast[0], self.box(self.item("gear"))[2])
+        self.assertLess(long_toast[2], self.box(self.item("clock"))[0])
         self.both("toast-quiet-long", toasts=True)
         # Two lines at most, so it never reaches a screen's title at 160
         # px (milestone 014's review).

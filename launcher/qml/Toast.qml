@@ -12,8 +12,9 @@ Rectangle {
     property bool quiet: false  // the shown toast's, kept while it leaves
 
     visible: shown && opacity > 0
+    required property real leftLimit
     required property real rightLimit
-    x: Math.min((parent.width - width) / 2, rightLimit - width)
+    x: Math.max(leftLimit, Math.min((parent.width - width) / 2, rightLimit - width))
     // Keep the toast clear of the clock and above the title even on two lines.
     y: 56 * u - offset
     width: Math.min(1040 * u, label.width + 64 * u)
@@ -77,7 +78,7 @@ Rectangle {
         id: label
         objectName: "toastText"
         anchors.centerIn: parent
-        width: Theme.balanced(text, 976 * toast.u, labelFm)
+        width: Theme.balanced(text, Math.min(976 * toast.u, toast.rightLimit - toast.leftLimit - 64 * toast.u), labelFm)
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         maximumLineCount: 2
