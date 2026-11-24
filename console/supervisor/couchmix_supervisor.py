@@ -2606,18 +2606,15 @@ class Supervisor:
             "network": needs_network,
         }
         if uses_lan_stream:
-            jail_params = inspect.signature(cartjail.Jail.__init__).parameters
-            for k, v in (
-                ("network_mode", "lan_stream"),
-                ("lan_stream_host", g.lan_stream_host),
-                ("lan_stream_https_port", getattr(g, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT)),
-                ("lan_stream_http_port", getattr(g, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT)),
-                ("moonlight_launch", g.moonlight_launch_path),
-                ("moonlight_creds_dir", g.moonlight_creds_dir),
-                ("native_scale", g.native_scale),
-            ):
-                if k in jail_params:
-                    jail_kwargs[k] = v
+            jail_kwargs.update({
+                "network_mode": "lan_stream",
+                "lan_stream_host": g.lan_stream_host,
+                "lan_stream_https_port": getattr(g, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT),
+                "lan_stream_http_port": getattr(g, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT),
+                "moonlight_launch": g.moonlight_launch_path,
+                "moonlight_creds_dir": g.moonlight_creds_dir,
+                "native_scale": g.native_scale,
+            })
         j = None
         try:
             j = cartjail.Jail(g.tree, save_dir, man, **jail_kwargs)
@@ -2746,60 +2743,16 @@ class Supervisor:
                         raise RuntimeError("bwrap did not report its network namespace")
                     if not game.network_cancel.is_set() and game.proc.poll() is None:
                         if getattr(game, "network_mode", None) == "lan_stream":
-                            ns_params = inspect.signature(netmod.NetworkSession.__init__).parameters
-                            https_port = getattr(game, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT)
-                            http_port = getattr(game, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT)
-                            port_kw = {}
-                            if "lan_stream_https_port" in ns_params:
-                                port_kw["lan_stream_https_port"] = https_port
-                            elif "https_port" in ns_params:
-                                port_kw["https_port"] = https_port
-                            if "lan_stream_http_port" in ns_params:
-                                port_kw["lan_stream_http_port"] = http_port
-                            elif "http_port" in ns_params:
-                                port_kw["http_port"] = http_port
-                            if "mode" in ns_params:
-                                game.network = netmod.NetworkSession(
-                                    pid, [],
-                                    namespace_ids=game.jail.namespace_ids,
-                                    launch_id=game.stem,
-                                    scope=self.args.scope,
-                                    mode="lan_stream",
-                                    lan_stream_host=game.lan_stream_host,
-                                    **port_kw,
-                                )
-                            elif "network_mode" in ns_params:
-                                game.network = netmod.NetworkSession(
-                                    pid, [],
-                                    namespace_ids=game.jail.namespace_ids,
-                                    launch_id=game.stem,
-                                    scope=self.args.scope,
-                                    network_mode="lan_stream",
-                                    lan_stream_host=game.lan_stream_host,
-                                    **port_kw,
-                                )
-                            else:
-                                lan_cls = getattr(netmod, "LanStreamNetwork", None) or getattr(netmod, "LanStreamSession", None)
-                                if lan_cls is not None:
-                                    lan_params = inspect.signature(lan_cls.__init__).parameters
-                                    kw = {}
-                                    if "namespace_ids" in lan_params:
-                                        kw["namespace_ids"] = game.jail.namespace_ids
-                                    if "launch_id" in lan_params:
-                                        kw["launch_id"] = game.stem
-                                    if "scope" in lan_params:
-                                        kw["scope"] = self.args.scope
-                                    if "lan_stream_https_port" in lan_params:
-                                        kw["lan_stream_https_port"] = https_port
-                                    elif "https_port" in lan_params:
-                                        kw["https_port"] = https_port
-                                    if "lan_stream_http_port" in lan_params:
-                                        kw["lan_stream_http_port"] = http_port
-                                    elif "http_port" in lan_params:
-                                        kw["http_port"] = http_port
-                                    game.network = lan_cls(pid, game.lan_stream_host, **kw)
-                                else:
-                                    raise RuntimeError("lan_stream network backend is not available")
+                            game.network = netmod.NetworkSession(
+                                pid, [],
+                                namespace_ids=game.jail.namespace_ids,
+                                launch_id=game.stem,
+                                scope=self.args.scope,
+                                mode="lan_stream",
+                                lan_stream_host=game.lan_stream_host,
+                                lan_stream_https_port=getattr(game, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT),
+                                lan_stream_http_port=getattr(game, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT),
+                            )
                         else:
                             game.network = netmod.NetworkSession(
                                 pid, game.network_endpoints,

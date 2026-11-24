@@ -1081,7 +1081,13 @@ class HostStore:
         with self._lock:
             current = self.load_settings()
             if isinstance(updates, dict):
-                merged = {**current, **updates}
+                base = dict(current)
+                if "preset" in updates and updates["preset"] is not None:
+                    # Changing preset resets resolution/fps/bitrate unless explicitly overridden.
+                    for k in ("resolution", "fps", "bitrate_kbps"):
+                        if k not in updates:
+                            base.pop(k, None)
+                merged = {**base, **updates}
             else:
                 merged = current
             clean = normalize_settings(merged)

@@ -1122,7 +1122,8 @@ class MoonlightCoreTests(unittest.TestCase):
         self.assertEqual(hs.get_host(host["uuid"])["address"], "192.0.2.99")
 
     def test_supervisor_moonlight_env_queries_couchmix_system_for_4k_and_wifi(self):
-        sock_path = os.path.join(self.tmp, "couchmix-system.sock")
+        sock_path = os.path.join("/tmp", f"cm-sys-{secrets.token_hex(6)}.sock")
+        self.addCleanup(lambda: os.path.exists(sock_path) and os.unlink(sock_path))
         fake_sys = FakeSystemServer(sock_path, {
             "display": {
                 "outputs": [{"name": "HDMI-A-1", "enabled": True, "mode": {"width": 3840, "height": 2160, "hz": 60}}],
