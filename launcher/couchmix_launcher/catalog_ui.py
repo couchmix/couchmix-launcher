@@ -24,6 +24,14 @@ SOURCE_LABELS = {
     "homebrew_hub": "Homebrew Hub",
     "tic80_surf": "TIC-80 Surf",
     "lan_drop": "Local Drop",
+    "gog": "GOG.com",
+    "chiaki": "PlayStation Remote Play",
+    "cloud": "Cloud Gaming",
+}
+
+CLOUD_PROVIDER_LABELS = {
+    "xcloud": "Xbox Cloud Gaming",
+    "gfn": "GeForce NOW",
 }
 
 
@@ -34,7 +42,13 @@ def source_label(rec):
     if not isinstance(src, dict):
         return None
     kind = src.get("kind")
-    return SOURCE_LABELS.get(kind) if isinstance(kind, str) else None
+    if not isinstance(kind, str):
+        return None
+    if kind == "cloud":
+        prov = src.get("provider")
+        if isinstance(prov, str) and prov in CLOUD_PROVIDER_LABELS:
+            return CLOUD_PROVIDER_LABELS[prov]
+    return SOURCE_LABELS.get(kind)
 
 
 def _empty_landrop():

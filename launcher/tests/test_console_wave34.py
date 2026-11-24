@@ -1,0 +1,577 @@
+"""Unit tests for Milestone 024 (Wave 3 & Wave 4) Native TV Launcher UI:
+- Wave 3 & 4 runtime badges & source labels
+- RetroAchievements status, achievement_unlocked toast queue/dismissal, and GamePage progress
+- GOG.com curated native recipes browse, QR auth, preview, and gog_add / PortMaster bridge
+- Streaming Hub (PlayStation Remote Play, Xbox Cloud, GeForce NOW), chiaki_discover,
+  ConsolePair 8-digit PIN pairing, chiaki_pin/wake/unpair, cloud_pin
+- Streamed game GamePage hiding Clear save data, Wake console action, and Home Options
+  showing "Disconnect stream" (sending cmd="quit")
+- ProfileMenu Linked Accounts (itch.io, RetroAchievements, GOG.com) & profile switch clearing
+- Backend property/view exposure
+"""
+
+import json
+import os
+import sys
+import unittest
+
+LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if LAUNCHER not in sys.path:
+    sys.path.insert(0, LAUNCHER)
+
+from couchmix_launcher import backend as launcher_backend  # noqa: E402
+from couchmix_launcher import catalog_ui  # noqa: E402
+from couchmix_launcher import itch_ui  # noqa: E402
+from couchmix_launcher import wave34_ui  # noqa: E402
+from couchmix_launcher.console import Console  # noqa: E402
+
+
+class FakeSock:
+    def __init__(self, up=True):
+        self.up = up
+        self.sent = []
+
+    def send(self, **msg):
+        if not self.up:
+            return False
+        self.sent.append(msg)
+        return True
+
+    def cmds(self):
+        return [m.get("cmd") for m in self.sent]
+
+    def last(self, cmd=None):
+        items = [m for m in self.sent if cmd is None or m.get("cmd") == cmd]
+        return items[-1] if items else None
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 100.0
+        self.timers = []
+
+    def __call__(self):
+        return self.now
+
+    def timer(self, delay, fn):
+        self.timers.append((self.now + delay, fn))
+
+    def advance(self, dt):
+        self.now += dt
+        ready = [t for t in self.timers if t[0] <= self.now]
+        self.timers = [t for t in self.timers if t[0] > self.now]
+        for _, fn in ready:
+            fn()
+
+
+class Wave34BadgesAndLabelsTests(unittest.TestCase):
+    def test_wave34_runtime_badges_and_fallbacks(self):
+        cases = [
+            ({"adapter": "libretro-ps1", "runtime": "couchmix-libretro"}, "PS1"),
+            ({"adapter": "libretro-n64", "runtime": "couchmix-libretro"}, "N64"),
+            ({"adapter": "libretro-dreamcast", "runtime": "couchmix-libretro"}, "Dreamcast"),
+            ({"adapter": "libretro-scummvm", "runtime": "couchmix-libretro"}, "ScummVM"),
+            ({"adapter": "libretro-dosbox", "runtime": "couchmix-libretro"}, "DOS"),
+            ({"adapter": "chiaki-ps", "runtime": "couchmix-chiaki"}, "PS Remote"),
+            ({"adapter": "cloud-xcloud", "runtime": "couchmix-cloud"}, "xCloud"),
+            ({"adapter": "cloud-gfn", "runtime": "couchmix-cloud"}, "GeForce NOW"),
+            ({"runtime": "couchmix-chiaki"}, "PS Remote"),
+            ({"runtime": "couchmix-cloud"}, "Cloud"),
+        ]
+        for rec, expected in cases:
+            with self.subTest(rec=rec):
+                self.assertEqual(itch_ui.runtime_badge(rec), expected)
+
+    def test_wave34_source_labels(self):
+        self.assertEqual(catalog_ui.source_label({"source": {"kind": "gog"}}), "GOG.com")
+        self.assertEqual(catalog_ui.source_label({"source": {"kind": "chiaki"}}), "PlayStation Remote Play")
+        self.assertEqual(catalog_ui.source_label({"source": {"kind": "cloud"}}), "Cloud Gaming")
+        self.assertEqual(
+            catalog_ui.source_label({"source": {"kind": "cloud", "provider": "xcloud"}}),
+            "Xbox Cloud Gaming",
+        )
+        self.assertEqual(
+            catalog_ui.source_label({"source": {"kind": "cloud", "provider": "gfn"}}),
+            "GeForce NOW",
+        )
+
+
+class ConsoleWave34Tests(unittest.TestCase):
+    def make_console(self, games=None):
+        sup, inp, bt = FakeSock(), FakeSock(), FakeSock()
+        clock = FakeClock()
+        logs = []
+        c = Console(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock)
+        c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": list(games or [])})
+        c.on_sup({"reply_to": "profiles", "ok": True, "active": "default",
+                  "profiles": [{"id": "default", "name": "Chris", "avatar": 0}]})
+        sup.sent.clear()
+        return c, sup, clock
+
+    def test_backend_exposes_wave34_views(self):
+        for name in ("gog", "streaming", "consolePair", "achievementToast"):
+            self.assertIn(name, launcher_backend.Backend.VIEWS)
+            self.assertTrue(hasattr(launcher_backend.Backend, name))
+            self.assertTrue(hasattr(launcher_backend.Backend, name + "Changed"))
+
+    def test_all_games_extra_action_shortcuts_preserve_wave12_actions(self):
+        c, sup, _ = self.make_console()
+        c.open_all()
+        av = c.all_view()
+        self.assertEqual([a["label"] for a in av["actions"]],
+                         ["Discover Catalogs", "Drop from Phone / PC", "Browse itch.io"])
+        self.assertEqual([a["label"] for a in av["extra_actions"]],
+                         ["GOG.com", "Streaming"])
+
+        # LT opens GogBrowse, B returns to AllGames
+        c.press("lt", "pad")
+        self.assertEqual(c.screen, "gog")
+        self.assertIsNotNone(sup.last("gog_status"))
+        self.assertIsNotNone(sup.last("gog_library"))
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "all")
+
+        # LB opens StreamingBrowse, B returns to AllGames
+        sup.sent.clear()
+        c.press("lb", "pad")
+        self.assertEqual(c.screen, "streaming")
+        self.assertIsNotNone(sup.last("streaming_status"))
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "all")
+
+    def test_retroachievements_toast_queue_dismissal_and_gamepage_progress(self):
+        gid = "ps1_crash_0001"
+        rec = {
+            "id": gid, "name": "Crash Bandicoot", "state": "installed",
+            "runtime": "couchmix-libretro", "adapter": "libretro-ps1",
+        }
+        c, sup, clock = self.make_console(games=[rec])
+
+        # Startup on_sup_up requests ra_status
+        c.on_sup_up()
+        self.assertIn("ra_status", sup.cmds())
+        c.on_sup({"reply_to": "ra_status", "ok": True, "linked": True, "username": "retrohero"})
+        self.assertTrue(c.ra_acct["linked"])
+        self.assertEqual(c.ra_acct["username"], "retrohero")
+
+        # Two achievements unlock back-to-back -> queued cleanly
+        c.on_sup({
+            "event": "achievement_unlocked", "profile": "default", "game_id": gid,
+            "achievement": {
+                "id": 101, "title": "N. Sanity Beach", "description": "Clear the first level.",
+                "points": 10, "badge_url": "https://ra.example/101.png", "hardcore": True,
+            },
+        })
+        c.on_sup({
+            "event": "achievement_unlocked", "profile": "default", "game_id": gid,
+            "achievement": {
+                "id": 102, "title": "Box Breaker", "description": "Smash every crate.",
+                "points": 25, "badge_url": None, "hardcore": False,
+            },
+        })
+        # Event for another profile is ignored
+        c.on_sup({
+            "event": "achievement_unlocked", "profile": "other_profile", "game_id": gid,
+            "achievement": {"id": 999, "title": "Not Ours", "description": "", "points": 5, "hardcore": False},
+        })
+
+        tv1 = c.achievement_toast_view()
+        self.assertTrue(tv1["visible"])
+        self.assertEqual(tv1["title"], "N. Sanity Beach")
+        self.assertEqual(tv1["points"], 10)
+        self.assertTrue(tv1["hardcore"])
+        json.dumps(tv1)
+
+        # Auto-dismiss advances to queued second achievement
+        clock.advance(wave34_ui.ACHIEVEMENT_TOAST_S + 0.1)
+        tv2 = c.achievement_toast_view()
+        self.assertTrue(tv2["visible"])
+        self.assertEqual(tv2["title"], "Box Breaker")
+        self.assertEqual(tv2["points"], 25)
+        self.assertFalse(tv2["hardcore"])
+
+        # After second expires, toast view is empty
+        clock.advance(wave34_ui.ACHIEVEMENT_TOAST_S + 0.1)
+        self.assertEqual(c.achievement_toast_view(), {})
+
+        # Opening retro game on GamePage fetches ra_game_progress and renders summary
+        sup.sent.clear()
+        c.open_game(gid)
+        self.assertEqual(sup.last("ra_game_progress"), {"cmd": "ra_game_progress", "id": gid})
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(rec)})
+        c.on_sup({
+            "reply_to": "ra_game_progress", "ok": True, "id": gid, "ra_game_id": 11223,
+            "unlocked_count": 4, "total_count": 20, "unlocked_points": 65, "total_points": 400,
+            "achievements": [{"id": 101, "title": "N. Sanity Beach", "points": 10, "unlocked": True}],
+        })
+        pv = c.page_view()
+        self.assertEqual(pv["ra_progress"]["summary"], "Achievements: 4 / 20 (65 pts)")
+        self.assertAlmostEqual(pv["ra_progress"]["fraction"], 0.2)
+        self.assertIn({"label": "Achievements", "value": "4 / 20 (65 pts)"}, pv["facts"])
+        self.assertIn({"label": "Runtime", "value": "PS1"}, pv["facts"])
+        json.dumps(pv)
+
+    def test_gog_browse_unlinked_qr_link_preview_and_install_and_bridge(self):
+        c, sup, _ = self.make_console()
+        c.open_gog_browse(back_to="all")
+        self.assertEqual(c.screen, "gog")
+        self.assertTrue(c.gog_view()["loading"])
+
+        # Unlinked with empty library -> Confirm starts QR auth
+        c.on_sup({"reply_to": "gog_status", "ok": True, "linked": False, "username": None})
+        c.on_sup({"reply_to": "gog_library", "ok": True, "linked": False, "games": []})
+        self.assertFalse(c.gog_view()["linked"])
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("gog_auth_start"), {"cmd": "gog_auth_start"})
+
+        c.on_sup({
+            "reply_to": "gog_auth_start", "ok": True,
+            "auth": {
+                "state": "pending",
+                "user_code": "GOG-9988",
+                "verification_uri_complete": "https://auth.gog.com/device?code=GOG-9988",
+            },
+        })
+        gv = c.gog_view()
+        self.assertEqual(gv["auth"]["state"], "pending")
+        self.assertEqual(gv["auth"]["user_code"], "GOG-9988")
+        self.assertGreaterEqual(gv["auth"]["qr"]["size"], 21)
+        json.dumps(gv)
+
+        # Auth succeeds -> refreshes GOG library
+        sup.sent.clear()
+        c.on_sup({"event": "gog_auth", "state": "authorized", "profile": "default", "username": "drmfreefan"})
+        self.assertTrue(c.gog_acct["linked"])
+        self.assertEqual(c.gog_acct["username"], "drmfreefan")
+        self.assertEqual(sup.last("gog_library"), {"cmd": "gog_library", "force": True})
+
+        gog_games = [
+            {
+                "id": "gog_sky_01", "product_id": "1207658695", "slug": "beneath_a_steel_sky",
+                "title": "Beneath a Steel Sky", "creator": "Revolution Software",
+                "description": "Classic cyberpunk point-and-click adventure.",
+                "recipe_kind": "scummvm", "runtime": "couchmix-libretro", "adapter": "libretro-scummvm",
+                "page_url": "https://www.gog.com/game/beneath_a_steel_sky",
+            },
+            {
+                "id": "gog_stardew_02", "product_id": "1453375253", "slug": "stardew_valley",
+                "title": "Stardew Valley", "creator": "ConcernedApe",
+                "description": "Cozy farming RPG.",
+                "recipe_kind": "portmaster_bridge", "target_port_slug": "stardewvalley",
+                "runtime": "couchmix-portmaster", "adapter": "portmaster",
+                "page_url": "https://www.gog.com/game/stardew_valley",
+            },
+        ]
+        c.on_sup({"reply_to": "gog_library", "ok": True, "linked": True, "games": gog_games})
+        gv = c.gog_view()
+        self.assertEqual(len(gv["games"]), 2)
+        self.assertEqual(gv["games"][0]["badge"], "ScummVM")
+        self.assertEqual(gv["games"][1]["badge"], "PortMaster Bridge")
+
+        # Open ScummVM game -> gog_preview with "Install" -> gog_add
+        c.press("confirm", "pad")
+        self.assertEqual(c.screen, "game")
+        pv = c.page_view()
+        self.assertEqual(pv["name"], "Beneath a Steel Sky")
+        self.assertEqual(pv["actions"], ["Install"])
+        self.assertIn({"label": "Source", "value": "GOG.com"}, pv["facts"])
+        self.assertIn({"label": "Runtime", "value": "ScummVM"}, pv["facts"])
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        add_cmd = sup.last("gog_add")
+        self.assertIsNotNone(add_cmd)
+        self.assertEqual(add_cmd["product_id"], "1207658695")
+
+        c.on_sup({"reply_to": "gog_add", "ok": True, "id": "gog_sky_01", "started": True, "bridged_portmaster": False})
+        self.assertIsNone(c.gog_preview)
+        self.assertEqual(sup.last("game"), {"cmd": "game", "id": "gog_sky_01"})
+
+        # Go back to GOG, select PortMaster Bridge game -> action is "Bridge to PortMaster"
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "gog")
+        c.press("right", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(c.page_view()["actions"], ["Bridge to PortMaster"])
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("gog_add")["product_id"], "1453375253")
+        c.on_sup({"reply_to": "gog_add", "ok": True, "id": "gog_stardew_02", "started": True, "bridged_portmaster": True})
+        self.assertIn("PortMaster", c.toasts_said[-1])
+
+    def test_streaming_hub_playstation_discover_pair_pin_wake_unpair(self):
+        c, sup, _ = self.make_console()
+        c.open_streaming_browse(back_to="all")
+        self.assertEqual(c.screen, "streaming")
+        self.assertEqual(c.streaming_view()["tab"], "playstation")
+        self.assertEqual([t["id"] for t in c.streaming_view()["tabs"]], ["playstation", "xcloud", "gfn"])
+
+        # Empty initial consoles -> rows are [Discover on LAN, Pair PlayStation]
+        c.on_sup({
+            "reply_to": "streaming_status", "ok": True, "consoles": [],
+            "cloud_accounts": {"xcloud": {"linked": False}, "gfn": {"linked": False}},
+        })
+        sv = c.streaming_view()
+        self.assertEqual([r["kind"] for r in sv["ps_rows"]], ["discover", "pair"])
+
+        # Confirm on "Discover on LAN" sends chiaki_discover
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("chiaki_discover"), {"cmd": "chiaki_discover"})
+        c.on_sup({
+            "reply_to": "chiaki_discover", "ok": True,
+            "discovered": [{"host_name": "Living Room PS5", "host_ip": "192.168.1.50", "host_type": "ps5", "mac": "AA:BB:CC:DD:EE:FF"}],
+        })
+        sv = c.streaming_view()
+        self.assertEqual(sv["ps_rows"][0]["kind"], "discovered")
+        self.assertEqual(sv["ps_rows"][0]["host_ip"], "192.168.1.50")
+
+        # Select discovered PS5 -> opens ConsolePair pre-filled with host IP/type/MAC
+        c.press("confirm", "pad")
+        self.assertEqual(c.screen, "consolepair")
+        cpv = c.consolepair_view()
+        self.assertEqual(cpv["host_ip"], "192.168.1.50")
+        self.assertEqual(cpv["host_type"], "ps5")
+        self.assertEqual(cpv["pin"], "")
+
+        # Enter 8-digit PIN "12345678" via controller keypad presses!
+        # Row 0: 1, 2, 3
+        c.press("confirm", "pad")  # 1
+        c.press("right", "pad")
+        c.press("confirm", "pad")  # 2
+        c.press("right", "pad")
+        c.press("confirm", "pad")  # 3
+        # Row 1: 4, 5, 6
+        c.press("down", "pad")
+        c.press("left", "pad")
+        c.press("left", "pad")
+        c.press("confirm", "pad")  # 4
+        c.press("right", "pad")
+        c.press("confirm", "pad")  # 5
+        c.press("right", "pad")
+        c.press("confirm", "pad")  # 6
+        # Row 2: 7, 8
+        c.press("down", "pad")
+        c.press("left", "pad")
+        c.press("left", "pad")
+        c.press("confirm", "pad")  # 7
+        c.press("right", "pad")
+        c.press("confirm", "pad")  # 8 -> auto-focuses Pair console button!
+
+        cpv = c.consolepair_view()
+        self.assertEqual(cpv["pin"], "12345678")
+        self.assertTrue(cpv["pin_ready"])
+        self.assertTrue(cpv["pair_focused"])
+        json.dumps(cpv)
+
+        # Press Confirm on "Pair console" -> sends chiaki_pair
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        pair_cmd = sup.last("chiaki_pair")
+        self.assertIsNotNone(pair_cmd)
+        self.assertEqual(pair_cmd["host_ip"], "192.168.1.50")
+        self.assertEqual(pair_cmd["host_type"], "ps5")
+        self.assertEqual(pair_cmd["pin"], "12345678")
+
+        # Pair succeeds -> returns to StreamingBrowse with paired PS5 listed
+        c.on_sup({
+            "reply_to": "chiaki_pair", "ok": True,
+            "host": {"host_id": "ps5-living", "host_name": "Living Room PS5",
+                     "host_type": "ps5", "host_ip": "192.168.1.50", "mac": "AA:BB:CC:DD:EE:FF"},
+        })
+        self.assertEqual(c.screen, "streaming")
+        sv = c.streaming_view()
+        self.assertEqual(sv["ps_rows"][0]["kind"], "console")
+        self.assertEqual(sv["ps_rows"][0]["actions"], ["Pin to Home", "Wake", "Unpair"])
+
+        # Action 0: Pin to Home
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("chiaki_pin"), {"cmd": "chiaki_pin", "host_id": "ps5-living", "preset": "1080p60"})
+        c.on_sup({"reply_to": "chiaki_pin", "ok": True, "id": "chiaki_ps5_01", "host_id": "ps5-living"})
+        self.assertIn("library", sup.cmds())
+
+        # Action 1: Wake
+        c.press("right", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("chiaki_wake"), {"cmd": "chiaki_wake", "host_id": "ps5-living"})
+        c.on_sup({"reply_to": "chiaki_wake", "ok": True, "sent": True})
+        self.assertIn("wake", c.toasts_said[-1].lower())
+
+        # Action 2: Unpair
+        c.press("right", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("chiaki_unpair"), {"cmd": "chiaki_unpair", "host_id": "ps5-living"})
+        c.on_sup({"reply_to": "chiaki_unpair", "ok": True, "host_id": "ps5-living"})
+        self.assertEqual([r["kind"] for r in c.streaming_view()["ps_rows"] if r["kind"] == "console"], [])
+
+    def test_streaming_hub_cloud_tabs_qr_auth_preview_and_pin(self):
+        c, sup, _ = self.make_console()
+        c.open_streaming_browse(back_to="all")
+
+        # RB -> xcloud tab
+        c.press("rb", "pad")
+        self.assertEqual(c.streaming_view()["tab"], "xcloud")
+        self.assertEqual(sup.last("cloud_catalog"), {"cmd": "cloud_catalog", "provider": "xcloud", "force": False})
+
+        # Unlinked with empty catalog -> Confirm starts cloud_auth_start
+        c.on_sup({"reply_to": "cloud_catalog", "ok": True, "provider": "xcloud", "linked": False, "games": []})
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("cloud_auth_start"), {"cmd": "cloud_auth_start", "provider": "xcloud"})
+        c.on_sup({
+            "reply_to": "cloud_auth_start", "ok": True, "provider": "xcloud",
+            "auth": {"state": "pending", "user_code": "XBOX-4242", "url": "https://microsoft.com/link?code=XBOX-4242"},
+        })
+        sv = c.streaming_view()
+        self.assertEqual(sv["auth"]["state"], "pending")
+        self.assertGreaterEqual(sv["auth"]["qr"]["size"], 21)
+
+        # Auth completes -> refreshes xcloud catalog
+        c.on_sup({"event": "cloud_auth", "provider": "xcloud", "state": "authorized", "username": "Chief117"})
+        self.assertTrue(c.cloud_accts["xcloud"]["linked"])
+        c.on_sup({
+            "reply_to": "cloud_catalog", "ok": True, "provider": "xcloud", "linked": True,
+            "games": [{
+                "id": "xc_halo_01", "game_id": "halo-infinite", "title": "Halo Infinite",
+                "creator": "343 Industries", "description": "Master Chief returns.",
+                "launch_url": "https://www.xbox.com/play/games/halo-infinite/9PP5G1F0C2B6",
+                "runtime": "couchmix-cloud", "adapter": "cloud-xcloud",
+            }],
+        })
+        sv = c.streaming_view()
+        self.assertEqual(sv["games"][0]["badge"], "xCloud")
+        json.dumps(sv)
+
+        # Confirm on Halo Infinite -> GamePage cloud_preview -> Pin to Home -> cloud_pin
+        c.press("confirm", "pad")
+        self.assertEqual(c.screen, "game")
+        pv = c.page_view()
+        self.assertEqual(pv["actions"], ["Pin to Home"])
+        self.assertIn({"label": "Source", "value": "Xbox Cloud Gaming"}, pv["facts"])
+        self.assertIn({"label": "Runtime", "value": "xCloud"}, pv["facts"])
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        pin_cmd = sup.last("cloud_pin")
+        self.assertEqual(pin_cmd["provider"], "xcloud")
+        self.assertEqual(pin_cmd["game_id"], "halo-infinite")
+        c.on_sup({"reply_to": "cloud_pin", "ok": True, "id": "xc_halo_01"})
+        self.assertIsNone(c.cloud_preview)
+        self.assertIn("Pinned Halo Infinite", c.toasts_said[-1])
+
+        # Switch to GeForce NOW tab
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "streaming")
+        c.press("rb", "pad")
+        self.assertEqual(c.streaming_view()["tab"], "gfn")
+        self.assertEqual(sup.last("cloud_catalog")["provider"], "gfn")
+
+    def test_streamed_game_hides_clear_save_shows_wake_and_disconnect_stream(self):
+        ps_rec = {
+            "id": "ps5_tile_1", "name": "Living Room PS5", "state": "installed",
+            "runtime": "couchmix-chiaki", "adapter": "chiaki-ps",
+            "has_save": True, "save": {"state": "saved"},
+            "source": {
+                "kind": "chiaki", "host_id": "ps5-living", "host_name": "Living Room PS5",
+                "host_type": "ps5", "host_ip": "192.168.1.50", "stream_only": True,
+            },
+        }
+        xc_rec = {
+            "id": "xc_tile_1", "name": "Forza Horizon 5", "state": "installed",
+            "runtime": "couchmix-cloud", "adapter": "cloud-xcloud",
+            "has_save": True, "save": {"state": "saved"},
+            "source": {
+                "kind": "cloud", "provider": "xcloud", "game_id": "fh5", "stream_only": True,
+            },
+        }
+        c, sup, _ = self.make_console(games=[ps_rec, xc_rec])
+
+        # PlayStation tile on GamePage: hides Clear save data & Save data fact, shows Wake console
+        c.open_game("ps5_tile_1")
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(ps_rec)})
+        pv = c.page_view()
+        self.assertNotIn("Clear save data", pv["actions"])
+        self.assertIn("Wake console", pv["actions"])
+        self.assertNotIn("Save data", [f["label"] for f in pv["facts"]])
+        self.assertIn({"label": "Source", "value": "PlayStation Remote Play"}, pv["facts"])
+        self.assertIn({"label": "Runtime", "value": "PS Remote"}, pv["facts"])
+
+        # Trigger Wake console action
+        sup.sent.clear()
+        c.game_action("chiaki_wake")
+        self.assertEqual(sup.last("chiaki_wake"), {"cmd": "chiaki_wake", "host_id": "ps5-living"})
+
+        # Cloud tile on GamePage: hides Clear save data, no Wake console
+        c.open_game("xc_tile_1")
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(xc_rec)})
+        pv2 = c.page_view()
+        self.assertNotIn("Clear save data", pv2["actions"])
+        self.assertNotIn("Wake console", pv2["actions"])
+
+        # Suspended streamed game Options menu says "Disconnect stream" and sends cmd="quit"
+        c.on_sup({"event": "state", "state": "running", "game": "ps5_tile_1"})
+        c.on_sup({"event": "state", "state": "paused", "game": "ps5_tile_1"})
+        c.press("start", "pad")
+        self.assertEqual(c.options_view()["items"], ["Disconnect stream", "Game info"])
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("quit")["cmd"], "quit")
+
+    def test_profile_menu_linked_accounts_and_profile_switch_clears_wave34_state(self):
+        c, sup, _ = self.make_console()
+        c.on_sup({"reply_to": "ra_status", "ok": True, "linked": True, "username": "ra_chris"})
+        c.on_sup({"reply_to": "gog_status", "ok": True, "linked": True, "username": "gog_chris"})
+
+        c.open_pmenu()
+        c.press("up", "pad")      # section 1 = Linked accounts
+        c.press("confirm", "pad")  # inside Linked accounts, row 0 = itch.io
+        pmv = c.pmenu_view()
+        self.assertEqual([a["id"] for a in pmv["linkedAccounts"]], ["itch", "ra", "gog"])
+        self.assertEqual(pmv["linkedRow"], 0)
+        self.assertTrue(pmv["ra_linked"])
+        self.assertTrue(pmv["gog_linked"])
+
+        # Row 1 = RetroAchievements -> unlink confirm -> ra_sign_out
+        c.press("down", "pad")
+        self.assertEqual(c.pmenu_view()["linkedRow"], 1)
+        c.press("confirm", "pad")
+        self.assertEqual(c.dialog_view()["focus"], "no")
+        c.press("left", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("ra_sign_out"), {"cmd": "ra_sign_out"})
+        c.on_sup({"reply_to": "ra_sign_out", "ok": True, "linked": False})
+        self.assertFalse(c.ra_acct["linked"])
+
+        # Row 2 = GOG.com -> unlink confirm -> gog_sign_out
+        c.press("down", "pad")
+        self.assertEqual(c.pmenu_view()["linkedRow"], 2)
+        c.press("confirm", "pad")
+        self.assertEqual(c.dialog_view()["focus"], "no")
+        c.press("left", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("gog_sign_out"), {"cmd": "gog_sign_out"})
+        c.on_sup({"reply_to": "gog_sign_out", "ok": True, "linked": False})
+        self.assertFalse(c.gog_acct["linked"])
+
+        # Profile switch clears per-profile RA, GOG, and cloud state and refreshes statuses
+        c.ra_acct = {"linked": True, "username": "old_ra"}
+        c.gog_games = [{"product_id": "123", "title": "Old Game"}]
+        c.cloud_games["xcloud"] = [{"game_id": "old", "title": "Old Cloud"}]
+        sup.sent.clear()
+        c.on_sup({
+            "event": "profiles", "active": "p2",
+            "profiles": [
+                {"id": "default", "name": "Chris", "avatar": 0},
+                {"id": "p2", "name": "Alex", "avatar": 1},
+            ],
+        })
+        self.assertFalse(c.ra_acct["linked"])
+        self.assertEqual(c.gog_games, [])
+        self.assertEqual(c.cloud_games["xcloud"], [])
+        self.assertIn("ra_status", sup.cmds())
+        self.assertIn("gog_status", sup.cmds())
+        self.assertIn("streaming_status", sup.cmds())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -294,6 +294,11 @@ class Backend(QObject):
     # Milestone 023: catalog browser and QR LAN Drop.
     catalogChanged, catalog = view_property("catalog", "QVariantMap")
     landropChanged, landrop = view_property("landrop", "QVariantMap")
+    # Milestone 024: GOG recipes, Streaming Hub, PlayStation pairing, and RetroAchievements toast.
+    gogChanged, gog = view_property("gog", "QVariantMap")
+    streamingChanged, streaming = view_property("streaming", "QVariantMap")
+    consolePairChanged, consolePair = view_property("consolePair", "QVariantMap")
+    achievementToastChanged, achievementToast = view_property("achievementToast", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
@@ -331,6 +336,10 @@ class Backend(QObject):
         "itchModal": Console.itch_modal_view,
         "catalog": Console.catalog_view,
         "landrop": Console.landrop_view,
+        "gog": Console.gog_view,
+        "streaming": Console.streaming_view,
+        "consolePair": Console.consolepair_view,
+        "achievementToast": Console.achievement_toast_view,
         "sleep": Console.sleep_view,
         "picker": Console.picker_view,
         "dialog": Console.dialog_view,

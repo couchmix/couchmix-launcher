@@ -26,6 +26,11 @@ RUNTIME_LABELS = {
     "libretro-snes": "SNES",
     "libretro-genesis": "Genesis",
     "libretro-arcade": "Arcade",
+    "libretro-ps1": "PS1",
+    "libretro-n64": "N64",
+    "libretro-dreamcast": "Dreamcast",
+    "libretro-scummvm": "ScummVM",
+    "libretro-dosbox": "DOS",
     "tic80": "TIC-80",
     "love": "LÖVE",
     "web-html5": "HTML5",
@@ -33,6 +38,9 @@ RUNTIME_LABELS = {
     "godot-4": "Godot 4",
     "ruffle-swf": "Flash",
     "portmaster": "PortMaster",
+    "chiaki-ps": "PS Remote",
+    "cloud-xcloud": "xCloud",
+    "cloud-gfn": "GeForce NOW",
 }
 
 
@@ -54,6 +62,8 @@ def runtime_badge(rec):
             "couchmix-godot": "Godot",
             "couchmix-ruffle": "Flash",
             "couchmix-portmaster": "PortMaster",
+            "couchmix-chiaki": "PS Remote",
+            "couchmix-cloud": "Cloud",
         }.get(rt)
         if label:
             return label
