@@ -16,10 +16,13 @@ Covers:
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+import zlib
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 CONSOLE = os.path.dirname(TESTS_DIR)
@@ -27,6 +30,7 @@ RUNTIMES_SRC = os.path.join(CONSOLE, "runner", "runtimes")
 if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
+from library import validate  # noqa: E402
 from runner import jail  # noqa: E402
 from runner import manifest as mf  # noqa: E402
 
@@ -475,6 +479,12 @@ class TestWave34CompiledRuntimes(unittest.TestCase):
         ):
             self.assertIn(sym, abi)
 
+        with open(os.path.join(RUNTIMES_SRC, "couchmix_libretro.c"), encoding="utf-8") as f:
+            libretro_src = f.read()
+        self.assertNotIn("fopen(rom_path", libretro_src)
+        self.assertIn("open(rom_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)", libretro_src)
+        self.assertGreaterEqual(libretro_src.count("S_ISREG("), 4)
+
         if "couchmix-libretro" not in self.bins:
             self.skipTest("libsdl2-dev not installed")
 
@@ -657,6 +667,135 @@ class TestWave34CompiledRuntimes(unittest.TestCase):
                     p = self._write_payload(f"cloud_ok_{idx}.json", desc)
                     res = self._run("couchmix-cloud-rooted", "--adapter", adapter, p)
                     self.assertEqual(res.returncode, 127, res.stderr)
+
+
+class TestWave34ValidatorCapsAndStreamingRefusal(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cm-wave34-val-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _raw_cmx(entries):
+        local, central = b"", b""
+        for e in entries:
+            nm = e["name"].encode("utf-8")
+            data = e["data"]
+            crc = zlib.crc32(data) & 0xFFFFFFFF
+            usize = e.get("usize", len(data))
+            off = len(local)
+            local += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, 0x21,
+                                 crc, len(data), usize, len(nm), 0) + nm + data
+            central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, 0, 0x21,
+                                   crc, len(data), usize, len(nm), 0, 0, 0, 0, 0, off) + nm
+        eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries),
+                           len(central), len(local), 0)
+        return local + central + eocd
+
+    def _write_cmx(self, name, entries):
+        path = os.path.join(self.tmp, name)
+        with open(path, "wb") as f:
+            f.write(self._raw_cmx(entries))
+        return path
+
+    def test_untrusted_streaming_cmx_archives_refused(self):
+        for rt, ad, payload in (
+            ("couchmix-chiaki", "chiaki-ps", "payload/stream.json"),
+            ("couchmix-cloud", "cloud-xcloud", "payload/cloud.json"),
+            ("couchmix-cloud", "cloud-gfn", "payload/cloud.json"),
+        ):
+            with self.subTest(runtime=rt, adapter=ad):
+                man_obj = _make_manifest(rt, ad, payload)
+                cmx_path = self._write_cmx(
+                    f"{ad}.cmx",
+                    [
+                        {"name": "manifest.json", "data": json.dumps(man_obj).encode("utf-8")},
+                        {"name": payload, "data": b'{"host":"192.168.1.99"}\n'},
+                    ],
+                )
+                res = validate.validate(cmx_path)
+                self.assertFalse(res["ok"], res)
+                self.assertEqual(res["reason"], "runtime_unsupported", res)
+                self.assertIsNotNone(validate.runtime_refusal(man_obj))
+                self.assertEqual(validate.runtime_refusal(man_obj)[0], "runtime_unsupported")
+                self.assertIsNone(validate.runtime_refusal(man_obj, allow_streaming=True))
+                with self.assertRaises(validate.Refused) as ctx:
+                    validate.extract(cmx_path, os.path.join(self.tmp, f"out-{ad}"))
+                self.assertEqual(ctx.exception.reason, "runtime_unsupported")
+
+    def test_per_adapter_payload_caps_above_128_and_512_mib(self):
+        MiB = validate.MiB
+        # Accepted above 128 MiB / 512 MiB according to mf.max_payload_bytes(runtime, adapter)
+        accept_cases = [
+            ("n64-200m.cmx", "couchmix-libretro", "libretro-n64", "payload/mario64.z64", 200 * MiB),
+            ("ps1-700m.cmx", "couchmix-libretro", "libretro-ps1", "payload/crash.chd", 700 * MiB),
+            ("dc-900m.cmx", "couchmix-libretro", "libretro-dreamcast", "payload/sonic.chd", 900 * MiB),
+            ("dos-800m.cmx", "couchmix-libretro", "libretro-dosbox", "payload/tyrian.dosz", 800 * MiB),
+        ]
+        for fname, rt, ad, payload, usize in accept_cases:
+            with self.subTest(case=fname):
+                man_obj = _make_manifest(rt, ad, payload)
+                cmx_path = self._write_cmx(
+                    fname,
+                    [
+                        {"name": "manifest.json", "data": json.dumps(man_obj).encode("utf-8")},
+                        {"name": payload, "data": b"DATA", "usize": usize},
+                    ],
+                )
+                res = validate.validate(cmx_path, full=False)
+                self.assertTrue(res["ok"], (res["reason"], res["detail"]))
+                self.assertEqual(res["program"]["bytes"], usize)
+
+        # Multi-file ScummVM with 3000 MiB data file (<= 4096 MiB cap) accepted
+        scumm_man = _make_manifest("couchmix-libretro", "libretro-scummvm", "payload/sky.scummvm")
+        scumm_cmx = self._write_cmx(
+            "scumm-3000m.cmx",
+            [
+                {"name": "manifest.json", "data": json.dumps(scumm_man).encode("utf-8")},
+                {"name": "payload/sky.scummvm", "data": b"sky\n"},
+                {"name": "payload/sky.dsk", "data": b"DSK", "usize": 3000 * MiB},
+            ],
+        )
+        res_scumm = validate.validate(scumm_cmx, full=False)
+        self.assertTrue(res_scumm["ok"], (res_scumm["reason"], res_scumm["detail"]))
+
+        # Over-cap per-adapter payloads refused as file_too_large
+        refuse_cases = [
+            ("gb-129m.cmx", "couchmix-libretro", "libretro-gb", "payload/big.gb", 129 * MiB),
+            ("n64-257m.cmx", "couchmix-libretro", "libretro-n64", "payload/big.z64", 257 * MiB),
+            ("ps1-2049m.cmx", "couchmix-libretro", "libretro-ps1", "payload/big.chd", 2049 * MiB),
+            ("dc-2049m.cmx", "couchmix-libretro", "libretro-dreamcast", "payload/big.chd", 2049 * MiB),
+            ("dos-2049m.cmx", "couchmix-libretro", "libretro-dosbox", "payload/big.dosz", 2049 * MiB),
+        ]
+        for fname, rt, ad, payload, usize in refuse_cases:
+            with self.subTest(refuse=fname):
+                man_obj = _make_manifest(rt, ad, payload)
+                cmx_path = self._write_cmx(
+                    fname,
+                    [
+                        {"name": "manifest.json", "data": json.dumps(man_obj).encode("utf-8")},
+                        {"name": payload, "data": b"DATA", "usize": usize},
+                    ],
+                )
+                res = validate.validate(cmx_path, full=False)
+                self.assertFalse(res["ok"], res)
+                self.assertEqual(res["reason"], "file_too_large", res)
+
+        # Standard couchmix-1 cart still enforces 512 MiB cap even for payload/* entries
+        native_man = {"couchmix": 1, "name": "Native", "runtime": "couchmix-1", "exec": ["bin/game"]}
+        native_cmx = self._write_cmx(
+            "native-payload-513m.cmx",
+            [
+                {"name": "manifest.json", "data": json.dumps(native_man).encode("utf-8")},
+                {"name": "bin/game", "data": b"\x7fELF"},
+                {"name": "payload/big.bin", "data": b"x", "usize": 513 * MiB},
+            ],
+        )
+        res_native = validate.validate(native_cmx, full=False)
+        self.assertFalse(res_native["ok"], res_native)
+        self.assertEqual(res_native["reason"], "file_too_large", res_native)
+        self.assertEqual(res_native["detail"], "'payload/big.bin' unpacks to 513 MiB; the limit is 512 MiB")
 
 
 if __name__ == "__main__":

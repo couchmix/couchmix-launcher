@@ -102,6 +102,8 @@ _COMPOUND_EXTS = (
     ".sfc.zip", ".smc.zip", ".md.zip", ".gen.zip", ".smd.zip",
     ".fba.zip", ".tic.zip", ".love.zip", ".swf.zip", ".pck.zip",
     ".z64.zip", ".n64.zip", ".v64.zip",
+    ".chd.zip", ".pbp.zip", ".cue.zip", ".m3u.zip", ".iso.zip",
+    ".cdi.zip", ".gdi.zip", ".scummvm.zip", ".dosz.zip", ".conf.zip",
 )
 
 _LOVE_TITLE_PATTERNS = (
@@ -832,6 +834,71 @@ def _parse_generic_zip(path, fallback_title, crc32):
                 res = _parse_n64(head, inner_fallback, crc32)
                 res["wrapped_zip"] = True
                 return res
+            if ext == ".scummvm":
+                return {
+                    "supported": True,
+                    "runtime": "couchmix-libretro",
+                    "adapter": "libretro-scummvm",
+                    "label": "ScummVM",
+                    "title": inner_fallback,
+                    "wrapped_zip": True,
+                }
+            if ext == ".dosz":
+                head = _bounded_zip_read(z, info, 4)
+                if head not in (ZIP_MAGIC, b"PK\x05\x06"):
+                    return {
+                        "supported": False,
+                        "reason": "Not a valid DOSBox .dosz archive: Archive is not a valid ZIP file",
+                        "wrapped_zip": True,
+                    }
+                return {
+                    "supported": True,
+                    "runtime": "couchmix-libretro",
+                    "adapter": "libretro-dosbox",
+                    "label": "DOS",
+                    "title": inner_fallback,
+                    "wrapped_zip": True,
+                }
+            if ext == ".conf":
+                return {
+                    "supported": True,
+                    "runtime": "couchmix-libretro",
+                    "adapter": "libretro-dosbox",
+                    "label": "DOS",
+                    "title": inner_fallback,
+                    "wrapped_zip": True,
+                }
+            if ext == ".chd":
+                head = _bounded_zip_read(z, info, 64)
+                hint = f"{fallback_title} {os.path.basename(info.filename)}"
+                res = _parse_chd(head, hint, inner_fallback, crc32)
+                res["wrapped_zip"] = True
+                return res
+            if ext == ".pbp":
+                head = _bounded_zip_read(z, info, 64)
+                res = _parse_pbp(head, inner_fallback, crc32)
+                res["wrapped_zip"] = True
+                return res
+            if ext in (".cue", ".m3u", ".iso"):
+                return {
+                    "supported": True,
+                    "runtime": "couchmix-libretro",
+                    "adapter": "libretro-ps1",
+                    "label": "PS1",
+                    "title": inner_fallback,
+                    "cover_url": lookup_cover_url("libretro-ps1", inner_fallback, crc32),
+                    "wrapped_zip": True,
+                }
+            if ext in (".cdi", ".gdi"):
+                return {
+                    "supported": True,
+                    "runtime": "couchmix-libretro",
+                    "adapter": "libretro-dreamcast",
+                    "label": "Dreamcast",
+                    "title": inner_fallback,
+                    "cover_url": lookup_cover_url("libretro-dreamcast", inner_fallback, crc32),
+                    "wrapped_zip": True,
+                }
 
         # 3. HTML5 web zip containing index.html (at root or inside a single top-level dir)
         for info in entries:
@@ -992,7 +1059,7 @@ def identify_file(path, original_name=None):
         res.update(_parse_pbp(head, fallback_title, hashes["crc32"]))
         return res
 
-    if ext in (".cue", ".m3u"):
+    if ext in (".cue", ".m3u", ".iso"):
         res.update({
             "supported": True,
             "runtime": "couchmix-libretro",
@@ -1026,6 +1093,16 @@ def identify_file(path, original_name=None):
 
     if ext == ".dosz":
         res.update(_parse_dosz(path, fallback_title))
+        return res
+
+    if ext == ".conf":
+        res.update({
+            "supported": True,
+            "runtime": "couchmix-libretro",
+            "adapter": "libretro-dosbox",
+            "label": "DOS",
+            "title": fallback_title,
+        })
         return res
 
     # Fallback magic sniffing for extensionless or non-standard filenames

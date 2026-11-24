@@ -377,12 +377,16 @@ class RetroAchievementsTests(unittest.TestCase):
         return p
 
     def test_account_store_0600_and_traversal_rejection(self):
+        # Pre-existing accounts_root with looser mode (0o755) is tightened to 0o700 on save
+        os.makedirs(self.accounts, exist_ok=True)
+        os.chmod(self.accounts, 0o755)
         store = ra.RetroAchievementsAccountStore(self.accounts)
         store.save("default", {"username": "alice", "token": "ra_secret_tok"})
         cred_path = os.path.join(self.accounts, "default", "retroachievements.json")
         self.assertTrue(os.path.isfile(cred_path))
         self.assertEqual(stat.S_IMODE(os.stat(cred_path).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(cred_path)).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(self.accounts).st_mode), 0o700)
 
         loaded = store.load("default")
         self.assertEqual(loaded["username"], "alice")
@@ -628,6 +632,9 @@ class GogTests(unittest.TestCase):
         return p
 
     def test_gog_account_store_0600_and_redact(self):
+        # Pre-existing accounts_root with looser mode (0o755) is tightened to 0o700 on save
+        os.makedirs(self.accounts, exist_ok=True)
+        os.chmod(self.accounts, 0o755)
         store = gog.GogAccountStore(self.accounts)
         store.save("default", {
             "access_token": "gog_tok_secret",
@@ -638,6 +645,7 @@ class GogTests(unittest.TestCase):
         path = os.path.join(self.accounts, "default", "gog.json")
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(self.accounts).st_mode), 0o700)
 
         pub = store.public_status("default")
         self.assertTrue(pub["linked"])
@@ -809,6 +817,46 @@ class GogTests(unittest.TestCase):
         self.assertTrue(cel_full["ready"])
         self.assertEqual(cel_full["missing_files"], [])
 
+        # 5. Reject symlink archive_path upfront and symlink destinations (O_NOFOLLOW)
+        sym_arch = os.path.join(self.tmp, "link_sky.zip")
+        os.symlink(sky_zip, sym_arch)
+        for pid in (1207658695, 1207658924, 1453375253):
+            with self.assertRaises(gog.GogError) as ctx_slink:
+                gog.extract_gog_recipe_payload(sym_arch, gog.GOG_RECIPES[pid], os.path.join(self.tmp, f"sl_{pid}"))
+            self.assertEqual(ctx_slink.exception.code, "unsafe_archive")
+
+        sym_dest_dir = os.path.join(self.tmp, "sym_dest_payload")
+        os.makedirs(sym_dest_dir)
+        outside = self._write("outside_target.txt", b"ORIGINAL")
+        os.symlink(outside, os.path.join(sym_dest_dir, "sky.dsk"))
+        with self.assertRaises(gog.GogError) as ctx_dest_sym:
+            gog.extract_gog_recipe_payload(sky_zip, gog.GOG_RECIPES[1207658695], sym_dest_dir)
+        self.assertEqual(ctx_dest_sym.exception.code, "unsafe_archive")
+        with open(outside, "rb") as f:
+            self.assertEqual(f.read(), b"ORIGINAL")
+
+        # 6. DOSBox streaming .dosz repack handles multi-chunk members and enforces max_bytes without tmp leftovers
+        big_member = bytes(range(256)) * 1024  # 256 KiB (4 x 64 KiB EXTRACT_CHUNK)
+        big_dos_zip = self._write("big_dos.zip", _zip_bytes({"BIG.DAT": big_member, "RUN.BAT": b"@echo off\n"}))
+        big_dos_dest = os.path.join(self.tmp, "big_dos_payload")
+        big_dos_res = gog.extract_gog_recipe_payload(big_dos_zip, gog.GOG_RECIPES[1207658924], big_dos_dest)
+        self.assertTrue(big_dos_res["ok"])
+        with zipfile.ZipFile(os.path.join(big_dos_dest, "tyrian-2000.dosz"), "r") as z:
+            self.assertEqual(z.read("BIG.DAT"), big_member)
+            self.assertEqual(z.read("RUN.BAT"), b"@echo off\n")
+
+        over_dos_dest = os.path.join(self.tmp, "over_dos_payload")
+        with self.assertRaises(gog.GogError) as ctx_over:
+            gog.extract_gog_recipe_payload(big_dos_zip, gog.GOG_RECIPES[1207658924], over_dos_dest, max_bytes=1024)
+        self.assertEqual(ctx_over.exception.code, "archive_too_large")
+        self.assertEqual(os.listdir(over_dos_dest), [])
+
+        # 7. _inspect_zip_safe bounds entry count via central directory pre-check
+        many_zip = self._write("many_entries.zip", _zip_bytes({f"f{i}.bin": b"a" for i in range(6)}))
+        with self.assertRaises(gog.GogError) as ctx_many:
+            gog._inspect_zip_safe(many_zip, max_files=3)
+        self.assertEqual(ctx_many.exception.code, "archive_too_large")
+
 
 # ─── Wave 3 identify.py tests ─────────────────────────────────────────────
 
@@ -895,6 +943,102 @@ class IdentifyWave3Tests(unittest.TestCase):
 
         bad_dosz = identify.identify_file(self._write("fake.dosz", b"NOT_A_ZIP"))
         self.assertFalse(bad_dosz["supported"])
+
+        # Direct .iso (PS1) & .conf (DOSBox)
+        iso = identify.identify_file(self._write("Crash_Bandicoot.iso", b"\x00" * 64))
+        self.assertTrue(iso["supported"])
+        self.assertEqual(iso["runtime"], "couchmix-libretro")
+        self.assertEqual(iso["adapter"], "libretro-ps1")
+        self.assertEqual(iso["label"], "PS1")
+        self.assertIn("Sony%20-%20PlayStation/Named_Boxarts/", iso["cover_url"])
+
+        conf = identify.identify_file(self._write("doom_dosbox.conf", b"[autoexec]\nDOOM.EXE\n"))
+        self.assertTrue(conf["supported"])
+        self.assertEqual(conf["runtime"], "couchmix-libretro")
+        self.assertEqual(conf["adapter"], "libretro-dosbox")
+        self.assertEqual(conf["label"], "DOS")
+
+    def test_zipped_wave3_formats_in_generic_zip(self):
+        cases = [
+            (
+                "monkey_scumm.zip",
+                {"monkey/monkey.scummvm": b"monkey\n", "monkey/MONKEY.000": b"SCUMM"},
+                "libretro-scummvm",
+                "ScummVM",
+            ),
+            (
+                "tyrian_wrapped.zip",
+                {"tyrian.dosz": _zip_bytes({"TYRIAN.EXE": b"MZ"})},
+                "libretro-dosbox",
+                "DOS",
+            ),
+            (
+                "doom_dos.zip",
+                {"DOOM.EXE": b"MZ_DOS", "dosbox.conf": b"[autoexec]\nDOOM.EXE\n"},
+                "libretro-dosbox",
+                "DOS",
+            ),
+            (
+                "wipeout_ps1.zip",
+                {"wipeout.chd": b"MComprHD" + b"\x00" * 64},
+                "libretro-ps1",
+                "PS1",
+            ),
+            (
+                "crazy_taxi_dreamcast.zip",
+                {"disc.chd": b"MComprHD" + b"\x00" * 64},
+                "libretro-dreamcast",
+                "Dreamcast",
+            ),
+            (
+                "mgs_pbp.zip",
+                {"mgs.pbp": b"\x00PBP" + b"\x00" * 64},
+                "libretro-ps1",
+                "PS1",
+            ),
+            (
+                "ff7_cue.zip",
+                {"disc1.cue": b'FILE "disc1.bin" BINARY\n', "disc1.bin": b"\x00" * 32},
+                "libretro-ps1",
+                "PS1",
+            ),
+            (
+                "ff7_m3u.zip",
+                {"ff7.m3u": b"disc1.chd\n", "disc1.bin": b"\x00" * 32},
+                "libretro-ps1",
+                "PS1",
+            ),
+            (
+                "crash_iso.zip",
+                {"crash.iso": b"\x00" * 64},
+                "libretro-ps1",
+                "PS1",
+            ),
+            (
+                "jet_set_cdi.zip",
+                {"jet_set.cdi": b"\x00" * 64},
+                "libretro-dreamcast",
+                "Dreamcast",
+            ),
+            (
+                "shenmue_gdi.zip",
+                {"shenmue.gdi": b"3\n1 0 4 2352 track01.bin 0\n", "track01.bin": b"\x00" * 32},
+                "libretro-dreamcast",
+                "Dreamcast",
+            ),
+        ]
+        for fname, entries, expected_adapter, expected_label in cases:
+            with self.subTest(fname=fname):
+                info = identify.identify_file(self._write(fname, _zip_bytes(entries)))
+                self.assertTrue(info["supported"], info)
+                self.assertTrue(info["wrapped_zip"], info)
+                self.assertEqual(info["runtime"], "couchmix-libretro")
+                self.assertEqual(info["adapter"], expected_adapter)
+                self.assertEqual(info["label"], expected_label)
+
+        # Invalid nested .dosz inside .zip is rejected
+        bad_zip_dosz = identify.identify_file(self._write("bad_dosz.zip", _zip_bytes({"bad.dosz": b"NOT_A_ZIP"})))
+        self.assertFalse(bad_zip_dosz["supported"])
 
     def test_existing_formats_and_rejections_untouched(self):
         nes = identify.identify_file(self._write("micro.nes", b"NES\x1a" + b"\x00" * 64))

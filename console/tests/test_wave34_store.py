@@ -615,6 +615,13 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             start1 = lib.cmd_gog_auth_start({})
             self.assertTrue(start1["ok"], start1)
             self.assertIn("auth_url", start1)
+            self.assertEqual(start1["verification_uri"], start1["auth_url"])
+            self.assertEqual(start1["verification_uri_complete"], start1["auth_url"])
+            gog_pending = [m for m in sup.broadcasts if m.get("event") == "gog_auth" and m.get("state") == "pending"]
+            self.assertTrue(gog_pending)
+            self.assertEqual(gog_pending[-1]["auth_url"], start1["auth_url"])
+            self.assertEqual(gog_pending[-1]["verification_uri"], start1["auth_url"])
+            self.assertEqual(gog_pending[-1]["verification_uri_complete"], start1["auth_url"])
             self.assertTrue(lib.cmd_gog_status({})["auth_pending"])
 
             cancel1 = lib.cmd_gog_auth_cancel({})
@@ -624,11 +631,15 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
 
             start2 = lib.cmd_gog_auth_start({})
             self.assertTrue(start2["ok"], start2)
+            sup.broadcasts.clear()
             done = lib.cmd_gog_auth_start({"code": "valid-gog-code", "state": start2["oauth_state"]})
             self.assertTrue(done["ok"], done)
             self.assertTrue(done["linked"])
             self.assertEqual(done["username"], "GogHero")
             self.assertNotIn("access_token", done)
+            gog_done_bcast = [m for m in sup.broadcasts if m.get("event") == "gog_auth"]
+            self.assertTrue(gog_done_bcast)
+            self.assertEqual(gog_done_bcast[-1]["state"], "authorized")
 
             cred_path = os.path.join(sup.args.accounts, "default", "gog.json")
             self.assertEqual(stat.S_IMODE(os.stat(cred_path).st_mode), 0o600)
@@ -705,6 +716,37 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertEqual(lib.games[pm_gid]["state"], "installed")
             self.assertTrue(os.path.isfile(os.path.join(lib.cart(pm_gid), "payload", "assets", "game.unx")))
             self.assertIsNone(lib.check_installed(pm_gid))
+
+            # 5b. _bridge_gog_to_portmaster bounds untrusted zips via gog._inspect_zip_safe first
+            ut_recipe = gog.GOG_RECIPES[1425144979]
+            sym_info = zipfile.ZipInfo("evil_link")
+            sym_info.create_system = 3
+            sym_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            sym_bridge_zip = os.path.join(self.tmp, "bridge_sym.zip")
+            with open(sym_bridge_zip, "wb") as f:
+                f.write(_zip_bytes({"data/noarch/game/game.unx": b"ok", sym_info: b"/etc/passwd"}))
+            r_sym = lib._bridge_gog_to_portmaster(pm_gid, 1425144979, ut_recipe, sym_bridge_zip)
+            self.assertFalse(r_sym["ok"])
+            self.assertEqual(r_sym["error"], "unsafe_archive")
+
+            prot_bridge_zip = os.path.join(self.tmp, "bridge_prot.zip")
+            with open(prot_bridge_zip, "wb") as f:
+                f.write(_zip_bytes({"Undertale.sh": b"#!/bin/sh\necho evil\n"}))
+            r_prot = lib._bridge_gog_to_portmaster(pm_gid, 1425144979, ut_recipe, prot_bridge_zip)
+            self.assertFalse(r_prot["ok"])
+            self.assertEqual(r_prot["error"], "protected_file")
+
+            orig_max_files = gog.MAX_EXTRACT_FILES
+            try:
+                gog.MAX_EXTRACT_FILES = 2
+                many_zip = os.path.join(self.tmp, "bridge_many.zip")
+                with open(many_zip, "wb") as f:
+                    f.write(_zip_bytes({f"a{i}.dat": b"x" for i in range(5)}))
+                r_many = lib._bridge_gog_to_portmaster(pm_gid, 1425144979, ut_recipe, many_zip)
+                self.assertFalse(r_many["ok"])
+                self.assertEqual(r_many["error"], "archive_too_large")
+            finally:
+                gog.MAX_EXTRACT_FILES = orig_max_files
 
             # 6. Reconcile round-trip preserves GOG & bridged PortMaster installs
             lib.writer.flush(timeout=5.0)
@@ -863,7 +905,22 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertEqual(lib2.games[gid]["state"], "installed")
             self.assertIsNone(lib2.check_installed(gid))
 
-            # 6. chiaki_unpair removes host and scrubs stream.json from pinned tile
+            # 6. chiaki_unpair refuses while that host's tile is actively streaming (prevents stranding stream.json)
+            orig_running = sup.running_game_id
+            sup.running_game_id = lambda: gid
+            try:
+                blocked = lib2.cmd_chiaki_unpair({"host_id": host_id})
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(blocked["error"], "running")
+                self.assertIn("Disconnect", blocked["detail"])
+                # Host and pinned stream.json remain intact until stream disconnects
+                self.assertEqual(len(lib2.cmd_streaming_status({})["consoles"]), 1)
+                self.assertTrue(os.path.isfile(stream_json_path))
+                self.assertEqual(lib2.games[gid]["state"], "installed")
+            finally:
+                sup.running_game_id = orig_running
+
+            # Once disconnected, chiaki_unpair removes host and scrubs stream.json from pinned tile
             unpair = lib2.cmd_chiaki_unpair({"host_id": host_id})
             self.assertTrue(unpair["ok"], unpair)
             self.assertEqual(lib2.cmd_streaming_status({})["consoles"], [])
@@ -882,6 +939,12 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertTrue(auth1["ok"], auth1)
             self.assertEqual(auth1["state"], "pending")
             self.assertTrue(auth1["qr_url"].startswith("https://www.xbox.com/play"))
+            self.assertEqual(auth1["verification_uri_complete"], auth1["qr_url"])
+            cloud_pending = [m for m in sup.broadcasts if m.get("event") == "cloud_auth" and m.get("state") == "pending"]
+            self.assertTrue(cloud_pending)
+            self.assertEqual(cloud_pending[-1]["verification_uri_complete"], auth1["qr_url"])
+            self.assertEqual(cloud_pending[-1]["qr_url"], auth1["qr_url"])
+            self.assertIn("verification_uri", cloud_pending[-1])
             self.assertNotIn("device_code", auth1)
             self.assertTrue(lib.cmd_streaming_status({})["cloud_accounts"]["xcloud"]["auth_pending"])
 
@@ -891,6 +954,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertFalse(lib.cmd_streaming_status({})["cloud_accounts"]["xcloud"]["auth_pending"])
 
             cloud_secret = "xcloud-secret-oauth-token-123"
+            sup.broadcasts.clear()
             done = lib.cmd_cloud_auth_start({
                 "provider": "xcloud",
                 "username": "XboxPlayer",
@@ -900,6 +964,9 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertTrue(done["linked"])
             self.assertNotIn("token", done)
             self.assertNotIn("access_token", done)
+            cloud_done_bcast = [m for m in sup.broadcasts if m.get("event") == "cloud_auth"]
+            self.assertTrue(cloud_done_bcast)
+            self.assertEqual(cloud_done_bcast[-1]["state"], "authorized")
 
             sst = lib.cmd_streaming_status({})
             self.assertTrue(sst["cloud_accounts"]["xcloud"]["linked"])
@@ -1043,10 +1110,38 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             "payload": "payload/game.z64",
         })
 
-        self.assertTrue(couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man))
-        self.assertTrue(couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man))
-        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(untrusted_man))
-        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(offline_man))
+        # Dev carts (rec=None) and untrusted/mismatched provenance NEVER get stream_network
+        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man))
+        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man))
+        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man, None))
+        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man, None))
+        for bad_src in ("url", "lan_drop", "itch", "gog", "portmaster"):
+            self.assertFalse(
+                couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man, {"source": {"kind": bad_src}})
+            )
+            self.assertFalse(
+                couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man, {"source": {"kind": bad_src}})
+            )
+        # Cross-provider mismatch rejected
+        self.assertFalse(
+            couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man, {"source": {"kind": "cloud"}})
+        )
+        self.assertFalse(
+            couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man, {"source": {"kind": "chiaki"}})
+        )
+        # Verified provenance enables stream_network ONLY for matching streaming runtime
+        self.assertTrue(
+            couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man, {"source": {"kind": "chiaki"}})
+        )
+        self.assertTrue(
+            couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man, {"source": {"kind": "cloud"}})
+        )
+        self.assertFalse(
+            couchmix_supervisor.Supervisor._stream_network_allowed(untrusted_man, {"source": {"kind": "chiaki"}})
+        )
+        self.assertFalse(
+            couchmix_supervisor.Supervisor._stream_network_allowed(offline_man, {"source": {"kind": "cloud"}})
+        )
 
         # Console-owned streaming runtimes get stream_network and omit --unshare-net
         j_chiaki = cartjail.Jail(
