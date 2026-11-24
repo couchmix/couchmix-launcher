@@ -250,11 +250,14 @@ class FakeItchServer:
                 u = urllib.parse.urlsplit(self.path)
                 qs = urllib.parse.parse_qs(u.query)
                 if u.path.startswith("/cover/"):
+                    gif = u.path.endswith(".gif")
+                    data = (base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+                            if gif else PNG_TINY)
                     self.send_response(200)
-                    self.send_header("Content-Type", "image/png")
-                    self.send_header("Content-Length", str(len(PNG_TINY)))
+                    self.send_header("Content-Type", "image/gif" if gif else "image/png")
+                    self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
-                    self.wfile.write(PNG_TINY)
+                    self.wfile.write(data)
                     return
                 if u.path.endswith("/data.json"):
                     for g in parent.games.values():
@@ -402,6 +405,18 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
             "micromages-nes.zip": (_zip_bytes({"micromages.nes": b"NES\x1a" + b"\x00" * 1024}), '"nes-v1"'),
         })
         self.fake_itch = FakeItchServer(self.r2)
+        read_seeds = itch.seed_games_for_collection
+
+        def local_covers(collection_id):
+            games = read_seeds(collection_id)
+            for game in games:
+                ext = os.path.splitext(game["cover_url"])[1]
+                game["cover_url"] = f"{self.fake_itch.base}/cover/{game['id']}{ext}"
+            return games
+
+        covers = patch.object(itch, "seed_games_for_collection", local_covers)
+        covers.start()
+        self.addCleanup(covers.stop)
         self._old_env = {k: os.environ.get(k) for k in ("COUCHMIX_ITCH_API_BASE", "COUCHMIX_ITCH_WEB_BASE")}
         os.environ["COUCHMIX_ITCH_API_BASE"] = self.fake_itch.base
         os.environ["COUCHMIX_ITCH_WEB_BASE"] = self.fake_itch.base
@@ -851,6 +866,12 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
         ids = {g["itch_id"] for g in picks["collections"][0]["games"]}
         self.assertIn(1110109, ids)  # Varooom 3D
         self.assertIn(415749, ids)   # Micro Mages
+        for game in picks["collections"][0]["games"]:
+            path = game["cover_path"]
+            self.assertTrue(os.path.isfile(path), game["title"])
+            self.assertEqual(path, lib._existing_itch_cover(game["itch_id"]))
+            if game["cover_url"].endswith(".gif"):
+                self.assertTrue(path.endswith(".gif"))
 
     def test_owned_keys_pagination_and_no_download_key_on_disk(self):
         self.fake_itch.ignore_game_ids_and_paginate = True

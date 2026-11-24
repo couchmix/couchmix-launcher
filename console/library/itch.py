@@ -52,7 +52,7 @@ COLLECTION_TTL_S = 15 * 60
 UPLOADS_TTL_S = 5 * 60
 OWNED_TTL_S = 2 * 60
 COVER_MAX_BYTES = 8 * 1024 * 1024
-_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+COVER_FORMATS = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".gif": (b"GIF87a", b"GIF89a")}
 
 # Extension -> (runtime, adapter, priority)
 DIRECT_EXTENSIONS = {
@@ -962,11 +962,11 @@ class ItchClient:
         return url
 
     def fetch_cover(self, cover_url, dest_stem):
-        """Fetch cover_url directly from itch.io into dest_stem.{png,jpg}.
+        """Fetch cover_url directly from itch.io into the cover cache.
         Returns the saved file path or None if invalid/unavailable."""
         if not isinstance(cover_url, str) or not cover_url.startswith(("http://", "https://")):
             return None
-        req = urllib.request.Request(cover_url, headers={"User-Agent": USER_AGENT, "Accept": "image/png,image/jpeg,*/*"})
+        req = urllib.request.Request(cover_url, headers={"User-Agent": USER_AGENT, "Accept": "image/png,image/jpeg,image/gif"})
         try:
             with self._opener().open(req, timeout=self.timeout) as resp:
                 data = resp.read(COVER_MAX_BYTES + 1)
@@ -974,11 +974,8 @@ class ItchClient:
             return None
         if not data or len(data) > COVER_MAX_BYTES:
             return None
-        if data.startswith(_IMAGE_MAGIC[0]):
-            ext = ".png"
-        elif data.startswith(_IMAGE_MAGIC[1]):
-            ext = ".jpg"
-        else:
+        ext = next((ext for ext, signatures in COVER_FORMATS.items() if data.startswith(signatures)), None)
+        if ext is None:
             return None
         dest = dest_stem + ext
         tmp = f"{dest}.tmp-{os.getpid()}-{secrets.token_hex(4)}"

@@ -1216,7 +1216,7 @@ class Library:
 
     def _existing_itch_cover(self, itch_game_id):
         stem = self._itch_cover_stem(itch_game_id)
-        for ext in (".png", ".jpg"):
+        for ext in itch.COVER_FORMATS:
             p = stem + ext
             if os.path.isfile(p):
                 return p
