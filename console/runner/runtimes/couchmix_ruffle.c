@@ -9,13 +9,20 @@
  */
 
 #define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#define PAYLOAD_ROOT "/app/payload"
+#define PAYLOAD_PREFIX "/app/payload/"
+#define PAYLOAD_PREFIX_LEN 13
 
 static bool has_suffix_ci(const char *s, const char *suf) {
     size_t sl = strlen(s), fl = strlen(suf);
@@ -34,12 +41,85 @@ static bool valid_keymap(const char *km) {
     return false;
 }
 
+static bool valid_rel_inside(const char *rel) {
+    if (!rel || !*rel || rel[0] == '/' || strlen(rel) >= PATH_MAX - PAYLOAD_PREFIX_LEN) return false;
+    if (strchr(rel, '\\') != NULL) return false;
+    const char *p = rel;
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        if (len == 0) return false;
+        if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) return false;
+        for (size_t i = 0; i < len; i++) {
+            unsigned char ch = (unsigned char)p[i];
+            if (ch < 0x20 || ch == 0x7f) return false;
+        }
+        if (!slash) break;
+        p = slash + 1;
+    }
+    return true;
+}
+
 static bool valid_payload(const char *p) {
-    if (!p || strncmp(p, "/app/payload/", 13) != 0) return false;
+    if (!p || strncmp(p, PAYLOAD_PREFIX, PAYLOAD_PREFIX_LEN) != 0) return false;
     if (strstr(p, "..") != NULL || strchr(p, '\\') != NULL) return false;
-    size_t len = strlen(p);
-    if (len <= 13 || len >= PATH_MAX) return false;
+    if (!valid_rel_inside(p + PAYLOAD_PREFIX_LEN)) return false;
     return has_suffix_ci(p, ".swf");
+}
+
+/* Open a relative path strictly under /app/payload component-by-component with O_NOFOLLOW. */
+static int open_payload_rel(const char *rel, int *out_err) {
+    int dirfd = open(PAYLOAD_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dirfd < 0) {
+        *out_err = errno;
+        return -1;
+    }
+    char copy[PATH_MAX];
+    if (snprintf(copy, sizeof(copy), "%s", rel) >= (int)sizeof(copy)) {
+        close(dirfd);
+        *out_err = ENAMETOOLONG;
+        return -1;
+    }
+    char *p = copy;
+    while (*p) {
+        char *slash = strchr(p, '/');
+        if (slash) *slash = '\0';
+        if (*p == '\0' || strcmp(p, ".") == 0 || strcmp(p, "..") == 0) {
+            close(dirfd);
+            *out_err = EINVAL;
+            return -1;
+        }
+        if (slash) {
+            int next = openat(dirfd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int err = errno;
+            close(dirfd);
+            if (next < 0) {
+                *out_err = err;
+                return -1;
+            }
+            dirfd = next;
+            p = slash + 1;
+        } else {
+            int fd = openat(dirfd, p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            int err = errno;
+            close(dirfd);
+            if (fd < 0) {
+                *out_err = err;
+                return -1;
+            }
+            struct stat st;
+            if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+                close(fd);
+                *out_err = EINVAL;
+                return -1;
+            }
+            *out_err = 0;
+            return fd;
+        }
+    }
+    close(dirfd);
+    *out_err = EINVAL;
+    return -1;
 }
 
 static const char *find_ruffle(void) {
@@ -87,6 +167,18 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: couchmix-ruffle [--keymap <preset>] /app/payload/<game>.swf\n");
         return 2;
     }
+
+    int err = 0;
+    int pfd = open_payload_rel(payload + PAYLOAD_PREFIX_LEN, &err);
+    if (pfd < 0) {
+        if (err == ENOENT || err == ENOTDIR) {
+            fprintf(stderr, "couchmix-ruffle: payload not found: %s\n", payload);
+            return 127;
+        }
+        fprintf(stderr, "couchmix-ruffle: refused payload path: %s\n", payload);
+        return 2;
+    }
+    close(pfd);
 
     const char *bin = find_ruffle();
     if (!bin) {
