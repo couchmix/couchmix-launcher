@@ -195,16 +195,22 @@ def page_meta(obj, url):
 RUNTIME_REASONS = ("format_unsupported", "runtime_unsupported")
 
 
-def runtime_refusal(obj):
+def runtime_refusal(obj, allow_streaming=False):
     """(reason, detail) when a manifest (as parsed) names a cart format or
     runtime this console doesn't have, else None."""
     if not isinstance(obj, dict):
         return None
     try:
-        mf.Manifest(obj)
+        m = mf.Manifest(obj)
     except Refused as r:
         if r.reason in RUNTIME_REASONS:
             return r.reason, r.detail
+    else:
+        if m.is_builtin_runtime and m.network_mode != "offline" and not allow_streaming:
+            return (
+                "runtime_unsupported",
+                f"streaming runtime {m.runtime} cannot be installed from an untrusted cartridge archive",
+            )
     return None
 
 
@@ -335,7 +341,7 @@ class _File:
         return self.path
 
 
-def _check_zip(src, caps):
+def _check_zip(src, caps, *, defer_payload_cap=False):
     with src.open() as f:
         if f.read(4) != ZIP_MAGIC:
             raise Refused("not_a_zip", "this isn't a cartridge (it isn't a zip archive)")
@@ -345,13 +351,13 @@ def _check_zip(src, caps):
     except (zipfile.BadZipFile, OSError, ValueError, EOFError) as e:
         raise Refused("zip_damaged", f"the cartridge's archive is damaged ({e})") from None
     try:
-        return (z, *_check_entries(z.infolist(), caps))
+        return (z, *_check_entries(z.infolist(), caps, defer_payload_cap=defer_payload_cap))
     except Refused:
         z.close()
         raise
 
 
-def _check_entries(infos, caps):
+def _check_entries(infos, caps, *, defer_payload_cap=False):
     if len(infos) > caps["entries"]:
         raise Refused("too_large", f"the cartridge has {len(infos)} files; the limit is {caps['entries']}")
     names, folded = set(), set()
@@ -373,7 +379,7 @@ def _check_entries(infos, caps):
             raise Refused("zip_unsupported",
                           f"{i.filename!r} uses compression method {i.compress_type}; only stored and deflate are supported")
         limit = caps["entry_bytes"]
-        if i.file_size > limit:
+        if i.file_size > limit and not (defer_payload_cap and i.filename.startswith("payload/")):
             # One file, not the game: file_too_large, which the launcher
             # says apart from a game that's too big.
             raise Refused("file_too_large",
@@ -537,7 +543,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         res["size"] = size
         if size > caps["cart_bytes"]:
             raise Refused("too_large", f"the cartridge is {mib(size)}; the limit is {mib(caps['cart_bytes'])}")
-        z, _, total = _check_zip(src, caps)
+        z, _, total = _check_zip(src, caps, defer_payload_cap=True)
         files, dirs = _check_tree(z.infolist())
         res["files"], res["unpacked_total"] = len(files), total
 
@@ -552,7 +558,12 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         meta["network_policy_hash"] = m.network_policy_hash
 
         if m.is_builtin_runtime:
-            rt_spec = mf.RUNTIME_ADAPTERS[m.runtime]
+            if m.network_mode != "offline":
+                raise Refused(
+                    "runtime_unsupported",
+                    f"streaming runtime {m.runtime} cannot be installed from an untrusted cartridge archive",
+                )
+            max_payload = mf.max_payload_bytes(m.runtime, m.adapter)
             payload = m.payload
             cover_rel = obj.get("cover") if isinstance(obj.get("cover"), str) and mf.path_inside(obj.get("cover")) else None
             for rel in sorted(files):
@@ -565,14 +576,24 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
                                           f"the cartridge has no {payload}, the payload its manifest names")
             if info.file_size <= 0:
                 raise Refused("bad_exec", f"the payload {payload!r} is empty")
-            if info.file_size > rt_spec["max_payload_bytes"]:
+            if info.file_size > max_payload:
                 raise Refused("file_too_large",
                               f"the payload {payload!r} unpacks to {mib(info.file_size)}; "
-                              f"the limit is {mib(rt_spec['max_payload_bytes'])}")
+                              f"the limit is {mib(max_payload)}")
+            for rel, f_info in sorted(files.items()):
+                if rel != payload and rel.startswith("payload/") and f_info.file_size > max_payload:
+                    raise Refused("file_too_large",
+                                  f"{rel!r} unpacks to {mib(f_info.file_size)}; "
+                                  f"the limit is {mib(max_payload)}")
             res["program"] = {"exec": m.exec, "path": payload, "bytes": info.file_size,
                               "compressed_bytes": info.compress_size,
                               "runtime": m.runtime, "adapter": m.adapter}
         else:
+            for rel, f_info in sorted(files.items()):
+                if rel.startswith("payload/") and f_info.file_size > caps["entry_bytes"]:
+                    raise Refused("file_too_large",
+                                  f"{rel!r} unpacks to {mib(f_info.file_size)}; "
+                                  f"the limit is {mib(caps['entry_bytes'])}")
             exe = m.exec[0]
             what = f"the program {exe}"
             info = files.get(exe)
@@ -665,6 +686,11 @@ def extract(path, dest, progress=None, metrics=None):
             infos = z.infolist()
             files, dirs = _check_tree(infos)
             man = mf.Manifest(_read_manifest(z, files, CAPS))
+            if man.is_builtin_runtime and man.network_mode != "offline":
+                raise Refused(
+                    "runtime_unsupported",
+                    f"streaming runtime {man.runtime} cannot be installed from an untrusted cartridge archive",
+                )
             exe = None if man.is_builtin_runtime else man.exec[0]
             total = sum(i.file_size for i in files.values())
             os.mkdir(dest, 0o755)

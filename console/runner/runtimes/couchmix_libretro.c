@@ -513,6 +513,12 @@ static void save_sram_if_dirty(struct core_api *core, bool force) {
 
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        unlink(tmp);
+        return;
+    }
     size_t off = 0;
     bool ok = true;
     while (off < sz) {
@@ -546,6 +552,12 @@ static void load_sram(struct core_api *core) {
 
     int fd = open(dst, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
+        g_sram_hash = fnv1a(ptr, sz);
+        return;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
         g_sram_hash = fnv1a(ptr, sz);
         return;
     }
@@ -948,28 +960,42 @@ int main(int argc, char **argv) {
     memset(&ginfo, 0, sizeof(ginfo));
     ginfo.path = rom_path;
     uint8_t *rom_buf = NULL;
-    if (!sys_info.need_fullpath) {
-        FILE *fp = fopen(rom_path, "rb");
-        if (!fp) {
-            fprintf(stderr, "couchmix-libretro: cannot open %s\n", rom_path);
-            goto fail;
-        }
-        fseek(fp, 0, SEEK_END);
-        long sz = ftell(fp);
-        fseek(fp, 0, SEEK_SET);
-        if (sz <= 0 || sz > 256L * 1024 * 1024) {
-            fclose(fp);
-            goto fail;
-        }
-        rom_buf = (uint8_t *)malloc((size_t)sz);
-        if (!rom_buf || fread(rom_buf, 1, (size_t)sz, fp) != (size_t)sz) {
-            fclose(fp);
-            goto fail;
-        }
-        fclose(fp);
-        ginfo.data = rom_buf;
-        ginfo.size = (size_t)sz;
+    int rom_fd = open(rom_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (rom_fd < 0) {
+        fprintf(stderr, "couchmix-libretro: cannot open %s\n", rom_path);
+        goto fail;
     }
+    struct stat rom_st;
+    if (fstat(rom_fd, &rom_st) != 0 || !S_ISREG(rom_st.st_mode)) {
+        fprintf(stderr, "couchmix-libretro: refused non-regular payload %s\n", rom_path);
+        close(rom_fd);
+        goto fail;
+    }
+    if (!sys_info.need_fullpath) {
+        if (rom_st.st_size <= 0 || rom_st.st_size > (off_t)(256L * 1024 * 1024)) {
+            close(rom_fd);
+            goto fail;
+        }
+        size_t sz = (size_t)rom_st.st_size;
+        rom_buf = (uint8_t *)malloc(sz);
+        if (!rom_buf) {
+            close(rom_fd);
+            goto fail;
+        }
+        size_t off = 0;
+        while (off < sz) {
+            ssize_t r = read(rom_fd, rom_buf + off, sz - off);
+            if (r <= 0) {
+                if (r < 0 && errno == EINTR) continue;
+                close(rom_fd);
+                goto fail;
+            }
+            off += (size_t)r;
+        }
+        ginfo.data = rom_buf;
+        ginfo.size = sz;
+    }
+    close(rom_fd);
 
     if (!core.load_game(&ginfo)) {
         fprintf(stderr, "couchmix-libretro: core failed to load %s\n", rom_path);

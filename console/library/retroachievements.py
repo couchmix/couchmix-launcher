@@ -214,6 +214,7 @@ class RetroAchievementsAccountStore:
         with self._lock:
             path = self._path(profile_id)
             os.makedirs(self.root, mode=0o700, exist_ok=True)
+            os.chmod(self.root, 0o700)
             _atomic_write_json(path, record, mode=0o600, dir_mode=0o700)
 
     def delete(self, profile_id):

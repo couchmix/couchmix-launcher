@@ -11,6 +11,7 @@ Implements Milestone 024 (`docs/MILESTONE_024.md`, Section 4):
 """
 
 import base64
+import errno
 import hashlib
 import http.client
 import json
@@ -19,6 +20,7 @@ import re
 import secrets
 import shutil
 import stat
+import struct
 import threading
 import time
 import urllib.error
@@ -39,6 +41,7 @@ OWNED_TTL_S = 5 * 60
 MAX_RESPONSE_BYTES = 8 * (1 << 20)
 MAX_EXTRACT_FILES = 10_000
 MAX_EXTRACT_BYTES = 4 * (1 << 30)  # 4 GiB cap
+MAX_ZIP_DIR_BYTES = 16 * (1 << 20)  # 16 MiB central directory cap
 EXTRACT_CHUNK = 64 * 1024
 
 _PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -550,6 +553,7 @@ class GogAccountStore:
         with self._lock:
             path = self._path(profile_id)
             os.makedirs(self.root, mode=0o700, exist_ok=True)
+            os.chmod(self.root, 0o700)
             _atomic_write_json(path, record, mode=0o600, dir_mode=0o700)
 
     def delete(self, profile_id):
@@ -1030,8 +1034,121 @@ def _validate_zip_relpath(raw_name):
     return "/".join(parts), is_dir
 
 
-def _inspect_zip_safe(archive_path, *, max_bytes=MAX_EXTRACT_BYTES, max_files=MAX_EXTRACT_FILES):
+def _open_read_nofollow(path):
+    """Open an existing regular file read-only without following symlinks."""
+    if os.path.islink(path):
+        raise GogError("unsafe_archive", f"refused symlink archive: {path!r}")
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise GogError("unsafe_archive", f"refused symlink archive: {path!r}") from None
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise GogError("unsafe_archive", f"refused non-regular archive: {path!r}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "rb")
+
+
+def _open_write_nofollow(path, mode=0o644):
+    """Open a regular destination file for writing without following symlinks."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags, mode)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise GogError("unsafe_archive", f"refused symlink in destination: {path!r}") from None
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise GogError("unsafe_archive", f"refused non-regular destination: {path!r}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "wb")
+
+
+def _copy_file_nofollow(src_path, dest_path, max_bytes):
+    """Stream-copy a single regular file without following symlinks, enforcing max_bytes."""
+    written = 0
+    with _open_read_nofollow(src_path) as src, _open_write_nofollow(dest_path, 0o644) as dst:
+        while True:
+            chunk = src.read(EXTRACT_CHUNK)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_bytes:
+                dst.close()
+                try:
+                    os.unlink(dest_path)
+                except OSError:
+                    pass
+                raise GogError("archive_too_large", "payload file exceeds safety cap")
+            dst.write(chunk)
+
+
+def _check_zip_cd_safe(archive_path, *, max_files=None, max_dir_bytes=None):
+    """Bound ZIP central directory size & entry count before zipfile constructs ZipInfo objects."""
+    if max_files is None:
+        max_files = MAX_EXTRACT_FILES
+    if max_dir_bytes is None:
+        max_dir_bytes = MAX_ZIP_DIR_BYTES
+    try:
+        with _open_read_nofollow(archive_path) as f:
+            head = f.read(4)
+            if head not in (b"PK\x03\x04", b"PK\x05\x06"):
+                raise GogError("bad_archive", "damaged ZIP archive (bad magic)")
+            try:
+                end = zipfile._EndRecData(f)
+            except OSError:
+                end = None
+            if not end:
+                raise GogError("bad_archive", "damaged ZIP archive (no central directory)")
+            size_cd = end[zipfile._ECD_SIZE]
+            if size_cd > max_dir_bytes:
+                raise GogError("archive_too_large", "ZIP central directory exceeds safety limit")
+            if end[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
+                start = end[zipfile._ECD_OFFSET]
+            else:
+                start = end[zipfile._ECD_LOCATION] - size_cd
+            if start < 0:
+                raise GogError("bad_archive", "damaged ZIP archive (invalid central directory offset)")
+            f.seek(start)
+            count = 0
+            pos = 0
+            while pos < size_cd:
+                hdr = f.read(46)
+                if len(hdr) < 46 or hdr[:4] != b"PK\x01\x02":
+                    raise GogError("bad_archive", "damaged ZIP archive (bad central directory header)")
+                name_len, extra_len, comment_len = struct.unpack_from("<HHH", hdr, 28)
+                f.seek(name_len + extra_len + comment_len, os.SEEK_CUR)
+                pos += 46 + name_len + extra_len + comment_len
+                count += 1
+                if count > max_files:
+                    raise GogError("archive_too_large", f"ZIP archive exceeds {max_files} entries")
+    except GogError:
+        raise
+    except OSError as e:
+        raise GogError("bad_archive", f"damaged ZIP archive ({e})") from None
+
+
+def _inspect_zip_safe(archive_path, *, max_bytes=None, max_files=None):
     """Open and validate every ZIP entry upfront (rejecting symlinks, traversal, encryption, zip bombs)."""
+    if max_bytes is None:
+        max_bytes = MAX_EXTRACT_BYTES
+    if max_files is None:
+        max_files = MAX_EXTRACT_FILES
+    _check_zip_cd_safe(archive_path, max_files=max_files)
     try:
         z = zipfile.ZipFile(archive_path, "r")
     except (zipfile.BadZipFile, OSError, ValueError, EOFError) as e:
@@ -1076,7 +1193,9 @@ def _assert_no_symlink_ancestors(base_real, target_path):
             raise GogError("unsafe_archive", f"refused symlink in destination: {cur!r}")
 
 
-def _extract_validated_zip(z, validated, dest_dir, *, strip_prefix="", target_subdir="", max_bytes=MAX_EXTRACT_BYTES):
+def _extract_validated_zip(z, validated, dest_dir, *, strip_prefix="", target_subdir="", max_bytes=None):
+    if max_bytes is None:
+        max_bytes = MAX_EXTRACT_BYTES
     base_real = os.path.realpath(dest_dir)
     extracted = []
     written_total = 0
@@ -1097,7 +1216,7 @@ def _extract_validated_zip(z, validated, dest_dir, *, strip_prefix="", target_su
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         _assert_no_symlink_ancestors(base_real, dest_path)
 
-        with z.open(info, "r") as src, open(dest_path, "wb") as dst:
+        with z.open(info, "r") as src, _open_write_nofollow(dest_path, 0o644) as dst:
             while True:
                 chunk = src.read(EXTRACT_CHUNK)
                 if not chunk:
@@ -1138,8 +1257,8 @@ def extract_gog_recipe_payload(
     recipe,
     dest_payload_dir,
     *,
-    max_bytes=MAX_EXTRACT_BYTES,
-    max_files=MAX_EXTRACT_FILES,
+    max_bytes=None,
+    max_files=None,
 ):
     """Safely extract a GOG archive into `dest_payload_dir` according to its native ARM64 recipe.
 
@@ -1147,17 +1266,26 @@ def extract_gog_recipe_payload(
     - `dosbox`: validates and stages a clean `<dest_payload_dir>/<slug>.dosz` archive.
     - `portmaster_bridge`: unpacks game assets and validates with `portmaster.check_byod_assets`.
     """
+    if max_bytes is None:
+        max_bytes = MAX_EXTRACT_BYTES
+    if max_files is None:
+        max_files = MAX_EXTRACT_FILES
     rec = _resolve_recipe(recipe)
     kind = str(rec.get("recipe_kind") or "").strip().lower()
     if kind not in ("scummvm", "dosbox", "portmaster_bridge"):
         raise GogError("bad_recipe", f"unsupported recipe_kind: {kind!r}")
 
-    if not isinstance(archive_path, (str, os.PathLike)) or not os.path.isfile(archive_path):
+    if not isinstance(archive_path, (str, os.PathLike)):
+        raise GogError("not_found", f"archive not found: {archive_path!r}")
+    if os.path.islink(archive_path):
+        raise GogError("unsafe_archive", f"refused symlink archive: {archive_path!r}")
+    if not os.path.isfile(archive_path):
         raise GogError("not_found", f"archive not found: {archive_path!r}")
     if not isinstance(dest_payload_dir, str) or not dest_payload_dir or os.path.islink(dest_payload_dir):
         raise GogError("bad_dest", f"invalid destination directory: {dest_payload_dir!r}")
 
     os.makedirs(dest_payload_dir, exist_ok=True)
+    dest_real = os.path.realpath(dest_payload_dir)
     is_zip = zipfile.is_zipfile(archive_path)
 
     # ── ScummVM recipe ──
@@ -1180,13 +1308,16 @@ def extract_gog_recipe_payload(
             base_name = os.path.basename(str(archive_path))
             if not base_name or base_name in (".", "..") or "/" in base_name or "\\" in base_name:
                 raise GogError("unsafe_archive", f"unsafe source filename: {base_name!r}")
-            shutil.copyfile(archive_path, os.path.join(dest_payload_dir, base_name))
+            dest_path = os.path.abspath(os.path.join(dest_real, base_name))
+            _assert_no_symlink_ancestors(dest_real, dest_path)
+            _copy_file_nofollow(archive_path, dest_path, max_bytes)
             files = [base_name]
 
         marker_name = f"{slug}.scummvm"
-        marker_path = os.path.join(dest_payload_dir, marker_name)
-        with open(marker_path, "w", encoding="utf-8") as f:
-            f.write(f"{scummvm_id}\n")
+        marker_path = os.path.abspath(os.path.join(dest_real, marker_name))
+        _assert_no_symlink_ancestors(dest_real, marker_path)
+        with _open_write_nofollow(marker_path, 0o644) as f:
+            f.write(f"{scummvm_id}\n".encode("utf-8"))
 
         return {
             "ok": True,
@@ -1200,7 +1331,8 @@ def extract_gog_recipe_payload(
     if kind == "dosbox":
         slug = _safe_slug(rec.get("slug"))
         dosz_name = f"{slug}.dosz"
-        dosz_path = os.path.join(dest_payload_dir, dosz_name)
+        dosz_path = os.path.abspath(os.path.join(dest_real, dosz_name))
+        _assert_no_symlink_ancestors(dest_real, dosz_path)
         tmp_dosz = f"{dosz_path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
 
         members = []
@@ -1209,25 +1341,25 @@ def extract_gog_recipe_payload(
             if is_zip:
                 z, validated = _inspect_zip_safe(archive_path, max_bytes=max_bytes, max_files=max_files)
                 try:
-                    with zipfile.ZipFile(tmp_dosz, "w", compression=zipfile.ZIP_DEFLATED) as out_z:
-                        for info, rel, is_dir in validated:
-                            if not rel or is_dir:
-                                continue
-                            buf = bytearray()
-                            with z.open(info, "r") as src:
-                                while True:
-                                    chunk = src.read(EXTRACT_CHUNK)
-                                    if not chunk:
-                                        break
-                                    total_written += len(chunk)
-                                    if total_written > max_bytes:
-                                        raise GogError(
-                                            "archive_too_large",
-                                            "DOSBox archive uncompressed size exceeded safety cap",
-                                        )
-                                    buf.extend(chunk)
-                            out_z.writestr(rel, bytes(buf))
-                            members.append(rel)
+                    with _open_write_nofollow(tmp_dosz, 0o644) as tmp_f:
+                        with zipfile.ZipFile(tmp_f, "w", compression=zipfile.ZIP_DEFLATED) as out_z:
+                            for info, rel, is_dir in validated:
+                                if not rel or is_dir:
+                                    continue
+                                use_zip64 = info.file_size >= (1 << 31) - 1
+                                with z.open(info, "r") as src, out_z.open(rel, "w", force_zip64=use_zip64) as dst:
+                                    while True:
+                                        chunk = src.read(EXTRACT_CHUNK)
+                                        if not chunk:
+                                            break
+                                        total_written += len(chunk)
+                                        if total_written > max_bytes:
+                                            raise GogError(
+                                                "archive_too_large",
+                                                "DOSBox archive uncompressed size exceeded safety cap",
+                                            )
+                                        dst.write(chunk)
+                                members.append(rel)
                 finally:
                     z.close()
             else:
@@ -1237,8 +1369,20 @@ def extract_gog_recipe_payload(
                 base_name = os.path.basename(str(archive_path))
                 if not base_name or base_name in (".", ".."):
                     raise GogError("unsafe_archive", f"unsafe source filename: {base_name!r}")
-                with zipfile.ZipFile(tmp_dosz, "w", compression=zipfile.ZIP_DEFLATED) as out_z:
-                    out_z.write(archive_path, arcname=base_name)
+                use_zip64 = file_size >= (1 << 31) - 1
+                with _open_write_nofollow(tmp_dosz, 0o644) as tmp_f:
+                    with zipfile.ZipFile(tmp_f, "w", compression=zipfile.ZIP_DEFLATED) as out_z:
+                        with _open_read_nofollow(archive_path) as src, out_z.open(
+                            base_name, "w", force_zip64=use_zip64
+                        ) as dst:
+                            while True:
+                                chunk = src.read(EXTRACT_CHUNK)
+                                if not chunk:
+                                    break
+                                total_written += len(chunk)
+                                if total_written > max_bytes:
+                                    raise GogError("archive_too_large", "DOSBox payload exceeds safety cap")
+                                dst.write(chunk)
                 members.append(base_name)
             os.replace(tmp_dosz, dosz_path)
         except BaseException:
@@ -1296,10 +1440,11 @@ def extract_gog_recipe_payload(
         if not base_name or base_name in (".", "..") or "/" in base_name or "\\" in base_name:
             raise GogError("unsafe_archive", f"unsafe source filename: {base_name!r}")
         rel_dest = f"{asset_prefix}/{base_name}" if asset_prefix else base_name
-        dest_path = os.path.abspath(os.path.join(dest_payload_dir, *rel_dest.split("/")))
-        _assert_no_symlink_ancestors(os.path.realpath(dest_payload_dir), dest_path)
+        dest_path = os.path.abspath(os.path.join(dest_real, *rel_dest.split("/")))
+        _assert_no_symlink_ancestors(dest_real, dest_path)
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-        shutil.copyfile(archive_path, dest_path)
+        _assert_no_symlink_ancestors(dest_real, dest_path)
+        _copy_file_nofollow(archive_path, dest_path, max_bytes)
         bridged_files = [rel_dest]
 
     check = portmaster.check_byod_assets(dest_payload_dir, required_files)

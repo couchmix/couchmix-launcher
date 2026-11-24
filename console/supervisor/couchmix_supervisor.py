@@ -1695,15 +1695,27 @@ class Supervisor:
             return {"ok": False, "error": "internal_error", "detail": repr(e)}
 
     @staticmethod
-    def _stream_network_allowed(man):
+    def _stream_network_allowed(man, rec=None):
         """Return True ONLY for console-owned streaming runtimes (couchmix-chiaki,
-        couchmix-cloud) with a declared streaming network_mode; never for untrusted
-        couchmix-1 carts or offline built-in runtimes."""
-        return (
+        couchmix-cloud) with a declared streaming network_mode AND verified library
+        record provenance (source.kind == 'chiaki' or 'cloud'). Never True for dev
+        carts (rec is None), untrusted couchmix-1 carts, or non-streaming sources."""
+        if not (
             bool(getattr(man, "is_builtin_runtime", False))
             and getattr(man, "runtime", None) in cartjail.STREAMING_RUNTIMES
             and getattr(man, "network_mode", "offline") in cartjail.STREAMING_NET_MODES
-        )
+        ):
+            return False
+        if not isinstance(rec, dict):
+            return False
+        src = rec.get("source")
+        if not isinstance(src, dict):
+            return False
+        expected_kind = {
+            "couchmix-chiaki": "chiaki",
+            "couchmix-cloud": "cloud",
+        }.get(getattr(man, "runtime", None))
+        return expected_kind is not None and src.get("kind") == expected_kind
 
     def spawn_game(self, g):
         """bwrap, the game in its jail, and the threads that follow it.
@@ -1725,7 +1737,8 @@ class Supervisor:
         if getattr(self, "vram_budget", 0) > 0:
             extra_env.setdefault("COUCHMIX_VRAM_BUDGET", str(self.vram_budget))
         extra_env["COUCHMIX_HEARTBEAT_DEADLINE_NS"] = str(int(self.args.heartbeat_deadline * 1e9))
-        allow_stream_net = self._stream_network_allowed(man)
+        rec = self.library.games.get(gid) if (gid and hasattr(self, "library") and self.library is not None) else None
+        allow_stream_net = self._stream_network_allowed(man, rec)
         j = cartjail.Jail(g.tree, save_dir, man, heartbeat_fd=w, control_fd=ctl_r,
                           fullscreen="--fullscreen" in self.args.runner_arg, environ=env,
                           extra_env=extra_env, bwrap=self.args.bwrap, die_with_parent=False,

@@ -2964,7 +2964,7 @@ class Library:
                     self.sup.events.write("gog_auth_linked", profile=pid, username=st.get("username"))
                     self.sup.broadcast({
                         "event": "gog_auth",
-                        "state": "linked",
+                        "state": "authorized",
                         "profile": pid,
                         "username": st.get("username"),
                     })
@@ -2977,6 +2977,8 @@ class Library:
                         "state": "pending",
                         "profile": pid,
                         "auth_url": auth["auth_url"],
+                        "verification_uri": auth["auth_url"],
+                        "verification_uri_complete": auth["auth_url"],
                     })
                     res = {"ok": True, "auth": auth, **auth}
             except gog.GogError as e:
@@ -3114,24 +3116,36 @@ class Library:
         existing_bytes = du(payload_dir)
         remaining_cap = max(0, max_cap - existing_bytes)
 
-        # Refuse overwriting protected PortMaster launcher scripts (.sh / port.json)
+        # Refuse overwriting protected PortMaster launcher scripts (.sh / port.json).
+        # Inspect through gog._inspect_zip_safe() first so entry counts & sizes are bounded.
         req_fold = {str(r).replace("\\", "/").lstrip("/").casefold() for r in required_files if isinstance(r, str)}
         if zipfile.is_zipfile(archive_path):
             try:
-                with zipfile.ZipFile(archive_path, "r") as z:
-                    for info in z.infolist():
-                        if info.filename.endswith("/"):
-                            continue
-                        base = os.path.basename(info.filename).casefold()
-                        norm = info.filename.replace("\\", "/").lstrip("/").casefold()
-                        if (base.endswith(".sh") or base == "port.json") and norm not in req_fold:
-                            return {
-                                "ok": False,
-                                "error": "protected_file",
-                                "detail": f"refused overwriting protected port file: {info.filename!r}",
-                            }
-            except (zipfile.BadZipFile, OSError):
-                pass
+                z, validated = gog._inspect_zip_safe(archive_path, max_bytes=remaining_cap)
+            except gog.GogError as e:
+                return {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
+            try:
+                for info, rel, is_dir in validated:
+                    if is_dir or not rel:
+                        continue
+                    base = os.path.basename(rel).casefold()
+                    norm = rel.casefold()
+                    if (base.endswith(".sh") or base == "port.json") and norm not in req_fold:
+                        return {
+                            "ok": False,
+                            "error": "protected_file",
+                            "detail": f"refused overwriting protected port file: {info.filename!r}",
+                        }
+            finally:
+                z.close()
+        else:
+            base = os.path.basename(str(archive_path)).casefold()
+            if (base.endswith(".sh") or base == "port.json") and base not in req_fold:
+                return {
+                    "ok": False,
+                    "error": "protected_file",
+                    "detail": f"refused overwriting protected port file: {base!r}",
+                }
 
         try:
             ext = gog.extract_gog_recipe_payload(archive_path, recipe, payload_dir, max_bytes=remaining_cap)
@@ -3578,6 +3592,19 @@ class Library:
 
     def cmd_chiaki_unpair(self, msg):
         host_id = msg.get("host_id")
+        norm_hid = str(host_id).strip().lower() if isinstance(host_id, str) else ""
+        running_gid = self.sup.running_game_id()
+        if running_gid is not None and norm_hid:
+            for gid, rec in list(self.games.items()):
+                if gid != running_gid:
+                    continue
+                src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+                if src.get("kind") == "chiaki" and str(src.get("host_id") or "").strip().lower() == norm_hid:
+                    return {
+                        "ok": False,
+                        "error": "running",
+                        "detail": "Disconnect the active PlayStation stream before unpairing.",
+                    }
         try:
             removed = self.chiaki.remove_host(host_id)
         except streaming.StreamingError as e:
@@ -3588,9 +3615,8 @@ class Library:
         # Scrub revoked pairing descriptor from any pinned tile for this host while leaving tile removable.
         for gid, rec in list(self.games.items()):
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-            if src.get("kind") == "chiaki" and src.get("host_id") == host_id:
-                if self.sup.running_game_id() != gid:
-                    self.remove_tree(gid)
+            if src.get("kind") == "chiaki" and str(src.get("host_id") or "").strip().lower() == norm_hid:
+                self.remove_tree(gid)
                 rec.update(
                     state="not_installed",
                     installed_at=None,
@@ -3717,7 +3743,7 @@ class Library:
                     )
                     self.sup.broadcast({
                         "event": "cloud_auth",
-                        "state": "linked",
+                        "state": "authorized",
                         "profile": pid,
                         "provider": st["provider"],
                         "username": st["username"],
@@ -3730,6 +3756,7 @@ class Library:
                         "profile": auth["profile"],
                         "state": auth["state"],
                         "verification_uri": auth["verification_uri"],
+                        "verification_uri_complete": auth["qr_url"],
                         "qr_url": auth["qr_url"],
                         "user_code": auth["user_code"],
                         "expires_in": auth["expires_in"],
@@ -4673,11 +4700,15 @@ class Library:
         inst = self.installed_info(gid)
         if inst is not None:
             same = inst["sha256"] == rec.get("sha256")
+            rec_src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
             if rec["state"] in ("installed", "needs_data") and same:
                 # Installed for a format or runtime this console no longer
                 # has: refused now, so its page says why before anyone
                 # presses Play.
-                refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
+                refusal = validate.runtime_refusal(
+                    (rec.get("validation") or {}).get("manifest"),
+                    allow_streaming=(rec_src.get("kind") in ("chiaki", "cloud")),
+                )
                 if refusal is None:
                     byod = self._check_portmaster_byod(gid, rec)
                     if not byod["ready"]:
@@ -4699,7 +4730,10 @@ class Library:
                 # adopted below, and the runner judges it on Play.
                 if u.get("reason") not in RUNTIME_REASONS:
                     return
-                refusal = validate.runtime_refusal(inst["validation"].get("manifest"))
+                refusal = validate.runtime_refusal(
+                    inst["validation"].get("manifest"),
+                    allow_streaming=(rec_src.get("kind") in ("chiaki", "cloud")),
+                )
                 if refusal:
                     if (u["reason"], u.get("detail")) != refusal:
                         self.set_unplayable(rec, *refusal, "runner")
@@ -4710,7 +4744,12 @@ class Library:
             # after its full check, so what it says is taken, judged again
             # only for the format and runtime.
             res = inst["validation"]
-            refusal = validate.runtime_refusal(res.get("manifest"))
+            inst_src = inst.get("source") if isinstance(inst.get("source"), dict) else None
+            eff_src = inst_src if (not same and inst_src and inst_src.get("kind") in NON_URL_SOURCE_KINDS) else rec_src
+            refusal = validate.runtime_refusal(
+                res.get("manifest"),
+                allow_streaming=(eff_src.get("kind") in ("chiaki", "cloud")),
+            )
             if refusal:
                 self.remove_tree(gid)
                 self.apply_validation(rec, res)
