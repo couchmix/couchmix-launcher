@@ -1427,6 +1427,7 @@ class Library:
         def work():
             try:
                 game = dict(game_hint) if game_hint else {}
+                fetched = {}
                 try:
                     fetched = self.itch_client.get_game(igid, token=tok)
                     game = {**game, **fetched}
@@ -1440,8 +1441,13 @@ class Library:
                 classified = []
                 if tok and purchase["can_download"]:
                     uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=force)
+                    # Only the API's price or an ownership key authorizes reading upload bytes.
+                    inspect = None
+                    if dkey is not None or fetched.get("min_price") == 0:
+                        inspect = self.itch_client.archive_inspector(tok, dkey)
                     best, classified = itch.select_best_upload(
-                        uploads, game=game, allow_web=allow_web, curated=self.itch_curation.get(igid))
+                        uploads, game=game, allow_web=allow_web, curated=self.itch_curation.get(igid),
+                        inspect_archive=inspect)
                 elif tok and not purchase["can_download"]:
                     # Paid & unowned: inspect metadata if visible, but never expose download permission
                     try:
@@ -1549,7 +1555,9 @@ class Library:
 
         uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=True)
         curated = self.itch_curation.get(igid) or {}
-        best, classified = itch.select_best_upload(uploads, game=game, allow_web=allow_web, curated=curated)
+        best, classified = itch.select_best_upload(
+            uploads, game=game, allow_web=allow_web, curated=curated,
+            inspect_archive=self.itch_client.archive_inspector(tok, dkey))
         chosen = best
         if upload_id is not None:
             chosen = next((c for c in classified if c["upload_id"] == int(upload_id) and c["playable"]), best)
@@ -1746,16 +1754,22 @@ class Library:
                         uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=True)
                         best, classified = itch.select_best_upload(
                             uploads, allow_web=allow_web, curated=self.itch_curation.get(igid))
+                        # Track the installed upload while it exists. When it disappears,
+                        # apply the same archive selection as a fresh install.
+                        installed_uid = src.get("upload_id")
+                        cand = next((c for c in classified if c["playable"] and c["upload_id"] == installed_uid), None)
+                        if cand is None:
+                            if any(c["adapter"] == "zip-inspect" for c in classified):
+                                game = self.itch_client.get_game(igid, token=tok)
+                                if dkey is not None or game.get("min_price") == 0:
+                                    best, _ = itch.select_best_upload(
+                                        uploads, game=game, allow_web=allow_web, curated=self.itch_curation.get(igid),
+                                        inspect_archive=self.itch_client.archive_inspector(tok, dkey))
+                            cand = best
                     except itch.ItchError:
                         failed += 1
                         continue
                     checked += 1
-                    # Prefer tracking the same upload_id that was installed so adding a
-                    # demo or alternate upload doesn't switch the user's installed build.
-                    installed_uid = src.get("upload_id")
-                    cand = next((c for c in classified if c.get("playable") and c.get("upload_id") == installed_uid), None)
-                    if cand is None:
-                        cand = best
                     if not cand:
                         continue
                     changed = (

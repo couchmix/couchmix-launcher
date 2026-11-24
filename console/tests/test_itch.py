@@ -92,8 +92,12 @@ class FakeR2Server:
                 rng = self.headers.get("Range")
                 if rng and rng.startswith("bytes="):
                     span = rng[6:].split("-", 1)
-                    start = int(span[0])
-                    end = int(span[1]) if span[1] else len(data) - 1
+                    if span[0]:
+                        start = int(span[0])
+                        end = int(span[1]) if span[1] else len(data) - 1
+                    else:
+                        start = max(0, len(data) - int(span[1]))
+                        end = len(data) - 1
                     chunk = data[start:end + 1]
                     self.send_response(206)
                     self.send_header("ETag", etag)
@@ -533,6 +537,35 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(any(e.get("state") == "denied" for e in events))
 
+    def test_unknown_archives_and_browser_fallback(self):
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+        game_id = 98760
+        self.fake_itch.games[game_id] = {"id": game_id, "title": "Puzzle", "min_price": 100}
+        self.fake_itch.uploads[game_id] = [
+            {"id": 3010, "filename": "bundle.zip", "type": "html"},
+            {"id": 3011, "filename": "release.zip"},
+        ]
+        key = "release.zip"
+        self.fake_itch.upload_blob_key[3011] = key
+        self.r2.blobs[key] = (_zip_bytes({"one.nes": b"a", "two.nes": b"b"}), '"v1"')
+        lib.cmd_itch_game_info({"game_id": game_id, "game": {"min_price": 0}})
+        self.assertFalse(self.r2.seen_requests)
+
+        self.fake_itch.games[game_id]["min_price"] = 0
+        page = lib.cmd_itch_game_info({"game_id": game_id})
+        self.assertFalse(page["uploads"][1]["playable"])
+        self.assertEqual(page["game"]["upload_id"], 3010)
+        self.assertTrue(page["game"]["needs_gamepad_warning"])
+
+        # A new build of the same upload must invalidate the cached result.
+        self.fake_itch.uploads[game_id][1]["build_id"] = 2
+        self.r2.blobs[key] = (_zip_bytes({"folder/completely-different.nes": b"rom"}), '"v2"')
+        native = lib.cmd_itch_game_info({"game_id": game_id, "force": True})["game"]
+        self.assertEqual((native["upload_id"], native["adapter"]), (3011, "libretro-nes"))
+        self.assertFalse(native["needs_gamepad_warning"])
+
     def test_end_to_end_download_wrap_paid_gate_update_and_redaction(self):
         sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
         lib = store.Library(sup)
@@ -575,23 +608,28 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
                 time.sleep(0.05)
             self.fail(f"download timed out for {gid}")
 
-        # A signed pick with a browser build and two GBA ROMs inside its native release.
-        racer = 1110109
-        self.fake_itch.games[racer] = {"id": racer, "title": "Varooom 3D", "min_price": 0}
-        archive = _zip_bytes({"varooom-3d_slow.gba": b"slow", "varooom-3d.gba": b"standard"})
-        self.r2.blobs["varooom-3d.zip"] = (archive, '"racer-v1"')
+        # No catalog entry, platform hint, or shared name between the game and its upload.
+        racer = 98765
+        self.fake_itch.games[racer] = {"id": racer, "title": "Moon Race", "min_price": 0}
+        archive = _zip_bytes({"release_slow.gba": b"slow", "release.gba": os.urandom(160 * 1024)})
+        self.r2.blobs["release.zip"] = (archive, '"racer-v1"')
         self.fake_itch.uploads[racer] = [
             {"id": 2010, "filename": "template.zip", "type": "html"},
-            {"id": 2011, "filename": "varooom-3d.zip", "size": len(archive)},
+            {"id": 2011, "filename": "release.zip", "size": len(archive)},
         ]
-        self.fake_itch.upload_blob_key[2011] = "varooom-3d.zip"
-        lib.itch_curation = lib._load_curation(curation.BUNDLED_INDEX, curation.PUBLIC_KEY)
+        self.fake_itch.upload_blob_key[2011] = "release.zip"
+        self.assertNotIn(racer, lib.itch_curation)
         preview = lib.cmd_itch_game_info({"game_id": racer})["game"]
         self.assertEqual((preview["upload_id"], preview["adapter"]), (2011, "libretro-gba"))
         self.assertFalse(preview["needs_gamepad_warning"])
 
+        self.assertEqual(self.r2.seen_requests[-1][2]["Range"], "bytes=-131072")
+        requests = len(self.r2.seen_requests)
+        lib.cmd_itch_game_info({"game_id": racer})
+        self.assertEqual(len(self.r2.seen_requests), requests)
+
         expected = [
-            (racer, "couchmix-libretro", "libretro-gba", "payload/varooom-3d.gba"),
+            (racer, "couchmix-libretro", "libretro-gba", "payload/release.gba"),
             (101, "couchmix-libretro", "libretro-gba", "payload/pocket-quest.gba"),
             (102, "couchmix-tic80", "tic80", "payload/racer.tic"),
             (103, "couchmix-love", "love", "payload/love-jumper.love"),
@@ -689,7 +727,7 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
             seeds = itch.seed_games_for_collection(8552871)
             self.assertTrue(set(entries).issubset({game["id"] for game in seeds}))
             for entry in entries.values():
-                classified = itch.classify_upload({"filename": entry["upload_match"]}, curated=entry)
+                classified = itch.classify_upload({"filename": entry["upload_match"]})
                 self.assertEqual(classified["adapter"], entry["adapter"])
             preferred = next(iter(entries.values()))
             name = preferred["upload_match"]

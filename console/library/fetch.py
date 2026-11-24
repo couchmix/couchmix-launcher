@@ -92,7 +92,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import urls, validate  # noqa: E402
+from library import itch_archive, urls, validate  # noqa: E402
 
 MiB = 1 << 20
 USER_AGENT = "Couchmix-console/0.3 (+couchmix_fetch)"
@@ -1123,20 +1123,7 @@ class Fetch:
     def _wrap_itch_payload(self, size, sha, base, to_check):
         """Locally wrap an itch.io ROM / .tic / .love / zipped upload into
         library/<id>/root.part/ with a console-generated manifest.json."""
-        import zipfile
         from runner import manifest as mf
-
-        # Direct extension table matching itch.DIRECT_EXTENSIONS
-        ext_map = {
-            ".gba": ("couchmix-libretro", "libretro-gba"),
-            ".gbc": ("couchmix-libretro", "libretro-gbc"),
-            ".gb": ("couchmix-libretro", "libretro-gb"),
-            ".nes": ("couchmix-libretro", "libretro-nes"),
-            ".sfc": ("couchmix-libretro", "libretro-snes"),
-            ".smc": ("couchmix-libretro", "libretro-snes"),
-            ".tic": ("couchmix-tic80", "tic80"),
-            ".love": ("couchmix-love", "love"),
-        }
 
         fname = str(self.source.get("filename") or "")
         low = fname.lower()
@@ -1204,9 +1191,9 @@ class Fetch:
 
         # Case 1: direct non-zip file (.gba, .gb, .gbc, .nes, .sfc, .smc, .md, .gen, .smd, .tic)
         # or .love (which IS a zip archive — check zip safety before copying!)
-        direct_match = next(((ext, rt, ad) for ext, (rt, ad) in ext_map.items() if low.endswith(ext)), None)
-        if direct_match is not None:
-            ext, runtime, adapter = direct_match
+        ext = os.path.splitext(low)[1]
+        if ext != ".cmx" and ext in itch_archive.DIRECT_EXTENSIONS:
+            runtime, adapter, _ = itch_archive.DIRECT_EXTENSIONS[ext]
             rt_spec = mf.RUNTIME_ADAPTERS[runtime]
             if size <= 0:
                 raise Fail("invalid_cart", "the downloaded file is empty", reason="bad_exec")
@@ -1253,7 +1240,7 @@ class Fetch:
 
             # 2a. Nested .cmx inside zip (only when caller selected explicit .cmx or generic zip-inspect,
             # never overriding an explicit ROM / LÖVE / TIC-80 / HTML5 adapter choice).
-            if wanted_adapter in (None, "", "zip-inspect", "couchmix-1"):
+            if wanted_adapter in (None, "", "zip-inspect", "cmx", "couchmix-1"):
                 cmx_entries = [p for p in zfiles if p.lower().endswith(".cmx")]
                 if len(cmx_entries) == 1:
                     inner = os.path.join(self.a.downloads, self.a.id + ".inner.cmx")
@@ -1272,33 +1259,11 @@ class Fetch:
 
             # 2b. Single supported ROM / .tic / .love inside zip (skipped when HTML5 web was explicitly selected)
             if wanted_adapter != "web-html5":
-                matches = []
-                for p, info in zfiles.items():
-                    pl = p.lower()
-                    if "__macosx/" in pl:
-                        continue
-                    for ext, (rt, ad) in ext_map.items():
-                        if pl.endswith(ext):
-                            matches.append((p, info, ext, rt, ad))
-                            break
-                if len(matches) > 1:
-                    if wanted_adapter:
-                        by_ad = [m for m in matches if m[4] == wanted_adapter]
-                        if len(by_ad) == 1:
-                            matches = by_ad
-                        elif len(by_ad) > 1 and wanted_adapter.startswith("libretro-"):
-                            # Some releases include alternate ROMs beside the one named for the archive.
-                            archive_name = os.path.basename(low[:-4])
-                            named = [m for m in by_ad if os.path.basename(m[0]).lower()
-                                     in (archive_name, archive_name + m[2])]
-                            if len(named) == 1:
-                                matches = named
-                    if len(matches) > 1 and {m[2] for m in matches} <= {".gb", ".gbc"}:
-                        gbc = [m for m in matches if m[2] == ".gbc"]
-                        if len(gbc) == 1:
-                            matches = gbc
-                if len(matches) == 1:
-                    p, info, ext, runtime, adapter = matches[0]
+                p = itch_archive.native_member(zfiles, fname, wanted_adapter)
+                if p:
+                    info = zfiles[p]
+                    ext = os.path.splitext(p.lower())[1]
+                    runtime, adapter, _ = itch_archive.DIRECT_EXTENSIONS[ext]
                     rt_spec = mf.RUNTIME_ADAPTERS[runtime]
                     if info.file_size <= 0 or info.file_size > rt_spec["max_payload_bytes"]:
                         raise Fail("file_too_large", f"{p!r} exceeds the {runtime} size cap")
@@ -1332,18 +1297,9 @@ class Fetch:
             # 2c. Phase 2 HTML5 web zip (index.html at root or one top-level directory deep)
             if self.allow_web:
                 real_files = [p for p in zfiles if not p.lower().startswith("__macosx/")]
-                html_entry = None
-                strip_prefix = ""
-                if "index.html" in real_files:
-                    html_entry = "index.html"
-                else:
-                    top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
-                    if len(top_dirs) == 1:
-                        cand = next(iter(top_dirs)) + "/index.html"
-                        if cand in real_files:
-                            html_entry = cand
-                            strip_prefix = next(iter(top_dirs)) + "/"
+                html_entry = itch_archive.web_entry(real_files)
                 if html_entry is not None:
+                    strip_prefix = html_entry[:-len("index.html")]
                     rt_spec = mf.RUNTIME_ADAPTERS["couchmix-web"]
                     if unpacked_total > rt_spec["max_payload_bytes"]:
                         raise Fail("too_large", "HTML5 upload exceeds the web runtime size cap")

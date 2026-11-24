@@ -16,6 +16,7 @@ import base64
 import hashlib
 import http.client
 import http.server
+import io
 import json
 import os
 import re
@@ -26,9 +27,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 from library import fetch as fetch_mod
-from library import curation, urls
+from library import curation, itch_archive, urls, validate
+from library.itch_archive import DIRECT_EXTENSIONS
 from runner import manifest as mf
 
 API_BASE_DEFAULT = "https://api.itch.io"
@@ -53,19 +56,6 @@ UPLOADS_TTL_S = 5 * 60
 OWNED_TTL_S = 2 * 60
 COVER_MAX_BYTES = 8 * 1024 * 1024
 COVER_FORMATS = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".gif": (b"GIF87a", b"GIF89a")}
-
-# Extension -> (runtime, adapter, priority)
-DIRECT_EXTENSIONS = {
-    ".cmx": ("couchmix-1", "cmx", 100),
-    ".gba": ("couchmix-libretro", "libretro-gba", 85),
-    ".gbc": ("couchmix-libretro", "libretro-gbc", 84),
-    ".gb": ("couchmix-libretro", "libretro-gb", 83),
-    ".nes": ("couchmix-libretro", "libretro-nes", 82),
-    ".sfc": ("couchmix-libretro", "libretro-snes", 81),
-    ".smc": ("couchmix-libretro", "libretro-snes", 80),
-    ".tic": ("couchmix-tic80", "tic80", 75),
-    ".love": ("couchmix-love", "love", 74),
-}
 
 UNSUPPORTED_EXTENSIONS = (
     ".exe", ".msi", ".dmg", ".pkg", ".apk", ".ipa", ".deb", ".rpm",
@@ -292,7 +282,7 @@ def _has_gamepad_hint(game):
     return bool(_GAMEPAD_TAG_RE.search(text))
 
 
-def classify_upload(upload, game=None, *, allow_web=False, curated=None):
+def classify_upload(upload, game=None, *, allow_web=False):
     """Classify one itch.io upload object for Couchmix compatibility.
 
     Returns a dict:
@@ -439,14 +429,6 @@ def classify_upload(upload, game=None, *, allow_web=False, curated=None):
                 )
                 return base
 
-        # A signed pick can identify the format of an otherwise unmarked ROM archive.
-        if curated and low == str(curated.get("upload_match") or "").lower():
-            adapter = curated.get("adapter")
-            if adapter in mf.RUNTIME_ADAPTERS["couchmix-libretro"]["adapters"]:
-                base.update(playable=True, runtime="couchmix-libretro", adapter=adapter,
-                            label=mf.adapter_label("couchmix-libretro", adapter), wrapped_zip=True, priority=30)
-                return base
-
         # Untagged zip (common for homebrew ROM zips whose filename is just game.zip)
         base.update(
             playable=True,
@@ -462,9 +444,24 @@ def classify_upload(upload, game=None, *, allow_web=False, curated=None):
     return base
 
 
-def select_best_upload(uploads, game=None, *, allow_web=False, curated=None):
+def select_best_upload(uploads, game=None, *, allow_web=False, curated=None, inspect_archive=None):
     """Classify all uploads and return (best_playable_or_None, all_classified)."""
-    classified = [classify_upload(u, game=game, allow_web=allow_web, curated=curated) for u in (uploads or [])]
+    classified = [classify_upload(u, game=game, allow_web=allow_web) for u in (uploads or [])]
+    if inspect_archive:
+        for item in classified:
+            if item["adapter"] != "zip-inspect":
+                continue
+            fmt = inspect_archive(item)
+            if fmt in DIRECT_EXTENSIONS:
+                runtime, adapter, priority = DIRECT_EXTENSIONS[fmt]
+                item.update(runtime=runtime, adapter=adapter, label=mf.adapter_label(runtime, adapter),
+                            priority=priority - 2)
+            elif fmt == "html" and allow_web:
+                pad = _has_gamepad_hint(game)
+                item.update(runtime="couchmix-web", adapter="web-html5", label=mf.adapter_label("couchmix-web", "web-html5"),
+                            needs_gamepad_warning=not pad, priority=48 if pad else 38)
+            elif fmt is not None:
+                item.update(playable=False, priority=0, reason="No supported game could be selected from this archive.")
     playable = [c for c in classified if c["playable"]]
     playable.sort(key=lambda c: (-c["priority"], -(c.get("upload_id") or 0)))
     if curated:
@@ -968,6 +965,60 @@ class ItchClient:
         if download_key_id is not None:
             url = f"{url}?{urllib.parse.urlencode({'download_key_id': str(download_key_id)})}"
         return url
+
+    def archive_inspector(self, token, download_key_id):
+        """Read at most 128 KiB per unknown ZIP. Cache only its inferred format."""
+        deadline = time.monotonic() + min(self.timeout, 10)
+
+        def inspect(item):
+            uid = item["upload_id"]
+            if not isinstance(uid, int):
+                return None
+            version = [item[k] for k in ("filename", "build_id", "updated_at", "md5_hash", "size")]
+            key = f"archive:{self._tok_tag(token)}:{uid}:{json.dumps(version)}"
+            cached, _ = self.cache.get(key, UPLOADS_TTL_S)
+            if cached is not None:
+                return cached
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or time.monotonic() < self._rate_until:
+                return None
+            limit = 128 * 1024
+            req = urllib.request.Request(self.upload_download_url(uid, download_key_id=download_key_id), headers={
+                "Authorization": f"Bearer {token}", "Range": f"bytes=-{limit}", "Accept-Encoding": "identity",
+                "User-Agent": USER_AGENT,
+            })
+            try:
+                with self._opener().open(req, timeout=min(remaining, 4)) as resp:
+                    if resp.status == 206:
+                        span = fetch_mod.content_range(resp.headers.get("Content-Range"))
+                        if not span or span != (max(0, span[2] - limit), span[2] - 1, span[2]):
+                            return None
+                    elif resp.status != 200:
+                        return None
+                    tail = resp.read(limit + 1)
+                    if len(tail) > limit or (resp.status == 206 and len(tail) != span[1] - span[0] + 1):
+                        return None
+                # ZipFile locates the directory relative to the end; if it extends
+                # before this window, leave the upload at its metadata ranking.
+                with zipfile.ZipFile(io.BytesIO(tail)) as z:
+                    files, _ = validate._check_tree(z.infolist())
+                carts = [p for p in files if p.lower().endswith(".cmx")]
+                member = itch_archive.native_member(files, item["filename"])
+                if len(carts) == 1:
+                    fmt = ".cmx"
+                elif member:
+                    fmt = os.path.splitext(member.lower())[1]
+                elif itch_archive.web_entry(files):
+                    fmt = "html"
+                else:
+                    fmt = "unsupported"
+            except (OSError, http.client.HTTPException, ValueError, EOFError, zipfile.BadZipFile,
+                    NotImplementedError, validate.Refused, fetch_mod.Fail):
+                return None
+            self.cache.put(key, fmt, None)
+            return fmt
+
+        return inspect
 
     def fetch_cover(self, cover_url, dest_stem):
         """Fetch cover_url directly from itch.io into the cover cache.
