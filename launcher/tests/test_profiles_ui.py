@@ -145,6 +145,32 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Start"]])
 
     # ── the menu, Add, Edit, Delete ──
+    def test_glass_follows_selected_pane_through_a_quick_reversal(self):
+        self.ready()
+        glass = self.item("mainPaneGlass")
+        self.tap("up")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: glass.height() > 0 and not glass.property("resizing")))
+        grid_height = glass.height()
+        resting_bounds = self.box(glass)
+        self.tap("up")
+        self.tap("right")
+        self.assertEqual(glass.height(), grid_height)
+
+        self.tap("a")
+        self.assertLess(glass.property("targetHeight"), grid_height)
+        self.assertTrue(self.pump(lambda: glass.property("resizing") and glass.height() < grid_height))
+        left, top, right, bottom = self.box(glass)
+        self.assertGreater(left, resting_bounds[0])
+        self.assertGreater(top, resting_bounds[1])
+        self.assertLess(right, resting_bounds[2])
+        self.assertLess(bottom, resting_bounds[3])
+        self.tap("up")
+        self.tap("left")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: not glass.property("resizing") and self.box(glass) == resting_bounds))
+        self.assertNotIn("paneResize", self.backend.anims)
+
     def test_menu_add_edit_and_delete(self):
         la = self.ready()
         self.tap("up")
@@ -275,6 +301,14 @@ class Profiles(Driver, unittest.TestCase):
         tops = sorted({round(self.box(label)[1]) for label in labels})
         self.assertEqual(len(tops), 2)
         self.assertEqual(sum(round(self.box(label)[1]) == tops[0] for label in labels), prof.GRID_COLUMNS)
+        tiles = [self.box(label.parentItem().parentItem()) for label in labels]
+        left, top, right, bottom = self.box(menu)
+        for row_top in {box[1] for box in tiles}:
+            row = [box for box in tiles if box[1] == row_top]
+            self.assertAlmostEqual(min(box[0] for box in row) - left,
+                                   right - max(box[2] for box in row), delta=1)
+        self.assertAlmostEqual(min(box[1] for box in tiles) - top,
+                               bottom - max(box[3] for box in tiles), delta=1)
         for label in labels:
             if len(label.property("text")) <= 8:
                 self.assertFalse(label.property("truncated"), label.property("text"))

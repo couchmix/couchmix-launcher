@@ -73,10 +73,9 @@ Item {
             visible: !root.gameArt
             source: visible ? "../assets/room/" + (onHome ? "home/" : "menu/") + Theme.roomScene + ".jpg" : ""
             fillMode: Image.PreserveAspectCrop
-            // Settings has text directly on the art. Even pure black or white
-            // in a scene must leave 4.5:1 contrast for Theme.text.
-            opacity: (root.screen === "settings" || root.profilePage) ? (Theme.light ? 0.46 : 0.36)
-                                                : (Theme.light ? 0.61 : 0.57)
+            // Use the same room exposure around every pane that shares the glass.
+            opacity: paneGlass && paneGlass.pane ? (Theme.light ? 0.46 : 0.36)
+                                                 : (Theme.light ? 0.61 : 0.57)
         }
 
         // Home animates between covers. Launch and Game info show the cover
@@ -181,12 +180,26 @@ Item {
             buttons: root.screen !== "whos"
         }
 
+        MainPaneGlass {
+            id: paneGlass
+            objectName: "mainPaneGlass"
+            pane: root.profilePage ? profiles.surfaceItem : root.screen === "all" ? library.surfaceItem
+                  : root.screen === "settings" ? settings.surfaceItem : null
+        }
         Home { id: home; anchors.fill: parent; active: root.screen === "home" && !root.profilePage }
-        AllGames { anchors.fill: parent; active: root.screen === "all" }
+
+        // Reveal the incoming content at its final size as the glass grows.
+        Item {
+            width: content.width
+            height: clip ? paneGlass.y + paneGlass.height : content.height
+            clip: paneGlass.resizing && !root.modalOpen && !library.menuOpen
+            AllGames { id: library; width: parent.width; height: content.height; active: root.screen === "all" }
+            Settings { id: settings; width: parent.width; height: content.height; active: root.screen === "settings" }
+            ProfileMenu { id: profiles; width: parent.width; height: content.height; active: root.profilePage }
+        }
         GamePage { anchors.fill: parent; active: root.screen === "game" }
         AddGame { anchors.fill: parent; active: root.screen === "add" }
         Pairing { anchors.fill: parent; active: root.screen === "pairing" }
-        Settings { anchors.fill: parent; active: root.screen === "settings" }
         Order { anchors.fill: parent; active: root.screen === "order" }
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }
         WhosPlaying { anchors.fill: parent; active: root.screen === "whos" }
@@ -201,9 +214,6 @@ Item {
         // Milestone 022: itch.io browse and QR account linking.
         ItchBrowse { anchors.fill: parent; active: root.screen === "itch" }
         ItchAuth { anchors.fill: parent; active: root.screen === "itchauth" }
-
-        // The profile tab shares the room backdrop with Settings and All games.
-        ProfileMenu { anchors.fill: parent; active: root.profilePage }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {

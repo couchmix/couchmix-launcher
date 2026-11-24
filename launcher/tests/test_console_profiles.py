@@ -277,7 +277,7 @@ class Menu(ProfileBase):
     def test_second_row_actions_follow_the_player(self):
         people = [{"id": f"p{i}", "name": f"Player {i}"} for i in range(7)]
         c = self.join(people, active="p0")
-        self.press("confirm", "up", "right", "confirm", "right", "down", "confirm")
+        self.press("confirm", "up", "right", "confirm", "right", "right", "down", "confirm")
         self.assertEqual(c.picker_view()["title"], "Player 6")
         self.assertEqual([r["label"] for r in c.picker_view()["rows"]], ["Select", "Edit"])
         self.press("back")
@@ -291,7 +291,7 @@ class Menu(ProfileBase):
         self.assertIsNone(c.picker)
         self.assertEqual(c.pmenu_items()[c.pmenu_view()["focus"]], ("add", None))
         self.press("up")
-        self.assertEqual(c.pmenu_view()["focus"], 1)
+        self.assertEqual(c.pmenu_view()["focus"], 2)
 
     def test_closes_when_a_game_takes_the_screen(self):
         c = self.join()

@@ -4,21 +4,30 @@ Fader {
     id: pm
     readonly property var info: backend.pmenu
 
+    readonly property alias surfaceItem: panel
+
     WidePane {
         id: panel
+        sharedGlass: true
         objectName: "profileMenu"
+        // Match the vertical breathing room to the visible side inset of a full row.
+        readonly property real portraitSize: 170 * u
+        verticalPadding: Math.min(horizontalPadding + (grid.cellWidth - portraitSize) / 2,
+                                  (pm.height - root.pagePaneTop - 120 * u - grid.height) / 2)
         contentBottom: contentTop + grid.height
 
         Grid {
             id: grid
             x: panel.horizontalPadding
-            y: panel.padding
+            y: panel.verticalPadding
             width: panel.width - 2 * x
             columns: pm.info.columns || 1
             columnSpacing: 36 * panel.u
             rowSpacing: 44 * panel.u
+            readonly property real cellWidth: (width - (columns - 1) * columnSpacing) / columns
 
             Repeater {
+                id: players
                 model: pm.info.rows || []
                 delegate: Item {
                     id: tile
@@ -27,7 +36,12 @@ Fader {
                     readonly property bool adding: modelData.kind === "add"
                     readonly property bool focused: index === pm.info.focus && !root.modalOpen && root.tabFocus === ""
                     objectName: "profileTile"
-                    width: (grid.width - (grid.columns - 1) * grid.columnSpacing) / grid.columns
+                    readonly property int rowStart: index - index % grid.columns
+                    readonly property int rowCount: Math.min(grid.columns, players.count - rowStart)
+                    transform: Translate {
+                        x: (grid.columns - tile.rowCount) * (grid.cellWidth + grid.columnSpacing) / 2
+                    }
+                    width: grid.cellWidth
                     height: caption.y + caption.height
                     Accessible.role: Accessible.Button
                     Accessible.name: modelData.label
@@ -35,8 +49,7 @@ Fader {
                     Item {
                         id: portrait
                         anchors.horizontalCenter: parent.horizontalCenter
-                        y: 14 * panel.u
-                        width: 170 * panel.u
+                        width: panel.portraitSize
                         height: width
                         transform: FocusLift {
                             item: portrait

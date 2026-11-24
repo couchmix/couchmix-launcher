@@ -37,8 +37,11 @@ Fader {
     function colOf(i) { return i % cols }
     function rowOf(i) { return Math.floor(i / cols) }
 
+    readonly property alias surfaceItem: surface
+
     WidePane {
         id: surface
+        sharedGlass: true
         contentBottom: Math.min(all.peekBottom, all.lastTileBottom) + all.tileInset
     }
 

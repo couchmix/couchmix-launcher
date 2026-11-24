@@ -2218,12 +2218,19 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             j = max(0, i - 1)
         elif action == "right":
             j = min(last, i + 1)
-        elif action == "up":
-            if i < prof.GRID_COLUMNS:
+        elif action in ("up", "down"):
+            columns = prof.GRID_COLUMNS
+            row_start = i - i % columns
+            next_start = row_start + (-columns if action == "up" else columns)
+            if next_start < 0:
                 return self.focus_tab("avatar")
-            j = i - prof.GRID_COLUMNS
-        elif action == "down" and i // prof.GRID_COLUMNS < last // prof.GRID_COLUMNS:
-            j = min(last, i + prof.GRID_COLUMNS)
+            if next_start <= last:
+                # The last row is centered. Move to its nearest visible column.
+                count = min(columns, len(tiles) - row_start)
+                next_count = min(columns, len(tiles) - next_start)
+                # Truncate half-column ties symmetrically for the return trip.
+                offset = int((next_count - count) / 2)
+                j = next_start + max(0, min(next_count - 1, i % columns + offset))
         elif action == "back":
             self.focus_tab("avatar")
         elif action == "confirm":

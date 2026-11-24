@@ -31,8 +31,11 @@ Fader {
         return focused ? Theme.focusText : Theme.text
     }
 
+    readonly property alias surfaceItem: panel
+
     SplitPane {
         id: panel
+        sharedGlass: true
         leading: Column {
             id: sectionsColumn
             objectName: "setSections"
