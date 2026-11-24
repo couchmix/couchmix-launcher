@@ -24,6 +24,48 @@ class ItchScreens(Base, unittest.TestCase):
                 expected = 0 <= row < count and 0 <= col < count and matrix["modules"][row * count + col]
                 self.assertEqual(dark, bool(expected), (name, row, col))
 
+    def test_version_picker_scrolls_and_warns_only_for_browser(self):
+        from fake_library_supervisor import Fake
+        options = [{"upload_id": 2, "member": f"edition-{i}.nes", "filename": f"edition-{i}.nes",
+                    "adapter": "libretro-nes", "label": "NES"} for i in range(6)]
+        options.append({"upload_id": 3, "filename": "browser.zip", "label": "Browser",
+                        "adapter": "web-html5", "needs_gamepad_warning": True})
+        game = {"id": "aaaa1111bbbb2222", "itch_id": 105, "title": "Adventure", "playable": True,
+                "can_download": True, "versions": options}
+        requests = []
+        original = Fake.handle
+        def handle(server, msg):
+            if msg["cmd"] == "itch_game_info":
+                return {"ok": True, "game": game}
+            if msg["cmd"] == "itch_add":
+                requests.append(msg)
+                return {"ok": True}
+            return original(server, msg)
+        with patch.object(Fake, "handle", handle):
+            console = self.start()
+            console.itch_acct["linked"] = True
+            console.open_itch_game(game)
+            self.assertTrue(self.pump(lambda: not console.itch_preview_loading))
+            self.tap("a")
+            self.assertEqual(console.itch_modal_view()["kind"], "versions")
+            self.tap("down", 6)
+            self.draw()
+            current = self.item("itchVersionList").property("currentItem")
+            self.assertEqual(current.property("modelData")["adapter"], "web-html5")
+            self.assertGreater(self.item("itchVersionList").property("contentY"), 0)
+            self.tap("a")
+            self.assertIn("keyboard", console.dialog_view()["body"])
+            self.tap("b")
+            self.assertEqual(console.itch_modal_view()["index"], 6)
+            self.tap("b")
+            self.assertFalse(requests)
+            self.tap("a")
+            self.tap("down")
+            self.tap("a")
+            self.assertTrue(self.pump(lambda: bool(requests)))
+            self.assertEqual(requests[0]["version"], {"member": "edition-1.nes", "upload_id": 2,
+                                                       "adapter": "libretro-nes"})
+
     def test_link_browse_game_and_purchase(self):
         from fake_library_supervisor import Fake
 

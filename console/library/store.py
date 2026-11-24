@@ -685,7 +685,7 @@ class Library:
     def cmd_add(self, msg, reply=None):
         entered = msg.get("url")
         if isinstance(entered, str) and urls.parse_itch_page_url(entered) is not None:
-            return self.cmd_itch_add({"url": entered.strip()}, reply=reply)
+            return self.cmd_itch_add({"url": entered.strip(), "version": msg.get("version")}, reply=reply)
         try:
             url = urls.normalize(entered)
         except urls.BadURL as e:
@@ -745,6 +745,7 @@ class Library:
         if src.get("kind") == "itch" and src.get("game_id"):
             return self.cmd_itch_add(
                 {"game_id": src["game_id"], "upload_id": src.get("upload_id"),
+                 "version": msg.get("version") or src.get("version"),
                  "page_url": src.get("page_url"), "allow_web": self.itch_allow_web},
                 reply=reply,
             )
@@ -1514,7 +1515,7 @@ class Library:
         return None
 
     def _prepare_itch_download_job(self, igid, *, pid=None, tok=None, upload_id=None, page_url=None,
-                                   game_hint=None, allow_web=False, update=False):
+                                   game_hint=None, allow_web=False, update=False, version=None):
         """Off-lock helper: verify ownership/entitlement, pick upload, fetch cover,
         and build the secret-bearing fetch.py stdin job + public source record."""
         if tok is None:
@@ -1561,6 +1562,11 @@ class Library:
         chosen = best
         if upload_id is not None:
             chosen = next((c for c in classified if c["upload_id"] == int(upload_id) and c["playable"]), best)
+        if version is not None or (chosen and chosen.get("requires_choice")):
+            match = itch.resolve_version(game, classified, version, update=update)
+            chosen = next(c for c in classified if c["upload_id"] == match["upload_id"])
+            chosen = {**chosen, "adapter": match["adapter"]}
+            version = {k: match[k] for k in ("upload_id", "adapter", "member") if k in match}
         if chosen is None:
             reason = next((c.get("reason") for c in classified if c.get("reason")), "Not supported on Couchmix.")
             raise itch.ItchError("unsupported_upload", reason)
@@ -1585,6 +1591,8 @@ class Library:
             "updated_at": chosen.get("updated_at"),
             "md5_hash": chosen.get("md5_hash"),
         }
+        if version:
+            source["version"] = version
         curated_ok = curation.entry_matches_upload(curated, adapter=chosen.get("adapter"), filename=chosen.get("filename"))
         job = {
             "identity_url": ident,
@@ -1628,10 +1636,13 @@ class Library:
                 try:
                     gid, ident, game, source, cpath, job = self._prepare_itch_download_job(
                         igid, pid=pid, tok=tok, upload_id=upload_id, page_url=page_url,
-                        game_hint=game_hint, allow_web=allow_web, update=update,
+                        game_hint=game_hint, allow_web=allow_web, update=update, version=msg.get("version"),
                     )
                 except itch.ItchError as e:
                     res = {"ok": False, "error": e.code, "detail": e.detail}
+                    if isinstance(e, itch.VersionChoiceRequired):
+                        res.update(game_id=e.game_id, id=urls.game_id(urls.itch_uri(e.game_id)), title=e.title,
+                                   versions=e.options, profile=pid)
                     if reply:
                         reply(res)
                     return res
@@ -1672,7 +1683,10 @@ class Library:
                     else:
                         rec = self.games[gid]
                         installed_now = rec["state"] == "installed" or self.installed_info(gid) is not None
-                        if installed_now and not update:
+                        if self.dl and self.dl.gid == gid:
+                            # A second selection while downloading must keep the worker's source.
+                            started = {"ok": True, "already": True}
+                        elif installed_now and not update:
                             # Do not mutate an installed record's source or update_available on duplicate add.
                             started = {"ok": False, "error": "already_installed"}
                         elif installed_now and update:
@@ -1830,7 +1844,7 @@ class Library:
             upload_id = upd.get("upload_id") or src.get("upload_id")
         return self.cmd_itch_add(
             {"game_id": igid, "upload_id": upload_id, "page_url": page_url,
-             "update": True, "allow_web": self.itch_allow_web},
+             "version": msg.get("version") or src.get("version"), "update": True, "allow_web": self.itch_allow_web},
             reply=reply,
         )
 

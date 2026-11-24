@@ -537,7 +537,7 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(any(e.get("state") == "denied" for e in events))
 
-    def test_unknown_archives_and_browser_fallback(self):
+    def test_archive_version_selection_and_updates(self):
         sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
         lib = store.Library(sup)
         self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
@@ -555,16 +555,46 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
 
         self.fake_itch.games[game_id]["min_price"] = 0
         page = lib.cmd_itch_game_info({"game_id": game_id})
-        self.assertFalse(page["uploads"][1]["playable"])
-        self.assertEqual(page["game"]["upload_id"], 3010)
-        self.assertTrue(page["game"]["needs_gamepad_warning"])
+        versions = page["game"]["versions"]
+        self.assertEqual([o["filename"] for o in versions], ["one.nes", "two.nes", "bundle.zip"])
+        self.assertTrue(versions[-1]["needs_gamepad_warning"])
+        self.assertFalse(page["game"]["needs_gamepad_warning"])
+        prompt = lib.cmd_itch_add({"game_id": game_id})
+        self.assertEqual(prompt["versions"], versions)
+        self.assertFalse(lib.games)
+        invalid = {**versions[1], "member": "missing.nes"}
+        self.assertEqual(lib.cmd_itch_add({"game_id": game_id, "version": invalid})["error"], "choose_version")
 
-        # A new build of the same upload must invalidate the cached result.
+        gid = prompt["id"]
+        def installed(result, path, contents):
+            self.assertTrue(result.get("started"), result)
+            deadline = time.monotonic() + 10
+            while lib.dl and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertIsNone(lib.dl)
+            self.assertEqual(lib.games[gid]["state"], "installed", lib.games[gid].get("error"))
+            with open(os.path.join(lib.cart(gid), "payload", path), "rb") as f:
+                self.assertEqual(f.read(), contents)
+
+        installed(lib.cmd_itch_add({"game_id": game_id, "version": versions[1]}), "two.nes", b"b")
+        self.assertEqual(lib.games[gid]["source"]["version"]["member"], "two.nes")
+
+        # The chosen file survives both reordering and the appearance of a new default.
         self.fake_itch.uploads[game_id][1]["build_id"] = 2
-        self.r2.blobs[key] = (_zip_bytes({"folder/completely-different.nes": b"rom"}), '"v2"')
-        native = lib.cmd_itch_game_info({"game_id": game_id, "force": True})["game"]
-        self.assertEqual((native["upload_id"], native["adapter"]), (3011, "libretro-nes"))
-        self.assertFalse(native["needs_gamepad_warning"])
+        self.r2.blobs[key] = (_zip_bytes({"two.nes": b"new", "release.nes": b"default"}), '"v2"')
+        installed(lib.cmd_update_game({"id": gid}), "two.nes", b"new")
+
+        self.fake_itch.uploads[game_id][1]["build_id"] = 3
+        self.r2.blobs[key] = (_zip_bytes({"folder/other.nes": b"rom"}), '"v3"')
+        prompt = lib.cmd_update_game({"id": gid})
+        self.assertEqual(prompt["error"], "choose_version")
+        self.assertEqual([o["filename"] for o in prompt["versions"]], ["folder/other.nes", "bundle.zip"])
+        self.assertEqual(lib.games[gid]["source"]["version"]["member"], "two.nes")
+        self.assertTrue(os.path.isfile(os.path.join(lib.cart(gid), "payload", "two.nes")))
+        self.fake_itch.upload_blob_key[3010] = "web-jam.zip"
+        installed(lib.cmd_update_game({"id": gid, "version": prompt["versions"][-1]}),
+                  "index.html", b"<!doctype html><html></html>")
+        self.assertEqual(lib.games[gid]["source"]["version"], {"upload_id": 3010, "adapter": "web-html5"})
 
     def test_end_to_end_download_wrap_paid_gate_update_and_redaction(self):
         sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
@@ -622,6 +652,7 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
         preview = lib.cmd_itch_game_info({"game_id": racer})["game"]
         self.assertEqual((preview["upload_id"], preview["adapter"]), (2011, "libretro-gba"))
         self.assertFalse(preview["needs_gamepad_warning"])
+        self.assertFalse(preview["versions"])
 
         self.assertEqual(self.r2.seen_requests[-1][2]["Range"], "bytes=-131072")
         requests = len(self.r2.seen_requests)

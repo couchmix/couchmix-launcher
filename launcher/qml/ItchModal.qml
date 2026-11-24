@@ -1,5 +1,4 @@
-// QR code modal for "Get on itch.io" (paid/PWYW purchase with live polling)
-// and "View on itch.io" (creator attribution page link).
+// itch.io purchase, creator page and version selection dialogs.
 import QtQuick
 
 Item {
@@ -16,6 +15,7 @@ Item {
 
     RoomGlass {
         id: panel
+        visible: modal.info.kind !== "versions"
         anchors.centerIn: parent
         width: 1120 * modal.u
         height: Math.max(qr.height, details.height) + 2 * padding
@@ -82,6 +82,82 @@ Item {
                 font.family: Theme.sans
                 font.weight: Theme.medium
                 font.pixelSize: 24 * modal.u
+            }
+        }
+    }
+
+    RoomGlass {
+        id: versionsPanel
+        visible: modal.info.kind === "versions"
+        anchors.centerIn: parent
+        width: 1080 * u
+        height: heading.height + list.height + 2 * padding + 24 * u
+
+        Text {
+            id: heading
+            x: versionsPanel.padding
+            y: versionsPanel.padding
+            text: "Choose a version"
+            color: Theme.text
+            font.family: Theme.sans
+            font.weight: Theme.bold
+            font.pixelSize: 40 * modal.u
+        }
+
+        ListView {
+            id: list
+            objectName: "itchVersionList"
+            x: versionsPanel.padding / 2
+            y: heading.y + heading.height + 24 * modal.u
+            width: parent.width - 2 * x
+            height: Math.min(count, 5) * 86 * modal.u
+            clip: true
+            interactive: false
+            model: modal.info.versions || []
+            currentIndex: modal.info.index || 0
+            highlightMoveDuration: 0
+            delegate: Item {
+                id: choice
+                required property var modelData
+                required property int index
+                width: list.width
+                height: 86 * modal.u
+
+                Ringed {
+                    anchors.centerIn: parent
+                    width: parent.width - versionsPanel.padding
+                    height: 70 * modal.u
+                    focused: choice.index === list.currentIndex
+                    fill: focused ? Theme.focusTint : "transparent"
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 22 * modal.u
+                        anchors.right: systemLabel.left
+                        anchors.rightMargin: 22 * modal.u
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: choice.modelData.adapter === "web-html5" ? "Play browser version" : ((choice.modelData.archive ? choice.modelData.archive + " / " : "") + choice.modelData.filename)
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                        color: parent.labelColor
+                        font.family: Theme.sans
+                        font.weight: Theme.semibold
+                        font.pixelSize: 30 * modal.u
+                    }
+                    Text {
+                        id: systemLabel
+                        anchors.right: parent.right
+                        anchors.rightMargin: 22 * modal.u
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: choice.modelData.adapter === "web-html5" ? choice.modelData.filename : choice.modelData.label
+                        width: Math.min(implicitWidth, parent.width * 0.35)
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                        color: parent.labelColor
+                        font.family: Theme.sans
+                        font.pixelSize: 24 * modal.u
+                    }
+                }
             }
         }
     }

@@ -16,13 +16,17 @@ DIRECT_EXTENSIONS = {
 }
 
 
-def native_member(paths, filename, wanted_adapter=None):
-    """Find the supported payload an installer can select unambiguously."""
+def native_candidates(paths):
     matches = []
     for path in paths:
         ext = posixpath.splitext(path.lower())[1]
         if ext in DIRECT_EXTENSIONS and ext != ".cmx" and "__macosx/" not in path.lower():
             matches.append(path)
+    return sorted(matches)
+
+
+def native_member(matches, filename, wanted_adapter=None):
+    """Find the supported payload an installer can select unambiguously."""
     preferred = [p for p in matches if DIRECT_EXTENSIONS[posixpath.splitext(p.lower())[1]][1] == wanted_adapter]
     if preferred:
         matches = preferred

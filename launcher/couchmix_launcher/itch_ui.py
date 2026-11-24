@@ -78,7 +78,7 @@ class ItchMixin:
         self.itch_row = 0
         self.itch_preview = None  # dict of itch game currently open in GamePage (before installed)
         self.itch_preview_loading = False
-        self.itch_modal = None  # {"kind": "purchase"|"page", "game": ..., "checking": bool, "seq": int}
+        self.itch_modal = None
         self.itch_modal_seq = 0
 
     def refresh_itch_status(self):
@@ -303,6 +303,25 @@ class ItchMixin:
         })
 
     # ── QR Modal (Get on itch.io purchase poll + View on itch.io attribution) ──
+    def open_itch_versions(self, title, versions, request):
+        self.itch_modal = {"kind": "versions", "title": title, "versions": versions,
+                           "index": 0, "request": request}
+
+    def send_itch_version(self, request):
+        if request["cmd"] == "download":
+            sent = self.send_game_cmd("download", request["id"], version=request["version"])
+        else:
+            sent = self.sup.send(**request)
+        if not sent:
+            self.say("The console isn't answering. Try again in a moment.")
+
+    def confirm_itch_version(self, request, title, warn, picker=None):
+        if warn:
+            self.confirm = {"cmd": "itch_web_warn", "id": request.get("game_id") or request.get("id"),
+                            "name": title or "this game", "request": request, "version_picker": picker}
+        else:
+            self.send_itch_version(request)
+
     def open_itch_purchase_modal(self, game):
         self.itch_modal_seq += 1
         seq = self.itch_modal_seq
@@ -354,6 +373,16 @@ class ItchMixin:
             return
         if action == "back":
             return self.close_itch_modal()
+        if m["kind"] == "versions":
+            if action in ("up", "down"):
+                m["index"] = max(0, min(len(m["versions"]) - 1, m["index"] + (1 if action == "down" else -1)))
+            elif action == "confirm":
+                choice = m["versions"][m["index"]]
+                version = {k: choice[k] for k in ("upload_id", "adapter", "member") if k in choice}
+                request = {**m["request"], "version": version}
+                self.close_itch_modal()
+                self.confirm_itch_version(request, m["title"], choice.get("needs_gamepad_warning"), m)
+            return
         if action == "confirm" and m.get("kind") == "purchase":
             igid = (m.get("game") or {}).get("itch_id") or ((m.get("game") or {}).get("source") or {}).get("game_id")
             if igid:
@@ -368,6 +397,8 @@ class ItchMixin:
         m = self.itch_modal
         if not m or not self.at_screens():
             return {}
+        if m["kind"] == "versions":
+            return {"kind": "versions", "versions": m["versions"], "index": m["index"]}
         g = m.get("game") or {}
         url = g.get("page_url") or g.get("url") or ""
         return {
@@ -384,6 +415,29 @@ class ItchMixin:
     # ── Supervisor reply/event handlers ──
     def on_itch_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
+        if msg.get("error") == "choose_version" and msg.get("versions"):
+            gid = msg["id"]
+            if rt == "download":
+                self.replied("download")
+            if msg.get("profile") and self.profile and msg["profile"] != self.profile:
+                return True
+            if rt == "add":
+                self.add_pending = None
+                if self.screen != "add" or not self.kb or self.kb.value() != self.add_url:
+                    return True
+                request = {"cmd": "add", "url": self.add_url}
+            elif rt in ("update_game", "download"):
+                if rt == "update_game" and self.page != gid:
+                    return True
+                request = {"cmd": rt, "id": gid}
+            elif rt == "itch_add":
+                if self.screen != "game" or self.page != gid:
+                    return True
+                request = {"cmd": rt, "game_id": msg["game_id"]}
+            else:
+                return False
+            self.open_itch_versions(msg.get("title"), msg["versions"], request)
+            return True
         if ev == "itch_auth":
             ev_prof = msg.get("profile")
             cur_prof = (self.current() or {}).get("id")
@@ -488,7 +542,7 @@ class ItchMixin:
                 m["checking"] = False
                 if msg.get("ok") and msg.get("owned"):
                     self.close_itch_modal()
-                    self.say(f"Purchase detected for {g.get('title') or g.get('name') or 'game'}. Starting download...")
+                    self.say(f"Purchase detected for {g.get('title') or g.get('name') or 'game'}.")
                     if modal_igid:
                         self.sup.send(cmd="itch_add", game_id=modal_igid, page_url=g.get("page_url") or g.get("url"))
                 elif not msg.get("ok"):

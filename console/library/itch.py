@@ -13,6 +13,7 @@ Implements Milestone 022 (docs/MILESTONE_022.md):
 """
 
 import base64
+from collections import Counter
 import hashlib
 import http.client
 import http.server
@@ -449,13 +450,23 @@ def select_best_upload(uploads, game=None, *, allow_web=False, curated=None, ins
     classified = [classify_upload(u, game=game, allow_web=allow_web) for u in (uploads or [])]
     if inspect_archive:
         for item in classified:
-            if item["adapter"] != "zip-inspect":
+            if not item["playable"] or not item["wrapped_zip"] or item["adapter"] == "web-html5":
                 continue
-            fmt = inspect_archive(item)
+            archive = inspect_archive(item)
+            if archive is None:
+                item["inspection_pending"] = True
+                continue
+            fmt = archive["format"]
+            item["members"] = archive["members"]
+            item["has_browser"] = allow_web and archive["web"]
+            item["browser_warning"] = item["has_browser"] and not _has_gamepad_hint(game)
             if fmt in DIRECT_EXTENSIONS:
                 runtime, adapter, priority = DIRECT_EXTENSIONS[fmt]
                 item.update(runtime=runtime, adapter=adapter, label=mf.adapter_label(runtime, adapter),
                             priority=priority - 2)
+            elif fmt == "multiple":
+                item.update(adapter="zip-inspect", runtime="couchmix-auto", label="Multiple versions",
+                            requires_choice=True, priority=55)
             elif fmt == "html" and allow_web:
                 pad = _has_gamepad_hint(game)
                 item.update(runtime="couchmix-web", adapter="web-html5", label=mf.adapter_label("couchmix-web", "web-html5"),
@@ -469,6 +480,61 @@ def select_best_upload(uploads, game=None, *, allow_web=False, curated=None, ins
             if curation.entry_matches_upload(curated, adapter=upload["adapter"], filename=upload["filename"]):
                 return upload, classified
     return (playable[0] if playable else None), classified
+
+
+def version_options(uploads):
+    """Choices for a picker, with the same stable identity used by the installer."""
+    native, browser = [], []
+    for upload in uploads:
+        if not upload["playable"]:
+            continue
+        uid = upload["upload_id"]
+        for path in upload.get("members", []):
+            rt, ad, _ = DIRECT_EXTENSIONS[os.path.splitext(path.lower())[1]]
+            native.append({"upload_id": uid, "member": path, "adapter": ad, "label": mf.adapter_label(rt, ad),
+                           "filename": path})
+        if upload["adapter"] == "web-html5" or upload.get("has_browser"):
+            browser.append({"upload_id": uid, "adapter": "web-html5", "label": "Browser",
+                            "filename": upload["filename"], "needs_gamepad_warning":
+                            upload["needs_gamepad_warning"] or upload.get("browser_warning", False)})
+        if not upload.get("members") and upload["adapter"] not in ("web-html5", "zip-inspect"):
+            native.append({"upload_id": uid, "adapter": upload["adapter"], "label": upload["label"],
+                           "filename": upload["filename"]})
+    # Identically named members in different uploads need their archive names on screen.
+    counts = Counter(option["filename"] for option in native)
+    names = {u["upload_id"]: u["filename"] for u in uploads}
+    system_names = {"libretro-gb": "Game Boy", "libretro-gbc": "Game Boy Color", "libretro-gba": "Game Boy Advance"}
+    for option in native:
+        option["label"] = system_names.get(option["adapter"], option["label"])
+        if counts[option["filename"]] > 1:
+            option["archive"] = names[option["upload_id"]]
+    return native + browser
+
+
+def resolve_version(game, uploads, version, *, update):
+    options = version_options(uploads)
+    if isinstance(version, dict):
+        same_file = [o for o in options if o["adapter"] == version.get("adapter")
+                     and o.get("member") == version.get("member")]
+        for option in same_file:
+            if option["upload_id"] == version.get("upload_id"):
+                return option
+        previous = next((u for u in uploads if u["upload_id"] == version.get("upload_id")), None)
+        if previous and previous.get("inspection_pending"):
+            raise ItchError("network_error", "Couldn't check the selected file in this archive. Try again.")
+        if update and previous is None and version.get("member") and len(same_file) == 1:
+            return same_file[0]
+    if options:
+        raise VersionChoiceRequired(game, options)
+    raise ItchError("unsupported_upload", "Couldn't find a playable version in the available uploads.")
+
+
+class VersionChoiceRequired(ItchError):
+    def __init__(self, game, options):
+        super().__init__("choose_version", "Choose a version to download.")
+        self.game_id = game["id"]
+        self.title = game.get("title")
+        self.options = options
 
 
 def game_purchase_info(game, download_key_id=None):
@@ -967,7 +1033,7 @@ class ItchClient:
         return url
 
     def archive_inspector(self, token, download_key_id):
-        """Read at most 128 KiB per unknown ZIP. Cache only its inferred format."""
+        """Read at most 128 KiB per unknown ZIP. Cache format and selectable archive paths."""
         deadline = time.monotonic() + min(self.timeout, 10)
 
         def inspect(item):
@@ -975,7 +1041,7 @@ class ItchClient:
             if not isinstance(uid, int):
                 return None
             version = [item[k] for k in ("filename", "build_id", "updated_at", "md5_hash", "size")]
-            key = f"archive:{self._tok_tag(token)}:{uid}:{json.dumps(version)}"
+            key = f"archive-members:{item['adapter']}:{self._tok_tag(token)}:{uid}:{json.dumps(version)}"
             cached, _ = self.cache.get(key, UPLOADS_TTL_S)
             if cached is not None:
                 return cached
@@ -1003,20 +1069,26 @@ class ItchClient:
                 with zipfile.ZipFile(io.BytesIO(tail)) as z:
                     files, _ = validate._check_tree(z.infolist())
                 carts = [p for p in files if p.lower().endswith(".cmx")]
-                member = itch_archive.native_member(files, item["filename"])
-                if len(carts) == 1:
+                members = itch_archive.native_candidates(files)
+                member = itch_archive.native_member(members, item["filename"], item["adapter"])
+                web = bool(itch_archive.web_entry(files))
+                if len(carts) == 1 and item["adapter"] in ("zip-inspect", "cmx"):
                     fmt = ".cmx"
+                    members = []
                 elif member:
                     fmt = os.path.splitext(member.lower())[1]
-                elif itch_archive.web_entry(files):
+                elif members:
+                    fmt = "multiple"
+                elif web:
                     fmt = "html"
                 else:
                     fmt = "unsupported"
             except (OSError, http.client.HTTPException, ValueError, EOFError, zipfile.BadZipFile,
                     NotImplementedError, validate.Refused, fetch_mod.Fail):
                 return None
-            self.cache.put(key, fmt, None)
-            return fmt
+            result = {"format": fmt, "members": members, "web": web}
+            self.cache.put(key, result)
+            return result
 
         return inspect
 
@@ -1084,6 +1156,7 @@ def summarize_game(game, *, owned_key_id=None, best_upload=None, uploads=None, i
         "adapter": best_upload.get("adapter") if best_upload else None,
         "runtime_label": runtime_label,
         "upload_id": best_upload.get("upload_id") if best_upload else None,
+        "versions": version_options(uploads or []) if best_upload and best_upload.get("requires_choice") else [],
         "upload_filename": best_upload.get("filename") if best_upload else None,
         "upload_size": best_upload.get("size") if best_upload else None,
         "needs_gamepad_warning": bool(best_upload.get("needs_gamepad_warning")) if best_upload else False,

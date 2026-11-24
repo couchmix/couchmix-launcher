@@ -784,6 +784,9 @@ class Fetch:
             if have and not (sc and sc.get("url") == expected_side_url and (sc.get("etag") or sc.get("last_modified"))):
                 self.discard()  # can't resume safely without a validator
                 have, sc = 0, None
+            if have and self.is_itch and sc.get("upload_id") != self.source.get("upload_id"):
+                self.discard()  # a different upload of the same game has a different byte stream
+                have, sc = 0, None
             if have and sc.get("total") is not None and have > sc["total"]:
                 self.discard()
                 have, sc = 0, None
@@ -817,6 +820,7 @@ class Fetch:
     def write_sidecar(self, started=None):
         write_json_atomic(self.side, {
             "url": self.identity_url if self.is_itch else self.url,
+            **({"upload_id": self.source.get("upload_id")} if self.is_itch else {}),
             "etag": self.etag,
             "last_modified": self.last_modified,
             "total": self.total,
@@ -1259,7 +1263,17 @@ class Fetch:
 
             # 2b. Single supported ROM / .tic / .love inside zip (skipped when HTML5 web was explicitly selected)
             if wanted_adapter != "web-html5":
-                p = itch_archive.native_member(zfiles, fname, wanted_adapter)
+                candidates = itch_archive.native_candidates(zfiles)
+                selected = (self.source.get("version") or {}).get("member")
+                if selected is not None:
+                    if selected not in candidates:
+                        raise Fail("invalid_cart", "The selected file is no longer in this archive.", reason="bad_tree")
+                    ext = os.path.splitext(selected.lower())[1]
+                    if itch_archive.DIRECT_EXTENSIONS[ext][1] != wanted_adapter:
+                        raise Fail("invalid_cart", "The selected file does not match its system.", reason="bad_tree")
+                    p = selected
+                else:
+                    p = itch_archive.native_member(candidates, fname, wanted_adapter)
                 if p:
                     info = zfiles[p]
                     ext = os.path.splitext(p.lower())[1]

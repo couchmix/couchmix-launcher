@@ -982,6 +982,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if cmd == "network":
             return self.answer_network(yes)
         if not yes:
+            if c.get("version_picker"):
+                self.itch_modal = c["version_picker"]
             self.log("confirm_cancel", cmd=cmd, id=c["id"])
             self.confirm = None
             return
@@ -1009,11 +1011,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.say(NO_BT)
             return
         if cmd == "itch_web_warn":
-            g = c.get("game") or {}
-            self.log("itch_web_warn_confirm", id=c["id"], itch_id=g.get("itch_id"))
-            if not self.sup.send(cmd="itch_add", game_id=g.get("itch_id"), upload_id=g.get("upload_id"),
-                                 page_url=g.get("page_url"), allow_web=True):
-                self.say(NOT_ANSWERING)
+            self.send_itch_version(c["request"])
             return
         self.log(cmd + "_press", id=c["id"])  # remove_press (Delete), clear_save_press
         if not self.send_game_cmd(cmd, c["id"]):
@@ -1573,8 +1571,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.page and not (self.page_rec and self.page_rec.get("state") == "itch_preview"):
             self.send_game_cmd("game", self.page)
 
-    def send_game_cmd(self, cmd, gid):
-        if not self.sup.send(cmd=cmd, id=gid):
+    def send_game_cmd(self, cmd, gid, **args):
+        if not self.sup.send(cmd=cmd, id=gid, **args):
             return False
         self.pending.setdefault(cmd, []).append(gid)
         return True
@@ -1722,12 +1720,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if not self.itch_acct.get("linked"):
                 self.open_itch_auth(back_to="game")
                 return
-            if p.get("needs_gamepad_warning"):
-                self.confirm = {"cmd": "itch_web_warn", "id": p.get("id"), "name": p.get("title") or "this game",
-                                "game": dict(p)}
-                return
-            self.sup.send(cmd="itch_add", game_id=p.get("itch_id"), upload_id=p.get("upload_id"),
-                          page_url=p.get("page_url"), allow_web=p.get("runtime") == "couchmix-web")
+            request = {"cmd": "itch_add", "game_id": p["itch_id"], "page_url": p.get("page_url")}
+            if p.get("versions"):
+                self.open_itch_versions(p.get("title"), p["versions"], request)
+            else:
+                request.update(upload_id=p.get("upload_id"), allow_web=p.get("runtime") == "couchmix-web")
+                self.confirm_itch_version(request, p.get("title"), p.get("needs_gamepad_warning"))
         elif cmd == "check_updates" and gid:
             self.sup.send(cmd="itch_check_updates", id=gid)
         elif cmd == "update_game" and gid:
@@ -2092,6 +2090,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.place_pending is not None:
             self.place_pending = dict(p)
         self.log("profile", id=new, **{"from": old}, ours=self.profile_sent == new)
+        self.close_itch_modal()
+        if self.confirm and self.confirm.get("cmd") == "itch_web_warn":
+            self.confirm = None
         self.itch_lib_games = []
         self.itch_lib_collections = []
         self.itch_acct = {}
@@ -3861,6 +3862,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return [("B", "Cancel"), ("X", "Delete"), ("Start", "Save"), ("A", "Save" if save else "Type")]
         if self.pmenu and self.pmenu.get("editor") == "avatar":
             return [("B", "Cancel"), ("A", "Select")]
+        if self.itch_modal and self.itch_modal["kind"] == "versions":
+            return [("B", "Back"), ("A", "Select")]
         if self.opts or self.pmenu:
             return HINTS["options"]
         if self.screen == "profile" and self.pform:
