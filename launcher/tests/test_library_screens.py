@@ -113,7 +113,7 @@ class Design(Base, unittest.TestCase):
     so a little more room here than the other screens need."""
 
     MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
-    CLOCK = ((1620, 34, 1802, 98),)
+    CLOCK = ((1460, 34, 1634, 98),)
     MOST = 0.0125  # of pixels that may differ by more than 40 in a channel
 
     def matches(self, mock, name):

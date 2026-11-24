@@ -158,7 +158,7 @@ Reuse these layouts for new screens. Add a standard layout when an interaction n
 | `SplitPane` | A leading column for navigation or identity and a wider detail column. Supply a Column in each slot. | Settings |
 | `TaskPane` | A centered stack for one task. Add its title, instructions, and controls in reading order. The panel sizes to its contents and reserves footer space. | Pair a controller, Wi-Fi setup, TV setup |
 
-The top-level pages share one header row. The pane title aligns with the leading content below. A vertical hairline separates the title from the Library, Profile, and Settings buttons, and the clock sits at the far right. Focus scales around the center and can extend past that margin. The glass extends past the content columns to leave room at full focus pulse. The home carousel uses the same heading with edge-to-edge artwork.
+The top-level pages share one header row. The pane title aligns with the leading content below. A vertical hairline separates the title from the Library button. The clock, profile avatar, and Settings button sit together on the right. Focus scales around the center and can extend past that margin. The glass extends past the content columns to leave room at full focus pulse. The home carousel uses the same heading with edge-to-edge artwork.
 
 ## Home and the buttons
 

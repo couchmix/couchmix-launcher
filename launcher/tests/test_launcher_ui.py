@@ -717,8 +717,9 @@ class Headless(Driver, unittest.TestCase):
                 self.pump(timeout=0.016)
                 self.view.grabWindow()
                 c, l, a, g = (self.box(it) for it in (clock, library, avatar, gear))
+                self.assertLess(l[2], c[0])
                 self.assertAlmostEqual(c[0], clock_left, delta=1)
-                self.assertAlmostEqual(a[0] - l[2], gap, delta=1)
+                self.assertAlmostEqual(a[0] - c[2], gap, delta=1)
                 self.assertAlmostEqual(g[0] - a[2], gap, delta=1)
         self.draw()
         self.assertGreater(gear.width(), avatar.width() * 3)
@@ -1483,7 +1484,7 @@ class Design(Driver, unittest.TestCase):
     letters, drawn by Qt here and by Chrome there."""
 
     MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
-    CLOCK = ((1620, 34, 1802, 98),)
+    CLOCK = ((1460, 34, 1634, 98),)
     MOST = 0.01  # of pixels that may differ by more than 40 in a channel
 
     def setUp(self):

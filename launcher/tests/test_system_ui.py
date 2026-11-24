@@ -48,7 +48,7 @@ def design_tv():
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Screens(Driver, unittest.TestCase):
-    CLOCK = (1620, 34, 1802, 98)  # it says the time
+    CLOCK = (1460, 34, 1634, 98)  # it says the time
     MOST = 0.01  # of pixels that may differ from a mockup by more than 40 in a channel
 
     def setUp(self):
@@ -615,7 +615,7 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.backend.views.get("toastQuiet")))
         self.pump(timeout=0.4)
         long_toast = self.box(self.item("toastText").parentItem())
-        self.assertGreater(long_toast[0], self.box(self.item("gear"))[2])
+        self.assertGreater(long_toast[0], self.box(self.item("library"))[2])
         self.assertLess(long_toast[2], self.box(self.item("clock"))[0])
         self.both("toast-quiet-long", toasts=True)
         # Two lines at most, so it never reaches a screen's title at 160

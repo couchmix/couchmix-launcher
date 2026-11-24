@@ -16,9 +16,17 @@ Item {
     readonly property string zone: backend.header.zone || ""
     readonly property real u: root.u
 
-    readonly property real navRight: x + controls.x + controls.width
-    readonly property real clockLeft: x + clock.x
+    readonly property real navRight: x + libraryButton.x + libraryButton.width
+    readonly property real clockLeft: x + rightGroup.x
     readonly property bool motion: visible && root.live
+    property real rightExpansion: focused === "avatar" || focused === "gear" ? 1 : 0
+    property real gearShare: 0
+    onFocusedChanged: {
+        if (focused === "avatar" || focused === "gear")
+            gearShare = focused === "gear" ? 1 : 0
+    }
+    Behavior on gearShare { NavSlide {} }
+    Behavior on rightExpansion { NavSlide {} }
     component NavSlide: NumberAnimation {
         duration: bar.motion ? 180 : 0
         easing.type: Easing.InOutCubic
@@ -72,54 +80,64 @@ Item {
         color: Qt.alpha(Theme.text, 0.36)
     }
 
-    Text {
-        id: clock
-        objectName: "clock"
-        visible: bar.step === ""
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.semibold
-        font.pixelSize: 28 * bar.u
-
-        function tick() {
-            const now = new Date()
-            backend.setLocalHour(Number(Qt.formatTime(now, "HH")))
-            text = Qt.formatTime(now, "h:mm AP")
-            // Wake again at the next minute, not before.
-            minute.interval = 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50
-        }
-
-        Component.onCompleted: tick()
-        // Not while a game is in front, or the screen sleeps: nothing
-        // is drawn then, and nothing should wake.
-        Timer {
-            id: minute
-            running: (root.screens || root.look === "launching") && !root.frozen && !root.asleep
-            repeat: true  // a new interval each time: to the next minute
-            onTriggered: clock.tick()
-            onRunningChanged: if (running) clock.tick()
-        }
+    HeaderButton {
+        id: libraryButton
+        objectName: "library"
+        visible: bar.buttons && bar.step === ""
+        x: divider.visible ? divider.x + 33 * bar.u : 0
+        on: bar.focused === "library"
+        title: "Library"
+        path: Theme.icons.all
+        Accessible.name: "Game library"
+        expansion: on ? 1 : 0
+        Behavior on expansion { NavSlide {} }
     }
 
     Row {
-        id: controls
-        visible: bar.buttons && bar.step === ""
-        x: divider.visible ? divider.x + 33 * bar.u : 0
+        id: rightGroup
+        visible: bar.step === ""
+        anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         spacing: 28 * bar.u
 
-        HeaderButton {
-            objectName: "library"
-            on: bar.focused === "library"
-            title: "Library"
-            path: Theme.icons.all
-            Accessible.name: "Game library"
+        Text {
+            id: clock
+            objectName: "clock"
+            // Reserve the wider label while focus moves between the two buttons.
+            rightPadding: bar.rightExpansion
+                * Math.max(playerButton.extraWidth, settingsButton.extraWidth)
+                - playerButton.extraWidth * playerButton.expansion
+                - settingsButton.extraWidth * settingsButton.expansion
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            color: Theme.text
+            font.family: Theme.sans
+            font.weight: Theme.semibold
+            font.pixelSize: 28 * bar.u
+
+            function tick() {
+                const now = new Date()
+                backend.setLocalHour(Number(Qt.formatTime(now, "HH")))
+                text = Qt.formatTime(now, "h:mm AP")
+                // Wake again at the next minute, not before.
+                minute.interval = 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50
+            }
+
+            Component.onCompleted: tick()
+            // Not while a game is in front, or the screen sleeps: nothing
+            // is drawn then, and nothing should wake.
+            Timer {
+                id: minute
+                running: (root.screens || root.look === "launching") && !root.frozen && !root.asleep
+                repeat: true  // a new interval each time: to the next minute
+                onTriggered: clock.tick()
+                onRunningChanged: if (running) clock.tick()
+            }
         }
 
         HeaderButton {
+            id: playerButton
+            expansion: bar.rightExpansion * (1 - bar.gearShare)
             objectName: "avatar"
             on: bar.focused === "avatar"
             title: "Profile"
@@ -127,6 +145,8 @@ Item {
         }
 
         HeaderButton {
+            id: settingsButton
+            expansion: bar.rightExpansion * bar.gearShare
             objectName: "gear"
             on: bar.focused === "gear"
             title: "Settings"
@@ -138,8 +158,7 @@ Item {
         id: btn
         required property string title
         required property bool on
-        property real expansion: on ? 1 : 0
-        Behavior on expansion { NavSlide {} }
+        required property real expansion
         property string path: ""
         property bool avatar: false
         visible: bar.buttons
@@ -148,8 +167,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         height: 64 * bar.u
         readonly property real inset: 20 * bar.u
-        // The avatar canvas includes transparent margins. Fit the pill to the visible art.
-        readonly property real iconInk: (avatar ? 38 : path === Theme.icons.all ? 27.7 : 34) * bar.u
+        readonly property real iconInk: (avatar ? 44 : path === Theme.icons.all ? 27.7 : 34) * bar.u
         readonly property real extraWidth: 2 * inset + iconInk + 12 * bar.u
                                            + metrics.tightBoundingRect.width - 56 * bar.u
         width: 56 * bar.u + expansion * extraWidth
@@ -182,12 +200,6 @@ Item {
                 anchors.fill: parent
                 active: btn.avatar
                 sourceComponent: Item {
-                    Rectangle {
-                        anchors.fill: parent
-                        visible: !backend.header.art
-                        radius: width / 2
-                        color: Theme.raised2
-                    }
                     Avatar {
                         objectName: "headerAvatar"
                         anchors.fill: parent
@@ -198,7 +210,7 @@ Item {
                         anchors.centerIn: parent
                         visible: !backend.header.art
                         text: backend.header.initial || ""
-                        color: backend.header.ink || Theme.text
+                        color: "#352c24"
                         font.family: Theme.sans
                         font.weight: Theme.bold
                         font.pixelSize: 28 * bar.u
