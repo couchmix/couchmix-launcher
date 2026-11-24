@@ -1,16 +1,18 @@
 {
   "version": 1,
   "alg": "ed25519",
-  "signature": "DTc6XVcrjd+pjc4vKbusqmHUZkDg8lW/EV1TzVvzWgcd7IdJPvlvtZab6dkfhTPXnInpYi2JHt4GQ8wYpIpDCA==",
+  "signature": "irMC/PtqqgsSTV4jWkkxZPtaIZoVrW1OAU1gKdJ0A3QLAyc8SL3GgaqgHPNy+pgNvi2kcmUM4VYG8QlXT1d5Aw==",
   "payload": {
     "games": {
       "400060": {
         "adapter": "libretro-gb",
         "upload_match": "tobudx.gb",
         "keymap": null,
-        "players": null,
-        "boards": [],
-        "verified": false
+        "players": 1,
+        "boards": [
+          "rock5c"
+        ],
+        "verified": true
       },
       "2661299": {
         "adapter": "libretro-gb",
@@ -205,6 +207,6 @@
         "verified": false
       }
     },
-    "updated_at": "2026-11-24T08:00:00Z"
+    "updated_at": "2026-11-24T18:26:03+00:00"
   }
 }
