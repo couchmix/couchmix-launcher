@@ -453,11 +453,16 @@ class Library:
         )
         self.moonlight_covers_dir = os.path.join(self.caches_root, "moonlight-covers")
         self.moonlight_store = moonlight.HostStore(self.accounts_root)
-        self.moonlight_client = moonlight.SunshineClient(self.moonlight_store)
+        allow_loopback = bool(getattr(a, "allow_private", False))
+        self.moonlight_client = moonlight.SunshineClient(
+            self.moonlight_store,
+            allow_loopback=allow_loopback,
+        )
         self.moonlight_pair = moonlight.MoonlightPairManager(
             self.moonlight_client,
             self.moonlight_store,
             on_event=self._on_moonlight_pair_event,
+            allow_loopback=allow_loopback,
         )
         self._pending_jobs = {}  # gid -> stdin job payload (kept in RAM only, never in game.json)
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
@@ -2069,13 +2074,34 @@ class Library:
                 for h in hosts:
                     uid = h["uuid"]
                     info = probed.get(uid)
+                    if info is not None and (info.get("uuid") or "").strip().lower() != uid.lower():
+                        info = None
                     if info is not None:
-                        if info.get("mac") and info["mac"] != h.get("mac"):
-                            updated = self.moonlight_store.update_host_address(
-                                uid, h["address"], mac=info["mac"], name=info.get("hostname") or None
-                            )
-                            if updated:
-                                h = updated
+                        new_mac = info.get("mac") or ""
+                        new_name = info.get("hostname") or ""
+                        mac_changed = bool(new_mac and new_mac != h.get("mac"))
+                        name_changed = bool(new_name and new_name != h.get("name"))
+                        if mac_changed or name_changed:
+                            # Never overwrite a paired host's MAC or name from unauthenticated
+                            # plain-HTTP /serverinfo unless pinned TLS verification succeeds.
+                            try:
+                                self.moonlight_client.verify_pinned_tls(
+                                    h["address"],
+                                    int(h.get("port") or moonlight.DEFAULT_HTTPS_PORT),
+                                    h["cert_sha256"],
+                                    pinned_pem=h.get("cert_pem") or None,
+                                    timeout=moonlight.PROBE_TIMEOUT_S,
+                                )
+                                updated = self.moonlight_store.update_host_address(
+                                    uid,
+                                    address=None,
+                                    mac=new_mac if mac_changed else None,
+                                    name=new_name if name_changed else None,
+                                )
+                                if updated:
+                                    h = updated
+                            except moonlight.MoonlightError:
+                                pass
                         pub = self.moonlight_store.public_host(
                             h, online=True, status="online", current_game=info.get("current_game", 0)
                         )
@@ -2139,13 +2165,14 @@ class Library:
 
     def cmd_moonlight_pair_start(self, msg, reply=None):
         address = msg.get("address") or msg.get("host")
+        http_port = msg.get("http_port")
         port = msg.get("port")
         name = msg.get("name")
         timeout = msg.get("timeout")
 
         def work():
             try:
-                kw = {"port": port, "name": name}
+                kw = {"http_port": http_port, "port": port, "name": name}
                 if timeout is not None:
                     kw["timeout"] = float(timeout)
                 started = self.moonlight_pair.start(address, **kw)
@@ -2201,12 +2228,16 @@ class Library:
                 if not host:
                     res = {"ok": False, "error": "no_such_host", "detail": "Paired PC not found."}
                 else:
-                    info = self.moonlight_client.probe_server_info(host["address"], host["http_port"])
+                    info = self.moonlight_client.probe_server_info(
+                        host["address"], host["http_port"], expected_uuid=host_uuid
+                    )
                     if info is None:
                         updated = self.moonlight_client.rediscover_host_ip(host_uuid)
                         if updated:
                             host = updated
-                            info = self.moonlight_client.probe_server_info(host["address"], host["http_port"])
+                            info = self.moonlight_client.probe_server_info(
+                                host["address"], host["http_port"], expected_uuid=host_uuid
+                            )
                     current_game = info.get("current_game", 0) if info else 0
                     apps = self.moonlight_client.app_list(host, force=force)
                     with self.sup.lock:
@@ -2388,7 +2419,18 @@ class Library:
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
         if src.get("kind") != "moonlight":
             return {"ok": False, "error": "not_moonlight_game", "detail": "That game is not a pinned PC stream."}
-        return self.cmd_remove({"id": gid})
+        unpin_host_uuid = str(src.get("host_uuid") or msg.get("host_uuid") or "").strip().lower()
+        unpin_app_id = src.get("app_id") if src.get("app_id") is not None else msg.get("app_id")
+        res = self.cmd_remove({"id": gid})
+        if res.get("ok"):
+            return {
+                **res,
+                "id": gid,
+                "game_id": gid,
+                "host_uuid": unpin_host_uuid,
+                "app_id": unpin_app_id,
+            }
+        return res
 
     def cmd_moonlight_quit_remote(self, msg, reply=None):
         host_uuid = str(msg.get("host_uuid") or "").strip().lower()
@@ -2482,7 +2524,13 @@ class Library:
                     host_codecs=host.get("codecs") if host else None,
                     **self._moonlight_env_params(),
                 )
-                return {"ok": True, "settings": settings, "effective": effective, "game_override": rec["stream_preset"]}
+                return {
+                    "ok": True,
+                    "game_id": gid,
+                    "settings": settings,
+                    "effective": effective,
+                    "game_override": rec["stream_preset"],
+                }
             if not isinstance(raw, dict):
                 return {"ok": False, "error": "bad_settings", "detail": "settings must be an object"}
             saved = self.moonlight_store.save_settings(raw)

@@ -56,12 +56,13 @@ IMAGE_MAGIC = (
 )
 
 STREAM_PRESETS = {
+    "720p60": {"resolution": "1280x720", "width": 1280, "height": 720, "fps": 60, "bitrate_kbps": 10000},
     "1080p60": {"resolution": "1920x1080", "width": 1920, "height": 1080, "fps": 60, "bitrate_kbps": 20000},
     "1440p60": {"resolution": "2560x1440", "width": 2560, "height": 1440, "fps": 60, "bitrate_kbps": 35000},
     "4k60": {"resolution": "3840x2160", "width": 3840, "height": 2160, "fps": 60, "bitrate_kbps": 45000},
 }
 
-VALID_PRESETS = frozenset(("auto", "1080p60", "1440p60", "4k60", "custom"))
+VALID_PRESETS = frozenset(("auto", "720p60", "1080p60", "1440p60", "4k60", "custom"))
 VALID_RESOLUTIONS = frozenset(("auto", "1280x720", "1920x1080", "2560x1440", "3840x2160"))
 VALID_CODECS = frozenset(("auto", "h264", "hevc", "av1"))
 VALID_AUDIO_CONFIGS = frozenset(("stereo", "5.1", "7.1"))
@@ -204,11 +205,23 @@ def _atomic_write_bytes(path, data, mode=0o600):
 
 # ─── address & MAC validation ─────────────────────────────────────────────
 
-def validate_host_address(raw, default_port=DEFAULT_HTTP_PORT):
+_FORBIDDEN_IPV4_NETS = (
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+    ipaddress.IPv4Network("10.0.2.0/24"),
+    ipaddress.IPv4Network("224.0.0.0/4"),
+    ipaddress.IPv4Network("240.0.0.0/4"),
+)
+_LOOPBACK_IPV4_NET = ipaddress.IPv4Network("127.0.0.0/8")
+
+
+def validate_host_address(raw, default_port=DEFAULT_HTTP_PORT, *, allow_loopback=False):
     """Validate manual IPv4/hostname with optional :port.
 
     Rejects empty strings, control chars, whitespace, URL schemes, paths,
-    queries, fragments, userinfo, and invalid ports/addresses.
+    queries, fragments, userinfo, invalid ports/addresses, link-local
+    (169.254.0.0/16), pasta TAP subnet (10.0.2.0/24), 0.0.0.0/8, multicast,
+    broadcast/reserved (240.0.0.0/4), and loopback unless allow_loopback=True.
     Returns (host, port).
     """
     if not isinstance(raw, str):
@@ -243,8 +256,10 @@ def validate_host_address(raw, default_port=DEFAULT_HTTP_PORT):
     except ValueError:
         ip = None
     if ip is not None:
-        if ip.is_unspecified or ip.is_multicast or str(ip) == "255.255.255.255":
+        if any(ip in net for net in _FORBIDDEN_IPV4_NETS):
             raise MoonlightError("bad_address", f"{ip} is not a valid PC address.")
+        if ip in _LOOPBACK_IPV4_NET and not allow_loopback:
+            raise MoonlightError("bad_address", f"{ip} is a loopback address and cannot be used for PC streaming.")
         return str(ip), port
 
     # Otherwise validate RFC hostname (allowing .local mDNS names).
@@ -252,6 +267,8 @@ def validate_host_address(raw, default_port=DEFAULT_HTTP_PORT):
     bare = lower[:-1] if lower.endswith(".") else lower
     if not bare:
         raise MoonlightError("bad_address", "Invalid hostname.")
+    if not allow_loopback and bare in ("localhost", "localhost.localdomain"):
+        raise MoonlightError("bad_address", f"{host_part!r} is a loopback address and cannot be used for PC streaming.")
     labels = bare.split(".")
     if not all(_HOST_LABEL_RE.fullmatch(lb) for lb in labels):
         raise MoonlightError("bad_address", f"{host_part!r} is not a valid IP address or hostname.")
@@ -331,7 +348,7 @@ def _unescape_avahi(text):
     return _AVAHI_ESCAPE_RE.sub(repl, text).replace("\\\\", "\\")
 
 
-def parse_avahi_browse(output):
+def parse_avahi_browse(output, *, allow_loopback=False):
     """Parse ``avahi-browse -rtpk _nvstream._tcp`` output into host dicts."""
     if not isinstance(output, str) or not output:
         return []
@@ -349,7 +366,7 @@ def parse_avahi_browse(output):
         if "_nvstream._tcp" not in svc_type:
             continue
         try:
-            addr, port = validate_host_address(f"{address}:{raw_port}")
+            addr, port = validate_host_address(f"{address}:{raw_port}", allow_loopback=allow_loopback)
         except MoonlightError:
             continue
         key = (addr, port)
@@ -368,8 +385,10 @@ def parse_avahi_browse(output):
     return hosts
 
 
-def discover_lan_hosts(*, timeout=PROBE_TIMEOUT_S, avahi_bin="avahi-browse", probe=True, client=None):
+def discover_lan_hosts(*, timeout=PROBE_TIMEOUT_S, avahi_bin="avahi-browse", probe=True, client=None,
+                       allow_loopback=False):
     """Discover Sunshine hosts via mDNS ``_nvstream._tcp`` with graceful fallback."""
+    eff_loopback = bool(allow_loopback or (client is not None and getattr(client, "allow_loopback", False)))
     try:
         proc = subprocess.run(
             [avahi_bin, "-rtpk", "_nvstream._tcp"],
@@ -377,7 +396,7 @@ def discover_lan_hosts(*, timeout=PROBE_TIMEOUT_S, avahi_bin="avahi-browse", pro
             text=True,
             timeout=max(0.5, float(timeout)),
         )
-        discovered = parse_avahi_browse(proc.stdout) if proc.returncode == 0 else []
+        discovered = parse_avahi_browse(proc.stdout, allow_loopback=eff_loopback) if proc.returncode == 0 else []
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
         return []
 
@@ -672,7 +691,7 @@ def resolve_stream_settings(
     elif eff_hw and eff_board == "pi5":
         decoder = "v4l2"
     elif eff_hw:
-        decoder = "hw"
+        decoder = "hardware"
     else:
         decoder = "sw"
 
@@ -732,6 +751,125 @@ def resolve_stream_settings(
     }
 
 
+# ─── Qt6 QSettings INI formatting & Moonlight.conf rendering ─────────────
+
+_QSETTINGS_SIMPLE_ESCAPES = {
+    0x00: r"\0",
+    0x07: r"\a",
+    0x08: r"\b",
+    0x0C: r"\f",
+    0x0A: r"\n",
+    0x0D: r"\r",
+    0x09: r"\t",
+    0x0B: r"\v",
+    0x5C: r"\\",
+    0x22: r'\"',
+}
+_QSETTINGS_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def format_qsettings_ini_string(s):
+    """Escape a string using exact Qt6 QSettings::IniFormat rules
+    (matching QSettingsPrivate::iniEscapedString)."""
+    if not isinstance(s, str):
+        s = str(s)
+    if not s:
+        return ""
+    needs_quotes = (
+        s[0].isspace()
+        or s[-1].isspace()
+        or any(ch in ";,=" for ch in s)
+    )
+    out = ['"'] if needs_quotes else []
+    escape_next_if_digit = False
+    utf16 = s.encode("utf-16-be")
+    for i in range(0, len(utf16), 2):
+        u = (utf16[i] << 8) | utf16[i + 1]
+        if u in _QSETTINGS_SIMPLE_ESCAPES:
+            out.append(_QSETTINGS_SIMPLE_ESCAPES[u])
+            escape_next_if_digit = False
+        elif u < 0x20 or u >= 0x7F or (escape_next_if_digit and chr(u) in _QSETTINGS_HEX_DIGITS):
+            if u <= 0xFF:
+                out.append(f"\\x{u:02x}")
+            else:
+                out.append(f"\\x{u:04x}")
+            escape_next_if_digit = True
+        else:
+            out.append(chr(u))
+            escape_next_if_digit = False
+    if needs_quotes:
+        out.append('"')
+    return "".join(out)
+
+
+def format_qsettings_bytearray(data):
+    """Format raw bytes as a Qt6 QSettings::IniFormat @ByteArray(...) value."""
+    if isinstance(data, str):
+        raw = data.encode("utf-8")
+    else:
+        raw = bytes(data)
+    return format_qsettings_ini_string("@ByteArray(" + raw.decode("latin1") + ")")
+
+
+def render_moonlight_conf(host_store, host, *, resolved_ip, http_port, app_id, app_name, is_hdr=False):
+    """Render an upstream moonlight-qt v6.1.0 compatible QSettings INI
+    (Moonlight.conf) containing the console's client identity and ONLY the
+    single target paired host (with its pinned server certificate)."""
+    if not isinstance(host, dict) or not host.get("uuid"):
+        raise MoonlightError("bad_host", "Host record is required to render Moonlight.conf.")
+    srv_pem = host.get("cert_pem") or ""
+    if not srv_pem:
+        raise MoonlightError("bad_host", "Paired host is missing its pinned server certificate PEM.")
+
+    _, _, console_uniqueid = host_store.ensure_client_identity()
+    client_cert_pem = host_store.client_cert_pem()
+    client_key_pem = host_store.client_key_pem()
+
+    host_uuid = str(host["uuid"]).strip().lower()
+    host_name = str(host.get("name") or resolved_ip or host_uuid)
+    ip_str = str(resolved_ip)
+    port_int = int(http_port or host.get("http_port") or DEFAULT_HTTP_PORT)
+    aid = int(app_id)
+    aname = str(app_name or f"App {aid}")
+
+    lines = [
+        "[General]",
+        f"certificate={format_qsettings_bytearray(client_cert_pem.encode('ascii'))}",
+        f"key={format_qsettings_bytearray(client_key_pem.encode('ascii'))}",
+        f"uniqueid={format_qsettings_ini_string(console_uniqueid)}",
+        "",
+        "[hosts]",
+        "size=1",
+        f"1\\uuid={format_qsettings_ini_string(host_uuid)}",
+        f"1\\hostname={format_qsettings_ini_string(host_name)}",
+        "1\\customname=false",
+    ]
+    mac_str = host.get("mac") or ""
+    if mac_str:
+        try:
+            mac_bytes = parse_mac(mac_str)
+            lines.append(f"1\\mac={format_qsettings_bytearray(mac_bytes)}")
+        except MoonlightError:
+            pass
+    lines.extend([
+        f"1\\localaddress={format_qsettings_ini_string(ip_str)}",
+        f"1\\localport={port_int}",
+        f"1\\manualaddress={format_qsettings_ini_string(ip_str)}",
+        f"1\\manualport={port_int}",
+        "1\\nvidiasw=false",
+        f"1\\srvcert={format_qsettings_bytearray(srv_pem.encode('ascii'))}",
+        "1\\apps\\size=1",
+        f"1\\apps\\1\\id={aid}",
+        f"1\\apps\\1\\name={format_qsettings_ini_string(aname)}",
+        f"1\\apps\\1\\hdr={'true' if is_hdr else 'false'}",
+        "1\\apps\\1\\appcollector=false",
+        "1\\apps\\1\\hidden=false",
+        "1\\apps\\1\\directlaunch=false",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 # ─── Host & Credential Store ──────────────────────────────────────────────
 
 class HostStore:
@@ -750,6 +888,7 @@ class HostStore:
         self.settings_path = os.path.join(self.root, "settings.json")
         self.client_pem_path = os.path.join(self.root, "client.pem")
         self.client_key_path = os.path.join(self.root, "client.key")
+        self.uniqueid_path = os.path.join(self.root, "uniqueid")
         self._lock = threading.RLock()
 
     def _ensure_dir(self):
@@ -757,9 +896,24 @@ class HostStore:
         os.makedirs(self.root, mode=0o700, exist_ok=True)
         os.chmod(self.root, 0o700)
 
+    def _ensure_uniqueid_locked(self):
+        cid = None
+        try:
+            with open(self.uniqueid_path, "r", encoding="ascii") as f:
+                raw = f.read().strip().lower()
+            if re.fullmatch(r"[0-9a-f]{16}", raw):
+                cid = raw
+                os.chmod(self.uniqueid_path, 0o600)
+        except OSError:
+            cid = None
+        if cid is None:
+            cid = secrets.token_hex(8)
+            _atomic_write_bytes(self.uniqueid_path, (cid + "\n").encode("ascii"), mode=0o600)
+        return cid
+
     def ensure_client_identity(self):
         """Return (client_pem_path, client_key_path, client_uniqueid), generating
-        an RSA-2048 X.509 cert + key via openssl on first use."""
+        an RSA-2048 X.509 cert + key via openssl and a stable 16-hex uniqueid on first use."""
         with self._lock:
             self._ensure_dir()
             if not (os.path.isfile(self.client_pem_path) and os.path.isfile(self.client_key_path)):
@@ -789,14 +943,17 @@ class HostStore:
                 os.chmod(self.client_key_path, 0o600)
                 os.chmod(self.client_pem_path, 0o600)
 
-            with open(self.client_pem_path, "r", encoding="ascii") as f:
-                pem_text = f.read()
-            cid = cert_sha256(pem_text)[:16]
+            cid = self._ensure_uniqueid_locked()
             return self.client_pem_path, self.client_key_path, cid
 
     def client_cert_pem(self):
         pem_path, _, _ = self.ensure_client_identity()
         with open(pem_path, "r", encoding="ascii") as f:
+            return f.read()
+
+    def client_key_pem(self):
+        _, key_path, _ = self.ensure_client_identity()
+        with open(key_path, "r", encoding="ascii") as f:
             return f.read()
 
     def _load_raw(self):
@@ -858,14 +1015,15 @@ class HostStore:
             self._save_raw(data)
         return dict(record)
 
-    def update_host_address(self, host_uuid, address, *, http_port=None, https_port=None, mac=None, name=None):
+    def update_host_address(self, host_uuid, address=None, *, http_port=None, https_port=None, mac=None, name=None):
         key = str(host_uuid or "").strip().lower()
         with self._lock:
             data = self._load_raw()
             entry = data["hosts"].get(key)
             if not isinstance(entry, dict):
                 return None
-            entry["address"] = str(address)
+            if address is not None:
+                entry["address"] = str(address)
             if http_port is not None:
                 entry["http_port"] = int(http_port)
             if https_port is not None:
@@ -1076,9 +1234,10 @@ def find_steam_app(apps):
 class SunshineClient:
     """Pure-stdlib + OpenSSL Sunshine HTTP/mTLS API & pairing client."""
 
-    def __init__(self, host_store, *, avahi_bin="avahi-browse"):
+    def __init__(self, host_store, *, avahi_bin="avahi-browse", allow_loopback=False):
         self.store = host_store
         self.avahi_bin = avahi_bin
+        self.allow_loopback = bool(allow_loopback)
         self._applist_lock = threading.Lock()
         self._applist_cache = {}  # host_uuid -> (timestamp, apps)
 
@@ -1134,7 +1293,8 @@ class SunshineClient:
                 pass
 
     def _https_pinned_get(self, address, https_port, path, params, *, pinned_sha256, pinned_pem=None,
-                          timeout=5.0, max_bytes=COVER_MAX_BYTES + 1):
+                          timeout=5.0, max_bytes=COVER_MAX_BYTES + 1, cancel_event=None,
+                          active_conn_cb=None):
         query = urllib.parse.urlencode(params or {})
         full_path = f"{path}?{query}" if query else path
         pinned_der = ssl.PEM_cert_to_DER_cert(pinned_pem) if pinned_pem else None
@@ -1146,7 +1306,14 @@ class SunshineClient:
             pinned_der=pinned_der,
             timeout=float(timeout),
         )
+        if active_conn_cb:
+            active_conn_cb(conn)
         try:
+            if cancel_event and cancel_event.is_set():
+                raise MoonlightError("cancelled", "Cancelled.")
+            conn.connect()
+            if cancel_event and cancel_event.is_set():
+                raise MoonlightError("cancelled", "Cancelled.")
             conn.request("GET", full_path, headers={"User-Agent": "Couchmix-Moonlight/1.0"})
             resp = conn.getresponse()
             body = resp.read(max_bytes)
@@ -1156,12 +1323,20 @@ class SunshineClient:
         except MoonlightError:
             raise
         except ssl.SSLError as e:
+            if cancel_event and cancel_event.is_set():
+                raise MoonlightError("cancelled", "Cancelled.") from None
             raise MoonlightError("tls_error", f"TLS error talking to PC: {e}") from None
-        except socket.timeout:
+        except (socket.timeout, TimeoutError):
+            if cancel_event and cancel_event.is_set():
+                raise MoonlightError("cancelled", "Cancelled.") from None
             raise MoonlightError("timeout", "Timed out waiting for PC.") from None
         except (OSError, http.client.HTTPException) as e:
+            if cancel_event and cancel_event.is_set():
+                raise MoonlightError("cancelled", "Cancelled.") from None
             raise MoonlightError("unreachable", f"Couldn't reach PC ({e}).") from None
         finally:
+            if active_conn_cb:
+                active_conn_cb(None)
             try:
                 conn.close()
             except OSError:
@@ -1178,14 +1353,23 @@ class SunshineClient:
         )
         return parse_serverinfo_xml(body, http_port=http_port)
 
-    def probe_server_info(self, address, http_port=DEFAULT_HTTP_PORT, *, timeout=PROBE_TIMEOUT_S):
+    def probe_server_info(self, address, http_port=DEFAULT_HTTP_PORT, *, timeout=PROBE_TIMEOUT_S,
+                          expected_uuid=None):
         try:
-            return self.server_info(address, http_port=http_port, timeout=timeout)
+            info = self.server_info(address, http_port=http_port, timeout=timeout)
         except MoonlightError:
             return None
+        if expected_uuid is not None:
+            if (info.get("uuid") or "").strip().lower() != str(expected_uuid).strip().lower():
+                return None
+        return info
 
     def probe_hosts(self, hosts, *, timeout=PROBE_TIMEOUT_S):
-        """Probe multiple hosts' /serverinfo in parallel. Returns {uuid: info_or_None}."""
+        """Probe multiple hosts' /serverinfo in parallel. Returns {uuid: info_or_None}.
+
+        Rejects any /serverinfo reply whose uniqueid does not match the paired
+        host's stored UUID so a different machine at a stale IP is never trusted.
+        """
         if not hosts:
             return {}
         out = {}
@@ -1196,6 +1380,7 @@ class SunshineClient:
                     h["address"],
                     int(h.get("http_port") or DEFAULT_HTTP_PORT),
                     timeout=timeout,
+                    expected_uuid=h["uuid"],
                 ): h["uuid"]
                 for h in hosts
                 if h.get("uuid") and h.get("address")
@@ -1203,7 +1388,10 @@ class SunshineClient:
             for fut in as_completed(futs):
                 uid = futs[fut]
                 try:
-                    out[uid] = fut.result()
+                    info = fut.result()
+                    if info is not None and (info.get("uuid") or "").strip().lower() != str(uid).strip().lower():
+                        info = None
+                    out[uid] = info
                 except Exception:  # noqa: BLE001
                     out[uid] = None
         return out
@@ -1222,6 +1410,14 @@ class SunshineClient:
         try:
             conn.connect()
             return True
+        except MoonlightError:
+            raise
+        except ssl.SSLError as e:
+            raise MoonlightError("tls_error", f"TLS error verifying PC certificate: {e}") from None
+        except (socket.timeout, TimeoutError):
+            raise MoonlightError("timeout", "Timed out verifying PC TLS certificate.") from None
+        except (OSError, http.client.HTTPException) as e:
+            raise MoonlightError("unreachable", f"Couldn't reach PC ({e}).") from None
         finally:
             try:
                 conn.close()
@@ -1318,147 +1514,142 @@ class SunshineClient:
         if on_step:
             on_step("pairing")
 
-        # Step 2: clientchallenge
-        if cancel.is_set():
-            _unpair_best_effort()
-            raise MoonlightError("cancelled", "Pairing cancelled.")
-        client_challenge = secrets.token_bytes(16)
-        enc_challenge = aes_128_ecb_encrypt(aes_key, client_challenge)
-        step2_body = self._http_get(
-            address,
-            http_port,
-            "/pair",
-            {
-                "uniqueid": cid,
-                "uuid": secrets.token_hex(16),
-                "devicename": "roth",
-                "updateState": "1",
-                "clientchallenge": enc_challenge.hex(),
-            },
-            timeout=min(15.0, timeout),
-            cancel_event=cancel,
-            active_conn_cb=active_conn_cb,
-        )
-        root2 = _parse_xml_root(step2_body)
-        if _xml_text(root2, "paired") != "1":
-            _unpair_best_effort()
-            raise MoonlightError("wrong_pin", "Incorrect PIN or pairing failed.")
-        ch_resp_hex = _xml_text(root2, "challengeresponse")
-        if not ch_resp_hex:
-            _unpair_best_effort()
-            raise MoonlightError("protocol_error", "Missing challengeresponse from host.")
         try:
-            ch_resp_plain = aes_128_ecb_decrypt(aes_key, bytes.fromhex(ch_resp_hex))
-        except (ValueError, MoonlightError) as e:
-            _unpair_best_effort()
-            raise MoonlightError("wrong_pin", "Incorrect PIN or invalid challenge response.") from None
-        if len(ch_resp_plain) < hash_len + 16:
-            _unpair_best_effort()
-            raise MoonlightError("protocol_error", "Short challengeresponse from host.")
-        server_response_hash = ch_resp_plain[:hash_len]
-        server_challenge = ch_resp_plain[hash_len:hash_len + 16]
+            # Step 2: clientchallenge
+            if cancel.is_set():
+                raise MoonlightError("cancelled", "Pairing cancelled.")
+            client_challenge = secrets.token_bytes(16)
+            enc_challenge = aes_128_ecb_encrypt(aes_key, client_challenge)
+            step2_body = self._http_get(
+                address,
+                http_port,
+                "/pair",
+                {
+                    "uniqueid": cid,
+                    "uuid": secrets.token_hex(16),
+                    "devicename": "roth",
+                    "updateState": "1",
+                    "clientchallenge": enc_challenge.hex(),
+                },
+                timeout=min(15.0, timeout),
+                cancel_event=cancel,
+                active_conn_cb=active_conn_cb,
+            )
+            root2 = _parse_xml_root(step2_body)
+            if _xml_text(root2, "paired") != "1":
+                raise MoonlightError("wrong_pin", "Incorrect PIN or pairing failed.")
+            ch_resp_hex = _xml_text(root2, "challengeresponse")
+            if not ch_resp_hex:
+                raise MoonlightError("protocol_error", "Missing challengeresponse from host.")
+            try:
+                ch_resp_plain = aes_128_ecb_decrypt(aes_key, bytes.fromhex(ch_resp_hex))
+            except (ValueError, MoonlightError):
+                raise MoonlightError("wrong_pin", "Incorrect PIN or invalid challenge response.") from None
+            if len(ch_resp_plain) < hash_len + 16:
+                raise MoonlightError("protocol_error", "Short challengeresponse from host.")
+            server_response_hash = ch_resp_plain[:hash_len]
+            server_challenge = ch_resp_plain[hash_len:hash_len + 16]
 
-        # Step 3: serverchallengeresp
-        if cancel.is_set():
-            _unpair_best_effort()
-            raise MoonlightError("cancelled", "Pairing cancelled.")
-        client_secret = secrets.token_bytes(16)
-        client_hash = hash_fn(server_challenge + client_cert_sig + client_secret)
-        # Pad to multiple of 16 bytes for AES-128-ECB (SHA-256 is already 32 bytes).
-        if len(client_hash) % 16 != 0:
-            client_hash = client_hash + b"\x00" * (16 - (len(client_hash) % 16))
-        enc_client_resp = aes_128_ecb_encrypt(aes_key, client_hash)
-        step3_body = self._http_get(
-            address,
-            http_port,
-            "/pair",
-            {
-                "uniqueid": cid,
-                "uuid": secrets.token_hex(16),
-                "devicename": "roth",
-                "updateState": "1",
-                "serverchallengeresp": enc_client_resp.hex(),
-            },
-            timeout=min(15.0, timeout),
-            cancel_event=cancel,
-            active_conn_cb=active_conn_cb,
-        )
-        root3 = _parse_xml_root(step3_body)
-        if _xml_text(root3, "paired") != "1":
-            _unpair_best_effort()
-            raise MoonlightError("wrong_pin", "Incorrect PIN.")
-        pairing_secret_hex = _xml_text(root3, "pairingsecret")
-        if not pairing_secret_hex:
-            _unpair_best_effort()
-            raise MoonlightError("protocol_error", "Missing pairingsecret from host.")
-        try:
-            pairing_secret = bytes.fromhex(pairing_secret_hex)
-        except ValueError:
-            _unpair_best_effort()
-            raise MoonlightError("protocol_error", "Invalid pairingsecret hex.") from None
-        if len(pairing_secret) <= 16:
-            _unpair_best_effort()
-            raise MoonlightError("protocol_error", "Truncated pairingsecret from host.")
-        server_secret = pairing_secret[:16]
-        server_sig = pairing_secret[16:]
+            # Step 3: serverchallengeresp
+            if cancel.is_set():
+                raise MoonlightError("cancelled", "Pairing cancelled.")
+            client_secret = secrets.token_bytes(16)
+            client_hash = hash_fn(server_challenge + client_cert_sig + client_secret)
+            # Pad to multiple of 16 bytes for AES-128-ECB (SHA-256 is already 32 bytes).
+            if len(client_hash) % 16 != 0:
+                client_hash = client_hash + b"\x00" * (16 - (len(client_hash) % 16))
+            enc_client_resp = aes_128_ecb_encrypt(aes_key, client_hash)
+            step3_body = self._http_get(
+                address,
+                http_port,
+                "/pair",
+                {
+                    "uniqueid": cid,
+                    "uuid": secrets.token_hex(16),
+                    "devicename": "roth",
+                    "updateState": "1",
+                    "serverchallengeresp": enc_client_resp.hex(),
+                },
+                timeout=min(15.0, timeout),
+                cancel_event=cancel,
+                active_conn_cb=active_conn_cb,
+            )
+            root3 = _parse_xml_root(step3_body)
+            if _xml_text(root3, "paired") != "1":
+                raise MoonlightError("wrong_pin", "Incorrect PIN.")
+            pairing_secret_hex = _xml_text(root3, "pairingsecret")
+            if not pairing_secret_hex:
+                raise MoonlightError("protocol_error", "Missing pairingsecret from host.")
+            try:
+                pairing_secret = bytes.fromhex(pairing_secret_hex)
+            except ValueError:
+                raise MoonlightError("protocol_error", "Invalid pairingsecret hex.") from None
+            if len(pairing_secret) <= 16:
+                raise MoonlightError("protocol_error", "Truncated pairingsecret from host.")
+            server_secret = pairing_secret[:16]
+            server_sig = pairing_secret[16:]
 
-        # Verify server signature and PIN-derived challenge hash (MITM / wrong PIN check).
-        if not rsa_verify_sha256(server_pem, server_secret, server_sig):
-            _unpair_best_effort()
-            raise MoonlightError("cert_mismatch", "Host signature verification failed during pairing.")
-        expected_server_hash = hash_fn(client_challenge + server_cert_sig + server_secret)
-        if not hmac.compare_digest(expected_server_hash, server_response_hash):
-            _unpair_best_effort()
-            raise MoonlightError("wrong_pin", "PIN did not match the code entered on the PC.")
+            # Verify server signature and PIN-derived challenge hash (MITM / wrong PIN check).
+            if not rsa_verify_sha256(server_pem, server_secret, server_sig):
+                raise MoonlightError("cert_mismatch", "Host signature verification failed during pairing.")
+            expected_server_hash = hash_fn(client_challenge + server_cert_sig + server_secret)
+            if not hmac.compare_digest(expected_server_hash, server_response_hash):
+                raise MoonlightError("wrong_pin", "PIN did not match the code entered on the PC.")
 
-        # Step 4: clientpairingsecret
-        if cancel.is_set():
-            _unpair_best_effort()
-            raise MoonlightError("cancelled", "Pairing cancelled.")
-        client_sig = rsa_sign_sha256(key_path, client_secret)
-        client_pairing_secret = client_secret + client_sig
-        step4_body = self._http_get(
-            address,
-            http_port,
-            "/pair",
-            {
-                "uniqueid": cid,
-                "uuid": secrets.token_hex(16),
-                "devicename": "roth",
-                "updateState": "1",
-                "clientpairingsecret": client_pairing_secret.hex(),
-            },
-            timeout=min(15.0, timeout),
-            cancel_event=cancel,
-            active_conn_cb=active_conn_cb,
-        )
-        root4 = _parse_xml_root(step4_body)
-        if _xml_text(root4, "paired") != "1":
-            _unpair_best_effort()
-            raise MoonlightError("pair_rejected", "Host rejected client pairing secret.")
+            # Step 4: clientpairingsecret
+            if cancel.is_set():
+                raise MoonlightError("cancelled", "Pairing cancelled.")
+            client_sig = rsa_sign_sha256(key_path, client_secret)
+            client_pairing_secret = client_secret + client_sig
+            step4_body = self._http_get(
+                address,
+                http_port,
+                "/pair",
+                {
+                    "uniqueid": cid,
+                    "uuid": secrets.token_hex(16),
+                    "devicename": "roth",
+                    "updateState": "1",
+                    "clientpairingsecret": client_pairing_secret.hex(),
+                },
+                timeout=min(15.0, timeout),
+                cancel_event=cancel,
+                active_conn_cb=active_conn_cb,
+            )
+            root4 = _parse_xml_root(step4_body)
+            if _xml_text(root4, "paired") != "1":
+                raise MoonlightError("pair_rejected", "Host rejected client pairing secret.")
 
-        # Step 5: pairchallenge over pinned mTLS HTTPS
-        if cancel.is_set():
+            # Step 5: pairchallenge over pinned mTLS HTTPS
+            if cancel.is_set():
+                raise MoonlightError("cancelled", "Pairing cancelled.")
+            step5_body = self._https_pinned_get(
+                address,
+                https_port,
+                "/pair",
+                {
+                    "uniqueid": cid,
+                    "uuid": secrets.token_hex(16),
+                    "devicename": "roth",
+                    "updateState": "1",
+                    "phrase": "pairchallenge",
+                },
+                pinned_sha256=server_fp,
+                pinned_pem=server_pem,
+                timeout=min(15.0, timeout),
+                cancel_event=cancel,
+                active_conn_cb=active_conn_cb,
+            )
+            root5 = _parse_xml_root(step5_body)
+            if _xml_text(root5, "paired") != "1":
+                raise MoonlightError("pair_rejected", "Host rejected mTLS pair challenge.")
+
+            # Re-check cancellation AFTER step 5 and BEFORE persisting host.
+            if cancel.is_set():
+                raise MoonlightError("cancelled", "Pairing cancelled.")
+        except BaseException:
             _unpair_best_effort()
-            raise MoonlightError("cancelled", "Pairing cancelled.")
-        step5_body = self._https_pinned_get(
-            address,
-            https_port,
-            "/pair",
-            {
-                "uniqueid": cid,
-                "uuid": secrets.token_hex(16),
-                "devicename": "roth",
-                "updateState": "1",
-                "phrase": "pairchallenge",
-            },
-            pinned_sha256=server_fp,
-            pinned_pem=server_pem,
-            timeout=min(15.0, timeout),
-        )
-        root5 = _parse_xml_root(step5_body)
-        if _xml_text(root5, "paired") != "1":
-            raise MoonlightError("pair_rejected", "Host rejected mTLS pair challenge.")
+            raise
 
         saved = self.store.save_host({
             "uuid": info["uuid"],
@@ -1557,7 +1748,8 @@ class SunshineClient:
 
     def rediscover_host_ip(self, host_uuid, *, timeout=PROBE_TIMEOUT_S):
         """If a paired host's IP changed (DHCP), find it via mDNS _nvstream._tcp,
-        verify its pinned TLS certificate, and transparently update HostStore."""
+        verify its pinned TLS certificate across all UUID-matching candidates,
+        and transparently update HostStore."""
         host = self.store.get_host(host_uuid)
         if not host:
             return None
@@ -1568,19 +1760,29 @@ class SunshineClient:
             client=self,
         )
         target_uid = host["uuid"].lower()
+        cert_mismatch_err = None
         for item in discovered:
             if (item.get("uuid") or "").lower() != target_uid:
                 continue
             if not item.get("online") or not item.get("address"):
                 continue
+            try:
+                validate_host_address(item["address"], allow_loopback=self.allow_loopback)
+            except MoonlightError:
+                continue
             # Must verify pinned server certificate before trusting the new IP!
-            self.verify_pinned_tls(
-                item["address"],
-                int(item.get("port") or DEFAULT_HTTPS_PORT),
-                host["cert_sha256"],
-                pinned_pem=host.get("cert_pem") or None,
-                timeout=timeout,
-            )
+            try:
+                self.verify_pinned_tls(
+                    item["address"],
+                    int(item.get("port") or DEFAULT_HTTPS_PORT),
+                    host["cert_sha256"],
+                    pinned_pem=host.get("cert_pem") or None,
+                    timeout=timeout,
+                )
+            except MoonlightError as e:
+                if e.code == "cert_mismatch" and cert_mismatch_err is None:
+                    cert_mismatch_err = e
+                continue
             return self.store.update_host_address(
                 target_uid,
                 item["address"],
@@ -1589,6 +1791,8 @@ class SunshineClient:
                 mac=item.get("mac") or None,
                 name=item.get("name") or None,
             )
+        if cert_mismatch_err is not None:
+            raise cert_mismatch_err
         return None
 
 
@@ -1597,10 +1801,11 @@ class SunshineClient:
 class MoonlightPairManager:
     """Runs 4-digit PIN pairing on a background thread with cancellation support."""
 
-    def __init__(self, client, host_store, *, on_event=None):
+    def __init__(self, client, host_store, *, on_event=None, allow_loopback=None):
         self.client = client
         self.store = host_store
         self.on_event = on_event or (lambda _ev: None)
+        self.allow_loopback = allow_loopback
         self._lock = threading.Lock()
         self._active = None
         self._gen = 0
@@ -1625,11 +1830,18 @@ class MoonlightPairManager:
         except OSError:
             pass
 
-    def start(self, address, *, port=None, name=None, timeout=PAIR_TIMEOUT_S):
-        default_port = DEFAULT_HTTP_PORT if port is None else port
-        host, http_port = validate_host_address(
-            address if port is None or ":" in str(address) else f"{address}:{port}",
+    def start(self, address, *, port=None, http_port=None, name=None, timeout=PAIR_TIMEOUT_S):
+        eff_port = http_port if http_port is not None else port
+        default_port = DEFAULT_HTTP_PORT if eff_port is None else eff_port
+        eff_loopback = (
+            bool(self.allow_loopback)
+            if self.allow_loopback is not None
+            else bool(getattr(self.client, "allow_loopback", False))
+        )
+        host, resolved_http_port = validate_host_address(
+            address if eff_port is None or ":" in str(address) else f"{address}:{eff_port}",
             default_port=default_port,
+            allow_loopback=eff_loopback,
         )
         pin = f"{secrets.randbelow(10000):04d}"
 
@@ -1648,7 +1860,8 @@ class MoonlightPairManager:
                 "state": "pin",
                 "pin": pin,
                 "address": host,
-                "port": http_port,
+                "port": resolved_http_port,
+                "http_port": resolved_http_port,
                 "setup_url": SUNSHINE_SETUP_URL,
                 "host": None,
                 "steam_app": None,
@@ -1680,7 +1893,7 @@ class MoonlightPairManager:
         self.on_event({"event": "moonlight_pair", **pub})
         t = threading.Thread(
             target=self._run_pair,
-            args=(entry, host, http_port, pin, name, timeout),
+            args=(entry, host, resolved_http_port, pin, name, timeout),
             daemon=True,
             name="moonlight-pair",
         )
@@ -1688,7 +1901,8 @@ class MoonlightPairManager:
         return {
             "pin": pin,
             "address": host,
-            "port": http_port,
+            "port": resolved_http_port,
+            "http_port": resolved_http_port,
             "setup_url": SUNSHINE_SETUP_URL,
         }
 
