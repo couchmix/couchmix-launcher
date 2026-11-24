@@ -40,6 +40,13 @@ ZIP_MAGIC = b"PK\x03\x04"
 INES_MAGIC = b"NES\x1a"
 SWF_MAGICS = (b"FWS", b"CWS", b"ZWS")
 GDPC_MAGIC = b"GDPC"
+N64_MAGIC_Z64 = b"\x80\x37\x12\x40"
+N64_MAGIC_V64 = b"\x37\x80\x40\x12"
+N64_MAGIC_N64 = b"\x40\x12\x37\x80"
+CHD_MAGIC = b"MComprHD"
+PBP_MAGIC = b"\x00PBP"
+
+_DREAMCAST_HINT_RE = re.compile(r"(^|[^a-z0-9])(dreamcast|dc|gdi)([^a-z0-9]|$)", re.I)
 
 LIBRETRO_THUMBNAIL_SYSTEMS = {
     "libretro-gb": "Nintendo - Game Boy",
@@ -49,6 +56,9 @@ LIBRETRO_THUMBNAIL_SYSTEMS = {
     "libretro-snes": "Nintendo - Super Nintendo Entertainment System",
     "libretro-genesis": "Sega - Mega Drive - Genesis",
     "libretro-arcade": "FBNeo - Arcade Games",
+    "libretro-ps1": "Sony - PlayStation",
+    "libretro-n64": "Nintendo - Nintendo 64",
+    "libretro-dreamcast": "Sega - Dreamcast",
 }
 
 _THUMBNAIL_BAD_CHARS = re.compile(r'[&*/:`<>?\\|"]')
@@ -91,6 +101,7 @@ _COMPOUND_EXTS = (
     ".cmx.zip", ".gba.zip", ".gbc.zip", ".gb.zip", ".nes.zip",
     ".sfc.zip", ".smc.zip", ".md.zip", ".gen.zip", ".smd.zip",
     ".fba.zip", ".tic.zip", ".love.zip", ".swf.zip", ".pck.zip",
+    ".z64.zip", ".n64.zip", ".v64.zip",
 )
 
 _LOVE_TITLE_PATTERNS = (
@@ -411,6 +422,105 @@ def _parse_pck(head, fallback_title):
     }
 
 
+def _normalize_n64_header(head):
+    """Detect N64 ROM byte order and normalize header bytes to big-endian `.z64` order."""
+    if len(head) < 4:
+        return None, None
+    magic = head[:4]
+    if magic == N64_MAGIC_Z64:
+        return "z64", bytes(head)
+    if magic == N64_MAGIC_V64:
+        n = len(head) & ~1
+        out = bytearray(head)
+        out[0:n:2] = head[1:n:2]
+        out[1:n:2] = head[0:n:2]
+        return "v64", bytes(out)
+    if magic == N64_MAGIC_N64:
+        n = len(head) & ~3
+        out = bytearray(head)
+        out[0:n:4] = head[3:n:4]
+        out[1:n:4] = head[2:n:4]
+        out[2:n:4] = head[1:n:4]
+        out[3:n:4] = head[0:n:4]
+        return "n64", bytes(out)
+    return None, None
+
+
+def _parse_n64(head, fallback_title, crc32):
+    fmt, norm = _normalize_n64_header(head)
+    if fmt is None:
+        return {
+            "supported": False,
+            "reason": "Not a valid Nintendo 64 ROM (missing N64 magic header)",
+        }
+    title = fallback_title
+    if len(norm) >= 0x34:
+        raw_title = norm[0x20:0x34].split(b"\x00", 1)[0].rstrip(b" \x00")
+        if _is_printable_ascii(raw_title):
+            title = _clean_title(raw_title, fallback=fallback_title)
+    return {
+        "supported": True,
+        "runtime": "couchmix-libretro",
+        "adapter": "libretro-n64",
+        "label": "N64",
+        "title": title,
+        "cover_url": lookup_cover_url("libretro-n64", title, crc32),
+    }
+
+
+def _parse_chd(head, name_hint, fallback_title, crc32):
+    if len(head) < len(CHD_MAGIC) or head[:len(CHD_MAGIC)] != CHD_MAGIC:
+        return {
+            "supported": False,
+            "reason": "Not a valid CHD disc image (missing MComprHD header)",
+        }
+    is_dc = bool(_DREAMCAST_HINT_RE.search(os.path.basename(name_hint or "")))
+    adapter = "libretro-dreamcast" if is_dc else "libretro-ps1"
+    label = "Dreamcast" if is_dc else "PS1"
+    return {
+        "supported": True,
+        "runtime": "couchmix-libretro",
+        "adapter": adapter,
+        "label": label,
+        "title": fallback_title,
+        "cover_url": lookup_cover_url(adapter, fallback_title, crc32),
+    }
+
+
+def _parse_pbp(head, fallback_title, crc32):
+    if len(head) < len(PBP_MAGIC) or head[:len(PBP_MAGIC)] != PBP_MAGIC:
+        return {
+            "supported": False,
+            "reason": "Not a valid PS1 PBP image (missing \\x00PBP header)",
+        }
+    return {
+        "supported": True,
+        "runtime": "couchmix-libretro",
+        "adapter": "libretro-ps1",
+        "label": "PS1",
+        "title": fallback_title,
+        "cover_url": lookup_cover_url("libretro-ps1", fallback_title, crc32),
+    }
+
+
+def _parse_dosz(path, fallback_title):
+    try:
+        z, _infos = _safe_open_zip(path)
+    except ValueError as e:
+        return {
+            "supported": False,
+            "reason": f"Not a valid DOSBox .dosz archive: {e}",
+        }
+    z.close()
+    return {
+        "supported": True,
+        "runtime": "couchmix-libretro",
+        "adapter": "libretro-dosbox",
+        "label": "DOS",
+        "title": fallback_title,
+    }
+
+
 # ─── zip-bomb safe ZIP inspection ─────────────────────────────────────────
 
 def _safe_open_zip(file_obj_or_path):
@@ -717,6 +827,11 @@ def _parse_generic_zip(path, fallback_title, crc32):
                     "cover_url": lookup_cover_url("libretro-arcade", inner_fallback, crc32),
                     "wrapped_zip": True,
                 }
+            if ext in (".z64", ".n64", ".v64"):
+                head = _bounded_zip_read(z, info, MAX_HEADER_PEEK_BYTES)
+                res = _parse_n64(head, inner_fallback, crc32)
+                res["wrapped_zip"] = True
+                return res
 
         # 3. HTML5 web zip containing index.html (at root or inside a single top-level dir)
         for info in entries:
@@ -862,6 +977,57 @@ def identify_file(path, original_name=None):
         res.update(_parse_pck(head, fallback_title))
         return res
 
+    if ext in (".z64", ".n64", ".v64"):
+        head = _read_head(path, MAX_HEADER_PEEK_BYTES)
+        res.update(_parse_n64(head, fallback_title, hashes["crc32"]))
+        return res
+
+    if ext == ".chd":
+        head = _read_head(path, 64)
+        res.update(_parse_chd(head, name_hint, fallback_title, hashes["crc32"]))
+        return res
+
+    if ext == ".pbp":
+        head = _read_head(path, 64)
+        res.update(_parse_pbp(head, fallback_title, hashes["crc32"]))
+        return res
+
+    if ext in (".cue", ".m3u"):
+        res.update({
+            "supported": True,
+            "runtime": "couchmix-libretro",
+            "adapter": "libretro-ps1",
+            "label": "PS1",
+            "title": fallback_title,
+            "cover_url": lookup_cover_url("libretro-ps1", fallback_title, hashes["crc32"]),
+        })
+        return res
+
+    if ext in (".cdi", ".gdi"):
+        res.update({
+            "supported": True,
+            "runtime": "couchmix-libretro",
+            "adapter": "libretro-dreamcast",
+            "label": "Dreamcast",
+            "title": fallback_title,
+            "cover_url": lookup_cover_url("libretro-dreamcast", fallback_title, hashes["crc32"]),
+        })
+        return res
+
+    if ext == ".scummvm":
+        res.update({
+            "supported": True,
+            "runtime": "couchmix-libretro",
+            "adapter": "libretro-scummvm",
+            "label": "ScummVM",
+            "title": fallback_title,
+        })
+        return res
+
+    if ext == ".dosz":
+        res.update(_parse_dosz(path, fallback_title))
+        return res
+
     # Fallback magic sniffing for extensionless or non-standard filenames
     head = _read_head(path, MAX_HEADER_PEEK_BYTES)
     if head[:4] == GDPC_MAGIC:
@@ -872,6 +1038,15 @@ def identify_file(path, original_name=None):
         return res
     if head[:4] == INES_MAGIC:
         res.update(_parse_nes(head, fallback_title, hashes["crc32"]))
+        return res
+    if head[:4] in (N64_MAGIC_Z64, N64_MAGIC_V64, N64_MAGIC_N64) and ext not in _DOC_OR_MEDIA_EXTS:
+        res.update(_parse_n64(head, fallback_title, hashes["crc32"]))
+        return res
+    if len(head) >= len(CHD_MAGIC) and head[:len(CHD_MAGIC)] == CHD_MAGIC and ext not in _DOC_OR_MEDIA_EXTS:
+        res.update(_parse_chd(head, name_hint, fallback_title, hashes["crc32"]))
+        return res
+    if len(head) >= len(PBP_MAGIC) and head[:len(PBP_MAGIC)] == PBP_MAGIC and ext not in _DOC_OR_MEDIA_EXTS:
+        res.update(_parse_pbp(head, fallback_title, hashes["crc32"]))
         return res
     if len(head) >= 0x110 and b"SEGA" in head[0x100:0x110] and ext not in _DOC_OR_MEDIA_EXTS:
         res.update(_parse_genesis(head, ext, fallback_title, hashes["crc32"]))
