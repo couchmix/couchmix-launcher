@@ -160,6 +160,28 @@ step_memory_cgroup() {
   fi
 }
 
+# Choose ROCK 5C Contiguous Memory Allocator (CMA) reservation for RK3588 VPU
+# 4K decode buffers (docs/MILESTONE_023.md): 256M on 2 GB SKUs (and universal
+# SD card image builds), 512M on 4 GB+ boards, or CM_ROCK5C_CMA when overridden.
+rock5c_cma_size() {
+  if [ -n "${CM_ROCK5C_CMA:-}" ]; then
+    printf '%s\n' "$CM_ROCK5C_CMA"
+    return
+  fi
+  if ! live; then
+    printf '256M\n'
+    return
+  fi
+  local meminfo=${CM_MEMINFO:-/proc/meminfo}
+  local mem_mb
+  mem_mb=$(awk '/MemTotal:/ {print int($2/1024)}' "$meminfo" 2>/dev/null || echo 2048)
+  if [ "$mem_mb" -ge 3072 ]; then
+    printf '512M\n'
+  else
+    printf '256M\n'
+  fi
+}
+
 step_console_mode() {
   say "console mode"
   # 1080p60 for the boot console and the bare-KMS baseline. Under labwc,
@@ -169,6 +191,7 @@ step_console_mode() {
   boot_ensure_karg video=HDMI-A-1:1920x1080@60 video=HDMI-A-1:
   if [ "$(board)" = rock5c ] || [ -f "${ARMBIAN_ENV:-/boot/armbianEnv.txt}" ]; then
     armbian_ensure_overlay panthor-gpu
+    boot_ensure_karg "cma=$(rock5c_cma_size)" cma=
   fi
 }
 
