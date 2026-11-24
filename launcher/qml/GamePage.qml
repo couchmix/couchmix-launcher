@@ -26,7 +26,8 @@ Fader {
     readonly property real floor: height - 120 * u - surface.padding
 
     function toneColor(t) {
-        return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
+        return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral
+             : t === "accent" ? Theme.accent : t === "dim" ? Theme.muted : Theme.text
     }
 
     WidePane {
@@ -114,8 +115,9 @@ Fader {
             font.family: Theme.sans
             font.weight: Theme.medium
             font.pixelSize: 28 * page.u
+            wrapMode: Text.Wrap
             elide: Text.ElideRight
-            maximumLineCount: 1
+            maximumLineCount: 2
         }
 
         Item {

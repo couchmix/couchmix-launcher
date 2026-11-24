@@ -173,7 +173,8 @@ Item {
                      || root.screen === "wifipass" || root.screen === "wifijoin"
                      || root.screen === "setupwifi" || root.screen === "setuptv"
                      || root.screen === "devmode" || root.screen === "itch"
-                     || root.screen === "itchauth"
+                     || root.screen === "itchauth" || root.screen === "catalog"
+                     || root.screen === "landrop"
             heading: root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "home" || root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
@@ -214,6 +215,9 @@ Item {
         // Milestone 022: itch.io browse and QR account linking.
         ItchBrowse { anchors.fill: parent; active: root.screen === "itch" }
         ItchAuth { anchors.fill: parent; active: root.screen === "itchauth" }
+        // Milestone 023: catalog browser and QR LAN Drop.
+        CatalogBrowse { anchors.fill: parent; active: root.screen === "catalog" }
+        LanDrop { anchors.fill: parent; active: root.screen === "landrop" }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {

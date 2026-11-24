@@ -291,6 +291,9 @@ class Backend(QObject):
     itchChanged, itch = view_property("itch", "QVariantMap")
     itchAuthChanged, itchAuth = view_property("itchAuth", "QVariantMap")
     itchModalChanged, itchModal = view_property("itchModal", "QVariantMap")
+    # Milestone 023: catalog browser and QR LAN Drop.
+    catalogChanged, catalog = view_property("catalog", "QVariantMap")
+    landropChanged, landrop = view_property("landrop", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
@@ -326,6 +329,8 @@ class Backend(QObject):
         "itch": Console.itch_view,
         "itchAuth": Console.itchauth_view,
         "itchModal": Console.itch_modal_view,
+        "catalog": Console.catalog_view,
+        "landrop": Console.landrop_view,
         "sleep": Console.sleep_view,
         "picker": Console.picker_view,
         "dialog": Console.dialog_view,
