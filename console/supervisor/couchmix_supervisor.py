@@ -1795,6 +1795,7 @@ class Supervisor:
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
         desc = {
             "host": resolved_ip,
+            "host_uuid": str(src["host_uuid"]),
             "https_port": int(host.get("port") or moonlight.DEFAULT_HTTPS_PORT),
             "http_port": int(host.get("http_port") or moonlight.DEFAULT_HTTP_PORT),
             "app_id": int(src["app_id"]),

@@ -1076,6 +1076,109 @@ class MoonlightCoreTests(unittest.TestCase):
         finally:
             sup.events.close()
 
+    def test_cross_layer_store_supervisor_jail_and_c_wrapper_integration(self):
+        """End-to-end seam test across store, manifest, supervisor, Jail, and couchmix-moonlight C binary."""
+        from runner import jail as cartjail
+        from runner import manifest as cartmanifest
+
+        sup = _make_supervisor(self.tmp)
+        try:
+            self.sunshine.expected_pin = "4242"
+            self.sunshine.pin_ready_event.set()
+            paired_host = sup.library.moonlight_client.pair_host(
+                "127.0.0.1", "4242", http_port=self.sunshine.http_port
+            )
+            pin_res = sup.library.cmd_moonlight_pin_app({
+                "host_uuid": self.sunshine.uniqueid,
+                "app_id": 881448767,
+            })
+            self.assertTrue(pin_res["ok"])
+            gid = pin_res["game"]["id"]
+            rec = sup.library.games[gid]
+            tree = os.path.join(sup.library.dir(gid), "root")
+
+            # Real manifest refuses untrusted load, accepts supervisor internal load
+            with open(os.path.join(tree, "manifest.json"), "rb") as f:
+                raw = f.read()
+            with self.assertRaises(cartmanifest.Refused) as ctx:
+                cartmanifest.Manifest(cartmanifest.loads(raw))
+            self.assertEqual(ctx.exception.reason, "runtime_unsupported")
+            man = cartmanifest.Manifest(cartmanifest.loads(raw), allow_internal_runtime=True)
+            self.assertEqual(man.runtime, "couchmix-moonlight")
+
+            # Supervisor writes launch descriptor matching couchmix_moonlight.c schema (including host_uuid)
+            host = sup.library.moonlight_store.get_host(self.sunshine.uniqueid)
+            effective = moonlight.resolve_stream_settings(
+                {"preset": "4k60", "codec": "hevc", "stats_overlay": True},
+                tv_mode="4k", link_type="ethernet", hw_decode=True, board="rock5c",
+            )
+            launch_path = sup._write_moonlight_launch_descriptor(host, "192.168.1.50", rec, effective)
+            self.addCleanup(lambda: os.path.exists(launch_path) and os.unlink(launch_path))
+            with open(launch_path, "r", encoding="utf-8") as f:
+                launch_obj = json.load(f)
+            self.assertEqual(launch_obj["host_uuid"], self.sunshine.uniqueid)
+            self.assertEqual(launch_obj["app_id"], 881448767)
+            self.assertEqual(launch_obj["width"], 3840)
+
+            # Real Jail.build() mounts launch descriptor, creds, COUCHMIX_LIVE_STREAM=1, native_scale=True
+            console_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            runtimes_dir = os.path.join(console_dir, "runner", "runtimes")
+            c_bin = os.path.join(runtimes_dir, "couchmix-moonlight")
+            if not os.path.exists(c_bin):
+                subprocess.run(["make", "-s", "-C", runtimes_dir, "couchmix-moonlight"], check=True)
+            shim_path = os.path.join(console_dir, "runner", "couchmix-shim.so")
+            if not os.path.exists(shim_path):
+                subprocess.run(["make", "-s", "-C", os.path.join(console_dir, "runner"), "couchmix-shim.so"], check=True)
+
+            j = cartjail.Jail(
+                tree, None, man,
+                shim=shim_path,
+                runtimes_dir=runtimes_dir,
+                network=True,
+                network_mode="lan_stream",
+                lan_stream_host="192.168.1.50",
+                moonlight_launch=launch_path,
+                moonlight_creds_dir=sup.library.moonlight_store.root,
+                native_scale=True,
+                video_decoders=[],
+            )
+            try:
+                argv, _fds = j.build()
+            finally:
+                j.close()
+                j.release()
+            joined = " ".join(argv)
+            self.assertIn("--unshare-net", argv)
+            self.assertIn("--ro-bind " + launch_path + " /run/couchmix/stream-launch.json", joined)
+            self.assertIn("--ro-bind " + sup.library.moonlight_store.root + " /run/couchmix/moonlight-creds", joined)
+            self.assertIn("--setenv COUCHMIX_LIVE_STREAM 1", joined)
+            self.assertNotIn("COUCHMIX_HIDE_SCALE", joined)
+
+            # Real compiled couchmix-moonlight C wrapper parses pinned stream.json + supervisor launch JSON
+            fake_qt = os.path.join(self.tmp, "fake-moonlight-qt.sh")
+            out_file = os.path.join(self.tmp, "qt-argv.txt")
+            with open(fake_qt, "w", encoding="utf-8") as f:
+                f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {out_file}\n")
+            os.chmod(fake_qt, 0o755)
+            env = dict(os.environ)
+            env["COUCHMIX_MOONLIGHT_BIN"] = fake_qt
+            env["COUCHMIX_MOONLIGHT_LAUNCH"] = launch_path
+            res = subprocess.run(
+                [c_bin, os.path.join(tree, "payload", "stream.json")],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            with open(out_file, "r", encoding="utf-8") as f:
+                qt_args = f.read().splitlines()
+            self.assertEqual(qt_args[0], "stream")
+            self.assertIn("--fullscreen", qt_args)
+            self.assertIn("--no-quit-after", qt_args)
+            self.assertIn("--performance-overlay", qt_args)
+            self.assertIn("192.168.1.50", qt_args)
+            self.assertIn("Steam Big Picture", qt_args)
+        finally:
+            sup.events.close()
+
 
 if __name__ == "__main__":
     unittest.main()
