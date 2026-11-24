@@ -60,11 +60,10 @@ Item {
 
         Item { width: 1; height: 36 * launching.u }
 
-        // A sweep: the runner says nothing about its progress. XAnimators
-        // run on the render thread, so the GUI thread isn't woken for each
-        // frame.
+        // A sweep for normal launches, or determinate fill during Wake-on-LAN.
         Rectangle {
             id: track
+            readonly property bool determinate: launching.info.progress !== undefined && launching.info.progress >= 0
             anchors.horizontalCenter: parent.horizontalCenter
             width: 400 * launching.u
             height: 12 * launching.u
@@ -73,7 +72,17 @@ Item {
             clip: true
 
             Rectangle {
+                objectName: "launchProgressFill"
+                visible: track.determinate
+                width: Math.max(track.height, track.width * Math.min(1, launching.info.progress || 0))
+                height: track.height
+                radius: track.radius
+                color: Theme.accent
+            }
+
+            Rectangle {
                 id: sweep
+                visible: !track.determinate
                 width: track.width / 4
                 height: track.height
                 radius: track.radius
@@ -81,7 +90,7 @@ Item {
             }
 
             SequentialAnimation {
-                running: launching.shown && !root.frozen
+                running: launching.shown && !root.frozen && !track.determinate
                 loops: Animation.Infinite
                 onRunningChanged: backend.anim("progress", running)
                 XAnimator { target: sweep; from: 0; to: track.width - sweep.width; duration: 900; easing.type: Easing.InOutSine }
