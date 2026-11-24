@@ -721,11 +721,19 @@ class Headless(Driver, unittest.TestCase):
         xs = [round(x.property("x")) for x in second if x.property("x") >= 119][:2]
         self.assertEqual(xs, [120, 120 + 368 + 40], "the row closes up behind it")
         self.shot("home-avatar")
-        self.tap("right")
+        self.tap("left")
+        self.assertEqual(la.bar, "library")
+        self.assertTrue(self.item("library").property("on"))
+        self.tap("right", 2)
         self.assertEqual(la.bar, "gear")
         self.assertEqual(round(first().property("size")), 368)
-        self.shot("home-gear")
-        self.tap("down")
+        self.assertEqual(self.item("tabCaption").property("text"), "Library")
+        self.assertEqual(la.screen, "home")
+        self.tap("a")
+        self.assertEqual(self.item("tabCaption").property("text"), "Settings")
+        self.tap("b")
+        self.shot("settings-tab")
+        self.tap("b")
         self.draw()
         self.assertEqual((round(first().property("size")), first().property("ring")), (520, True))
 
@@ -1442,7 +1450,7 @@ class Design(Driver, unittest.TestCase):
     letters, drawn by Qt here and by Chrome there."""
 
     MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
-    CLOCK = ((1480, 60, 1650, 116),)
+    CLOCK = ((1396, 38, 1566, 94),)
     MOST = 0.01  # of pixels that may differ by more than 40 in a channel
 
     def setUp(self):

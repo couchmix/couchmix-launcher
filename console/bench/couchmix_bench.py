@@ -505,8 +505,8 @@ def sc_home_resume(ctx, mode):
 
 def sc_stale_input(ctx, mode):
     """Buttons pressed on the home screen over the suspended game must
-    not reach the game after Resume. Up and then down: to the top bar and
-    back to the game's tile."""
+    not reach the game after Resume. Move across the row and back to
+    the suspended game."""
     if not ctx.pad:
         return {"skipped": "needs --pad uinput"}
     ctx.ensure_idle()
@@ -524,7 +524,7 @@ def sc_stale_input(ctx, mode):
     time.sleep(0.2)
     last_frame = read_frames(frames_path)[-1][0]
     # Input on the screens while the game is paused.
-    for b in ("x", "y", "up", "down"):
+    for b in ("x", "y", "right", "left"):
         pad.tap(b)
         time.sleep(0.15)
     # A on the game's tile, held across the resume.
@@ -2237,7 +2237,7 @@ def sc_screen_sleep(ctx):
         # On home's row, not at its right end, so the right after the
         # waking one has somewhere to go: an earlier check can leave the
         # focus on the gear, where right does nothing.
-        ctx.pad.tap("down")
+        ctx.pad.tap("b")
         ctx.pad.tap("left")
         time.sleep(0.3)
         ctx.pad.tap("select")  # a press now: the timer counts from here
@@ -2367,11 +2367,13 @@ def sc_pad_test(ctx):
     time.sleep(0.5)
     pad, out = ctx.pad, {}
     input_log = Log(os.path.join(ctx.res, "input.jsonl"))  # couchmix-input's, from here on: its motors
-    pad.tap("up")  # the top bar: the gear (focused last) or the avatar
+    t = pad.tap("up")  # Enter the header, then move to its rightmost button.
     time.sleep(0.2)
     pad.tap("right")
     time.sleep(0.2)
-    t = pad.tap("a")
+    pad.tap("right")
+    time.sleep(0.2)
+    pad.tap("a")
     if not ctx.wait_launcher("screen", t, timeout=3, screen="settings"):
         return {"passed": False, "error": "Settings didn't open"}
     for b in ("down", "down", "a", "down", "down"):  # Controllers, in among them, past Pair and the order
@@ -2459,11 +2461,13 @@ def sc_network_screen(ctx):
     wake_screen(ctx)
     leave_pairing_screen(ctx)
     pad, out = ctx.pad, {}
-    pad.tap("up")
+    t = pad.tap("up")
     time.sleep(0.2)
     pad.tap("right")
     time.sleep(0.2)
-    t = pad.tap("a")
+    pad.tap("right")
+    time.sleep(0.2)
+    pad.tap("a")
     if not ctx.wait_launcher("screen", t, timeout=3, screen="settings"):
         return {"passed": False, "error": "Settings didn't open"}
     for _ in range(3):  # Display, Sound, Controllers, Network
@@ -2672,7 +2676,7 @@ def to_home_row(ctx):
         else:
             ctx.pad.tap("b")
         time.sleep(0.3)
-    ctx.pad.tap("down")
+    ctx.pad.tap("b")
     time.sleep(0.3)
 
 
@@ -2686,7 +2690,10 @@ def menu_choose(ctx, kind, pid=None):
     if e and e.get("to") == "gear":
         ctx.pad.tap("left")
         time.sleep(0.2)
-    t = ctx.pad.tap("a")
+    elif e and e.get("to") == "library":
+        ctx.pad.tap("right")
+        time.sleep(0.2)
+    ctx.pad.tap("a")
     opened = ctx.wait_launcher("profile_menu_open", t, timeout=2)
     if not opened:
         return None

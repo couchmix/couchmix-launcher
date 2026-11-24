@@ -65,7 +65,7 @@ class NetBase(Base):
     def to_network(self, net=None):
         c = self.connect()
         self.sys(net)
-        self.press("up", "right", "confirm")
+        self.press("up", "right", "right", "confirm")
         for _ in range(3):
             self.press("down")
         self.assertEqual((c.screen, c.section()), ("settings", "network"))
@@ -641,7 +641,7 @@ class WayBack(NetBase):
             c.on_sup(profiles_msg(profiles))
             if c.screen == "whos":
                 self.press("confirm")
-            self.press("up", "right", "confirm", "down", "down", "down")
+            self.press("up", "right", "right", "confirm", "down", "down", "down")
             self.press("confirm", "down", "confirm")  # Upstairs
             c.type_text("not it at all")
             self.press("start")

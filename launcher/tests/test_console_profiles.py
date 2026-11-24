@@ -107,8 +107,10 @@ class OneProfile(ProfileBase):
         self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")  # the one playing: nothing to do
         self.assertEqual((c.pmenu, c.screen, self.sup.last("set_profile")), (None, "home", None))
-        self.press("confirm", "back")
-        self.assertEqual((c.pmenu, c.bar), (None, "avatar"))
+        self.press("up", "confirm", "back")
+        self.assertEqual((c.browsing_tabs, c.bar), (True, "avatar"))
+        self.press("back")
+        self.assertIsNone(c.pmenu)
 
     def test_a_supervisor_from_before_profiles(self):
         c = self.connect()
@@ -118,7 +120,7 @@ class OneProfile(ProfileBase):
         self.press("up")
         self.assertEqual(c.hints(), [("B", "Back")])
         self.press("confirm")
-        self.assertEqual((c.pmenu, c.header_view()), (None, {"initial": "C"}))
+        self.assertEqual((c.pmenu, c.header_view()), (None, {"initial": "C", "tabFocus": "avatar"}))
 
 
 class WhosPlaying(ProfileBase):

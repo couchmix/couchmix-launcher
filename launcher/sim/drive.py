@@ -363,8 +363,8 @@ def screens(ctx):
     pad.press("up", 0.2)
     t = pad.press("right", 0.3)
     ctx.check("up_reaches_the_gear", ctx.wait_log("focus_moved", t, timeout=1, screen="home", to="gear"))
-    ctx.shot("03-home-gear")
-    pad.press("down", 0.3)
+    ctx.shot("03-settings-tab")
+    pad.press("back", 0.3)
 
     # All games, and its end: Add a game.
     t = pad.press("confirm", 0.4)
@@ -451,8 +451,8 @@ def screens(ctx):
     # TV's wlr-randr and a stand-in PipeWire (run.sh).
     first = system_state(lambda m: True, 0, 10)
     ctx.check("4k30_tv_put_in_1080p60", first and mode_of(first) == "1920x1080@60000", first and mode_of(first))
-    pad.press("up", 0.2)  # the gear, focused last
-    t = pad.press("confirm", 0.5)
+    t = pad.press("up", 0.2)  # the gear, focused last
+    pad.press("confirm", 0.5)
     ctx.check("gear_opens_settings", ctx.wait_log("screen", t, timeout=2, screen="settings"))
     ctx.shot("21-settings-display")
     pad.press("down", 0.1)
@@ -593,9 +593,9 @@ def screens(ctx):
               system_state(lambda m: (m.get("power") or {}).get("state") == "dry_run", t, 10))
     ctx.shot("35-toast-dry-run", 0.6)
     pad.press("back", 0.2)
-    t = pad.press("back", 0.4)
-    ctx.check("b_goes_back_to_the_gear", ctx.wait_log("screen", t, timeout=1, screen="home"))
-    pad.press("down", 0.3)
+    pad.press("back", 0.4)  # Settings tab
+    t = pad.press("back", 0.3)
+    ctx.check("b_goes_back_to_home", ctx.wait_log("screen", t, timeout=1, screen="home"))
     time.sleep(4.5)  # the toasts go
 
     # Toasts: a pad connecting, a download done.
@@ -756,8 +756,8 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
     pad.press("back", 0.4)
 
     # Screen off after: Settings > Display, its row and its choices.
-    pad.press("up", 0.2)
-    t = pad.press("confirm", 0.5)  # the gear
+    t = pad.press("up", 0.2)
+    pad.press("confirm", 0.5)  # the gear
     ctx.wait_log("screen", t, timeout=2, screen="settings")
     pad.press("confirm", 0.1)
     pad.press("down", 0.1)
@@ -796,6 +796,7 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
     ctx.check("pad_test_b_held_2_s_leaves", closed and 1.9 <= closed["t"] - t <= 2.6,
               closed and round(closed["t"] - t, 2))
     pad.press("back", 0.1)
+    pad.press("back", 0.2)  # Settings tab
     pad.press("back", 0.5)  # home
 
     # Dim, then off, on a short timer (a tool's), then a press wakes it.
@@ -847,10 +848,9 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     profile deleted, so one is left. With one profile, the screen waking
     from off earlier asked nothing."""
     ctx.check("one_profile_asks_nothing", not [e for e in ctx.events() if e["kind"] == "whos_open"])
-    pad.press("up", 0.1)
-    pad.press("left", 0.1)
+    t = pad.press("up", 0.1)
     pad.press("left", 0.2)
-    t = pad.press("confirm", 0.3)
+    pad.press("confirm", 0.3)
     ctx.check("avatar_opens_the_profile_menu", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=1))
     ctx.shot("57-profile-menu")
     pad.press("down", 0.1)
@@ -871,8 +871,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     ctx.shot("60-home-new-profile", 0.6)
 
     # Edit profile, Delete, and its question (Cancel).
-    pad.press("up", 0.1)
-    t = pad.press("confirm", 0.3)
+    t = pad.press("up", 0.1)
+    pad.press("confirm", 0.3)
     ctx.check("menu_with_two", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=2))
     ctx.shot("61-profile-menu-two")
     pad.press("down", 0.1)
@@ -887,8 +887,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     ctx.shot("63-dialog-delete-profile")
     pad.press("confirm", 0.2)  # Cancel: where its focus starts
     ctx.check("cancel_deletes_nothing", len((sup.call("profiles") or {}).get("profiles") or []) == 2)
-    pad.press("back", 0.4)  # home, on the avatar, where the form came from
-    pad.press("down", 0.3)
+    pad.press("back", 0.4)  # Profile tab
+    pad.press("back", 0.3)
 
     # Player 1, with Sam's game suspended: close it first.
     m = time.monotonic()
@@ -901,7 +901,6 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     sup.wait_state("paused", m, 3)
     time.sleep(0.8)
     pad.press("up", 0.1)
-    pad.press("left", 0.1)
     t = pad.press("confirm", 0.2)
     pad.press("up", 0.1)
     t = pad.press("confirm", 0.3)  # Player 1
@@ -951,7 +950,6 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     # Sam deleted, from Edit profile: Player 1 alone again.
     time.sleep(0.5)
     pad.press("up", 0.1)
-    pad.press("left", 0.1)
     pad.press("confirm", 0.2)
     pad.press("down", 0.1)
     pad.press("down", 0.1)
@@ -971,9 +969,10 @@ def profiles_part(ctx, pad, sup, system, to, probe):
 
 def settings_from_home(ctx, pad):
     """Settings, from home's row: up to the top bar, the gear, A."""
-    pad.press("up", 0.2)
+    t = pad.press("up", 0.2)
     pad.press("right", 0.2)
-    t = pad.press("confirm", 0.5)
+    pad.press("right", 0.2)
+    pad.press("confirm", 0.5)
     return ctx.wait_log("screen", t, timeout=2, screen="settings")
 
 
@@ -1358,10 +1357,10 @@ def quick_home_after_restart(ctx, sup):
 
 
 MOCKS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "design", "shots")
-CLOCK = (1480, 60, 1650, 116)  # the top bar's time: the mockups say 7:42 PM
+CLOCK = (1396, 38, 1566, 94)  # the top bar's time: the mockups say 7:42 PM
 # The top bar's avatar (and its ring): the active profile's since milestone
 # 017, where the mockups draw a placeholder "C".
-AVATAR = (1646, 46, 1730, 130)
+AVATAR = (1562, 24, 1646, 108)
 
 
 # What milestone 015 changed on purpose, left out of the comparison:
@@ -1417,7 +1416,7 @@ INK = {
     "home": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],  # the hints' words
     "suspended": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],
     "all": [(115, 160, 335, 215), (1590, 170, 1805, 210), (1565, 980, 1805, 1032)],
-    "settings": [(115, 155, 310, 220), (145, 385, 600, 530), (715, 270, 880, 305)],
+    "settings": [(145, 307, 600, 452), (715, 192, 880, 227)],
     "pairing": [(650, 225, 1270, 410)],
 }
 
@@ -1509,10 +1508,9 @@ def design(ctx):
     def settings():
         """Settings, from the gear: up goes where the bar was left, the
         avatar the first time."""
-        t = pad.press("up", 0.2)
-        e = ctx.wait_log("focus_moved", t, timeout=1, screen="home")
-        if e and e.get("to") == "avatar":
-            pad.press("right", 0.2)
+        pad.press("up", 0.2)
+        pad.press("right", 0.2)
+        pad.press("right", 0.2)
         pad.press("confirm", 0.4)
 
     def look(mode):
@@ -1535,7 +1533,7 @@ def design(ctx):
         settings()
         look(mode)
         pad.press("back", 0.3)
-        pad.press("down", 0.3)
+        pad.press("back", 0.3)
 
     def pairing(name, mock):
         """Settings' Controllers, Pair a controller; shot before

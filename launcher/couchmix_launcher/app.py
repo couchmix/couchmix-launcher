@@ -22,8 +22,7 @@ raises shows nothing stale. Until the supervisor says what's in front (or
 nothing over it.
 
 Its type is Figtree (launcher/fonts, OFL), loaded before the QML, so
-nothing depends on the system's fonts; the wordmark is drawn from the SVGs
-in launcher/assets (brand.py).
+nothing depends on the system's fonts.
 
 Logs to <results>/launcher.jsonl (see render.py and console.py for the
 records); the bench reads launcher_start, first_frame, painted and frames.
@@ -56,7 +55,6 @@ try:
 except ImportError:
     QUrl = Qt = QColor = QFontDatabase = QGuiApplication = QQuickView = None
 
-from . import brand  # noqa: E402
 from .backend import Backend, default_socket, runtime_dir  # noqa: E402
 from .log import Log  # noqa: E402
 from .render import Frames, Gate  # noqa: E402
@@ -97,7 +95,6 @@ def build(args, log, started=STARTED, power=True):
     load_fonts(log)
     backend = Backend(args, log, started=started, power=power)
     view = QQuickView()
-    view.engine().addImageProvider("brand", brand.Images())
     fmt = view.requestedFormat()
     fmt.setAlphaBufferSize(8)  # what's frozen behind a game is clear
     # Qt Quick draws opaque items front to back against the depth buffer;

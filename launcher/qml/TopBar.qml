@@ -1,38 +1,37 @@
-// The top bar: the wordmark at left; the time, the profile's avatar and the
-// Settings gear at right. Nothing else. Up from home's row focuses the
-// avatar or the gear (backend.home.bar), enlarging the focused button. The avatar is the
+// The header holds the clock, avatar, library shortcut and settings.
+// Up from Home focuses the last-used header button. The avatar is the
 // active profile's (milestone 017): its illustration. Who's playing
-// has neither button: nobody's playing yet. In the first-time setup
+// hides the buttons: nobody's playing yet. In the first-time setup
 // (milestone 018) "Step 2 of 4" stands where the time and buttons are.
 import QtQuick
 
 Item {
     id: bar
-    property string focused: ""  // "avatar", "gear" or ""
+    property string focused: ""  // "avatar", "library", "gear" or ""
     property bool buttons: true
+    property bool profileMenuOpen: false
     readonly property string step: backend.header.step || ""
     // The console's time zone: the clock is drawn again as soon as it
     // changes (Qt reads /etc/localtime afresh), not at the next minute.
     readonly property string zone: backend.header.zone || ""
     readonly property real u: root.u
 
+    readonly property real labelGap: 12 * u
+    readonly property real controlsLeft: x + controls.x
+    readonly property Item activeButton: {
+        if (profileMenuOpen || root.screen === "profile")
+            return playerButton
+        if (["home", "all", "game", "add"].includes(root.screen))
+            return libraryButton
+        return settingsButton
+    }
+
     onZoneChanged: clock.tick()
 
     x: 120 * u
-    y: 56 * u
+    y: (buttons && step === "" ? 34 : 56) * u
     width: parent.width - 240 * u
     height: 64 * u
-
-    // The user's wordmark (docs/brand): dark on light, white on dark, drawn
-    // from its outlines at the size it's shown (brand.py).
-    Image {
-        objectName: "wordmark"
-        anchors.verticalCenter: parent.verticalCenter
-        width: 227 * bar.u
-        height: 40 * bar.u
-        sourceSize: Qt.size(Math.round(width), Math.round(height))
-        source: "image://brand/" + (Theme.light ? "couchmix-wordmark.svg" : "couchmix-wordmark-white.svg")
-    }
 
     Text {
         objectName: "setupStep"
@@ -47,7 +46,17 @@ Item {
         font.pixelSize: 28 * bar.u
     }
 
+    HeaderIcon {
+        id: libraryButton
+        visible: bar.buttons && bar.step === ""
+        objectName: "library"
+        on: bar.focused === "library"
+        path: Theme.icons.all
+        Accessible.name: "Game library"
+    }
+
     Row {
+        id: controls
         visible: bar.step === ""
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
@@ -83,48 +92,84 @@ Item {
             }
         }
 
-        HeaderButton {
-            objectName: "avatar"
+        Item {
+            id: playerSlot
             visible: bar.buttons
-            on: bar.focused === "avatar"
-            Rectangle {
-                anchors.fill: parent
-                visible: !backend.header.art
-                radius: width / 2
-                color: Theme.raised2
-            }
-            Avatar {
-                objectName: "headerAvatar"
-                anchors.fill: parent
-                art: backend.header.art || ""
-            }
-            Text {
-                visible: !backend.header.art
-                objectName: "avatarInitial"
-                anchors.centerIn: parent
-                textFormat: Text.PlainText
-                text: backend.header.initial || ""
-                color: backend.header.ink || Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.bold
-                font.pixelSize: 28 * bar.u
+            width: playerButton.width + (bar.activeButton === playerButton ? caption.width + bar.labelGap : 0)
+            height: playerButton.height
+            HeaderButton {
+                id: playerButton
+                objectName: "avatar"
+                visible: bar.buttons
+                on: bar.focused === "avatar"
+                Rectangle {
+                    anchors.fill: parent
+                    visible: !backend.header.art
+                    radius: width / 2
+                    color: Theme.raised2
+                }
+                Avatar {
+                    objectName: "headerAvatar"
+                    anchors.fill: parent
+                    art: backend.header.art || ""
+                }
+                Text {
+                    visible: !backend.header.art
+                    objectName: "avatarInitial"
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: backend.header.initial || ""
+                    color: backend.header.ink || Theme.text
+                    font.family: Theme.sans
+                    font.weight: Theme.bold
+                    font.pixelSize: 28 * bar.u
+                }
             }
         }
 
-        HeaderButton {
-            objectName: "gear"
+        Item {
+            id: settingsSlot
             visible: bar.buttons
-            on: bar.focused === "gear"
-            Icon {
-                anchors.centerIn: parent
-                // Draw at double resolution so the teeth stay crisp at peak scale.
-                width: 80 * bar.u
-                height: width
-                scale: 0.5
+            width: settingsButton.width + (bar.activeButton === settingsButton ? caption.width + bar.labelGap : 0)
+            height: settingsButton.height
+            HeaderIcon {
+                id: settingsButton
+                objectName: "gear"
+                on: bar.focused === "gear"
                 path: Theme.icons.gear
-                color: Theme.text
-                stroke: 1.6
+                Accessible.name: "Settings"
             }
+        }
+    }
+
+    Text {
+        id: caption
+        objectName: "tabCaption"
+        visible: bar.buttons && controls.visible
+        readonly property real slotLeft: bar.activeButton === libraryButton ? libraryButton.x
+                                         : controls.x + (bar.activeButton === playerButton ? playerSlot.x : settingsSlot.x)
+        x: slotLeft + bar.activeButton.width + bar.labelGap
+        anchors.verticalCenter: parent.verticalCenter
+        text: bar.activeButton === playerButton ? "Profile" : bar.activeButton === libraryButton ? "Library" : "Settings"
+        font.family: Theme.sans
+        font.weight: Theme.semibold
+        font.pixelSize: 26 * bar.u
+        color: Theme.text
+    }
+
+    component HeaderIcon: HeaderButton {
+        required property string path
+        id: button
+        visible: bar.buttons
+        Accessible.role: Accessible.Button
+        Icon {
+            anchors.centerIn: parent
+            width: 80 * bar.u
+            height: width
+            scale: 0.5
+            path: button.path
+            color: Theme.text
+            stroke: 1.6
         }
     }
 

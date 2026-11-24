@@ -38,7 +38,7 @@ ONE = [{"id": "default", "name": "Player 1"}]
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Profiles(Driver, unittest.TestCase):
-    CLOCK = (1480, 60, 1650, 116)
+    CLOCK = (1396, 38, 1566, 94)
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="m17ui-")
@@ -139,7 +139,7 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual((la.screen, la.whos, la.profile), ("home", None, "default"))
         self.assertEqual(self.item("headerAvatar").property("art"), prof.AVATARS[self.fake.profiles[0]["avatar"]])
         img = self.draw_still()
-        share = self.differs(img, os.path.join(MOCKS, "G-Home-light.png"), skip=(self.CLOCK, (1630, 50, 1730, 126)))
+        share = self.differs(img, os.path.join(MOCKS, "G-Home-light.png"), skip=(self.CLOCK, (1546, 28, 1646, 104)))
         self.assertLess(share, 0.01, f"{share:.2%} of home differs from its mockup, the avatar aside")
         self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Start"]])
 
@@ -147,7 +147,10 @@ class Profiles(Driver, unittest.TestCase):
     def test_menu_add_edit_and_delete(self):
         la = self.ready()
         self.tap("up")
+        self.assertFalse(self.item("profileMenu").isVisible())
         self.tap("a")
+        self.assertTrue(self.pump(lambda: self.item("profileMenu").isVisible() and not self.item("homeRow").isVisible()))
+        self.assertTrue(self.item("roomFallback").isVisible())
         self.assertEqual([r["label"] for r in self.backend.views["pmenu"]["rows"]],
                          ["Player 1", "Add profile", "Edit profile"])
 
@@ -156,7 +159,7 @@ class Profiles(Driver, unittest.TestCase):
             if it.objectName() == "profileMenu":
                 return t["ground"]
             if it.objectName() == "profileRow" and it.property("focused"):
-                return t["raised2"]
+                return it.property("fill").name()
             return fill
         self.both("profile-menu", lambda m: (self.on_screen("profileMenu"),
                                              self.readable("profileMenu", menu_fill)))

@@ -8,7 +8,7 @@
 // Options on a game dims everything but its tile under the ground's scrim
 // and opens its menu beside it, at its top.
 //
-// Up to the top bar's avatar or gear, the selected tile goes back to the
+// Up to the top bar, the selected tile goes back to the
 // others' size. Moving down grows it again.
 import QtQuick
 
@@ -35,18 +35,6 @@ Fader {
         if (i > sel)
             return edge + lead + gap + (i - sel - 1) * (small + gap)
         return edge - (sel - i) * (small + gap)
-    }
-
-    Text {
-        x: home.edge
-        y: 158 * home.u
-        textFormat: Text.PlainText
-        text: "Game library"
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.bold
-        font.pixelSize: 74 * home.u
-        font.letterSpacing: -3 * home.u
     }
 
     Row {

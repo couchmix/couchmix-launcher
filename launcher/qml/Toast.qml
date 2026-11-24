@@ -1,10 +1,6 @@
-// A notification at the top, in the milestone 014 design: a pill in the
-// text's colour with the ground's for its words (as the hints' buttons
-// are), centred in the top bar's free middle, between the wordmark and
-// the time. It drops and fades in, and leaves the same way. The backend
-// decides what it says and for how long (backend.toast, empty when
-// there's none). A quiet one (news with nothing to do about it, like a pad
-// that wasn't kept) is a raised step of the ground instead.
+// Notifications are centred in the top bar and drop and fade into view.
+// The backend sets the message and its duration. Quiet notifications use
+// a raised surface for news that needs no action.
 import QtQuick
 
 Rectangle {
@@ -16,10 +12,9 @@ Rectangle {
     property bool quiet: false  // the shown toast's, kept while it leaves
 
     visible: shown && opacity > 0
-    anchors.horizontalCenter: parent.horizontalCenter
-    // Level with the top bar (56 to 120 px), clear of the wordmark and the
-    // time: 1040 px at most. Two lines at most, so it never reaches a
-    // screen's title (from 160 px).
+    required property real rightLimit
+    x: Math.min((parent.width - width) / 2, rightLimit - width)
+    // Keep the toast clear of the clock and above the title even on two lines.
     y: 56 * u - offset
     width: Math.min(1040 * u, label.width + 64 * u)
     height: Math.max(64 * u, label.height + 26 * u)

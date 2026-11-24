@@ -51,7 +51,7 @@ class SystemBase(Base):
     def settings(self, **state):
         c = self.connect()
         c.on_system(system_state(**state))
-        self.press("up", "right", "confirm")  # the top bar's gear
+        self.press("up", "right", "right", "confirm")  # the top bar's gear
         self.assertEqual(c.screen, "settings")
         return c
 
@@ -88,12 +88,12 @@ class SystemBase(Base):
 class SettingsScreen(SystemBase):
     def test_from_the_gear(self):
         c = self.connect()
-        self.press("up", "right", "confirm")
+        self.press("up", "right", "right", "confirm")
         self.assertEqual(c.screen, "settings")
         self.assertEqual(self.system.cmds(), ["info"])
         self.assertEqual(self.sup.cmds()[-1], "storage")
         self.press("back")
-        self.assertEqual((c.screen, c.bar), ("home", "gear"))
+        self.assertEqual((c.screen, c.bar, c.browsing_tabs), ("settings", "gear", True))
 
     def test_the_sections_and_display(self):
         """As the mockup's six sections, with Network after Controllers
@@ -129,7 +129,7 @@ class SettingsScreen(SystemBase):
         self.press("back")
         self.assertEqual((c.screen, c.pane, c.set_sel), ("settings", False, 0))
         self.press("back")
-        self.assertEqual((c.screen, c.bar), ("home", "gear"))
+        self.assertEqual((c.screen, c.bar, c.browsing_tabs), ("settings", "gear", True))
 
     def test_palette_follows_the_room_throughout_the_day(self):
         c = self.settings()
@@ -769,7 +769,7 @@ class LowStorage(SystemBase):
         c.on_sup({"reply_to": "storage", "ok": True, "free": 5_000_000_000})  # room again
         c.on_sup({"reply_to": "storage", "ok": True, "free": 900_000_000})
         self.assertEqual(len([t for t in c.toasts_said if t.startswith("Storage")]), 2)
-        self.press("up", "right", "confirm")
+        self.press("up", "right", "right", "confirm")
         self.to("storage")
         g = c.settings_view()["groups"][0]
         self.assertEqual((g["note"], g["tone"], g["rows"][0]["tone"]),

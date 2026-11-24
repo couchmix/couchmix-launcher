@@ -31,19 +31,6 @@ Fader {
         return focused ? Theme.focusText : Theme.text
     }
 
-    Text {
-        objectName: "setTitle"
-        x: 120 * set.u
-        y: (160 + 26.4) * set.u - height / 2  // a 48 px line 1.1 high, from 160
-        textFormat: Text.PlainText
-        text: set.info.title || ""
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.bold
-        font.pixelSize: 48 * set.u
-        font.letterSpacing: -0.48 * set.u
-    }
-
     RoomGlass {
         anchors.fill: sectionsColumn
         anchors.margins: -padding
@@ -58,7 +45,7 @@ Fader {
         id: sectionsColumn
         objectName: "setSections"
         x: 120 * set.u
-        y: 270 * set.u
+        y: 192 * set.u
         width: 480 * set.u
         spacing: 8 * set.u
 
@@ -71,7 +58,7 @@ Fader {
                 objectName: "setSection"
                 width: 480 * set.u
                 height: 84 * set.u
-                focused: !root.modalOpen && here && !set.pane
+                focused: !root.modalOpen && root.tabFocus === "" && here && !set.pane
                 fill: focused ? Theme.focusTint : here ? set.rowFill : "transparent"
 
                 Text {
@@ -108,7 +95,7 @@ Fader {
         id: side
         objectName: "setPane"
         x: 720 * set.u
-        y: 270 * set.u
+        y: sectionsColumn.y
         width: set.width - x - 120 * set.u
         spacing: (set.info.focus === 0 ? 22 : 48) * set.u
 

@@ -120,7 +120,7 @@ Fader {
                     id: t
                     required property int index
                     required property var model
-                    readonly property bool focused: index === all.sel
+                    readonly property bool focused: root.tabFocus === "" && index === all.sel
                     readonly property int r: all.rowOf(index)
                     readonly property bool peeking: r === all.firstRow + 2
 

@@ -48,7 +48,7 @@ def design_tv():
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Screens(Driver, unittest.TestCase):
-    CLOCK = (1480, 60, 1650, 116)  # it says the time
+    CLOCK = (1396, 38, 1566, 94)  # it says the time
     MOST = 0.01  # of pixels that may differ from a mockup by more than 40 in a channel
 
     def setUp(self):
@@ -144,7 +144,7 @@ class Screens(Driver, unittest.TestCase):
     def open_settings(self):
         la = self.la
         self.tap("up")
-        self.tap("right")
+        self.tap("right", 2)
         self.tap("a")
         self.assertEqual(la.screen, "settings")
         self.assertTrue(self.pump(lambda: la.storage and la.storage.get("total") and la.sys_info))
@@ -258,7 +258,7 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-power-in")
         self.tap("b")
         self.tap("b")
-        self.assertEqual((la.screen, la.bar), ("home", "gear"), "back where it came from")
+        self.assertEqual((la.screen, la.bar), ("settings", "gear"), "back on the tab")
 
     def test_the_picker_with_a_long_list_of_modes(self):
         """A TV with 39 modes: the picker shows seven at a time, scrolled
@@ -404,7 +404,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("b")
         self.tap("b")
         self.tap("b")
-        self.tap("down")  # from the gear to the row
+        self.tap("b")  # from the gear to the row
         self.assertEqual((la.screen, la.bar), ("home", None))
         # A controller asking BlueZ.
         self.bt.prompt(PRO, "Pro Controller", "authorize_service")
@@ -607,14 +607,14 @@ class Screens(Driver, unittest.TestCase):
         self.pump(timeout=0.4)
         box = self.box(self.item("toastText").parentItem())
         self.assertLess(abs((box[0] + box[2]) / 2 - 960), 2, "centred")
-        self.assertGreater(box[0], 120 + 227, "clear of the wordmark")
-        self.assertLess(box[2], 1480, "clear of the time")
+        self.assertLess(box[2], self.box(self.item("clock"))[0], "clear of the time")
         self.both("toast", toasts=True)
         self.backend.wrap(la.next_toast)()
         self.backend.wrap(la.say)("Dry run, so no restart: power_dry_run is set, so nothing happened at all, "
                                   "which is how the sim and the tests run the console's power button.", True)
         self.assertTrue(self.pump(lambda: self.backend.views.get("toastQuiet")))
         self.pump(timeout=0.4)
+        self.assertLess(self.box(self.item("toastText").parentItem())[2], self.box(self.item("clock"))[0])
         self.both("toast-quiet-long", toasts=True)
         # Two lines at most, so it never reaches a screen's title at 160
         # px (milestone 014's review).
@@ -684,9 +684,8 @@ class Screens(Driver, unittest.TestCase):
         self.backend.setLocalHour(23)
         self.assertTrue(self.backend.views["theme"]["light"])
         self.assertTrue(room.property("source").toString().endswith("/menu/dawn.jpg"))
-        self.tap("b", 2)
+        self.tap("b", 3)
         self.assertFalse(room.isVisible())
-        self.tap("down")
         self.tap("right", len(la.row_items()) - 1)
         self.assertTrue(room.isVisible())
         self.assertTrue(room.property("source").toString().endswith("/home/dawn.jpg"))

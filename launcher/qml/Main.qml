@@ -34,6 +34,8 @@ Item {
     // go only over it.
     readonly property bool screens: look === "content"
     readonly property bool modalOpen: picker.visible || dialog.visible || power.visible
+    readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
+    readonly property string tabFocus: backend.header.tabFocus || ""
 
     readonly property int fade: Theme.fade  // Fader.qml's
     readonly property color ground: Theme.ground  // what test_settings_ui reads
@@ -43,7 +45,7 @@ Item {
 
     readonly property string gameArt: look === "launching" ? ((backend.launch.cover || {}).backdrop || "")
                                       : screen === "game" ? ((backend.page.cover || {}).backdrop || "")
-                                      : screen === "home" ? (backend.home.backdrop || "") : ""
+                                      : screen === "home" && !profilePage ? (backend.home.backdrop || "") : ""
     readonly property url glassTexture: gameArt ? coverTexture(gameArt) : "../assets/room/glass/" + Theme.roomScene + ".jpg"
 
     // Keep the night room’s moon above the avatar.
@@ -65,13 +67,13 @@ Item {
             anchors.bottom: parent.bottom
             width: parent.width * root.roomZoom
             height: parent.height * root.roomZoom
-            readonly property bool onHome: root.screens && root.screen === "home"
+            readonly property bool onHome: root.screens && root.screen === "home" && !root.profilePage
             visible: !root.gameArt
             source: visible ? "../assets/room/" + (onHome ? "home/" : "menu/") + Theme.roomScene + ".jpg" : ""
             fillMode: Image.PreserveAspectCrop
             // Settings has text directly on the art. Even pure black or white
             // in a scene must leave 4.5:1 contrast for Theme.text.
-            opacity: root.screen === "settings" ? (Theme.light ? 0.46 : 0.36)
+            opacity: (root.screen === "settings" || root.profilePage) ? (Theme.light ? 0.46 : 0.36)
                                                 : (Theme.light ? 0.61 : 0.57)
         }
 
@@ -161,7 +163,6 @@ Item {
         // Under home's scrim when its Options menu is open.
         TopBar {
             id: bar
-            enabled: !profileMenu.visible
             objectName: "topBar"
             visible: root.screen === "home" || root.screen === "all"
                      || root.screen === "game" || root.screen === "add"
@@ -171,11 +172,12 @@ Item {
                      || root.screen === "wifipass" || root.screen === "wifijoin"
                      || root.screen === "setupwifi" || root.screen === "setuptv"
                      || root.screen === "devmode"
-            focused: root.screen === "home" ? (backend.home.bar || "") : ""
+            focused: root.modalOpen ? "" : root.tabFocus
+            profileMenuOpen: root.profilePage
             buttons: root.screen !== "whos"
         }
 
-        Home { id: home; anchors.fill: parent; active: root.screen === "home" }
+        Home { id: home; anchors.fill: parent; active: root.screen === "home" && !root.profilePage }
         AllGames { anchors.fill: parent; active: root.screen === "all" }
         GamePage { anchors.fill: parent; active: root.screen === "game" }
         AddGame { anchors.fill: parent; active: root.screen === "add" }
@@ -193,8 +195,8 @@ Item {
         // Milestone 020: developer mode, from Settings > About.
         DevMode { anchors.fill: parent; active: root.screen === "devmode" }
 
-        // The profile menu, under the avatar (milestone 017).
-        ProfileMenu { id: profileMenu; anchors.fill: parent; shown: root.screen === "home" }
+        // The profile tab shares the room backdrop with Settings and All games.
+        ProfileMenu { anchors.fill: parent; active: root.profilePage }
 
         // Over the scrim: the Options menu's hints are its own.
         Hints {
@@ -236,6 +238,7 @@ Item {
     }
 
     Toast {
+        rightLimit: bar.visible && !bar.step ? bar.controlsLeft - 20 * root.u : root.width
         shown: root.screens
     }
 

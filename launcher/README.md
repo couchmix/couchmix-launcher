@@ -17,7 +17,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/devmode.py` | Developer mode (milestone 020): the version line's presses, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | The time zone (decided 2026-10-08): Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), the zone under the setup's last step, mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
-| `couchmix_launcher/brand.py` | The wordmark (`assets/`, the user's SVGs), drawn at the size it's shown. |
+| `couchmix_launcher/brand.py` | SVG parsing and rendering for the bundled brand assets. |
 | `assets/covers/` | Illustrated jackets for the design and demo game libraries. The light and dark subfolders hold pre-rendered soft-focus backdrops. Regenerate them with `python3 sim/build_backdrops.py` (Pillow). Other titles use their generated cover. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
@@ -161,8 +161,13 @@ Remove from library); on the suspended game, only Close game and Game info
 (the supervisor refuses the rest while it runs). Home during a game
 suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
-resumes it until it's gone. Up from the row is the top bar's avatar and
-Settings gear. The focused item grows and gently pulses while it stays selected. When focus moves to the top bar, the game tile returns to its normal size.
+resumes it until it's gone.
+
+Up from the row focuses the top bar. Left and Right move the pulse between
+Library, Profile, and Settings. The caption marks the visible page. Press A
+to open the focused tab, Down to return to the visible page, or B to return
+to the home row. The focused item grows and gently pulses. When focus
+moves to the top bar, the game tile returns to its normal size.
 
 Every dialog has two buttons, the action at the left and Cancel at the
 right ("Close and start" | "Cancel"): left and right move the focus, A
@@ -277,9 +282,9 @@ Each player gets an illustrated avatar and can pick from 32 designs in
 The console assigns an unused avatar at random to new and existing profiles
 that need one. Players can edit their name (up to 16 characters) and avatar. The supervisor remembers the active player and up to
 eight profiles. Each profile has its own saves, playtime and recent games.
-The library, settings and player order are shared. The top bar's avatar is the active profile's,
-and A on it opens the profile menu: every profile (the one playing
-ticked), Add profile and Edit profile. Choosing another switches to it;
+The library, settings and player order are shared. The avatar tab shows the
+current player beside the profile list on the room background. A opens the profile page and enters the list to switch players, add a profile, or edit the active one.
+Choosing another player switches to their profile;
 with a game suspended it asks "Close X and switch to Y?" first, as the save
 is its profile's. Add and Edit are one screen: the name on a keyboard of
 letters, digits and a space (a capital starts each word), Choose avatar

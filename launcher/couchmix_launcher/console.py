@@ -13,8 +13,8 @@ applies, so nothing ever needs cancelling.
 Screens (while no game is in front, or one is suspended): home, all
 (All games), game (Game info), add, pairing, settings (milestone 014).
 Home is one row: the suspended game first, then the library's games,
-recently played first, and dev carts, up to HOME_MAX; then All games. Up from the row is the top bar, the profile's avatar and
-the Settings gear. A on a game plays it (or resumes it, or downloads it,
+recently played first, and dev carts, up to HOME_MAX; then All games. Up from the row is the top bar, the profile's avatar, library shortcut,
+and Settings gear. A on a game plays it (or resumes it, or downloads it,
 or opens Game info when it can't be played); Options (Start on the pad:
 +, Menu, Options) opens a menu beside it. Over the screens: that menu, a
 confirm dialog (Delete, Clear save data, whether a game may use the
@@ -121,7 +121,7 @@ TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
 # Home's row: this many games, then All games (a Switch shows twelve).
 HOME_MAX = 12
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
-BAR = ("avatar", "gear")  # the top bar's buttons, left to right
+BAR = ("library", "avatar", "gear")  # the top bar's buttons, left to right
 # The avatar the mockups draw, for a supervisor from before profiles.
 PROFILE_INITIAL = "C"
 WHOS_TITLE = "Who's playing?"
@@ -575,8 +575,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.screen = "home"
         self.row_key = None  # home's selected tile, kept across re-sorts
         self.row_idx = 0
-        self.bar = None  # the top bar's focused button ("avatar", "gear"), or None: the row has it
-        self.bar_last = BAR[0]  # where up from the row goes: the bar's button focused last
+        self.bar = None  # the top bar's focused button, or None: the row has it
+        self.browsing_tabs = False
+        self.bar_last = "avatar"  # where up from the row goes: the bar's button focused last
         self.all_key = None  # All games' focused tile
         self.all_idx = 0
         self.all_row = 0  # All games' first row in view
@@ -722,6 +723,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 # The password keyboard: couchmix-input logs presses unnamed
                 # while it's up, as on_input does (milestone 018's review).
                 self.inp.send(cmd="quiet", on=name == "wifipass")
+            self.browsing_tabs = False
             self.screen = name
             focus = self.row_index() if name == "home" else self.all_index() if name == "all" else None
             self.log("screen", screen=name, id=self.page if name == "game" else None, focus=focus)
@@ -861,6 +863,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.press_dialog(action)
         if self.opts:
             return self.press_options(action)
+        if self.browsing_tabs:
+            return self.press_bar(action)
         if self.pmenu:
             return self.press_pmenu(action)
         if self.picker:
@@ -1215,6 +1219,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.pform = None
         self.page = self.page_rec = None
         self.bar = None
+        self.browsing_tabs = False
 
     def press_home(self, action):
         if self.bar:
@@ -1227,7 +1232,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif action == "right":
             j = min(len(items) - 1, i + 1)
         elif action == "up":
-            self.bar = self.bar_last
+            self.focus_tab(self.bar_last)
             self.log("focus_moved", screen="home", **{"from": i, "to": self.bar})
         elif action == "confirm":
             self.choose(items[i][0])
@@ -1238,24 +1243,39 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.place_pending = None
             self.log("focus_moved", screen="home", **{"from": i, "to": j})
 
+    def focus_tab(self, tab):
+        """Move controller focus into the header without changing the page."""
+        self.bar = self.bar_last = tab
+        self.browsing_tabs = True
+
     def press_bar(self, action):
-        """The top bar: the avatar (the profile menu) and the gear
-        (Settings). Down or B goes back to the row."""
         i = BAR.index(self.bar)
         if action in ("left", "right"):
             j = max(0, min(len(BAR) - 1, i + (1 if action == "right" else -1)))
             if j != i:
-                self.bar = self.bar_last = BAR[j]
-                self.log("focus_moved", screen="home", **{"from": BAR[i], "to": BAR[j]})
-        elif action in ("down", "back"):
-            self.bar = None
-            self.log("focus_moved", screen="home", **{"from": BAR[i], "to": self.row_index()})
+                self.focus_tab(BAR[j])
+                self.log("focus_moved", screen=self.screen, **{"from": BAR[i], "to": BAR[j]})
+        elif action == "back":
+            self.to_home()
+        elif action == "down":
+            # Return to the visible pane, even if a different tab is focused.
+            self.bar = "avatar" if self.pmenu else {"all": "library", "settings": "gear"}.get(self.screen)
+            self.browsing_tabs = False
         elif action == "confirm":
             self.log(self.bar + "_press")
-            if self.bar == "gear":
-                self.open_settings()
+            if self.bar == "avatar":
+                if not self.current():
+                    return
+                self.set_screen("home")
+                if not self.pmenu:
+                    self.open_pmenu()
             else:
-                self.open_pmenu()
+                self.pmenu = None
+                if self.bar == "gear" and self.screen != "settings":
+                    self.open_settings()
+                elif self.bar == "library" and self.screen != "all":
+                    self.open_all()
+            self.browsing_tabs = False
 
     def choose(self, key):
         """A on a tile, on home or All games."""
@@ -1458,21 +1478,25 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # ── All games ──
     def open_all(self):
-        """All games, from its tile on home: the whole library, focus on the
+        """All games, from the header or its tile on home: the whole library, focus on the
         first game."""
         items = self.all_items()
         self.all_key, self.all_idx, self.all_row = (items[0][0] if items else None), 0, 0
         self.set_screen("all")
 
     def close_all(self):
+        if self.bar == "library":
+            return self.focus_tab("library")
         self.row_key = ("all",)
         self.place_pending = None
         self.set_screen("home")
 
     def press_all(self, action):
         items = self.all_items()
-        if not items:  # no library, no carts: only the way back
-            if action == "back":
+        if not items:
+            if action == "up":
+                self.focus_tab("library")
+            elif action == "back":
                 self.close_all()
             return
         i = self.all_index(items)
@@ -1483,7 +1507,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif action == "right":
             j = min(n - 1, i + 1)
         elif action == "up":
-            j = i - COLS if i >= COLS else i
+            if i < COLS:
+                return self.focus_tab("library")
+            j = i - COLS
         elif action == "down":
             j = min(n - 1, i + COLS) if i // COLS < (n - 1) // COLS else i
         elif action == "back":
@@ -2027,7 +2053,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.pmenu = None
         self.log("profile_press", id=pid, source=source, active=self.profile)
         if pid == self.profile:
-            if self.screen in ("whos", "profile"):
+            if self.screen in ("home", "whos", "profile"):
                 paused = self.paused_key()
                 self.to_home()
                 if paused:
@@ -2104,14 +2130,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def press_pmenu(self, action):
         items = self.pmenu_items()
         i = self.pmenu["idx"] = max(0, min(self.pmenu["idx"], len(items) - 1))
+        if action == "up" and i == 0:
+            return self.focus_tab("avatar")
         if action in ("up", "down"):
             j = max(0, min(len(items) - 1, i + (1 if action == "down" else -1)))
             if j != i:
                 self.pmenu["idx"] = j
                 self.log("focus_moved", screen="profile_menu", **{"from": i, "to": j})
         elif action == "back":
-            self.pmenu = None
-            self.log("profile_menu_close")
+            self.focus_tab("avatar")
         elif action == "confirm":
             kind, pid = items[i]
             self.pmenu = None
@@ -2142,6 +2169,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.pform = None
         if self.screen == "profile":
             self.set_screen("home")
+            if why in ("cancel", "saved"):
+                self.open_pmenu()
+                self.focus_tab("avatar")
 
     def press_pform(self, action):
         f = self.pform
@@ -3320,6 +3350,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # The first-time setup: "Step 2 of 4" where the buttons are. The
         # zone: the clock is drawn again as soon as it changes.
         step = {"step": self.step_text()} if self.setup else {}
+        if self.browsing_tabs:
+            step["tabFocus"] = self.bar
         if self.tz.get("zone"):
             step["zone"] = self.tz["zone"]
         if not p:
@@ -3579,6 +3611,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # a dialog under them and show their own; a BlueZ prompt is over both.
         if self.dialog_key() and (self.prompt or not (self.power_menu or self.powering)):
             return self.dialog_hints()
+        if self.browsing_tabs and not (self.power_menu or self.powering or self.quitting()):
+            return [("B", "Back"), ("A", "Select")] if self.bar != "avatar" or self.current() else [("B", "Back")]
         if (more := self.system_hints()) is not None:
             return more
         if self.state == "paused" and self.quitting():
@@ -3620,7 +3654,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return [("A", "Next")]
         if self.screen == "home":
             if self.bar:
-                menu = self.bar == "gear" or self.current() is not None
+                menu = self.bar != "avatar" or self.current() is not None
                 return [("B", "Back"), ("A", "Select")] if menu else [("B", "Back")]
             return self.tile_hints(self.row_items()[self.row_index()][0], [])
         if self.screen == "all":
@@ -4126,6 +4160,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.press_pane(action, acts)
         self.pane = False
         i = self.set_sel
+        if action == "up" and i == 0:
+            return self.focus_tab("gear")
         if action in ("up", "down"):
             j = max(0, min(len(SECTIONS) - 1, i + (1 if action == "down" else -1)))
             if j != i:
@@ -4139,7 +4175,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.pane_key = acts[0]  # its first row: Display's is the TV mode
             self.log("focus_moved", screen="settings", **{"from": i, "to": list(self.pane_key)})
         elif action == "back":
-            self.set_screen("home")
+            if self.bar == "gear":
+                self.focus_tab("gear")
+            else:
+                self.set_screen("home")
 
     def press_pane(self, action, acts):
         """Among a section's settings: up and down move, left and right
