@@ -340,7 +340,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import curation, dev_install, itch, store, validate  # noqa: E402
+from library import curation, dev_install, gog, itch, retroachievements, store, streaming, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
@@ -356,14 +356,25 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
                     "itch_add", "itch_check_updates", "update_game",
                     "catalog_list", "catalog_game_info", "catalog_add",
                     "lan_drop_start", "lan_drop_stop", "lan_drop_status",
-                    "portmaster_install_data")
+                    "portmaster_install_data",
+                    "ra_status", "ra_login", "ra_sign_out", "ra_game_progress",
+                    "gog_status", "gog_auth_start", "gog_auth_cancel", "gog_sign_out",
+                    "gog_library", "gog_add",
+                    "streaming_status", "chiaki_discover", "chiaki_pair", "chiaki_unpair",
+                    "chiaki_pin", "chiaki_wake",
+                    "cloud_auth_start", "cloud_auth_cancel", "cloud_sign_out",
+                    "cloud_catalog", "cloud_pin")
 
 # Library commands that perform network I/O off self.lock and answer asynchronously via reply().
 ASYNC_LIBRARY_COMMANDS = ("add", "download", "itch_auth_start", "itch_picks", "itch_library",
                           "itch_game_info", "itch_check_ownership", "itch_add",
                           "itch_check_updates", "update_game",
                           "catalog_list", "catalog_game_info", "catalog_add",
-                          "portmaster_install_data")
+                          "portmaster_install_data",
+                          "ra_login", "ra_game_progress",
+                          "gog_auth_start", "gog_library", "gog_add",
+                          "chiaki_discover", "chiaki_pair", "chiaki_pin", "chiaki_wake",
+                          "cloud_auth_start", "cloud_catalog", "cloud_pin")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
@@ -864,6 +875,7 @@ class Game:
         self.game_start_ticks = None
         self.jail_start_ticks = None
         self.save_dir = None
+        self.stream_only = False
         self.saves = None  # SaveWatch
         self.save_thread = None  # watch_saves'; joined before terminated
         self.sync_thread = None  # sync_loop's, which syncs the saves; joined before terminated too
@@ -1546,13 +1558,21 @@ class Supervisor:
                     return {"ok": False, "error": "bad_args",
                             "detail": "built-in runtime games do not accept extra arguments"}
                 man.exec = man.exec + list(extra_args)
-            os.makedirs(save_dir, exist_ok=True)
+            is_stream_only = bool(
+                gid and isinstance(rec.get("source"), dict) and rec["source"].get("stream_only")
+            )
             os.makedirs(cache_dir, exist_ok=True)
+            if is_stream_only and man.save_max == 0:
+                save_dir = os.path.join(cache_dir, "empty-save")
+                os.makedirs(save_dir, exist_ok=True)
+            else:
+                os.makedirs(save_dir, exist_ok=True)
 
             spec = {"cart": cart, "extra_args": list(extra_args), "game": game,
                     "profile": profile, "network_grant": network_grant}
             g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, spec, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
+            g.stream_only = is_stream_only
             g.network_endpoints = list(endpoints)
             wait = 0.0 if relaunch else self.pads_wait()
             if not wait:
@@ -1674,6 +1694,17 @@ class Supervisor:
             self.write_pidfile()
             return {"ok": False, "error": "internal_error", "detail": repr(e)}
 
+    @staticmethod
+    def _stream_network_allowed(man):
+        """Return True ONLY for console-owned streaming runtimes (couchmix-chiaki,
+        couchmix-cloud) with a declared streaming network_mode; never for untrusted
+        couchmix-1 carts or offline built-in runtimes."""
+        return (
+            bool(getattr(man, "is_builtin_runtime", False))
+            and getattr(man, "runtime", None) in cartjail.STREAMING_RUNTIMES
+            and getattr(man, "network_mode", "offline") in cartjail.STREAMING_NET_MODES
+        )
+
     def spawn_game(self, g):
         """bwrap, the game in its jail, and the threads that follow it.
         Under the lock. -> launch's reply. A jail that can't be built or a
@@ -1694,10 +1725,12 @@ class Supervisor:
         if getattr(self, "vram_budget", 0) > 0:
             extra_env.setdefault("COUCHMIX_VRAM_BUDGET", str(self.vram_budget))
         extra_env["COUCHMIX_HEARTBEAT_DEADLINE_NS"] = str(int(self.args.heartbeat_deadline * 1e9))
+        allow_stream_net = self._stream_network_allowed(man)
         j = cartjail.Jail(g.tree, save_dir, man, heartbeat_fd=w, control_fd=ctl_r,
                           fullscreen="--fullscreen" in self.args.runner_arg, environ=env,
                           extra_env=extra_env, bwrap=self.args.bwrap, die_with_parent=False,
-                          cache_dir=g.cache_path, network=bool(g.network_endpoints))
+                          cache_dir=g.cache_path, network=bool(g.network_endpoints),
+                          stream_network=allow_stream_net)
         try:
             jail_cmd, fds = j.build()
         except (OSError, RuntimeError) as e:
@@ -1753,7 +1786,8 @@ class Supervisor:
         g.start(proc, r, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
         g.jail, g.ctl_w, g.save_dir = j, ctl_w, save_dir
         self.thread_sampler.watch(g)
-        g.saves = SaveWatch(save_dir, man.save_max)
+        no_local_save = bool(getattr(g, "stream_only", False) and man.save_max == 0)
+        g.saves = None if no_local_save else SaveWatch(save_dir, man.save_max)
         self.write_pidfile()
         self.save_failures(key)  # the launch is pending
         self.events.write(
@@ -1766,10 +1800,10 @@ class Supervisor:
             video_driver=env.get("SDL_VIDEODRIVER"),
             log=g.log_path,
             frames=g.frames_path,
-            save=save_dir,
+            save=None if no_local_save else save_dir,
             cache=g.cache_path,
             profile=profile,
-            network="starting" if g.network_endpoints else "none",
+            network=man.network_mode if allow_stream_net else ("starting" if g.network_endpoints else "none"),
             launch_id=g.launch_id,
             **self.thread_sampler.identity,
         )
@@ -1784,10 +1818,11 @@ class Supervisor:
             threading.Thread(target=self.start_network, args=(g,), daemon=True).start()
         if not g.network_endpoints:
             threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
-        g.save_thread = threading.Thread(target=self.watch_saves, args=(g,), daemon=True)
-        g.save_thread.start()
-        g.sync_thread = threading.Thread(target=self.sync_loop, args=(g,), daemon=True)
-        g.sync_thread.start()
+        if not no_local_save:
+            g.save_thread = threading.Thread(target=self.watch_saves, args=(g,), daemon=True)
+            g.save_thread.start()
+            g.sync_thread = threading.Thread(target=self.sync_loop, args=(g,), daemon=True)
+            g.sync_thread.start()
         # Off the loop: deleting files on the card can take a while.
         threading.Thread(target=self.prune_runs, args=(g.stem,), daemon=True).start()
         return {
@@ -2165,6 +2200,15 @@ class Supervisor:
         Defold's sys.save renames a file it never synced. Not under the
         lock: on the Pi's card an fsync can wait seconds behind someone
         else's writes."""
+        if game.saves is None:
+            return
+        is_stream_only = bool(getattr(game, "stream_only", False))
+        if is_stream_only and (
+            (game.man and getattr(game.man, "save_max", None) == 0)
+            or not game.save_dir
+            or not os.path.isdir(game.save_dir)
+        ):
+            return
         t0 = time.monotonic()
 
         def progress(record):
@@ -2174,6 +2218,8 @@ class Supervisor:
         try:
             files, dirs = game.saves.sync(observer=progress)
         except OSError as e:
+            if is_stream_only:
+                return
             self.events.write("save_sync_failed", cart=game.cart, game=game.game_id, error=str(e),
                               errno=e.errno, progress=game.saves.sync_progress())
             return
@@ -3694,7 +3740,7 @@ class Supervisor:
     # ── main loop ──
     def handle(self, conn, msg):
         cmd = msg.get("cmd")
-        safe_msg = itch.redact(msg)
+        safe_msg = streaming.redact(gog.redact(retroachievements.redact(itch.redact(msg))))
         self.events.write("cmd", **{k: v for k, v in safe_msg.items() if k != "t"}, t_client=msg.get("t"))
         if cmd == "list":
             try:

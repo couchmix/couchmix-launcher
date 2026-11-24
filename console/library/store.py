@@ -56,6 +56,7 @@ in replies, are the active profile's.
 
 import base64
 import collections
+import hashlib
 import http.client
 import json
 import os
@@ -68,15 +69,22 @@ import subprocess
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
 
 from library import (
     curation,
     fetch,
+    gog,
     homebrew_hub,
     identify,
     itch,
     lan_drop,
     portmaster,
+    retroachievements,
+    streaming,
     tic80_surf,
     urls,
     validate,
@@ -86,7 +94,10 @@ from runner import network_policy
 
 GAME_STATES = ("downloading", "installed", "needs_data", "failed", "not_installed", "unplayable")
 CATALOG_KINDS = ("portmaster", "homebrew_hub", "tic80_surf")
-NON_URL_SOURCE_KINDS = frozenset(("itch", "homebrew_hub", "tic80_surf", "portmaster", "lan_drop"))
+NON_URL_SOURCE_KINDS = frozenset((
+    "itch", "homebrew_hub", "tic80_surf", "portmaster", "lan_drop",
+    "gog", "chiaki", "cloud",
+))
 _SAFE_CACHE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
@@ -483,6 +494,29 @@ class Library:
             "tic80_surf": self.tic80_surf_client,
             "portmaster": self.portmaster_client,
         }
+        self.ra_accounts = retroachievements.RetroAchievementsAccountStore(self.accounts_root)
+        self.ra_client = retroachievements.RetroAchievementsClient(
+            base_url=None,
+            cache_dir=os.path.join(self.caches_root, "ra"),
+            account_store=self.ra_accounts,
+            allow_private=True if allow_private else None,
+        )
+        self.gog_accounts = gog.GogAccountStore(self.accounts_root)
+        self.gog_client = gog.GogClient(
+            auth_base=None,
+            api_base=None,
+            cache_dir=os.path.join(self.caches_root, "gog"),
+            account_store=self.gog_accounts,
+            allow_private=True if allow_private else None,
+        )
+        self.chiaki = streaming.ChiakiManager(
+            accounts_root=self.accounts_root,
+        )
+        self.cloud = streaming.CloudGamingManager(
+            accounts_root=self.accounts_root,
+            cache_dir=os.path.join(self.caches_root, "streaming"),
+            allow_private=allow_private,
+        )
         self._lan_drop_server = None
         self._lan_drop_lock = threading.Lock()
         self._pending_jobs = {}  # gid -> stdin job payload (kept in RAM only, never in game.json)
@@ -794,6 +828,10 @@ class Library:
             item_id = src.get("item_id") or src.get("slug") or src.get("cart_id")
             if item_id:
                 return self.cmd_catalog_add({"catalog": src["kind"], "item_id": item_id}, reply=reply)
+        if src.get("kind") == "gog" and src.get("product_id"):
+            return self.cmd_gog_add({"product_id": src["product_id"]}, reply=reply)
+        if src.get("kind") in ("chiaki", "cloud") or src.get("stream_only"):
+            return {"ok": False, "error": "stream_only", "detail": "Streamed tiles do not require downloading."}
         if src.get("kind") == "lan_drop":
             return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
         r = self.start_download(gid)
@@ -1238,6 +1276,10 @@ class Library:
         self.write_profiles()
         self.itch_auth.invalidate_profile(pid)
         self.itch_accounts.delete(pid)
+        self.ra_accounts.delete(pid)
+        self.gog_client.sign_out(pid)
+        for prov in ("xcloud", "gfn"):
+            self.cloud.sign_out(pid, prov)
         if removed:
             self.writer.dirty(self.saves_root)
             self.writer.after(lambda: None)  # profiles.json and the rename durable first
@@ -2677,6 +2719,1205 @@ class Library:
             "drops": [],
         }
 
+    # ── Wave 3 & Wave 4: RetroAchievements, GOG & Streaming (milestone 024) ──
+
+    # ── RetroAchievements ──
+    def cmd_ra_status(self, msg):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        st = self.ra_client.status(pid)
+        return {"ok": True, **st}
+
+    def cmd_ra_login(self, msg, reply=None):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        username = msg.get("username")
+        token = msg.get("token")
+        password = msg.get("password")
+
+        def work():
+            try:
+                if token is not None and str(token).strip():
+                    st = self.ra_client.login(pid, username, token=str(token).strip())
+                elif password is not None and str(password):
+                    st = self.ra_client.login(pid, username, str(password))
+                else:
+                    res = {
+                        "ok": False,
+                        "error": "bad_credentials",
+                        "detail": "RetroAchievements password or token is required",
+                    }
+                    if reply:
+                        reply(res)
+                    return res
+                self.sup.events.write("ra_login", profile=pid, username=st["username"])
+                res = {
+                    "ok": True,
+                    "linked": True,
+                    "username": st["username"],
+                    "profile": pid,
+                }
+            except retroachievements.RetroAchievementsError as e:
+                res = {"ok": False, "error": e.code, "detail": retroachievements.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = retroachievements.redact(str(e))
+                self.sup.events.write("ra_cmd_failed", cmd="ra_login", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="ra-login").start()
+        return None
+
+    def cmd_ra_sign_out(self, msg):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        self.ra_client.sign_out(pid)
+        self.sup.events.write("ra_sign_out", profile=pid)
+        return {"ok": True, "linked": False, "profile": pid, "username": None}
+
+    def _resolve_ra_game_id(self, gid, pid, *, force=False):
+        with self.sup.lock:
+            rec = self.games.get(gid)
+            if not rec:
+                return None, None
+            runtime = rec.get("runtime")
+            adapter = rec.get("adapter")
+            state = rec.get("state")
+            prog_path = ((rec.get("validation") or {}).get("program") or {}).get("path")
+            root_dir = self.cart(gid)
+
+        if runtime != "couchmix-libretro" or state != "installed":
+            return None, None
+
+        if not force:
+            bound = self.ra_client._lookup_bound_game(pid, gid)
+            if bound is not None:
+                return bound, None
+
+        if not prog_path:
+            try:
+                with open(os.path.join(root_dir, "manifest.json"), "r", encoding="utf-8") as f:
+                    man_raw = json.load(f)
+                prog_path = man_raw.get("payload")
+                if not adapter:
+                    adapter = man_raw.get("adapter")
+            except (OSError, ValueError):
+                return None, None
+
+        if not isinstance(prog_path, str) or not mf.path_inside(prog_path) or not adapter:
+            return None, None
+
+        full_path = os.path.join(root_dir, *prog_path.split("/"))
+        if os.path.islink(full_path) or not os.path.isfile(full_path):
+            return None, None
+
+        rom_hash = retroachievements.hash_rom_for_ra(full_path, adapter)
+        if not rom_hash:
+            return None, None
+
+        ra_gid = self.ra_client.identify_game(rom_hash, force=force)
+        if ra_gid is not None:
+            self.ra_client.bind_game(pid, gid, ra_gid)
+        return ra_gid, rom_hash
+
+    def cmd_ra_game_progress(self, msg, reply=None):
+        gid = msg.get("id")
+        pid = msg.get("profile") or self.active
+        force = bool(msg.get("force"))
+        explicit_ra_id = msg.get("ra_game_id")
+        if not self.profile(pid):
+            return self.no_such_profile()
+        if not isinstance(gid, str) or gid not in self.games:
+            return {"ok": False, "error": "no_such_game", "detail": "No such game"}
+
+        def work():
+            try:
+                ra_gid = None
+                if explicit_ra_id is not None:
+                    try:
+                        cand = int(explicit_ra_id)
+                        if cand > 0:
+                            ra_gid = cand
+                            self.ra_client.bind_game(pid, gid, ra_gid)
+                    except (TypeError, ValueError):
+                        pass
+                if ra_gid is None:
+                    ra_gid, _ = self._resolve_ra_game_id(gid, pid, force=force)
+                if ra_gid is None:
+                    res = {
+                        "ok": True,
+                        "id": gid,
+                        "ra_game_id": None,
+                        "unlocked_count": 0,
+                        "total_count": 0,
+                        "unlocked_points": 0,
+                        "total_points": 0,
+                        "achievements": [],
+                    }
+                elif self.ra_accounts.load(pid) is None:
+                    res = {
+                        "ok": True,
+                        "id": gid,
+                        "linked": False,
+                        "ra_game_id": ra_gid,
+                        "unlocked_count": 0,
+                        "total_count": 0,
+                        "unlocked_points": 0,
+                        "total_points": 0,
+                        "achievements": [],
+                    }
+                else:
+                    if force:
+                        try:
+                            self.ra_client.fetch_game_data(pid, ra_gid, force=True)
+                        except retroachievements.RetroAchievementsError as e:
+                            if e.code != "network_error":
+                                raise
+                    prog = self.ra_client.get_profile_progress(pid, gid, ra_game_id=ra_gid)
+                    res = {"ok": True, "id": gid, **prog}
+            except retroachievements.RetroAchievementsError as e:
+                res = {"ok": False, "error": e.code, "detail": retroachievements.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = retroachievements.redact(str(e))
+                self.sup.events.write("ra_cmd_failed", cmd="ra_game_progress", id=gid, error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="ra-progress").start()
+        return None
+
+    def evaluate_ra_snapshot(self, gid, mem_bytes, profile_id=None, *, hardcore=False, ra_game_id=None):
+        """Evaluate RAM bytes against locked RetroAchievements for gid and broadcast
+        `achievement_unlocked` events to launcher clients for each newly unlocked achievement."""
+        pid = profile_id or self.active
+        if not self.profile(pid):
+            return []
+        if self.ra_accounts.load(pid) is None:
+            return []
+        ragid = int(ra_game_id) if ra_game_id is not None else self.ra_client._lookup_bound_game(pid, gid)
+        if ragid is None:
+            ragid, _ = self._resolve_ra_game_id(gid, pid)
+        if ragid is None:
+            return []
+        events = self.ra_client.evaluate_ram_snapshot(pid, gid, ragid, mem_bytes, hardcore=hardcore)
+        out = []
+        for ev in events:
+            ach = ev.get("achievement") or {}
+            bcast = {
+                "event": "achievement_unlocked",
+                "profile": pid,
+                "game_id": str(gid),
+                "achievement": {
+                    "id": ach.get("id"),
+                    "title": ach.get("title"),
+                    "description": ach.get("description"),
+                    "points": ach.get("points"),
+                    "badge_url": ach.get("badge_url"),
+                    "hardcore": bool(ach.get("hardcore", hardcore)),
+                },
+            }
+            self.sup.events.write(
+                "achievement_unlocked",
+                profile=pid,
+                game_id=str(gid),
+                ra_game_id=ragid,
+                achievement_id=bcast["achievement"]["id"],
+                title=bcast["achievement"]["title"],
+                points=bcast["achievement"]["points"],
+                queued=bool(ev.get("queued")),
+            )
+            self.sup.broadcast(bcast)
+            out.append(bcast)
+        return out
+
+    # ── GOG Curated Native Recipes ──
+    def cmd_gog_status(self, msg):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        st = self.gog_client.status(pid)
+        return {"ok": True, **st}
+
+    def cmd_gog_auth_start(self, msg, reply=None):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        code = msg.get("code")
+        state = msg.get("state")
+        redirect_uri = msg.get("redirect_uri")
+
+        def work():
+            try:
+                if code is not None and str(code).strip():
+                    st = self.gog_client.complete_auth(pid, str(code).strip(), state=state)
+                    self.sup.events.write("gog_auth_linked", profile=pid, username=st.get("username"))
+                    self.sup.broadcast({
+                        "event": "gog_auth",
+                        "state": "linked",
+                        "profile": pid,
+                        "username": st.get("username"),
+                    })
+                    res = {"ok": True, **st}
+                else:
+                    auth = self.gog_client.start_auth(pid, redirect_uri=redirect_uri)
+                    self.sup.events.write("gog_auth_started", profile=pid)
+                    self.sup.broadcast({
+                        "event": "gog_auth",
+                        "state": "pending",
+                        "profile": pid,
+                        "auth_url": auth["auth_url"],
+                    })
+                    res = {"ok": True, "auth": auth, **auth}
+            except gog.GogError as e:
+                res = {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = gog.redact(str(e))
+                self.sup.events.write("gog_cmd_failed", cmd="gog_auth_start", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="gog-auth").start()
+        return None
+
+    def cmd_gog_auth_cancel(self, msg):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        res = self.gog_client.cancel_auth(pid)
+        self.sup.broadcast({"event": "gog_auth", "state": "cancelled", "profile": pid})
+        return {"ok": True, "profile": pid, "cancelled": bool(res.get("cancelled", False))}
+
+    def cmd_gog_sign_out(self, msg):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        self.gog_client.sign_out(pid)
+        self.sup.events.write("gog_sign_out", profile=pid)
+        self.sup.broadcast({"event": "gog_auth", "state": "signed_out", "profile": pid})
+        return {"ok": True, "linked": False, "profile": pid, "username": None}
+
+    def cmd_gog_library(self, msg, reply=None):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        force = bool(msg.get("force"))
+
+        def work():
+            try:
+                linked = self.gog_accounts.load(pid) is not None
+                raw_games = self.gog_client.list_ready_games(pid, force=force)
+                with self.sup.lock:
+                    snap = {gid: dict(r) for gid, r in self.games.items()}
+                games_out = []
+                for g in raw_games:
+                    out = dict(g)
+                    rec = snap.get(out["id"])
+                    if rec is not None:
+                        out["installed"] = rec.get("state") == "installed"
+                        out["state"] = rec.get("state")
+                        out["game_id"] = rec["id"]
+                    else:
+                        out["installed"] = False
+                        out["state"] = None
+                        out["game_id"] = None
+                    if out.get("recipe_kind") == "portmaster_bridge" and out.get("target_port_slug"):
+                        pm_gid = urls.game_id(f"portmaster://{out['target_port_slug']}")
+                        pm_rec = snap.get(pm_gid)
+                        if pm_rec is not None:
+                            out["bridge_target_id"] = pm_gid
+                            out["bridge_target_state"] = pm_rec.get("state")
+                            if not out["game_id"]:
+                                out["game_id"] = pm_gid
+                                out["state"] = pm_rec.get("state")
+                                out["installed"] = pm_rec.get("state") == "installed"
+                    games_out.append(out)
+                res = {"ok": True, "profile": pid, "linked": linked, "games": games_out}
+            except gog.GogError as e:
+                res = {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = gog.redact(str(e))
+                self.sup.events.write("gog_cmd_failed", cmd="gog_library", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="gog-library").start()
+        return None
+
+    def _download_gog_bridge_archive(self, dl_url, dest_path, *, token=None, max_bytes=None):
+        norm_url = urls.normalize(dl_url)
+        headers = {"User-Agent": gog.USER_AGENT, "Accept": "*/*"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(norm_url, headers=headers, method="GET")
+        opener = fetch.build_opener([], allow_private=self.gog_client.allow_private)
+        cap = max_bytes or mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"]
+        written = 0
+        try:
+            with opener.open(req, timeout=self.gog_client.timeout) as resp, open(dest_path, "wb") as out:
+                while True:
+                    chunk = resp.read(fetch.CHUNK)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > cap:
+                        raise gog.GogError("archive_too_large", "GOG bridge download exceeds size cap")
+                    out.write(chunk)
+                out.flush()
+                os.fsync(out.fileno())
+        except gog.GogError:
+            unlink(dest_path)
+            raise
+        except (urllib.error.URLError, OSError, http.client.HTTPException, fetch.Fail) as e:
+            unlink(dest_path)
+            raise gog.GogError("download_failed", gog.redact(f"GOG download failed ({e})")) from None
+
+    def _bridge_gog_to_portmaster(self, pm_gid, prod_id, recipe, archive_path):
+        with self.sup.lock:
+            pm_rec = self.games.get(pm_gid)
+            if not pm_rec:
+                return {"ok": False, "error": "no_such_game", "detail": "PortMaster target game not found"}
+            if self.sup.running_game_id() == pm_gid:
+                return {"ok": False, "error": "running", "detail": "quit the game first"}
+            if pm_rec.get("runtime") != "couchmix-portmaster":
+                return {"ok": False, "error": "not_portmaster", "detail": "Target game is not a PortMaster port."}
+            src = pm_rec.get("source") if isinstance(pm_rec.get("source"), dict) else {}
+            payload_dir = os.path.join(self.cart(pm_gid), "payload")
+            if os.path.islink(self.cart(pm_gid)) or os.path.islink(payload_dir) or not os.path.isdir(payload_dir):
+                return {"ok": False, "error": "not_installed", "detail": "Install the PortMaster wrapper first."}
+            pm_req = list(src.get("required_files") or pm_rec.get("byod_missing") or [])
+            rec_req = list(recipe.get("required_files") or [])
+            required_files = list(dict.fromkeys([*pm_req, *rec_req]))
+
+        if os.path.islink(archive_path) or not os.path.isfile(archive_path):
+            return {"ok": False, "error": "bad_path", "detail": "refused missing or symlink GOG archive"}
+
+        max_cap = mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"]
+        existing_bytes = du(payload_dir)
+        remaining_cap = max(0, max_cap - existing_bytes)
+
+        # Refuse overwriting protected PortMaster launcher scripts (.sh / port.json)
+        req_fold = {str(r).replace("\\", "/").lstrip("/").casefold() for r in required_files if isinstance(r, str)}
+        if zipfile.is_zipfile(archive_path):
+            try:
+                with zipfile.ZipFile(archive_path, "r") as z:
+                    for info in z.infolist():
+                        if info.filename.endswith("/"):
+                            continue
+                        base = os.path.basename(info.filename).casefold()
+                        norm = info.filename.replace("\\", "/").lstrip("/").casefold()
+                        if (base.endswith(".sh") or base == "port.json") and norm not in req_fold:
+                            return {
+                                "ok": False,
+                                "error": "protected_file",
+                                "detail": f"refused overwriting protected port file: {info.filename!r}",
+                            }
+            except (zipfile.BadZipFile, OSError):
+                pass
+
+        try:
+            ext = gog.extract_gog_recipe_payload(archive_path, recipe, payload_dir, max_bytes=remaining_cap)
+        except gog.GogError as e:
+            return {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
+
+        fsync_dir(payload_dir)
+        check = portmaster.check_byod_assets(payload_dir, required_files)
+        with self.sup.lock:
+            pm_rec = self.games.get(pm_gid)
+            if pm_rec is None:
+                return {"ok": False, "error": "no_such_game"}
+            if check["ready"]:
+                pm_rec["state"] = "installed"
+                pm_rec["byod_missing"] = []
+            else:
+                pm_rec["state"] = "needs_data"
+                pm_rec["byod_missing"] = list(check["missing"])
+            if isinstance(pm_rec.get("source"), dict):
+                pm_rec["source"]["gog_product_id"] = int(prod_id)
+            state_now = pm_rec["state"]
+            self.write(pm_rec)
+            self.sup.events.write(
+                "gog_portmaster_bridged",
+                id=pm_gid,
+                product_id=int(prod_id),
+                state=state_now,
+                missing=check["missing"],
+            )
+            self.changed(pm_gid)
+
+        return {
+            "ok": True,
+            "id": pm_gid,
+            "product_id": int(prod_id),
+            "started": False,
+            "bridged_portmaster": True,
+            "state": state_now,
+            "ready": check["ready"],
+            "bridged_files": ext.get("bridged_files") or [],
+            "present_files": check["present"],
+            "missing_files": check["missing"],
+        }
+
+    def cmd_gog_add(self, msg, reply=None):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else {}
+        raw_pid = msg.get("product_id") if msg.get("product_id") is not None else game_hint.get("product_id")
+        try:
+            prod_id = int(raw_pid)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad_request", "detail": "product_id must be a number"}
+        target_game_id = msg.get("target_game_id")
+        archive_path = msg.get("archive_path")
+
+        def work():
+            try:
+                info = self.gog_client.get_download_info(pid, prod_id)
+                recipe = info["recipe"]
+                recipe_kind = recipe["recipe_kind"]
+                acct = self.gog_accounts.load(pid)
+                dl_url = info.get("download_url") or game_hint.get("download_url")
+
+                if recipe_kind == "portmaster_bridge":
+                    target_slug = recipe.get("target_port_slug")
+                    pm_gid = target_game_id or (urls.game_id(f"portmaster://{target_slug}") if target_slug else None)
+                    with self.sup.lock:
+                        pm_rec = self.games.get(pm_gid) if pm_gid else None
+                    if pm_rec is None:
+                        res = {
+                            "ok": False,
+                            "error": "portmaster_required",
+                            "detail": (
+                                f"Install the PortMaster wrapper for {recipe['title']} "
+                                f"({target_slug}) first before bridging GOG assets."
+                            ),
+                            "target_port_slug": target_slug,
+                            "bridged_portmaster": True,
+                        }
+                    else:
+                        temp_dl = None
+                        try:
+                            if isinstance(archive_path, str) and archive_path:
+                                local_arch = archive_path
+                            else:
+                                if not dl_url:
+                                    raise gog.GogError(
+                                        "no_download_url",
+                                        "No download URL available for this GOG game; link your GOG account first.",
+                                    )
+                                os.makedirs(self.downloads, exist_ok=True)
+                                temp_dl = os.path.join(
+                                    self.downloads,
+                                    f"gog-bridge-{prod_id}-{secrets.token_hex(4)}.zip",
+                                )
+                                self._download_gog_bridge_archive(
+                                    dl_url,
+                                    temp_dl,
+                                    token=acct["access_token"] if acct else None,
+                                )
+                                local_arch = temp_dl
+                            res = self._bridge_gog_to_portmaster(pm_gid, prod_id, recipe, local_arch)
+                        finally:
+                            if temp_dl:
+                                unlink(temp_dl)
+                else:
+                    if not dl_url:
+                        raise gog.GogError(
+                            "no_download_url",
+                            "No download URL available for this GOG game; link your GOG account first.",
+                        )
+                    try:
+                        norm_dl = urls.normalize(dl_url)
+                    except urls.BadURL as e:
+                        raise gog.GogError("bad_url", e.detail) from None
+
+                    ident = f"gog://{prod_id}"
+                    gid = urls.game_id(ident)
+                    cpath = self._existing_catalog_cover("gog", str(prod_id))
+                    cover_url = recipe.get("cover_url")
+                    if not cpath and isinstance(cover_url, str) and cover_url.startswith(("http://", "https://")):
+                        host = (urllib.parse.urlsplit(cover_url).hostname or "").lower()
+                        if not self.gog_client.allow_private or host in ("127.0.0.1", "::1"):
+                            try:
+                                cpath = self._fetch_catalog_cover("gog", str(prod_id), cover_url)
+                            except Exception:  # noqa: BLE001
+                                cpath = None
+
+                    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    source = {
+                        "kind": "gog",
+                        "product_id": prod_id,
+                        "slug": recipe["slug"],
+                        "recipe_kind": recipe_kind,
+                        "target_port_slug": recipe.get("target_port_slug"),
+                        "page_url": str(recipe.get("page_url") or ""),
+                        "adapter": recipe["adapter"],
+                        "runtime": recipe["runtime"],
+                        "filename": str(info.get("filename") or f"{recipe['slug']}.zip"),
+                        "updated_at": now_iso,
+                    }
+                    headers = {"Authorization": f"Bearer {acct['access_token']}"} if acct else {}
+                    job = {
+                        "identity_url": ident,
+                        "download_url": norm_dl,
+                        "headers": headers,
+                        "wrap": True,
+                        "source": source,
+                        "game_meta": {
+                            "name": recipe["title"],
+                            "creator": recipe.get("creator"),
+                            "description": recipe.get("description"),
+                            "players": int(recipe.get("players") or 1),
+                        },
+                        "allow_web": False,
+                        "update": False,
+                    }
+                    pending_meta = {
+                        "url": source["page_url"] or ident,
+                        "name": urls.display_text(str(recipe["title"]), 100),
+                        "name_source": "gog",
+                        "creator": urls.display_text(str(recipe["creator"]), 100) if recipe.get("creator") else None,
+                        "description": urls.display_text(str(recipe["description"]), 1000) if recipe.get("description") else None,
+                        "cover_file": cpath or None,
+                    }
+                    with self.sup.lock:
+                        duplicate = gid in self.games
+                        if not duplicate:
+                            os.makedirs(self.dir(gid), exist_ok=True)
+                            self.writer.dirty(self.root)
+                            rec = self.new_record(source["page_url"] or ident, ident, gid)
+                            self.games[gid] = rec
+                            rec["source"] = source
+                            self._apply_catalog_meta(rec, pending_meta, ident)
+                            self.write(rec)
+                            self.sup.events.write("game_added", id=gid, url=ident, source="gog", product_id=prod_id)
+                            started = self.start_download(
+                                gid, job=job, allow_update=False, pending_source=source, pending_meta=pending_meta,
+                            )
+                            self.changed(gid)
+                        else:
+                            rec = self.games[gid]
+                            installed_now = rec["state"] == "installed" or self.installed_info(gid) is not None
+                            if installed_now:
+                                started = {"ok": False, "error": "already_installed"}
+                            else:
+                                rec["source"] = source
+                                self._apply_catalog_meta(rec, pending_meta, ident)
+                                self.write(rec)
+                                started = self.start_download(
+                                    gid, job=job, allow_update=False, pending_source=source, pending_meta=pending_meta,
+                                )
+                                self.changed(gid)
+                        res = {
+                            "ok": True,
+                            "id": gid,
+                            "product_id": prod_id,
+                            "duplicate": duplicate,
+                            "started": started.get("ok", False),
+                            "bridged_portmaster": False,
+                        }
+                        if not started.get("ok"):
+                            res["not_started"] = started.get("error")
+                            if "busy" in started:
+                                res["busy"] = started["busy"]
+            except gog.GogError as e:
+                res = {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = gog.redact(str(e))
+                self.sup.events.write("gog_cmd_failed", cmd="gog_add", product_id=prod_id, error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="gog-add").start()
+        return None
+
+    # ── Streaming Unification: PlayStation Remote Play (Chiaki) & Cloud Gaming ──
+    def _write_stream_cart_tree(
+        self,
+        gid,
+        ident,
+        manifest_obj,
+        payload_rel,
+        payload_bytes,
+        source_rec,
+        *,
+        payload_mode=0o644,
+        name_source="chiaki",
+        cover_file=None,
+    ):
+        """Atomically stage and commit a console-owned streaming cart tree (`couchmix-chiaki`
+        or `couchmix-cloud`) + `installed.json` and register it in `self.games` without creating
+        any local gameplay save directory."""
+        man = mf.Manifest(manifest_obj)
+        with self.sup.lock:
+            if self.sup.running_game_id() == gid:
+                raise streaming.StreamingError("running", "quit the active streaming session first")
+            os.makedirs(self.dir(gid), exist_ok=True)
+            self.writer.dirty(self.root)
+
+        root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
+        try:
+            payload_dir = os.path.join(root_part, "payload")
+            os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+            rel_parts = payload_rel.split("/")
+            if len(rel_parts) < 2 or rel_parts[0] != "payload" or not mf.path_inside(payload_rel):
+                raise streaming.StreamingError("bad_payload", f"invalid stream payload path: {payload_rel!r}")
+            payload_path = os.path.join(root_part, *rel_parts)
+            os.makedirs(os.path.dirname(payload_path), mode=0o755, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            pfd = os.open(payload_path, flags, payload_mode)
+            with os.fdopen(pfd, "wb") as pf:
+                pf.write(payload_bytes)
+                pf.flush()
+                os.fsync(pf.fileno())
+            os.chmod(payload_path, payload_mode)
+
+            mpath = os.path.join(root_part, "manifest.json")
+            with open(mpath, "w", encoding="utf-8") as mf_f:
+                json.dump(manifest_obj, mf_f, indent=1, sort_keys=True)
+                mf_f.write("\n")
+                mf_f.flush()
+                os.fsync(mf_f.fileno())
+            os.chmod(mpath, 0o644)
+            validate._fsync_path(payload_dir)
+            validate._fsync_path(root_part)
+
+            now = time.time()
+            sha = hashlib.sha256(payload_bytes).hexdigest()
+            page = validate.page_meta(manifest_obj, ident)
+            page["runtime"] = man.runtime
+            page["adapter"] = man.adapter
+            page["save_max"] = man.save_max
+            page["endpoints"] = []
+            page["network_policy_hash"] = man.network_policy_hash
+            val_res = {
+                "ok": True,
+                "reason": None,
+                "detail": None,
+                "size": len(payload_bytes),
+                "full": True,
+                "took_s": 0.0,
+                "manifest": manifest_obj,
+                "meta": page,
+                "program": {
+                    "exec": man.exec,
+                    "path": man.payload,
+                    "bytes": len(payload_bytes),
+                    "compressed_bytes": len(payload_bytes),
+                    "runtime": man.runtime,
+                    "adapter": man.adapter,
+                },
+                "save_max": man.save_max,
+                "runtime": man.runtime,
+                "files": 2,
+                "unpacked_total": len(payload_bytes),
+            }
+            installed_payload = {
+                "version": 1,
+                "url": ident,
+                "size": len(payload_bytes),
+                "sha256": sha,
+                "etag": None,
+                "last_modified": None,
+                "final_url": None,
+                "redirects": [],
+                "insecure": False,
+                "installed_at": now,
+                "source": source_rec,
+                "validation": val_res,
+            }
+            inst_new = self.installed_path(gid) + ".new"
+            fetch.write_json_atomic(inst_new, installed_payload, sync=True)
+            root_dest = self.cart(gid)
+            old_backup = None
+            if os.path.lexists(root_dest):
+                old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
+                os.rename(root_dest, old_backup)
+            os.rename(root_part, root_dest)
+            fsync_dir(self.dir(gid))
+            os.replace(inst_new, self.installed_path(gid))
+            fsync_dir(self.dir(gid))
+            if old_backup and os.path.lexists(old_backup):
+                shutil.rmtree(old_backup, ignore_errors=True)
+        except BaseException:
+            if os.path.lexists(root_part):
+                shutil.rmtree(root_part, ignore_errors=True)
+            raise
+
+        with self.sup.lock:
+            rec = self.games.get(gid)
+            if rec is None:
+                rec = self.new_record(ident, ident, gid)
+                self.games[gid] = rec
+            self.apply_validation(rec, val_res)
+            rec["name"] = manifest_obj["name"]
+            rec["name_source"] = name_source
+            if cover_file:
+                rec["cover_file"] = cover_file
+            rec.update(
+                state="installed",
+                source=source_rec,
+                size=len(payload_bytes),
+                sha256=sha,
+                installed_at=now,
+                error=None,
+                unplayable=None,
+                partial=None,
+                byod_missing=[],
+            )
+            self.write(rec)
+            self.changed(gid)
+        return rec
+
+    def cmd_streaming_status(self, msg):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        consoles = self.chiaki.list_hosts()
+        cloud_accounts = self.cloud.status(pid)
+        return {
+            "ok": True,
+            "profile": pid,
+            "consoles": consoles,
+            "cloud_accounts": cloud_accounts,
+        }
+
+    def cmd_chiaki_discover(self, msg, reply=None):
+        timeout_s = msg.get("timeout_s", 1.5)
+
+        def work():
+            try:
+                discovered = self.chiaki.discover(timeout_s=timeout_s)
+                res = {"ok": True, "discovered": discovered}
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = streaming.redact(str(e))
+                self.sup.events.write("streaming_cmd_failed", cmd="chiaki_discover", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="chiaki-discover").start()
+        return None
+
+    def cmd_chiaki_pair(self, msg, reply=None):
+        host_ip = msg.get("host_ip")
+        host_type = msg.get("host_type")
+        pin = msg.get("pin")
+        psn_account_id = msg.get("psn_account_id")
+        host_name = msg.get("host_name")
+        mac = msg.get("mac")
+        host_id = msg.get("host_id")
+
+        def work():
+            try:
+                host = self.chiaki.pair_host(
+                    host_ip,
+                    host_type,
+                    pin,
+                    psn_account_id,
+                    host_name=host_name,
+                    mac=mac,
+                    host_id=host_id,
+                )
+                self.sup.events.write(
+                    "chiaki_paired",
+                    host_id=host["host_id"],
+                    host_type=host["host_type"],
+                    host_name=host["host_name"],
+                )
+                self.sup.broadcast({
+                    "event": "streaming_changed",
+                    "kind": "chiaki",
+                    "host_id": host["host_id"],
+                })
+                res = {"ok": True, "host": host}
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = streaming.redact(str(e))
+                self.sup.events.write("streaming_cmd_failed", cmd="chiaki_pair", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="chiaki-pair").start()
+        return None
+
+    def cmd_chiaki_unpair(self, msg):
+        host_id = msg.get("host_id")
+        try:
+            removed = self.chiaki.remove_host(host_id)
+        except streaming.StreamingError as e:
+            return {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+        if not removed:
+            return {"ok": False, "error": "host_not_found", "detail": f"unknown PlayStation host: {host_id!r}"}
+
+        # Scrub revoked pairing descriptor from any pinned tile for this host while leaving tile removable.
+        for gid, rec in list(self.games.items()):
+            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            if src.get("kind") == "chiaki" and src.get("host_id") == host_id:
+                if self.sup.running_game_id() != gid:
+                    self.remove_tree(gid)
+                rec.update(
+                    state="not_installed",
+                    installed_at=None,
+                    error={
+                        "kind": "host_unpaired",
+                        "retryable": False,
+                        "detail": "PlayStation console was unpaired",
+                    },
+                )
+                self.write(rec)
+                self.changed(gid)
+
+        self.sup.events.write("chiaki_unpaired", host_id=host_id)
+        self.sup.broadcast({"event": "streaming_changed", "kind": "chiaki", "host_id": host_id})
+        return {"ok": True, "host_id": host_id, "removed": True}
+
+    def cmd_chiaki_wake(self, msg, reply=None):
+        host_id = msg.get("host_id")
+
+        def work():
+            try:
+                sent = self.chiaki.wake_host(host_id)
+                self.sup.events.write("chiaki_wake", host_id=host_id, sent=bool(sent))
+                res = {"ok": True, "host_id": host_id, "sent": bool(sent)}
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = streaming.redact(str(e))
+                self.sup.events.write("streaming_cmd_failed", cmd="chiaki_wake", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="chiaki-wake").start()
+        return None
+
+    def cmd_chiaki_pin(self, msg, reply=None):
+        host_id = msg.get("host_id")
+        preset = msg.get("preset") or "1080p60"
+
+        def work():
+            try:
+                desc = self.chiaki.build_stream_descriptor(host_id, preset=preset)
+                tile = self.chiaki.make_home_tile_metadata(host_id, preset=preset)
+                manifest_obj = {
+                    "couchmix": mf.FORMAT,
+                    "name": tile["title"],
+                    "creator": tile["creator"],
+                    "description": tile["description"],
+                    "runtime": "couchmix-chiaki",
+                    "adapter": "chiaki-ps",
+                    "payload": "payload/stream.json",
+                    "save": {"max_bytes": 0},
+                    "players": 1,
+                    "net": {"endpoints": []},
+                }
+                payload_bytes = (json.dumps(desc, indent=1, sort_keys=True) + "\n").encode("utf-8")
+                self._write_stream_cart_tree(
+                    tile["id"],
+                    tile["canonical_id"],
+                    manifest_obj,
+                    "payload/stream.json",
+                    payload_bytes,
+                    tile["source"],
+                    payload_mode=0o600,
+                    name_source="chiaki",
+                )
+                self.sup.events.write(
+                    "chiaki_pinned",
+                    id=tile["id"],
+                    host_id=tile["source"]["host_id"],
+                    preset=preset,
+                )
+                res = {
+                    "ok": True,
+                    "id": tile["id"],
+                    "host_id": tile["source"]["host_id"],
+                    "canonical_id": tile["canonical_id"],
+                }
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = streaming.redact(str(e))
+                self.sup.events.write("streaming_cmd_failed", cmd="chiaki_pin", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="chiaki-pin").start()
+        return None
+
+    def cmd_cloud_auth_start(self, msg, reply=None):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        provider = msg.get("provider")
+        token = msg.get("token")
+        username = msg.get("username")
+        refresh_token = msg.get("refresh_token")
+        session_token = msg.get("session_token")
+
+        def work():
+            try:
+                if token is not None and str(token).strip():
+                    st = self.cloud.complete_auth(
+                        pid,
+                        provider,
+                        username or "Cloud Player",
+                        str(token).strip(),
+                        refresh_token=refresh_token,
+                        session_token=session_token,
+                    )
+                    self.sup.events.write(
+                        "cloud_auth_linked",
+                        profile=pid,
+                        provider=st["provider"],
+                        username=st["username"],
+                    )
+                    self.sup.broadcast({
+                        "event": "cloud_auth",
+                        "state": "linked",
+                        "profile": pid,
+                        "provider": st["provider"],
+                        "username": st["username"],
+                    })
+                    res = {"ok": True, **st}
+                else:
+                    auth = self.cloud.start_auth(pid, provider)
+                    pub_auth = {
+                        "provider": auth["provider"],
+                        "profile": auth["profile"],
+                        "state": auth["state"],
+                        "verification_uri": auth["verification_uri"],
+                        "qr_url": auth["qr_url"],
+                        "user_code": auth["user_code"],
+                        "expires_in": auth["expires_in"],
+                    }
+                    self.sup.events.write("cloud_auth_started", profile=pid, provider=pub_auth["provider"])
+                    self.sup.broadcast({"event": "cloud_auth", **pub_auth})
+                    res = {"ok": True, "auth": pub_auth, **pub_auth}
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = streaming.redact(str(e))
+                self.sup.events.write("streaming_cmd_failed", cmd="cloud_auth_start", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="cloud-auth").start()
+        return None
+
+    def cmd_cloud_auth_cancel(self, msg):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        try:
+            res = self.cloud.cancel_auth(pid, msg.get("provider"))
+        except streaming.StreamingError as e:
+            return {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+        self.sup.broadcast({
+            "event": "cloud_auth",
+            "state": "cancelled",
+            "profile": pid,
+            "provider": res["provider"],
+        })
+        return {"ok": True, **res}
+
+    def cmd_cloud_sign_out(self, msg):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        try:
+            res = self.cloud.sign_out(pid, msg.get("provider"))
+        except streaming.StreamingError as e:
+            return {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+        self.sup.events.write("cloud_sign_out", profile=pid, provider=res["provider"])
+        self.sup.broadcast({
+            "event": "cloud_auth",
+            "state": "signed_out",
+            "profile": pid,
+            "provider": res["provider"],
+        })
+        return {"ok": True, **res}
+
+    def cmd_cloud_catalog(self, msg, reply=None):
+        pid = msg.get("profile") or self.active
+        if not self.profile(pid):
+            return self.no_such_profile()
+        provider = msg.get("provider")
+        force = bool(msg.get("force"))
+
+        def work():
+            try:
+                prov = streaming._validate_provider(provider)
+                raw_games = self.cloud.list_games(prov, force=force)
+                cloud_st = self.cloud.status(pid)
+                linked = bool((cloud_st.get(prov) or {}).get("linked"))
+                with self.sup.lock:
+                    snap = {gid: dict(r) for gid, r in self.games.items()}
+                games_out = []
+                for g in raw_games:
+                    out = dict(g)
+                    rec = snap.get(out["id"])
+                    if rec is not None:
+                        out["pinned"] = rec.get("state") == "installed"
+                        out["installed"] = rec.get("state") == "installed"
+                        out["state"] = rec.get("state")
+                        out["library_id"] = rec["id"]
+                    else:
+                        out["pinned"] = False
+                        out["installed"] = False
+                        out["state"] = None
+                        out["library_id"] = None
+                    games_out.append(out)
+                res = {"ok": True, "provider": prov, "linked": linked, "games": games_out}
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = streaming.redact(str(e))
+                self.sup.events.write("streaming_cmd_failed", cmd="cloud_catalog", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="cloud-catalog").start()
+        return None
+
+    def cmd_cloud_pin(self, msg, reply=None):
+        provider = msg.get("provider")
+        game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else None
+        game_id = msg.get("game_id") or (game_hint.get("game_id") if game_hint else None)
+        preset = msg.get("preset") or "1080p60"
+
+        def work():
+            try:
+                tile = self.cloud.make_home_tile_metadata(provider, game_id, game_hint=game_hint, preset=preset)
+                desc = self.cloud.build_stream_descriptor(
+                    provider,
+                    game_id,
+                    preset=preset,
+                    launch_url=tile["source"]["launch_url"],
+                )
+                players = (game_hint or {}).get("players")
+                if not isinstance(players, int) or isinstance(players, bool) or not (1 <= players <= 8):
+                    cat_game = self.cloud.get_game(tile["source"]["provider"], tile["source"]["game_id"])
+                    players = int(cat_game.get("players") or 1) if cat_game else 1
+                manifest_obj = {
+                    "couchmix": mf.FORMAT,
+                    "name": tile["title"],
+                    "creator": tile["creator"],
+                    "description": tile["description"],
+                    "runtime": "couchmix-cloud",
+                    "adapter": tile["adapter"],
+                    "payload": "payload/cloud.json",
+                    "players": players,
+                    "net": {"endpoints": []},
+                }
+                cpath = self._existing_catalog_cover(
+                    f"cloud-{tile['source']['provider']}",
+                    tile["source"]["game_id"],
+                )
+                cover_url = tile.get("cover_url")
+                if not cpath and isinstance(cover_url, str) and cover_url.startswith(("http://", "https://")):
+                    host = (urllib.parse.urlsplit(cover_url).hostname or "").lower()
+                    if not self.cloud.allow_private or host in ("127.0.0.1", "::1"):
+                        try:
+                            cpath = self._fetch_catalog_cover(
+                                f"cloud-{tile['source']['provider']}",
+                                tile["source"]["game_id"],
+                                cover_url,
+                            )
+                        except Exception:  # noqa: BLE001
+                            cpath = None
+                payload_bytes = (json.dumps(desc, indent=1, sort_keys=True) + "\n").encode("utf-8")
+                self._write_stream_cart_tree(
+                    tile["id"],
+                    tile["canonical_id"],
+                    manifest_obj,
+                    "payload/cloud.json",
+                    payload_bytes,
+                    tile["source"],
+                    payload_mode=0o644,
+                    name_source="cloud",
+                    cover_file=cpath,
+                )
+                self.sup.events.write(
+                    "cloud_pinned",
+                    id=tile["id"],
+                    provider=tile["source"]["provider"],
+                    game_id=tile["source"]["game_id"],
+                    preset=preset,
+                )
+                res = {
+                    "ok": True,
+                    "id": tile["id"],
+                    "provider": tile["source"]["provider"],
+                    "game_id": tile["source"]["game_id"],
+                    "canonical_id": tile["canonical_id"],
+                }
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+            except Exception as e:  # noqa: BLE001
+                err_txt = streaming.redact(str(e))
+                self.sup.events.write("streaming_cmd_failed", cmd="cloud_pin", error=err_txt)
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="cloud-pin").start()
+        return None
+
     def close(self):
         self.closing = True
         self.stop_lan_drop()
@@ -3378,6 +4619,7 @@ class Library:
                 "itch-covers", "itch-meta.json",
                 "catalog-covers", "homebrew-hub-meta.json",
                 "tic80-surf-meta.json", "portmaster-meta.json",
+                "ra", "gog", "streaming",
             ):
                 continue
             if name == "lan-drop-staging":
