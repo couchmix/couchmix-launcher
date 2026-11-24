@@ -1440,6 +1440,7 @@ class Library:
                 uploads = []
                 best = None
                 classified = []
+                curated = self.itch_curation.get(igid)
                 if tok and purchase["can_download"]:
                     uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=force)
                     # Only the API's price or an ownership key authorizes reading upload bytes.
@@ -1447,14 +1448,14 @@ class Library:
                     if dkey is not None or fetched.get("min_price") == 0:
                         inspect = self.itch_client.archive_inspector(tok, dkey)
                     best, classified = itch.select_best_upload(
-                        uploads, game=game, allow_web=allow_web, curated=self.itch_curation.get(igid),
+                        uploads, game=game, allow_web=allow_web, curated=curated,
                         inspect_archive=inspect)
                 elif tok and not purchase["can_download"]:
                     # Paid & unowned: inspect metadata if visible, but never expose download permission
                     try:
                         uploads = self.itch_client.list_game_uploads(igid, token=tok, force=force)
                         best, classified = itch.select_best_upload(
-                            uploads, game=game, allow_web=allow_web, curated=self.itch_curation.get(igid))
+                            uploads, game=game, allow_web=allow_web, curated=curated)
                     except itch.ItchError:
                         pass
                 cpath = self._existing_itch_cover(igid)
@@ -1469,6 +1470,7 @@ class Library:
                     uploads=classified if tok else None,
                     installed_id=installed.get(igid),
                     cover_path=cpath,
+                    curated=curated,
                 ))
                 res = {"ok": True, "game": summary, "uploads": classified, "linked": bool(tok)}
             except itch.ItchError as e:
@@ -1563,10 +1565,12 @@ class Library:
         if upload_id is not None:
             chosen = next((c for c in classified if c["upload_id"] == int(upload_id) and c["playable"]), best)
         if version is not None or (chosen and chosen.get("requires_choice")):
-            match = itch.resolve_version(game, classified, version, update=update)
+            match = itch.resolve_version(game, classified, version, update=update, curated=curated)
             chosen = next(c for c in classified if c["upload_id"] == match["upload_id"])
             chosen = {**chosen, "adapter": match["adapter"]}
             version = {k: match[k] for k in ("upload_id", "adapter", "member") if k in match}
+        elif chosen and chosen.get("inspection_pending"):
+            raise itch.ItchError("network_error", "Couldn't inspect this archive on itch.io. Try again.")
         if chosen is None:
             reason = next((c.get("reason") for c in classified if c.get("reason")), "Not supported on Couchmix.")
             raise itch.ItchError("unsupported_upload", reason)
@@ -1773,7 +1777,7 @@ class Library:
                         installed_uid = src.get("upload_id")
                         cand = next((c for c in classified if c["playable"] and c["upload_id"] == installed_uid), None)
                         if cand is None:
-                            if any(c["adapter"] == "zip-inspect" for c in classified):
+                            if any(c["playable"] and c["wrapped_zip"] and c["adapter"] != "web-html5" for c in classified):
                                 game = self.itch_client.get_game(igid, token=tok)
                                 if dkey is not None or game.get("min_price") == 0:
                                     best, _ = itch.select_best_upload(

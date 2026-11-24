@@ -27,9 +27,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 CONSOLE = os.path.dirname(TESTS_DIR)
-if CONSOLE not in sys.path:
-    sys.path.insert(0, CONSOLE)
+for _p in (CONSOLE, TESTS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from test_library_kit import cart as make_cmx  # noqa: E402
 from library import curation, fetch, itch, store, urls, validate  # noqa: E402
 from runner import manifest as mf  # noqa: E402
 
@@ -1312,6 +1314,297 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
         self.assertEqual(lib.installed_info(gba_gid)["sha256"], "b" * 64)
         self.assertFalse(os.path.exists(lib.installed_path(gba_gid) + ".new"))
         self.assertFalse(os.path.exists(os.path.join(lib.dir(gba_gid), ".root-old-999")))
+
+    def test_direct_and_zip_wrapped_cmx_uploads_install_cleanly(self):
+        cmx_bytes = make_cmx()
+        wrapped_cmx = _zip_bytes({"inner-game.cmx": cmx_bytes})
+        self.r2.blobs["direct-game.cmx"] = (cmx_bytes, '"cmx-direct-v1"')
+        self.r2.blobs["wrapped-game.cmx.zip"] = (wrapped_cmx, '"cmx-wrap-v1"')
+        self.r2.blobs["release-cmx.zip"] = (wrapped_cmx, '"cmx-generic-v1"')
+
+        cases = [
+            (201, 2101, "direct-game.cmx", "direct-game.cmx"),
+            (202, 2102, "wrapped-game.cmx.zip", "wrapped-game.cmx.zip"),
+            (203, 2103, "release-cmx.zip", "release-cmx.zip"),
+        ]
+        for game_id, upload_id, filename, blob_key in cases:
+            self.fake_itch.games[game_id] = {
+                "id": game_id, "title": f"CMX {game_id}", "url": f"https://dev.itch.io/cmx-{game_id}",
+                "short_text": "Native Couchmix cart", "min_price": 0,
+                "user": {"id": 20, "username": "cmxdev", "display_name": "CMX Dev"},
+            }
+            self.fake_itch.uploads[game_id] = [
+                {"id": upload_id, "filename": filename, "size": len(self.r2.blobs[blob_key][0]), "storage": "hosted"},
+            ]
+            self.fake_itch.upload_blob_key[upload_id] = blob_key
+
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+
+        for game_id, _upload_id, filename, _blob_key in cases:
+            with self.subTest(game_id=game_id, filename=filename):
+                res = lib.cmd_itch_add({"game_id": game_id})
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(res["started"], res)
+                deadline = time.monotonic() + 15.0
+                rec = None
+                while time.monotonic() < deadline:
+                    with sup.lock:
+                        if lib.dl is None and lib.games[res["id"]]["state"] != "downloading":
+                            rec = dict(lib.games[res["id"]])
+                            break
+                    time.sleep(0.05)
+                self.assertIsNotNone(rec)
+                self.assertEqual(rec["state"], "installed", rec)
+                self.assertEqual(rec["runtime"], "couchmix-1")
+                self.assertTrue(os.path.isfile(os.path.join(lib.cart(res["id"]), "bin", "game")))
+                self.assertIsNone(lib.check_installed(res["id"]))
+
+    def test_inspection_pending_ambiguous_zip_returns_retryable_network_error(self):
+        game_id = 204
+        ambig_zip = _zip_bytes({"one.nes": b"NES\x1a" + b"\x00" * 64, "two.nes": b"NES\x1a" + b"\x01" * 64})
+        self.r2.blobs["ambiguous.zip"] = (ambig_zip, '"ambig-v1"')
+        self.fake_itch.games[game_id] = {
+            "id": game_id, "title": "Ambiguous Pack", "url": "https://dev.itch.io/ambiguous-pack",
+            "short_text": "Two ROMs in one ZIP", "min_price": 0,
+            "user": {"id": 21, "username": "dev", "display_name": "Dev"},
+        }
+        self.fake_itch.uploads[game_id] = [
+            {"id": 2104, "filename": "ambiguous.zip", "size": len(ambig_zip), "storage": "hosted"},
+        ]
+        self.fake_itch.upload_blob_key[2104] = "ambiguous.zip"
+
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+
+        class _FailingOpener:
+            def open(self, *_a, **_kw):
+                raise OSError("temporary network outage")
+
+        # Simulate transient network failure during archive inspection only.
+        orig_opener = lib.itch_client._opener
+        real_inspector = lib.itch_client.archive_inspector
+
+        def failing_inspector(token, download_key_id=None):
+            inner = real_inspector(token, download_key_id)
+            def wrapped(item):
+                with patch.object(lib.itch_client, "_opener", return_value=_FailingOpener()):
+                    return inner(item)
+            return wrapped
+
+        with patch.object(lib.itch_client, "archive_inspector", side_effect=failing_inspector):
+            res = lib.cmd_itch_add({"game_id": game_id})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "network_error")
+        gid = urls.game_id(urls.itch_uri(game_id))
+        self.assertNotIn(gid, lib.games)
+
+        # Once connectivity returns, retry inspects cleanly and offers version selection instead of failing.
+        retry = lib.cmd_itch_add({"game_id": game_id})
+        self.assertFalse(retry["ok"])
+        self.assertEqual(retry["error"], "choose_version")
+        self.assertEqual([v["filename"] for v in retry["versions"]], ["one.nes", "two.nes"])
+        self.assertEqual(lib.itch_client._opener, orig_opener)
+
+    def test_archive_inspector_caches_refused_and_full_bad_zip_but_not_truncated_range(self):
+        # 1) Symlink-poisoned ZIP triggers validate.Refused and is cached as unsupported without re-fetching.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("game.nes", b"NES\x1a" + b"\x00" * 64)
+            zi = zipfile.ZipInfo("escape.txt")
+            zi.create_system = 3
+            zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+            z.writestr(zi, "/etc/passwd")
+        symlink_zip = buf.getvalue()
+        self.r2.blobs["symlink-rom.zip"] = (symlink_zip, '"sym-v1"')
+        self.fake_itch.upload_blob_key[2105] = "symlink-rom.zip"
+
+        client = itch.ItchClient(api_base=self.fake_itch.base, web_base=self.fake_itch.base,
+                                 allow_private=True, cache_path=os.path.join(self.tmp, "inspect-cache.json"))
+        upload = {"id": 2105, "filename": "symlink-rom.zip", "size": len(symlink_zip), "storage": "hosted"}
+        item = itch.classify_upload(upload, allow_web=True)
+        before = len(self.r2.seen_requests)
+        inspector = client.archive_inspector(self.fake_itch.valid_token, None)
+        first = inspector(item)
+        self.assertEqual(first, {"format": "unsupported", "members": [], "web": False})
+        after_first = len(self.r2.seen_requests)
+        self.assertEqual(after_first, before + 1)
+
+        second = client.archive_inspector(self.fake_itch.valid_token, None)(item)
+        self.assertEqual(second, {"format": "unsupported", "members": [], "web": False})
+        self.assertEqual(len(self.r2.seen_requests), after_first)
+
+        best, classified = itch.select_best_upload(
+            [upload], allow_web=True, inspect_archive=client.archive_inspector(self.fake_itch.valid_token, None))
+        self.assertIsNone(best)
+        self.assertFalse(classified[0]["playable"])
+        self.assertFalse(classified[0].get("inspection_pending"))
+        self.assertEqual(len(self.r2.seen_requests), after_first)
+
+        # 2) Non-ZIP response with HTTP 200 full body is cached as unsupported; truncated 206 returns uncached None.
+        class _FakeResp:
+            def __init__(self, status, body, headers=None):
+                self.status = status
+                self._body = body
+                self.headers = headers or {}
+
+            def read(self, n=-1):
+                return self._body if n < 0 else self._body[:n]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        calls = {"200": 0, "206": 0}
+        bad_200_item = itch.classify_upload({"id": 2106, "filename": "not-a-zip.zip", "size": 16}, allow_web=True)
+        trunc_206_item = itch.classify_upload({"id": 2107, "filename": "huge-cd.zip", "size": 300000}, allow_web=True)
+
+        class _Opener200:
+            def open(self, *_a, **_kw):
+                calls["200"] += 1
+                return _FakeResp(200, b"not actually a zip")
+
+        with patch.object(client, "_opener", return_value=_Opener200()):
+            self.assertEqual(client.archive_inspector(self.fake_itch.valid_token, None)(bad_200_item),
+                             {"format": "unsupported", "members": [], "web": False})
+            self.assertEqual(client.archive_inspector(self.fake_itch.valid_token, None)(bad_200_item),
+                             {"format": "unsupported", "members": [], "web": False})
+        self.assertEqual(calls["200"], 1)
+
+        total = 300000
+        limit = 128 * 1024
+        start = total - limit
+
+        class _OpenerTrunc206:
+            def open(self, *_a, **_kw):
+                calls["206"] += 1
+                return _FakeResp(206, b"X" * limit, {"Content-Range": f"bytes {start}-{total - 1}/{total}"})
+
+        with patch.object(client, "_opener", return_value=_OpenerTrunc206()):
+            self.assertIsNone(client.archive_inspector(self.fake_itch.valid_token, None)(trunc_206_item))
+            self.assertIsNone(client.archive_inspector(self.fake_itch.valid_token, None)(trunc_206_item))
+        self.assertEqual(calls["206"], 2)
+
+    def test_check_updates_inspects_replaced_system_named_wrapped_zip(self):
+        game_id = 208
+        v1_zip = _zip_bytes({"game.nes": b"NES\x1a" + b"\x00" * 64})
+        broken_v2_zip = _zip_bytes({"README.txt": b"Oops, no ROM inside!"})
+        good_v2_zip = _zip_bytes({"game_v2.nes": b"NES\x1a" + b"\x02" * 64})
+        self.r2.blobs["game-v1-nes.zip"] = (v1_zip, '"gn-v1"')
+        self.r2.blobs["game-nes.zip"] = (broken_v2_zip, '"gn-bad"')
+        self.r2.blobs["game-v2-nes.zip"] = (good_v2_zip, '"gn-v2"')
+
+        self.fake_itch.games[game_id] = {
+            "id": game_id, "title": "NES Quest", "url": "https://dev.itch.io/nes-quest",
+            "short_text": "NES homebrew", "min_price": 0,
+            "user": {"id": 22, "username": "nesdev", "display_name": "NES Dev"},
+        }
+        self.fake_itch.uploads[game_id] = [
+            {"id": 2108, "filename": "game-v1-nes.zip", "size": len(v1_zip), "storage": "hosted"},
+        ]
+        self.fake_itch.upload_blob_key[2108] = "game-v1-nes.zip"
+        self.fake_itch.upload_blob_key[2109] = "game-nes.zip"
+        self.fake_itch.upload_blob_key[2110] = "game-v2-nes.zip"
+
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+
+        res = lib.cmd_itch_add({"game_id": game_id})
+        self.assertTrue(res["ok"], res)
+        gid = res["id"]
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            with sup.lock:
+                if lib.dl is None and lib.games[gid]["state"] == "installed":
+                    break
+            time.sleep(0.05)
+        self.assertEqual(lib.games[gid]["state"], "installed")
+
+        # Replace installed upload with a system-named wrapped_zip (`game-nes.zip`) that lacks a ROM.
+        self.fake_itch.uploads[game_id] = [
+            {"id": 2109, "filename": "game-nes.zip", "size": len(broken_v2_zip), "storage": "hosted"},
+        ]
+        before_r2 = len(self.r2.seen_requests)
+        upd_bad = lib.cmd_itch_check_updates({"id": gid})
+        self.assertTrue(upd_bad["ok"], upd_bad)
+        self.assertEqual(upd_bad["updates"], [])
+        self.assertIsNone(lib.games[gid]["update_available"])
+        self.assertTrue(any("/game-nes.zip" in path for _, path, _ in self.r2.seen_requests[before_r2:]))
+
+        # Add a real playable system-named wrapped_zip alongside the broken one -> picks the real one.
+        self.fake_itch.uploads[game_id] = [
+            {"id": 2109, "filename": "game-nes.zip", "size": len(broken_v2_zip), "storage": "hosted"},
+            {"id": 2110, "filename": "game-v2-nes.zip", "size": len(good_v2_zip), "storage": "hosted"},
+        ]
+        upd_good = lib.cmd_itch_check_updates({"id": gid})
+        self.assertTrue(upd_good["ok"], upd_good)
+        self.assertEqual(len(upd_good["updates"]), 1)
+        self.assertEqual(upd_good["updates"][0]["upload_id"], 2110)
+
+    def test_curated_browser_version_option_clears_gamepad_warning(self):
+        game_id = 209
+        multi_zip = _zip_bytes({
+            "one.nes": b"NES\x1a" + b"\x00" * 32,
+            "two.nes": b"NES\x1a" + b"\x01" * 32,
+            "index.html": b"<!doctype html><html></html>",
+        })
+        self.r2.blobs["multi-curated.zip"] = (multi_zip, '"mc-v1"')
+        self.fake_itch.games[game_id] = {
+            "id": game_id, "title": "Curated Hybrid", "url": "https://dev.itch.io/curated-hybrid",
+            "short_text": "Plain archive without input metadata", "min_price": 0,
+            "user": {"id": 23, "username": "dev", "display_name": "Dev"},
+        }
+        self.fake_itch.uploads[game_id] = [
+            {"id": 2112, "filename": "multi-curated.zip", "size": len(multi_zip), "storage": "hosted"},
+        ]
+        self.fake_itch.upload_blob_key[2112] = "multi-curated.zip"
+
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+
+        # Without curation, browser option warns about gamepad support.
+        info_plain = lib.cmd_itch_game_info({"game_id": game_id})
+        self.assertEqual([v["filename"] for v in info_plain["game"]["versions"]],
+                         ["one.nes", "two.nes", "multi-curated.zip"])
+        self.assertTrue(info_plain["game"]["versions"][-1]["needs_gamepad_warning"])
+
+        # Non-matching adapter, non-matching filename, or unverified entry keeps the warning.
+        for non_match in (
+            {"adapter": "libretro-nes", "verified": True},
+            {"adapter": "web-html5", "upload_match": "other.zip", "verified": True},
+            {"adapter": "web-html5", "upload_match": "multi-curated.zip", "verified": False},
+        ):
+            opts = itch.version_options(info_plain["uploads"], curated=non_match)
+            self.assertTrue(opts[-1]["needs_gamepad_warning"], non_match)
+
+        # Direct standalone web-html5 upload also clears warning in version_options when curated matches.
+        web_classified = [itch.classify_upload({"id": 2111, "filename": "bundle.zip", "type": "html"}, allow_web=True)]
+        self.assertTrue(itch.version_options(web_classified)[0]["needs_gamepad_warning"])
+        self.assertFalse(itch.version_options(
+            web_classified, curated={"adapter": "web-html5", "upload_match": "bundle.zip", "verified": True}
+        )[0]["needs_gamepad_warning"])
+
+        # Matching verified web-html5 curation clears the warning on both game_info and choose_version prompt.
+        lib.itch_curation[game_id] = {
+            "itch_id": game_id, "adapter": "web-html5", "upload_match": "multi-curated.zip",
+            "keymap": "arrows-zx", "verified": True,
+        }
+        info_curated = lib.cmd_itch_game_info({"game_id": game_id})
+        self.assertEqual(info_curated["game"]["versions"][-1]["filename"], "multi-curated.zip")
+        self.assertFalse(info_curated["game"]["versions"][-1]["needs_gamepad_warning"])
+        prompt = lib.cmd_itch_add({"game_id": game_id})
+        self.assertEqual(prompt["error"], "choose_version")
+        self.assertFalse(prompt["versions"][-1]["needs_gamepad_warning"])
 
     @staticmethod
     def _capture_err(fn):

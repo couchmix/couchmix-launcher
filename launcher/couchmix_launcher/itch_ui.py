@@ -304,10 +304,14 @@ class ItchMixin:
 
     # ── QR Modal (Get on itch.io purchase poll + View on itch.io attribution) ──
     def open_itch_versions(self, title, versions, request):
-        self.itch_modal = {"kind": "versions", "title": title, "versions": versions,
-                           "index": 0, "request": request}
+        self.itch_modal_seq += 1
+        self.itch_modal = {"kind": "versions", "seq": self.itch_modal_seq, "title": title,
+                           "versions": versions, "index": 0, "request": request}
 
     def send_itch_version(self, request):
+        if request["cmd"] == "add":
+            self.send_add(**request)
+            return
         if request["cmd"] == "download":
             sent = self.send_game_cmd("download", request["id"], version=request["version"])
         else:
@@ -374,6 +378,8 @@ class ItchMixin:
         if action == "back":
             return self.close_itch_modal()
         if m["kind"] == "versions":
+            if not m["versions"]:
+                return
             if action in ("up", "down"):
                 m["index"] = max(0, min(len(m["versions"]) - 1, m["index"] + (1 if action == "down" else -1)))
             elif action == "confirm":
@@ -426,16 +432,24 @@ class ItchMixin:
                 if self.screen != "add" or not self.kb or self.kb.value() != self.add_url:
                     return True
                 request = {"cmd": "add", "url": self.add_url}
-            elif rt in ("update_game", "download"):
-                if rt == "update_game" and self.page != gid:
+            elif rt == "update_game":
+                if self.screen != "game" or self.page != gid:
+                    return True
+                request = {"cmd": rt, "id": gid}
+            elif rt == "download":
+                if self.screen not in ("home", "all", "game") or (self.screen == "game" and self.page != gid):
                     return True
                 request = {"cmd": rt, "id": gid}
             elif rt == "itch_add":
                 if self.screen != "game" or self.page != gid:
                     return True
                 request = {"cmd": rt, "game_id": msg["game_id"]}
+                if self.itch_preview and self.itch_preview.get("page_url"):
+                    request["page_url"] = self.itch_preview["page_url"]
             else:
                 return False
+            if self.confirm is not None:
+                return True
             self.open_itch_versions(msg.get("title"), msg["versions"], request)
             return True
         if ev == "itch_auth":

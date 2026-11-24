@@ -1365,11 +1365,17 @@ class Fetch:
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
-        # Bind itch.io installation to the selected upload's adapter: only an
-        # explicit couchmix-1 (.cmx) upload enters native cartridge validation,
-        # so an HTML5 archive containing a PWA manifest.json is never misrouted
-        # and bounded ZIP caps always run before ZipFile inspection.
-        if self.is_itch and self.source.get("adapter") != "couchmix-1":
+        # Bind itch.io installation to the selected upload's adapter: only a
+        # direct couchmix-1 (.cmx) upload enters native cartridge validation,
+        # while ZIP-wrapped .cmx and all other payloads go through
+        # _wrap_itch_payload() so an HTML5 archive containing a PWA
+        # manifest.json is never misrouted and bounded ZIP caps always run
+        # before ZipFile inspection.
+        direct_cmx = (
+            self.source.get("adapter") in ("cmx", "couchmix-1")
+            and str(self.source.get("filename") or "").lower().endswith(".cmx")
+        )
+        if self.is_itch and not direct_cmx:
             res = self._wrap_itch_payload(size, sha, hashed + size, to_check)
             finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
                    final_url=self._safe_url(self.final_url), redirects=self._safe_hops(),

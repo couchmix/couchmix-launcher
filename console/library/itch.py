@@ -482,7 +482,7 @@ def select_best_upload(uploads, game=None, *, allow_web=False, curated=None, ins
     return (playable[0] if playable else None), classified
 
 
-def version_options(uploads):
+def version_options(uploads, *, curated=None):
     """Choices for a picker, with the same stable identity used by the installer."""
     native, browser = [], []
     for upload in uploads:
@@ -494,9 +494,12 @@ def version_options(uploads):
             native.append({"upload_id": uid, "member": path, "adapter": ad, "label": mf.adapter_label(rt, ad),
                            "filename": path})
         if upload["adapter"] == "web-html5" or upload.get("has_browser"):
+            warn = upload["needs_gamepad_warning"] or upload.get("browser_warning", False)
+            if (isinstance(curated, dict) and curated.get("verified")
+                    and curation.entry_matches_upload(curated, adapter="web-html5", filename=upload["filename"])):
+                warn = False
             browser.append({"upload_id": uid, "adapter": "web-html5", "label": "Browser",
-                            "filename": upload["filename"], "needs_gamepad_warning":
-                            upload["needs_gamepad_warning"] or upload.get("browser_warning", False)})
+                            "filename": upload["filename"], "needs_gamepad_warning": warn})
         if not upload.get("members") and upload["adapter"] not in ("web-html5", "zip-inspect"):
             native.append({"upload_id": uid, "adapter": upload["adapter"], "label": upload["label"],
                            "filename": upload["filename"]})
@@ -511,8 +514,8 @@ def version_options(uploads):
     return native + browser
 
 
-def resolve_version(game, uploads, version, *, update):
-    options = version_options(uploads)
+def resolve_version(game, uploads, version, *, update, curated=None):
+    options = version_options(uploads, curated=curated)
     if isinstance(version, dict):
         same_file = [o for o in options if o["adapter"] == version.get("adapter")
                      and o.get("member") == version.get("member")]
@@ -1053,6 +1056,7 @@ class ItchClient:
                 "Authorization": f"Bearer {token}", "Range": f"bytes=-{limit}", "Accept-Encoding": "identity",
                 "User-Agent": USER_AGENT,
             })
+            full_body = False
             try:
                 with self._opener().open(req, timeout=min(remaining, 4)) as resp:
                     if resp.status == 206:
@@ -1064,6 +1068,7 @@ class ItchClient:
                     tail = resp.read(limit + 1)
                     if len(tail) > limit or (resp.status == 206 and len(tail) != span[1] - span[0] + 1):
                         return None
+                    full_body = resp.status == 200 or (resp.status == 206 and span[0] == 0)
                 # ZipFile locates the directory relative to the end; if it extends
                 # before this window, leave the upload at its metadata ranking.
                 with zipfile.ZipFile(io.BytesIO(tail)) as z:
@@ -1083,8 +1088,18 @@ class ItchClient:
                     fmt = "html"
                 else:
                     fmt = "unsupported"
-            except (OSError, http.client.HTTPException, ValueError, EOFError, zipfile.BadZipFile,
-                    NotImplementedError, validate.Refused, fetch_mod.Fail):
+            except validate.Refused:
+                result = {"format": "unsupported", "members": [], "web": False}
+                self.cache.put(key, result)
+                return result
+            except zipfile.BadZipFile:
+                if not full_body:
+                    return None
+                result = {"format": "unsupported", "members": [], "web": False}
+                self.cache.put(key, result)
+                return result
+            except (OSError, http.client.HTTPException, ValueError, EOFError,
+                    NotImplementedError, fetch_mod.Fail):
                 return None
             result = {"format": fmt, "members": members, "web": web}
             self.cache.put(key, result)
@@ -1126,7 +1141,8 @@ class ItchClient:
             return None
 
 
-def summarize_game(game, *, owned_key_id=None, best_upload=None, uploads=None, installed_id=None, cover_path=None):
+def summarize_game(game, *, owned_key_id=None, best_upload=None, uploads=None, installed_id=None, cover_path=None,
+                   curated=None):
     """Build a TV-friendly itch.io game summary dict for RPC & UI."""
     gid = int(game["id"])
     user = game.get("user") if isinstance(game.get("user"), dict) else {}
@@ -1156,7 +1172,7 @@ def summarize_game(game, *, owned_key_id=None, best_upload=None, uploads=None, i
         "adapter": best_upload.get("adapter") if best_upload else None,
         "runtime_label": runtime_label,
         "upload_id": best_upload.get("upload_id") if best_upload else None,
-        "versions": version_options(uploads or []) if best_upload and best_upload.get("requires_choice") else [],
+        "versions": version_options(uploads or [], curated=curated) if best_upload and best_upload.get("requires_choice") else [],
         "upload_filename": best_upload.get("filename") if best_upload else None,
         "upload_size": best_upload.get("size") if best_upload else None,
         "needs_gamepad_warning": bool(best_upload.get("needs_gamepad_warning")) if best_upload else False,

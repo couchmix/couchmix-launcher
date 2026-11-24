@@ -486,6 +486,162 @@ class ConsoleItchUiTests(unittest.TestCase):
         c.on_sup({"reply_to": "itch_check_updates", "ok": True, "updates": [], "checked": 0, "failed": 1})
         self.assertIn("Couldn't check", c.toasts_said[-1])
 
+    def test_add_url_choose_version_sets_add_pending_and_opens_game(self):
+        c, sup, clock = self.make_console()
+        gid = "aaaa1111bbbb2222"
+        versions = [
+            {"upload_id": 10, "adapter": "libretro-nes", "filename": "game.nes", "label": "NES"},
+            {"upload_id": 11, "adapter": "libretro-gb", "filename": "game.gb", "label": "GB"},
+        ]
+        c.open_add()
+        c.type_text("dev.itch.io/multi")
+        c.submit_add()
+        self.assertIsNotNone(c.add_pending)
+        url = c.add_url
+
+        # Supervisor asks user to pick a version
+        c.on_sup({
+            "reply_to": "add", "ok": False, "error": "choose_version",
+            "id": gid, "game_id": 505, "title": "Multi", "versions": versions,
+        })
+        self.assertIsNone(c.add_pending)
+        self.assertEqual(c.itch_modal_view()["kind"], "versions")
+
+        # Pick the second version -> sends versioned add and locks keyboard with add_pending
+        sup.sent.clear()
+        c.press("down", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(c.itch_modal_view(), {})
+        add_req = sup.last("add")
+        self.assertEqual(add_req, {"cmd": "add", "url": url,
+                                   "version": {"upload_id": 11, "adapter": "libretro-gb"}})
+        self.assertIsNotNone(c.add_pending)
+        self.assertEqual(c.kb_view()["tone"], "busy")
+        before = c.kb.text
+        c.press("x", "pad")
+        self.assertEqual(c.kb.text, before)
+
+        # Reply opens the game page cleanly and clears add_pending
+        c.on_sup({"reply_to": "add", "ok": True, "id": gid, "started": True})
+        self.assertIsNone(c.add_pending)
+        self.assertEqual(c.screen, "game")
+        self.assertEqual(c.page, gid)
+
+        # Timeout on versioned add sets add_error and clears add_pending (uses its own timer, not initial submit's)
+        c.open_add()
+        c.type_text("dev.itch.io/slow")
+        c.submit_add()
+        c.on_sup({
+            "reply_to": "add", "ok": False, "error": "choose_version",
+            "id": gid, "game_id": 505, "title": "Slow", "versions": versions,
+        })
+        clock.advance(1.0)
+        c.press("confirm", "pad")
+        self.assertIsNotNone(c.add_pending)
+        clock.advance(9.5)
+        self.assertIsNotNone(c.add_pending)
+        clock.advance(1.0)
+        self.assertIsNone(c.add_pending)
+        self.assertIn("didn't answer", c.add_error)
+
+        # Send failure on versioned add sets add_error without setting add_pending
+        c.on_sup({
+            "reply_to": "add", "ok": False, "error": "choose_version",
+            "id": gid, "game_id": 505, "title": "Slow", "versions": versions,
+        })
+        sup.up = False
+        c.press("confirm", "pad")
+        self.assertIsNone(c.add_pending)
+        self.assertIn("isn't answering", c.add_error)
+
+    def test_choose_version_download_guards_and_itch_add_page_url(self):
+        c, sup, _ = self.make_console()
+        gid = "1111222233334444"
+        other_gid = "5555666677778888"
+        preview_gid = "9999888877776666"
+        versions = [{"upload_id": 10, "adapter": "libretro-nes", "filename": "game.nes", "label": "NES"}]
+        c.on_sup({"reply_to": "library", "ok": True, "games": [
+            {"id": gid, "name": "Game A", "state": "not_installed"},
+            {"id": other_gid, "name": "Game B", "state": "installed"},
+        ]})
+
+        # Late choose_version for download after navigating to Settings is ignored
+        c.download(gid)
+        c.open_settings()
+        c.on_sup({
+            "reply_to": "download", "ok": False, "error": "choose_version",
+            "id": gid, "title": "Game A", "versions": versions,
+        })
+        self.assertIsNone(c.itch_modal)
+        self.assertEqual(c.pending.get("download"), [])
+
+        # Late choose_version for download while viewing a different game page is ignored
+        c.open_game(other_gid)
+        c.download(gid)
+        c.on_sup({
+            "reply_to": "download", "ok": False, "error": "choose_version",
+            "id": gid, "title": "Game A", "versions": versions,
+        })
+        self.assertIsNone(c.itch_modal)
+
+        # Late choose_version while a confirm dialog is already open is ignored
+        c.open_game(gid)
+        c.download(gid)
+        c.ask_confirm("remove", gid)
+        c.on_sup({
+            "reply_to": "download", "ok": False, "error": "choose_version",
+            "id": gid, "title": "Game A", "versions": versions,
+        })
+        self.assertIsNone(c.itch_modal)
+        self.assertIsNotNone(c.confirm)
+
+        # itch_add choose_version preserves page_url from itch_preview and increments itch_modal_seq
+        c.confirm = None
+        c.open_itch_game({
+            "itch_id": 777, "id": preview_gid, "title": "Preview Game",
+            "page_url": "https://dev.itch.io/preview-game", "playable": True,
+        })
+        seq_before = c.itch_modal_seq
+        c.on_sup({
+            "reply_to": "itch_add", "ok": False, "error": "choose_version",
+            "id": preview_gid, "game_id": 777, "title": "Preview Game", "versions": versions,
+        })
+        self.assertEqual(c.itch_modal_seq, seq_before + 1)
+        self.assertEqual(c.itch_modal["request"].get("page_url"), "https://dev.itch.io/preview-game")
+
+        # Guard empty versions list in press_itch_modal
+        c.open_itch_versions("Empty", [], {"cmd": "itch_add", "game_id": 777})
+        c.press("down", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(c.itch_modal["kind"], "versions")
+
+    def test_preview_download_couchmix_auto_omits_allow_web(self):
+        c, sup, _ = self.make_console()
+        c.on_sup({"reply_to": "itch_status", "ok": True, "linked": True,
+                  "user": {"id": 42, "username": "couchplayer"}})
+        c.open_itch_game({
+            "itch_id": 303, "id": "9999aaaabbbbcccc", "title": "Mystery Zip",
+            "page_url": "https://dev.itch.io/mystery-zip",
+            "price_text": "Free", "min_price": 0, "purchase_required": False, "can_download": True,
+        })
+        c.on_sup({
+            "reply_to": "itch_game_info", "ok": True, "linked": True,
+            "game": {
+                "itch_id": 303, "id": "9999aaaabbbbcccc", "title": "Mystery Zip",
+                "page_url": "https://dev.itch.io/mystery-zip",
+                "price_text": "Free", "min_price": 0, "purchase_required": False, "can_download": True,
+                "playable": True, "runtime": "couchmix-auto", "adapter": "zip-inspect",
+                "upload_id": 9003,
+            },
+        })
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        add = sup.last("itch_add")
+        self.assertIsNotNone(add)
+        self.assertEqual(add["game_id"], 303)
+        self.assertEqual(add["upload_id"], 9003)
+        self.assertNotIn("allow_web", add)
+
 
 if __name__ == "__main__":
     unittest.main()

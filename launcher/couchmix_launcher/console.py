@@ -1724,7 +1724,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if p.get("versions"):
                 self.open_itch_versions(p.get("title"), p["versions"], request)
             else:
-                request.update(upload_id=p.get("upload_id"), allow_web=p.get("runtime") == "couchmix-web")
+                request["upload_id"] = p.get("upload_id")
+                if p.get("runtime") != "couchmix-auto":
+                    request["allow_web"] = p.get("runtime") == "couchmix-web"
                 self.confirm_itch_version(request, p.get("title"), p.get("needs_gamepad_warning"))
         elif cmd == "check_updates" and gid:
             self.sup.send(cmd="itch_check_updates", id=gid)
@@ -2005,6 +2007,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             kb = self.text_kb()
             kb.caret_end() if end else kb.caret_home()
 
+    def send_add(self, **request):
+        self.add_error = None
+        if self.sup.send(**request):
+            sent = self.add_pending = self.clock()
+            self.timer(ADD_TIMEOUT_S, lambda: self.add_timeout(sent))
+            return True
+        self.add_error = NOT_ANSWERING
+        return False
+
     def submit_add(self):
         kb = self.kb
         if not kb.ready():
@@ -2013,11 +2024,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         url = self.add_url = kb.value()
         self.log("add_submit", url=url, took_s=round(self.clock() - self.add_opened, 2),
                  inputs=kb.inputs, typed=kb.typed, pasted=kb.pasted)
-        if self.sup.send(cmd="add", url=url):
-            sent = self.add_pending = self.clock()
-            self.timer(ADD_TIMEOUT_S, lambda: self.add_timeout(sent))
-        else:
-            self.add_error = NOT_ANSWERING
+        self.send_add(cmd="add", url=url)
 
     def add_timeout(self, sent):
         if self.add_pending == sent:

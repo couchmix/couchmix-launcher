@@ -161,4 +161,12 @@ Item {
             }
         }
     }
+
+    Hints {
+        objectName: "itchModalHints"
+        anchors.right: parent.right
+        anchors.rightMargin: 120 * modal.u
+        y: parent.height - (48 + 56) * modal.u
+        hints: backend.hints
+    }
 }
