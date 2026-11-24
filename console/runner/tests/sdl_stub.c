@@ -18,6 +18,9 @@ typedef struct {
 
 int stub_swaps, stub_pumps, stub_flushes;
 int stub_open_audio_calls, stub_close_audio_calls, stub_close_device_calls;
+int stub_queue_calls;
+uint32_t stub_queue_last_len;
+unsigned char stub_queue_last[4096];
 uint32_t stub_flush_lo, stub_flush_hi, stub_window_flags;
 audio_cb stub_cb;
 void *stub_userdata;
@@ -42,13 +45,26 @@ void *SDL_CreateWindow(const char *t, int x, int y, int w, int h, uint32_t flags
 
 uint32_t SDL_OpenAudioDevice(const char *d, int cap, const spec_t *want, spec_t *got, int changes)
 {
-    stub_cb = want ? want->callback : 0;
-    stub_userdata = want ? want->userdata : 0;
     if (got && want)
         *got = *want;
+    if (want && !want->callback)
+        return 3;
+    stub_cb = want ? want->callback : 0;
+    stub_userdata = want ? want->userdata : 0;
     return 2;
 }
-void SDL_CloseAudioDevice(uint32_t id) { stub_cb = 0; stub_close_device_calls++; }
+void SDL_CloseAudioDevice(uint32_t id) { if (id == 2) stub_cb = 0; stub_close_device_calls++; }
+int SDL_QueueAudio(uint32_t id, const void *data, uint32_t len)
+{
+    (void)id;
+    stub_queue_calls++;
+    stub_queue_last_len = len;
+    if (data && len) {
+        uint32_t copy = len < sizeof stub_queue_last ? len : (uint32_t)sizeof stub_queue_last;
+        memcpy(stub_queue_last, data, copy);
+    }
+    return 0;
+}
 int SDL_OpenAudio(spec_t *want, spec_t *got) { stub_open_audio_calls++; return -1; }
 void SDL_CloseAudio(void) { stub_close_audio_calls++; }
 

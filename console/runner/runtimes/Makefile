@@ -25,7 +25,7 @@ $(error REQUIRE_FULL=1: missing pkg-config wpe-webkit-2.0 wpebackend-fdo-1.0 egl
 endif
 endif
 
-all: couchmix-tic80 couchmix-love couchmix-web $(if $(SDL2_LIBS),couchmix-libretro,)
+all: couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight $(if $(SDL2_LIBS),couchmix-libretro,)
 
 couchmix-libretro: couchmix_libretro.c libretro_abi.h
 	$(CC) $(CFLAGS) $(SDL2_CFLAGS) $(LDFLAGS_ALIGN) -o $@ $< $(SDL2_LIBS) -ldl -lm
@@ -39,16 +39,20 @@ couchmix-love: couchmix_love.c
 couchmix-web: couchmix_web.c
 	$(CC) $(CFLAGS) $(if $(and $(SDL2_LIBS),$(WPE_LIBS)),-DHAVE_WPE_WEBKIT $(SDL2_CFLAGS) $(WPE_CFLAGS),) $(LDFLAGS_ALIGN) -o $@ $< $(if $(and $(SDL2_LIBS),$(WPE_LIBS)),$(SDL2_LIBS) $(WPE_LIBS),) -lpthread
 
+couchmix-moonlight: couchmix_moonlight.c
+	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
+
 install: all
 	install -d $(DESTDIR)/usr/lib/couchmix/runtimes
 	install -m 755 couchmix-tic80 $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-tic80
 	install -m 755 couchmix-love $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-love
 	install -m 755 couchmix-web $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-web
+	install -m 755 couchmix-moonlight $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-moonlight
 	if [ -f couchmix-libretro ]; then \
 	  install -m 755 couchmix-libretro $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-libretro; \
 	fi
 
 clean:
-	rm -f couchmix-libretro couchmix-tic80 couchmix-love couchmix-web
+	rm -f couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight
 
 .PHONY: all install clean

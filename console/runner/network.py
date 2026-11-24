@@ -29,6 +29,12 @@ CONSOLE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
+from runner.network_linux import (  # noqa: E402
+    LAN_STREAM_TCP_PORTS,
+    LAN_STREAM_UDP_PORTS,
+    validate_lan_stream_host,
+)
+
 DNS_ADDRESS = "127.0.0.53"
 MAX_TTL = 60
 MAX_ADDRESSES = 64
@@ -232,9 +238,20 @@ def _resolver(host, parent):
 class NetworkSession:
     """A disposable network worker, started after the game reaches its barrier."""
 
-    def __init__(self, target_pid, endpoints, *, namespace_ids=None, launch_id=None, scope=False):
+    def __init__(self, target_pid, endpoints=(), *, namespace_ids=None, launch_id=None, scope=False,
+                 mode="public-internet", lan_stream_host=None):
+        if mode not in ("public-internet", "lan_stream"):
+            raise ValueError(f"unsupported network mode: {mode!r}")
+        if mode == "lan_stream":
+            if endpoints:
+                raise ValueError("lan_stream mode does not accept public-internet endpoints")
+            lan_stream_host = validate_lan_stream_host(lan_stream_host)
+        elif lan_stream_host is not None:
+            raise ValueError("lan_stream_host requires mode='lan_stream'")
         self.target_pid = target_pid
         self.endpoints = endpoints
+        self.mode = mode
+        self.lan_stream_host = lan_stream_host
         self.namespace_ids = namespace_ids
         self.launch_id = launch_id
         suffix = re.sub(r"[^a-zA-Z0-9_-]", "-", str(launch_id or "run"))[:40]
@@ -254,7 +271,8 @@ class NetworkSession:
                 raise RuntimeError("network session already started or closed")
             parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             self.channel = parent
-            command = [sys.executable, os.path.abspath(__file__), "--worker",
+            worker_flag = "--lan-worker" if self.mode == "lan_stream" else "--worker"
+            command = [sys.executable, os.path.abspath(__file__), worker_flag,
                        str(child.fileno()), str(os.getpid())]
             if self.unit:
                 command = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={self.unit}",
@@ -273,9 +291,15 @@ class NetworkSession:
                 child.close()
             parent.settimeout(timeout)
         try:
-            _send(parent, {"pid": self.target_pid, "endpoints": self.endpoints,
+            if self.mode == "lan_stream":
+                payload = {"pid": self.target_pid, "host": self.lan_stream_host,
                            "namespace_ids": self.namespace_ids, "launch_id": self.launch_id,
-                           "timeout": timeout})
+                           "timeout": timeout}
+            else:
+                payload = {"pid": self.target_pid, "endpoints": self.endpoints,
+                           "namespace_ids": self.namespace_ids, "launch_id": self.launch_id,
+                           "timeout": timeout}
+            _send(parent, payload)
             result = _receive(parent)
             if result.get("event") != "ready":
                 raise RuntimeError(result.get("error", "network setup failed"))
@@ -677,13 +701,108 @@ class _Worker:
                 self.route_monitor.close()
 
 
+class LanStreamNetwork(NetworkSession):
+    """Dedicated disposable LAN stream worker for couchmix-moonlight only.
+
+    Pins the jail's network namespace to one paired Sunshine host IPv4 address
+    on Sunshine's streaming ports with no DNS, no loopback, no gateway, no
+    other LAN hosts, and no public internet.
+    """
+
+    def __init__(self, target_pid, host, *, namespace_ids=None, launch_id=None, scope=False):
+        super().__init__(
+            target_pid,
+            (),
+            namespace_ids=namespace_ids,
+            launch_id=launch_id,
+            scope=scope,
+            mode="lan_stream",
+            lan_stream_host=host,
+        )
+        self.host = self.lan_stream_host
+
+
+LanStreamSession = LanStreamNetwork
+
+
+class _LanWorker:
+    def __init__(self, channel, config):
+        from runner.network_linux import LanStreamBackend
+        self.channel = channel
+        self.config = config
+        self.host = validate_lan_stream_host(config.get("host"))
+        self.route_monitor = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+        self.route_monitor.bind((0, 0x51))
+        self.route_monitor.setblocking(False)
+        self.snapshot = HostSnapshot.read()
+        self.backend = LanStreamBackend(config["pid"], self.host,
+                                        namespace_ids=config.get("namespace_ids"),
+                                        generation=1, setup_timeout=3)
+        self.selector = selectors.DefaultSelector()
+        self.selector.register(self.route_monitor, selectors.EVENT_READ, ("route", None))
+        self.closed = False
+        self.last_snapshot = time.monotonic()
+        self.last_stats = time.monotonic()
+
+    def start(self):
+        self.backend.start()
+        self.channel.setblocking(False)
+        self.selector.register(self.channel, selectors.EVENT_READ, ("control", None))
+        _send(self.channel, {"event": "ready"})
+
+    def _step(self, timeout=.2):
+        for key, _mask in self.selector.select(timeout):
+            kind, _ = key.data
+            if kind == "control":
+                message = _receive(self.channel)
+                if message.get("cmd") == "close":
+                    raise EOFError("lan_stream session revoked")
+            elif kind == "route":
+                self.route_monitor.recv(65536)
+                if HostSnapshot.read().signature != self.snapshot.signature:
+                    raise RuntimeError("host_network_changed")
+
+    def run(self):
+        while True:
+            self._step()
+            error = self.backend.poll()
+            if error or not self.backend.alive():
+                raise RuntimeError(error or "lan_stream backend exited")
+            now = time.monotonic()
+            if now - self.last_snapshot >= 5:
+                if HostSnapshot.read().signature != self.snapshot.signature:
+                    raise RuntimeError("host_network_changed")
+                self.last_snapshot = now
+            if now - self.last_stats >= 1:
+                try:
+                    _send(self.channel, {"event": "stats", "stats": {
+                        "mode": "lan_stream",
+                        "host": self.host,
+                        "tcp_ports": list(LAN_STREAM_TCP_PORTS),
+                        "udp_ports": list(LAN_STREAM_UDP_PORTS),
+                    }})
+                except BlockingIOError:
+                    pass
+                self.last_stats = now
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.backend.close()
+        finally:
+            self.selector.close()
+            self.route_monitor.close()
+
+
 def _main():
     if len(sys.argv) != 4:
         return 2
     if sys.argv[1] == "--resolve":
         _resolver(sys.argv[2], int(sys.argv[3]))
         return 0
-    if sys.argv[1] != "--worker":
+    if sys.argv[1] not in ("--worker", "--lan-worker"):
         return 2
     # start() is normally called from a short-lived supervisor launch thread.
     # PR_SET_PDEATHSIG observes that thread's lifetime, not the whole supervisor,
@@ -695,7 +814,8 @@ def _main():
     worker = None
     try:
         config = _receive(channel)
-        worker = _Worker(channel, config)
+        worker_cls = _LanWorker if sys.argv[1] == "--lan-worker" else _Worker
+        worker = worker_cls(channel, config)
         worker.start()
         worker.run()
     except EOFError:
