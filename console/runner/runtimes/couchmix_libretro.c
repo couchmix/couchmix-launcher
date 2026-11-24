@@ -54,11 +54,13 @@ struct adapter_map {
 };
 
 static const struct adapter_map ADAPTERS[] = {
-    {"libretro-gb",   {"sameboy_libretro.so", "gambatte_libretro.so", "mgba_libretro.so", NULL}},
-    {"libretro-gbc",  {"sameboy_libretro.so", "gambatte_libretro.so", "mgba_libretro.so", NULL}},
-    {"libretro-gba",  {"mgba_libretro.so", NULL, NULL, NULL}},
-    {"libretro-nes",  {"nestopia_libretro.so", NULL, NULL, NULL}},
-    {"libretro-snes", {"bsnes_mercury_performance_libretro.so", "bsnes_mercury_balanced_libretro.so", NULL, NULL}},
+    {"libretro-gb",      {"sameboy_libretro.so", "gambatte_libretro.so", "mgba_libretro.so", NULL}},
+    {"libretro-gbc",     {"sameboy_libretro.so", "gambatte_libretro.so", "mgba_libretro.so", NULL}},
+    {"libretro-gba",     {"mgba_libretro.so", NULL, NULL, NULL}},
+    {"libretro-nes",     {"nestopia_libretro.so", NULL, NULL, NULL}},
+    {"libretro-snes",    {"bsnes_mercury_performance_libretro.so", "bsnes_mercury_balanced_libretro.so", NULL, NULL}},
+    {"libretro-genesis", {"genesis_plus_gx_libretro.so", "picodrive_libretro.so", NULL, NULL}},
+    {"libretro-arcade",  {"fbneo_libretro.so", NULL, NULL, NULL}},
     {NULL, {NULL}}
 };
 

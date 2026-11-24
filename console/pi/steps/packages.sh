@@ -26,6 +26,12 @@ PKGS_RUNTIMES=(
   love
   libwpewebkit-2.0-1 libwpebackend-fdo-1.0-1
 )
+# Optional Wave 1.1 libretro cores (docs/MILESTONE_023.md): installed when
+# available in the configured apt repositories.
+PKGS_RUNTIMES_OPTIONAL=(
+  libretro-genesisplusgx
+  libretro-fbneo
+)
 # The host-side transport, firewall and DNS worker for a game's private
 # network namespace. Games use ordinary sockets and need none of these.
 PKGS_NETWORK=(slirp4netns nftables libnftables1 python3-dnspython iproute2)
@@ -111,16 +117,26 @@ PREF
     fi
   fi
   sudo apt-get "${APT_LOCK[@]}" update -qq
+  local optional_runtime_pkgs=()
+  local opt_pkg
+  for opt_pkg in "${PKGS_RUNTIMES_OPTIONAL[@]}"; do
+    if apt-cache show "$opt_pkg" > /dev/null 2>&1; then
+      optional_runtime_pkgs+=("$opt_pkg")
+    fi
+  done
   if live; then
     local bench=("${PKGS_BENCH[@]}")
     if image_console; then
       bench=()  # developer mode's extras, which off takes away
     fi
     sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
+      ${optional_runtime_pkgs[@]+"${optional_runtime_pkgs[@]}"} \
       ${board_pkgs[@]+"${board_pkgs[@]}"} "${PKGS_BUILD[@]}" ${bench[@]+"${bench[@]}"}
     return
   fi
-  apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" ${board_pkgs[@]+"${board_pkgs[@]}"}
+  apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
+    ${optional_runtime_pkgs[@]+"${optional_runtime_pkgs[@]}"} \
+    ${board_pkgs[@]+"${board_pkgs[@]}"}
   # Anything apt would already take away is the base image's business:
   # kept as it is, so removing the build's packages takes nothing else.
   local orphans

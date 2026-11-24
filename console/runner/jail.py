@@ -358,7 +358,7 @@ class Jail:
         # The supervisor's jails outlive it, as the old runner did: the next
         # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
-        self.network = network
+        self.network = False if getattr(man, "is_builtin_runtime", False) else bool(network)
         self.network_block_r = None
         self.network_block_w = None
         self.resolv_fd = None

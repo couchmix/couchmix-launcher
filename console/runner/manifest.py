@@ -71,6 +71,18 @@ RUNTIME_ADAPTERS = {
                 "extensions": (".sfc", ".smc"),
                 "label": "SNES",
             },
+            "libretro-genesis": {
+                "core": "genesis_plus_gx_libretro.so",
+                "fallback_cores": ("picodrive_libretro.so",),
+                "extensions": (".md", ".gen", ".bin", ".smd"),
+                "label": "Genesis",
+            },
+            "libretro-arcade": {
+                "core": "fbneo_libretro.so",
+                "fallback_cores": (),
+                "extensions": (".zip", ".fba"),
+                "label": "Arcade",
+            },
         },
         "max_payload_bytes": 128 * MiB,
         "default_save_bytes": 16 * MiB,
@@ -112,6 +124,46 @@ RUNTIME_ADAPTERS = {
         "default_save_bytes": 64 * MiB,
         "env": {"XDG_DATA_HOME": "/save/webdata", "XDG_CONFIG_HOME": "/save/webdata"},
     },
+    "couchmix-godot": {
+        "binary": "couchmix-godot",
+        "adapters": {
+            "godot-3": {
+                "extensions": (".pck",),
+                "label": "Godot 3",
+            },
+            "godot-4": {
+                "extensions": (".pck",),
+                "label": "Godot 4",
+            },
+        },
+        "max_payload_bytes": 1024 * MiB,
+        "default_save_bytes": 64 * MiB,
+        "env": {"HOME": "/save", "XDG_DATA_HOME": "/save", "XDG_CONFIG_HOME": "/save"},
+    },
+    "couchmix-ruffle": {
+        "binary": "couchmix-ruffle",
+        "adapters": {
+            "ruffle-swf": {
+                "extensions": (".swf",),
+                "label": "Flash",
+            },
+        },
+        "max_payload_bytes": 256 * MiB,
+        "default_save_bytes": 64 * MiB,
+        "env": {"XDG_DATA_HOME": "/save", "XDG_CONFIG_HOME": "/save"},
+    },
+    "couchmix-portmaster": {
+        "binary": "couchmix-portmaster",
+        "adapters": {
+            "portmaster": {
+                "extensions": (".sh", ".json"),
+                "label": "PortMaster",
+            },
+        },
+        "max_payload_bytes": 2048 * MiB,
+        "default_save_bytes": 128 * MiB,
+        "env": {"XDG_DATA_HOME": "/save", "XDG_CONFIG_HOME": "/save"},
+    },
 }
 
 ALL_RUNTIMES = frozenset((RUNTIME, *RUNTIME_ADAPTERS.keys()))
@@ -138,7 +190,27 @@ def adapter_label(runtime, adapter=None):
         "couchmix-tic80": "TIC-80",
         "couchmix-love": "LÖVE",
         "couchmix-web": "HTML5",
+        "couchmix-godot": "Godot",
+        "couchmix-ruffle": "Flash",
+        "couchmix-portmaster": "PortMaster",
     }.get(runtime, "Game")
+
+
+def detect_godot_pck_version(data):
+    """Parse a Godot GDPC pack header and return (adapter, (major, minor, patch))
+    or (None, None) if not a supported Godot 3 / Godot 4 PCK header."""
+    if not isinstance(data, (bytes, bytearray, memoryview)) or len(data) < 20:
+        return None, None
+    if bytes(data[:4]) != b"GDPC":
+        return None, None
+    format_version, major, minor, patch = struct.unpack_from("<4I", data, 4)
+    if format_version > 16:
+        return None, None
+    if major == 4:
+        return "godot-4", (major, minor, patch)
+    if major == 3:
+        return "godot-3", (major, minor, patch)
+    return None, None
 
 # The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
 EM_AARCH64 = 183
@@ -269,7 +341,9 @@ class Manifest:
                 raise Refused("bad_exec", "web-html5 payload must point to an index.html file")
             keymap = obj.get("keymap")
             if keymap is not None:
-                if runtime != "couchmix-web" or not isinstance(keymap, str) or keymap not in WEB_KEYMAP_PRESETS:
+                if (runtime not in ("couchmix-web", "couchmix-ruffle")
+                        or not isinstance(keymap, str)
+                        or keymap not in WEB_KEYMAP_PRESETS):
                     raise Refused("manifest_damaged", f"\"keymap\" {str(keymap)[:64]!r} isn't a supported preset")
                 self.keymap = keymap
             self.adapter = adapter
@@ -334,13 +408,15 @@ class Manifest:
         rt_spec = RUNTIME_ADAPTERS[self.runtime]
         binary = os.path.join(runtimes_dir, rt_spec["binary"])
         app_payload = "/app/" + self.payload
-        if self.runtime == "couchmix-libretro":
+        if self.runtime in ("couchmix-libretro", "couchmix-godot"):
             return [binary, "--adapter", self.adapter, app_payload]
         if self.runtime == "couchmix-web":
             cmd = [binary, "--root", "/app/payload", "--entry", app_payload]
             if self.keymap and self.keymap != "none":
                 cmd += ["--keymap", self.keymap]
             return cmd
+        if self.runtime == "couchmix-ruffle":
+            return [binary, "--keymap", self.keymap or "none", app_payload]
         return [binary, app_payload]
 
 
