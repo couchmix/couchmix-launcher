@@ -55,13 +55,24 @@ def check(src):
     with open(os.path.join(src, "manifest.json"), "rb") as f:
         m = manifest.Manifest(manifest.loads(f.read()))
     if m.is_builtin_runtime:
+        rt_spec = manifest.RUNTIME_ADAPTERS[m.runtime]
+        raw_cover = m.raw.get("cover") if isinstance(getattr(m, "raw", None), dict) else None
+        allowed_cover = raw_cover if isinstance(raw_cover, str) else None
+        payload_total = 0
+        for rel, full, _mode in entries(src):
+            if rel != "manifest.json" and not rel.startswith("payload/") and rel != allowed_cover:
+                raise manifest.Refused("bad_tree", f"{rel} isn't allowed in a built-in runtime cart")
+            if rel.startswith("payload/"):
+                payload_total += os.path.getsize(full)
         prog = os.path.join(src, *m.payload.split("/"))
         if os.path.islink(prog) or not os.path.isfile(prog):
             raise manifest.Refused("bad_exec", f"the payload {m.payload} isn't a file in the tree")
         size = os.path.getsize(prog)
         if size <= 0:
             raise manifest.Refused("bad_exec", f"the payload {m.payload} is empty")
-        return m, {"runtime": m.runtime, "adapter": m.adapter, "payload": m.payload, "bytes": size}
+        if payload_total > rt_spec["max_payload_bytes"]:
+            raise manifest.Refused("file_too_large", f"payload exceeds the {m.runtime} size cap")
+        return m, {"runtime": m.runtime, "adapter": m.adapter, "payload": m.payload, "bytes": payload_total}
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
         raise manifest.Refused("bad_exec", f"the program {m.exec[0]} isn't a file in the tree")

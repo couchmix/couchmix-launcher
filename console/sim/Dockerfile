@@ -12,7 +12,7 @@
 FROM debian:trixie
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git make gcc libc6-dev pkg-config zip \
+      ca-certificates curl git make cmake gcc g++ libc6-dev pkg-config zip \
       libsdl2-dev libsdl3-dev libegl-dev libgles-dev libwayland-dev \
       labwc wlrctl grim wtype wayland-utils \
       libgl1-mesa-dri libegl-mesa0 libgles2 \
@@ -38,7 +38,29 @@ RUN make -C /build/shim couchmix-shim.so \
     && install -D -m 644 /build/shim/couchmix-shim.so /usr/local/lib/couchmix/couchmix-shim.so
 COPY runner/runtimes/ /build/runtimes/
 RUN make -C /build/runtimes REQUIRE_FULL=1 all install \
-    && install -d -m 755 /usr/lib/couchmix/runtimes/cores
+    && install -d -m 755 /usr/lib/couchmix/runtimes/cores /usr/lib/couchmix/runtimes/bin
+
+# Build pinned TIC-80 v1.4.1 against system SDL2 (matching console/pi/steps/runner.sh)
+RUN bash -euo pipefail -c '\
+      tbuild=/tmp/tic80-build; \
+      mkdir -p "$tbuild"; \
+      git -C "$tbuild" init -q; \
+      git -C "$tbuild" fetch --depth 1 https://github.com/nesbox/TIC-80.git b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9; \
+      git -C "$tbuild" checkout -q --detach FETCH_HEAD; \
+      for sub in $(git -C "$tbuild" config --file .gitmodules --get-regexp path | awk "{print \$2}"); do \
+        case "$sub" in vendor/sdl2|vendor/mruby|vendor/sokol|vendor/sdl-gpu|vendor/naett|vendor/dlfcn) continue ;; esac; \
+        git -C "$tbuild" submodule update --init --depth 1 -- "$sub"; \
+      done; \
+      tlink=""; case "$(uname -m)" in aarch64|arm64) tlink="-Wl,-z,max-page-size=16384" ;; esac; \
+      cmake -S "$tbuild" -B "$tbuild/build" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O2 -g0 -fno-lto -DNDEBUG" \
+        -DCMAKE_CXX_FLAGS_RELEASE="-O2 -g0 -fno-lto -DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS="$tlink" \
+        -DBUILD_SOKOL=OFF -DBUILD_SDL=ON -DBUILD_SDLGPU=OFF -DPREFER_SYSTEM_SDL2=ON \
+        -DBUILD_SURF=OFF -DBUILD_PRO=OFF -DBUILD_LIBRETRO=OFF -DBUILD_PLAYER=OFF \
+        -DBUILD_TOOLS=OFF -DBUILD_WITH_ALL=ON -DBUILD_WITH_RUBY=OFF; \
+      cmake --build "$tbuild/build" --target tic80 -j"$(nproc)"; \
+      install -m 755 "$tbuild/build/bin/tic80" /usr/lib/couchmix/runtimes/bin/tic80; \
+      rm -rf "$tbuild"'
 
 RUN useradd -m couch
 USER couch

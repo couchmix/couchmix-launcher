@@ -235,9 +235,31 @@ def verify_and_parse_index(raw_bytes, trusted_public_keys, *, max_bytes=INDEX_MA
     return entries
 
 
-def apply_curation(summary, entry):
-    """Enrich an itch.io game summary with verified curation metadata (metadata only)."""
+def entry_matches_upload(entry, *, adapter=None, filename=None):
+    """True if a signed curation entry applies to the selected adapter/upload."""
+    if not isinstance(entry, dict):
+        return False
+    want_ad = entry.get("adapter")
+    if want_ad and adapter and want_ad != adapter:
+        return False
+    want_match = entry.get("upload_match")
+    if want_match and filename:
+        import fnmatch
+        fn = str(filename).lower()
+        pat = str(want_match).lower()
+        if not (fnmatch.fnmatch(fn, pat) or pat in fn):
+            return False
+    return True
+
+
+def apply_curation(summary, entry, *, upload_filename=None):
+    """Enrich an itch.io game summary with verified curation metadata (metadata only).
+    Only applies verification/keymap/warning-suppression when the selected adapter
+    and upload filename match the signed curation entry."""
     if not isinstance(summary, dict) or not isinstance(entry, dict):
+        return summary
+    fname = upload_filename or summary.get("upload_filename")
+    if not entry_matches_upload(entry, adapter=summary.get("adapter"), filename=fname):
         return summary
     out = dict(summary)
     if entry.get("verified"):

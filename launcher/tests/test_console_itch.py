@@ -458,6 +458,34 @@ class ConsoleItchUiTests(unittest.TestCase):
         self.assertTrue(c.itch_acct["linked"])
         self.assertEqual(c.itch_acct["user"]["username"], "chris")
 
+    def test_stale_library_and_ownership_replies_are_ignored(self):
+        c, sup, _ = self.make_console()
+        c.on_sup({
+            "event": "profiles", "active": "p2",
+            "profiles": [
+                {"id": "default", "name": "Chris", "avatar": 0},
+                {"id": "p2", "name": "Alex", "avatar": 1},
+            ],
+        })
+        # Late itch_library reply for previous profile "default" must NOT populate p2's library
+        c.on_sup({"reply_to": "itch_library", "ok": True, "profile": "default",
+                  "games": [{"itch_id": 101, "title": "Chris Secret Game"}], "collections": []})
+        self.assertEqual(c.itch_lib_games, [])
+
+        # Late ownership reply for game 111 while game 222's purchase modal is open must NOT buy/add 222
+        c.open_itch_purchase_modal({
+            "itch_id": 222, "title": "Game 222", "page_url": "https://a.itch.io/g222",
+            "price_text": "$5.00", "purchase_required": True,
+        })
+        sup.sent.clear()
+        c.on_sup({"reply_to": "itch_check_ownership", "ok": True, "game_id": 111, "owned": True})
+        self.assertIsNone(sup.last("itch_add"))
+        self.assertEqual(c.itch_modal_view()["kind"], "purchase")
+
+        # Partial failure during update check must not claim "Everything is up to date."
+        c.on_sup({"reply_to": "itch_check_updates", "ok": True, "updates": [], "checked": 0, "failed": 1})
+        self.assertIn("Couldn't check", c.toasts_said[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

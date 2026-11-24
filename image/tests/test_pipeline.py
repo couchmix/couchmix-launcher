@@ -219,6 +219,8 @@ class Steps(unittest.TestCase):
         self.assertIn("libWPEWebKit-2", check_src)
         sim_df = read("console", "sim", "Dockerfile")
         self.assertIn("REQUIRE_FULL=1", sim_df)
+        self.assertIn("b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9", sim_df)
+        self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", sim_df)
         packages = read("console", "pi", "steps", "packages.sh")
         for pkg in ("bubblewrap", "python3-seccomp", "libsdl2-2.0-0", "libsdl3-0", "cmake", "g++"):
             self.assertIn(pkg, packages)

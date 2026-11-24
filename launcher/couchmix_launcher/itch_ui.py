@@ -426,6 +426,10 @@ class ItchMixin:
             return True
 
         if rt == "itch_auth_start":
+            if self.screen != "itchauth" or self.itch_auth_state.get("state") == "idle":
+                if msg.get("ok") and isinstance(msg.get("auth"), dict):
+                    self.sup.send(cmd="itch_auth_cancel")
+                return True
             if msg.get("ok"):
                 if isinstance(msg.get("auth"), dict):
                     self.itch_auth_state = dict(msg["auth"])
@@ -455,6 +459,10 @@ class ItchMixin:
             return True
 
         if rt == "itch_library":
+            reply_prof = msg.get("profile")
+            cur_prof = (self.current() or {}).get("id")
+            if reply_prof and cur_prof and reply_prof != cur_prof:
+                return True
             self.itch_lib_loading = False
             if msg.get("ok"):
                 self.itch_lib_games = list(msg.get("games") or [])
@@ -485,14 +493,17 @@ class ItchMixin:
         if rt == "itch_check_ownership":
             m = self.itch_modal
             if m and m.get("kind") == "purchase":
+                g = m.get("game") or {}
+                modal_igid = g.get("itch_id") or (g.get("source") or {}).get("game_id")
+                reply_igid = msg.get("game_id")
+                if reply_igid is not None and modal_igid is not None and int(reply_igid) != int(modal_igid):
+                    return True
                 m["checking"] = False
                 if msg.get("ok") and msg.get("owned"):
-                    g = m["game"]
                     self.close_itch_modal()
                     self.say(f"Purchase detected for {g.get('title') or g.get('name') or 'game'}. Starting download...")
-                    igid = g.get("itch_id") or (g.get("source") or {}).get("game_id")
-                    if igid:
-                        self.sup.send(cmd="itch_add", game_id=igid, page_url=g.get("page_url") or g.get("url"))
+                    if modal_igid:
+                        self.sup.send(cmd="itch_add", game_id=modal_igid, page_url=g.get("page_url") or g.get("url"))
                 elif not msg.get("ok"):
                     m["status"] = msg.get("detail") or "Couldn't check ownership yet."
                 else:
@@ -521,7 +532,13 @@ class ItchMixin:
             if rt == "itch_check_updates":
                 if msg.get("ok"):
                     n = len(msg.get("updates") or [])
-                    self.say("Update available." if n else "Everything is up to date.")
+                    failed = int(msg.get("failed") or 0)
+                    if n:
+                        self.say("Update available.")
+                    elif failed:
+                        self.say("Couldn't check all games for updates.")
+                    else:
+                        self.say("Everything is up to date.")
                     self.refresh_library()
                     if self.screen == "game" and self.page:
                         self.send_game_cmd("game", self.page)

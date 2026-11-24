@@ -1019,17 +1019,21 @@ class Fetch:
         cleaned = cleaned.lstrip(".")
         return cleaned[:120] if cleaned else fallback
 
-    def _is_native_cmx_file(self):
-        """True if self.part is a .cmx zip containing a top-level manifest.json."""
+    def _validate_love_archive(self, path):
+        """Validate a .love archive (direct or extracted from a zip) for zip
+        safety, symlink rules, zip-bomb caps, and a top-level main.lua."""
+        src = validate._File(path)
         try:
-            with open(self.part, "rb") as f:
-                if f.read(4) != validate.ZIP_MAGIC:
-                    return False
-            import zipfile
-            with zipfile.ZipFile(self.part) as z:
-                return "manifest.json" in z.namelist()
-        except Exception:  # noqa: BLE001
-            return False
+            z, _, _total = validate._check_zip(src, self.caps)
+            try:
+                zfiles, _ = validate._check_tree(z.infolist())
+                if not any(k.lower() == "main.lua" for k in zfiles):
+                    raise validate.Refused("invalid_cart", "this .love archive has no main.lua")
+                validate._inflate_all(z)
+            finally:
+                z.close()
+        except validate.Refused as r:
+            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
 
     def _commit_root(self, res, size, sha):
         """Atomically publish root.part -> root (supporting crash-safe in-place
@@ -1037,6 +1041,8 @@ class Fetch:
         self.committing = True
         self.phase = "committing"
         old_backup = None
+        swapped = False
+        receipt_replaced = False
         installed_new = self.installed + ".new"
         installed_payload = {
             "version": 1,
@@ -1052,6 +1058,33 @@ class Fetch:
             "source": self.source if self.is_itch else {"kind": "url"},
             "validation": res,
         }
+
+        def rollback_if_safe():
+            if receipt_replaced:
+                return
+            if not swapped:
+                if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
+                    try:
+                        os.rename(old_backup, self.root)
+                        fsync_dir(self.dest_dir)
+                    except OSError:
+                        return  # keep evidence for recovery
+                unlink(installed_new)
+                return
+            # root_part was already renamed to root, but installed.json was NOT
+            # replaced yet. Only unlink installed_new if we successfully roll back
+            # root -> root_part and old_backup -> root; otherwise preserve BOTH
+            # installed_new and old_backup so store.clear_half_install() can
+            # deterministically complete or roll back the pair!
+            if old_backup and os.path.lexists(old_backup):
+                try:
+                    os.rename(self.root, self.root_part)
+                    os.rename(old_backup, self.root)
+                    fsync_dir(self.dest_dir)
+                    unlink(installed_new)
+                except OSError:
+                    pass
+
         try:
             # Stage installed.json.new before touching the live tree so ENOSPC
             # or serialization errors never leave self.root swapped without metadata.
@@ -1065,8 +1098,10 @@ class Fetch:
                 else:
                     shutil.rmtree(self.root)
             os.rename(self.root_part, self.root)
+            swapped = True
             fsync_dir(self.dest_dir)
             os.replace(installed_new, self.installed)
+            receipt_replaced = True
             fsync_dir(self.dest_dir)
             if old_backup and os.path.lexists(old_backup):
                 shutil.rmtree(old_backup, ignore_errors=True)
@@ -1074,30 +1109,15 @@ class Fetch:
             unlink(self.side)
             fsync_dir(self.a.downloads)
         except FileNotFoundError:
-            if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
-                try:
-                    os.rename(old_backup, self.root)
-                except OSError:
-                    pass
-            unlink(installed_new)
+            rollback_if_safe()
             raise Fail("interrupted", "the game was removed from the library during the download") from None
         except OSError as e:
-            if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
-                try:
-                    os.rename(old_backup, self.root)
-                except OSError:
-                    pass
-            unlink(installed_new)
+            rollback_if_safe()
             if e.errno == errno.ENOSPC:
                 raise Fail("no_space", "the disk filled up while installing", keep_part=True) from None
             raise
         except Exception:
-            if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
-                try:
-                    os.rename(old_backup, self.root)
-                except OSError:
-                    pass
-            unlink(installed_new)
+            rollback_if_safe()
             raise
 
     def _wrap_itch_payload(self, size, sha, base, to_check):
@@ -1194,19 +1214,7 @@ class Fetch:
                 raise Fail("too_large",
                            f"the game is {validate.mib(size)}; the limit is {validate.mib(rt_spec['max_payload_bytes'])}")
             if ext == ".love":
-                # Validate .love zip integrity, symlink rules, and zip-bomb caps
-                src = validate._File(self.part)
-                try:
-                    z, _, _total = validate._check_zip(src, self.caps)
-                    try:
-                        zfiles, _ = validate._check_tree(z.infolist())
-                        if not any(k.lower() == "main.lua" for k in zfiles):
-                            raise validate.Refused("invalid_cart", "this .love archive has no main.lua")
-                        validate._inflate_all(z)
-                    finally:
-                        z.close()
-                except validate.Refused as r:
-                    raise Fail("invalid_cart", r.detail, reason=r.reason) from None
+                self._validate_love_archive(self.part)
 
             free = free_bytes(self.dest_dir)
             if free < size + self.a.reserve:
@@ -1241,68 +1249,78 @@ class Fetch:
             zfiles, _ = validate._check_tree(z.infolist())
             validate._inflate_all(z)
 
-            # 2a. Nested .cmx inside zip
-            cmx_entries = [p for p in zfiles if p.lower().endswith(".cmx")]
-            if len(cmx_entries) == 1:
-                inner = os.path.join(self.a.downloads, self.a.id + ".inner.cmx")
-                try:
-                    with z.open(zfiles[cmx_entries[0]]) as rf, open(inner, "wb") as wf:
-                        shutil.copyfileobj(rf, wf, MiB)
-                    inner_res = validate.validate(inner, url=self.identity_url, caps=self.caps)
-                    if not inner_res["ok"]:
-                        raise Fail("invalid_cart", inner_res["detail"], reason=inner_res["reason"], validation=inner_res)
-                    validate.extract(inner, self.root_part)
-                    self.check_progress(to_check, to_check, force=True)
-                    self._commit_root(inner_res, size, sha)
-                    return inner_res
-                finally:
-                    unlink(inner)
+            wanted_adapter = self.source.get("adapter")
 
-            # 2b. Single supported ROM / .tic / .love inside zip
-            matches = []
-            for p, info in zfiles.items():
-                pl = p.lower()
-                if "__macosx/" in pl:
-                    continue
-                for ext, (rt, ad) in ext_map.items():
-                    if pl.endswith(ext):
-                        matches.append((p, info, ext, rt, ad))
-                        break
-            if len(matches) > 1:
-                wanted_adapter = self.source.get("adapter")
-                if wanted_adapter:
-                    by_ad = [m for m in matches if m[4] == wanted_adapter]
-                    if len(by_ad) == 1:
-                        matches = by_ad
-                if len(matches) > 1 and {m[2] for m in matches} <= {".gb", ".gbc"}:
-                    gbc = [m for m in matches if m[2] == ".gbc"]
-                    if len(gbc) == 1:
-                        matches = gbc
-            if len(matches) == 1:
-                p, info, ext, runtime, adapter = matches[0]
-                rt_spec = mf.RUNTIME_ADAPTERS[runtime]
-                if info.file_size <= 0 or info.file_size > rt_spec["max_payload_bytes"]:
-                    raise Fail("file_too_large", f"{p!r} exceeds the {runtime} size cap")
-                free = free_bytes(self.dest_dir)
-                if free < info.file_size + self.a.reserve:
-                    raise Fail("no_space", f"needs {validate.mib(info.file_size + self.a.reserve)}",
-                               keep_part=True, free=free, need=info.file_size + self.a.reserve)
-                safe_name = self._safe_payload_name(p, "game" + ext)
-                if not safe_name.lower().endswith(ext):
-                    safe_name += ext
-                payload_dir = os.path.join(self.root_part, "payload")
-                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                dst = os.path.join(payload_dir, safe_name)
-                with z.open(info) as rf, open(dst, "wb") as wf:
-                    shutil.copyfileobj(rf, wf, MiB)
-                    wf.flush()
-                    os.fsync(wf.fileno())
-                os.chmod(dst, 0o644)
-                manifest_obj = build_manifest(runtime, adapter, f"payload/{safe_name}")
-                res = write_manifest_and_sync(manifest_obj, 1, info.file_size)
-                self.check_progress(to_check, to_check, force=True)
-                self._commit_root(res, size, sha)
-                return res
+            # 2a. Nested .cmx inside zip (only when caller selected explicit .cmx or generic zip-inspect,
+            # never overriding an explicit ROM / LÖVE / TIC-80 / HTML5 adapter choice).
+            if wanted_adapter in (None, "", "zip-inspect", "couchmix-1"):
+                cmx_entries = [p for p in zfiles if p.lower().endswith(".cmx")]
+                if len(cmx_entries) == 1:
+                    inner = os.path.join(self.a.downloads, self.a.id + ".inner.cmx")
+                    try:
+                        with z.open(zfiles[cmx_entries[0]]) as rf, open(inner, "wb") as wf:
+                            shutil.copyfileobj(rf, wf, MiB)
+                        inner_res = validate.validate(inner, url=self.identity_url, caps=self.caps)
+                        if not inner_res["ok"]:
+                            raise Fail("invalid_cart", inner_res["detail"], reason=inner_res["reason"], validation=inner_res)
+                        validate.extract(inner, self.root_part)
+                        self.check_progress(to_check, to_check, force=True)
+                        self._commit_root(inner_res, size, sha)
+                        return inner_res
+                    finally:
+                        unlink(inner)
+
+            # 2b. Single supported ROM / .tic / .love inside zip (skipped when HTML5 web was explicitly selected)
+            if wanted_adapter != "web-html5":
+                matches = []
+                for p, info in zfiles.items():
+                    pl = p.lower()
+                    if "__macosx/" in pl:
+                        continue
+                    for ext, (rt, ad) in ext_map.items():
+                        if pl.endswith(ext):
+                            matches.append((p, info, ext, rt, ad))
+                            break
+                if len(matches) > 1:
+                    if wanted_adapter:
+                        by_ad = [m for m in matches if m[4] == wanted_adapter]
+                        if len(by_ad) == 1:
+                            matches = by_ad
+                    if len(matches) > 1 and {m[2] for m in matches} <= {".gb", ".gbc"}:
+                        gbc = [m for m in matches if m[2] == ".gbc"]
+                        if len(gbc) == 1:
+                            matches = gbc
+                if len(matches) == 1:
+                    p, info, ext, runtime, adapter = matches[0]
+                    rt_spec = mf.RUNTIME_ADAPTERS[runtime]
+                    if info.file_size <= 0 or info.file_size > rt_spec["max_payload_bytes"]:
+                        raise Fail("file_too_large", f"{p!r} exceeds the {runtime} size cap")
+                    free = free_bytes(self.dest_dir)
+                    if free < info.file_size + self.a.reserve:
+                        raise Fail("no_space", f"needs {validate.mib(info.file_size + self.a.reserve)}",
+                                   keep_part=True, free=free, need=info.file_size + self.a.reserve)
+                    safe_name = self._safe_payload_name(p, "game" + ext)
+                    if not safe_name.lower().endswith(ext):
+                        safe_name += ext
+                    payload_dir = os.path.join(self.root_part, "payload")
+                    os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+                    dst = os.path.join(payload_dir, safe_name)
+                    with z.open(info) as rf, open(dst, "wb") as wf:
+                        shutil.copyfileobj(rf, wf, MiB)
+                        wf.flush()
+                        os.fsync(wf.fileno())
+                    os.chmod(dst, 0o644)
+                    if ext == ".love":
+                        try:
+                            self._validate_love_archive(dst)
+                        except Exception:
+                            unlink(dst)
+                            raise
+                    manifest_obj = build_manifest(runtime, adapter, f"payload/{safe_name}")
+                    res = write_manifest_and_sync(manifest_obj, 1, info.file_size)
+                    self.check_progress(to_check, to_check, force=True)
+                    self._commit_root(res, size, sha)
+                    return res
 
             # 2c. Phase 2 HTML5 web zip (index.html at root or one top-level directory deep)
             if self.allow_web:
@@ -1370,7 +1388,11 @@ class Fetch:
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
-        if self.is_itch and not self._is_native_cmx_file():
+        # Bind itch.io installation to the selected upload's adapter: only an
+        # explicit couchmix-1 (.cmx) upload enters native cartridge validation,
+        # so an HTML5 archive containing a PWA manifest.json is never misrouted
+        # and bounded ZIP caps always run before ZipFile inspection.
+        if self.is_itch and self.source.get("adapter") != "couchmix-1":
             res = self._wrap_itch_payload(size, sha, hashed + size, to_check)
             finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
                    final_url=self._safe_url(self.final_url), redirects=self._safe_hops(),

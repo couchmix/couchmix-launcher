@@ -83,11 +83,12 @@ Fader {
         }
 
         Text {
-            visible: (auth.info.verification_uri || "") !== ""
+            visible: (auth.info.url || auth.info.verification_uri || "") !== ""
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: "Or visit: " + (auth.info.verification_uri || "")
+            text: (auth.info.method === "pkce" ? "Open on this device: " : "Or visit: ")
+                  + (auth.info.url || auth.info.verification_uri || "")
             color: Theme.muted
             font.family: Theme.sans
             font.weight: Theme.medium

@@ -519,8 +519,9 @@ def game_purchase_info(game, download_key_id=None):
 # ─── TTL / ETag metadata cache ────────────────────────────────────────────
 
 class MetadataCache:
-    """Bounded 0600 JSON cache with TTL and ETag tracking."""
+    """Bounded, schema-versioned 0600 JSON cache with TTL and ETag tracking."""
 
+    SCHEMA_VERSION = 2
     MAX_ENTRIES = 256
 
     def __init__(self, path=None):
@@ -534,10 +535,23 @@ class MetadataCache:
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
-            if isinstance(raw, dict):
-                self._entries = raw
+            if isinstance(raw, dict) and raw.get("version") == self.SCHEMA_VERSION and isinstance(raw.get("entries"), dict):
+                self._entries = raw["entries"]
+                try:
+                    if (os.stat(self.path).st_mode & 0o777) != 0o600:
+                        os.chmod(self.path, 0o600)
+                except OSError:
+                    pass
+                return
+            # Legacy unversioned v1 cache (may contain old owned: or raw download_key_id keys):
+            # discard and recreate with 0600 permissions.
+            self._entries = {}
+            self._save()
+        except FileNotFoundError:
+            self._entries = {}
         except (OSError, ValueError):
             self._entries = {}
+            self._save()
 
     def _save(self):
         if not self.path:
@@ -551,7 +565,7 @@ class MetadataCache:
             tmp = f"{self.path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(self._entries, f)
+                json.dump({"version": self.SCHEMA_VERSION, "entries": self._entries}, f)
             os.replace(tmp, self.path)
         except OSError:
             pass
@@ -837,7 +851,9 @@ class ItchClient:
                     seen_ids.add(kid)
                 all_keys.append(k)
                 added += 1
-            if added == 0 or len(page_keys) < per_page:
+            # itch.io documents that a short non-empty page may precede further pages,
+            # so stop only on an empty page or a repeated page (added == 0).
+            if added == 0:
                 break
         self._owned_mem_put(ckey, all_keys)
         return all_keys
@@ -875,8 +891,12 @@ class ItchClient:
         self.cache.put(ckey, colls, new_etag)
         return colls
 
+    @staticmethod
+    def _tok_tag(token):
+        return hashlib.sha256(token.encode()).hexdigest()[:12] if token else "anon"
+
     def list_collection_games(self, collection_id, *, token=None, page=1, per_page=100, force=False):
-        ckey = f"coll_games:{int(collection_id)}:{int(page)}:{bool(token)}"
+        ckey = f"coll_games:{int(collection_id)}:{int(page)}:{int(per_page)}:{self._tok_tag(token)}"
         if not force:
             cached, etag = self.cache.get(ckey, COLLECTION_TTL_S)
             if cached is not None:
@@ -907,7 +927,7 @@ class ItchClient:
         if download_key_id is not None:
             params["download_key_id"] = str(download_key_id)
         dkey_tag = hashlib.sha256(str(download_key_id).encode()).hexdigest()[:12] if download_key_id is not None else "none"
-        ckey = f"uploads:{int(game_id)}:{dkey_tag}"
+        ckey = f"uploads:{int(game_id)}:{self._tok_tag(token)}:{dkey_tag}"
         if not force:
             cached, etag = self.cache.get(ckey, UPLOADS_TTL_S)
             if cached is not None:
@@ -950,14 +970,17 @@ class ItchClient:
         _, body, _ = self._request_json("GET", data_url)
         if not isinstance(body, dict) or not body.get("id"):
             raise ItchError("not_found", "couldn't find an itch.io game at that address")
-        return {
+        out = {
             "id": int(body["id"]),
             "title": str(body.get("title") or ""),
             "url": str(body.get("url") or canonical),
             "cover_url": body.get("cover_image") or body.get("cover_url"),
             "user": body.get("user") if isinstance(body.get("user"), dict) else {},
-            "min_price": int(body.get("min_price") or 0),
         }
+        raw_price = body.get("min_price")
+        if isinstance(raw_price, (int, float)) and not isinstance(raw_price, bool):
+            out["min_price"] = max(0, int(raw_price))
+        return out
 
     def upload_download_url(self, upload_id, *, download_key_id=None):
         url = f"{self.api_base}/uploads/{int(upload_id)}/download"
@@ -1032,6 +1055,7 @@ def summarize_game(game, *, owned_key_id=None, best_upload=None, uploads=None, i
         "adapter": best_upload.get("adapter") if best_upload else None,
         "runtime_label": runtime_label,
         "upload_id": best_upload.get("upload_id") if best_upload else None,
+        "upload_filename": best_upload.get("filename") if best_upload else None,
         "upload_size": best_upload.get("size") if best_upload else None,
         "needs_gamepad_warning": bool(best_upload.get("needs_gamepad_warning")) if best_upload else False,
         "unsupported_reason": reason,
@@ -1051,6 +1075,9 @@ class AuthManager:
         self._lock = threading.Lock()
         self._active = None  # dict with gen, stop Event, profile, state, public info
         self._gen = 0
+        self._pending_gen = None
+        self._pending_profile = None
+        self._invalidated_before = {}  # profile_id -> min valid gen
 
     @staticmethod
     def _shutdown_server_async(srv):
@@ -1067,13 +1094,58 @@ class AuthManager:
                 pass
         threading.Thread(target=_close, daemon=True, name="itch-pkce-shutdown").start()
 
+    def _reserve_start(self, profile_id):
+        """Atomically cancel any previous login and reserve a generation BEFORE
+        performing blocking network or socket bind calls."""
+        prev_srv = None
+        prev_profile = None
+        with self._lock:
+            if self._active is not None:
+                self._active["stop"].set()
+                prev_srv = self._active.get("server")
+                prev_profile = self._active["profile"]
+                self._active["public"]["state"] = "cancelled"
+                self._active = None
+            self._gen += 1
+            my_gen = self._gen
+            self._pending_gen = my_gen
+            self._pending_profile = profile_id
+        self._shutdown_server_async(prev_srv)
+        if prev_profile is not None:
+            self.on_event({"event": "itch_auth", "state": "cancelled", "profile": prev_profile})
+        return my_gen
+
+    def invalidate_profile(self, profile_id):
+        """Invalidate any in-flight or active OAuth/API-key link for profile_id
+        (used on sign-out and profile deletion)."""
+        srv = None
+        was_active = False
+        with self._lock:
+            self._gen += 1
+            self._invalidated_before[profile_id] = self._gen
+            if self._pending_profile == profile_id:
+                self._pending_gen = None
+                self._pending_profile = None
+                was_active = True
+            if self._active is not None and self._active["profile"] == profile_id:
+                self._active["stop"].set()
+                srv = self._active.get("server")
+                self._active["public"]["state"] = "cancelled"
+                self._active = None
+                was_active = True
+        self._shutdown_server_async(srv)
+        return was_active
+
     def _is_active(self, entry):
         with self._lock:
+            if entry["gen"] <= self._invalidated_before.get(entry["profile"], 0):
+                return False
             return self._active is entry and not entry["stop"].is_set()
 
     def _save_and_authorize(self, entry, access_token, user, scopes, auth_method):
         with self._lock:
-            if self._active is not entry or entry["stop"].is_set():
+            if (self._active is not entry or entry["stop"].is_set()
+                    or entry["gen"] <= self._invalidated_before.get(entry["profile"], 0)):
                 return False
             self.store.save(entry["profile"], {
                 "access_token": access_token,
@@ -1089,6 +1161,9 @@ class AuthManager:
             })
             status = self.store.public_status(entry["profile"])
             self._active = None
+            if self._pending_gen == entry["gen"]:
+                self._pending_gen = None
+                self._pending_profile = None
             entry["public"]["state"] = "authorized"
             entry["public"]["user"] = status["user"]
             payload = dict(entry["public"])
@@ -1098,22 +1173,35 @@ class AuthManager:
     def state(self, profile_id=None):
         with self._lock:
             a = self._active
-            if a is None or (profile_id and a["profile"] != profile_id):
-                return {"state": "idle"}
-            return dict(a["public"])
+            if a is not None:
+                if profile_id and a["profile"] != profile_id:
+                    return {"state": "idle"}
+                return dict(a["public"])
+            if self._pending_gen is not None:
+                if profile_id and self._pending_profile != profile_id:
+                    return {"state": "idle"}
+                return {"state": "starting", "profile": self._pending_profile}
+            return {"state": "idle"}
 
     def cancel(self):
         srv = None
+        prof = None
         with self._lock:
             a = self._active
-            if a is None:
+            had_pending = self._pending_gen is not None
+            if a is None and not had_pending:
                 return {"ok": True, "cancelled": False}
-            a["stop"].set()
-            srv = a.get("server")
-            a["public"]["state"] = "cancelled"
-            self._active = None
+            self._gen += 1
+            prof = a["profile"] if a is not None else self._pending_profile
+            self._pending_gen = None
+            self._pending_profile = None
+            if a is not None:
+                a["stop"].set()
+                srv = a.get("server")
+                a["public"]["state"] = "cancelled"
+                self._active = None
         self._shutdown_server_async(srv)
-        self.on_event({"event": "itch_auth", "state": "cancelled", "profile": a["profile"]})
+        self.on_event({"event": "itch_auth", "state": "cancelled", "profile": prof})
         return {"ok": True, "cancelled": True}
 
     def link_api_key(self, profile_id, api_key):
@@ -1121,26 +1209,39 @@ class AuthManager:
         if not isinstance(api_key, str) or not api_key.strip():
             raise ItchError("bad_token", "API key is empty")
         tok = api_key.strip()
+        with self._lock:
+            self._gen += 1
+            my_gen = self._gen
         user = self.client.get_profile(tok)
-        self.store.save(profile_id, {
-            "access_token": tok,
-            "user": {
-                "id": user.get("id"),
-                "username": user.get("username") or "",
-                "display_name": user.get("display_name") or user.get("username") or "",
-                "url": user.get("url") or "",
-            },
-            "scopes": list(DEFAULT_SCOPES),
-            "linked_at": time.time(),
-            "auth_method": "api_key",
-        })
-        st = self.store.public_status(profile_id)
+        with self._lock:
+            if my_gen <= self._invalidated_before.get(profile_id, 0):
+                raise ItchError("cancelled", "Sign-in was cancelled.")
+            self.store.save(profile_id, {
+                "access_token": tok,
+                "user": {
+                    "id": user.get("id"),
+                    "username": user.get("username") or "",
+                    "display_name": user.get("display_name") or user.get("username") or "",
+                    "url": user.get("url") or "",
+                },
+                "scopes": list(DEFAULT_SCOPES),
+                "linked_at": time.time(),
+                "auth_method": "api_key",
+            })
+            st = self.store.public_status(profile_id)
         self.on_event({"event": "itch_auth", "state": "authorized", "profile": profile_id, "user": st["user"]})
         return st
 
     def start_device(self, profile_id, *, client_id=None):
-        self.cancel()
-        sess = self.client.start_device_auth(client_id=client_id)
+        my_gen = self._reserve_start(profile_id)
+        try:
+            sess = self.client.start_device_auth(client_id=client_id)
+        except Exception:
+            with self._lock:
+                if self._pending_gen == my_gen:
+                    self._pending_gen = None
+                    self._pending_profile = None
+            raise
         stop = threading.Event()
         pub = {
             "state": "pending",
@@ -1152,15 +1253,11 @@ class AuthManager:
             "expires_at": sess["expires_at"],
             "interval": sess["interval"],
         }
-        prev_srv = None
         with self._lock:
-            self._gen += 1
-            if self._active is not None:
-                self._active["stop"].set()
-                prev_srv = self._active.get("server")
-            entry = {"gen": self._gen, "profile": profile_id, "stop": stop, "public": pub, "session": sess}
+            if self._pending_gen != my_gen or my_gen <= self._invalidated_before.get(profile_id, 0):
+                raise ItchError("cancelled", "Sign-in was cancelled.")
+            entry = {"gen": my_gen, "profile": profile_id, "stop": stop, "public": pub, "session": sess}
             self._active = entry
-        self._shutdown_server_async(prev_srv)
         self.on_event({"event": "itch_auth", **pub})
         threading.Thread(target=self._poll_device_loop, args=(entry,), daemon=True, name="itch-device-poll").start()
         return dict(pub)
@@ -1221,8 +1318,15 @@ class AuthManager:
             self._finish(entry, "error", detail=f"Sign-in failed unexpectedly ({e}).")
 
     def start_pkce(self, profile_id, *, client_id=None, redirect_uri=None, timeout=300):
-        self.cancel()
-        sess = self.client.pkce_authorize_url(client_id=client_id, redirect_uri=redirect_uri)
+        my_gen = self._reserve_start(profile_id)
+        try:
+            sess = self.client.pkce_authorize_url(client_id=client_id, redirect_uri=redirect_uri)
+        except Exception:
+            with self._lock:
+                if self._pending_gen == my_gen:
+                    self._pending_gen = None
+                    self._pending_profile = None
+            raise
         parsed = urllib.parse.urlsplit(sess["redirect_uri"])
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or 8765
@@ -1262,6 +1366,10 @@ class AuthManager:
             server = http.server.HTTPServer((host, port), Handler)
             server.timeout = 1.0
         except OSError as e:
+            with self._lock:
+                if self._pending_gen == my_gen:
+                    self._pending_gen = None
+                    self._pending_profile = None
             raise ItchError("pkce_bind_failed", f"couldn't listen on {host}:{port} ({e})") from None
 
         expires_at = time.time() + timeout
@@ -1275,15 +1383,19 @@ class AuthManager:
             "redirect_uri": sess["redirect_uri"],
             "expires_at": expires_at,
         }
-        prev_srv = None
         with self._lock:
-            self._gen += 1
-            if self._active is not None:
-                self._active["stop"].set()
-                prev_srv = self._active.get("server")
-            entry = {"gen": self._gen, "profile": profile_id, "stop": stop, "public": pub, "session": sess, "server": server}
-            self._active = entry
-        self._shutdown_server_async(prev_srv)
+            if self._pending_gen != my_gen or my_gen <= self._invalidated_before.get(profile_id, 0):
+                cancelled = True
+            else:
+                cancelled = False
+                entry = {"gen": my_gen, "profile": profile_id, "stop": stop, "public": pub, "session": sess, "server": server}
+                self._active = entry
+        if cancelled:
+            try:
+                server.server_close()
+            except OSError:
+                pass
+            raise ItchError("cancelled", "Sign-in was cancelled.")
         self.on_event({"event": "itch_auth", **pub})
 
         def serve():
@@ -1332,9 +1444,13 @@ class AuthManager:
 
     def _finish(self, entry, state, **extra):
         with self._lock:
-            if self._active is not entry or entry["stop"].is_set():
+            if (self._active is not entry or entry["stop"].is_set()
+                    or entry["gen"] <= self._invalidated_before.get(entry["profile"], 0)):
                 return False
             self._active = None
+            if self._pending_gen == entry["gen"]:
+                self._pending_gen = None
+                self._pending_profile = None
             entry["public"]["state"] = state
             entry["public"].update(extra)
             payload = dict(entry["public"])

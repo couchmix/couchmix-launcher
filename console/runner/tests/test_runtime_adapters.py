@@ -274,6 +274,14 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         m, _entries = pack.check(cart_dir)
         self.assertEqual(m.runtime, "couchmix-libretro")
 
+        # Stray lib/ file in built-in runtime cart must be rejected by pack.check too
+        os.makedirs(os.path.join(cart_dir, "lib"))
+        with open(os.path.join(cart_dir, "lib", "libSDL2-2.0.so.0"), "wb") as f:
+            f.write(b"\x7fELF" + b"\0" * 64)
+        with self.assertRaises(manifest.Refused) as ctx:
+            pack.check(cart_dir)
+        self.assertEqual(ctx.exception.reason, "bad_tree")
+
 
 if __name__ == "__main__":
     unittest.main()

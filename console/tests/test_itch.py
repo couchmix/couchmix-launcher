@@ -1021,6 +1021,164 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
             proc.terminate()
             proc.wait(timeout=5)
 
+    def test_astra_review_regressions_caches_pagination_auth_and_wrapping(self):
+        # 1) Legacy v1 itch-meta.json (0644, raw download_key_id) is discarded & recreated as v2 0600
+        legacy_path = os.path.join(self.tmp, "legacy-meta.json")
+        with open(legacy_path, "w", encoding="utf-8") as f:
+            json.dump({"owned:abc": {"at": time.time(), "value": [{"id": 7415}]},
+                       "uploads:1:7415": {"at": time.time(), "value": []}}, f)
+        os.chmod(legacy_path, 0o644)
+        mc = itch.MetadataCache(legacy_path)
+        self.assertIsNone(mc.get("owned:abc", 9999)[0])
+        self.assertEqual(stat.S_IMODE(os.stat(legacy_path).st_mode), 0o600)
+        with open(legacy_path, "r", encoding="utf-8") as f:
+            rebuilt = json.load(f)
+        self.assertEqual(rebuilt.get("version"), 2)
+        self.assertEqual(rebuilt.get("entries"), {})
+
+        # 2) list_all_owned_keys continues past short non-empty pages (per itch.io API docs)
+        client = itch.ItchClient(api_base=self.fake_itch.base, web_base=self.fake_itch.base,
+                                 allow_private=True, cache_path=legacy_path)
+        pages = {
+            1: [{"id": 1, "game_id": 10}, {"id": 2, "game_id": 20}],
+            2: [{"id": 3, "game_id": 30}],
+            3: [],
+        }
+        orig_list = client.list_owned_keys
+        client.list_owned_keys = lambda tok, *, page=1, per_page=100, force=False, **kw: list(pages.get(page, []))
+        try:
+            all_k = client.list_all_owned_keys("tok_a", per_page=100, force=True)
+            self.assertEqual([k["id"] for k in all_k], [1, 2, 3])
+        finally:
+            client.list_owned_keys = orig_list
+
+        # 3) Cancelling during device startup (before _active exists) aborts startup cleanly
+        acct_store = itch.AccountStore(os.path.join(self.tmp, "accounts-starting"))
+        events = []
+        auth = itch.AuthManager(client, acct_store, on_event=events.append)
+        entered = threading.Event()
+        release = threading.Event()
+        orig_start = client.start_device_auth
+
+        def slow_start(**kw):
+            entered.set()
+            release.wait(3.0)
+            return orig_start(**kw)
+
+        client.start_device_auth = slow_start
+        err_box = []
+        try:
+            t = threading.Thread(target=lambda: err_box.append(
+                self._capture_err(lambda: auth.start_device("default", client_id="cid"))))
+            t.start()
+            self.assertTrue(entered.wait(3.0))
+            c_res = auth.cancel()
+            self.assertTrue(c_res["cancelled"])
+            release.set()
+            t.join(timeout=3.0)
+            self.assertEqual(err_box[0], "cancelled")
+            self.assertEqual(auth.state("default")["state"], "idle")
+        finally:
+            client.start_device_auth = orig_start
+
+        # 4) Curation entry for libretro-gba must NOT mark a web-html5 upload as verified
+        entry = {"adapter": "libretro-gba", "verified": True, "keymap": "arrows-zx"}
+        web_summary = {"itch_id": 104, "adapter": "web-html5", "upload_filename": "game-html.zip",
+                       "needs_gamepad_warning": True}
+        res_cur = curation.apply_curation(web_summary, entry)
+        self.assertFalse(res_cur.get("verified"))
+        self.assertTrue(res_cur["needs_gamepad_warning"])
+
+        # 5) HTML5 zip with a PWA manifest.json installs as couchmix-web (not misrouted to .cmx),
+        #    and a ZIP-wrapped .love without main.lua is rejected!
+        pwa_zip = _zip_bytes({
+            "index.html": b"<!doctype html><h1>pwa</h1>",
+            "manifest.json": b'{"name":"My PWA","display":"standalone"}',
+        })
+        bad_love_inner = _zip_bytes({"readme.txt": b"no main lua"})
+        wrapped_bad_love = _zip_bytes({"broken.love": bad_love_inner})
+        self.r2.blobs["pwa-web.zip"] = (pwa_zip, '"pwa-v1"')
+        self.r2.blobs["wrapped-bad-love.zip"] = (wrapped_bad_love, '"badlove-v1"')
+        self.fake_itch.games[107] = {
+            "id": 107, "title": "PWA Web Game", "url": "https://pwadev.itch.io/pwa-game",
+            "short_text": "Has PWA manifest.json", "min_price": 0,
+            "user": {"id": 17, "username": "pwadev", "display_name": "PWA Dev"},
+        }
+        self.fake_itch.uploads[107] = [
+            {"id": 1007, "filename": "pwa-web.zip", "type": "html", "size": len(pwa_zip), "storage": "hosted"},
+        ]
+        self.fake_itch.upload_blob_key[1007] = "pwa-web.zip"
+        self.fake_itch.games[108] = {
+            "id": 108, "title": "Broken Wrapped Love", "url": "https://lovedev.itch.io/bad-love",
+            "short_text": "Wrapped .love missing main.lua", "min_price": 0,
+            "user": {"id": 18, "username": "lovedev", "display_name": "Love Dev"},
+        }
+        self.fake_itch.uploads[108] = [
+            {"id": 1008, "filename": "bad-love.zip", "size": len(wrapped_bad_love), "storage": "hosted"},
+        ]
+        self.fake_itch.upload_blob_key[1008] = "wrapped-bad-love.zip"
+
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+
+        def wait_done(gid):
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                with sup.lock:
+                    if lib.dl is None and lib.games[gid]["state"] != "downloading":
+                        return dict(lib.games[gid])
+                time.sleep(0.05)
+            self.fail(f"timed out waiting for {gid}")
+
+        r_pwa = lib.cmd_itch_add({"game_id": 107, "allow_web": True})
+        self.assertTrue(r_pwa["ok"], r_pwa)
+        rec_pwa = wait_done(r_pwa["id"])
+        self.assertEqual(rec_pwa["state"], "installed", rec_pwa)
+        self.assertEqual(rec_pwa["runtime"], "couchmix-web")
+
+        r_bad_love = lib.cmd_itch_add({"game_id": 108})
+        self.assertTrue(r_bad_love["ok"], r_bad_love)
+        rec_bad = wait_done(r_bad_love["id"])
+        self.assertEqual(rec_bad["state"], "unplayable", rec_bad)
+
+        # 6) Uninstalled itch game no longer shows as installed in _installed_itch_ids,
+        #    and delayed update for a removed game returns no_such_game instead of recreating it.
+        pwa_gid = r_pwa["id"]
+        self.assertIn(107, lib._installed_itch_ids())
+        lib.cmd_uninstall({"id": pwa_gid})
+        self.assertNotIn(107, lib._installed_itch_ids())
+        lib.cmd_remove({"id": pwa_gid})
+        r_ghost = lib.cmd_itch_add({"game_id": 107, "update": True, "allow_web": True})
+        self.assertFalse(r_ghost["ok"])
+        self.assertEqual(r_ghost["error"], "no_such_game")
+        self.assertNotIn(pwa_gid, lib.games)
+
+        # 7) Recovery after post-swap crash (root has new tree, installed.json.new + .root-old-* exist)
+        r_gba = lib.cmd_itch_add({"game_id": 101})
+        gba_gid = r_gba["id"]
+        rec_gba = wait_done(gba_gid)
+        self.assertEqual(rec_gba["state"], "installed")
+        with open(lib.installed_path(gba_gid), "r", encoding="utf-8") as f:
+            inst_data = json.load(f)
+        inst_new_data = {**inst_data, "sha256": "b" * 64}
+        with open(lib.installed_path(gba_gid) + ".new", "w", encoding="utf-8") as f:
+            json.dump(inst_new_data, f)
+        os.makedirs(os.path.join(lib.dir(gba_gid), ".root-old-999"), exist_ok=True)
+        lib.reconcile()
+        self.assertEqual(lib.installed_info(gba_gid)["sha256"], "b" * 64)
+        self.assertFalse(os.path.exists(lib.installed_path(gba_gid) + ".new"))
+        self.assertFalse(os.path.exists(os.path.join(lib.dir(gba_gid), ".root-old-999")))
+
+    @staticmethod
+    def _capture_err(fn):
+        try:
+            fn()
+            return None
+        except itch.ItchError as e:
+            return e.code
+
 
 if __name__ == "__main__":
     unittest.main()

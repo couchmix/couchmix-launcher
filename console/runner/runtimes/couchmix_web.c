@@ -120,16 +120,50 @@ static KeymapKeys keymap_for(const char *km) {
 #endif
 
 static volatile sig_atomic_t g_quit = 0;
+static volatile sig_atomic_t g_load_failed = 0;
+static volatile sig_atomic_t g_web_crashed = 0;
+static volatile sig_atomic_t g_need_pad_resync = 0;
 static char g_root_dir[PATH_MAX] = "/app/payload";
 static int g_listen_fd = -1;
 static pthread_mutex_t g_workers_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_active_workers = 0;
 #define MAX_HTTP_WORKERS 24
+#define COUCHMIX_WEB_PORT 18421
 
 static void on_signal(int sig) {
     (void)sig;
     g_quit = 1;
+    if (g_listen_fd >= 0) shutdown(g_listen_fd, SHUT_RDWR);
 }
+
+#ifdef HAVE_WPE_WEBKIT
+static gboolean on_load_failed(WebKitWebView *view, WebKitLoadEvent load_event,
+                               const gchar *failing_uri, GError *error, gpointer user_data) {
+    (void)view; (void)load_event; (void)user_data;
+    fprintf(stderr, "couchmix-web: load failed for %s: %s\n",
+            failing_uri ? failing_uri : "(null)",
+            error && error->message ? error->message : "unknown error");
+    g_load_failed = 1;
+    g_quit = 1;
+    return TRUE;
+}
+
+static void on_web_process_terminated(WebKitWebView *view,
+                                      WebKitWebProcessTerminationReason reason,
+                                      gpointer user_data) {
+    (void)view; (void)user_data;
+    fprintf(stderr, "couchmix-web: web process terminated (reason=%d)\n", (int)reason);
+    g_web_crashed = 1;
+    g_quit = 1;
+}
+
+static void on_load_changed(WebKitWebView *view, WebKitLoadEvent load_event, gpointer user_data) {
+    (void)view; (void)user_data;
+    if (load_event == WEBKIT_LOAD_FINISHED) {
+        g_need_pad_resync = 1;
+    }
+}
+#endif
 
 static bool valid_keymap(const char *km) {
     if (!km || !*km) return true;
@@ -370,7 +404,7 @@ static void *http_server_thread(void *arg) {
     return NULL;
 }
 
-static int start_loopback_server(uint16_t *out_port) {
+static int start_loopback_server(uint16_t preferred_port, uint16_t *out_port) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     int one = 1;
@@ -379,8 +413,20 @@ static int start_loopback_server(uint16_t *out_port) {
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 32) != 0) {
+    addr.sin_port = htons(preferred_port);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        if (preferred_port != 0 && errno == EADDRINUSE) {
+            addr.sin_port = 0;
+            if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+                close(fd);
+                return -1;
+            }
+        } else {
+            close(fd);
+            return -1;
+        }
+    }
+    if (listen(fd, 32) != 0) {
         close(fd);
         return -1;
     }
@@ -437,7 +483,8 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_signal);
 
     uint16_t port = 0;
-    if (start_loopback_server(&port) != 0) {
+    uint16_t preferred_port = self_test_http ? 0 : COUCHMIX_WEB_PORT;
+    if (start_loopback_server(preferred_port, &port) != 0) {
         perror("couchmix-web: loopback HTTP server");
         return 1;
     }
@@ -476,8 +523,18 @@ int main(int argc, char **argv) {
     SDL_ShowCursor(SDL_DISABLE);
 
     SDL_GameController *pads[4] = {NULL, NULL, NULL, NULL};
-    for (int i = 0; i < SDL_NumJoysticks() && i < 4; i++) {
-        if (SDL_IsGameController(i)) pads[i] = SDL_GameControllerOpen(i);
+    SDL_JoystickID pad_ids[4] = {-1, -1, -1, -1};
+    bool pad_published[4] = {false, false, false, false};
+    int init_slot = 0;
+    for (int i = 0; i < SDL_NumJoysticks() && init_slot < 4; i++) {
+        if (SDL_IsGameController(i)) {
+            SDL_GameController *gc = SDL_GameControllerOpen(i);
+            if (gc) {
+                pads[init_slot] = gc;
+                pad_ids[init_slot] = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc));
+                init_slot++;
+            }
+        }
     }
 
     EGLDisplay egl_dpy = eglGetCurrentDisplay();
@@ -540,6 +597,13 @@ int main(int argc, char **argv) {
         "    if (!was) window.dispatchEvent(new Event('gamepadconnected'));"
         "    if (mask) window.__cmUnlockAudio();"
         "  };"
+        "  window.__cmDisconnectPad = function(idx) {"
+        "    if (idx < 0 || idx > 3) return;"
+        "    if (pads[idx]) {"
+        "      pads[idx] = null;"
+        "      window.dispatchEvent(new Event('gamepaddisconnected'));"
+        "    }"
+        "  };"
         "  navigator.getGamepads = function(){ return pads.slice(); };"
         "})();";
     WebKitUserScript *script = webkit_user_script_new(
@@ -558,6 +622,9 @@ int main(int argc, char **argv) {
     webkit_settings_set_enable_webgl(settings, TRUE);
     webkit_settings_set_enable_webaudio(settings, TRUE);
     webkit_settings_set_media_playback_requires_user_gesture(settings, FALSE);
+    g_signal_connect(view, "load-failed", G_CALLBACK(on_load_failed), NULL);
+    g_signal_connect(view, "web-process-terminated", G_CALLBACK(on_web_process_terminated), NULL);
+    g_signal_connect(view, "load-changed", G_CALLBACK(on_load_changed), NULL);
 
     /* Compute relative entry path under root (supports subfolder entries like payload/sub/index.html). */
     const char *entry_rel = "index.html";
@@ -587,15 +654,78 @@ int main(int argc, char **argv) {
             if (ev.type == SDL_QUIT) {
                 g_quit = 1;
             } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
-                for (int i = 0; i < 4; i++) {
-                    if (pads[i]) { SDL_GameControllerClose(pads[i]); pads[i] = NULL; }
-                }
-                int slot = 0;
-                for (int i = 0; i < SDL_NumJoysticks() && slot < 4; i++) {
-                    if (SDL_IsGameController(i)) pads[slot++] = SDL_GameControllerOpen(i);
+                if (ev.type == SDL_CONTROLLERDEVICEREMOVED) {
+                    SDL_JoystickID rid = ev.cdevice.which;
+                    for (int i = 0; i < 4; i++) {
+                        if (pads[i] && pad_ids[i] == rid) {
+                            SDL_GameControllerClose(pads[i]);
+                            pads[i] = NULL;
+                            pad_ids[i] = -1;
+                            prev_mask[i] = 0;
+                            memset(prev_axes[i], 0, sizeof(prev_axes[i]));
+                            if (pad_published[i]) {
+                                pad_published[i] = false;
+                                char js[96];
+                                snprintf(js, sizeof(js),
+                                         "window.__cmDisconnectPad&&window.__cmDisconnectPad(%d);", i);
+                                webkit_web_view_evaluate_javascript(view, js, -1, NULL, NULL, NULL, NULL, NULL);
+                            }
+                            if (i == 0 && use_keymap) {
+                                KeySpec specs[7] = {km_keys.up, km_keys.down, km_keys.left, km_keys.right,
+                                                    km_keys.a, km_keys.b, km_keys.start};
+                                uint32_t ts = (uint32_t)SDL_GetTicks();
+                                for (int k = 0; k < 7; k++) {
+                                    if (prev_km[k]) {
+                                        prev_km[k] = false;
+                                        struct wpe_input_keyboard_event kev = {
+                                            .time = ts,
+                                            .key_code = specs[k].key_code,
+                                            .hardware_key_code = specs[k].hw_code,
+                                            .pressed = false,
+                                            .modifiers = 0,
+                                        };
+                                        wpe_view_backend_dispatch_keyboard_event(wpe_backend, &kev);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    int idx = ev.cdevice.which;
+                    if (SDL_IsGameController(idx)) {
+                        SDL_GameController *gc = SDL_GameControllerOpen(idx);
+                        if (gc) {
+                            SDL_JoystickID jid = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc));
+                            bool already = false;
+                            for (int i = 0; i < 4; i++) {
+                                if (pads[i] && pad_ids[i] == jid) { already = true; break; }
+                            }
+                            if (already) {
+                                SDL_GameControllerClose(gc);
+                            } else {
+                                int slot = -1;
+                                for (int i = 0; i < 4; i++) {
+                                    if (!pads[i]) { slot = i; break; }
+                                }
+                                if (slot >= 0) {
+                                    pads[slot] = gc;
+                                    pad_ids[slot] = jid;
+                                    pad_published[slot] = false;
+                                    prev_mask[slot] = 0;
+                                    memset(prev_axes[slot], 0, sizeof(prev_axes[slot]));
+                                    g_need_pad_resync = 1;
+                                } else {
+                                    SDL_GameControllerClose(gc);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+
+        bool resync = g_need_pad_resync != 0;
+        if (resync) g_need_pad_resync = 0;
 
         /* Forward SDL2 GameController state into W3C Gamepad bridge + real WPE keyboard events. */
         static const SDL_GameControllerButton W3C_MAP[16] = {
@@ -624,13 +754,14 @@ int main(int argc, char **argv) {
                 SDL_GameControllerGetAxis(pads[p], SDL_CONTROLLER_AXIS_RIGHTX),
                 SDL_GameControllerGetAxis(pads[p], SDL_CONTROLLER_AXIS_RIGHTY),
             };
-            bool changed = (mask != prev_mask[p]);
+            bool changed = resync || !pad_published[p] || (mask != prev_mask[p]);
             for (int a = 0; a < 4; a++) {
                 if (abs((int)ax[a] - (int)prev_axes[p][a]) > 2048) changed = true;
             }
             if (changed) {
                 prev_mask[p] = mask;
                 memcpy(prev_axes[p], ax, sizeof(ax));
+                pad_published[p] = true;
                 char js[256];
                 snprintf(js, sizeof(js),
                          "window.__cmUpdatePad&&window.__cmUpdatePad(%d,%u,%.3f,%.3f,%.3f,%.3f);",
@@ -667,7 +798,9 @@ int main(int argc, char **argv) {
         }
 
         while (g_main_context_iteration(NULL, FALSE)) {}
+        if (g_quit) break;
 
+        bool has_new_frame = false;
         if (glst.pending_img && glst.glEGLImageTargetTexture2DOES) {
             if (glst.bound_img) {
                 wpe_view_backend_exportable_fdo_egl_dispatch_release_exported_image(glst.exportable, glst.bound_img);
@@ -677,13 +810,16 @@ int main(int argc, char **argv) {
             EGLImageKHR egl_img = wpe_fdo_egl_exported_image_get_egl_image(glst.bound_img);
             glBindTexture(GL_TEXTURE_2D, glst.tex);
             glst.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, (GLeglImageOES)egl_img);
+            has_new_frame = true;
         }
 
-        SDL_GL_GetDrawableSize(win, &win_w, &win_h);
-        glViewport(0, 0, win_w, win_h);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        if (glst.bound_img) {
+        /* Only present when WebKit actually exported a new frame so a failed load
+         * or dead web process never emits bogus frame heartbeats to the shim. */
+        if (has_new_frame && glst.bound_img) {
+            SDL_GL_GetDrawableSize(win, &win_w, &win_h);
+            glViewport(0, 0, win_w, win_h);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
             glUseProgram(glst.prog);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, glst.tex);
@@ -692,10 +828,10 @@ int main(int argc, char **argv) {
             glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad_pos);
             glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, quad_uv);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        }
-        SDL_GL_SwapWindow(win);
-        if (glst.bound_img) {
+            SDL_GL_SwapWindow(win);
             wpe_view_backend_exportable_fdo_dispatch_frame_complete(glst.exportable);
+        } else {
+            usleep(8000);
         }
     }
 
@@ -716,7 +852,7 @@ int main(int argc, char **argv) {
     SDL_GL_DeleteContext(gl);
     SDL_DestroyWindow(win);
     SDL_Quit();
-    return 0;
+    return (g_load_failed || g_web_crashed) ? 1 : 0;
 #else
     fprintf(stderr, "couchmix-web: built without WPE WebKit (install libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev)\n");
     return 127;
