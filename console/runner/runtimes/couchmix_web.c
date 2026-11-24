@@ -3,17 +3,18 @@
  *
  * Architecture:
  *   1. Starts an in-jail loopback-only HTTP server on 127.0.0.1:<ephemeral>
- *      serving /app/payload/ read-only with COOP/COEP headers (so ES modules,
- *      WASM, and Godot 4 SharedArrayBuffer web exports work offline inside
- *      bwrap's private --unshare-net namespace).
+ *      serving /app/payload/ read-only with COOP/COEP/CSP headers, SIGPIPE
+ *      protection (MSG_NOSIGNAL), socket timeouts, concurrent client threads,
+ *      and percent-decoding + traversal/symlink refusal.
  *   2. Uses WPE WebKit (libwpewebkit-2.0 + wpebackend-fdo-1.0) rendering
- *      exported EGL/DMA-BUF frames onto a Couchmix-owned SDL2/EGL surface so
+ *      exported EGL frames onto a Couchmix-owned SDL2/EGL surface so
  *      couchmix-shim.so observes frames, cooperative pause, and PulseAudio fade.
- *   3. Stores persistent website data (localStorage, IndexedDB, CacheStorage)
- *      inside /save/webdata so saves are profile-isolated and bounded by
- *      save.max_bytes.
- *   4. Injects an optional allowlisted controller-to-key preset (--keymap) and
- *      first-press WebAudio AudioContext unlock for couch play.
+ *   3. Bridges SDL2 GameController state from /dev/couchmix-pads into both:
+ *        - W3C navigator.getGamepads() inside the udev-less bwrap jail, and
+ *        - Real WPE keyboard events (wpe_view_backend_dispatch_keyboard_event)
+ *          for allowlisted --keymap presets, plus first-press WebAudio unlock.
+ *   4. Stores persistent website data inside /save/webdata (profile-isolated
+ *      and bounded by save.max_bytes).
  */
 
 #define _GNU_SOURCE
@@ -32,6 +33,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #ifdef HAVE_WPE_WEBKIT
@@ -90,11 +92,39 @@ static GLuint make_quad_program(void) {
     glDeleteShader(f);
     return p;
 }
+
+/* XKB keysyms and Linux evdev keycodes for allowlisted --keymap presets. */
+typedef struct {
+    uint32_t key_code;  /* XKB keysym */
+    uint32_t hw_code;   /* evdev keycode + 8 */
+} KeySpec;
+
+typedef struct {
+    KeySpec up, down, left, right, a, b, start;
+} KeymapKeys;
+
+static KeymapKeys keymap_for(const char *km) {
+    bool wasd = km && strncmp(km, "wasd", 4) == 0;
+    bool space = km && strstr(km, "space") != NULL;
+    bool jk = km && strstr(km, "jk") != NULL;
+    KeymapKeys m;
+    m.up    = wasd ? (KeySpec){0x0077, 17 + 8} : (KeySpec){0xff52, 103 + 8};
+    m.down  = wasd ? (KeySpec){0x0073, 31 + 8} : (KeySpec){0xff54, 108 + 8};
+    m.left  = wasd ? (KeySpec){0x0061, 30 + 8} : (KeySpec){0xff51, 105 + 8};
+    m.right = wasd ? (KeySpec){0x0064, 32 + 8} : (KeySpec){0xff53, 106 + 8};
+    m.a     = space ? (KeySpec){0x0020, 57 + 8} : (jk ? (KeySpec){0x006a, 36 + 8} : (KeySpec){0x007a, 44 + 8});
+    m.b     = jk ? (KeySpec){0x006b, 37 + 8} : (KeySpec){0x0078, 45 + 8};
+    m.start = (KeySpec){0xff0d, 28 + 8};
+    return m;
+}
 #endif
 
 static volatile sig_atomic_t g_quit = 0;
 static char g_root_dir[PATH_MAX] = "/app/payload";
 static int g_listen_fd = -1;
+static pthread_mutex_t g_workers_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_active_workers = 0;
+#define MAX_HTTP_WORKERS 24
 
 static void on_signal(int sig) {
     (void)sig;
@@ -108,6 +138,59 @@ static bool valid_keymap(const char *km) {
         if (strcmp(km, ALLOWED[i]) == 0) return true;
     }
     return false;
+}
+
+static bool valid_payload_root(const char *root) {
+    if (!root || strstr(root, "..") != NULL) return false;
+    return strcmp(root, "/app/payload") == 0 || strncmp(root, "/app/payload/", 13) == 0;
+}
+
+static bool valid_payload_entry(const char *entry) {
+    if (!entry || strncmp(entry, "/app/payload/", 13) != 0) return false;
+    if (strstr(entry, "..") != NULL || strchr(entry, '\\') != NULL) return false;
+    return strlen(entry) > 13 && strlen(entry) < PATH_MAX;
+}
+
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+/* Decode %XX escapes into dst. Rejects NUL bytes (%00) and malformed escapes. */
+static bool url_decode(const char *src, char *dst, size_t dst_sz) {
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0'; i++) {
+        if (j + 1 >= dst_sz) return false;
+        if (src[i] == '%') {
+            int hi = hex_val(src[i + 1]);
+            int lo = (hi >= 0) ? hex_val(src[i + 2]) : -1;
+            if (hi < 0 || lo < 0) return false;
+            unsigned char ch = (unsigned char)((hi << 4) | lo);
+            if (ch == 0) return false;
+            dst[j++] = (char)ch;
+            i += 2;
+        } else {
+            dst[j++] = src[i];
+        }
+    }
+    dst[j] = '\0';
+    return true;
+}
+
+static bool send_all(int fd, const void *buf, size_t len) {
+    const char *p = (const char *)buf;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = send(fd, p + off, len - off, MSG_NOSIGNAL);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
+            return false;
+        }
+        off += (size_t)w;
+    }
+    return true;
 }
 
 static const char *mime_for(const char *path) {
@@ -127,46 +210,96 @@ static const char *mime_for(const char *path) {
     return "application/octet-stream";
 }
 
-/* Serve one loopback HTTP/1.1 GET request strictly from g_root_dir (no symlinks, no ..). */
+/* Open a path strictly component-by-component under g_root_dir with O_NOFOLLOW. */
+static int open_safe_rel(const char *rel) {
+    int dirfd = open(g_root_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirfd < 0) return -1;
+    char copy[PATH_MAX];
+    if (snprintf(copy, sizeof(copy), "%s", rel) >= (int)sizeof(copy)) {
+        close(dirfd);
+        return -1;
+    }
+    char *p = copy;
+    while (*p) {
+        char *slash = strchr(p, '/');
+        if (slash) *slash = '\0';
+        if (*p == '\0' || strcmp(p, ".") == 0 || strcmp(p, "..") == 0) {
+            close(dirfd);
+            return -1;
+        }
+        if (slash) {
+            int next = openat(dirfd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            close(dirfd);
+            if (next < 0) return -1;
+            dirfd = next;
+            p = slash + 1;
+        } else {
+            int fd = openat(dirfd, p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            close(dirfd);
+            return fd;
+        }
+    }
+    close(dirfd);
+    return -1;
+}
+
+/* Serve one loopback HTTP/1.1 GET/HEAD request strictly from g_root_dir. */
 static void handle_client(int cfd) {
-    char req[4096];
-    ssize_t n = recv(cfd, req, sizeof(req) - 1, 0);
-    if (n <= 0) {
+    struct timeval rtv = { .tv_sec = 5, .tv_usec = 0 };
+    struct timeval stv = { .tv_sec = 10, .tv_usec = 0 };
+    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof(stv));
+
+    char req[8192];
+    size_t got = 0;
+    while (got + 1 < sizeof(req)) {
+        ssize_t n = recv(cfd, req + got, sizeof(req) - 1 - got, 0);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        got += (size_t)n;
+        req[got] = '\0';
+        if (strstr(req, "\r\n\r\n") != NULL || strstr(req, "\n\n") != NULL) break;
+    }
+    if (got == 0) {
         close(cfd);
         return;
     }
-    req[n] = '\0';
+
     char method[16] = {0}, raw_path[2048] = {0};
     if (sscanf(req, "%15s %2047s", method, raw_path) != 2 ||
         (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0)) {
         const char *bad = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        (void)write(cfd, bad, strlen(bad));
+        (void)send_all(cfd, bad, strlen(bad));
         close(cfd);
         return;
     }
 
     char *q = strchr(raw_path, '?');
     if (q) *q = '\0';
-    const char *rel = raw_path[0] == '/' ? raw_path + 1 : raw_path;
+    char decoded[2048];
+    if (!url_decode(raw_path, decoded, sizeof(decoded))) {
+        const char *bad = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        (void)send_all(cfd, bad, strlen(bad));
+        close(cfd);
+        return;
+    }
+    const char *rel = decoded[0] == '/' ? decoded + 1 : decoded;
     if (*rel == '\0') rel = "index.html";
-    if (strstr(rel, "..") != NULL || strchr(rel, '\\') != NULL) {
+    if (rel[0] == '/' || strstr(rel, "..") != NULL || strchr(rel, '\\') != NULL) {
         const char *forb = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        (void)write(cfd, forb, strlen(forb));
+        (void)send_all(cfd, forb, strlen(forb));
         close(cfd);
         return;
     }
 
-    char full[PATH_MAX];
-    if (snprintf(full, sizeof(full), "%s/%s", g_root_dir, rel) >= (int)sizeof(full)) {
-        close(cfd);
-        return;
-    }
-    int fd = open(full, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open_safe_rel(rel);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         if (fd >= 0) close(fd);
         const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        (void)write(cfd, nf, strlen(nf));
+        (void)send_all(cfd, nf, strlen(nf));
         close(cfd);
         return;
     }
@@ -184,24 +317,26 @@ static void handle_client(int cfd) {
         "connect-src 'self' blob: data:\r\n"
         "Cache-Control: no-store\r\n"
         "Connection: close\r\n\r\n",
-        mime_for(full), (long long)st.st_size
+        mime_for(rel), (long long)st.st_size
     );
-    (void)write(cfd, hdr, (size_t)hlen);
-    if (strcmp(method, "GET") == 0) {
+    if (send_all(cfd, hdr, (size_t)hlen) && strcmp(method, "GET") == 0) {
         char buf[65536];
         ssize_t r;
         while ((r = read(fd, buf, sizeof(buf))) > 0) {
-            ssize_t off = 0;
-            while (off < r) {
-                ssize_t w = write(cfd, buf + off, (size_t)(r - off));
-                if (w <= 0) goto done;
-                off += w;
-            }
+            if (!send_all(cfd, buf, (size_t)r)) break;
         }
     }
-done:
     close(fd);
     close(cfd);
+}
+
+static void *client_worker_thread(void *arg) {
+    int cfd = (int)(intptr_t)arg;
+    handle_client(cfd);
+    pthread_mutex_lock(&g_workers_mu);
+    g_active_workers--;
+    pthread_mutex_unlock(&g_workers_mu);
+    return NULL;
 }
 
 static void *http_server_thread(void *arg) {
@@ -212,7 +347,25 @@ static void *http_server_thread(void *arg) {
             if (errno == EINTR) continue;
             break;
         }
-        handle_client(cfd);
+        pthread_mutex_lock(&g_workers_mu);
+        bool can_spawn = g_active_workers < MAX_HTTP_WORKERS;
+        if (can_spawn) g_active_workers++;
+        pthread_mutex_unlock(&g_workers_mu);
+        if (can_spawn) {
+            pthread_t th;
+            if (pthread_create(&th, NULL, client_worker_thread, (void *)(intptr_t)cfd) == 0) {
+                pthread_detach(th);
+            } else {
+                pthread_mutex_lock(&g_workers_mu);
+                g_active_workers--;
+                pthread_mutex_unlock(&g_workers_mu);
+                handle_client(cfd);
+            }
+        } else {
+            const char *busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            (void)send_all(cfd, busy, strlen(busy));
+            close(cfd);
+        }
     }
     return NULL;
 }
@@ -227,7 +380,7 @@ static int start_loopback_server(uint16_t *out_port) {
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = 0;
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 16) != 0) {
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 32) != 0) {
         close(fd);
         return -1;
     }
@@ -269,8 +422,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (!self_test_http && (strncmp(root, "/app/payload", 12) != 0 || strstr(root, "..") != NULL ||
-                            strncmp(entry, "/app/payload/", 13) != 0 || strstr(entry, "..") != NULL)) {
+    if (!self_test_http && (!valid_payload_root(root) || !valid_payload_entry(entry))) {
         fprintf(stderr, "couchmix-web: refused path outside /app/payload\n");
         return 2;
     }
@@ -280,6 +432,7 @@ int main(int argc, char **argv) {
     }
     if (snprintf(g_root_dir, sizeof(g_root_dir), "%s", root) >= (int)sizeof(g_root_dir)) return 2;
 
+    signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
 
@@ -322,6 +475,11 @@ int main(int argc, char **argv) {
     SDL_GL_SetSwapInterval(1);
     SDL_ShowCursor(SDL_DISABLE);
 
+    SDL_GameController *pads[4] = {NULL, NULL, NULL, NULL};
+    for (int i = 0; i < SDL_NumJoysticks() && i < 4; i++) {
+        if (SDL_IsGameController(i)) pads[i] = SDL_GameControllerOpen(i);
+    }
+
     EGLDisplay egl_dpy = eglGetCurrentDisplay();
     wpe_loader_init("libWPEBackend-fdo-1.0.so.1");
     wpe_fdo_initialize_for_egl_display(egl_dpy);
@@ -344,14 +502,18 @@ int main(int argc, char **argv) {
         .export_fdo_egl_image = on_export_egl_image,
     };
     glst.exportable = wpe_view_backend_exportable_fdo_egl_create(&egl_client, &glst, (uint32_t)win_w, (uint32_t)win_h);
+    struct wpe_view_backend *wpe_backend = wpe_view_backend_exportable_fdo_get_view_backend(glst.exportable);
     WebKitWebViewBackend *backend = webkit_web_view_backend_new(
-        wpe_view_backend_exportable_fdo_get_view_backend(glst.exportable),
+        wpe_backend,
         (GDestroyNotify)wpe_view_backend_exportable_fdo_destroy,
         glst.exportable);
 
     WebKitNetworkSession *net = webkit_network_session_new("/save/webdata", "/tmp/.cache/web");
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
-    const char *audio_unlock_js =
+
+    /* Bridge SDL2 pads into W3C navigator.getGamepads() (udev is unavailable inside bwrap)
+     * and unlock WebAudio AudioContext on first pad/key input. */
+    const char *bridge_js =
         "(function(){"
         "  const origAC = window.AudioContext || window.webkitAudioContext;"
         "  const ctxs = [];"
@@ -360,41 +522,31 @@ int main(int argc, char **argv) {
         "    Wrapped.prototype = origAC.prototype;"
         "    window.AudioContext = Wrapped; window.webkitAudioContext = Wrapped;"
         "  }"
-        "  setInterval(function(){"
-        "    const pads = navigator.getGamepads ? navigator.getGamepads() : [];"
-        "    for (const p of pads) {"
-        "      if (p && p.buttons && p.buttons.some(b => b && b.pressed)) {"
-        "        for (const c of ctxs) { if (c.state === 'suspended') c.resume().catch(()=>{}); }"
-        "      }"
+        "  window.__cmUnlockAudio = function(){"
+        "    for (const c of ctxs) { if (c.state === 'suspended') c.resume().catch(()=>{}); }"
+        "  };"
+        "  const pads = [null, null, null, null];"
+        "  window.__cmUpdatePad = function(idx, mask, ax0, ax1, ax2, ax3) {"
+        "    if (idx < 0 || idx > 3) return;"
+        "    const btns = [];"
+        "    for (let i = 0; i < 16; i++) {"
+        "      const p = !!(mask & (1 << i));"
+        "      btns.push({pressed: p, touched: p, value: p ? 1.0 : 0.0});"
         "    }"
-        "  }, 100);"
+        "    const was = pads[idx];"
+        "    pads[idx] = {id: 'Couchmix Gamepad ' + (idx + 1), index: idx, connected: true,"
+        "      mapping: 'standard', timestamp: performance.now(), buttons: btns,"
+        "      axes: [ax0, ax1, ax2, ax3]};"
+        "    if (!was) window.dispatchEvent(new Event('gamepadconnected'));"
+        "    if (mask) window.__cmUnlockAudio();"
+        "  };"
+        "  navigator.getGamepads = function(){ return pads.slice(); };"
         "})();";
     WebKitUserScript *script = webkit_user_script_new(
-        audio_unlock_js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+        bridge_js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
         WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
     webkit_user_content_manager_add_script(ucm, script);
     webkit_user_script_unref(script);
-
-    if (strcmp(keymap, "none") != 0) {
-        char km_js[2048];
-        const char *up = (strncmp(keymap, "wasd", 4) == 0) ? "KeyW" : "ArrowUp";
-        const char *dn = (strncmp(keymap, "wasd", 4) == 0) ? "KeyS" : "ArrowDown";
-        const char *lt = (strncmp(keymap, "wasd", 4) == 0) ? "KeyA" : "ArrowLeft";
-        const char *rt = (strncmp(keymap, "wasd", 4) == 0) ? "KeyD" : "ArrowRight";
-        const char *a  = (strstr(keymap, "space") != NULL) ? "Space" : (strstr(keymap, "jk") != NULL ? "KeyJ" : "KeyZ");
-        const char *b  = (strstr(keymap, "jk") != NULL) ? "KeyK" : "KeyX";
-        snprintf(km_js, sizeof(km_js),
-            "(function(){const M={12:'%s',13:'%s',14:'%s',15:'%s',0:'%s',1:'%s',9:'Enter'};"
-            "const prev={};setInterval(()=>{const p=(navigator.getGamepads&&navigator.getGamepads()[0])||null;"
-            "if(!p)return;for(const [bi,code] of Object.entries(M)){const on=!!(p.buttons[+bi]&&p.buttons[+bi].pressed);"
-            "if(on!==!!prev[bi]){prev[bi]=on;window.dispatchEvent(new KeyboardEvent(on?'keydown':'keyup',{code,key:code,bubbles:true}));}}"
-            "},16);})();", up, dn, lt, rt, a, b);
-        WebKitUserScript *kscript = webkit_user_script_new(
-            km_js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
-        webkit_user_content_manager_add_script(ucm, kscript);
-        webkit_user_script_unref(kscript);
-    }
 
     WebKitWebView *view = WEBKIT_WEB_VIEW(g_object_new(
         WEBKIT_TYPE_WEB_VIEW,
@@ -407,9 +559,24 @@ int main(int argc, char **argv) {
     webkit_settings_set_enable_webaudio(settings, TRUE);
     webkit_settings_set_media_playback_requires_user_gesture(settings, FALSE);
 
-    char url[256];
-    snprintf(url, sizeof(url), "http://127.0.0.1:%u/index.html", port);
+    /* Compute relative entry path under root (supports subfolder entries like payload/sub/index.html). */
+    const char *entry_rel = "index.html";
+    size_t rlen = strlen(root);
+    if (strncmp(entry, root, rlen) == 0 && entry[rlen] == '/') {
+        entry_rel = entry + rlen + 1;
+    } else if (strncmp(entry, "/app/payload/", 13) == 0) {
+        entry_rel = entry + 13;
+    }
+    char url[PATH_MAX + 64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s", port, entry_rel);
     webkit_web_view_load_uri(view, url);
+
+    bool use_keymap = strcmp(keymap, "none") != 0;
+    KeymapKeys km_keys = keymap_for(keymap);
+    uint32_t prev_mask[4] = {0, 0, 0, 0};
+    int16_t prev_axes[4][4];
+    memset(prev_axes, 0, sizeof(prev_axes));
+    bool prev_km[7] = {false};
 
     static const GLfloat quad_pos[8] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
     static const GLfloat quad_uv[8]  = {0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f};
@@ -417,8 +584,88 @@ int main(int argc, char **argv) {
     while (!g_quit) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) g_quit = 1;
+            if (ev.type == SDL_QUIT) {
+                g_quit = 1;
+            } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
+                for (int i = 0; i < 4; i++) {
+                    if (pads[i]) { SDL_GameControllerClose(pads[i]); pads[i] = NULL; }
+                }
+                int slot = 0;
+                for (int i = 0; i < SDL_NumJoysticks() && slot < 4; i++) {
+                    if (SDL_IsGameController(i)) pads[slot++] = SDL_GameControllerOpen(i);
+                }
+            }
         }
+
+        /* Forward SDL2 GameController state into W3C Gamepad bridge + real WPE keyboard events. */
+        static const SDL_GameControllerButton W3C_MAP[16] = {
+            SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B,
+            SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
+            SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+            SDL_CONTROLLER_BUTTON_INVALID, SDL_CONTROLLER_BUTTON_INVALID,
+            SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_START,
+            SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+            SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+            SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+        };
+        for (int p = 0; p < 4; p++) {
+            if (!pads[p]) continue;
+            uint32_t mask = 0;
+            for (int b = 0; b < 16; b++) {
+                if (W3C_MAP[b] != SDL_CONTROLLER_BUTTON_INVALID && SDL_GameControllerGetButton(pads[p], W3C_MAP[b])) {
+                    mask |= (1u << b);
+                }
+            }
+            if (SDL_GameControllerGetAxis(pads[p], SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000) mask |= (1u << 6);
+            if (SDL_GameControllerGetAxis(pads[p], SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000) mask |= (1u << 7);
+            int16_t ax[4] = {
+                SDL_GameControllerGetAxis(pads[p], SDL_CONTROLLER_AXIS_LEFTX),
+                SDL_GameControllerGetAxis(pads[p], SDL_CONTROLLER_AXIS_LEFTY),
+                SDL_GameControllerGetAxis(pads[p], SDL_CONTROLLER_AXIS_RIGHTX),
+                SDL_GameControllerGetAxis(pads[p], SDL_CONTROLLER_AXIS_RIGHTY),
+            };
+            bool changed = (mask != prev_mask[p]);
+            for (int a = 0; a < 4; a++) {
+                if (abs((int)ax[a] - (int)prev_axes[p][a]) > 2048) changed = true;
+            }
+            if (changed) {
+                prev_mask[p] = mask;
+                memcpy(prev_axes[p], ax, sizeof(ax));
+                char js[256];
+                snprintf(js, sizeof(js),
+                         "window.__cmUpdatePad&&window.__cmUpdatePad(%d,%u,%.3f,%.3f,%.3f,%.3f);",
+                         p, mask, ax[0] / 32767.0f, ax[1] / 32767.0f, ax[2] / 32767.0f, ax[3] / 32767.0f);
+                webkit_web_view_evaluate_javascript(view, js, -1, NULL, NULL, NULL, NULL, NULL);
+            }
+            if (p == 0 && use_keymap) {
+                bool cur[7] = {
+                    (mask & (1u << 12)) || ax[1] < -12000,
+                    (mask & (1u << 13)) || ax[1] > 12000,
+                    (mask & (1u << 14)) || ax[0] < -12000,
+                    (mask & (1u << 15)) || ax[0] > 12000,
+                    (mask & (1u << 0)) != 0,
+                    (mask & (1u << 1)) != 0,
+                    (mask & (1u << 9)) != 0,
+                };
+                KeySpec specs[7] = {km_keys.up, km_keys.down, km_keys.left, km_keys.right,
+                                    km_keys.a, km_keys.b, km_keys.start};
+                uint32_t ts = (uint32_t)SDL_GetTicks();
+                for (int k = 0; k < 7; k++) {
+                    if (cur[k] != prev_km[k]) {
+                        prev_km[k] = cur[k];
+                        struct wpe_input_keyboard_event kev = {
+                            .time = ts,
+                            .key_code = specs[k].key_code,
+                            .hardware_key_code = specs[k].hw_code,
+                            .pressed = cur[k],
+                            .modifiers = 0,
+                        };
+                        wpe_view_backend_dispatch_keyboard_event(wpe_backend, &kev);
+                    }
+                }
+            }
+        }
+
         while (g_main_context_iteration(NULL, FALSE)) {}
 
         if (glst.pending_img && glst.glEGLImageTargetTexture2DOES) {
@@ -452,6 +699,9 @@ int main(int argc, char **argv) {
         }
     }
 
+    for (int i = 0; i < 4; i++) {
+        if (pads[i]) SDL_GameControllerClose(pads[i]);
+    }
     if (glst.pending_img) {
         wpe_view_backend_exportable_fdo_egl_dispatch_release_exported_image(glst.exportable, glst.pending_img);
     }

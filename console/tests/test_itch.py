@@ -132,6 +132,7 @@ class FakeItchServer:
         self.owned_paid = False
         self.forbid_collection_view = False
         self.empty_owned_dict = False
+        self.ignore_game_ids_and_paginate = False
         self.games = {
             101: {
                 "id": 101,
@@ -273,6 +274,16 @@ class FakeItchServer:
                         return self._json(401, {"errors": ["invalid key"]})
                     if parent.empty_owned_dict:
                         return self._json(200, {"per_page": 50, "owned_keys": {}, "page": 1})
+                    if parent.ignore_game_ids_and_paginate:
+                        # Simulate real itch.io ignoring game_ids= with >100 owned keys (target on page 2)
+                        page = int((qs.get("page") or ["1"])[0])
+                        per_page = int((qs.get("per_page") or ["100"])[0])
+                        all_keys = [{"id": 8000 + i, "game_id": 90000 + i, "game": {"id": 90000 + i, "title": f"Filler {i}"}}
+                                    for i in range(105)]
+                        if parent.owned_paid:
+                            all_keys.append({"id": 7415, "game_id": 415749, "game": parent._with_cover(415749)})
+                        start = (page - 1) * per_page
+                        return self._json(200, {"owned_keys": all_keys[start:start + per_page], "page": page, "per_page": per_page})
                     keys = [{"id": 7001, "game_id": 101, "game": parent._with_cover(101)}]
                     if parent.owned_paid:
                         keys.append({"id": 7415, "game_id": 415749, "game": parent._with_cover(415749)})
@@ -804,6 +815,211 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
         ids = {g["itch_id"] for g in picks["collections"][0]["games"]}
         self.assertIn(1110109, ids)  # Varooom 3D
         self.assertIn(415749, ids)   # Micro Mages
+
+    def test_owned_keys_pagination_and_no_download_key_on_disk(self):
+        self.fake_itch.ignore_game_ids_and_paginate = True
+        self.fake_itch.owned_paid = True
+        cache_path = os.path.join(self.tmp, "itch-meta.json")
+        client = itch.ItchClient(api_base=self.fake_itch.base, web_base=self.fake_itch.base,
+                                 allow_private=True, cache_path=cache_path)
+        dkey = client.find_download_key(self.fake_itch.valid_token, 415749)
+        self.assertEqual(dkey, 7415)
+        # Upload metadata cache hashes download_key_id and writes 0600
+        uploads = client.list_game_uploads(415749, token=self.fake_itch.valid_token, download_key_id=dkey)
+        self.assertEqual(len(uploads), 1)
+        self.assertEqual(stat.S_IMODE(os.stat(cache_path).st_mode), 0o600)
+        with open(cache_path, "r", encoding="utf-8") as f:
+            raw = f.read()
+        self.assertNotIn("7415", raw)
+
+    def test_classifier_platform_precedence_and_zip_multi_file_handling(self):
+        # Windows/macOS/Linux builds with misleading substrings must be rejected
+        for up in (
+            {"id": 1, "filename": "Spiderweb_win64.zip", "p_windows": True, "storage": "hosted"},
+            {"id": 2, "filename": "I-Love-You-win.zip", "p_windows": True, "storage": "hosted"},
+            {"id": 3, "filename": "mygame-linux-x86_64.zip", "p_linux": True, "storage": "hosted"},
+            {"id": 4, "filename": "genesis-game.md", "storage": "hosted"},
+        ):
+            with self.subTest(fn=up["filename"]):
+                c = itch.classify_upload(up, allow_web=True)
+                self.assertFalse(c["playable"], c)
+
+        # Dual .gb + .gbc zip + README/CHANGELOG.md installs cleanly (prefers .gbc, ignores .md)
+        dual_zip = _zip_bytes({
+            "CHANGELOG.md": b"# changes",
+            "game.gb": b"DMG_ROM" * 64,
+            "game.gbc": b"CGB_ROM" * 64,
+        })
+        self.r2.blobs["dual-gb.zip"] = (dual_zip, '"dual-v1"')
+        self.fake_itch.games[106] = {
+            "id": 106, "title": "Dual GB", "url": "https://gbdev.itch.io/dual-gb",
+            "short_text": "DMG + CGB", "min_price": 0,
+            "user": {"id": 12, "username": "gbdev", "display_name": "GB Dev"},
+        }
+        self.fake_itch.uploads[106] = [
+            {"id": 1006, "filename": "dual-gb-gbc.zip", "size": len(dual_zip), "storage": "hosted"},
+        ]
+        self.fake_itch.upload_blob_key[1006] = "dual-gb.zip"
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+        res = lib.cmd_itch_add({"game_id": 106})
+        self.assertTrue(res["ok"], res)
+        deadline = time.monotonic() + 15.0
+        rec = None
+        while time.monotonic() < deadline:
+            with sup.lock:
+                if lib.dl is None and lib.games[res["id"]]["state"] != "downloading":
+                    rec = dict(lib.games[res["id"]])
+                    break
+            time.sleep(0.05)
+        self.assertEqual(rec["state"], "installed", rec)
+        self.assertEqual(rec["adapter"], "libretro-gbc")
+
+    def test_reconcile_preserves_itch_caches_and_recovers_interrupted_update(self):
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+
+        # Populate itch covers and metadata cache
+        picks = lib.cmd_itch_picks({})
+        self.assertTrue(picks["ok"])
+        cover_file = os.path.join(lib.itch_covers_dir, "itch-101.png")
+        meta_cache = os.path.join(lib.caches_root, "itch-meta.json")
+        self.assertTrue(os.path.isfile(cover_file))
+        self.assertTrue(os.path.isfile(meta_cache))
+
+        # Spoofed client hint min_price=0 must NOT bypass paid game 415749
+        spoof = lib.cmd_itch_add({
+            "game_id": 415749,
+            "game": {"id": 415749, "title": "Spoof", "url": "https://morphcat.itch.io/micromages", "min_price": 0},
+        })
+        self.assertFalse(spoof["ok"])
+        self.assertEqual(spoof["error"], "purchase_required")
+
+        # Install game 101
+        r1 = lib.cmd_itch_add({"game_id": 101})
+        self.assertTrue(r1["ok"], r1)
+        gid = r1["id"]
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            with sup.lock:
+                if lib.dl is None and lib.games[gid]["state"] == "installed":
+                    break
+            time.sleep(0.05)
+        self.assertEqual(lib.games[gid]["state"], "installed")
+
+        # Running game cannot be updated, and record source/update_available remain untouched
+        lib.games[gid]["update_available"] = {"upload_id": 1001, "build_id": 99}
+        old_src = dict(lib.games[gid]["source"])
+        sup.running_game_id = lambda: gid
+        r_run = lib.cmd_update_game({"id": gid})
+        self.assertFalse(r_run["ok"])
+        self.assertEqual(r_run["error"], "running")
+        r_add_upd = lib.cmd_itch_add({"game_id": 101, "update": True})
+        self.assertTrue(r_add_upd["ok"])
+        self.assertFalse(r_add_upd["started"])
+        self.assertEqual(r_add_upd["not_started"], "running")
+        self.assertEqual(lib.games[gid]["source"], old_src)
+        self.assertEqual(lib.games[gid]["update_available"]["build_id"], 99)
+        sup.running_game_id = lambda: None
+
+        # Simulate crash between os.rename(root, .root-old-*) and os.rename(root.part, root)
+        backup = os.path.join(lib.dir(gid), ".root-old-12345")
+        os.rename(lib.cart(gid), backup)
+        lib.reconcile()
+        # Old tree restored AND itch-covers + itch-meta.json survived reconcile_caches!
+        self.assertTrue(os.path.isdir(lib.cart(gid)))
+        self.assertFalse(os.path.exists(backup))
+        self.assertEqual(lib.games[gid]["state"], "installed")
+        self.assertTrue(os.path.isfile(cover_file))
+        self.assertTrue(os.path.isfile(meta_cache))
+
+    def test_auth_manager_cancel_prevents_token_save(self):
+        client = itch.ItchClient(api_base=self.fake_itch.base, web_base=self.fake_itch.base,
+                                 client_id="cid_test", allow_private=True)
+        acct_store = itch.AccountStore(os.path.join(self.tmp, "accounts-cancel"))
+        events = []
+        auth = itch.AuthManager(client, acct_store, on_event=events.append)
+        # Slow poll that approves while cancelled
+        orig_poll = client.poll_device_auth
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_poll(sess):
+            entered.set()
+            release.wait(2.0)
+            return {"status": "approved", "code": "auth_code_ok"}
+
+        client.poll_device_auth = slow_poll
+        try:
+            auth.start_device("default")
+            self.assertTrue(entered.wait(3.0))
+            auth.cancel()
+            release.set()
+            time.sleep(0.2)
+            self.assertFalse(acct_store.public_status("default")["linked"])
+            self.assertFalse(any(e.get("state") == "authorized" for e in events))
+        finally:
+            client.poll_device_auth = orig_poll
+
+    def test_couchmix_web_percent_decoding_sigpipe_and_concurrency(self):
+        src = os.path.join(CONSOLE, "runner", "runtimes", "couchmix_web.c")
+        bin_path = os.path.join(self.tmp, "couchmix-web-conc")
+        comp = subprocess.run(
+            ["gcc", "-O2", "-Wall", "-Wextra", "-pthread", src, "-o", bin_path],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(comp.returncode, 0, comp.stderr)
+
+        web_root = os.path.join(self.tmp, "webroot-conc")
+        os.makedirs(os.path.join(web_root, "sub"))
+        with open(os.path.join(web_root, "sub", "index.html"), "wb") as f:
+            f.write(b"<!doctype html><h1>sub</h1>")
+        with open(os.path.join(web_root, "My Level.txt"), "wb") as f:
+            f.write(b"level-data")
+        with open(os.path.join(web_root, "big.bin"), "wb") as f:
+            f.write(b"X" * (2 * 1024 * 1024))
+
+        proc = subprocess.Popen(
+            [bin_path, "--root", web_root, "--entry", "sub/index.html", "--serve-once"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            line = proc.stdout.readline().strip()
+            self.assertTrue(line.startswith("PORT="), line)
+            port = int(line.split("=", 1)[1])
+
+            # 1) Percent-encoded spaces work (%20) and %2e%2e traversal is rejected
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/My%20Level.txt", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.read(), b"level-data")
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(b"GET /%2e%2e/etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                self.assertTrue(s.recv(64).startswith(b"HTTP/1.1 403 "))
+
+            # 2) Idle socket does NOT block a second concurrent request
+            idle = socket.create_connection(("127.0.0.1", port), timeout=5)
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/sub/index.html", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.read(), b"<!doctype html><h1>sub</h1>")
+            finally:
+                idle.close()
+
+            # 3) Abrupt client disconnect during a 2 MiB response does NOT kill server with SIGPIPE
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(b"GET /big.bin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                s.recv(64)
+            # Server must still answer cleanly afterwards
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/My%20Level.txt", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.read(), b"level-data")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

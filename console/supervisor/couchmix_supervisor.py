@@ -1462,6 +1462,8 @@ class Supervisor:
             if game:
                 if game in self.library.network_pending:
                     return {"ok": False, "error": "network_pending", "detail": "the network choice is still being saved"}
+                if self.library.dl and self.library.dl.gid == game:
+                    return {"ok": False, "error": "downloading", "detail": "wait for the download or update to finish"}
                 rec, info, problem = self.check_library_game(game)
                 if rec is None:
                     return {"ok": False, "error": problem}

@@ -408,7 +408,6 @@ class Jail:
             # No udev events cross the user namespace: SDL watches
             # /dev/input with inotify instead.
             "SDL_JOYSTICK_DISABLE_UDEV": "1",
-            "LD_LIBRARY_PATH": "/app/lib",
             "COUCHMIX_SAVE_DIR": "/save", "COUCHMIX_SAVE_MAX": str(self.man.save_max),
             # The shim gives every window the game makes this app id, SDL's
             # or not (GLFW sets none): labwc's rules and the supervisor's
@@ -452,6 +451,9 @@ class Jail:
         if getattr(self.man, "is_builtin_runtime", False):
             from runner import manifest
             e.update(manifest.RUNTIME_ADAPTERS[self.man.runtime].get("env") or {})
+        else:
+            # Only native couchmix-1 cartridges may bundle shared libraries under /app/lib.
+            e["LD_LIBRARY_PATH"] = "/app/lib"
         e.update(self.extra_env)
         e.update(self.man.env)  # the manifest can't set any key above
         return e

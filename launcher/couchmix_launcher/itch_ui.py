@@ -24,7 +24,6 @@ RUNTIME_LABELS = {
     "libretro-gba": "GBA",
     "libretro-nes": "NES",
     "libretro-snes": "SNES",
-    "libretro-md": "Genesis",
     "tic80": "TIC-80",
     "love": "LÖVE",
     "web-html5": "HTML5",
@@ -348,11 +347,16 @@ class ItchMixin:
             m = self.itch_modal
             if not m or m.get("kind") != "purchase" or m.get("seq") != seq:
                 return
+            now = self.clock()
+            if m.get("checking") and (now - (m.get("checking_since") or 0.0)) >= 12.0:
+                m["checking"] = False
             if not m.get("checking"):
                 m["checking"] = True
+                m["checking_since"] = now
                 igid = (m.get("game") or {}).get("itch_id") or ((m.get("game") or {}).get("source") or {}).get("game_id")
                 if igid:
-                    self.sup.send(cmd="itch_check_ownership", game_id=igid)
+                    if not self.sup.send(cmd="itch_check_ownership", game_id=igid):
+                        m["checking"] = False
             self._schedule_purchase_poll(seq)
 
         self.timer(PURCHASE_POLL_S, tick)
@@ -367,8 +371,11 @@ class ItchMixin:
             igid = (m.get("game") or {}).get("itch_id") or ((m.get("game") or {}).get("source") or {}).get("game_id")
             if igid:
                 m["checking"] = True
+                m["checking_since"] = self.clock()
                 m["status"] = "Checking your itch.io account..."
-                self.sup.send(cmd="itch_check_ownership", game_id=igid)
+                if not self.sup.send(cmd="itch_check_ownership", game_id=igid):
+                    m["checking"] = False
+                    m["status"] = "The console isn't answering."
 
     def itch_modal_view(self):
         m = self.itch_modal
@@ -391,6 +398,10 @@ class ItchMixin:
     def on_itch_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "itch_auth":
+            ev_prof = msg.get("profile")
+            cur_prof = (self.current() or {}).get("id")
+            if ev_prof and cur_prof and ev_prof != cur_prof:
+                return True
             st = msg.get("state")
             self.itch_auth_state = dict(msg)
             if st == "authorized":

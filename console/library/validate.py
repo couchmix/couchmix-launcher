@@ -554,6 +554,11 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         if m.is_builtin_runtime:
             rt_spec = mf.RUNTIME_ADAPTERS[m.runtime]
             payload = m.payload
+            cover_rel = obj.get("cover") if isinstance(obj.get("cover"), str) and mf.path_inside(obj.get("cover")) else None
+            for rel in sorted(files):
+                if rel != "manifest.json" and not rel.startswith("payload/") and rel != cover_rel:
+                    raise Refused("bad_tree",
+                                  f"built-in runtime cartridge may not include {rel!r} outside payload/")
             info = files.get(payload)
             if info is None:
                 raise Refused("bad_exec", f"the payload {payload} is a directory" if payload in dirs else

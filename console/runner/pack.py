@@ -54,6 +54,14 @@ def check(src):
     """The tree's manifest, program and bundled shared libraries, checked as the runner would."""
     with open(os.path.join(src, "manifest.json"), "rb") as f:
         m = manifest.Manifest(manifest.loads(f.read()))
+    if m.is_builtin_runtime:
+        prog = os.path.join(src, *m.payload.split("/"))
+        if os.path.islink(prog) or not os.path.isfile(prog):
+            raise manifest.Refused("bad_exec", f"the payload {m.payload} isn't a file in the tree")
+        size = os.path.getsize(prog)
+        if size <= 0:
+            raise manifest.Refused("bad_exec", f"the payload {m.payload} is empty")
+        return m, {"runtime": m.runtime, "adapter": m.adapter, "payload": m.payload, "bytes": size}
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
         raise manifest.Refused("bad_exec", f"the program {m.exec[0]} isn't a file in the tree")

@@ -37,7 +37,7 @@ COPY runner/shim.c runner/shim_pulse.c runner/shim_pulse.h runner/Makefile /buil
 RUN make -C /build/shim couchmix-shim.so \
     && install -D -m 644 /build/shim/couchmix-shim.so /usr/local/lib/couchmix/couchmix-shim.so
 COPY runner/runtimes/ /build/runtimes/
-RUN make -C /build/runtimes all install \
+RUN make -C /build/runtimes REQUIRE_FULL=1 all install \
     && install -d -m 755 /usr/lib/couchmix/runtimes/cores
 
 RUN useradd -m couch

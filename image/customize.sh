@@ -323,6 +323,10 @@ for rt_bin in /usr/lib/couchmix/runtimes/couchmix-libretro \
     exit 1
   fi
 done
+if ! ldd /usr/lib/couchmix/runtimes/couchmix-web | grep -q 'libWPEWebKit-2\.0'; then
+  echo "couchmix-web was built without WPE WebKit support (stub binary)" >&2
+  exit 1
+fi
 
 say "records"
 mkdir -p "$RECORD"

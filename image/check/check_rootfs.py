@@ -386,6 +386,9 @@ def check_code(img, repo, board):
             rmiss = [l.strip() for l in rr.stdout.splitlines() if "not found" in l]
             check(f"{rt_bin} libraries all there", rr.returncode == 0 and not rmiss,
                   "; ".join(rmiss) or rr.stderr.strip())
+            if rt_bin.endswith("/couchmix-web"):
+                check("couchmix-web links libWPEWebKit-2.0 (not stub)",
+                      "libWPEWebKit-2.0" in rr.stdout, "missing libWPEWebKit-2.0")
     check("no wasmcart runner left", not img.exists(f"{HOME}/couchmix/bin/wasmcart-run")
           and not img.exists(f"{HOME}/couchmix/src/wasmcart-native"))
     r = img.run("sh", "-c", "command -v bwrap && python3 -c 'import seccomp'")

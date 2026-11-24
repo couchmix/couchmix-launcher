@@ -138,7 +138,6 @@ static const struct adapter_map ADAPTERS[] = {
     {"libretro-gba",  {"mgba_libretro.so", NULL, NULL, NULL}},
     {"libretro-nes",  {"nestopia_libretro.so", NULL, NULL, NULL}},
     {"libretro-snes", {"bsnes_mercury_performance_libretro.so", "bsnes_mercury_balanced_libretro.so", NULL, NULL}},
-    {"libretro-md",   {"blastem_libretro.so", "picodrive_libretro.so", NULL, NULL}},
     {NULL, {NULL}}
 };
 
@@ -608,9 +607,22 @@ int main(int argc, char **argv) {
 
     load_sram(&core);
 
+    double fps = (av.timing.fps >= 20.0 && av.timing.fps <= 120.0) ? av.timing.fps : 60.0;
+    double perf_freq = (double)SDL_GetPerformanceFrequency();
+    double frame_ticks = perf_freq / fps;
+    double next_frame = (double)SDL_GetPerformanceCounter();
     Uint64 last_save = SDL_GetTicks64();
     while (!g_quit) {
         core.run();
+        next_frame += frame_ticks;
+        double now_perf = (double)SDL_GetPerformanceCounter();
+        double rem_ms = (next_frame - now_perf) * 1000.0 / perf_freq;
+        if (rem_ms > 1.0 && rem_ms < 100.0) {
+            SDL_Delay((Uint32)rem_ms);
+        } else if (rem_ms < -50.0) {
+            /* Resync after cooperative pause or lag spike instead of fast-forwarding. */
+            next_frame = now_perf;
+        }
         Uint64 now = SDL_GetTicks64();
         if (now - last_save >= 5000) {
             save_sram_if_dirty(&core, false);

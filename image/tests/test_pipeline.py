@@ -202,6 +202,7 @@ class Steps(unittest.TestCase):
     def test_the_shim_and_builtin_runtimes_are_built_pinned_and_checked(self):
         runner = read("console", "pi", "steps", "runner.sh")
         self.assertIn("make -s -C", runner)
+        self.assertIn("REQUIRE_FULL=1", runner)
         self.assertIn("couchmix-shim.stamp", runner)
         self.assertIn("couchmix-runtimes.stamp", runner)
         self.assertIn("couchmix-tic80.stamp", runner)
@@ -212,8 +213,12 @@ class Steps(unittest.TestCase):
         custom = read("image", "customize.sh")
         self.assertIn("RUNTIME=couchmix-1", custom, "recorded in /etc/couchmix-release")
         self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", custom)
+        self.assertIn("libWPEWebKit-2", custom)
         check_src = read("image", "check", "check_rootfs.py")
         self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", check_src)
+        self.assertIn("libWPEWebKit-2", check_src)
+        sim_df = read("console", "sim", "Dockerfile")
+        self.assertIn("REQUIRE_FULL=1", sim_df)
         packages = read("console", "pi", "steps", "packages.sh")
         for pkg in ("bubblewrap", "python3-seccomp", "libsdl2-2.0-0", "libsdl3-0", "cmake", "g++"):
             self.assertIn(pkg, packages)

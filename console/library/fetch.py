@@ -809,7 +809,8 @@ class Fetch:
         if not self.hops:
             self.hops = list(prior_hops)
         else:
-            self.hops = [u for u in prior_hops if u not in self.hops] + list(self.hops)
+            cur_safe = {self._safe_url(u) for u in self.hops}
+            self.hops = [u for u in prior_hops if self._safe_url(u) not in cur_safe] + list(self.hops)
         if self.final_url == self.url and isinstance(sc.get("final_url"), str) and sc["final_url"]:
             self.final_url = sc["final_url"]
 
@@ -900,8 +901,8 @@ class Fetch:
 
         if not have:
             self.write_sidecar()
-        elif sc and (self.hops != sc.get("redirects") or self.insecure() != bool(sc.get("insecure"))
-                     or self.final_url != sc.get("final_url")):
+        elif sc and (self._safe_hops() != sc.get("redirects") or self.insecure() != bool(sc.get("insecure"))
+                     or self._safe_url(self.final_url) != sc.get("final_url")):
             self.write_sidecar(started=sc.get("started"))
         # A resumed download is hashed whole at verify instead: hashing the
         # part here, with the server's answer waiting and nothing for the
@@ -1031,12 +1032,30 @@ class Fetch:
             return False
 
     def _commit_root(self, res, size, sha):
-        """Atomically publish root.part -> root (supporting in-place updates) and
-        write installed.json, then clean up downloads/<id>.part."""
+        """Atomically publish root.part -> root (supporting crash-safe in-place
+        updates) and write installed.json, then clean up downloads/<id>.part."""
         self.committing = True
         self.phase = "committing"
         old_backup = None
+        installed_new = self.installed + ".new"
+        installed_payload = {
+            "version": 1,
+            "url": self.identity_url if self.is_itch else self.url,
+            "size": size,
+            "sha256": sha,
+            "etag": self.etag,
+            "last_modified": self.last_modified,
+            "final_url": self._safe_url(self.final_url),
+            "redirects": self._safe_hops(),
+            "insecure": self.insecure(),
+            "installed_at": time.time(),
+            "source": self.source if self.is_itch else {"kind": "url"},
+            "validation": res,
+        }
         try:
+            # Stage installed.json.new before touching the live tree so ENOSPC
+            # or serialization errors never leave self.root swapped without metadata.
+            write_json_atomic(installed_new, installed_payload, sync=True)
             if os.path.lexists(self.root):
                 if self.update:
                     old_backup = os.path.join(self.dest_dir, f".root-old-{time.time_ns()}")
@@ -1047,20 +1066,7 @@ class Fetch:
                     shutil.rmtree(self.root)
             os.rename(self.root_part, self.root)
             fsync_dir(self.dest_dir)
-            write_json_atomic(self.installed, {
-                "version": 1,
-                "url": self.identity_url if self.is_itch else self.url,
-                "size": size,
-                "sha256": sha,
-                "etag": self.etag,
-                "last_modified": self.last_modified,
-                "final_url": self._safe_url(self.final_url),
-                "redirects": self._safe_hops(),
-                "insecure": self.insecure(),
-                "installed_at": time.time(),
-                "source": self.source if self.is_itch else {"kind": "url"},
-                "validation": res,
-            }, sync=True)
+            os.replace(installed_new, self.installed)
             fsync_dir(self.dest_dir)
             if old_backup and os.path.lexists(old_backup):
                 shutil.rmtree(old_backup, ignore_errors=True)
@@ -1068,6 +1074,12 @@ class Fetch:
             unlink(self.side)
             fsync_dir(self.a.downloads)
         except FileNotFoundError:
+            if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
+                try:
+                    os.rename(old_backup, self.root)
+                except OSError:
+                    pass
+            unlink(installed_new)
             raise Fail("interrupted", "the game was removed from the library during the download") from None
         except OSError as e:
             if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
@@ -1075,8 +1087,17 @@ class Fetch:
                     os.rename(old_backup, self.root)
                 except OSError:
                     pass
+            unlink(installed_new)
             if e.errno == errno.ENOSPC:
                 raise Fail("no_space", "the disk filled up while installing", keep_part=True) from None
+            raise
+        except Exception:
+            if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
+                try:
+                    os.rename(old_backup, self.root)
+                except OSError:
+                    pass
+            unlink(installed_new)
             raise
 
     def _wrap_itch_payload(self, size, sha, base, to_check):
@@ -1093,9 +1114,6 @@ class Fetch:
             ".nes": ("couchmix-libretro", "libretro-nes"),
             ".sfc": ("couchmix-libretro", "libretro-snes"),
             ".smc": ("couchmix-libretro", "libretro-snes"),
-            ".md": ("couchmix-libretro", "libretro-md"),
-            ".gen": ("couchmix-libretro", "libretro-md"),
-            ".smd": ("couchmix-libretro", "libretro-md"),
             ".tic": ("couchmix-tic80", "tic80"),
             ".love": ("couchmix-love", "love"),
         }
@@ -1248,10 +1266,18 @@ class Fetch:
                     continue
                 for ext, (rt, ad) in ext_map.items():
                     if pl.endswith(ext):
-                        if ext == ".md" and "readme" in pl:
-                            continue
                         matches.append((p, info, ext, rt, ad))
                         break
+            if len(matches) > 1:
+                wanted_adapter = self.source.get("adapter")
+                if wanted_adapter:
+                    by_ad = [m for m in matches if m[4] == wanted_adapter]
+                    if len(by_ad) == 1:
+                        matches = by_ad
+                if len(matches) > 1 and {m[2] for m in matches} <= {".gb", ".gbc"}:
+                    gbc = [m for m in matches if m[2] == ".gbc"]
+                    if len(gbc) == 1:
+                        matches = gbc
             if len(matches) == 1:
                 p, info, ext, runtime, adapter = matches[0]
                 rt_spec = mf.RUNTIME_ADAPTERS[runtime]

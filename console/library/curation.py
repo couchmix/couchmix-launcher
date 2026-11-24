@@ -183,7 +183,7 @@ def verify_and_parse_index(raw_bytes, trusted_public_keys, *, max_bytes=INDEX_MA
         doc = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as e:
         raise CurationError("bad_json", f"invalid curation JSON: {e}") from None
-    if not isinstance(doc, dict) or doc.get("version") != INDEX_VERSION or doc.get("alg") != "ed25519":
+    if not isinstance(doc, dict) or type(doc.get("version")) is not int or doc.get("version") != INDEX_VERSION or doc.get("alg") != "ed25519":
         raise CurationError("bad_format", "unsupported curation index format")
     sig_b64 = doc.get("signature")
     payload = doc.get("payload")

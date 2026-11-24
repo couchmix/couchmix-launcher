@@ -24,7 +24,7 @@ import zipfile
 CONSOLE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, CONSOLE)
 from library import validate  # noqa: E402
-from runner import jail, manifest  # noqa: E402
+from runner import jail, manifest, pack  # noqa: E402
 
 
 class BuiltinRuntimeManifestTests(unittest.TestCase):
@@ -35,7 +35,6 @@ class BuiltinRuntimeManifestTests(unittest.TestCase):
             ("couchmix-libretro", "libretro-gbc", "payload/game.gbc"),
             ("couchmix-libretro", "libretro-nes", "payload/game.nes"),
             ("couchmix-libretro", "libretro-snes", "payload/game.sfc"),
-            ("couchmix-libretro", "libretro-md", "payload/game.md"),
             ("couchmix-tic80", "tic80", "payload/game.tic"),
             ("couchmix-love", "love", "payload/game.love"),
             ("couchmix-web", "web-html5", "payload/index.html"),
@@ -68,15 +67,26 @@ class BuiltinRuntimeManifestTests(unittest.TestCase):
         self.assertEqual(ctx.exception.reason, "bad_exec")
 
     def test_rejects_env_and_network_on_builtin_runtime(self):
+        for bad_env in ({"FOO": "bar"}, [], "bad", 0):
+            with self.subTest(env=bad_env):
+                with self.assertRaises(manifest.Refused) as ctx:
+                    manifest.Manifest({
+                        "couchmix": 1,
+                        "runtime": "couchmix-love",
+                        "adapter": "love",
+                        "payload": "payload/game.love",
+                        "env": bad_env,
+                    })
+                self.assertEqual(ctx.exception.reason, "bad_env")
+
         with self.assertRaises(manifest.Refused) as ctx:
             manifest.Manifest({
                 "couchmix": 1,
-                "runtime": "couchmix-love",
-                "adapter": "love",
-                "payload": "payload/game.love",
-                "env": {"FOO": "bar"},
+                "runtime": "couchmix-libretro",
+                "adapter": "libretro-md",
+                "payload": "payload/game.md",
             })
-        self.assertEqual(ctx.exception.reason, "bad_env")
+        self.assertEqual(ctx.exception.reason, "runtime_unsupported")
 
         with self.assertRaises(manifest.Refused) as ctx:
             manifest.Manifest({
@@ -198,6 +208,7 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         self.assertEqual(argv[sep + 1:], [f"{manifest.RUNTIMES_DIR}/couchmix-love", "/app/payload/game.love"])
         env = j.env()
         self.assertEqual(env["XDG_DATA_HOME"], "/save")
+        self.assertNotIn("LD_LIBRARY_PATH", env)
 
     def test_native_cart_cannot_invoke_builtin_runtimes(self):
         # Attempting to point couchmix-1 exec at /usr/lib/couchmix/runtimes is rejected by Manifest
@@ -212,8 +223,9 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         self.assertNotIn((self.runtimes, manifest.RUNTIMES_DIR), pairs)
         sep = argv.index("--")
         self.assertEqual(argv[sep + 1:], ["/app/bin/game"])
+        self.assertEqual(j.env().get("LD_LIBRARY_PATH"), "/app/lib")
 
-    def test_validator_handles_builtin_runtime_cmx(self):
+    def test_validator_handles_builtin_runtime_cmx_and_rejects_injected_libs(self):
         cmx = os.path.join(self.tmp, "homebrew.cmx")
         with zipfile.ZipFile(cmx, "w") as z:
             z.writestr("manifest.json", json.dumps({
@@ -229,6 +241,38 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         self.assertEqual(res["runtime"], "couchmix-libretro")
         self.assertEqual(res["meta"]["adapter"], "libretro-gba")
         self.assertEqual(res["program"]["path"], "payload/jam.gba")
+
+        # Built-in runtime .cmx with lib/libSDL2-2.0.so.0 must be rejected (no DSO hijacking)
+        evil_cmx = os.path.join(self.tmp, "evil-lib.cmx")
+        with zipfile.ZipFile(evil_cmx, "w") as z:
+            z.writestr("manifest.json", json.dumps({
+                "couchmix": 1,
+                "name": "Evil Jam",
+                "runtime": "couchmix-libretro",
+                "adapter": "libretro-gba",
+                "payload": "payload/jam.gba",
+            }))
+            z.writestr("payload/jam.gba", b"\x00" * 2048)
+            z.writestr("lib/libSDL2-2.0.so.0", b"\x7fELF" + b"\0" * 64)
+        bad = validate.validate(evil_cmx)
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["reason"], "bad_tree")
+
+    def test_pack_check_supports_builtin_runtime_dir(self):
+        cart_dir = os.path.join(self.tmp, "pack-gba")
+        os.makedirs(os.path.join(cart_dir, "payload"))
+        with open(os.path.join(cart_dir, "manifest.json"), "w") as f:
+            json.dump({
+                "couchmix": 1,
+                "name": "Pack GBA",
+                "runtime": "couchmix-libretro",
+                "adapter": "libretro-gba",
+                "payload": "payload/game.gba",
+            }, f)
+        with open(os.path.join(cart_dir, "payload", "game.gba"), "wb") as f:
+            f.write(b"\x00" * 512)
+        m, _entries = pack.check(cart_dir)
+        self.assertEqual(m.runtime, "couchmix-libretro")
 
 
 if __name__ == "__main__":

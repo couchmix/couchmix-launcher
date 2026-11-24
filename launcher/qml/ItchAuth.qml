@@ -5,7 +5,7 @@ Fader {
     id: auth
     readonly property real u: root.u
     readonly property var info: backend.itchAuth || ({})
-    readonly property string state: info.state || "idle"
+    readonly property string authState: info.state || "idle"
     readonly property real edge: 120 * u
 
     RoomGlass {
@@ -59,11 +59,11 @@ Fader {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: auth.state === "starting" ? "Contacting itch.io..."
-                  : auth.state === "pending" ? "Scan the QR code with your phone to sign in to itch.io."
-                  : auth.state === "authorized" ? "Connected! Returning..."
+            text: auth.authState === "starting" ? "Contacting itch.io..."
+                  : auth.authState === "pending" ? "Scan the QR code with your phone to sign in to itch.io."
+                  : auth.authState === "authorized" ? "Connected! Returning..."
                   : (auth.info.detail || "Sign-in did not complete. Press A to try again.")
-            color: auth.state === "error" || auth.state === "denied" || auth.state === "expired"
+            color: auth.authState === "error" || auth.authState === "denied" || auth.authState === "expired"
                    ? Theme.coral : Theme.text
             font.family: Theme.sans
             font.weight: Theme.semibold

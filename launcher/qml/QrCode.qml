@@ -7,14 +7,13 @@ Rectangle {
     property var qrData: ({})
     readonly property int count: qrData && qrData.size ? qrData.size : 0
     readonly property var modules: qrData && qrData.modules ? qrData.modules : []
-    radius: 20 * root.u
+    radius: 0
     color: "#ffffff"
     visible: count > 0
 
     Canvas {
         id: canvas
         anchors.fill: parent
-        anchors.margins: 18 * root.u
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
 
@@ -31,7 +30,8 @@ Rectangle {
             const n = box.count
             const mods = box.modules
             if (!n || !mods || mods.length < n * n) return
-            const cell = Math.floor(Math.min(width, height) / n)
+            // ISO/IEC 18004 requires at least a 4-module quiet zone on all four sides.
+            const cell = Math.floor(Math.min(width, height) / (n + 8))
             if (cell <= 0) return
             const offX = Math.floor((width - cell * n) / 2)
             const offY = Math.floor((height - cell * n) / 2)

@@ -751,6 +751,7 @@ class Library:
         if not dl or dl.gid != gid:
             return {"ok": False, "error": "not_downloading"}
         dl.cancelled = True
+        self._pending_jobs.pop(gid, None)
         if dl.proc is None:
             # Still waiting for its record to reach the disk: there's no
             # worker to stop, and spawn() won't start one now.
@@ -1266,6 +1267,9 @@ class Library:
                     res = {"ok": False, "error": "bad_request", "detail": f"unknown auth method {method!r}"}
             except itch.ItchError as e:
                 res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("itch_cmd_failed", cmd="itch_auth_start", error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
             if reply:
                 reply(res)
             return res
@@ -1286,7 +1290,7 @@ class Library:
                 owned_map = {}
                 if tok:
                     try:
-                        for k in self.itch_client.list_owned_keys(tok, force=force):
+                        for k in self.itch_client.list_all_owned_keys(tok, force=force):
                             if isinstance(k, dict) and k.get("game_id"):
                                 owned_map[int(k["game_id"])] = k.get("id")
                     except itch.ItchError:
@@ -1320,6 +1324,9 @@ class Library:
                 res = {"ok": True, "collections": collections_out}
             except itch.ItchError as e:
                 res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("itch_cmd_failed", cmd="itch_picks", error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
             if reply:
                 reply(res)
             return res
@@ -1368,6 +1375,9 @@ class Library:
                 res = {"ok": True, "profile": pid, "games": games_out, "collections": colls_out, "page": page}
             except itch.ItchError as e:
                 res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("itch_cmd_failed", cmd="itch_library", error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
             if reply:
                 reply(res)
             return res
@@ -1385,7 +1395,7 @@ class Library:
         except (TypeError, ValueError):
             return {"ok": False, "error": "bad_request", "detail": "game_id must be a number"}
         force = bool(msg.get("force"))
-        allow_web = bool(msg.get("allow_web", self.itch_allow_web))
+        allow_web = bool(self.itch_allow_web and msg.get("allow_web", self.itch_allow_web))
         pid = self.active
         tok = self._itch_token(pid)
         game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else None
@@ -1393,12 +1403,11 @@ class Library:
         def work():
             try:
                 game = dict(game_hint) if game_hint else {}
-                if not game.get("title") or not game.get("url"):
-                    try:
-                        fetched = self.itch_client.get_game(igid, token=tok)
-                        game = {**game, **fetched}
-                    except itch.ItchError:
-                        game.setdefault("id", igid)
+                try:
+                    fetched = self.itch_client.get_game(igid, token=tok)
+                    game = {**game, **fetched}
+                except itch.ItchError:
+                    game.setdefault("id", igid)
                 game["id"] = igid
                 dkey = self.itch_client.find_download_key(tok, igid) if tok else None
                 purchase = itch.game_purchase_info(game, download_key_id=dkey)
@@ -1431,6 +1440,9 @@ class Library:
                 res = {"ok": True, "game": summary, "uploads": classified, "linked": bool(tok)}
             except itch.ItchError as e:
                 res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("itch_cmd_failed", cmd="itch_game_info", error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
             if reply:
                 reply(res)
             return res
@@ -1457,6 +1469,9 @@ class Library:
                 res = {"ok": True, "game_id": igid, "owned": dkey is not None}
             except itch.ItchError as e:
                 res = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("itch_cmd_failed", cmd="itch_check_ownership", error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
             if reply:
                 reply(res)
             return res
@@ -1478,15 +1493,19 @@ class Library:
         if page_url and not igid:
             resolved = self.itch_client.resolve_page_url(page_url)
             igid = resolved["id"]
-            game = {**resolved, **game}
-        if not game.get("title") or not game.get("url"):
-            try:
-                fetched = self.itch_client.get_game(igid, token=tok)
-                game = {**game, **fetched}
-            except itch.ItchError:
-                game.setdefault("id", igid)
-                if page_url:
-                    game.setdefault("url", page_url)
+            game = {**game, **resolved}
+        # Always consult authoritative /games/{id} so a client hint cannot spoof
+        # min_price=0 or bypass ownership checks.
+        try:
+            fetched = self.itch_client.get_game(igid, token=tok)
+            game = {**game, **fetched}
+        except itch.ItchError as e:
+            if e.code in ("not_found", "auth_revoked"):
+                raise
+            if not page_url:
+                raise
+            game.setdefault("id", igid)
+            game.setdefault("url", page_url)
         game["id"] = int(igid)
 
         dkey = self.itch_client.find_download_key(tok, igid)
@@ -1550,60 +1569,79 @@ class Library:
         page_url = msg.get("url") or msg.get("page_url")
         upload_id = msg.get("upload_id")
         game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else None
-        allow_web = bool(msg.get("allow_web", self.itch_allow_web))
+        allow_web = bool(self.itch_allow_web and msg.get("allow_web", self.itch_allow_web))
         update = bool(msg.get("update", False))
 
         def work():
             try:
-                igid = int(raw_gid) if raw_gid is not None else None
-            except (TypeError, ValueError):
-                res = {"ok": False, "error": "bad_request", "detail": "game_id must be a number"}
-                if reply:
-                    reply(res)
-                return res
-            try:
-                gid, ident, game, source, cpath, job = self._prepare_itch_download_job(
-                    igid, upload_id=upload_id, page_url=page_url, game_hint=game_hint,
-                    allow_web=allow_web, update=update,
-                )
-            except itch.ItchError as e:
-                res = {"ok": False, "error": e.code, "detail": e.detail}
-                if reply:
-                    reply(res)
-                return res
+                try:
+                    igid = int(raw_gid) if raw_gid is not None else None
+                except (TypeError, ValueError):
+                    res = {"ok": False, "error": "bad_request", "detail": "game_id must be a number"}
+                    if reply:
+                        reply(res)
+                    return res
+                try:
+                    gid, ident, game, source, cpath, job = self._prepare_itch_download_job(
+                        igid, upload_id=upload_id, page_url=page_url, game_hint=game_hint,
+                        allow_web=allow_web, update=update,
+                    )
+                except itch.ItchError as e:
+                    res = {"ok": False, "error": e.code, "detail": e.detail}
+                    if reply:
+                        reply(res)
+                    return res
 
-            with self.sup.lock:
-                duplicate = gid in self.games
-                if not duplicate:
-                    os.makedirs(self.dir(gid), exist_ok=True)
-                    self.writer.dirty(self.root)
-                    rec = self.new_record(source["page_url"] or ident, ident, gid)
-                    self.games[gid] = rec
-                else:
-                    rec = self.games[gid]
-                rec["url"] = source["page_url"] or rec.get("url") or ident
-                rec["source"] = source
-                if game.get("title"):
-                    rec["name"] = urls.display_text(str(game["title"]), 100)
-                    rec["name_source"] = "itch"
-                if job["game_meta"].get("creator"):
-                    rec["creator"] = urls.display_text(str(job["game_meta"]["creator"]), 100)
-                if game.get("short_text"):
-                    rec["description"] = urls.display_text(str(game["short_text"]), 1000)
-                if cpath:
-                    rec["cover_file"] = cpath
-                rec["update_available"] = None
-                self.write(rec)
-                if not duplicate:
-                    self.sup.events.write("game_added", id=gid, url=ident, source="itch", itch_id=source["game_id"])
-                started = self.start_download(gid, job=job, allow_update=update)
-                self.changed(gid)
-                res = {"ok": True, "id": gid, "itch_id": source["game_id"],
-                       "duplicate": duplicate, "started": started.get("ok", False)}
-                if not started.get("ok"):
-                    res["not_started"] = started.get("error")
-                    if "busy" in started:
-                        res["busy"] = started["busy"]
+                pending_meta = {
+                    "url": source["page_url"] or None,
+                    "name": urls.display_text(str(game["title"]), 100) if game.get("title") else None,
+                    "creator": urls.display_text(str(job["game_meta"]["creator"]), 100) if job["game_meta"].get("creator") else None,
+                    "description": urls.display_text(str(game["short_text"]), 1000) if game.get("short_text") else None,
+                    "cover_file": cpath or None,
+                }
+
+                with self.sup.lock:
+                    duplicate = gid in self.games
+                    if not duplicate:
+                        os.makedirs(self.dir(gid), exist_ok=True)
+                        self.writer.dirty(self.root)
+                        rec = self.new_record(source["page_url"] or ident, ident, gid)
+                        self.games[gid] = rec
+                        rec["source"] = source
+                        self._apply_itch_meta(rec, pending_meta, ident)
+                        self.write(rec)
+                        self.sup.events.write("game_added", id=gid, url=ident, source="itch", itch_id=source["game_id"])
+                        started = self.start_download(gid, job=job, allow_update=False,
+                                                      pending_source=source, pending_meta=pending_meta)
+                        self.changed(gid)
+                    else:
+                        rec = self.games[gid]
+                        installed_now = rec["state"] == "installed" or self.installed_info(gid) is not None
+                        if installed_now and not update:
+                            # Do not mutate an installed record's source or update_available on duplicate add.
+                            started = {"ok": False, "error": "already_installed"}
+                        elif installed_now and update:
+                            # Defer source/update_available changes until the new tree commits in on_exit.
+                            started = self.start_download(gid, job=job, allow_update=True,
+                                                          pending_source=source, pending_meta=pending_meta)
+                            if started.get("ok"):
+                                self.changed(gid)
+                        else:
+                            rec["source"] = source
+                            self._apply_itch_meta(rec, pending_meta, ident)
+                            self.write(rec)
+                            started = self.start_download(gid, job=job, allow_update=update,
+                                                          pending_source=source, pending_meta=pending_meta)
+                            self.changed(gid)
+                    res = {"ok": True, "id": gid, "itch_id": source["game_id"],
+                           "duplicate": duplicate, "started": started.get("ok", False)}
+                    if not started.get("ok"):
+                        res["not_started"] = started.get("error")
+                        if "busy" in started:
+                            res["busy"] = started["busy"]
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("itch_cmd_failed", cmd="itch_add", error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
             if reply:
                 reply(res)
             return res
@@ -1613,6 +1651,24 @@ class Library:
         threading.Thread(target=work, daemon=True, name="itch-add").start()
         return None
 
+    @staticmethod
+    def _apply_itch_meta(rec, meta, ident=None):
+        if not isinstance(meta, dict):
+            return
+        if meta.get("url"):
+            rec["url"] = meta["url"]
+        elif ident and not rec.get("url"):
+            rec["url"] = ident
+        if meta.get("name"):
+            rec["name"] = meta["name"]
+            rec["name_source"] = "itch"
+        if meta.get("creator"):
+            rec["creator"] = meta["creator"]
+        if meta.get("description"):
+            rec["description"] = meta["description"]
+        if meta.get("cover_file"):
+            rec["cover_file"] = meta["cover_file"]
+
     def cmd_itch_check_updates(self, msg, reply=None):
         """Check one or all installed itch.io games for newer uploads/builds."""
         target_gid = msg.get("id")
@@ -1620,7 +1676,7 @@ class Library:
         tok = self._itch_token(pid)
         if not tok:
             return {"ok": False, "error": "not_linked", "detail": "Link your itch.io account to check for updates."}
-        allow_web = bool(msg.get("allow_web", self.itch_allow_web))
+        allow_web = bool(self.itch_allow_web and msg.get("allow_web", self.itch_allow_web))
 
         with self.sup.lock:
             candidates = []
@@ -1632,39 +1688,49 @@ class Library:
                     candidates.append((gid, dict(src)))
 
         def work():
-            updates = []
-            for gid, src in candidates:
-                igid = int(src["game_id"])
-                try:
-                    dkey = self.itch_client.find_download_key(tok, igid)
-                    uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=True)
-                    best, _ = itch.select_best_upload(uploads, allow_web=allow_web)
-                except itch.ItchError:
-                    continue
-                if not best:
-                    continue
-                changed = (
-                    (best.get("build_id") and best.get("build_id") != src.get("build_id"))
-                    or (best.get("upload_id") != src.get("upload_id"))
-                    or (best.get("updated_at") and src.get("updated_at") and best.get("updated_at") != src.get("updated_at"))
-                    or (best.get("md5_hash") and src.get("md5_hash") and best.get("md5_hash") != src.get("md5_hash"))
-                )
-                with self.sup.lock:
-                    rec = self.games.get(gid)
-                    if rec is not None:
-                        rec["update_available"] = {
-                            "upload_id": best["upload_id"],
-                            "build_id": best.get("build_id"),
-                            "updated_at": best.get("updated_at"),
-                            "size": best.get("size"),
-                        } if changed else None
-                        self.write(rec)
-                        if changed:
-                            self.changed(gid)
-                if changed:
-                    updates.append({"id": gid, "game_id": igid, "upload_id": best["upload_id"],
-                                    "build_id": best.get("build_id")})
-            res = {"ok": True, "checked": len(candidates), "updates": updates}
+            try:
+                updates = []
+                for gid, src in candidates:
+                    igid = int(src["game_id"])
+                    try:
+                        dkey = self.itch_client.find_download_key(tok, igid)
+                        uploads = self.itch_client.list_game_uploads(igid, token=tok, download_key_id=dkey, force=True)
+                        best, classified = itch.select_best_upload(uploads, allow_web=allow_web)
+                    except itch.ItchError:
+                        continue
+                    # Prefer tracking the same upload_id that was installed so adding a
+                    # demo or alternate upload doesn't switch the user's installed build.
+                    installed_uid = src.get("upload_id")
+                    cand = next((c for c in classified if c.get("playable") and c.get("upload_id") == installed_uid), None)
+                    if cand is None:
+                        cand = best
+                    if not cand:
+                        continue
+                    changed = (
+                        (cand.get("build_id") and cand.get("build_id") != src.get("build_id"))
+                        or (cand.get("upload_id") != installed_uid)
+                        or (cand.get("updated_at") and src.get("updated_at") and cand.get("updated_at") != src.get("updated_at"))
+                        or (cand.get("md5_hash") and src.get("md5_hash") and cand.get("md5_hash") != src.get("md5_hash"))
+                    )
+                    with self.sup.lock:
+                        rec = self.games.get(gid)
+                        if rec is not None:
+                            rec["update_available"] = {
+                                "upload_id": cand["upload_id"],
+                                "build_id": cand.get("build_id"),
+                                "updated_at": cand.get("updated_at"),
+                                "size": cand.get("size"),
+                            } if changed else None
+                            self.write(rec)
+                            if changed:
+                                self.changed(gid)
+                    if changed:
+                        updates.append({"id": gid, "game_id": igid, "upload_id": cand["upload_id"],
+                                        "build_id": cand.get("build_id")})
+                res = {"ok": True, "checked": len(candidates), "updates": updates}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("itch_cmd_failed", cmd="itch_check_updates", error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
             if reply:
                 reply(res)
             return res
@@ -1681,21 +1747,28 @@ class Library:
             rec = self.games.get(gid)
             if not rec:
                 return {"ok": False, "error": "no_such_game"}
-            if self.sup.running_game_id() == gid:
+            sup_game = getattr(self.sup, "game", None)
+            if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
                 return {"ok": False, "error": "running", "detail": "quit the game first"}
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
             if src.get("kind") != "itch" or not src.get("game_id"):
                 return {"ok": False, "error": "not_itch_game", "detail": "this game isn't from itch.io"}
             igid = int(src["game_id"])
             page_url = src.get("page_url")
+            upd = rec.get("update_available") if isinstance(rec.get("update_available"), dict) else {}
+            upload_id = upd.get("upload_id") or src.get("upload_id")
         return self.cmd_itch_add(
-            {"game_id": igid, "page_url": page_url, "update": True, "allow_web": self.itch_allow_web},
+            {"game_id": igid, "upload_id": upload_id, "page_url": page_url,
+             "update": True, "allow_web": self.itch_allow_web},
             reply=reply,
         )
 
     # ── downloads ──
-    def start_download(self, gid, job=None, allow_update=False):
+    def start_download(self, gid, job=None, allow_update=False, pending_source=None, pending_meta=None):
         rec = self.games[gid]
+        sup_game = getattr(self.sup, "game", None)
+        if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
+            return {"ok": False, "error": "running", "detail": "quit the game first"}
         if self.dl:
             if self.dl.gid == gid:
                 return {"ok": True, "already": True}
@@ -1704,6 +1777,8 @@ class Library:
             return {"ok": False, "error": "already_installed"}
         dl = Download(gid)
         dl.is_update = bool(allow_update)
+        dl.pending_source = pending_source
+        dl.pending_meta = pending_meta
         self.dl = dl
         if job is not None:
             self._pending_jobs[gid] = job
@@ -1826,6 +1901,7 @@ class Library:
                 dl.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
+        self._pending_jobs.pop(gid, None)
         self.dl = None
         self.write_pidfile()
         self.sup.events.write("download_dropped", id=gid)
@@ -1876,6 +1952,7 @@ class Library:
         if self.dl is dl:
             self.dl = None
             self.write_pidfile()
+        self._pending_jobs.pop(dl.gid, None)
         rec = self.games.get(dl.gid)
         if dl.dropped or rec is None:
             return
@@ -1904,6 +1981,13 @@ class Library:
             if getattr(dl, "is_update", False):
                 self.drop_cache(dl.gid)
             self.apply_validation(rec, msg.get("validation") or {})
+            new_src = inst.get("source") if isinstance(inst.get("source"), dict) and inst["source"].get("kind") == "itch" else None
+            if new_src:
+                rec["source"] = new_src
+            elif getattr(dl, "pending_source", None):
+                rec["source"] = dl.pending_source
+            if getattr(dl, "pending_meta", None):
+                self._apply_itch_meta(rec, dl.pending_meta)
             rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
                        etag=msg.get("etag"), last_modified=msg.get("last_modified"),
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
@@ -2108,9 +2192,43 @@ class Library:
         return had
 
     def clear_half_install(self, gid):
-        """A root.part, or a root without its installed.json: a worker that
-        died part way. Taken out; True if there was one."""
-        cleared = self.trash(self.root_part(gid))
+        """A root.part, installed.json.new, stale .root-old-*, or a root without
+        its installed.json: a worker that died part way. Restores .root-old-* if
+        an interrupted update moved root aside before swapping the new one in, or
+        completes installed.json.new if the new root had already been swapped."""
+        cleared = False
+        gdir = self.dir(gid)
+        inst_new = self.installed_path(gid) + ".new"
+        backups = []
+        try:
+            for name in sorted(os.listdir(gdir)):
+                if name.startswith(".root-old-"):
+                    backups.append(os.path.join(gdir, name))
+        except OSError:
+            pass
+        if (backups and os.path.isfile(inst_new) and os.path.lexists(self.cart(gid))
+                and not os.path.lexists(self.root_part(gid))):
+            # Crash happened right between renaming root_part->root and replacing installed.json.
+            try:
+                os.replace(inst_new, self.installed_path(gid))
+                self.writer.dirty(gdir)
+                cleared = True
+            except OSError:
+                pass
+        if unlink(inst_new):
+            cleared = True
+        cleared = self.trash(self.root_part(gid)) or cleared
+        if backups and not os.path.lexists(self.cart(gid)) and os.path.isfile(self.installed_path(gid)):
+            # Crash happened after moving old root to .root-old-* and before renaming root.part in.
+            newest = backups.pop()
+            try:
+                os.rename(newest, self.cart(gid))
+                self.writer.dirty(gdir)
+                cleared = True
+            except OSError:
+                backups.append(newest)
+        for b in backups:
+            cleared = self.trash(b) or cleared
         if os.path.lexists(self.cart(gid)) and self.installed_info(gid) is None:
             unlink(self.installed_path(gid))
             cleared = self.trash(self.cart(gid)) or cleared
@@ -2308,6 +2426,8 @@ class Library:
                 shutil.rmtree(path, ignore_errors=True)
                 notes.append(("trash_emptied", "caches/" + name))
                 continue
+            if name in ("itch-covers", "itch-meta.json"):
+                continue
             if name.startswith("dev-") and name[4:] in dev:
                 continue
             if name in self.games and os.path.isdir(self.cart(name)):
@@ -2389,6 +2509,9 @@ class Library:
                        insecure=insecure,
                        installed_at=installed_at if type(installed_at) in (int, float) else time.time(),
                        error=None, unplayable=None, partial=None)
+            if not same and isinstance(inst.get("source"), dict) and inst["source"].get("kind") == "itch":
+                rec["source"] = inst["source"]
+                rec["update_available"] = None
             # The worker deletes its download once installed.json is down;
             # killed in between, it's here still.
             if unlink(self.part(gid)) | unlink(self.sidecar(gid)):

@@ -1566,7 +1566,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def refresh_details(self):
         self.sup.send(cmd="storage")
-        if self.page:
+        if self.page and not (self.page_rec and self.page_rec.get("state") == "itch_preview"):
             self.send_game_cmd("game", self.page)
 
     def send_game_cmd(self, cmd, gid):
@@ -3227,6 +3227,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         asked = self.replied("game")
         rec = msg.get("game") if isinstance(msg.get("game"), dict) else msg
         if not msg.get("ok"):
+            if self.page_rec and self.page_rec.get("state") == "itch_preview":
+                return
             gone = asked or msg.get("id")
             if self.page and gone == self.page and self.screen == "game":
                 self.close_game()

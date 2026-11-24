@@ -71,12 +71,6 @@ RUNTIME_ADAPTERS = {
                 "extensions": (".sfc", ".smc"),
                 "label": "SNES",
             },
-            "libretro-md": {
-                "core": "blastem_libretro.so",
-                "fallback_cores": ("picodrive_libretro.so",),
-                "extensions": (".md", ".gen", ".smd"),
-                "label": "Genesis",
-            },
         },
         "max_payload_bytes": 128 * MiB,
         "default_save_bytes": 16 * MiB,
@@ -255,7 +249,7 @@ class Manifest:
             rt_spec = RUNTIME_ADAPTERS[runtime]
             if "exec" in obj:
                 raise Refused("bad_exec", f"built-in runtime {runtime} may not specify \"exec\"")
-            if "env" in obj and obj["env"]:
+            if "env" in obj and obj["env"] != {}:
                 raise Refused("bad_env", f"built-in runtime {runtime} may not set \"env\"")
             if self.endpoints:
                 raise Refused("manifest_damaged", f"built-in runtime {runtime} cartridges are offline only")

@@ -20,7 +20,7 @@ Fader {
         x: browse.edge - padding
         y: 152 * browse.u - padding
         width: browse.width - 2 * x
-        height: 790 * browse.u + 2 * padding
+        height: 830 * browse.u + 2 * padding
     }
 
     Text {
@@ -116,16 +116,34 @@ Fader {
         }
     }
 
+    Text {
+        visible: !browse.info.loading && (browse.info.error || "") === ""
+                 && browse.games.length === 0
+                 && (browse.tab === "picks" || browse.info.linked === true)
+        anchors.centerIn: parent
+        width: browse.width - 2 * browse.edge
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+        text: browse.tab === "library"
+              ? "No owned games found in your itch.io library yet."
+              : "No games in Couchmix Picks right now."
+        color: Theme.muted
+        font.family: Theme.sans
+        font.weight: Theme.semibold
+        font.pixelSize: 32 * browse.u
+    }
+
     Item {
         visible: !browse.info.loading && browse.games.length > 0
         x: 0
-        y: browse.gridTop - 16 * browse.u
+        y: browse.gridTop - 20 * browse.u
         width: browse.width
-        height: 640 * browse.u
+        height: 680 * browse.u
         clip: true
 
         Item {
-            y: 16 * browse.u - browse.firstRow * browse.pitch
+            y: 20 * browse.u - browse.firstRow * browse.pitch
             width: parent.width
 
             Repeater {

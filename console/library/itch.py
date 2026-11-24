@@ -97,9 +97,6 @@ DIRECT_EXTENSIONS = {
     ".nes": ("couchmix-libretro", "libretro-nes", 82),
     ".sfc": ("couchmix-libretro", "libretro-snes", 81),
     ".smc": ("couchmix-libretro", "libretro-snes", 80),
-    ".md": ("couchmix-libretro", "libretro-md", 79),
-    ".gen": ("couchmix-libretro", "libretro-md", 78),
-    ".smd": ("couchmix-libretro", "libretro-md", 77),
     ".tic": ("couchmix-tic80", "tic80", 75),
     ".love": ("couchmix-love", "love", 74),
 }
@@ -404,9 +401,9 @@ def classify_upload(upload, game=None, *, allow_web=False):
                 )
                 return base
 
-        # HTML5 web zip upload
-        is_html = utype == "html" or "p_web" in traits or "html" in low or "web" in low
-        if is_html:
+        # Explicitly HTML5-typed uploads (type == "html" or p_web trait) take precedence.
+        explicit_html = utype == "html" or "p_web" in traits
+        if explicit_html:
             if allow_web:
                 has_pad = _has_gamepad_hint(game)
                 base.update(
@@ -422,20 +419,41 @@ def classify_upload(upload, game=None, *, allow_web=False):
             base["reason"] = "HTML5 web game (requires Phase 2 web runtime)."
             return base
 
-        # Platform-tagged Windows/macOS/Android desktop zips are not Couchmix-playable
+        # Check Windows / macOS / Linux / Android desktop platform flags BEFORE filename hints
+        # so desktop archives like Spiderweb_win64.zip or I-Love-You-linux.zip aren't misclassified.
         desktop_tagged = bool(
-            upload.get("p_windows") or upload.get("p_osx") or upload.get("p_android")
-            or ("p_windows" in traits) or ("p_osx" in traits) or ("p_android" in traits)
-            or re.search(r"(win32|win64|windows|macos|osx|darwin|x86_64|amd64)", low)
+            upload.get("p_windows") or upload.get("p_osx") or upload.get("p_linux") or upload.get("p_android")
+            or ("p_windows" in traits) or ("p_osx" in traits) or ("p_linux" in traits) or ("p_android" in traits)
+            or re.search(r"(^|[^a-z0-9])(win32|win64|windows|macos|osx|darwin|linux|x86_64|amd64|i386|x64)([^a-z0-9]|$)", low)
         )
-        # Hints for zipped homebrew ROMs or TIC-80/LÖVE builds (common on itch.io!)
+        if desktop_tagged:
+            base["reason"] = "Built for Windows, macOS, Linux desktop, or Android, not Couchmix."
+            return base
+
+        # Filename hints for untagged HTML5 zips
+        if re.search(r"(^|[^a-z0-9])(html5|html|web)([^a-z0-9]|$)", low):
+            if allow_web:
+                has_pad = _has_gamepad_hint(game)
+                base.update(
+                    playable=True,
+                    runtime="couchmix-web",
+                    adapter="web-html5",
+                    label=mf.adapter_label("couchmix-web", "web-html5"),
+                    wrapped_zip=True,
+                    needs_gamepad_warning=not has_pad,
+                    priority=48 if has_pad else 38,
+                )
+                return base
+            base["reason"] = "HTML5 web game (requires Phase 2 web runtime)."
+            return base
+
+        # Hints for untagged zipped homebrew ROMs or TIC-80/LÖVE builds (common on itch.io!)
         rom_hints = (
             (r"\b(gba|game\s*boy\s*advance)\b", "couchmix-libretro", "libretro-gba", 68),
             (r"\b(gbc|game\s*boy\s*color)\b", "couchmix-libretro", "libretro-gbc", 67),
             (r"\b(gb|game\s*boy|rom)\b", "couchmix-libretro", "libretro-gb", 66),
             (r"\b(nes|famicom)\b", "couchmix-libretro", "libretro-nes", 65),
             (r"\b(snes|sfc|super\s*famicom)\b", "couchmix-libretro", "libretro-snes", 64),
-            (r"\b(genesis|megadrive|mega\s*drive)\b", "couchmix-libretro", "libretro-md", 63),
             (r"\b(tic-?80)\b", "couchmix-tic80", "tic80", 62),
             (r"\b(love2d|l[oö]ve)\b", "couchmix-love", "love", 61),
         )
@@ -451,10 +469,6 @@ def classify_upload(upload, game=None, *, allow_web=False):
                     priority=prio,
                 )
                 return base
-
-        if desktop_tagged:
-            base["reason"] = "Built for Windows, macOS, or x86 desktop, not Couchmix."
-            return base
 
         # Untagged zip (common for homebrew ROM zips whose filename is just game.zip)
         base.update(
@@ -505,7 +519,9 @@ def game_purchase_info(game, download_key_id=None):
 # ─── TTL / ETag metadata cache ────────────────────────────────────────────
 
 class MetadataCache:
-    """Small JSON cache with TTL and ETag tracking."""
+    """Bounded 0600 JSON cache with TTL and ETag tracking."""
+
+    MAX_ENTRIES = 256
 
     def __init__(self, path=None):
         self.path = path
@@ -528,8 +544,13 @@ class MetadataCache:
             return
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = f"{self.path}.tmp-{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as f:
+            if len(self._entries) > self.MAX_ENTRIES:
+                oldest = sorted(self._entries.items(), key=lambda kv: (kv[1].get("at") or 0))
+                for k, _ in oldest[:len(self._entries) - self.MAX_ENTRIES]:
+                    self._entries.pop(k, None)
+            tmp = f"{self.path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self._entries, f)
             os.replace(tmp, self.path)
         except OSError:
@@ -586,6 +607,8 @@ class ItchClient:
         self.timeout = float(timeout)
         self.cache = MetadataCache(cache_path)
         self._rate_until = 0.0
+        self._owned_lock = threading.Lock()
+        self._owned_mem = {}  # in-memory only; never persist download_key_id to caches/itch-meta.json
 
     def _opener(self):
         return fetch_mod.build_opener([], allow_private=self.allow_private)
@@ -747,33 +770,93 @@ class ItchClient:
             raise ItchError("api_error", "missing user profile from itch.io")
         return user
 
+    def _owned_mem_get(self, key, ttl):
+        with self._owned_lock:
+            entry = self._owned_mem.get(key)
+            if not entry:
+                return None, None
+            ts, val, etag = entry
+            if time.time() - ts < ttl:
+                return val, etag
+            return None, etag
+
+    def _owned_mem_put(self, key, val, etag=None):
+        with self._owned_lock:
+            if key in self._owned_mem:
+                del self._owned_mem[key]
+            self._owned_mem[key] = (time.time(), val, etag)
+            while len(self._owned_mem) > 64:
+                self._owned_mem.pop(next(iter(self._owned_mem)))
+
+    def _owned_mem_stale(self, key):
+        with self._owned_lock:
+            entry = self._owned_mem.get(key)
+            return entry[1] if entry else None
+
     def list_owned_keys(self, token, *, game_ids=None, page=1, per_page=100, force=False):
         params = {"page": int(page), "per_page": int(per_page)}
         if game_ids:
             params["game_ids"] = ",".join(str(int(g)) for g in game_ids[:50])
         ckey = f"owned:{hashlib.sha256(token.encode()).hexdigest()[:12]}:{json.dumps(params, sort_keys=True)}"
         if not force:
-            cached, etag = self.cache.get(ckey, OWNED_TTL_S)
+            cached, etag = self._owned_mem_get(ckey, OWNED_TTL_S)
             if cached is not None:
                 return cached
         else:
             etag = None
         st, body, new_etag = self._request_json("GET", "/profile/owned-keys", token=token, params=params, etag=etag)
         if st == 304:
-            self.cache.touch(ckey)
-            return self.cache.stale_value(ckey) or []
+            stale = self._owned_mem_stale(ckey) or []
+            self._owned_mem_put(ckey, stale, etag)
+            return stale
         keys = _as_list(body.get("owned_keys")) if isinstance(body, dict) else []
-        self.cache.put(ckey, keys, new_etag)
+        self._owned_mem_put(ckey, keys, new_etag)
         return keys
 
+    def list_all_owned_keys(self, token, *, force=False, per_page=100, max_pages=50):
+        """Fetch all pages of /profile/owned-keys (cached in memory only)."""
+        ckey = f"owned_all:{hashlib.sha256(token.encode()).hexdigest()[:12]}"
+        if not force:
+            cached, _ = self._owned_mem_get(ckey, OWNED_TTL_S)
+            if cached is not None:
+                return cached
+        all_keys = []
+        seen_ids = set()
+        for page in range(1, max_pages + 1):
+            page_keys = self.list_owned_keys(token, page=page, per_page=per_page, force=True)
+            if not page_keys:
+                break
+            added = 0
+            for k in page_keys:
+                if not isinstance(k, dict):
+                    continue
+                kid = k.get("id")
+                if kid is not None:
+                    if kid in seen_ids:
+                        continue
+                    seen_ids.add(kid)
+                all_keys.append(k)
+                added += 1
+            if added == 0 or len(page_keys) < per_page:
+                break
+        self._owned_mem_put(ckey, all_keys)
+        return all_keys
+
     def find_download_key(self, token, game_id):
-        """Return download_key_id for game_id if the user owns it, else None."""
+        """Return download_key_id for game_id if the user owns it, else None.
+        Tries filtered lookup first, then falls back to full pagination if the
+        server ignored game_ids= or returned an unfiltered page."""
         if not token:
             return None
-        keys = self.list_owned_keys(token, game_ids=[int(game_id)], force=True)
+        target = int(game_id)
+        keys = self.list_owned_keys(token, game_ids=[target], force=True)
         for k in keys:
-            if isinstance(k, dict) and int(k.get("game_id") or 0) == int(game_id):
+            if isinstance(k, dict) and int(k.get("game_id") or 0) == target:
                 return k.get("id")
+        if keys:
+            for k in self.list_all_owned_keys(token, force=True):
+                if isinstance(k, dict) and int(k.get("game_id") or 0) == target:
+                    return k.get("id")
         return None
 
     def list_collections(self, token, *, force=False):
@@ -823,7 +906,8 @@ class ItchClient:
         params = {}
         if download_key_id is not None:
             params["download_key_id"] = str(download_key_id)
-        ckey = f"uploads:{int(game_id)}:{download_key_id or 'none'}"
+        dkey_tag = hashlib.sha256(str(download_key_id).encode()).hexdigest()[:12] if download_key_id is not None else "none"
+        ckey = f"uploads:{int(game_id)}:{dkey_tag}"
         if not force:
             cached, etag = self.cache.get(ckey, UPLOADS_TTL_S)
             if cached is not None:
@@ -901,9 +985,9 @@ class ItchClient:
         else:
             return None
         dest = dest_stem + ext
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
         tmp = f"{dest}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
         try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(tmp, "wb") as f:
                 f.write(data)
                 f.flush()
@@ -965,7 +1049,51 @@ class AuthManager:
         self.store = store
         self.on_event = on_event or (lambda _ev: None)
         self._lock = threading.Lock()
-        self._active = None  # dict with stop Event, profile, state, public info
+        self._active = None  # dict with gen, stop Event, profile, state, public info
+        self._gen = 0
+
+    @staticmethod
+    def _shutdown_server_async(srv):
+        if srv is None:
+            return
+        def _close():
+            try:
+                srv.shutdown()
+            except OSError:
+                pass
+            try:
+                srv.server_close()
+            except OSError:
+                pass
+        threading.Thread(target=_close, daemon=True, name="itch-pkce-shutdown").start()
+
+    def _is_active(self, entry):
+        with self._lock:
+            return self._active is entry and not entry["stop"].is_set()
+
+    def _save_and_authorize(self, entry, access_token, user, scopes, auth_method):
+        with self._lock:
+            if self._active is not entry or entry["stop"].is_set():
+                return False
+            self.store.save(entry["profile"], {
+                "access_token": access_token,
+                "user": {
+                    "id": user.get("id"),
+                    "username": user.get("username") or "",
+                    "display_name": user.get("display_name") or user.get("username") or "",
+                    "url": user.get("url") or "",
+                },
+                "scopes": scopes,
+                "linked_at": time.time(),
+                "auth_method": auth_method,
+            })
+            status = self.store.public_status(entry["profile"])
+            self._active = None
+            entry["public"]["state"] = "authorized"
+            entry["public"]["user"] = status["user"]
+            payload = dict(entry["public"])
+        self.on_event({"event": "itch_auth", **payload})
+        return True
 
     def state(self, profile_id=None):
         with self._lock:
@@ -975,19 +1103,16 @@ class AuthManager:
             return dict(a["public"])
 
     def cancel(self):
+        srv = None
         with self._lock:
             a = self._active
             if a is None:
                 return {"ok": True, "cancelled": False}
             a["stop"].set()
             srv = a.get("server")
-            if srv is not None:
-                try:
-                    srv.shutdown()
-                except OSError:
-                    pass
             a["public"]["state"] = "cancelled"
             self._active = None
+        self._shutdown_server_async(srv)
         self.on_event({"event": "itch_auth", "state": "cancelled", "profile": a["profile"]})
         return {"ok": True, "cancelled": True}
 
@@ -1027,9 +1152,15 @@ class AuthManager:
             "expires_at": sess["expires_at"],
             "interval": sess["interval"],
         }
-        entry = {"profile": profile_id, "stop": stop, "public": pub, "session": sess}
+        prev_srv = None
         with self._lock:
+            self._gen += 1
+            if self._active is not None:
+                self._active["stop"].set()
+                prev_srv = self._active.get("server")
+            entry = {"gen": self._gen, "profile": profile_id, "stop": stop, "public": pub, "session": sess}
             self._active = entry
+        self._shutdown_server_async(prev_srv)
         self.on_event({"event": "itch_auth", **pub})
         threading.Thread(target=self._poll_device_loop, args=(entry,), daemon=True, name="itch-device-poll").start()
         return dict(pub)
@@ -1038,59 +1169,56 @@ class AuthManager:
         sess = entry["session"]
         stop = entry["stop"]
         interval = sess["interval"]
-        while not stop.is_set():
-            if time.time() >= sess["expires_at"]:
-                self._finish(entry, "expired", detail="The sign-in code expired. Try again.")
-                return
-            if stop.wait(interval):
-                return
-            try:
-                res = self.client.poll_device_auth(sess)
-            except ItchError as e:
-                if e.code == "network_error":
-                    continue
-                self._finish(entry, "error", detail=e.detail)
-                return
-            st = res.get("status")
-            if st == "pending":
-                continue
-            if st == "slow_down":
-                interval = min(interval * 2, 60)
-                with self._lock:
-                    entry["public"]["interval"] = interval
-                continue
-            if st == "approved" and res.get("code"):
+        try:
+            while not stop.is_set() and self._is_active(entry):
+                if time.time() >= sess["expires_at"]:
+                    self._finish(entry, "expired", detail="The sign-in code expired. Try again.")
+                    return
+                if stop.wait(interval):
+                    return
+                if not self._is_active(entry):
+                    return
                 try:
-                    tok = self.client.exchange_code(
-                        client_id=sess["client_id"],
-                        code=res["code"],
-                        redirect_uri=DEVICE_REDIRECT_URI,
-                        code_verifier=sess["code_verifier"],
-                    )
-                    access_token = tok["access_token"]
-                    user = self.client.get_profile(access_token)
-                    self.store.save(entry["profile"], {
-                        "access_token": access_token,
-                        "user": {
-                            "id": user.get("id"),
-                            "username": user.get("username") or "",
-                            "display_name": user.get("display_name") or user.get("username") or "",
-                            "url": user.get("url") or "",
-                        },
-                        "scopes": sess["scopes"],
-                        "linked_at": time.time(),
-                        "auth_method": "device",
-                    })
-                    status = self.store.public_status(entry["profile"])
-                    self._finish(entry, "authorized", user=status["user"])
+                    res = self.client.poll_device_auth(sess)
                 except ItchError as e:
+                    if e.code == "network_error":
+                        continue
                     self._finish(entry, "error", detail=e.detail)
+                    return
+                if not self._is_active(entry):
+                    return
+                st = res.get("status")
+                if st == "pending":
+                    continue
+                if st == "slow_down":
+                    interval = min(interval * 2, 60)
+                    with self._lock:
+                        if self._active is entry:
+                            entry["public"]["interval"] = interval
+                    continue
+                if st == "approved" and res.get("code"):
+                    try:
+                        tok = self.client.exchange_code(
+                            client_id=sess["client_id"],
+                            code=res["code"],
+                            redirect_uri=DEVICE_REDIRECT_URI,
+                            code_verifier=sess["code_verifier"],
+                        )
+                        if not self._is_active(entry):
+                            return
+                        access_token = tok["access_token"]
+                        user = self.client.get_profile(access_token)
+                        self._save_and_authorize(entry, access_token, user, sess["scopes"], "device")
+                    except ItchError as e:
+                        self._finish(entry, "error", detail=e.detail)
+                    return
+                if st in ("denied", "expired"):
+                    self._finish(entry, st, detail="Sign-in was declined." if st == "denied" else "The sign-in code expired.")
+                    return
+                self._finish(entry, "error", detail=res.get("detail") or "Sign-in failed.")
                 return
-            if st in ("denied", "expired"):
-                self._finish(entry, st, detail="Sign-in was declined." if st == "denied" else "The sign-in code expired.")
-                return
-            self._finish(entry, "error", detail=res.get("detail") or "Sign-in failed.")
-            return
+        except Exception as e:  # noqa: BLE001
+            self._finish(entry, "error", detail=f"Sign-in failed unexpectedly ({e}).")
 
     def start_pkce(self, profile_id, *, client_id=None, redirect_uri=None, timeout=300):
         self.cancel()
@@ -1104,6 +1232,12 @@ class AuthManager:
         done = threading.Event()
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = 5.0
+
+            def setup(self):
+                self.request.settimeout(self.timeout)
+                super().setup()
+
             def do_GET(self):
                 u = urllib.parse.urlsplit(self.path)
                 if u.path != expected_path:
@@ -1126,6 +1260,7 @@ class AuthManager:
 
         try:
             server = http.server.HTTPServer((host, port), Handler)
+            server.timeout = 1.0
         except OSError as e:
             raise ItchError("pkce_bind_failed", f"couldn't listen on {host}:{port} ({e})") from None
 
@@ -1140,65 +1275,68 @@ class AuthManager:
             "redirect_uri": sess["redirect_uri"],
             "expires_at": expires_at,
         }
-        entry = {"profile": profile_id, "stop": stop, "public": pub, "session": sess, "server": server}
+        prev_srv = None
         with self._lock:
+            self._gen += 1
+            if self._active is not None:
+                self._active["stop"].set()
+                prev_srv = self._active.get("server")
+            entry = {"gen": self._gen, "profile": profile_id, "stop": stop, "public": pub, "session": sess, "server": server}
             self._active = entry
+        self._shutdown_server_async(prev_srv)
         self.on_event({"event": "itch_auth", **pub})
 
         def serve():
-            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
             t.start()
             try:
-                while not stop.is_set() and not done.is_set():
-                    if time.time() >= expires_at:
-                        self._finish(entry, "expired", detail="Sign-in timed out.")
-                        return
-                    done.wait(0.2)
-            finally:
                 try:
-                    server.shutdown()
-                    server.server_close()
-                except OSError:
-                    pass
-            if stop.is_set():
-                return
-            if got["error"] or not got["code"] or got["state"] != sess["state"]:
-                self._finish(entry, "denied", detail=got["error"] or "Sign-in was cancelled.")
-                return
-            try:
-                tok = self.client.exchange_code(
-                    client_id=sess["client_id"],
-                    code=got["code"],
-                    redirect_uri=sess["redirect_uri"],
-                    code_verifier=sess["code_verifier"],
-                )
-                access_token = tok["access_token"]
-                user = self.client.get_profile(access_token)
-                self.store.save(entry["profile"], {
-                    "access_token": access_token,
-                    "user": {
-                        "id": user.get("id"),
-                        "username": user.get("username") or "",
-                        "display_name": user.get("display_name") or user.get("username") or "",
-                        "url": user.get("url") or "",
-                    },
-                    "scopes": sess["scopes"],
-                    "linked_at": time.time(),
-                    "auth_method": "pkce",
-                })
-                status = self.store.public_status(entry["profile"])
-                self._finish(entry, "authorized", user=status["user"])
-            except ItchError as e:
-                self._finish(entry, "error", detail=e.detail)
+                    while not stop.is_set() and not done.is_set():
+                        if time.time() >= expires_at:
+                            self._finish(entry, "expired", detail="Sign-in timed out.")
+                            return
+                        done.wait(0.2)
+                finally:
+                    try:
+                        server.shutdown()
+                    except OSError:
+                        pass
+                    try:
+                        server.server_close()
+                    except OSError:
+                        pass
+                if stop.is_set() or not self._is_active(entry):
+                    return
+                if got["error"] or not got["code"] or got["state"] != sess["state"]:
+                    self._finish(entry, "denied", detail=got["error"] or "Sign-in was cancelled.")
+                    return
+                try:
+                    tok = self.client.exchange_code(
+                        client_id=sess["client_id"],
+                        code=got["code"],
+                        redirect_uri=sess["redirect_uri"],
+                        code_verifier=sess["code_verifier"],
+                    )
+                    if not self._is_active(entry):
+                        return
+                    access_token = tok["access_token"]
+                    user = self.client.get_profile(access_token)
+                    self._save_and_authorize(entry, access_token, user, sess["scopes"], "pkce")
+                except ItchError as e:
+                    self._finish(entry, "error", detail=e.detail)
+            except Exception as e:  # noqa: BLE001
+                self._finish(entry, "error", detail=f"Sign-in failed unexpectedly ({e}).")
 
         threading.Thread(target=serve, daemon=True, name="itch-pkce-wait").start()
         return dict(pub)
 
     def _finish(self, entry, state, **extra):
         with self._lock:
-            if self._active is entry:
-                self._active = None
+            if self._active is not entry or entry["stop"].is_set():
+                return False
+            self._active = None
             entry["public"]["state"] = state
             entry["public"].update(extra)
             payload = dict(entry["public"])
         self.on_event({"event": "itch_auth", **payload})
+        return True

@@ -1,4 +1,4 @@
-"""Zero-dependency ISO/IEC 18004 QR Code encoder (versions 1-10, Byte mode, ECC L).
+"""Zero-dependency ISO/IEC 18004 QR Code encoder (versions 1-14, Byte mode, ECC L).
 
 Produces a compact dict {"size": N, "modules": [0|1, ...]} that QML's
 QrCode.qml renders crisply at any TV resolution without external packages.
@@ -20,16 +20,20 @@ for _i in range(255, 512):
 # Version table for ECC Level L:
 # version -> (total_codewords, ec_per_block, group1_blocks, group1_data, group2_blocks, group2_data, align_coords)
 _VERSIONS_L = {
-    1:  (26,   7, 1, 19, 0,  0, ()),
-    2:  (44,  10, 1, 34, 0,  0, (6, 18)),
-    3:  (70,  15, 1, 55, 0,  0, (6, 22)),
-    4:  (100, 20, 1, 80, 0,  0, (6, 26)),
-    5:  (134, 26, 1, 108, 0, 0, (6, 30)),
-    6:  (172, 18, 2, 68, 0,  0, (6, 34)),
-    7:  (196, 20, 2, 78, 0,  0, (6, 22, 38)),
-    8:  (242, 24, 2, 97, 0,  0, (6, 24, 42)),
-    9:  (292, 30, 2, 116, 0, 0, (6, 26, 46)),
-    10: (346, 18, 2, 68, 2, 69, (6, 28, 50)),
+    1:  (26,   7, 1,  19, 0,   0, ()),
+    2:  (44,  10, 1,  34, 0,   0, (6, 18)),
+    3:  (70,  15, 1,  55, 0,   0, (6, 22)),
+    4:  (100, 20, 1,  80, 0,   0, (6, 26)),
+    5:  (134, 26, 1, 108, 0,   0, (6, 30)),
+    6:  (172, 18, 2,  68, 0,   0, (6, 34)),
+    7:  (196, 20, 2,  78, 0,   0, (6, 22, 38)),
+    8:  (242, 24, 2,  97, 0,   0, (6, 24, 42)),
+    9:  (292, 30, 2, 116, 0,   0, (6, 26, 46)),
+    10: (346, 18, 2,  68, 2,  69, (6, 28, 50)),
+    11: (404, 20, 4,  81, 0,   0, (6, 30, 54)),
+    12: (466, 24, 2,  92, 2,  93, (6, 32, 58)),
+    13: (532, 26, 4, 107, 0,   0, (6, 34, 62)),
+    14: (581, 30, 3, 115, 1, 116, (6, 26, 46, 66)),
 }
 
 # Precomputed 15-bit format strings for ECC level L (01) and mask 0..7 (with BCH + 0x5412 XOR)
@@ -37,13 +41,18 @@ _FORMAT_L = (
     0x77C4, 0x72F3, 0x7DAA, 0x789D, 0x662F, 0x6318, 0x6C41, 0x6976,
 )
 
-# Precomputed 18-bit version info for versions 7..10
-_VERSION_INFO = {
-    7: 0x07C94,
-    8: 0x085BC,
-    9: 0x09A99,
-    10: 0x0A4D3,
-}
+
+def _version_bch(ver):
+    """ISO/IEC 18004 18-bit BCH(18, 6) version info (generator 0x1F25)."""
+    v = ver << 12
+    for i in range(5, -1, -1):
+        if v & (1 << (i + 12)):
+            v ^= 0x1F25 << i
+    return (ver << 12) | v
+
+
+# 18-bit version info for versions 7..14
+_VERSION_INFO = {ver: _version_bch(ver) for ver in range(7, 15)}
 
 
 def _gf_mul(a, b):
@@ -84,7 +93,7 @@ def _choose_version(byte_len):
         needed_bits = 4 + count_bits + byte_len * 8
         if needed_bits <= data_cw * 8:
             return ver
-    raise ValueError(f"QR payload too long ({byte_len} bytes; max ~271 bytes)")
+    raise ValueError(f"QR payload too long ({byte_len} bytes; max 458 bytes)")
 
 
 def _make_codewords(payload, ver):
@@ -273,20 +282,21 @@ def encode(text):
     _place_finder(grid, reserved, 0, size - 7)
     _place_finder(grid, reserved, size - 7, 0)
 
-    # Timing patterns
+    # Alignment patterns (placed before timing so (6, k) and (k, 6) centers in v7+
+    # are not skipped; only the 3 finder corners are already reserved here).
+    coords = _VERSIONS_L[ver][6]
+    for r in coords:
+        for c in coords:
+            if not reserved[r][c]:
+                _place_alignment(grid, reserved, r, c)
+
+    # Timing patterns (agree with alignment patterns at row 6 / col 6)
     for i in range(8, size - 8):
         bit = 1 if i % 2 == 0 else 0
         grid[6][i] = bit
         reserved[6][i] = True
         grid[i][6] = bit
         reserved[i][6] = True
-
-    # Alignment patterns
-    coords = _VERSIONS_L[ver][6]
-    for r in coords:
-        for c in coords:
-            if not reserved[r][c]:
-                _place_alignment(grid, reserved, r, c)
 
     # Dark module + reserve format info positions
     grid[size - 8][8] = 1
