@@ -83,6 +83,49 @@ RUNTIME_ADAPTERS = {
                 "extensions": (".zip", ".fba"),
                 "label": "Arcade",
             },
+            "libretro-ps1": {
+                "core": "swanstation_libretro.so",
+                "fallback_cores": ("pcsx_rearmed_libretro.so",),
+                "extensions": (".chd", ".cue", ".pbp", ".m3u", ".iso"),
+                "label": "PS1",
+                "hw_render": True,
+                "max_payload_bytes": 2048 * MiB,
+                "default_save_bytes": 32 * MiB,
+            },
+            "libretro-n64": {
+                "core": "mupen64plus_next_libretro.so",
+                "fallback_cores": ("parallel_n64_libretro.so",),
+                "extensions": (".z64", ".n64", ".v64"),
+                "label": "N64",
+                "hw_render": True,
+                "max_payload_bytes": 256 * MiB,
+                "default_save_bytes": 32 * MiB,
+            },
+            "libretro-dreamcast": {
+                "core": "flycast_libretro.so",
+                "fallback_cores": (),
+                "extensions": (".chd", ".cdi", ".gdi"),
+                "label": "Dreamcast",
+                "hw_render": True,
+                "max_payload_bytes": 2048 * MiB,
+                "default_save_bytes": 64 * MiB,
+            },
+            "libretro-scummvm": {
+                "core": "scummvm_libretro.so",
+                "fallback_cores": (),
+                "extensions": (".scummvm",),
+                "label": "ScummVM",
+                "max_payload_bytes": 4096 * MiB,
+                "default_save_bytes": 64 * MiB,
+            },
+            "libretro-dosbox": {
+                "core": "dosbox_pure_libretro.so",
+                "fallback_cores": (),
+                "extensions": (".dosz", ".zip", ".conf"),
+                "label": "DOS",
+                "max_payload_bytes": 2048 * MiB,
+                "default_save_bytes": 64 * MiB,
+            },
         },
         "max_payload_bytes": 128 * MiB,
         "default_save_bytes": 16 * MiB,
@@ -164,6 +207,36 @@ RUNTIME_ADAPTERS = {
         "default_save_bytes": 128 * MiB,
         "env": {"XDG_DATA_HOME": "/save", "XDG_CONFIG_HOME": "/save"},
     },
+    "couchmix-chiaki": {
+        "binary": "couchmix-chiaki",
+        "adapters": {
+            "chiaki-ps": {
+                "extensions": (".json",),
+                "label": "PS Remote",
+            },
+        },
+        "max_payload_bytes": 1 * MiB,
+        "default_save_bytes": 0,
+        "network_mode": "lan_stream",
+        "env": {"QT_QPA_PLATFORM": "wayland", "SDL_VIDEODRIVER": "wayland"},
+    },
+    "couchmix-cloud": {
+        "binary": "couchmix-cloud",
+        "adapters": {
+            "cloud-xcloud": {
+                "extensions": (".json",),
+                "label": "xCloud",
+            },
+            "cloud-gfn": {
+                "extensions": (".json",),
+                "label": "GeForce NOW",
+            },
+        },
+        "max_payload_bytes": 1 * MiB,
+        "default_save_bytes": 64 * MiB,
+        "network_mode": "cloud_stream",
+        "env": {"XDG_DATA_HOME": "/save/cloud", "XDG_CONFIG_HOME": "/save/cloud"},
+    },
 }
 
 ALL_RUNTIMES = frozenset((RUNTIME, *RUNTIME_ADAPTERS.keys()))
@@ -176,6 +249,16 @@ def adapter_spec(runtime, adapter):
         return None, None
     ad = rt["adapters"].get(adapter)
     return (rt, ad) if ad else (rt, None)
+
+
+def max_payload_bytes(runtime, adapter=None):
+    """Return the per-adapter payload cap if configured, else the runtime cap."""
+    rt, ad = adapter_spec(runtime, adapter)
+    if not rt:
+        return None
+    if ad and "max_payload_bytes" in ad:
+        return ad["max_payload_bytes"]
+    return rt["max_payload_bytes"]
 
 
 def adapter_label(runtime, adapter=None):
@@ -193,6 +276,8 @@ def adapter_label(runtime, adapter=None):
         "couchmix-godot": "Godot",
         "couchmix-ruffle": "Flash",
         "couchmix-portmaster": "PortMaster",
+        "couchmix-chiaki": "PS Remote",
+        "couchmix-cloud": "Cloud",
     }.get(runtime, "Game")
 
 
@@ -313,23 +398,27 @@ class Manifest:
             raise Refused("runtime_unsupported", f"built for runtime {runtime[:64]}; this console has {RUNTIME}")
         self.runtime = runtime
         self.is_builtin_runtime = runtime in RUNTIME_ADAPTERS
+        self.network_mode = "offline"
+        self.hw_render = False
         self.adapter = None
         self.payload = None
         self.keymap = None
 
         if self.is_builtin_runtime:
             rt_spec = RUNTIME_ADAPTERS[runtime]
+            self.network_mode = rt_spec.get("network_mode", "offline")
             if "exec" in obj:
                 raise Refused("bad_exec", f"built-in runtime {runtime} may not specify \"exec\"")
             if "env" in obj and obj["env"] != {}:
                 raise Refused("bad_env", f"built-in runtime {runtime} may not set \"env\"")
-            if self.endpoints:
+            if self.endpoints and self.network_mode == "offline":
                 raise Refused("manifest_damaged", f"built-in runtime {runtime} cartridges are offline only")
             adapter = obj.get("adapter")
             if not isinstance(adapter, str) or adapter not in rt_spec["adapters"]:
                 raise Refused("runtime_unsupported",
                               f"adapter {str(adapter)[:64]!r} isn't supported by runtime {runtime}")
             ad_spec = rt_spec["adapters"][adapter]
+            self.hw_render = bool(ad_spec.get("hw_render", False))
             payload = obj.get("payload")
             if not isinstance(payload, str) or not path_inside(payload) or not payload.startswith("payload/"):
                 raise Refused("bad_exec", f"\"payload\" {str(payload)[:200]!r} must be a path under payload/")
@@ -380,7 +469,12 @@ class Manifest:
         save = obj.get("save", {})
         if not isinstance(save, dict):
             raise Refused("manifest_damaged", "\"save\" isn't an object")
-        default_save = RUNTIME_ADAPTERS[runtime]["default_save_bytes"] if self.is_builtin_runtime else SAVE_DEFAULT
+        if self.is_builtin_runtime:
+            rt_spec = RUNTIME_ADAPTERS[runtime]
+            ad_spec = rt_spec["adapters"][self.adapter]
+            default_save = ad_spec.get("default_save_bytes", rt_spec["default_save_bytes"])
+        else:
+            default_save = SAVE_DEFAULT
         mb = save.get("max_bytes", default_save)
         if not _whole(mb) or mb < 0:
             raise Refused("manifest_damaged", "\"save\".\"max_bytes\" isn't a whole number of bytes")
@@ -408,7 +502,7 @@ class Manifest:
         rt_spec = RUNTIME_ADAPTERS[self.runtime]
         binary = os.path.join(runtimes_dir, rt_spec["binary"])
         app_payload = "/app/" + self.payload
-        if self.runtime in ("couchmix-libretro", "couchmix-godot"):
+        if self.runtime in ("couchmix-libretro", "couchmix-godot", "couchmix-cloud"):
             return [binary, "--adapter", self.adapter, app_payload]
         if self.runtime == "couchmix-web":
             cmd = [binary, "--root", "/app/payload", "--entry", app_payload]

@@ -26,11 +26,19 @@ PKGS_RUNTIMES=(
   love
   libwpewebkit-2.0-1 libwpebackend-fdo-1.0-1
 )
-# Optional Wave 1.1 libretro cores (docs/MILESTONE_023.md): installed when
-# available in the configured apt repositories.
+# Optional Wave 1.1, Wave 3, and Wave 4 libretro cores & streaming engines
+# (docs/MILESTONE_023.md, docs/MILESTONE_024.md): installed when available
+# in the configured apt repositories.
 PKGS_RUNTIMES_OPTIONAL=(
   libretro-genesisplusgx
   libretro-fbneo
+  libretro-pcsx-rearmed
+  libretro-mupen64plus-next
+  libretro-flycast
+  libretro-scummvm
+  libretro-dosbox-pure
+  chiaki-ng
+  cog
 )
 # The host-side transport, firewall and DNS worker for a game's private
 # network namespace. Games use ordinary sockets and need none of these.
