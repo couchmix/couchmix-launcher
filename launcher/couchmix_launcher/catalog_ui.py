@@ -47,6 +47,8 @@ def _empty_landrop():
         "target_game_id": None,
         "target_name": "",
         "required_files": [],
+        "present_files": [],
+        "missing_files": [],
         "byod_instructions": "",
         "drops": [],
         "error": "",
@@ -320,9 +322,16 @@ class CatalogMixin:
             rec = self.game_rec(st["target_game_id"]) or {}
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
             st["target_name"] = rec.get("name") or ""
-            req = next((v for v in (rec.get("byod_missing"), rec.get("required_files"), src.get("required_files"))
+            req = next((v for v in (rec.get("required_files"), src.get("required_files"), rec.get("byod_missing"))
                         if isinstance(v, list) and v), [])
             st["required_files"] = [str(f) for f in req if isinstance(f, str) and f]
+            raw_missing = rec.get("byod_missing")
+            if isinstance(raw_missing, list):
+                st["missing_files"] = [str(f) for f in raw_missing if isinstance(f, str) and f]
+            else:
+                st["missing_files"] = list(st["required_files"])
+            missing_set = set(st["missing_files"])
+            st["present_files"] = [f for f in st["required_files"] if f not in missing_set]
             st["byod_instructions"] = rec.get("byod_instructions") or src.get("byod_instructions") or ""
         self.landrop_state = st
         self.set_screen("landrop")
@@ -365,9 +374,9 @@ class CatalogMixin:
                 continue
             st = str(d.get("status") or d.get("state") or "received")
             low = st.lower()
-            if low in ("installed", "added", "ready", "ok", "complete", "completed"):
+            if low in ("installed", "added", "accepted", "ready", "ok", "complete", "completed"):
                 tone = "ok"
-            elif low in ("failed", "error", "rejected", "unsupported") or d.get("error"):
+            elif low in ("failed", "error", "rejected", "unsupported") or d.get("error") or d.get("supported") is False:
                 tone = "bad"
             elif low in ("needs_data", "missing_files"):
                 tone = "sky"
@@ -378,7 +387,7 @@ class CatalogMixin:
                 "id": str(d.get("id") or ""),
                 "filename": self.safe_text(d.get("filename") or "", 120),
                 "title": self.safe_text(d.get("title") or d.get("name") or d.get("filename") or "Dropped file", 120),
-                "status": self.safe_text(d.get("detail") or d.get("error") or st, 160),
+                "status": self.safe_text(d.get("detail") or d.get("reason") or d.get("error") or st, 160),
                 "state": low,
                 "badge": self.safe_text(badge, 40),
                 "tone": tone,
@@ -405,6 +414,31 @@ class CatalogMixin:
             st["target_name"] = msg["target_name"]
         if isinstance(msg.get("required_files"), list):
             st["required_files"] = [str(f) for f in msg["required_files"] if isinstance(f, str) and f]
+        has_present = isinstance(msg.get("present_files"), list)
+        has_missing = isinstance(msg.get("missing_files"), list)
+        if has_present:
+            st["present_files"] = [str(f) for f in msg["present_files"] if isinstance(f, str) and f]
+        if has_missing:
+            st["missing_files"] = [str(f) for f in msg["missing_files"] if isinstance(f, str) and f]
+        if has_present and not has_missing and st["required_files"]:
+            present_set = set(st["present_files"])
+            st["missing_files"] = [f for f in st["required_files"] if f not in present_set]
+        elif has_missing and not has_present and st["required_files"]:
+            missing_set = set(st["missing_files"])
+            st["present_files"] = [f for f in st["required_files"] if f not in missing_set]
+        elif not has_present and not has_missing:
+            drops = msg.get("drops") if isinstance(msg.get("drops"), list) else st.get("drops") or []
+            latest_missing = None
+            for d in reversed(drops):
+                if isinstance(d, dict) and isinstance(d.get("missing_files"), list):
+                    latest_missing = [str(f) for f in d["missing_files"] if isinstance(f, str) and f]
+                    break
+            if latest_missing is not None:
+                st["missing_files"] = latest_missing
+                missing_set = set(latest_missing)
+                st["present_files"] = [f for f in st["required_files"] if f not in missing_set]
+            elif isinstance(msg.get("required_files"), list) and not st.get("present_files") and not st.get("missing_files"):
+                st["missing_files"] = list(st["required_files"])
         if isinstance(msg.get("byod_instructions"), str):
             st["byod_instructions"] = msg["byod_instructions"]
         if isinstance(msg.get("drops"), list):
@@ -422,6 +456,9 @@ class CatalogMixin:
         st = self.landrop_state
         active = bool(st.get("active"))
         url = st.get("url") if isinstance(st.get("url"), str) else ""
+        req = _clean_str_list(st.get("required_files"), self.safe_text)
+        present = _clean_str_list(st.get("present_files"), self.safe_text)
+        missing = _clean_str_list(st.get("missing_files"), self.safe_text)
         return {
             "active": active,
             "starting": bool(st.get("starting")),
@@ -430,7 +467,10 @@ class CatalogMixin:
             "qr": itch_ui.safe_qr(url) if active and url else {"size": 0, "modules": []},
             "target_game_id": st.get("target_game_id") or "",
             "target_name": self.safe_text(st.get("target_name") or "", 120),
-            "required_files": _clean_str_list(st.get("required_files"), self.safe_text),
+            "required_files": req,
+            "present_files": present,
+            "missing_files": missing,
+            "all_files_received": bool(st.get("target_game_id")) and bool(req) and len(missing) == 0,
             "byod_instructions": self.safe_text(st.get("byod_instructions") or "", 400),
             "drops": self._normalize_drops(st.get("drops")),
             "error": self.safe_text(st.get("error") or "", 300),

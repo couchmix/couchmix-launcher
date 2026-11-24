@@ -9,11 +9,22 @@ Fader {
     readonly property bool starting: info.starting === true
     readonly property bool targeted: (info.target_game_id || "") !== ""
     readonly property var requiredFiles: info.required_files || []
+    readonly property var presentFiles: info.present_files || []
+    readonly property var missingFiles: info.missing_files || []
+    readonly property bool allFilesReceived: info.all_files_received === true
     readonly property var drops: info.drops || []
     readonly property real edge: surface.contentInset
 
     function dropTone(t) {
         return t === "bad" ? Theme.coral : t === "sky" ? Theme.sky : t === "ok" ? Theme.text : Theme.muted
+    }
+
+    function isFilePresent(name) {
+        if (presentFiles.indexOf(name) >= 0)
+            return true
+        if (missingFiles.length > 0)
+            return missingFiles.indexOf(name) < 0
+        return allFilesReceived
     }
 
     WidePane {
@@ -88,12 +99,16 @@ Fader {
             textFormat: Text.PlainText
             text: drop.starting ? "Starting LAN Drop server..."
                   : (drop.info.error || "") !== "" ? drop.info.error
+                  : drop.allFilesReceived
+                    ? "All required game files received! Press Back to play."
                   : drop.activeServer
                     ? (drop.targeted
                        ? "Scan the QR code to upload the required game files from your phone or computer."
                        : "Scan the QR code with your phone or open this address in any browser on your network.")
                     : "LAN Drop is not running."
-            color: (drop.info.error || "") !== "" ? Theme.coral : Theme.text
+            color: (drop.info.error || "") !== "" ? Theme.coral
+                   : drop.allFilesReceived ? Theme.accent
+                   : Theme.text
             font.family: Theme.sans
             font.weight: Theme.semibold
             font.pixelSize: 32 * drop.u
@@ -128,13 +143,19 @@ Fader {
 
         Column {
             visible: drop.targeted && drop.requiredFiles.length > 0
+            objectName: "lanDropRequiredList"
             width: parent.width
             spacing: 8 * drop.u
 
             Text {
+                objectName: "lanDropRequiredHeading"
                 textFormat: Text.PlainText
-                text: "Required files:"
-                color: Theme.muted
+                text: drop.allFilesReceived
+                      ? ("All required files received (" + drop.requiredFiles.length + "/" + drop.requiredFiles.length + "):")
+                      : (drop.missingFiles.length > 0
+                         ? ("Required files (" + drop.missingFiles.length + " remaining):")
+                         : "Required files:")
+                color: drop.allFilesReceived ? Theme.accent : Theme.muted
                 font.family: Theme.sans
                 font.weight: Theme.semibold
                 font.pixelSize: 24 * drop.u
@@ -144,6 +165,7 @@ Fader {
                 model: drop.requiredFiles
                 delegate: Rectangle {
                     required property string modelData
+                    readonly property bool received: drop.isFilePresent(modelData)
                     width: parent.width
                     height: 44 * drop.u
                     radius: 12 * drop.u
@@ -151,14 +173,25 @@ Fader {
                     Text {
                         x: 18 * drop.u
                         anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - 36 * drop.u
+                        width: parent.width - 170 * drop.u
                         elide: Text.ElideMiddle
                         textFormat: Text.PlainText
-                        text: "•  " + modelData
-                        color: Theme.text
+                        text: (parent.received ? "✓  " : "•  ") + modelData
+                        color: parent.received ? Theme.muted : Theme.text
                         font.family: Theme.sans
                         font.weight: Theme.medium
                         font.pixelSize: 24 * drop.u
+                    }
+                    Text {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 18 * drop.u
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
+                        text: parent.received ? "Received" : "Needed"
+                        color: parent.received ? Theme.accent : Theme.sky
+                        font.family: Theme.sans
+                        font.weight: Theme.semibold
+                        font.pixelSize: 22 * drop.u
                     }
                 }
             }
@@ -189,9 +222,11 @@ Fader {
                     color: Theme.raised
 
                     Text {
-                        x: 20 * drop.u
+                        anchors.left: parent.left
+                        anchors.leftMargin: 20 * drop.u
+                        anchors.right: dropMeta.left
+                        anchors.rightMargin: 16 * drop.u
                         anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - 280 * drop.u
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: modelData.title || modelData.filename || ""
@@ -202,6 +237,7 @@ Fader {
                     }
 
                     Row {
+                        id: dropMeta
                         anchors.right: parent.right
                         anchors.rightMargin: 20 * drop.u
                         anchors.verticalCenter: parent.verticalCenter
@@ -227,6 +263,8 @@ Fader {
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth, 460 * drop.u)
+                            elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: modelData.status || ""
                             color: drop.dropTone(modelData.tone)

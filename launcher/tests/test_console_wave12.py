@@ -14,7 +14,8 @@ if LAUNCHER not in sys.path:
 from couchmix_launcher import backend as launcher_backend  # noqa: E402
 from couchmix_launcher import catalog_ui  # noqa: E402
 from couchmix_launcher import itch_ui  # noqa: E402
-from couchmix_launcher.console import Console  # noqa: E402
+from couchmix_launcher import library_ui  # noqa: E402
+from couchmix_launcher.console import Console, REASONS  # noqa: E402
 
 
 class FakeSock:
@@ -345,6 +346,162 @@ class ConsoleWave12Tests(unittest.TestCase):
         self.assertTrue(hasattr(launcher_backend.Backend, "catalogChanged"))
         self.assertTrue(hasattr(launcher_backend.Backend, "landrop"))
         self.assertTrue(hasattr(launcher_backend.Backend, "landropChanged"))
+
+    def test_needs_data_page_view_filters_unset_facts(self):
+        gid = "pm11223344556677"
+        byod_rec = {
+            "id": gid, "name": "Celeste", "state": "needs_data",
+            "runtime": "couchmix-portmaster", "adapter": "portmaster",
+            "creator": None, "version": None, "players": None, "size": None,
+            "manifest": {},
+            "byod_missing": ["Celeste.exe", "Content/"],
+            "byod_instructions": "Drop Celeste.exe and Content/.",
+            "source": {"kind": "portmaster", "slug": "celeste"},
+        }
+        c, _, _ = self.make_console(games=[byod_rec])
+        c.open_game(gid)
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(byod_rec)})
+        pv = c.page_view()
+        fact_values = [f["value"] for f in pv["facts"]]
+        fact_labels = [f["label"] for f in pv["facts"]]
+        self.assertIn({"label": "Source", "value": "PortMaster"}, pv["facts"])
+        self.assertIn({"label": "Runtime", "value": "PortMaster"}, pv["facts"])
+        for bad in ("None", "", library_ui.NOT_PROVIDED, library_ui.NOT_KNOWN):
+            self.assertNotIn(bad, fact_values)
+        for unset_label in ("Creator", "Played", "Last played", "Version", "Size", "Players", "Save data", "Address"):
+            self.assertNotIn(unset_label, fact_labels)
+        self.assertTrue(any("Required files: Celeste.exe, Content/" in n for n in pv["notes"]))
+
+    def test_needs_data_terminal_download_state(self):
+        gid = "pm55667788990011"
+        rec = {
+            "id": gid, "name": "Celeste", "state": "downloading",
+            "runtime": "couchmix-portmaster", "adapter": "portmaster",
+        }
+        self.assertEqual(library_ui.state_of(rec, {"state": "needs_data"}), "needs_data")
+        self.assertEqual(library_ui.row_status({"state": "needs_data"}), ("Needs game files", "busy"))
+        self.assertEqual(library_ui.status({"state": "needs_data"})[:2], ("busy", "Needs game files."))
+
+        c, sup, _ = self.make_console(games=[rec])
+        c.on_sup({"event": "download", "id": gid, "state": "downloading", "got": 100, "total": 200})
+        sup.sent.clear()
+        c.on_sup({"event": "download", "id": gid, "state": "needs_data"})
+
+        self.assertEqual(library_ui.state_of(c.game_rec(gid), c.downloads.get(gid)), "needs_data")
+        self.assertEqual(c.row_tiles()[0]["badge"], "Needs game files")
+        self.assertEqual(c.next_toast(), "Celeste needs game files.")
+        self.assertIn("library", sup.cmds())
+
+    def test_lan_drop_reason_accepted_and_byod_file_progress(self):
+        gid = "pm22334455667788"
+        byod_rec = {
+            "id": gid, "name": "Celeste", "state": "needs_data",
+            "runtime": "couchmix-portmaster", "adapter": "portmaster",
+            "byod_missing": ["Celeste.exe", "Content/"],
+            "byod_instructions": "Upload Celeste.exe and Content/.",
+            "source": {
+                "kind": "portmaster", "slug": "celeste",
+                "required_files": ["Celeste.exe", "Content/"],
+                "byod_instructions": "Upload Celeste.exe and Content/.",
+            },
+        }
+        c, _, _ = self.make_console(games=[byod_rec])
+
+        # General mode: accepted -> ok tone, rejection reason surfaces on TV
+        c.open_lan_drop(back_to="all")
+        url = "http://192.168.1.42:49200/drop/tok123"
+        c.on_sup({
+            "reply_to": "lan_drop_start", "ok": True, "active": True,
+            "url": url, "port": 49200, "target_game_id": None, "target_name": "",
+            "required_files": [], "present_files": [], "missing_files": [],
+            "byod_instructions": "", "drops": [],
+        })
+        c.on_sup({
+            "event": "lan_drop", "active": True, "url": url,
+            "target_game_id": None, "target_name": "",
+            "required_files": [], "present_files": [], "missing_files": [],
+            "drops": [
+                {"id": "d1", "filename": "cart.tic", "title": "Tiny Cart",
+                 "runtime": "couchmix-tic80", "adapter": "tic80", "status": "accepted"},
+                {"id": "d2", "filename": "notes.txt", "title": "notes.txt",
+                 "supported": False, "status": "unsupported", "reason": "Unrecognized file type"},
+                {"id": "d3", "filename": "broken.zip", "title": "broken.zip",
+                 "status": "error", "reason": "Corrupt archive"},
+            ],
+        })
+        lv = c.landrop_view()
+        self.assertEqual(lv["drops"][0]["tone"], "ok")
+        self.assertEqual(lv["drops"][0]["status"], "accepted")
+        self.assertEqual(lv["drops"][1]["tone"], "bad")
+        self.assertEqual(lv["drops"][1]["status"], "Unrecognized file type")
+        self.assertEqual(lv["drops"][2]["tone"], "bad")
+        self.assertEqual(lv["drops"][2]["status"], "Corrupt archive")
+        c.close_lan_drop()
+
+        # Targeted BYOD mode: present_files / missing_files update across drops & status
+        c.open_lan_drop(back_to="game", target_game_id=gid)
+        lv = c.landrop_view()
+        self.assertEqual(lv["required_files"], ["Celeste.exe", "Content/"])
+        self.assertEqual(lv["present_files"], [])
+        self.assertEqual(lv["missing_files"], ["Celeste.exe", "Content/"])
+        self.assertFalse(lv["all_files_received"])
+
+        c.on_sup({
+            "reply_to": "lan_drop_start", "ok": True, "active": True,
+            "url": "http://192.168.1.42:49201/drop/byod123", "port": 49201,
+            "target_game_id": gid, "target_name": "Celeste",
+            "required_files": ["Celeste.exe", "Content/"],
+            "present_files": [], "missing_files": ["Celeste.exe", "Content/"],
+            "byod_instructions": byod_rec["byod_instructions"],
+            "drops": [],
+        })
+        self.assertFalse(c.landrop_view()["all_files_received"])
+
+        # First file arrives
+        c.on_sup({
+            "event": "lan_drop", "active": True,
+            "url": "http://192.168.1.42:49201/drop/byod123",
+            "target_game_id": gid, "target_name": "Celeste",
+            "required_files": ["Celeste.exe", "Content/"],
+            "present_files": ["Celeste.exe"], "missing_files": ["Content/"],
+            "drops": [{"filename": "Celeste.exe", "title": "Celeste.exe", "status": "received"}],
+        })
+        lv = c.landrop_view()
+        self.assertEqual(lv["present_files"], ["Celeste.exe"])
+        self.assertEqual(lv["missing_files"], ["Content/"])
+        self.assertFalse(lv["all_files_received"])
+
+        # Final file arrives via lan_drop_status
+        c.on_sup({
+            "reply_to": "lan_drop_status", "ok": True, "active": True,
+            "url": "http://192.168.1.42:49201/drop/byod123",
+            "target_game_id": gid, "target_name": "Celeste",
+            "required_files": ["Celeste.exe", "Content/"],
+            "present_files": ["Celeste.exe", "Content/"], "missing_files": [],
+            "drops": [
+                {"filename": "Celeste.exe", "title": "Celeste.exe", "status": "received"},
+                {"filename": "Content.zip", "title": "Content.zip", "status": "installed"},
+            ],
+        })
+        lv = c.landrop_view()
+        self.assertEqual(lv["present_files"], ["Celeste.exe", "Content/"])
+        self.assertEqual(lv["missing_files"], [])
+        self.assertTrue(lv["all_files_received"])
+        json.dumps(lv)
+
+    def test_needs_data_launch_rejection_reason(self):
+        self.assertIn("needs_data", REASONS)
+        self.assertNotEqual(REASONS["needs_data"], "needs_data")
+        gid = "pm33445566778899"
+        c, _, _ = self.make_console(games=[{"id": gid, "name": "Celeste", "state": "needs_data"}])
+        c.on_sup({
+            "event": "rejected", "game": gid, "reason": "needs_data",
+            "detail": "Missing required game files: Celeste.exe",
+        })
+        toast = c.next_toast()
+        self.assertIsNotNone(toast)
+        self.assertIn(REASONS["needs_data"], toast)
+        self.assertIn("Celeste.exe", toast)
 
 
 if __name__ == "__main__":

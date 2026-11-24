@@ -429,8 +429,8 @@ def state_of(rec, dl=None):
     if dl and dl.get("state") in ACTIVE:
         return "downloading"
     if st == "downloading" and dl:
-        return {"installed": "installed", "failed": "failed", "interrupted": "failed",
-                "cancelled": "not_installed"}.get(dl.get("state"), st)
+        return {"installed": "installed", "needs_data": "needs_data", "failed": "failed",
+                "interrupted": "failed", "cancelled": "not_installed"}.get(dl.get("state"), st)
     return st
 
 
@@ -565,6 +565,8 @@ def row_status(rec, dl=None):
         return "Downloading", "busy"
     if st == "installed":
         return "Installed", "ok"
+    if st == "needs_data":
+        return "Needs game files", "busy"
     if st == "failed":
         e = error_of(rec, dl) or {}
         return ("Download interrupted" if e.get("kind") == "interrupted" else "Download failed"), "bad"
@@ -583,6 +585,8 @@ def status(rec, dl=None, now=None):
         return "busy", text, None, frac if frac is not None else -1.0
     if st == "installed":
         return "ok", "Ready to play.", None, None
+    if st == "needs_data":
+        return "busy", "Needs game files.", None, None
     if st == "failed":
         e = error_of(rec, dl) or {}
         return "bad", error_sentence(e), error_detail(e), None

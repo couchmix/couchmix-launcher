@@ -163,6 +163,7 @@ REASONS = {
     "missing_library": "needs software this console doesn't have",
     "jail_failed": "couldn't be started: the console couldn't set up its sandbox",
     "not_installed": "isn't installed",
+    "needs_data": "needs game files before it can start",
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
@@ -3777,9 +3778,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     page_notes.append(safe("Required files: " + ", ".join(req[:6]), 300))
         elif st == "needs_data":
             raw_missing = rec.get("byod_missing") if isinstance(rec.get("byod_missing"), list) else rec.get("required_files")
-            missing = [str(x) for x in raw_missing if isinstance(x, str) and x] if isinstance(raw_missing, list) else []
-            if missing:
-                page_notes.append(safe("Required files: " + ", ".join(missing[:6]), 300))
+            byod_missing = [str(x) for x in raw_missing if isinstance(x, str) and x] if isinstance(raw_missing, list) else []
+            if byod_missing:
+                page_notes.append(safe("Required files: " + ", ".join(byod_missing[:6]), 300))
             instr = string(rec.get("byod_instructions"))
             if instr:
                 page_notes.append(safe(instr, 300))
