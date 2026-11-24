@@ -1,12 +1,6 @@
 // All games: the whole library as a grid, recently played first, then Add a
-// game. As the mockup: six across, 246 px tiles 40 px apart from 120 px in
-// and 290 px down; the focused tile grows 10 px on every side. Two whole
-// rows show, as the mockup draws them, over plain ground: the grid slides
-// a row at a time to keep the focus in the two (backend.allGames.row),
-// under a clip from the enlarged tile's top. The next row peeks in under
-// them, its top quarter in view, so it's plain there's more (milestone
-// 015: the user couldn't find a game below the first two rows). Its
-// badges wait until it's in view: the clip would cut through them.
+// game. Six tiles per row. Scroll a row at a time, leaving a quarter of
+// the next row visible. Hide badges on that row until it scrolls into view.
 //
 // Options on a game dims everything but its tile, as on home, and opens
 // its menu beside it.
@@ -28,47 +22,24 @@ Fader {
     readonly property real gap: 40 * u
     readonly property real pitch: tile + gap
     readonly property real edge: surface.contentInset
-    readonly property real rowTop: 290 * u
+    readonly property real tileInset: 16 * u
+    readonly property real rowTop: surface.contentTop + tileInset
     // The grid's window: from the top of the enlarged tile on the first row
     // to a quarter of the way into the third.
     readonly property real peek: Math.round(tile / u / 4) * u
     readonly property real focusInset: grow + 18 * u
     readonly property real viewTop: rowTop - focusInset
     readonly property int lastVisibleRow: Math.max(0, rowOf(tiles.count - 1) - firstRow)
-    readonly property real viewBottom: rowTop + Math.min(2 * pitch + peek,
-                                                         lastVisibleRow * pitch + tile + focusInset)
+    readonly property real lastTileBottom: rowTop + lastVisibleRow * pitch + tile
+    readonly property real peekBottom: rowTop + 2 * pitch + peek
+    readonly property real viewBottom: Math.min(peekBottom, lastTileBottom + focusInset)
 
     function colOf(i) { return i % cols }
     function rowOf(i) { return Math.floor(i / cols) }
 
     WidePane {
         id: surface
-        contentBottom: all.viewBottom
-    }
-
-    Row {
-        objectName: "allSort"
-        anchors.right: parent.right
-        anchors.rightMargin: all.edge
-        // Center the sort label above the grid, including its focus clearance.
-        y: (surface.y + all.viewTop - height) / 2
-        spacing: 12 * all.u
-        Icon {
-            anchors.verticalCenter: parent.verticalCenter
-            width: 28 * all.u
-            height: width
-            path: Theme.icons.sort
-            color: Theme.text
-        }
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: "Recently played"
-            color: Theme.text
-            font.family: Theme.sans
-            font.weight: Theme.medium
-            font.pixelSize: 28 * all.u
-        }
+        contentBottom: Math.min(all.peekBottom, all.lastTileBottom) + all.tileInset
     }
 
     // Keep the selected game clear above the menu backdrop.

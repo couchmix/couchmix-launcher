@@ -76,6 +76,11 @@ Item {
         Text {
             id: clock
             objectName: "clock"
+            // Reserve the wider label while focus moves between the two buttons.
+            rightPadding: bar.rightExpansion
+                * Math.max(playerButton.extraWidth, settingsButton.extraWidth)
+                - playerButton.extraWidth * playerButton.expansion
+                - settingsButton.extraWidth * settingsButton.expansion
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             color: Theme.text
@@ -135,7 +140,12 @@ Item {
         Accessible.name: title
         anchors.verticalCenter: parent.verticalCenter
         height: 64 * bar.u
-        width: (56 + 158 * expansion) * bar.u
+        readonly property real inset: 20 * bar.u
+        readonly property real iconInk: (avatar ? 44 : path === Theme.icons.all ? 27.7 : 32) * bar.u
+        readonly property real extraWidth: 2 * inset + iconInk + 12 * bar.u
+                                           + metrics.tightBoundingRect.width - 56 * bar.u
+        width: 56 * bar.u + expansion * extraWidth
+        TextMetrics { id: metrics; font: label.font; text: btn.title }
 
         Rectangle {
             anchors.fill: parent
@@ -146,9 +156,9 @@ Item {
 
         Item {
             id: emblem
-            x: 12 * bar.u * btn.expansion
+            x: (btn.inset - (width - btn.iconInk) / 2) * btn.expansion
             anchors.verticalCenter: parent.verticalCenter
-            width: 56 * bar.u
+            width: (56 - (btn.avatar ? 12 * btn.expansion : 0)) * bar.u
             height: width
             Icon {
                 anchors.centerIn: parent
@@ -190,14 +200,15 @@ Item {
         }
 
         Item {
-            x: emblem.x + emblem.width + 5 * bar.u
-            width: Math.max(0, btn.width - x - 12 * bar.u)
+            x: emblem.x + (emblem.width + btn.iconInk) / 2 + 12 * bar.u
+            width: Math.max(0, btn.width - x)
             height: parent.height
             clip: true
             // Reveal the whole word once it fits, including on a mid-slide reversal.
-            opacity: Math.max(0, Math.min(1, (width - label.implicitWidth) / (12 * bar.u)))
+            opacity: Math.max(0, Math.min(1, (width - metrics.tightBoundingRect.width) / btn.inset))
             Text {
                 id: label
+                x: -metrics.tightBoundingRect.x
                 anchors.verticalCenter: parent.verticalCenter
                 text: btn.title
                 color: Theme.focusText

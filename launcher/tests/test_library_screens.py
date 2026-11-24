@@ -169,12 +169,14 @@ class AllGames(Base, unittest.TestCase):
         la.open_all()
         self.draw()
         view = self.box(self.item("allView"))
-        self.assertEqual((round(view[1]), round(view[3])), (262, 924))
-        whole = [(t, b) for t, b in self.tiles() if round(b[1]) < 862]
-        peek = [(t, b) for t, b in self.tiles() if round(b[1]) == 862]
+        row_top = round(self.tiles()[1][1][1])  # an unfocused tile in the first row
+        peek_top = row_top + 2 * (246 + 40)
+        self.assertEqual(round(view[1]), row_top - 28)
+        whole = [(t, b) for t, b in self.tiles() if round(b[1]) < peek_top]
+        peek = [(t, b) for t, b in self.tiles() if round(b[1]) == peek_top]
         self.assertEqual(len(whole), 2 * console.COLS)
         self.assertEqual(len(peek), min(console.COLS, len(la.all_items()) - 2 * console.COLS))
-        self.assertEqual(924 - 862, round(246 / 4), "a quarter of a tile")
+        self.assertEqual(round(view[3]) - peek_top, round(246 / 4), "a quarter of a tile")
         self.assertTrue(all(t.property("badge") == "" for t, _ in peek), "no badges cut in half")
         self.assertEqual(len(self.tiles()), len(whole) + len(peek), "nothing below the peek")
         self.both("all-games-more")
@@ -185,10 +187,10 @@ class AllGames(Base, unittest.TestCase):
         self.assertEqual((la.all_index(), self.backend.views["allGames"]["row"]), (2 * console.COLS, 1))
         self.draw()
         focused = next(b for t, b in self.tiles() if t.property("focused"))
-        self.assertAlmostEqual((focused[1] + focused[3]) / 2, 699, places=3, msg="center of the second row")
+        self.assertAlmostEqual((focused[1] + focused[3]) / 2, row_top + 286 + 123, places=3, msg="center of the second row")
         self.assertGreaterEqual(focused[3] - focused[1], 266)
-        self.assertLess(focused[3], 862, "pulse stays above the next row")
-        self.assertGreaterEqual(min(round(b[1]) for it, b in self.drawn(self.item("allView"))), 262)
+        self.assertLess(focused[3], peek_top, "pulse stays above the next row")
+        self.assertGreaterEqual(min(round(b[1]) for it, b in self.drawn(self.item("allView"))), round(view[1]))
         self.shot("all-games-scrolled")
         self.tap("start")
         self.assertEqual(self.backend.views["options"]["on"], "all")
@@ -386,7 +388,7 @@ class At720p(Base, unittest.TestCase):
         la = self.start()
         self.view.resize(1280, 720)
         la.open_all()
-        self.clear_of_hints("allSort", (1280, 720))
+        self.clear_of_hints("allView", (1280, 720))
         self.shot("all-games-1280x720")
         la.open_game(next(g["id"] for g in la.games if g.get("name") == "Blocks Party"))
         self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))
