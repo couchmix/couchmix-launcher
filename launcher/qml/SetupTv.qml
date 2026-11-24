@@ -15,17 +15,8 @@ Fader {
     readonly property var info: backend.setuptv
     readonly property var buttons: info.buttons || []
 
-    RoomGlass {
-        anchors.fill: page
-        anchors.margins: -padding
-    }
-
-    Column {
-        id: page
+    TaskPane {
         objectName: "setupTvPage"
-        x: (tv.width - width) / 2
-        y: 300 * tv.u
-        width: 960 * tv.u
 
         Item {
             width: parent.width

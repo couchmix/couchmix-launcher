@@ -56,7 +56,7 @@ nothing else. B on the starting screen cancels a slow launch.
 Profiles (milestone 017): the supervisor keeps them and the active one, and
 saves, playtime and the library's recent order are the active profile's.
 The top bar's avatar is the active profile's; A on it opens the profile
-menu (pmenu): every profile, Add profile, Edit profile. Add and Edit are a
+grid (pmenu): select or edit a player, or add a profile. Add and Edit are a
 screen of their own (profile): a name keyboard and an avatar picker, and
 Edit has Delete profile. Choosing another profile with a game suspended
 asks to close it first. With two or more profiles, Who's playing (whos)
@@ -577,7 +577,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.row_idx = 0
         self.bar = None  # the top bar's focused button, or None: the row has it
         self.browsing_tabs = False
-        self.bar_last = "avatar"  # where up from the row goes: the bar's button focused last
         self.all_key = None  # All games' focused tile
         self.all_idx = 0
         self.all_row = 0  # All games' first row in view
@@ -673,12 +672,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.profiles = []
         self.profile = None
         self.has_profiles = None
-        self.pmenu = None  # the profile menu, under the avatar: {"idx"}
+        self.pmenu = None  # the Profile grid focus
         self.legacy_profile_colors = False  # older supervisors require a colour on add_profile
         self.pform = None  # Add or Edit profile (profiles.Form), the "profile" screen
         self.whos = None  # Who's playing: {"idx", "why"}, up or due once the pairing screen closes
         self.profile_sent = None  # a set_profile of ours on its way: the id
-        self.profile_deleting = None  # a delete_profile on its way: the name, for its toast
+        self.profile_deleting = None  # a delete_profile on its way: (name, was active)
         # Who's playing comes up once a boot: a file in the runtime directory
         # (a tmpfs, empty at every boot) says it has, so a launcher that
         # restarts doesn't ask again. Without one, once a Console.
@@ -865,10 +864,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.press_options(action)
         if self.browsing_tabs:
             return self.press_bar(action)
-        if self.pmenu:
-            return self.press_pmenu(action)
         if self.picker:
             return self.press_picker(action)
+        if self.pmenu:
+            return self.press_pmenu(action)
         if self.screen == "settings":
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
@@ -986,7 +985,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if cmd == "delete_profile":
             self.log("delete_profile_press", id=c["id"])
             if self.sup.send(cmd="delete_profile", id=c["id"]):
-                self.profile_deleting = c["name"]
+                self.profile_deleting = (c["name"], c["id"] == self.profile)
             else:
                 self.say(NOT_ANSWERING)
             return
@@ -1232,7 +1231,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif action == "right":
             j = min(len(items) - 1, i + 1)
         elif action == "up":
-            self.focus_tab(self.bar_last)
+            self.focus_tab("library")
             self.log("focus_moved", screen="home", **{"from": i, "to": self.bar})
         elif action == "confirm":
             self.choose(items[i][0])
@@ -1245,7 +1244,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def focus_tab(self, tab):
         """Move controller focus into the header without changing the page."""
-        self.bar = self.bar_last = tab
+        self.bar = tab
         self.browsing_tabs = True
 
     def press_bar(self, action):
@@ -1969,11 +1968,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 ps.append({"id": safe(pid, 64), "name": safe(p.get("name") or "Player", 40),
                            "avatar": prof.avatar_index(p)})
         self.legacy_profile_colors = any("color" in p for p in listed)
+        old_tiles = self.pmenu_items() if self.pmenu else []
         self.profiles = ps
         self.has_profiles = True
         ids = [p["id"] for p in ps]
         active = string(msg.get("active"))
         self.profile = active if active in ids else (ids[0] if ids else None)
+        if old_tiles:
+            tile = old_tiles[min(self.pmenu["idx"], len(old_tiles) - 1)]
+            tiles = self.pmenu_items()
+            self.pmenu["idx"] = tiles.index(tile) if tile in tiles else min(self.pmenu["idx"], len(tiles) - 1)
+        if self.picker and self.picker["kind"] == "profile" and self.picker["pid"] not in ids:
+            self.picker = None
         for pid in list(self.places):
             if pid not in ids:
                 del self.places[pid]  # deleted, and its place with it
@@ -2104,48 +2110,58 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif rt == "edit_profile" and f and self.screen == "profile":
             self.close_pform("saved")
         elif rt == "delete_profile":
-            name, self.profile_deleting = self.profile_deleting or "the profile", None
+            name, was_active = self.profile_deleting or ("the profile", False)
+            self.profile_deleting = None
             self.say(f"Deleted {name}.")
             if self.screen == "profile":
                 self.close_pform("deleted")
-            if len(self.profiles) >= 2:
+            if was_active and len(self.profiles) >= 2:
                 self.open_whos("deleted")
+            elif not was_active and self.screen == "home":
+                self.open_pmenu()
 
     # The profile menu, under the avatar.
     def pmenu_items(self):
-        """[(kind, id)]: every profile, then Add profile (under the most
-        there can be), then Edit profile (the one playing)."""
+        """Player tiles followed by the add tile while there is room."""
         items = [("profile", p["id"]) for p in self.profiles]
-        if len(self.profiles) < prof.MAX:
+        if len(items) < prof.MAX:
             items.append(("add", None))
-        return items + [("edit", None)]
+        return items
 
     def open_pmenu(self):
         if not self.has_profiles or not self.current():
-            return  # a supervisor from before profiles: nothing to open
+            return
         ids = [p["id"] for p in self.profiles]
         self.pmenu = {"idx": ids.index(self.profile)}
         self.log("profile_menu_open", profiles=len(ids), active=self.profile)
 
     def press_pmenu(self, action):
-        items = self.pmenu_items()
-        i = self.pmenu["idx"] = max(0, min(self.pmenu["idx"], len(items) - 1))
-        if action == "up" and i == 0:
-            return self.focus_tab("avatar")
-        if action in ("up", "down"):
-            j = max(0, min(len(items) - 1, i + (1 if action == "down" else -1)))
-            if j != i:
-                self.pmenu["idx"] = j
-                self.log("focus_moved", screen="profile_menu", **{"from": i, "to": j})
+        tiles = self.pmenu_items()
+        last = len(tiles) - 1
+        i = self.pmenu["idx"]
+        j = i
+        if action == "left":
+            j = max(0, i - 1)
+        elif action == "right":
+            j = min(last, i + 1)
+        elif action == "up":
+            if i < prof.GRID_COLUMNS:
+                return self.focus_tab("avatar")
+            j = i - prof.GRID_COLUMNS
+        elif action == "down" and i // prof.GRID_COLUMNS < last // prof.GRID_COLUMNS:
+            j = min(last, i + prof.GRID_COLUMNS)
         elif action == "back":
             self.focus_tab("avatar")
         elif action == "confirm":
-            kind, pid = items[i]
-            self.pmenu = None
-            if kind == "profile":
-                self.choose_profile(pid, "menu")
+            kind, pid = tiles[i]
+            if kind == "add":
+                self.pmenu = None
+                self.open_pform(None)
             else:
-                self.open_pform(None if kind == "add" else self.profile)
+                self.open_picker("profile", pid=pid)
+        if j != i:
+            self.pmenu["idx"] = j
+            self.log("focus_moved", screen="profile_menu", **{"from": i, "to": j})
 
     # Add profile and Edit profile.
     def open_pform(self, pid):
@@ -2166,12 +2182,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def close_pform(self, why):
         self.log("profile_form_close", why=why)
+        pid = self.pform.pid if self.pform else None
         self.pform = None
         if self.screen == "profile":
             self.set_screen("home")
             if why in ("cancel", "saved"):
                 self.open_pmenu()
-                self.focus_tab("avatar")
+                tiles = self.pmenu_items()
+                tile = ("profile", pid) if pid else ("add", None)
+                if self.pmenu and tile in tiles:
+                    self.pmenu["idx"] = tiles.index(tile)
 
     def press_pform(self, action):
         f = self.pform
@@ -3360,20 +3380,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"art": a["art"], "name": safe(a["name"], 40), **step}
 
     def pmenu_view(self):
-        """The profile menu: its rows ({kind: profile, add or edit, label,
-        and a profile's avatar and check}) and the focused one, or {}."""
+        """Profile grid contents and controller focus."""
         if not self.pmenu or self.screen != "home" or not self.at_screens():
             return {}
-        rows = []
-        for kind, pid in self.pmenu_items():
-            if kind == "profile":
-                p = next(p for p in self.profiles if p["id"] == pid)
-                rows.append({"kind": kind, "label": p["name"], "check": pid == self.profile,
-                             "art": prof.avatar(p)["art"]})
-            else:
-                rows.append({"kind": kind, "label": "Add profile" if kind == "add" else "Edit profile",
-                             "check": False})
-        return {"rows": rows, "focus": max(0, min(self.pmenu["idx"], len(rows) - 1))}
+        rows = [{"kind": "profile", "label": p["name"], "check": p["id"] == self.profile,
+                 "art": prof.avatar(p)["art"]} for p in self.profiles]
+        if len(rows) < prof.MAX:
+            rows.append({"kind": "add", "label": "Add profile", "check": False})
+        return {"rows": rows, "focus": self.pmenu["idx"], "columns": prof.GRID_COLUMNS}
 
     def whos_view(self):
         """Who's playing: every profile's avatar, the focused one."""
@@ -4243,6 +4257,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
+        if kind == "profile":
+            return [("select", "Select", ""), ("edit", "Edit", "")]
         if kind == "background":
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
@@ -4272,7 +4288,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.background
         if kind == "screen_off":
             return self.screen_setting()[0]
-        if kind in ("pad", "net"):
+        if kind in ("pad", "net", "profile"):
             return None
         if kind in ("tzregion", "tzcity"):
             return self.tz_chosen(kind)
@@ -4295,7 +4311,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """Up and down along the list, A chooses (a mode goes on trial: the
         Keep dialog follows), B goes back to Settings."""
         items = self.picker_items()
-        if not items or self.screen not in ("settings", "setuptv"):
+        if not items or not self.picker_on_screen():
             self.picker = None
             return
         i = max(0, min(self.picker["idx"], len(items) - 1))
@@ -4317,7 +4333,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             p, self.picker = self.picker, None
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
-            if p["kind"] == "background":
+            if p["kind"] == "profile":
+                if chosen == "select":
+                    self.choose_profile(p["pid"], "menu")
+                else:
+                    self.pmenu = None
+                    self.open_pform(p["pid"])
+            elif p["kind"] == "background":
                 self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
@@ -4341,6 +4363,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def picker_title(self):
         p = self.picker or {}
+        if p.get("kind") == "profile":
+            return self.profile_name(p["pid"])
         if p.get("kind") == "background":
             return "Room background"
         if p.get("kind") == "screen_off":
@@ -4355,10 +4379,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return safe(p.get("region") or "", 40)
         return "TV mode"
 
+    def picker_on_screen(self):
+        if self.picker["kind"] == "profile":
+            return self.screen == "home" and self.pmenu is not None
+        return self.screen in ("settings", "setuptv")
+
     def picker_view(self):
         """{title, rows: [{label, detail, check, focused}], more: "1-7 of
         44"}, the rows cut to PICKER_SHOWN around the focus, or {}."""
-        if not self.picker or self.screen not in ("settings", "setuptv") or not self.at_screens():
+        if not self.picker or not self.picker_on_screen() or not self.at_screens():
             return {}
         items = self.picker_items()
         if not items:

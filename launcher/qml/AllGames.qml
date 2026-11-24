@@ -27,7 +27,7 @@ Fader {
     readonly property real grow: 10 * u
     readonly property real gap: 40 * u
     readonly property real pitch: tile + gap
-    readonly property real edge: 120 * u
+    readonly property real edge: surface.contentInset
     readonly property real rowTop: 290 * u
     // The grid's window: from the top of the enlarged tile on the first row
     // to a quarter of the way into the third.
@@ -41,33 +41,17 @@ Fader {
     function colOf(i) { return i % cols }
     function rowOf(i) { return Math.floor(i / cols) }
 
-    // The heading's line is 1.1 high, from 160 px down; the sort order sits
-    // on its baseline.
-    RoomGlass {
-        x: all.edge - all.focusInset - padding
-        y: heading.y - padding
-        width: all.width - 2 * x
-        height: all.viewBottom + padding - y
-    }
-
-    Text {
-        id: heading
-        x: all.edge - all.focusInset
-        y: (160 + 0.55 * 48) * all.u - height / 2
-        textFormat: Text.PlainText
-        text: "All games"
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.bold
-        font.pixelSize: 48 * all.u
-        font.letterSpacing: -0.48 * all.u
+    WidePane {
+        id: surface
+        contentBottom: all.viewBottom
     }
 
     Row {
         objectName: "allSort"
         anchors.right: parent.right
-        anchors.rightMargin: all.edge - all.focusInset
-        y: 172.6 * all.u
+        anchors.rightMargin: all.edge
+        // Center the sort label above the grid, including its focus clearance.
+        y: (surface.y + all.viewTop - height) / 2
         spacing: 12 * all.u
         Icon {
             anchors.verticalCenter: parent.verticalCenter

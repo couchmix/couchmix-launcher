@@ -136,6 +136,7 @@ class Profiles(Driver, unittest.TestCase):
     # ── one profile: milestone 016's home ──
     def test_one_profile_is_home_as_before(self):
         la = self.ready()
+        self.look("light")
         self.assertEqual((la.screen, la.whos, la.profile), ("home", None, "default"))
         self.assertEqual(self.item("headerAvatar").property("art"), prof.AVATARS[self.fake.profiles[0]["avatar"]])
         img = self.draw_still()
@@ -147,23 +148,24 @@ class Profiles(Driver, unittest.TestCase):
     def test_menu_add_edit_and_delete(self):
         la = self.ready()
         self.tap("up")
+        self.tap("right")
         self.assertFalse(self.item("profileMenu").isVisible())
         self.tap("a")
         self.assertTrue(self.pump(lambda: self.item("profileMenu").isVisible() and not self.item("homeRow").isVisible()))
         self.assertTrue(self.item("roomFallback").isVisible())
         self.assertEqual([r["label"] for r in self.backend.views["pmenu"]["rows"]],
-                         ["Player 1", "Add profile", "Edit profile"])
+                         ["Player 1", "Add profile"])
 
         def menu_fill(it, fill):
             t = self.backend.views["theme"]
             if it.objectName() == "profileMenu":
                 return t["ground"]
-            if it.objectName() == "profileRow" and it.property("focused"):
-                return it.property("fill").name()
+            if it.objectName() == "profileCaption" and it.property("color").alpha():
+                return it.property("color").name()
             return fill
         self.both("profile-menu", lambda m: (self.on_screen("profileMenu"),
                                              self.readable("profileMenu", menu_fill)))
-        self.tap("down")
+        self.tap("right")
         self.tap("a")  # Add profile
         self.assertEqual(la.screen, "profile")
         self.assertEqual(self.backend.views["pform"]["title"], "Add profile")
@@ -196,9 +198,11 @@ class Profiles(Driver, unittest.TestCase):
         # Sam's home: nothing played yet, so not Player 1's order.
         self.assertTrue(self.pump(lambda: not any(g.get("last_played") for g in la.games)))
         self.tap("up")
+        self.tap("right")
         self.tap("a")
         self.both("profile-menu-two")
-        self.tap("down", 3)
+        self.tap("a")
+        self.tap("down")
         self.tap("a")  # Edit profile: Sam's
         v = self.backend.views["pform"]
         self.assertEqual((v["title"], v["text"], v["deletable"]), ("Edit profile", "Sam", True))
@@ -262,10 +266,18 @@ class Profiles(Driver, unittest.TestCase):
         self.both("whos-playing-eight", lambda m: self.on_screen("whosRow"))
         self.tap("a")
         self.tap("up")
+        self.tap("right")
         self.tap("a")
         menu = self.item("profileMenu")
         self.assertTrue(menu.isVisible())
-        self.assertEqual(len(la.pmenu_view()["rows"]), 9)
+        self.assertEqual(len(la.pmenu_view()["rows"]), 8)
+        labels = [it for it, _ in self.drawn(menu) if it.objectName() == "profileLabel"]
+        tops = sorted({round(self.box(label)[1]) for label in labels})
+        self.assertEqual(len(tops), 2)
+        self.assertEqual(sum(round(self.box(label)[1]) == tops[0] for label in labels), prof.GRID_COLUMNS)
+        for label in labels:
+            if len(label.property("text")) <= 8:
+                self.assertFalse(label.property("truncated"), label.property("text"))
         self.assertLess(self.box(menu)[3], self.box(self.item("hints"))[1])
         self.clear_of_hints("profileMenu")
 
@@ -278,8 +290,10 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("home")
         self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "content"))
         self.tap("up")
+        self.tap("right")
         self.tap("a")
-        self.tap("down")
+        self.tap("right")
+        self.tap("a")
         self.tap("a")  # Sam
         d = self.backend.views["dialog"]
         self.assertEqual((d["title"], d["yes"], d["focus"]), ("Close Breakout and switch to Sam?", "Close and switch",

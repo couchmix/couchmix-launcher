@@ -31,17 +31,8 @@ Fader {
         return tone === "coral" || tone === "bad" ? Theme.coralOnPanel : tone === "muted" ? Theme.muted : Theme.text
     }
 
-    RoomGlass {
-        anchors.fill: page
-        anchors.margins: -padding
-    }
-
-    Column {
-        id: page
+    TaskPane {
         objectName: "devPage"
-        x: (dev.width - width) / 2
-        y: Math.min(200 * dev.u, dev.height - (48 + 56 + 32) * dev.u - height)
-        width: 960 * dev.u
 
         Item {
             width: parent.width

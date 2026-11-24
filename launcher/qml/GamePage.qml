@@ -16,7 +16,7 @@ Fader {
     readonly property var status: backend.pageStatus
     readonly property var actions: info.actions || []
     readonly property int sel: info.focus || 0
-    readonly property real edge: 120 * u
+    readonly property real edge: surface.contentInset
     readonly property real headY: 160 * u
     readonly property real side: 200 * u  // the cover
     readonly property real below: 400 * u  // the buttons and the facts start here
@@ -29,12 +29,10 @@ Fader {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
-    RoomGlass {
-        x: page.edge - padding
-        y: page.headY - padding
-        width: page.width - 2 * x
-        height: Math.min(page.floor, Math.max(buttons.y + buttons.height,
-                                              details.y + details.height)) + padding - y
+    WidePane {
+        id: surface
+        contentTop: page.headY
+        contentBottom: Math.min(page.floor, Math.max(buttons.y + buttons.height, details.y + details.height))
     }
 
     Tile {

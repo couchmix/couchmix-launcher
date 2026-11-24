@@ -1,120 +1,107 @@
-// The Profile tab shows the active player alongside the roster and profile actions.
 import QtQuick
 
 Fader {
     id: pm
-    readonly property real u: root.u
     readonly property var info: backend.pmenu
-    readonly property var rows: info.rows || []
-    readonly property int current: info.focus || 0
 
-    RoomGlass {
+    WidePane {
         id: panel
         objectName: "profileMenu"
-        x: 120 * pm.u - padding
-        y: 192 * pm.u - padding
-        width: pm.width - 2 * x
-        height: Math.max(456 * pm.u, actions.height) + 2 * padding
+        contentBottom: contentTop + grid.height
 
-        // Fit the full player list between the avatar and the footer hints.
-        readonly property real rowHeight: Math.min(84 * pm.u,
-            (pm.height - y - 120 * pm.u - 2 * padding - (pm.rows.length - 1) * actions.spacing)
-            / Math.max(1, pm.rows.length))
-
-        Column {
-            anchors.horizontalCenter: parent.left
-            anchors.horizontalCenterOffset: panel.width * 0.27
-            anchors.verticalCenter: parent.verticalCenter
-            width: panel.width * 0.46
-            spacing: 8 * pm.u
-
-            Avatar {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 242 * pm.u
-                art: backend.header.art || ""
-            }
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: "Current player"
-                color: Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.medium
-                font.pixelSize: 25 * pm.u
-            }
-            Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: backend.header.name || ""
-                color: Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.bold
-                font.pixelSize: 48 * pm.u
-            }
-        }
-
-        Column {
-            id: actions
-            x: panel.width * 0.53
-            anchors.verticalCenter: panel.verticalCenter
-            width: panel.width - x - panel.padding
-            spacing: 10 * pm.u
+        Grid {
+            id: grid
+            x: panel.horizontalPadding
+            y: panel.padding
+            width: panel.width - 2 * x
+            columns: pm.info.columns || 1
+            columnSpacing: 36 * panel.u
+            rowSpacing: 44 * panel.u
 
             Repeater {
-                model: pm.rows
-                delegate: Ringed {
-                    id: row
+                model: pm.info.rows || []
+                delegate: Item {
+                    id: tile
                     required property int index
                     required property var modelData
-                    focused: !root.modalOpen && root.tabFocus === "" && index === pm.current
-                    readonly property bool person: modelData.kind === "profile"
-                    objectName: "profileRow"
-                    width: actions.width
-                    height: panel.rowHeight
+                    readonly property bool adding: modelData.kind === "add"
+                    readonly property bool focused: index === pm.info.focus && !root.modalOpen && root.tabFocus === ""
+                    objectName: "profileTile"
+                    width: (grid.width - (grid.columns - 1) * grid.columnSpacing) / grid.columns
+                    height: caption.y + caption.height
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.label
 
-                    fill: focused ? Theme.focusTint : "transparent"
-                    Avatar {
-                        visible: row.person
-                        x: 22 * pm.u
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 48 * pm.u
-                        art: row.modelData.art || ""
+                    Item {
+                        id: portrait
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 14 * panel.u
+                        width: 170 * panel.u
+                        height: width
+                        transform: FocusLift {
+                            item: portrait
+                            selected: tile.focused
+                            animate: pm.active && root.live
+                            gain: 0.14
+                        }
 
+                        Avatar {
+                            anchors.fill: parent
+                            visible: !tile.adding
+                            art: tile.modelData.art || ""
+                        }
+                        Rectangle {
+                            anchors.centerIn: parent
+                            visible: tile.adding
+                            width: 140 * panel.u
+                            height: width
+                            radius: width / 2
+                            color: tile.focused ? Theme.focusTint : Qt.alpha(Theme.text, 0.16)
+                            Icon {
+                                anchors.centerIn: parent
+                                width: 88 * panel.u
+                                height: width
+                                path: Theme.icons.add
+                                color: tile.focused ? Theme.focusText : Theme.text
+                                stroke: 1.7
+                            }
+                        }
                     }
-                    Icon {
-                        visible: !row.person
-                        x: 28 * pm.u
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 36 * pm.u
-                        height: width
-                        path: row.person ? "" : row.modelData.kind === "add" ? Theme.icons.add : Theme.icons.edit
-                        color: row.labelColor
-                        stroke: 2
-                    }
-                    Text {
-                        objectName: "profileLabel"
-                        x: 92 * pm.u
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - x - 80 * pm.u
-                        elide: Text.ElideRight
-                        textFormat: Text.PlainText
-                        text: row.modelData.label
-                        color: row.labelColor
-                        font.family: Theme.sans
-                        font.weight: Theme.semibold
-                        font.pixelSize: 30 * pm.u
-                    }
-                    Icon {
-                        visible: row.modelData.check === true
-                        anchors.right: parent.right
-                        anchors.rightMargin: 28 * pm.u
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 36 * pm.u
-                        height: width
-                        path: Theme.icons.check
-                        color: row.labelColor
-                        stroke: 2
+
+                    Rectangle {
+                        id: caption
+                        objectName: "profileCaption"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: portrait.y + portrait.height + 22 * panel.u
+                        width: Math.min(tile.width, Math.ceil(label.implicitWidth) + 2 + 40 * panel.u + tickSpace)
+                        height: 54 * panel.u
+                        radius: height / 2
+                        readonly property real tickSpace: tile.modelData.check ? 32 * panel.u : 0
+                        color: tile.focused ? Theme.focusTint : "transparent"
+
+                        Icon {
+                            visible: tile.modelData.check
+                            x: 18 * panel.u
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 24 * panel.u
+                            height: width
+                            path: Theme.icons.check
+                            color: label.color
+                        }
+                        Text {
+                            id: label
+                            objectName: "profileLabel"
+                            x: 20 * panel.u + caption.tickSpace
+                            width: caption.width - x - 20 * panel.u
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: tile.modelData.label
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: tile.focused ? Theme.focusText : Theme.text
+                            font.family: Theme.sans
+                            font.weight: Theme.semibold
+                            font.pixelSize: 30 * panel.u
+                        }
                     }
                 }
             }

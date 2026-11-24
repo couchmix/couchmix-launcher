@@ -20,21 +20,8 @@ Fader {
     readonly property bool tight: pads.length >= 5
     readonly property real rowH: (roomy ? 104 : 80) * u
 
-    RoomGlass {
-        anchors.fill: page
-        anchors.margins: -padding
-        // Keep the list stationary while the panel grows to include Done.
-        anchors.bottomMargin: done.visible ? -padding : page.height - padList.y - padList.height - padding
-    }
-
-    Column {
-        id: page
+    TaskPane {
         objectName: "orderPage"
-        x: (ord.width - width) / 2
-        // From 228 px, as the pairing screen, unless the pads need it
-        // higher: Done ends 32 px above the hints.
-        y: Math.min(228 * ord.u, ord.height - (48 + 56 + 32) * ord.u - height)
-        width: 960 * ord.u
 
         Item {
             width: parent.width

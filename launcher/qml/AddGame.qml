@@ -9,7 +9,7 @@ Fader {
     id: kbs
 
     readonly property real u: root.u
-    readonly property real edge: 120 * u
+    readonly property real edge: surface.contentInset
     readonly property real gap: 12 * u
     readonly property real colW: (width - 2 * edge - 11 * gap) / 12
     readonly property real keyH: 72 * u
@@ -20,11 +20,10 @@ Fader {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
-    RoomGlass {
-        x: kbs.edge - padding
-        y: heading.y - padding
-        width: kbs.width - 2 * x
-        height: keys.y + keys.height + padding - y
+    WidePane {
+        id: surface
+        contentTop: heading.y
+        contentBottom: keys.y + keys.height
     }
 
     Text {

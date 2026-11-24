@@ -5,6 +5,7 @@ import zlib
 
 from . import osk
 
+GRID_COLUMNS = 5
 MAX = 8  # profiles at most (the supervisor's PROFILE_MAX)
 
 

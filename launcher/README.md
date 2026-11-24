@@ -148,6 +148,18 @@ Options button), and the power key (the power menu, as the Pi 5's `pwr_button`
 or ROCK 5C's `rk805 pwrkey` physical power button). On Add a game, typing and
 Ctrl+V go into the field and Home and End move the caret.
 
+## Pane layouts
+
+Reuse these layouts for new screens. Add a standard layout when an interaction needs a different arrangement. Each layout supplies the glass surface and padding.
+
+| Layout | Use it for | Examples |
+| --- | --- | --- |
+| `WidePane` | A single workspace that needs the whole width, such as a grid or keyboard. Supply its content bounds in page coordinates. | Library, Profile, Add a game, profile editor |
+| `SplitPane` | A leading column for navigation or identity and a wider detail column. Supply a Column in each slot. | Settings |
+| `TaskPane` | A centered stack for one task. Add its title, instructions, and controls in reading order. The panel sizes to its contents and reserves footer space. | Pair a controller, Wi-Fi setup, TV setup |
+
+The top-level pages share a heading with equal clearance from the navigation bar and the glass below. Align the visible Library icon, page title, and leading content to the same left margin at rest. Focus scales around the center and can extend past that margin. The glass extends past the content columns to leave room at full focus pulse. The home carousel uses the same heading with edge-to-edge artwork.
+
 ## Home and the buttons
 
 Home is one row: the suspended game, then recently played games, then All
@@ -163,8 +175,8 @@ suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone.
 
-Up from the row focuses the top bar. Left and Right move the pulse between
-Library, Profile, and Settings. The caption marks the visible page. Press A
+Up from the carousel or the first grid row focuses the Library icon. Left and Right move the pulse between
+Library, Profile, and Settings. The page heading identifies the open section. Press A
 to open the focused tab, Down to return to the visible page, or B to return
 to the home row. The focused item grows and gently pulses. When focus
 moves to the top bar, the game tile returns to its normal size.
@@ -282,8 +294,7 @@ Each player gets an illustrated avatar and can pick from 32 designs in
 The console assigns an unused avatar at random to new and existing profiles
 that need one. Players can edit their name (up to 16 characters) and avatar. The supervisor remembers the active player and up to
 eight profiles. Each profile has its own saves, playtime and recent games.
-The library, settings and player order are shared. The avatar tab shows the
-current player beside the profile list on the room background. A opens the profile page and enters the list to switch players, add a profile, or edit the active one.
+The library, settings and player order are shared. The Profile tab shows five avatars per row with player names underneath. A check marks the active player. Press A on a player to select or edit that account. The final + opens Add profile while there are fewer than eight players.
 Choosing another player switches to their profile;
 with a game suspended it asks "Close X and switch to Y?" first, as the save
 is its profile's. Add and Edit are one screen: the name on a keyboard of

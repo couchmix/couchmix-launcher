@@ -12,6 +12,8 @@ Canvas {
 
     // Shared outer inset in the launcher's 1080p design coordinates.
     readonly property real padding: 28 * u
+    // Allow focused controls to grow into the gutter while retaining breathing room.
+    readonly property real horizontalPadding: padding + 20 * u
 
     function updateTexture() {
         if (loadedTexture.toString())

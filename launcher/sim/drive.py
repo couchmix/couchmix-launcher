@@ -361,6 +361,7 @@ def screens(ctx):
     to(("all",))
     ctx.shot("02-home-end")
     pad.press("up", 0.2)
+    pad.press("right", 0.2)
     t = pad.press("right", 0.3)
     ctx.check("up_reaches_the_gear", ctx.wait_log("focus_moved", t, timeout=1, screen="home", to="gear"))
     ctx.shot("03-settings-tab")
@@ -451,7 +452,9 @@ def screens(ctx):
     # TV's wlr-randr and a stand-in PipeWire (run.sh).
     first = system_state(lambda m: True, 0, 10)
     ctx.check("4k30_tv_put_in_1080p60", first and mode_of(first) == "1920x1080@60000", first and mode_of(first))
-    t = pad.press("up", 0.2)  # the gear, focused last
+    t = pad.press("up", 0.2)
+    pad.press("right", 0.2)
+    pad.press("right", 0.2)
     pad.press("confirm", 0.5)
     ctx.check("gear_opens_settings", ctx.wait_log("screen", t, timeout=2, screen="settings"))
     ctx.shot("21-settings-display")
@@ -757,6 +760,8 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
 
     # Screen off after: Settings > Display, its row and its choices.
     t = pad.press("up", 0.2)
+    pad.press("right", 0.2)
+    pad.press("right", 0.2)
     pad.press("confirm", 0.5)  # the gear
     ctx.wait_log("screen", t, timeout=2, screen="settings")
     pad.press("confirm", 0.1)
@@ -849,11 +854,11 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     from off earlier asked nothing."""
     ctx.check("one_profile_asks_nothing", not [e for e in ctx.events() if e["kind"] == "whos_open"])
     t = pad.press("up", 0.1)
-    pad.press("left", 0.2)
+    pad.press("right", 0.2)
     pad.press("confirm", 0.3)
     ctx.check("avatar_opens_the_profile_menu", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=1))
     ctx.shot("57-profile-menu")
-    pad.press("down", 0.1)
+    pad.press("right", 0.1)
     t = pad.press("confirm", 0.3)  # Add profile
     ctx.check("add_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=None))
     ctx.shot("58-profile-add")
@@ -872,10 +877,11 @@ def profiles_part(ctx, pad, sup, system, to, probe):
 
     # Edit profile, Delete, and its question (Cancel).
     t = pad.press("up", 0.1)
+    pad.press("right", 0.2)
     pad.press("confirm", 0.3)
     ctx.check("menu_with_two", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=2))
     ctx.shot("61-profile-menu-two")
-    pad.press("down", 0.1)
+    pad.press("confirm", 0.1)
     pad.press("down", 0.1)
     t = pad.press("confirm", 0.3)  # Edit profile
     ctx.check("edit_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=sam, deletable=True))
@@ -887,7 +893,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     ctx.shot("63-dialog-delete-profile")
     pad.press("confirm", 0.2)  # Cancel: where its focus starts
     ctx.check("cancel_deletes_nothing", len((sup.call("profiles") or {}).get("profiles") or []) == 2)
-    pad.press("back", 0.4)  # Profile tab
+    pad.press("back", 0.4)  # Profile grid
+    pad.press("back", 0.2)  # Profile tab
     pad.press("back", 0.3)
 
     # Player 1, with Sam's game suspended: close it first.
@@ -901,8 +908,10 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     sup.wait_state("paused", m, 3)
     time.sleep(0.8)
     pad.press("up", 0.1)
+    pad.press("right", 0.2)
     t = pad.press("confirm", 0.2)
-    pad.press("up", 0.1)
+    pad.press("left", 0.1)
+    pad.press("confirm", 0.1)
     t = pad.press("confirm", 0.3)  # Player 1
     ctx.check("switch_asks_first", ctx.wait_log("confirm_open", t, timeout=2, cmd="profile_switch"))
     ctx.shot("64-dialog-profile-switch")
@@ -950,8 +959,9 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     # Sam deleted, from Edit profile: Player 1 alone again.
     time.sleep(0.5)
     pad.press("up", 0.1)
+    pad.press("right", 0.2)
     pad.press("confirm", 0.2)
-    pad.press("down", 0.1)
+    pad.press("confirm", 0.1)
     pad.press("down", 0.1)
     pad.press("confirm", 0.3)  # Edit profile
     pad.press("up", 0.1)
@@ -1415,7 +1425,7 @@ def differs(shot, mock, stride=2, by=40, skip=()):
 INK = {
     "home": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],  # the hints' words
     "suspended": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],
-    "all": [(115, 160, 335, 215), (1590, 170, 1805, 210), (1565, 980, 1805, 1032)],
+    "all": [(115, 100, 335, 160), (1510, 192, 1805, 235), (1565, 980, 1805, 1032)],
     "settings": [(145, 307, 600, 452), (715, 192, 880, 227)],
     "pairing": [(650, 225, 1270, 410)],
 }
@@ -1506,8 +1516,7 @@ def design(ctx):
             ctx.check(f"{name}_weight_of_{mock}", 0.9 <= k <= 1.1, f"{k:.0%} of its ink")
 
     def settings():
-        """Settings, from the gear: up goes where the bar was left, the
-        avatar the first time."""
+        """Open Settings from the Library carousel."""
         pad.press("up", 0.2)
         pad.press("right", 0.2)
         pad.press("right", 0.2)

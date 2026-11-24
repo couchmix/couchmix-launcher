@@ -5,7 +5,7 @@ Fader {
     id: form
 
     readonly property real u: root.u
-    readonly property real edge: 120 * u
+    readonly property real edge: surface.contentInset
     readonly property real gap: 12 * u
     readonly property real colW: (width - 2 * edge - 11 * gap) / 12
     readonly property real keyH: 72 * u
@@ -16,11 +16,10 @@ Fader {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
-    RoomGlass {
-        x: form.edge - padding
-        y: heading.y - padding
-        width: form.width - 2 * x
-        height: (form.f.area === "avatars" ? avatarGrid.y + avatarGrid.height : keys.y + keys.height) + padding - y
+    WidePane {
+        id: surface
+        contentTop: heading.y
+        contentBottom: form.f.area === "avatars" ? avatarGrid.y + avatarGrid.height : keys.y + keys.height
     }
 
     Text {

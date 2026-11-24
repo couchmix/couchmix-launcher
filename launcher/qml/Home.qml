@@ -26,7 +26,7 @@ Fader {
     readonly property real small: 368 * u
     readonly property real lead: barOn ? small : big  // the selected tile's side now
     readonly property real gap: 40 * u
-    readonly property real edge: 120 * u
+    readonly property real edge: root.pageMargin
     readonly property real mid: 548 * u
 
     function tileX(i) {

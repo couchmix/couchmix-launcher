@@ -31,150 +31,143 @@ Fader {
         return focused ? Theme.focusText : Theme.text
     }
 
-    RoomGlass {
-        anchors.fill: sectionsColumn
-        anchors.margins: -padding
-    }
-    RoomGlass {
-        anchors.fill: side
-        anchors.margins: -padding
-        visible: side.height > 0
-    }
+    SplitPane {
+        id: panel
+        leading: Column {
+            id: sectionsColumn
+            objectName: "setSections"
+            width: parent.width
+            spacing: 8 * set.u
 
-    Column {
-        id: sectionsColumn
-        objectName: "setSections"
-        x: 120 * set.u
-        y: 192 * set.u
-        width: 480 * set.u
-        spacing: 8 * set.u
+            Repeater {
+                model: set.sections
+                delegate: Ringed {
+                    required property int index
+                    required property var modelData
+                    readonly property bool here: index === (set.info.focus || 0)
+                    objectName: "setSection"
+                    // Align the resting label with the page heading.
+                    readonly property real labelInset: 20 * set.u
+                    x: -labelInset
+                    width: sectionsColumn.width + labelInset
+                    height: Math.min(84 * set.u, (panel.availableContentHeight
+                        - (set.sections.length - 1) * sectionsColumn.spacing) / Math.max(1, set.sections.length))
+                    focused: !root.modalOpen && root.tabFocus === "" && here && !set.pane
+                    fill: focused ? Theme.focusTint : here ? set.rowFill : "transparent"
 
-        Repeater {
-            model: set.sections
-            delegate: Ringed {
-                required property int index
-                required property var modelData
-                readonly property bool here: index === (set.info.focus || 0)
-                objectName: "setSection"
-                width: 480 * set.u
-                height: 84 * set.u
-                focused: !root.modalOpen && root.tabFocus === "" && here && !set.pane
-                fill: focused ? Theme.focusTint : here ? set.rowFill : "transparent"
-
-                Text {
-                    x: 31 * set.u
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 62 * set.u - (detail.visible ? detail.width + 20 * set.u : 0)
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: parent.modelData.label
-                    color: parent.labelColor
-                    font.family: Theme.sans
-                    font.weight: Theme.semibold
-                    font.pixelSize: 30 * set.u
-                }
-                Text {
-                    id: detail
-                    anchors.right: parent.right
-                    anchors.rightMargin: 31 * set.u
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: text !== ""
-                    textFormat: Text.PlainText
-                    text: parent.modelData.detail
-                    color: parent.labelColor
-                    font.family: Theme.sans
-                    font.weight: Theme.medium
-                    font.pixelSize: 28 * set.u
-                }
-            }
-        }
-    }
-
-    // The focused section's settings.
-    Column {
-        id: side
-        objectName: "setPane"
-        x: 720 * set.u
-        y: sectionsColumn.y
-        width: set.width - x - 120 * set.u
-        spacing: (set.info.focus === 0 ? 22 : 48) * set.u
-
-        Repeater {
-            model: set.groups
-            delegate: Column {
-                id: group
-                required property var modelData
-                readonly property var rows: modelData.rows || []
-                width: side.width
-                spacing: 16 * set.u
-
-                // Its label (28 px, a line 1.2 high), and how far a long
-                // list has scrolled.
-                Item {
-                    visible: group.modelData.label !== ""
-                    width: parent.width
-                    height: 33.6 * set.u
                     Text {
-                        objectName: "setLabel"
+                        x: parent.labelInset
                         anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - x - 31 * set.u - (detail.visible ? detail.width + 20 * set.u : 0)
+                        elide: Text.ElideRight
                         textFormat: Text.PlainText
-                        text: group.modelData.label
-                        color: Theme.text
+                        text: parent.modelData.label
+                        color: parent.labelColor
                         font.family: Theme.sans
                         font.weight: Theme.semibold
-                        font.pixelSize: 28 * set.u
+                        font.pixelSize: 30 * set.u
                     }
                     Text {
+                        id: detail
                         anchors.right: parent.right
+                        anchors.rightMargin: 31 * set.u
                         anchors.verticalCenter: parent.verticalCenter
+                        visible: text !== ""
                         textFormat: Text.PlainText
-                        text: group.modelData.more
-                        color: Theme.text
+                        text: parent.modelData.detail
+                        color: parent.labelColor
                         font.family: Theme.sans
                         font.weight: Theme.medium
                         font.pixelSize: 28 * set.u
                     }
                 }
+            }
+        }
 
-                // The rows on one raised panel, rounded, 2 px of ground
-                // between them.
-                Item {
-                    visible: group.rows.length > 0
-                    width: parent.width
-                    height: list.height
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 20 * set.u
-                        color: set.rowFill
-                    }
-                    Column {
-                        id: list
+        // The focused section's settings.
+        trailing: Column {
+            id: side
+            objectName: "setPane"
+            width: parent.width
+            spacing: (set.info.focus === 0 ? 22 : 48) * set.u
+
+            Repeater {
+                model: set.groups
+                delegate: Column {
+                    id: group
+                    required property var modelData
+                    readonly property var rows: modelData.rows || []
+                    width: side.width
+                    spacing: 16 * set.u
+
+                    // Its label (28 px, a line 1.2 high), and how far a long
+                    // list has scrolled.
+                    Item {
+                        visible: group.modelData.label !== ""
                         width: parent.width
-                        spacing: 2 * set.u
-                        Repeater {
-                            model: group.rows
-                            delegate: SettingRow {
-                                required property int index
-                                required property var modelData
-                                row: modelData
-                                first: index === 0
+                        height: 33.6 * set.u
+                        Text {
+                            objectName: "setLabel"
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: group.modelData.label
+                            color: Theme.text
+                            font.family: Theme.sans
+                            font.weight: Theme.semibold
+                            font.pixelSize: 28 * set.u
+                        }
+                        Text {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: group.modelData.more
+                            color: Theme.text
+                            font.family: Theme.sans
+                            font.weight: Theme.medium
+                            font.pixelSize: 28 * set.u
+                        }
+                    }
+
+                    // The rows on one raised panel, rounded, 2 px of ground
+                    // between them.
+                    Item {
+                        visible: group.rows.length > 0
+                        width: parent.width
+                        height: list.height
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 20 * set.u
+                            color: set.rowFill
+                        }
+                        Column {
+                            id: list
+                            width: parent.width
+                            spacing: 2 * set.u
+                            Repeater {
+                                model: group.rows
+                                delegate: SettingRow {
+                                    required property int index
+                                    required property var modelData
+                                    row: modelData
+                                    first: index === 0
+                                }
                             }
                         }
                     }
-                }
 
-                Text {
-                    objectName: "setNote"
-                    visible: text !== ""
-                    width: parent.width
-                    textFormat: Text.PlainText
-                    text: group.modelData.note
-                    color: set.ink(group.modelData.tone)
-                    font.family: Theme.sans
-                    font.weight: Theme.medium
-                    font.pixelSize: 28 * set.u
-                    lineHeight: 1.2
-                    wrapMode: Text.Wrap
+                    Text {
+                        objectName: "setNote"
+                        visible: text !== ""
+                        width: parent.width
+                        textFormat: Text.PlainText
+                        text: group.modelData.note
+                        color: set.ink(group.modelData.tone)
+                        font.family: Theme.sans
+                        font.weight: Theme.medium
+                        font.pixelSize: 28 * set.u
+                        lineHeight: 1.2
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
         }

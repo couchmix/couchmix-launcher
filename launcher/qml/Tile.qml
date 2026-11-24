@@ -36,7 +36,12 @@ Item {
     width: size
     height: size
     // Home and All games already size the tile on focus entry.
-    transform: FocusLift { item: tile; selected: tile.ring; gain: 0; pulseGain: root.focusPulseAmount }
+    transform: FocusLift {
+        item: tile
+        selected: tile.ring
+        gain: 0
+        pulseGain: root.focusPulseAmount
+    }
 
     // The tile's colour, or the cover (which brings its own).
     Rectangle {

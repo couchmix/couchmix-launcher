@@ -218,7 +218,8 @@ class Home(Base):
     def test_up_to_the_top_bar_and_the_gear_opens_settings(self):
         c = self.connect()
         self.press("right", "up")
-        self.assertEqual(c.home_view(), {"focus": 1, "bar": "avatar", "ring": False})
+        self.assertEqual(c.home_view(), {"focus": 1, "bar": "library", "ring": False})
+        self.press("right")
         self.assertEqual(c.hints(), [("B", "Back")])
         self.press("confirm")  # the profile: nothing to open yet
         self.assertEqual((c.screen, self.kinds("avatar_press")[-1]["kind"]), ("home", "avatar_press"))
@@ -246,7 +247,7 @@ class Home(Base):
         self.press("back")
         self.assertEqual(c.home_view(), {"focus": 1, "bar": "", "ring": True})
         self.press("up")
-        self.assertEqual(c.bar, "gear", "up goes back where the bar was left")
+        self.assertEqual(c.bar, "library", "up from the carousel always focuses Library")
         self.press("back")
         self.assertIsNone(c.bar)
 

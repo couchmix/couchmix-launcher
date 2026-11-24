@@ -31,19 +31,8 @@ Fader {
         return tone === "bad" ? Theme.coralOnPanel : tone === "ok" ? Theme.text : Theme.muted
     }
 
-    RoomGlass {
-        anchors.fill: page
-        anchors.margins: -padding
-    }
-
-    Column {
-        id: page
+    TaskPane {
         objectName: "pairPage"
-        x: (pair.width - width) / 2
-        // From 228 px, as drawn, unless the pads need it higher: Done ends
-        // 32 px above the hints (48 px up from the bottom, 56 high).
-        y: Math.min(228 * pair.u, pair.height - (48 + 56 + 32) * pair.u - height)
-        width: 960 * pair.u
 
         // The title, 64 px on a line 1.1 high.
         Item {

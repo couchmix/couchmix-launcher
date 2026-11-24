@@ -21,17 +21,8 @@ Fader {
     readonly property var rows: info.rows || []
     readonly property real rowH: 80 * u
 
-    RoomGlass {
-        anchors.fill: page
-        anchors.margins: -padding
-    }
-
-    Column {
-        id: page
+    TaskPane {
         objectName: "setupWifiPage"
-        x: (sw.width - width) / 2
-        y: 228 * sw.u
-        width: 960 * sw.u
 
         Item {
             width: parent.width

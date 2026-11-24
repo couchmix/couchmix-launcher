@@ -1,5 +1,5 @@
 // The header holds the clock, avatar, library shortcut and settings.
-// Up from Home focuses the last-used header button. The avatar is the
+// Up from Home focuses Library. The avatar is the
 // active profile's (milestone 017): its illustration. Who's playing
 // hides the buttons: nobody's playing yet. In the first-time setup
 // (milestone 018) "Step 2 of 4" stands where the time and buttons are.
@@ -9,28 +9,18 @@ Item {
     id: bar
     property string focused: ""  // "avatar", "library", "gear" or ""
     property bool buttons: true
-    property bool profileMenuOpen: false
     readonly property string step: backend.header.step || ""
     // The console's time zone: the clock is drawn again as soon as it
     // changes (Qt reads /etc/localtime afresh), not at the next minute.
     readonly property string zone: backend.header.zone || ""
     readonly property real u: root.u
 
-    readonly property real labelGap: 12 * u
     readonly property real controlsLeft: x + controls.x
-    readonly property Item activeButton: {
-        if (profileMenuOpen || root.screen === "profile")
-            return playerButton
-        if (["home", "all", "game", "add"].includes(root.screen))
-            return libraryButton
-        return settingsButton
-    }
-
     onZoneChanged: clock.tick()
 
-    x: 120 * u
+    x: root.pageMargin
     y: (buttons && step === "" ? 34 : 56) * u
-    width: parent.width - 240 * u
+    width: parent.width - 2 * root.pageMargin
     height: 64 * u
 
     Text {
@@ -51,6 +41,8 @@ Item {
         visible: bar.buttons && bar.step === ""
         objectName: "library"
         on: bar.focused === "library"
+        // The grid path spans 15 of its 24 units, plus the centered stroke.
+        x: (glyph.width * glyph.scale * (15 + glyph.stroke) / 24 - width) / 2
         path: Theme.icons.all
         Accessible.name: "Game library"
     }
@@ -92,77 +84,52 @@ Item {
             }
         }
 
-        Item {
-            id: playerSlot
+        HeaderButton {
+            id: playerButton
+            objectName: "avatar"
             visible: bar.buttons
-            width: playerButton.width + (bar.activeButton === playerButton ? caption.width + bar.labelGap : 0)
-            height: playerButton.height
-            HeaderButton {
-                id: playerButton
-                objectName: "avatar"
-                visible: bar.buttons
-                on: bar.focused === "avatar"
-                Rectangle {
-                    anchors.fill: parent
-                    visible: !backend.header.art
-                    radius: width / 2
-                    color: Theme.raised2
-                }
-                Avatar {
-                    objectName: "headerAvatar"
-                    anchors.fill: parent
-                    art: backend.header.art || ""
-                }
-                Text {
-                    visible: !backend.header.art
-                    objectName: "avatarInitial"
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: backend.header.initial || ""
-                    color: backend.header.ink || Theme.text
-                    font.family: Theme.sans
-                    font.weight: Theme.bold
-                    font.pixelSize: 28 * bar.u
-                }
+            on: bar.focused === "avatar"
+            Rectangle {
+                anchors.fill: parent
+                visible: !backend.header.art
+                radius: width / 2
+                color: Theme.raised2
+            }
+            Avatar {
+                objectName: "headerAvatar"
+                anchors.fill: parent
+                art: backend.header.art || ""
+            }
+            Text {
+                visible: !backend.header.art
+                objectName: "avatarInitial"
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: backend.header.initial || ""
+                color: backend.header.ink || Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.bold
+                font.pixelSize: 28 * bar.u
             }
         }
 
-        Item {
-            id: settingsSlot
-            visible: bar.buttons
-            width: settingsButton.width + (bar.activeButton === settingsButton ? caption.width + bar.labelGap : 0)
-            height: settingsButton.height
-            HeaderIcon {
-                id: settingsButton
-                objectName: "gear"
-                on: bar.focused === "gear"
-                path: Theme.icons.gear
-                Accessible.name: "Settings"
-            }
+        HeaderIcon {
+            id: settingsButton
+            objectName: "gear"
+            on: bar.focused === "gear"
+            path: Theme.icons.gear
+            Accessible.name: "Settings"
         }
-    }
-
-    Text {
-        id: caption
-        objectName: "tabCaption"
-        visible: bar.buttons && controls.visible
-        readonly property real slotLeft: bar.activeButton === libraryButton ? libraryButton.x
-                                         : controls.x + (bar.activeButton === playerButton ? playerSlot.x : settingsSlot.x)
-        x: slotLeft + bar.activeButton.width + bar.labelGap
-        anchors.verticalCenter: parent.verticalCenter
-        text: bar.activeButton === playerButton ? "Profile" : bar.activeButton === libraryButton ? "Library" : "Settings"
-        font.family: Theme.sans
-        font.weight: Theme.semibold
-        font.pixelSize: 26 * bar.u
-        color: Theme.text
     }
 
     component HeaderIcon: HeaderButton {
         required property string path
+        readonly property alias glyph: symbol
         id: button
         visible: bar.buttons
         Accessible.role: Accessible.Button
         Icon {
+            id: symbol
             anchors.centerIn: parent
             width: 80 * bar.u
             height: width
@@ -185,7 +152,7 @@ Item {
             item: btn
             selected: btn.on
             gain: 0.18
-            pulseGain: 6 * root.focusPulseAmount
+            pulseGain: btn.on ? 6 * root.focusPulseAmount : 0
         }
     }
 }
