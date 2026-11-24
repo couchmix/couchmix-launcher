@@ -168,10 +168,14 @@ Item {
         height: 64 * bar.u
         readonly property real inset: 20 * bar.u
         readonly property real iconInk: (avatar ? 44 : path === Theme.icons.all ? 27.7 : 34) * bar.u
-        readonly property real extraWidth: 2 * inset + iconInk + 12 * bar.u
+        // Center circular icons in the pill's rounded end.
+        readonly property real leadingInset: (avatar || path === Theme.icons.gear)
+                                             ? (height - iconInk) / 2 : inset
+        readonly property real extraWidth: leadingInset + inset + iconInk + 12 * bar.u
                                            + metrics.tightBoundingRect.width - 56 * bar.u
         width: 56 * bar.u + expansion * extraWidth
         TextMetrics { id: metrics; font: label.font; text: btn.title }
+        TextMetrics { id: capital; font: label.font; text: "H" }
 
         Rectangle {
             anchors.fill: parent
@@ -182,7 +186,7 @@ Item {
 
         Item {
             id: emblem
-            x: (btn.inset - (width - btn.iconInk) / 2) * btn.expansion
+            x: (btn.leadingInset - (width - btn.iconInk) / 2) * btn.expansion
             anchors.verticalCenter: parent.verticalCenter
             width: (56 - (btn.avatar ? 12 * btn.expansion : 0)) * bar.u
             height: width
@@ -202,7 +206,10 @@ Item {
                 sourceComponent: Item {
                     Avatar {
                         objectName: "headerAvatar"
-                        anchors.fill: parent
+                        // Keep one detailed raster as the badge changes size on focus.
+                        anchors.centerIn: parent
+                        width: 112 * bar.u
+                        scale: parent.width / width
                         art: backend.header.art || ""
                     }
                     Text {
@@ -225,11 +232,13 @@ Item {
             height: parent.height
             clip: true
             // Reveal the whole word once it fits, including on a mid-slide reversal.
-            opacity: Math.max(0, Math.min(1, (width - metrics.tightBoundingRect.width) / btn.inset))
+            readonly property real trailingSpace: width - metrics.tightBoundingRect.width
+            opacity: Math.max(0, Math.min(1, (trailingSpace - btn.inset / 2) / (btn.inset / 2)))
             Text {
                 id: label
                 x: -metrics.tightBoundingRect.x
-                anchors.verticalCenter: parent.verticalCenter
+                // Align the capitals with the icon. Descenders hang below the shared baseline.
+                y: Math.round((parent.height + capital.tightBoundingRect.height) / 2 - baselineOffset)
                 text: btn.title
                 color: Theme.focusText
                 font.family: Theme.sans

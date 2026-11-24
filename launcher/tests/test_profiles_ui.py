@@ -145,6 +145,53 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Start"]])
 
     # ── the menu, Add, Edit, Delete ──
+    def test_focused_nav_pill_alignment(self):
+        self.ready(ONE)
+        self.look("light")
+        self.tap("up")
+        baselines = []
+        for name in ("library", "avatar", "gear"):
+            if name != "library":
+                self.tap("right")
+            with self.subTest(name=name):
+                pill = self.item(name)
+                self.assertTrue(self.pump(lambda: pill.property("expansion") == 1))
+                frame = self.draw()
+                left, top, right, bottom = self.box(pill)
+                if name == "avatar":
+                    badge = self.box(self.item("headerAvatar"))
+                    for rim in (badge[0] - left, badge[1] - top, bottom - badge[3]):
+                        self.assertAlmostEqual(rim, 10, delta=1)
+                label, bounds = next((it, box) for it, box in self.drawn(pill)
+                                     if it.property("text") == pill.property("title"))
+                ink = label.property("color").lightness()
+
+                def is_ink(x, y):
+                    return abs(frame.pixelColor(x, y).lightness() - ink) <= 8
+
+                if name == "gear":
+                    # Read the teeth themselves, since the icon canvas includes transparent space.
+                    teeth = [(x, y) for x in range(round(left), round(bounds[0]) - 2)
+                             for y in range(round(top), round(bottom))
+                             if is_ink(x, y)]
+                    self.assertTrue(teeth)
+                    gx, gy = zip(*teeth)
+                    gaps = (min(gx) - left, min(gy) - top, bottom - max(gy) - 1)
+                    self.assertLessEqual(max(gaps) - min(gaps), 1)
+                baselines.append(bounds[1] + label.baselineOffset())
+                pixels = [(x, y) for x in range(round(bounds[0]), round(bounds[2]))
+                          for y in range(round(bounds[1]), round(bounds[3]))
+                          if is_ink(x, y)]
+                self.assertTrue(pixels)
+                xs = {x for x, y in pixels}
+                # The first glyph is a capital in all three labels. Measure its ink separately
+                # so a trailing y or g can't pull the rest of the word above the icon.
+                end = next(x for x in range(min(xs), max(xs) + 1) if x not in xs)
+                cap = [y for x, y in pixels if x < end]
+                self.assertAlmostEqual((min(cap) + max(cap) + 1) / 2, (top + bottom) / 2, delta=1.5)
+                self.assertAlmostEqual(right - max(xs) - 1, 20, delta=3)
+        self.assertLessEqual(max(baselines) - min(baselines), 0.01)
+
     def test_glass_follows_selected_pane_through_a_quick_reversal(self):
         self.ready()
         glass = self.item("mainPaneGlass")
