@@ -134,4 +134,59 @@ Fader {
         items: all.opts.items || []
         current: all.opts.focus || 0
     }
+
+    Row {
+        objectName: "allActions"
+        visible: !all.menuOpen && (backend.allGames.actions || []).length > 0
+        x: all.edge
+        y: parent.height - (48 + 56) * all.u
+        height: 56 * all.u
+        spacing: 16 * all.u
+
+        Repeater {
+            model: backend.allGames.actions || []
+            delegate: Rectangle {
+                required property var modelData
+                height: 48 * all.u
+                width: actionRow.implicitWidth + 32 * all.u
+                anchors.verticalCenter: parent.verticalCenter
+                radius: 24 * all.u
+                color: Theme.raised
+
+                Row {
+                    id: actionRow
+                    anchors.centerIn: parent
+                    spacing: 10 * all.u
+
+                    Rectangle {
+                        height: 30 * all.u
+                        width: Math.max(30 * all.u, glyphText.implicitWidth + 14 * all.u)
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: 15 * all.u
+                        color: Theme.ground
+                        Text {
+                            id: glyphText
+                            anchors.centerIn: parent
+                            textFormat: Text.PlainText
+                            text: modelData.glyph || ""
+                            color: Theme.accent
+                            font.family: Theme.sans
+                            font.weight: Theme.bold
+                            font.pixelSize: 20 * all.u
+                        }
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
+                        text: modelData.label || ""
+                        color: Theme.text
+                        font.family: Theme.sans
+                        font.weight: Theme.semibold
+                        font.pixelSize: 24 * all.u
+                    }
+                }
+            }
+        }
+    }
 }

@@ -80,6 +80,7 @@ import stat
 import tempfile
 import time
 
+from . import catalog_ui
 from . import covers
 from . import itch_ui
 from . import library_ui as lib
@@ -499,7 +500,8 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, itch_ui.ItchMixin):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens,
+              itch_ui.ItchMixin, catalog_ui.CatalogMixin):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -511,6 +513,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.clock = clock
         self.started = clock()
         self.init_itch()
+        self.init_catalog()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -724,6 +727,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.picker = None
         if self.screen == "devmode" and name != "devmode":
             self.devmode_left()  # a code on it goes with it
+        if self.screen == "landrop" and name != "landrop":
+            self.stop_lan_drop_server()
         if name != self.screen:
             if "wifipass" in (name, self.screen):
                 # The password keyboard: couchmix-input logs presses unnamed
@@ -882,6 +887,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
                    "add": self.press_add, "all": self.press_all,
                    "itch": self.press_itch, "itchauth": self.press_itchauth,
+                   "catalog": self.press_catalog, "landrop": self.press_landrop,
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
@@ -1225,6 +1231,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "itchauth" and self.itch_auth_state.get("state") in ("starting", "pending"):
             self.sup.send(cmd="itch_auth_cancel")
             self.itch_auth_state = {"state": "idle"}
+        if self.screen == "landrop":
+            self.stop_lan_drop_server()
         if self.screen == "pairing":
             self.pair_return = "home"
             self.close_pairing("home")
@@ -1308,6 +1316,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.open_all()
         if kind == "add":
             return self.open_add()
+        if kind == "catalog":
+            return self.open_catalog(back_to=self.screen)
+        if kind == "landrop":
+            return self.open_lan_drop(back_to=self.screen)
         if key == self.paused_key():
             return self.resume("tile")
         if kind == "cart":
@@ -1330,7 +1342,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def a_does(self, key):
         """What A does on a tile, for the hints."""
-        if key[0] in ("all", "add"):
+        if key[0] in ("all", "add", "catalog", "landrop"):
             return "Select"
         if key == self.paused_key():
             return "Resume"
@@ -1429,8 +1441,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         items = []
         if key[0] == "game":
             gid = key[1]
-            cmds = [c for _, c in lib.actions(self.game_rec(gid) or {"id": gid}, self.downloads.get(gid))]
+            rec = self.game_rec(gid) or {"id": gid}
+            cmds = [c for _, c in lib.actions(rec, self.downloads.get(gid))]
             items.append(("Game info", "info"))
+            if lib.state_of(rec, self.downloads.get(gid)) == "needs_data":
+                items.append(("Drop game files", "lan_drop_data"))
             if "cancel_download" in cmds:
                 items.append(("Cancel download", "cancel_download"))
             elif "download" in cmds:
@@ -1491,6 +1506,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.close_suspended("options")
             elif cmd == "info":
                 self.open_game(key[1])
+            elif cmd == "lan_drop_data":
+                self.open_lan_drop(back_to=o["on"], target_game_id=key[1])
             elif cmd == "download":
                 self.download(key[1])
             elif cmd == "cancel_download":
@@ -1542,6 +1559,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.choose(items[i][0])
         elif action == "y" and self.has_library:
             return self.open_itch_browse(back_to="all")
+        elif action == "x" and self.has_library:
+            return self.open_catalog(back_to="all")
+        elif action == "rb" and self.has_library:
+            return self.open_lan_drop(back_to="all")
         elif action == "start":
             return self.open_options(items[i][0], "all")
         if j != i:
@@ -1570,7 +1591,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def refresh_details(self):
         self.sup.send(cmd="storage")
-        if self.page and not (self.page_rec and self.page_rec.get("state") == "itch_preview"):
+        if self.page and not (self.page_rec and self.page_rec.get("state") in ("itch_preview", "catalog_preview")):
             self.send_game_cmd("game", self.page)
 
     def send_game_cmd(self, cmd, gid):
@@ -1609,6 +1630,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page_rec = None
         self.itch_preview = None
         self.itch_preview_loading = False
+        self.catalog_preview = None
+        self.catalog_preview_loading = False
+        self.catalog_adding = False
         self.close_itch_modal()
         self.confirm = None  # a question about this game has no answer now
         self.set_screen(self.page_from)
@@ -1626,6 +1650,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         Close game is in its Options menu. While it closes, nothing."""
         gid = self.page
         rec = self.page_rec or {}
+        if rec.get("state") == "catalog_preview" and self.catalog_preview:
+            return [] if self.catalog_adding else [("Download", "catalog_download")]
         if rec.get("state") == "itch_preview" and self.itch_preview:
             p = self.itch_preview
             acts = []
@@ -1647,6 +1673,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 acts.append(("Deny network", "deny_network"))
             return acts
         acts = [a for a in lib.actions(rec, self.downloads.get(gid)) if a[1] != "back"]
+        if lib.state_of(rec, self.downloads.get(gid)) == "needs_data":
+            acts.insert(0, ("Drop game files", "lan_drop_data"))
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
         if src.get("kind") == "itch":
             if rec.get("update_available") and rec.get("state") == "installed":
@@ -1732,6 +1760,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sup.send(cmd="itch_check_updates", id=gid)
         elif cmd == "update_game" and gid:
             self.sup.send(cmd="update_game", id=gid)
+        elif cmd == "catalog_download" and self.catalog_preview:
+            self.start_catalog_add()
+        elif cmd == "lan_drop_data" and gid:
+            self.open_lan_drop(back_to="game", target_game_id=gid)
 
     def ask_confirm(self, cmd, gid):
         """Delete, Clear save data or Discard download asks first; Discard
@@ -3070,6 +3102,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.confirm = None
             self.say(NOT_ANSWERING)
         self.downloads.clear()
+        self.on_catalog_sup_down()
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -3122,6 +3155,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.close_order("game")
             elif self.screen == "padtest":
                 self.close_padtest("game")
+            elif self.screen == "landrop":
+                self.stop_lan_drop_server()
+                self.set_screen("home")
             self.picker = None
         if self.cancelling and state != "launching" and (event or state != old):
             # The cancelled launch is gone (or it got its first frame first,
@@ -3162,6 +3198,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_sup(self, msg):
         if self.on_itch_sup(msg):
+            return
+        if self.on_catalog_sup(msg):
             return
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
@@ -3329,7 +3367,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         asked = self.replied("game")
         rec = msg.get("game") if isinstance(msg.get("game"), dict) else msg
         if not msg.get("ok"):
-            if self.page_rec and self.page_rec.get("state") == "itch_preview":
+            if self.page_rec and self.page_rec.get("state") in ("itch_preview", "catalog_preview"):
                 return
             gone = asked or msg.get("id")
             if self.page and gone == self.page and self.screen == "game":
@@ -3347,7 +3385,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if g.get("id") == gid:
                 self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size",
                                                              "network", "endpoints", "network_policy_hash",
-                                                             "network_grant_hash") if k in rec}}
+                                                             "network_grant_hash", "byod_missing",
+                                                             "byod_instructions") if k in rec}}
 
     def on_add(self, msg):
         pending, self.add_pending = self.add_pending, None
@@ -3430,12 +3469,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  error=err.get("kind"))
         if st in ("failed", "interrupted") and self.page == gid and self.screen == "game":
             self.log("error_shown", id=gid, error=err.get("kind") or st)
-        if st in ("installed", "failed", "cancelled", "interrupted"):
+        if st in ("installed", "needs_data", "failed", "cancelled", "interrupted"):
             self.refresh_library()
             if not (self.screen == "game" and self.page == gid):
                 name = self.name_of(gid)
                 if st == "installed":
                     self.say(f"{name} is ready to play.")
+                elif st == "needs_data":
+                    self.say(f"{name} needs game files.")
                 elif err.get("kind") == "no_space":
                     self.say(f"{name} didn't download: there isn't enough free space.")
                 elif st != "cancelled":
@@ -3483,12 +3524,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 t.update(badge="Not installed", brief="Download", tone="muted", icon="busy")
             elif st == "failed":
                 t.update(badge="Download failed", brief="Failed", tone="coral", icon="bad")
+            elif st == "needs_data":
+                t.update(badge="Needs game files", brief="Needs files", tone="sky", icon="busy")
             elif st == "unplayable":
                 t.update(badge="Can't be played", brief="Can't play", tone="coral", icon="bad")
         elif key[0] == "cart":
             t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1]))
         elif key[0] == "all":
             t.update(name="All games")
+        elif key[0] == "catalog":
+            t.update(name="Discover Catalogs")
+        elif key[0] == "landrop":
+            t.update(name="Drop from Phone / PC")
         else:
             t.update(name="Add a game")
         if key == self.paused_key():
@@ -3516,11 +3563,22 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"focus": focus, "bar": self.bar or "",
                 "ring": not self.bar and not (self.opts and self.opts["on"] == "home")}
 
+    def all_actions(self):
+        if not self.has_library:
+            return []
+        rb = {"playstation": "R1", "nintendo": "R"}.get(self.pad_layout(), "RB")
+        return [
+            {"id": "catalog", "label": "Discover Catalogs", "glyph": self.glyph("X")},
+            {"id": "landrop", "label": "Drop from Phone / PC", "glyph": rb},
+            {"id": "itch", "label": "Browse itch.io", "glyph": self.glyph("Y")},
+        ]
+
     def all_view(self):
         if self.screen != "all":
-            return {"focus": self.all_index(), "row": self.all_row, "ring": False}
+            return {"focus": self.all_index(), "row": self.all_row, "ring": False, "actions": []}
         return {"focus": self.all_index(), "row": self.all_first_row(),
-                "ring": not (self.opts and self.opts["on"] == "all")}
+                "ring": not (self.opts and self.opts["on"] == "all"),
+                "actions": self.all_actions()}
 
     def options_view(self):
         """The Options menu, beside its tile: {on: "home" | "all", index:
@@ -3631,6 +3689,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if ("game", self.page) == self.paused_key():
             return {"tone": "accent", "status": "Suspended.", "icon": "pause",
                     "detail": "", "progress": -2.0}
+        if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "catalog_preview" and self.catalog_preview:
+            p = self.catalog_preview
+            badge = itch_ui.runtime_badge(p)
+            src_name = catalog_ui.CATALOG_TAB_LABELS.get(p.get("catalog") or "", "Catalog")
+            if self.catalog_adding:
+                return {"tone": "busy", "status": "Adding to library...", "icon": "busy",
+                        "detail": f"From {src_name}", "progress": -1.0}
+            if p.get("needs_data") or p.get("ready_to_run") is False:
+                return {"tone": "busy",
+                        "status": f"BYOD Data Required ({badge})." if badge else "BYOD Data Required.",
+                        "icon": "", "detail": "Install the port, then drop your game files.", "progress": -2.0}
+            return {"tone": "ok",
+                    "status": f"Ready to run ({badge})." if badge else "Ready to run.",
+                    "icon": "", "detail": f"From {src_name}", "progress": -2.0}
         if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "itch_preview" and self.itch_preview:
             p = self.itch_preview
             if self.itch_preview_loading:
@@ -3645,7 +3717,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {"tone": "ok", "status": f"Ready to download ({badge})." if badge else "Ready to download.",
                     "icon": "", "detail": "From itch.io", "progress": -2.0}
         rec, dl = self.page_rec or {"id": self.page}, self.downloads.get(self.page)
-        if self.page in self.blocked and lib.state_of(rec, dl) == "installed":
+        st = lib.state_of(rec, dl)
+        if st == "needs_data":
+            raw_missing = rec.get("byod_missing")
+            missing = [str(x) for x in raw_missing if isinstance(x, str) and x] if isinstance(raw_missing, list) else []
+            detail = string(rec.get("byod_instructions")) or (
+                f"Missing: {', '.join(missing[:4])}" if missing else "Drop the required game files to play.")
+            return {"tone": "busy", "status": "Needs game files", "icon": "busy",
+                    "detail": safe(detail, 300), "progress": -2.0}
+        if self.page in self.blocked and st == "installed":
             return {"tone": "bad", "status": "It kept failing, so it was blocked. Play anyway tries again.",
                     "icon": "bad", "detail": "", "progress": -2.0}
         tone, sentence, detail, frac = lib.status(rec, dl)
@@ -3665,8 +3745,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # How long it's been played and when (milestone 016): nothing for a
         # game never played.
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        facts = [("Source", "itch.io" if src.get("kind") == "itch" else None),
-                 ("Runtime", itch_ui.runtime_badge(rec) if src.get("kind") == "itch" or rec.get("adapter") else None),
+        src_name = catalog_ui.source_label(rec)
+        rt_val = rec.get("runtime")
+        show_rt = bool(src_name or string(rec.get("adapter"))
+                       or (isinstance(rt_val, str) and rt_val not in ("", "couchmix-1")))
+        facts = [("Source", src_name),
+                 ("Runtime", itch_ui.runtime_badge(rec) if show_rt else None),
                  ("Creator", rec.get("creator")),
                  ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
@@ -3676,10 +3760,33 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             facts.append(("Network use", lib.network_use_text(rec)))
         facts += [("Save data", lib.save_fact(rec)), ("Address", rec.get("url") or rec.get("normalized_url"))]
         acts = self.page_actions()
+        page_notes = [safe(n, 300) for n in lib.notes(rec)]
+        st = lib.state_of(rec, dl)
+        if st == "catalog_preview":
+            desc = string(rec.get("description"))
+            if desc:
+                page_notes.append(safe(desc, 300))
+            if rec.get("needs_data") or rec.get("ready_to_run") is False:
+                page_notes.append("BYOD Data Required: drop your own game files after installing.")
+                instr = string(rec.get("byod_instructions"))
+                if instr:
+                    page_notes.append(safe(instr, 300))
+                raw_req = rec.get("required_files")
+                req = [str(x) for x in raw_req if isinstance(x, str) and x] if isinstance(raw_req, list) else []
+                if req:
+                    page_notes.append(safe("Required files: " + ", ".join(req[:6]), 300))
+        elif st == "needs_data":
+            raw_missing = rec.get("byod_missing") if isinstance(rec.get("byod_missing"), list) else rec.get("required_files")
+            missing = [str(x) for x in raw_missing if isinstance(x, str) and x] if isinstance(raw_missing, list) else []
+            if missing:
+                page_notes.append(safe("Required files: " + ", ".join(missing[:6]), 300))
+            instr = string(rec.get("byod_instructions"))
+            if instr:
+                page_notes.append(safe(instr, 300))
         return {
             "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
-            "notes": [safe(n, 300) for n in lib.notes(rec)],
+            "notes": page_notes,
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
         }
 
@@ -3909,6 +4016,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if self.itch_tab == "library" and not self.itch_acct.get("linked"):
                 return [("B", "Back"), ("LB/RB", "Switch tab"), ("A", "Link itch.io")]
             return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Refresh"), ("A", "View")]
+        if self.screen == "catalog":
+            return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Refresh"), ("A", "View")]
+        if self.screen == "landrop":
+            if self.landrop_state.get("error") and not self.landrop_state.get("active"):
+                return [("B", "Back"), ("A", "Try again")]
+            return [("B", "Back"), ("X", "Refresh")]
         if self.screen == "home":
             if self.bar:
                 menu = self.bar != "avatar" or self.current() is not None

@@ -24,9 +24,15 @@ RUNTIME_LABELS = {
     "libretro-gba": "GBA",
     "libretro-nes": "NES",
     "libretro-snes": "SNES",
+    "libretro-genesis": "Genesis",
+    "libretro-arcade": "Arcade",
     "tic80": "TIC-80",
     "love": "LÖVE",
     "web-html5": "HTML5",
+    "godot-3": "Godot 3",
+    "godot-4": "Godot 4",
+    "ruffle-swf": "Flash",
+    "portmaster": "PortMaster",
 }
 
 
@@ -40,13 +46,19 @@ def runtime_badge(rec):
     if isinstance(rt, str):
         if rt == "couchmix-1":
             return "Cartridge"
-        return {
+        label = {
             "couchmix-libretro": "Homebrew",
             "couchmix-tic80": "TIC-80",
             "couchmix-love": "LÖVE",
             "couchmix-web": "HTML5",
+            "couchmix-godot": "Godot",
+            "couchmix-ruffle": "Flash",
+            "couchmix-portmaster": "PortMaster",
         }.get(rt)
-    return rec.get("runtime_label") or None
+        if label:
+            return label
+    rl = rec.get("runtime_label")
+    return rl if isinstance(rl, str) and rl else None
 
 
 def safe_qr(url):

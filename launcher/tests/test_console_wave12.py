@@ -1,0 +1,351 @@
+"""Unit tests for Milestone 023 (Wave 1 + Wave 2) launcher UI:
+Catalog Browser, QR LAN Drop, PortMaster BYOD needs_data flow, and new runtime badges.
+"""
+
+import json
+import os
+import sys
+import unittest
+
+LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if LAUNCHER not in sys.path:
+    sys.path.insert(0, LAUNCHER)
+
+from couchmix_launcher import backend as launcher_backend  # noqa: E402
+from couchmix_launcher import catalog_ui  # noqa: E402
+from couchmix_launcher import itch_ui  # noqa: E402
+from couchmix_launcher.console import Console  # noqa: E402
+
+
+class FakeSock:
+    def __init__(self, up=True):
+        self.up = up
+        self.sent = []
+
+    def send(self, **msg):
+        if not self.up:
+            return False
+        self.sent.append(msg)
+        return True
+
+    def cmds(self):
+        return [m.get("cmd") for m in self.sent]
+
+    def last(self, cmd=None):
+        items = [m for m in self.sent if cmd is None or m.get("cmd") == cmd]
+        return items[-1] if items else None
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 100.0
+        self.timers = []
+
+    def __call__(self):
+        return self.now
+
+    def timer(self, delay, fn):
+        self.timers.append((self.now + delay, fn))
+
+
+class RuntimeBadgeTests(unittest.TestCase):
+    def test_wave12_adapter_badges_and_runtime_fallbacks(self):
+        cases = [
+            ({"adapter": "libretro-genesis", "runtime": "couchmix-libretro"}, "Genesis"),
+            ({"adapter": "libretro-arcade", "runtime": "couchmix-libretro"}, "Arcade"),
+            ({"adapter": "godot-3", "runtime": "couchmix-godot"}, "Godot 3"),
+            ({"adapter": "godot-4", "runtime": "couchmix-godot"}, "Godot 4"),
+            ({"adapter": "ruffle-swf", "runtime": "couchmix-ruffle"}, "Flash"),
+            ({"adapter": "portmaster", "runtime": "couchmix-portmaster"}, "PortMaster"),
+            ({"runtime": "couchmix-godot"}, "Godot"),
+            ({"runtime": "couchmix-ruffle"}, "Flash"),
+            ({"runtime": "couchmix-portmaster"}, "PortMaster"),
+            ({"runtime": "couchmix-1"}, "Cartridge"),
+            ({"runtime": "custom-unknown", "runtime_label": "Custom"}, "Custom"),
+        ]
+        for rec, expected in cases:
+            with self.subTest(rec=rec):
+                self.assertEqual(itch_ui.runtime_badge(rec), expected)
+
+    def test_source_attribution_labels(self):
+        self.assertEqual(catalog_ui.source_label({"source": {"kind": "itch"}}), "itch.io")
+        self.assertEqual(catalog_ui.source_label({"source": {"kind": "portmaster"}}), "PortMaster")
+        self.assertEqual(catalog_ui.source_label({"source": {"kind": "homebrew_hub"}}), "Homebrew Hub")
+        self.assertEqual(catalog_ui.source_label({"source": {"kind": "tic80_surf"}}), "TIC-80 Surf")
+        self.assertEqual(catalog_ui.source_label({"source": {"kind": "lan_drop"}}), "Local Drop")
+        self.assertIsNone(catalog_ui.source_label({}))
+
+
+class ConsoleWave12Tests(unittest.TestCase):
+    def make_console(self, games=None):
+        sup, inp, bt = FakeSock(), FakeSock(), FakeSock()
+        clock = FakeClock()
+        logs = []
+        c = Console(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock)
+        c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": list(games or [])})
+        c.on_sup({"reply_to": "profiles", "ok": True, "active": "default",
+                  "profiles": [{"id": "default", "name": "Chris", "avatar": 0}]})
+        sup.sent.clear()
+        return c, sup, clock
+
+    def test_all_games_action_shortcuts_and_labels(self):
+        c, sup, _ = self.make_console()
+        c.open_all()
+        av = c.all_view()
+        labels = [a["label"] for a in av["actions"]]
+        self.assertEqual(labels, ["Discover Catalogs", "Drop from Phone / PC", "Browse itch.io"])
+
+        # X opens CatalogBrowse, B returns to AllGames
+        c.press("x", "pad")
+        self.assertEqual(c.screen, "catalog")
+        self.assertEqual(sup.last("catalog_list")["catalog"], "portmaster")
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "all")
+
+        # RB opens LanDrop, B stops server and returns to AllGames
+        sup.sent.clear()
+        c.press("rb", "pad")
+        self.assertEqual(c.screen, "landrop")
+        self.assertEqual(sup.last("lan_drop_start"), {"cmd": "lan_drop_start", "target_game_id": None})
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "all")
+        self.assertEqual(sup.last("lan_drop_stop"), {"cmd": "lan_drop_stop"})
+
+    def test_catalog_browse_tabs_preview_and_install(self):
+        c, sup, _ = self.make_console()
+        c.open_catalog(back_to="all")
+        self.assertEqual(c.screen, "catalog")
+        self.assertEqual(c.catalog_view()["tab"], "portmaster")
+        self.assertTrue(c.catalog_view()["loading"])
+        self.assertEqual(sup.last("catalog_list"), {
+            "cmd": "catalog_list", "catalog": "portmaster", "force": False, "category": None,
+        })
+
+        # Populate PortMaster tab (1 freeware ready-to-run, 1 BYOD)
+        pm_games = [
+            {
+                "catalog": "portmaster", "item_id": "hydracastlelabyrinth", "id": "pm00112233445566",
+                "title": "Hydra Castle Labyrinth", "creator": "Buster",
+                "description": "Classic action-adventure platformer.",
+                "page_url": "https://portmaster.games/detail.html?name=hydracastlelabyrinth",
+                "download_url": "https://example.invalid/hcl.zip",
+                "runtime": "couchmix-portmaster", "adapter": "portmaster", "runtime_label": "PortMaster",
+                "players": 1, "ready_to_run": True, "needs_data": False,
+            },
+            {
+                "catalog": "portmaster", "item_id": "celeste", "id": "pm99887766554433",
+                "title": "Celeste", "creator": "EXOK",
+                "description": "Climb Celeste Mountain.",
+                "page_url": "https://portmaster.games/detail.html?name=celeste",
+                "download_url": "https://example.invalid/celeste.zip",
+                "runtime": "couchmix-portmaster", "adapter": "portmaster", "runtime_label": "PortMaster",
+                "players": 1, "ready_to_run": False, "needs_data": True,
+                "byod_instructions": "Copy your Linux/Itch Celeste game files.",
+                "required_files": ["Celeste.exe", "Content/"],
+            },
+        ]
+        c.on_sup({"reply_to": "catalog_list", "ok": True, "catalog": "portmaster", "games": pm_games})
+        cv = c.catalog_view()
+        self.assertFalse(cv["loading"])
+        self.assertEqual(len(cv["games"]), 2)
+        self.assertEqual(cv["games"][0]["badge"], "PortMaster")
+        self.assertEqual(cv["games"][1]["badge"], "BYOD")
+        self.assertTrue(cv["games"][1]["needs_data"])
+
+        # Switch tab: portmaster -> homebrew_hub -> tic80_surf -> portmaster
+        c.press("rb", "pad")
+        self.assertEqual(c.catalog_view()["tab"], "homebrew_hub")
+        self.assertEqual(sup.last("catalog_list")["catalog"], "homebrew_hub")
+        hh_games = [{
+            "catalog": "homebrew_hub", "item_id": "deadeus", "id": "hh00112233445566",
+            "title": "Deadeus", "creator": "IZMA",
+            "description": "Horror adventure for Game Boy.",
+            "page_url": "https://hh.gbdev.io/game/deadeus",
+            "download_url": "https://hh.gbdev.io/game/deadeus/deadeus.gb",
+            "runtime": "couchmix-libretro", "adapter": "libretro-gb", "runtime_label": "GB",
+            "ready_to_run": True, "needs_data": False,
+        }]
+        c.on_sup({"reply_to": "catalog_list", "ok": True, "catalog": "homebrew_hub", "games": hh_games})
+        self.assertEqual(c.catalog_view()["games"][0]["badge"], "GB")
+
+        c.press("rb", "pad")
+        self.assertEqual(c.catalog_view()["tab"], "tic80_surf")
+        self.assertEqual(sup.last("catalog_list")["catalog"], "tic80_surf")
+        tic_games = [{
+            "catalog": "tic80_surf", "item_id": "cart-42", "id": "tc00112233445566",
+            "title": "Tiny Racer", "creator": "PixelWiz",
+            "description": "Retro micro racer.",
+            "page_url": "https://tic80.com/play?cart=42",
+            "download_url": "https://tic80.com/cart/42/cart.tic",
+            "runtime": "couchmix-tic80", "adapter": "tic80", "runtime_label": "TIC-80",
+            "ready_to_run": True, "needs_data": False,
+        }]
+        c.on_sup({"reply_to": "catalog_list", "ok": True, "catalog": "tic80_surf", "games": tic_games})
+        self.assertEqual(c.catalog_view()["games"][0]["badge"], "TIC-80")
+
+        # Up onto tab bar -> Left switches back to homebrew_hub -> Down back to grid
+        c.press("up", "pad")
+        self.assertTrue(c.catalog_view()["tabs_focused"])
+        c.press("left", "pad")
+        self.assertEqual(c.catalog_view()["tab"], "homebrew_hub")
+        c.press("down", "pad")
+        self.assertFalse(c.catalog_view()["tabs_focused"])
+
+        # Preview Homebrew Hub game on GamePage
+        c.press("confirm", "pad")
+        self.assertEqual(c.screen, "game")
+        self.assertEqual(sup.last("catalog_game_info"), {
+            "cmd": "catalog_game_info", "catalog": "homebrew_hub", "item_id": "deadeus",
+        })
+        c.on_sup({"reply_to": "catalog_game_info", "ok": True, "game": hh_games[0]})
+        pv = c.page_view()
+        ps = c.page_status_view()
+        self.assertEqual(pv["name"], "Deadeus")
+        self.assertIn({"label": "Source", "value": "Homebrew Hub"}, pv["facts"])
+        self.assertIn({"label": "Runtime", "value": "GB"}, pv["facts"])
+        self.assertIn("Horror adventure for Game Boy.", pv["notes"])
+        self.assertEqual(pv["actions"], ["Download"])
+        self.assertEqual(ps["status"], "Ready to run (GB).")
+
+        # Background library_changed / stale no_such_game must not dismiss catalog_preview
+        sup.sent.clear()
+        c.on_sup({"event": "library_changed"})
+        self.assertIsNone(sup.last("game"))
+        c.on_sup({"reply_to": "game", "ok": False, "error": "no_such_game", "id": "hh00112233445566"})
+        self.assertEqual(c.screen, "game")
+
+        # Press A on Download -> sends catalog_add
+        c.press("confirm", "pad")
+        add_cmd = sup.last("catalog_add")
+        self.assertIsNotNone(add_cmd)
+        self.assertEqual(add_cmd["catalog"], "homebrew_hub")
+        self.assertEqual(add_cmd["item_id"], "deadeus")
+
+        # Supervisor accepts catalog_add and starts download
+        c.on_sup({"reply_to": "catalog_add", "ok": True, "id": "hh00112233445566",
+                  "started": True, "duplicate": False, "needs_data": False})
+        self.assertIsNone(c.catalog_preview)
+        self.assertEqual(sup.last("game"), {"cmd": "game", "id": "hh00112233445566"})
+
+    def test_lan_drop_qr_events_and_cleanup(self):
+        c, sup, _ = self.make_console()
+        c.open_lan_drop(back_to="all")
+        self.assertEqual(c.screen, "landrop")
+        self.assertTrue(c.landrop_view()["starting"])
+        self.assertEqual(sup.last("lan_drop_start"), {"cmd": "lan_drop_start", "target_game_id": None})
+
+        # Server starts and returns URL
+        url = "http://192.168.1.42:49152/drop/abc123tokenXYZ"
+        c.on_sup({
+            "reply_to": "lan_drop_start", "ok": True, "active": True,
+            "url": url, "token_hint": "abc1", "port": 49152,
+            "target_game_id": None, "target_name": "", "required_files": [],
+            "byod_instructions": "", "drops": [],
+        })
+        lv = c.landrop_view()
+        self.assertTrue(lv["active"])
+        self.assertEqual(lv["url"], url)
+        self.assertGreaterEqual(lv["qr"]["size"], 21)
+        self.assertEqual(lv["drops"], [])
+        json.dumps(lv)
+
+        # Broadcast event arrives with a dropped Genesis ROM and Godot 4 PCK
+        sup.sent.clear()
+        c.on_sup({
+            "event": "lan_drop", "active": True, "url": url,
+            "target_game_id": None, "target_name": "", "required_files": [],
+            "byod_instructions": "",
+            "drops": [
+                {"id": "ld1", "filename": "sonic.md", "title": "Sonic",
+                 "runtime": "couchmix-libretro", "adapter": "libretro-genesis", "status": "installed"},
+                {"id": "ld2", "filename": "demo.pck", "title": "Godot Demo",
+                 "runtime": "couchmix-godot", "adapter": "godot-4", "status": "installed"},
+            ],
+        })
+        lv = c.landrop_view()
+        self.assertEqual(len(lv["drops"]), 2)
+        self.assertEqual(lv["drops"][0]["badge"], "Genesis")
+        self.assertEqual(lv["drops"][0]["tone"], "ok")
+        self.assertEqual(lv["drops"][1]["badge"], "Godot 4")
+        self.assertIn("library", sup.cmds())
+
+        # Leaving via Home stops LAN Drop server
+        sup.sent.clear()
+        c.press("home", "pad")
+        self.assertEqual(c.screen, "home")
+        self.assertEqual(sup.last("lan_drop_stop"), {"cmd": "lan_drop_stop"})
+        self.assertEqual(c.landrop_view(), {})
+
+    def test_portmaster_needs_data_to_targeted_landrop_to_installed(self):
+        gid = "pm99887766554433"
+        byod_rec = {
+            "id": gid, "name": "Celeste", "state": "needs_data",
+            "runtime": "couchmix-portmaster", "adapter": "portmaster",
+            "byod_missing": ["Celeste.exe", "Content/"],
+            "byod_instructions": "Drop Celeste.exe and Content/ from your Linux/Itch copy.",
+            "source": {
+                "kind": "portmaster", "slug": "celeste",
+                "ready_to_run": False, "required_files": ["Celeste.exe", "Content/"],
+                "byod_instructions": "Drop Celeste.exe and Content/ from your Linux/Itch copy.",
+            },
+        }
+        c, sup, _ = self.make_console(games=[byod_rec])
+
+        # Home tile shows friendly badge and pressing A opens GamePage
+        tile = c.row_tiles()[0]
+        self.assertEqual(tile["badge"], "Needs game files")
+        c.press("confirm", "pad")
+        self.assertEqual((c.screen, c.page), ("game", gid))
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(byod_rec)})
+
+        pv = c.page_view()
+        ps = c.page_status_view()
+        self.assertEqual(ps["status"], "Needs game files")
+        self.assertEqual(pv["actions"][0], "Drop game files")
+        self.assertIn({"label": "Source", "value": "PortMaster"}, pv["facts"])
+        self.assertIn({"label": "Runtime", "value": "PortMaster"}, pv["facts"])
+        self.assertTrue(any("Celeste.exe" in n for n in pv["notes"]))
+
+        # Pressing A on "Drop game files" opens targeted LanDrop
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(c.screen, "landrop")
+        self.assertEqual(sup.last("lan_drop_start"), {"cmd": "lan_drop_start", "target_game_id": gid})
+        self.assertEqual(c.landrop_view()["target_name"], "Celeste")
+        self.assertEqual(c.landrop_view()["required_files"], ["Celeste.exe", "Content/"])
+
+        c.on_sup({
+            "reply_to": "lan_drop_start", "ok": True, "active": True,
+            "url": "http://192.168.1.42:50000/drop/byodtoken", "port": 50000,
+            "target_game_id": gid, "target_name": "Celeste",
+            "required_files": ["Celeste.exe", "Content/"],
+            "byod_instructions": byod_rec["byod_instructions"],
+            "drops": [],
+        })
+        self.assertGreaterEqual(c.landrop_view()["qr"]["size"], 21)
+
+        # User uploads assets; closing LanDrop stops server, returns to GamePage, and refreshes
+        sup.sent.clear()
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "game")
+        self.assertEqual(sup.last("lan_drop_stop"), {"cmd": "lan_drop_stop"})
+        self.assertEqual(sup.last("game"), {"cmd": "game", "id": gid})
+
+        # Supervisor reports installed state -> GamePage updates to Ready to play + Play action
+        installed_rec = {**byod_rec, "state": "installed", "byod_missing": []}
+        c.on_sup({"reply_to": "game", "ok": True, "game": installed_rec})
+        self.assertEqual(c.page_status_view()["status"], "Ready to play.")
+        self.assertEqual(c.page_view()["actions"][0], "Play")
+
+    def test_backend_exposes_catalog_and_landrop_views(self):
+        self.assertIn("catalog", launcher_backend.Backend.VIEWS)
+        self.assertIn("landrop", launcher_backend.Backend.VIEWS)
+        self.assertTrue(hasattr(launcher_backend.Backend, "catalog"))
+        self.assertTrue(hasattr(launcher_backend.Backend, "catalogChanged"))
+        self.assertTrue(hasattr(launcher_backend.Backend, "landrop"))
+        self.assertTrue(hasattr(launcher_backend.Backend, "landropChanged"))
+
+
+if __name__ == "__main__":
+    unittest.main()
