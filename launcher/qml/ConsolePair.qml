@@ -81,9 +81,7 @@ Fader {
                     width: parent.width
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: (pair.info.psn_account_id || "") !== ""
-                          ? ("PSN Account ID: " + pair.info.psn_account_id)
-                          : "Press Y to toggle PS5 / PS4 · LB/RB to switch discovered consoles"
+                    text: "Press Y to toggle PIN / PSN Account ID · LB/RB to switch discovered consoles"
                     color: Theme.muted
                     font.family: Theme.sans
                     font.weight: Theme.medium
@@ -131,6 +129,18 @@ Fader {
         }
 
         Text {
+            objectName: "pairPsnHint"
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: (pair.info.psn_hint || "Paste or type your Base64 PSN Account ID") + " before pairing."
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.medium
+            font.pixelSize: 22 * pair.u
+        }
+
+        Text {
             objectName: "pairStatus"
             visible: pair.info.pairing === true || (pair.info.error || "") !== ""
             width: parent.width
@@ -144,21 +154,90 @@ Fader {
         }
     }
 
-    // Right side: 8-digit PIN display + 4x3 numeric keypad + Pair console button
+    // Right side: PSN Account ID field + 8-digit PIN display + 4x3 numeric keypad + Pair console button
     Column {
         id: rightCol
         x: pair.edge + 840 * pair.u
         y: 236 * pair.u
         width: pair.width - x - pair.edge
-        spacing: 20 * pair.u
+        spacing: 16 * pair.u
+
+        Ringed {
+            id: psnField
+            objectName: "pairPsnField"
+            width: parent.width
+            height: 102 * pair.u
+            focused: pair.info.edit_field === "psn_account_id" && !root.modalOpen && pair.info.pairing !== true
+            fill: focused ? Theme.focusTint : Theme.raised
+
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: "transparent"
+                border.width: 2 * pair.u
+                border.color: psnField.focused ? Theme.ring
+                              : ((pair.info.error || "") !== "" && (pair.info.psn_account_id || "") === ""
+                                 ? Theme.coral
+                                 : (pair.info.psn_ready === true ? Theme.accent : Theme.raised2))
+            }
+
+            Column {
+                anchors.fill: parent
+                anchors.leftMargin: 20 * pair.u
+                anchors.rightMargin: 20 * pair.u
+                anchors.topMargin: 12 * pair.u
+                anchors.bottomMargin: 12 * pair.u
+                spacing: 6 * pair.u
+
+                Row {
+                    width: parent.width
+                    spacing: 10 * pair.u
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "PSN ACCOUNT ID"
+                        color: psnField.focused ? Theme.focusDetail : Theme.muted
+                        font.family: Theme.sans
+                        font.weight: Theme.bold
+                        font.pixelSize: 18 * pair.u
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: psnField.focused ? "· Active (Y for PIN)" : "· Press Y or ↑ to edit"
+                        color: psnField.focused ? Theme.focusText : Theme.muted
+                        font.family: Theme.sans
+                        font.weight: Theme.medium
+                        font.pixelSize: 18 * pair.u
+                    }
+                }
+
+                Text {
+                    objectName: "pairPsnAccountId"
+                    width: parent.width
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: (pair.info.psn_account_id || "") !== ""
+                          ? pair.info.psn_account_id
+                          : (pair.info.psn_hint || "Paste or type your Base64 PSN Account ID")
+                    color: (pair.info.psn_account_id || "") !== ""
+                           ? psnField.labelColor
+                           : (psnField.focused ? Theme.focusDetail : Theme.muted)
+                    font.family: Theme.sans
+                    font.weight: (pair.info.psn_account_id || "") !== "" ? Theme.bold : Theme.medium
+                    font.pixelSize: 25 * pair.u
+                }
+            }
+        }
 
         Rectangle {
             width: parent.width
-            height: 88 * pair.u
+            height: 82 * pair.u
             radius: 18 * pair.u
             color: Theme.raised
             border.width: 2 * pair.u
-            border.color: pair.info.pin_ready === true ? Theme.accent : Theme.raised2
+            border.color: pair.info.pin_ready === true ? Theme.accent
+                          : ((pair.info.edit_field || "pin") === "pin" ? Theme.ring : Theme.raised2)
 
             Text {
                 objectName: "pairPinDisplay"
@@ -168,7 +247,7 @@ Fader {
                 color: Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.bold
-                font.pixelSize: 42 * pair.u
+                font.pixelSize: 40 * pair.u
                 font.letterSpacing: 4 * pair.u
             }
         }
@@ -179,7 +258,7 @@ Fader {
             width: parent.width
             columns: 3
             columnSpacing: 14 * pair.u
-            rowSpacing: 14 * pair.u
+            rowSpacing: 12 * pair.u
             readonly property real keyW: (width - 2 * columnSpacing) / 3
 
             Repeater {
@@ -187,7 +266,7 @@ Fader {
                 delegate: Ringed {
                     required property var modelData
                     width: keypadGrid.keyW
-                    height: 76 * pair.u
+                    height: 70 * pair.u
                     focused: modelData.focused === true && !root.modalOpen && pair.info.pairing !== true
                     fill: focused ? Theme.focusTint : Theme.raised
                     Text {
@@ -206,14 +285,14 @@ Fader {
         Ringed {
             objectName: "pairSubmitButton"
             width: parent.width
-            height: 82 * pair.u
+            height: 76 * pair.u
             focused: pair.info.pair_focused === true && !root.modalOpen && pair.info.pairing !== true
-            fill: focused ? Theme.focusTint : (pair.info.pin_ready === true ? Theme.accent : Theme.raised)
+            fill: focused ? Theme.focusTint : (pair.info.pair_ready === true ? Theme.accent : Theme.raised)
             Text {
                 anchors.centerIn: parent
                 textFormat: Text.PlainText
                 text: pair.info.pairing === true ? "Pairing..." : "Pair console"
-                color: parent.focused ? Theme.focusText : (pair.info.pin_ready === true ? Theme.onAccent : Theme.muted)
+                color: parent.focused ? Theme.focusText : (pair.info.pair_ready === true ? Theme.onAccent : Theme.muted)
                 font.family: Theme.sans
                 font.weight: Theme.bold
                 font.pixelSize: 30 * pair.u

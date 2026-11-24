@@ -361,10 +361,30 @@ class ConsoleWave34Tests(unittest.TestCase):
         cpv = c.consolepair_view()
         self.assertEqual(cpv["pin"], "12345678")
         self.assertTrue(cpv["pin_ready"])
+        self.assertFalse(cpv["pair_ready"])
         self.assertTrue(cpv["pair_focused"])
         json.dumps(cpv)
 
-        # Press Confirm on "Pair console" -> sends chiaki_pair
+        # Pressing Confirm without PSN Account ID shows inline validation and does NOT send chiaki_pair
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertIsNone(sup.last("chiaki_pair"))
+        cpv = c.consolepair_view()
+        self.assertEqual(cpv["edit_field"], "psn_account_id")
+        self.assertTrue(cpv["psn_focused"])
+        self.assertIn("PSN Account ID", cpv["error"])
+
+        # Enter Base64 PSN Account ID, switch back to Pair button, and submit
+        self.assertTrue(c.type_consolepair("YWJjZGVmMTI="))
+        c.press("y", "pad")
+        cpv = c.consolepair_view()
+        self.assertEqual(cpv["edit_field"], "pin")
+        self.assertEqual(cpv["psn_account_id"], "YWJjZGVmMTI=")
+        self.assertTrue(cpv["pair_ready"])
+        self.assertTrue(cpv["pair_focused"])
+        json.dumps(cpv)
+
+        # Press Confirm on "Pair console" -> sends chiaki_pair with non-empty psn_account_id
         sup.sent.clear()
         c.press("confirm", "pad")
         pair_cmd = sup.last("chiaki_pair")
@@ -372,6 +392,7 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertEqual(pair_cmd["host_ip"], "192.168.1.50")
         self.assertEqual(pair_cmd["host_type"], "ps5")
         self.assertEqual(pair_cmd["pin"], "12345678")
+        self.assertEqual(pair_cmd["psn_account_id"], "YWJjZGVmMTI=")
 
         # Pair succeeds -> returns to StreamingBrowse with paired PS5 listed
         c.on_sup({
@@ -571,6 +592,313 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertIn("ra_status", sup.cmds())
         self.assertIn("gog_status", sup.cmds())
         self.assertIn("streaming_status", sup.cmds())
+
+    def test_auth_linked_broadcast_completes_gog_and_cloud_auth(self):
+        """Regression #5: store.py broadcasts state='linked' on GOG & Cloud auth completion."""
+        c, sup, _ = self.make_console()
+
+        # GOG auth completion with state="linked"
+        c.open_gog_browse(back_to="all")
+        c.start_gog_auth()
+        c.on_sup({
+            "event": "gog_auth",
+            "state": "pending",
+            "profile": "default",
+            "auth_url": "https://auth.gog.com/auth?client_id=test",
+        })
+        self.assertEqual(c.gog_view()["auth"]["state"], "pending")
+
+        sup.sent.clear()
+        c.on_sup({
+            "event": "gog_auth",
+            "state": "linked",
+            "profile": "default",
+            "username": "gog_linked_user",
+        })
+        self.assertTrue(c.gog_acct["linked"])
+        self.assertEqual(c.gog_acct["username"], "gog_linked_user")
+        self.assertEqual(c.gog_view()["auth"]["state"], "idle")
+        self.assertEqual(sup.last("gog_library"), {"cmd": "gog_library", "force": True})
+
+        # Cloud auth completion with state="linked" (xcloud and gfn)
+        c.open_streaming_browse(back_to="all", tab="xcloud")
+        c.start_cloud_auth("xcloud")
+        c.on_sup({
+            "event": "cloud_auth",
+            "state": "pending",
+            "profile": "default",
+            "provider": "xcloud",
+            "qr_url": "https://www.xbox.com/play?code=XC-1234",
+            "verification_uri": "https://www.xbox.com/play",
+            "user_code": "XC-1234",
+        })
+        self.assertEqual(c.streaming_view()["auth"]["state"], "pending")
+
+        sup.sent.clear()
+        c.on_sup({
+            "event": "cloud_auth",
+            "state": "linked",
+            "profile": "default",
+            "provider": "xcloud",
+            "username": "spartan117",
+        })
+        self.assertTrue(c.cloud_accts["xcloud"]["linked"])
+        self.assertEqual(c.cloud_accts["xcloud"]["username"], "spartan117")
+        self.assertEqual(c.streaming_view()["auth"]["state"], "idle")
+        self.assertEqual(
+            sup.last("cloud_catalog"),
+            {"cmd": "cloud_catalog", "provider": "xcloud", "force": True},
+        )
+
+    def test_gog_and_cloud_qr_url_fields_and_partial_merge(self):
+        """Regression #6: GOG reads auth_url and preserves URLs across partial merges; Cloud reads qr_url."""
+        c, sup, _ = self.make_console()
+
+        # GOG: broadcast with only auth_url renders valid QR
+        c.open_gog_browse(back_to="all")
+        c.start_gog_auth()
+        c.on_sup({
+            "event": "gog_auth",
+            "state": "pending",
+            "profile": "default",
+            "auth_url": "https://auth.gog.com/auth?code=ONLYAUTHURL",
+        })
+        gv = c.gog_view()
+        self.assertEqual(gv["auth"]["state"], "pending")
+        self.assertEqual(gv["auth"]["url"], "https://auth.gog.com/auth?code=ONLYAUTHURL")
+        self.assertGreaterEqual(gv["auth"]["qr"]["size"], 21)
+
+        # GOG: reply with verification_uri_complete + user_code is preserved when partial gog_auth event arrives
+        c.on_sup({
+            "reply_to": "gog_auth_start",
+            "ok": True,
+            "auth": {
+                "state": "pending",
+                "verification_uri_complete": "https://auth.gog.com/device?code=KEEP-1234",
+                "verification_uri": "https://auth.gog.com/device",
+                "user_code": "KEEP-1234",
+            },
+        })
+        c.on_sup({
+            "event": "gog_auth",
+            "state": "pending",
+            "profile": "default",
+            "auth_url": "https://auth.gog.com/auth?fallback=1",
+        })
+        gv2 = c.gog_view()
+        self.assertEqual(gv2["auth"]["url"], "https://auth.gog.com/device?code=KEEP-1234")
+        self.assertEqual(gv2["auth"]["user_code"], "KEEP-1234")
+        self.assertGreaterEqual(gv2["auth"]["qr"]["size"], 21)
+
+        # GOG: top-level auth_url on gog_auth_start reply (without nested auth dict) works
+        c.cancel_gog_auth()
+        c.start_gog_auth()
+        c.on_sup({
+            "reply_to": "gog_auth_start",
+            "ok": True,
+            "auth_url": "https://auth.gog.com/top-level",
+            "user_code": "TOP-1",
+        })
+        gv3 = c.gog_view()
+        self.assertEqual(gv3["auth"]["state"], "pending")
+        self.assertEqual(gv3["auth"]["url"], "https://auth.gog.com/top-level")
+        self.assertGreaterEqual(gv3["auth"]["qr"]["size"], 21)
+
+        # Cloud: qr_url with pre-filled code is preferred over bare verification_uri
+        c.open_streaming_browse(back_to="all", tab="xcloud")
+        c.start_cloud_auth("xcloud")
+        c.on_sup({
+            "reply_to": "cloud_auth_start",
+            "ok": True,
+            "provider": "xcloud",
+            "auth": {
+                "state": "pending",
+                "verification_uri": "https://www.xbox.com/play",
+                "qr_url": "https://www.xbox.com/play?code=XBOX-7777",
+                "user_code": "XBOX-7777",
+            },
+        })
+        sv = c.streaming_view()
+        self.assertEqual(sv["auth"]["url"], "https://www.xbox.com/play?code=XBOX-7777")
+        self.assertEqual(sv["auth"]["user_code"], "XBOX-7777")
+        self.assertGreaterEqual(sv["auth"]["qr"]["size"], 21)
+
+        # Cloud: partial pending cloud_auth event preserves qr_url and user_code
+        c.on_sup({
+            "event": "cloud_auth",
+            "state": "pending",
+            "profile": "default",
+            "provider": "xcloud",
+        })
+        sv2 = c.streaming_view()
+        self.assertEqual(sv2["auth"]["url"], "https://www.xbox.com/play?code=XBOX-7777")
+        self.assertEqual(sv2["auth"]["user_code"], "XBOX-7777")
+
+        # Cloud: top-level qr_url on cloud_auth_start reply (without nested auth dict) works
+        c.cancel_cloud_auth("xcloud")
+        c.switch_streaming_tab("gfn")
+        c.start_cloud_auth("gfn")
+        c.on_sup({
+            "reply_to": "cloud_auth_start",
+            "ok": True,
+            "provider": "gfn",
+            "verification_uri": "https://play.geforcenow.com/",
+            "qr_url": "https://play.geforcenow.com/?code=GFN-8888",
+            "user_code": "GFN-8888",
+        })
+        sv3 = c.streaming_view()
+        self.assertEqual(sv3["auth"]["url"], "https://play.geforcenow.com/?code=GFN-8888")
+        self.assertGreaterEqual(sv3["auth"]["qr"]["size"], 21)
+
+    def test_consolepair_psn_account_id_editing_and_validation(self):
+        """Regression #7: ConsolePair exposes PSN Account ID editing, toggles, and inline validation."""
+        c, sup, _ = self.make_console()
+        c.open_console_pair({
+            "host_name": "Den PS5",
+            "host_ip": "192.168.1.77",
+            "host_type": "ps5",
+            "mac": "11:22:33:44:55:66",
+        })
+
+        cpv = c.consolepair_view()
+        self.assertEqual(cpv["edit_field"], "pin")
+        self.assertFalse(cpv["psn_focused"])
+        self.assertEqual(cpv["psn_hint"], "Paste or type your Base64 PSN Account ID")
+        self.assertEqual(cpv["psn_account_id"], "")
+
+        # D-pad up from top keypad row moves focus to PSN Account ID field
+        c.press("up", "pad")
+        cpv = c.consolepair_view()
+        self.assertEqual(cpv["edit_field"], "psn_account_id")
+        self.assertTrue(cpv["psn_focused"])
+        self.assertFalse(any(k["focused"] for k in cpv["keypad"]))
+
+        # Typing valid Base64 chars (ignoring spaces/control chars) + backspace
+        self.assertTrue(c.type_consolepair("Q291Y2h taXg="))
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "Q291Y2htaXg=")
+        c.press("x", "pad")
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "Q291Y2htaXg")
+        self.assertTrue(c.type_consolepair("="))
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "Q291Y2htaXg=")
+
+        # D-pad down moves back to PIN keypad; type_consolepair enters PIN digits
+        c.press("down", "pad")
+        self.assertEqual(c.consolepair_view()["edit_field"], "pin")
+        self.assertTrue(c.type_consolepair("87654321"))
+        cpv = c.consolepair_view()
+        self.assertEqual(cpv["pin"], "87654321")
+        self.assertTrue(cpv["pair_focused"])
+        self.assertTrue(cpv["pair_ready"])
+        json.dumps(cpv)
+
+        # Invalid PSN ID format rejected inline without sending chiaki_pair
+        c.set_console_pair_fields(psn_account_id="bad id with spaces!")
+        sup.sent.clear()
+        c.press("start", "pad")
+        self.assertIsNone(sup.last("chiaki_pair"))
+        cpv = c.consolepair_view()
+        self.assertEqual(cpv["edit_field"], "psn_account_id")
+        self.assertIn("Invalid PSN Account ID", cpv["error"])
+
+        # Valid PSN ID succeeds and sends chiaki_pair with psn_account_id populated
+        c.set_console_pair_fields(psn_account_id="Q291Y2htaXg=")
+        sup.sent.clear()
+        c.press("start", "pad")
+        pair_cmd = sup.last("chiaki_pair")
+        self.assertIsNotNone(pair_cmd)
+        self.assertEqual(pair_cmd["psn_account_id"], "Q291Y2htaXg=")
+        self.assertEqual(pair_cmd["pin"], "87654321")
+
+    def test_gog_portmaster_bridge_installed_opens_gamepage_directly(self):
+        """Regression #9: installed PortMaster-bridged GOG game resolves via game_id/bridge_target_id."""
+        pm_installed = {
+            "id": "pm_stardew_99",
+            "name": "Stardew Valley",
+            "state": "installed",
+            "runtime": "couchmix-portmaster",
+            "adapter": "portmaster",
+        }
+        pm_needs_data = {
+            "id": "pm_celeste_88",
+            "name": "Celeste",
+            "state": "needs_data",
+            "runtime": "couchmix-portmaster",
+            "adapter": "portmaster",
+        }
+        c, sup, _ = self.make_console(games=[pm_installed, pm_needs_data])
+        c.open_gog_browse(back_to="all")
+        c.on_sup({
+            "reply_to": "gog_library",
+            "ok": True,
+            "linked": True,
+            "games": [
+                {
+                    "id": "gog_stardew_01",
+                    "game_id": "pm_stardew_99",
+                    "bridge_target_id": "pm_stardew_99",
+                    "product_id": "1453375253",
+                    "slug": "stardew_valley",
+                    "title": "Stardew Valley",
+                    "recipe_kind": "portmaster_bridge",
+                    "target_port_slug": "stardewvalley",
+                    "installed": False,
+                },
+                {
+                    "id": "gog_stardew_bridge_only",
+                    "game_id": None,
+                    "bridge_target_id": "pm_stardew_99",
+                    "product_id": "1453375254",
+                    "slug": "stardew_valley_alt",
+                    "title": "Stardew Valley Alt",
+                    "recipe_kind": "portmaster_bridge",
+                    "target_port_slug": "stardewvalley",
+                },
+                {
+                    "id": "gog_celeste_02",
+                    "game_id": "pm_celeste_88",
+                    "bridge_target_id": "pm_celeste_88",
+                    "product_id": "1111111111",
+                    "slug": "celeste",
+                    "title": "Celeste",
+                    "recipe_kind": "portmaster_bridge",
+                    "target_port_slug": "celeste",
+                },
+            ],
+        })
+
+        gv = c.gog_view()
+        self.assertTrue(gv["games"][0]["installed"])
+        self.assertEqual(gv["games"][0]["badge"], "Installed")
+        self.assertEqual(gv["games"][0]["tone"], "ok")
+        self.assertTrue(gv["games"][1]["installed"])
+        self.assertFalse(gv["games"][2]["installed"])
+        self.assertEqual(gv["games"][2]["badge"], "PortMaster Bridge")
+
+        # Selecting installed bridged game opens PortMaster GamePage directly (not gog_preview)
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(c.screen, "game")
+        self.assertEqual(c.page, "pm_stardew_99")
+        self.assertIsNone(c.gog_preview)
+        self.assertEqual(c.page_rec["state"], "installed")
+        self.assertEqual(sup.last("game"), {"cmd": "game", "id": "pm_stardew_99"})
+
+        # Back to GOG -> selecting tile with only bridge_target_id also opens pm_stardew_99
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "gog")
+        c.press("right", "pad")
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(c.page, "pm_stardew_99")
+        self.assertIsNone(c.gog_preview)
+
+        # Back to GOG -> selecting unbridged PortMaster shell (needs_data) still opens gog_preview
+        c.press("back", "pad")
+        c.press("right", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(c.screen, "game")
+        self.assertIsNotNone(c.gog_preview)
+        self.assertEqual(c.page_view()["actions"], ["Bridge to PortMaster"])
 
 
 if __name__ == "__main__":
