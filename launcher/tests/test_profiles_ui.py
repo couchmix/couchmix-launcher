@@ -241,6 +241,33 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("left")
         self.tap("a")
         self.assertTrue(self.pump(lambda: not glass.property("resizing") and self.box(glass) == resting_bounds))
+
+    def test_profile_form_and_avatar_grid_use_the_same_gutter(self):
+        la = self.ready(ONE)
+        self.look("light")
+        self.backend.wrap(la.open_pform)(la.profile)
+        pane = self.item("profileFormPane")
+        for height in (720, 1080):
+            self.view.resize(height * 16 // 9, height)
+            for area in ("edit", "avatars"):
+                if area == "avatars":
+                    while la.pform.area != "avatar":
+                        self.tap("up")
+                    self.tap("a")
+                frame = self.draw()
+                left, top, right, bottom = self.box(pane)
+                gap = 48 * height / 1080
+                # Include the heading's font bearings in the comparison with the cover and keys.
+                ink = [(x, y) for x in range(round(left + gap) - 4, round(left + gap) + 80)
+                       for y in range(round(top + gap) - 4, round(top + gap) + 35)
+                       if frame.pixelColor(x, y).lightness() < 80]
+                self.assertTrue(ink)
+                xs, ys = zip(*ink)
+                bounds = self.box(self.item("avatarGrid" if area == "avatars" else "profileKeys"))
+                for inset in (min(xs) - left, min(ys) - top, bounds[0] - left, right - bounds[2], bottom - bounds[3]):
+                    self.assertAlmostEqual(inset, gap, delta=2)
+                self.assertLess(bottom, self.box(self.item("hints"))[1])
+            self.tap("b")  # return from the chooser to the form
         self.assertNotIn("paneResize", self.backend.anims)
 
     def test_menu_add_edit_and_delete(self):

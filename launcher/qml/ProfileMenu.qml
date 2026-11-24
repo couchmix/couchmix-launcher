@@ -10,16 +10,13 @@ Fader {
         id: panel
         sharedGlass: true
         objectName: "profileMenu"
-        // Match the vertical breathing room to the visible side inset of a full row.
         readonly property real portraitSize: 170 * u
-        verticalPadding: Math.min(horizontalPadding + (grid.cellWidth - portraitSize) / 2,
-                                  (pm.height - root.pagePaneTop - 120 * u - grid.height) / 2)
         contentBottom: contentTop + grid.height
 
         Grid {
             id: grid
-            x: panel.horizontalPadding
-            y: panel.verticalPadding
+            x: panel.padding
+            y: panel.padding
             width: panel.width - 2 * x
             columns: pm.info.columns || 1
             columnSpacing: 36 * panel.u

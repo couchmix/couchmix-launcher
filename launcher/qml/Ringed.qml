@@ -7,9 +7,10 @@ Item {
     property color fill: "transparent"
     readonly property color labelColor: focused ? Theme.focusText : Theme.text
     property real radius: 18 * root.u
+    property real focusOriginX: width / 2
     readonly property real u: root.u
 
-    transform: FocusLift { item: box; selected: box.focused }
+    transform: FocusLift { item: box; selected: box.focused; origin.x: box.focusOriginX }
 
     Rectangle {
         anchors.fill: parent

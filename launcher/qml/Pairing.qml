@@ -101,7 +101,7 @@ Fader {
             Rectangle {
                 anchors.fill: parent
                 radius: 24 * pair.u
-                color: Theme.raised
+                color: Theme.glassRow
             }
 
             Column {
@@ -271,7 +271,7 @@ Fader {
             }
         }
 
-        Item { width: 1; height: (pair.roomy ? 64 : pair.tight ? 32 : 48) * pair.u }
+        Item { width: 1; height: (pair.roomy ? 64 : pair.tight ? 20 : 48) * pair.u }
 
         Ringed {
             objectName: "pairDone"

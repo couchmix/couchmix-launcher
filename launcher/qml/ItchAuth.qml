@@ -6,25 +6,16 @@ Fader {
     readonly property real u: root.u
     readonly property var info: backend.itchAuth || ({})
     readonly property string authState: info.state || "idle"
-    readonly property real edge: 120 * u
+    readonly property real edge: surface.contentInset
 
-    RoomGlass {
-        x: auth.edge - padding
-        y: 160 * auth.u - padding
-        width: auth.width - 2 * x
-        height: 760 * auth.u + 2 * padding
+    WidePane {
+        id: surface
+        contentBottom: Math.max(qr.y + qr.height, details.y + details.height)
     }
 
-    Text {
-        x: auth.edge
-        y: 160 * auth.u
-        textFormat: Text.PlainText
+    PaneHeading {
+        pane: surface
         text: "Connect your itch.io account"
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.bold
-        font.pixelSize: 48 * auth.u
-        font.letterSpacing: -0.48 * auth.u
     }
 
     Text {
@@ -40,6 +31,7 @@ Fader {
     }
 
     QrCode {
+        id: qr
         objectName: "itchAuthQr"
         x: auth.edge
         y: 300 * auth.u
@@ -49,6 +41,7 @@ Fader {
     }
 
     Column {
+        id: details
         x: auth.edge + 480 * auth.u
         y: 310 * auth.u
         width: auth.width - x - auth.edge

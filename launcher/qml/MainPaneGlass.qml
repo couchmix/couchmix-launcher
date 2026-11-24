@@ -13,7 +13,7 @@ RoomGlass {
     property real bodyHeight: 0
     property real edgeInset: 0
     readonly property real verticalInset: 0.65 * edgeInset
-    x: root.pageMargin - horizontalPadding + edgeInset
+    x: root.pageMargin - padding + edgeInset
     y: root.pagePaneTop + verticalInset
     width: parent.width - 2 * x
     height: Math.max(0, bodyHeight - 2 * verticalInset)

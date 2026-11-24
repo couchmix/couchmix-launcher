@@ -14,16 +14,16 @@ Item {
         visible: modal.isOpen
     }
 
-    Rectangle {
+    RoomGlass {
+        id: panel
         anchors.centerIn: parent
         width: 1120 * modal.u
-        height: 540 * modal.u
-        radius: 28 * modal.u
-        color: Theme.raised
+        height: Math.max(qr.height, details.height) + 2 * padding
 
         QrCode {
+            id: qr
             objectName: "itchModalQr"
-            x: 56 * modal.u
+            x: panel.padding
             anchors.verticalCenter: parent.verticalCenter
             width: 380 * modal.u
             height: 380 * modal.u
@@ -31,9 +31,10 @@ Item {
         }
 
         Column {
-            x: 484 * modal.u
-            y: 68 * modal.u
-            width: parent.width - x - 56 * modal.u
+            id: details
+            x: qr.x + qr.width + panel.padding
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - x - panel.padding
             spacing: 20 * modal.u
 
             Text {

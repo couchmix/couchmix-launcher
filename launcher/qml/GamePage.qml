@@ -17,13 +17,13 @@ Fader {
     readonly property var actions: info.actions || []
     readonly property int sel: info.focus || 0
     readonly property real edge: surface.contentInset
-    readonly property real headY: 160 * u
     readonly property real side: 200 * u  // the cover
     readonly property real below: 400 * u  // the buttons and the facts start here
-    readonly property real rowH: 84 * u
-    readonly property real step: 92 * u  // a row and the 8 px between rows
-    // Nothing goes lower: the hints are under it.
-    readonly property real floor: 940 * u
+    readonly property real rowGap: 8 * u
+    readonly property real rowH: Math.min(84 * u, (floor - below - (actions.length - 1) * rowGap)
+                                                  / Math.max(1, actions.length))
+    readonly property real step: rowH + rowGap
+    readonly property real floor: height - 120 * u - surface.padding
 
     function toneColor(t) {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
@@ -31,14 +31,13 @@ Fader {
 
     WidePane {
         id: surface
-        contentTop: page.headY
         contentBottom: Math.min(page.floor, Math.max(buttons.y + buttons.height, details.y + details.height))
     }
 
     Tile {
         objectName: "pageCover"
         x: page.edge
-        y: page.headY
+        y: surface.contentTop
         kind: "game"
         target: page.side
         cover: page.info.cover || ({})
@@ -49,11 +48,12 @@ Fader {
         id: about
         objectName: "about"
         x: page.edge + page.side + 40 * page.u
-        y: page.headY
+        y: surface.contentTop - gameName.baselineOffset - nameMetrics.tightBoundingRect.y
         width: page.width - x - page.edge
         spacing: 10 * page.u
 
         Text {
+            id: gameName
             objectName: "pageName"
             width: parent.width
             textFormat: Text.PlainText
@@ -65,6 +65,7 @@ Fader {
             font.letterSpacing: -0.48 * page.u
             elide: Text.ElideRight
             maximumLineCount: 1
+            TextMetrics { id: nameMetrics; font: gameName.font; text: gameName.text }
         }
 
         Item {
@@ -137,30 +138,36 @@ Fader {
         x: page.edge
         y: page.below
         width: 480 * page.u
-        height: page.actions.length * page.step
+        height: page.actions.length ? (page.actions.length - 1) * page.step + page.rowH : 0
 
         Repeater {
             model: page.actions
             delegate: Ringed {
                 focused: index === page.sel && !root.modalOpen
-                fill: focused ? Theme.raised : "transparent"
+                fill: focused ? Theme.focusTint : "transparent"
                 required property int index
                 required property string modelData
                 objectName: "pageButton"
+                // Let the highlight extend into the gutter. Keep the ink on
+                // the cover's left edge through the entire focus pulse.
+                focusOriginX: 24 * page.u
+                x: -focusOriginX
                 y: index * page.step
-                width: buttons.width
+                width: buttons.width + focusOriginX
                 height: page.rowH
                 Text {
-                    x: 31 * page.u
+                    id: actionLabel
+                    x: parent.focusOriginX - actionMetrics.tightBoundingRect.x
                     anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 62 * page.u
+                    width: parent.width - x - parent.focusOriginX
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: parent.modelData
-                    color: Theme.text
+                    color: parent.labelColor
                     font.family: Theme.sans
                     font.weight: Theme.semibold
                     font.pixelSize: 30 * page.u
+                    TextMetrics { id: actionMetrics; font: actionLabel.font; text: actionLabel.text }
                 }
             }
         }

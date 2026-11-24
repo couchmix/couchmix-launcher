@@ -9,7 +9,7 @@ WidePane {
 
     Column {
         id: leftSlot
-        x: pane.horizontalPadding
+        x: pane.padding
         y: pane.padding
         width: 480 * pane.u
     }
@@ -17,6 +17,6 @@ WidePane {
         id: rightSlot
         x: leftSlot.x + leftSlot.width + 120 * pane.u
         y: pane.padding
-        width: pane.width - x - pane.horizontalPadding
+        width: pane.width - x - pane.padding
     }
 }

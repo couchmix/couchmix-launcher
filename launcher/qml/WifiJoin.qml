@@ -47,7 +47,7 @@ Fader {
             width: parent.width
             height: Math.max(104 * join.u, status.height + 40 * join.u)
             radius: 24 * join.u
-            color: Theme.raised
+            color: Theme.glassRow
 
             Item {
                 id: mark

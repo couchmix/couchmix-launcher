@@ -102,7 +102,7 @@ Fader {
             Rectangle {
                 anchors.fill: parent
                 radius: 24 * ord.u
-                color: Theme.raised
+                color: Theme.glassRow
             }
 
             Column {

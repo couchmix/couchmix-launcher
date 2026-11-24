@@ -48,7 +48,8 @@ Item {
     readonly property string gameArt: look === "launching" ? ((backend.launch.cover || {}).backdrop || "")
                                       : screen === "game" ? ((backend.page.cover || {}).backdrop || "")
                                       : screen === "home" && !profilePage ? (backend.home.backdrop || "") : ""
-    readonly property url glassTexture: gameArt ? coverTexture(gameArt) : "../assets/room/glass/" + Theme.roomScene + ".jpg"
+    readonly property url glassTexture: Qt.resolvedUrl(gameArt ? "../assets/covers/glass/" + gameArt
+                                                               : "../assets/room/glass/" + Theme.roomScene + ".jpg")
 
     // Keep the night room’s moon above the avatar.
     readonly property real roomZoom: Theme.roomScene === "late-night" ? 1.075 : 1
@@ -73,9 +74,8 @@ Item {
             visible: !root.gameArt
             source: visible ? "../assets/room/" + (onHome ? "home/" : "menu/") + Theme.roomScene + ".jpg" : ""
             fillMode: Image.PreserveAspectCrop
-            // Use the same room exposure around every pane that shares the glass.
-            opacity: paneGlass && paneGlass.pane ? (Theme.light ? 0.46 : 0.36)
-                                                 : (Theme.light ? 0.61 : 0.57)
+            // Give every pane the same surrounding exposure as the main tabs.
+            opacity: onHome ? (Theme.light ? 0.61 : 0.57) : (Theme.light ? 0.46 : 0.36)
         }
 
         // Home animates between covers. Launch and Game info show the cover

@@ -89,7 +89,7 @@ Fader {
             width: parent.width
             height: 236 * dev.u
             radius: 24 * dev.u
-            color: Theme.raised
+            color: Theme.glassRow
             Text {
                 objectName: "devCodeDigits"
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -124,7 +124,7 @@ Fader {
             width: parent.width
             height: keyWords.height + 56 * dev.u
             radius: 24 * dev.u
-            color: Theme.raised
+            color: Theme.glassRow
             Column {
                 id: keyWords
                 x: 40 * dev.u
@@ -178,7 +178,7 @@ Fader {
             width: parent.width
             height: Math.max(104 * dev.u, words.height + 40 * dev.u)
             radius: 24 * dev.u
-            color: Theme.raised
+            color: Theme.glassRow
 
             Item {
                 id: mark
@@ -258,7 +258,7 @@ Fader {
             Rectangle {
                 anchors.fill: parent
                 radius: 20 * dev.u
-                color: Theme.raised
+                color: Theme.glassRow
             }
             Column {
                 id: list

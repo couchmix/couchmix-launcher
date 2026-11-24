@@ -57,13 +57,13 @@ Item {
                     width: rows.width
                     height: 84 * pwr.u
                     focused: index === (pwr.info.focus || 0)
-                    fill: focused ? Theme.raised2 : "transparent"
+                    fill: focused ? Theme.focusTint : "transparent"
                     Text {
                         x: 31 * pwr.u
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: parent.modelData
-                        color: Theme.text
+                        color: parent.labelColor
                         font.family: Theme.sans
                         font.weight: Theme.semibold
                         font.pixelSize: 30 * pwr.u

@@ -9,6 +9,7 @@ QtObject {
     readonly property color ground: v.ground  // the background
     readonly property color raised: v.raised  // panels, a step from the ground
     readonly property color raised2: v.raised2  // a panel's focused row, the avatar
+    readonly property color glassRow: light ? Qt.alpha(raised, 0.58) : "#dc414a5d"
     readonly property color focusTint: v.focusTint
     readonly property color focusText: v.focusText
     readonly property color focusDetail: v.focusDetail

@@ -8,7 +8,7 @@ Fader {
     readonly property real edge: surface.contentInset
     readonly property real gap: 12 * u
     readonly property real colW: (width - 2 * edge - 11 * gap) / 12
-    readonly property real keyH: 72 * u
+    readonly property real keyH: 66 * u
     readonly property var f: backend.pform
     readonly property bool shift: f.shift === true
 
@@ -18,21 +18,13 @@ Fader {
 
     WidePane {
         id: surface
-        contentTop: heading.y
+        objectName: "profileFormPane"
         contentBottom: form.f.area === "avatars" ? avatarGrid.y + avatarGrid.height : keys.y + keys.height
     }
 
-    Text {
-        id: heading
-        x: form.edge
-        y: 160 * form.u
-        textFormat: Text.PlainText
+    PaneHeading {
+        pane: surface
         text: form.f.area === "avatars" ? "Choose avatar" : form.f.title || ""
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.bold
-        font.pixelSize: 48 * form.u
-        font.letterSpacing: -0.48 * form.u
     }
     Item {
         anchors.fill: parent
@@ -229,10 +221,12 @@ Fader {
     Grid {
         id: avatarGrid
         objectName: "avatarGrid"
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: 270 * form.u
+        x: form.edge
+        y: surface.contentTop + 96 * form.u
         columns: form.f.avatarColumns || 8
-        spacing: 18 * form.u
+        readonly property real portraitSize: 102 * form.u
+        columnSpacing: (form.width - 2 * x - columns * portraitSize) / Math.max(1, columns - 1)
+        rowSpacing: 64 * form.u
         Repeater {
             model: form.f.avatars || []
             delegate: Item {
@@ -244,13 +238,13 @@ Fader {
                 Accessible.name: modelData
                 Accessible.focused: current
                 Accessible.checked: (form.f.avatar || {}).art === modelData
-                width: 184 * form.u
-                height: 148 * form.u
+                width: avatarGrid.portraitSize
+                height: width
 
                 Avatar {
                     id: avatar
                     anchors.centerIn: parent
-                    width: 102 * form.u
+                    width: parent.width
                     transform: FocusLift { item: avatar; selected: choice.current; gain: 0.18 }
                     art: choice.modelData
                 }

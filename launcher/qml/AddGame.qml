@@ -12,7 +12,7 @@ Fader {
     readonly property real edge: surface.contentInset
     readonly property real gap: 12 * u
     readonly property real colW: (width - 2 * edge - 11 * gap) / 12
-    readonly property real keyH: 72 * u
+    readonly property real keyH: 66 * u
     readonly property var kb: backend.kb
     readonly property bool shift: kb.shift === true
 
@@ -22,21 +22,12 @@ Fader {
 
     WidePane {
         id: surface
-        contentTop: heading.y
         contentBottom: keys.y + keys.height
     }
 
-    Text {
-        id: heading
-        x: kbs.edge
-        y: 160 * kbs.u
-        textFormat: Text.PlainText
+    PaneHeading {
+        pane: surface
         text: "Add a game"
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.bold
-        font.pixelSize: 48 * kbs.u
-        font.letterSpacing: -0.48 * kbs.u
     }
     Text {
         x: kbs.edge
@@ -53,14 +44,15 @@ Fader {
 
     Rectangle {
         id: field
-        transform: FocusLift { item: field; selected: (kbs.kb.row ?? -1) < 0 }
+        readonly property bool selected: (kbs.kb.row ?? -1) < 0
+        transform: FocusLift { item: field; selected: field.selected }
         objectName: "addField"
         x: kbs.edge
         y: 276 * kbs.u
         width: kbs.width - 2 * kbs.edge
         height: 96 * kbs.u
         radius: 18 * kbs.u
-        color: Theme.raised
+        color: selected ? Theme.focusTint : Theme.raised
 
         TextMetrics {
             id: before
@@ -85,7 +77,7 @@ Fader {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: "…"
-                color: Theme.muted
+                color: field.selected ? Theme.focusDetail : Theme.muted
                 font: fieldText.font
             }
             Item {
@@ -102,7 +94,7 @@ Fader {
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: kbs.kb.text || ""
-                    color: Theme.text
+                    color: field.selected ? Theme.focusText : Theme.text
                     font.family: Theme.sans
                     font.weight: Theme.medium
                     font.pixelSize: 36 * kbs.u
@@ -113,7 +105,7 @@ Fader {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 3 * kbs.u
                     height: 48 * kbs.u
-                    color: Theme.text
+                    color: field.selected ? Theme.focusText : Theme.text
                 }
             }
         }
@@ -178,7 +170,7 @@ Fader {
                 width: modelData.span * kbs.colW + (modelData.span - 1) * kbs.gap
                 height: kbs.keyH
                 radius: 14 * kbs.u
-                color: done ? Theme.accent : lit ? Theme.text : Theme.raised
+                color: selected ? Theme.focusTint : done ? Theme.accent : lit ? Theme.text : Theme.raised
                 Text {
                     anchors.centerIn: parent
                     width: parent.width - 16 * kbs.u
@@ -186,7 +178,7 @@ Fader {
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: kbs.shift ? parent.modelData.upper : parent.modelData.label
-                    color: parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
+                    color: parent.selected ? Theme.focusText : parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
                     font.family: Theme.sans
                     font.weight: parent.done ? Theme.bold : Theme.semibold
                     font.pixelSize: (parent.word ? 28 : 34) * kbs.u

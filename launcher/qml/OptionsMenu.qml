@@ -28,7 +28,7 @@ RoomGlass {
                 width: actions.width
                 height: 84 * menu.u
 
-                fill: focused ? Theme.raised2 : "transparent"
+                fill: focused ? Theme.focusTint : "transparent"
                 Text {
                     objectName: "optionLabel"
                     x: 31 * menu.u
@@ -37,7 +37,7 @@ RoomGlass {
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: row.modelData
-                    color: Theme.text
+                    color: parent.labelColor
                     font.family: Theme.sans
                     font.weight: Theme.semibold
                     font.pixelSize: 30 * menu.u

@@ -10,7 +10,9 @@ Item {
         anchors.bottom: parent.bottom
         width: parent.width * zoom
         height: parent.height * zoom
-        source: visible ? root.glassTexture : ""
+        // The veil sits over the whole screen. Keep the cover's scene exposure
+        // here; its ungraded glass sample belongs inside a tinted panel.
+        source: visible ? (root.gameArt ? root.coverTexture(root.gameArt) : root.glassTexture) : ""
         fillMode: Image.PreserveAspectCrop
         opacity: 0.68
     }

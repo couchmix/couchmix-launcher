@@ -22,8 +22,7 @@ Fader {
     readonly property real gap: 40 * u
     readonly property real pitch: tile + gap
     readonly property real edge: surface.contentInset
-    readonly property real tileInset: 16 * u
-    readonly property real rowTop: surface.contentTop + tileInset
+    readonly property real rowTop: surface.contentTop
     // The grid's window: from the top of the enlarged tile on the first row
     // to a quarter of the way into the third.
     readonly property real peek: Math.round(tile / u / 4) * u
@@ -42,7 +41,7 @@ Fader {
     WidePane {
         id: surface
         sharedGlass: true
-        contentBottom: Math.min(all.peekBottom, all.lastTileBottom) + all.tileInset
+        contentBottom: Math.min(all.peekBottom, all.lastTileBottom)
     }
 
     // Keep the selected game clear above the menu backdrop.

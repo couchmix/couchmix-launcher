@@ -97,8 +97,8 @@ Item {
         objectName: "library"
         visible: bar.buttons && bar.step === ""
         // Measure to the visible grid when collapsed and the pill edge when expanded.
-        x: divider.visible ? divider.x + divider.width + bar.dividerGap
-                             - (56 * bar.u - iconInk) / 2 * (1 - expansion) : 0
+        x: (divider.visible ? divider.x + divider.width + bar.dividerGap : 0)
+           - (56 * bar.u - iconInk) / 2 * (1 - expansion)
         on: bar.focused === "library"
         title: "Library"
         path: Theme.icons.all

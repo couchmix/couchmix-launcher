@@ -14,7 +14,7 @@ Fader {
     readonly property real edge: surface.contentInset
     readonly property real gap: 12 * u
     readonly property real colW: (width - 2 * edge - 11 * gap) / 12
-    readonly property real keyH: 72 * u
+    readonly property real keyH: 66 * u
     readonly property var info: backend.wifipass
     readonly property bool shift: info.shift === true
 
@@ -24,24 +24,14 @@ Fader {
 
     WidePane {
         id: surface
-        contentTop: heading.y
         contentBottom: keys.y + keys.height
     }
 
-    Text {
-        id: heading
+    PaneHeading {
+        pane: surface
         objectName: "passTitle"
-        x: pw.edge
-        y: 160 * pw.u
-        width: pw.width - 2 * pw.edge
         elide: Text.ElideRight
-        textFormat: Text.PlainText
         text: pw.info.title || ""
-        color: Theme.text
-        font.family: Theme.sans
-        font.weight: Theme.bold
-        font.pixelSize: 48 * pw.u
-        font.letterSpacing: -0.48 * pw.u
     }
     Text {
         x: pw.edge

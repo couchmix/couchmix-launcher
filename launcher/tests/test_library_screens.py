@@ -255,6 +255,52 @@ class GameInfo(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))  # the full record
         return gid
 
+    def test_icon_cover_and_action_ink_share_a_left_edge(self):
+        self.start(seed="design")
+        self.open("Mansion")
+        self.look("light")
+        for height in (720, 1080):
+            self.view.resize(height * 16 // 9, height)
+            for action in ("up", "down"):
+                self.tap(action)
+                frame = self.draw()
+                cover_left = round(self.box(self.item("pageCover"))[0])
+                self.assertEqual(cover_left, frame.width() // 16)
+                buttons = self.under("buttons", "pageButton")
+                self.assertEqual(len(buttons), 2)
+                for item in [self.item("library"), *buttons]:
+                    _, top, _, bottom = self.box(item)
+                    # Scan nearby columns for the first visible stroke, including
+                    # the side bearing of the glyph and the live focus transform.
+                    first_ink = next((x for x in range(cover_left - 15, cover_left + 40)
+                                      if any(frame.pixelColor(x, y).lightness() < 75
+                                             for y in range(round(top) + 2, round(bottom) - 1))), None)
+                    self.assertIsNotNone(first_ink, item.objectName())
+                    self.assertAlmostEqual(first_ink, cover_left, delta=1, msg=item.objectName())
+
+    def test_cover_glass_is_tinted_once_in_both_modes(self):
+        from PySide6.QtGui import QImage
+
+        self.start(seed="design")
+        self.open("Mansion")
+        for mode, opacity in (("light", 0.43), ("dark", 0.35)):
+            self.look(mode)
+            frame = self.draw()
+            root = self.view.rootObject()
+            texture = root.property("glassTexture").toLocalFile()
+            self.assertTrue(texture.endswith("/covers/glass/mansion.jpg"))
+            art = QImage(texture)
+            self.assertFalse(art.isNull())
+            # Sample unobstructed glass in the right half of the panel. The square
+            # art fills the screen width and is cropped equally above and below.
+            x, y = 1500, 320
+            scale = art.width() / frame.width()
+            source = art.pixelColor(int(x * scale), int((y - frame.height() / 2) * scale + art.height() / 2))
+            ground = root.property("ground")
+            actual = frame.pixelColor(x, y).getRgb()[:3]
+            for value, bg, fg in zip(actual, ground.getRgb(), source.getRgb()):
+                self.assertAlmostEqual(value, bg + opacity * (fg - bg), delta=3)
+
     def test_every_state_in_both_modes(self):
         """Installed, asking for the network, downloading, failed, can't be
         played, not installed with a save, and a name too long to fit:

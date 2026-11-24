@@ -17,10 +17,6 @@ Fader {
     readonly property var sections: info.sections || []
     readonly property var groups: info.groups || []
     readonly property bool pane: info.pane === true
-    // Lift dark controls off the room glass while keeping white labels and
-    // amber status text legible on both the resting and focused surfaces.
-    readonly property color rowFill: Theme.light ? Qt.alpha(Theme.raised, 0.58) : "#dc414a5d"
-
     function ink(tone) {
         return tone === "coral" || tone === "bad" ? Theme.coral : Theme.text
     }
@@ -49,17 +45,17 @@ Fader {
                     required property var modelData
                     readonly property bool here: index === (set.info.focus || 0)
                     objectName: "setSection"
-                    // Align the resting label with the page heading.
-                    readonly property real labelInset: 20 * set.u
-                    x: -labelInset
-                    width: sectionsColumn.width + labelInset
+                    focusOriginX: 20 * set.u
+                    x: -focusOriginX
+                    width: sectionsColumn.width + focusOriginX
                     height: Math.min(84 * set.u, (panel.availableContentHeight
                         - (set.sections.length - 1) * sectionsColumn.spacing) / Math.max(1, set.sections.length))
                     focused: !root.modalOpen && root.tabFocus === "" && here && !set.pane
-                    fill: focused ? Theme.focusTint : here ? set.rowFill : "transparent"
+                    fill: focused ? Theme.focusTint : here ? Theme.glassRow : "transparent"
 
                     Text {
-                        x: parent.labelInset
+                        id: sectionLabel
+                        x: parent.focusOriginX - sectionMetrics.tightBoundingRect.x
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - x - 31 * set.u - (detail.visible ? detail.width + 20 * set.u : 0)
                         elide: Text.ElideRight
@@ -69,6 +65,7 @@ Fader {
                         font.family: Theme.sans
                         font.weight: Theme.semibold
                         font.pixelSize: 30 * set.u
+                        TextMetrics { id: sectionMetrics; font: sectionLabel.font; text: sectionLabel.text }
                     }
                     Text {
                         id: detail
@@ -140,7 +137,7 @@ Fader {
                         Rectangle {
                             anchors.fill: parent
                             radius: 20 * set.u
-                            color: set.rowFill
+                            color: Theme.glassRow
                         }
                         Column {
                             id: list
