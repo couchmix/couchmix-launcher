@@ -89,7 +89,7 @@ class Manifest(unittest.TestCase):
     def test_defaults(self):
         m = self.ok()
         self.assertEqual((m.exec, m.env, m.runtime, m.save_max, m.players),
-                         (["bin/game"], {}, "couchmix-1", 16 << 20, 1))
+                         (["bin/game"], {}, "couchmix-1", 64 << 20, 1))
 
     def test_format(self):
         self.refused("manifest_damaged", {"exec": ["bin/game"]})
@@ -499,6 +499,7 @@ class Command(unittest.TestCase):
         self.assertEqual(e["SDL_VIDEO_WAYLAND_WMCLASS"], "couchmix-game")
         self.assertEqual(e["COUCHMIX_APP_ID"], "couchmix-game")  # the shim's, for every window
         self.assertEqual(e["COUCHMIX_HIDE_CURSOR"], "1")  # the shim's: no pointer over the game
+        self.assertEqual(e["COUCHMIX_HIDE_SHADER_CACHE"], "1")  # Mesa owns driver shader/pipeline caches
         self.assertNotIn("MESA_SHADER_CACHE_DIR", e)  # no cache given: Mesa's is in /tmp, with XDG_CACHE_HOME
         self.assertEqual(e["XDG_CACHE_HOME"], "/tmp/.cache")
 
@@ -506,10 +507,34 @@ class Command(unittest.TestCase):
         j = self.jail(cache_dir="/caches/x")
         e = j.env()
         self.assertEqual((e["MESA_SHADER_CACHE_DIR"], e["MESA_SHADER_CACHE_MAX_SIZE"]), ("/var/cache/mesa", "128M"))
-        self.assertEqual(e["XDG_CACHE_HOME"], "/tmp/.cache")
+        self.assertEqual(e["XDG_CACHE_HOME"], "/var/cache/xdg")
         s = " ".join(j.argv(10, 11, 12, 13))
-        self.assertIn("--bind /caches/x /var/cache/mesa", s)
-        self.assertNotIn("/var/cache/mesa", " ".join(self.jail().argv(10, 11, 12, 13)))
+        self.assertIn("--bind /caches/x/mesa /var/cache/mesa", s)
+        self.assertIn("--bind /caches/x/xdg /var/cache/xdg", s)
+        no_cache = " ".join(self.jail().argv(10, 11, 12, 13))
+        self.assertNotIn("/var/cache/mesa", no_cache)
+        self.assertNotIn("/var/cache/xdg", no_cache)
+
+    def test_prepare_cache_dir_migrates_legacy_mesa_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            legacy_db = os.path.join(d, "mesa_shader_cache_db", "part0")
+            os.makedirs(legacy_db)
+            with open(os.path.join(legacy_db, "mesa.db"), "wb") as f:
+                f.write(b"mesa")
+            link = os.path.join(d, "stray-link")
+            os.symlink("/etc/hosts", link)
+            mesa_dir, xdg_dir = jail.prepare_cache_dir(d)
+            self.assertEqual((mesa_dir, xdg_dir), (os.path.join(d, "mesa"), os.path.join(d, "xdg")))
+            self.assertTrue(os.path.isdir(mesa_dir))
+            self.assertTrue(os.path.isdir(xdg_dir))
+            self.assertTrue(os.path.isfile(os.path.join(mesa_dir, "mesa_shader_cache_db", "part0", "mesa.db")))
+            self.assertFalse(os.path.exists(os.path.join(d, "mesa_shader_cache_db")))
+            self.assertTrue(os.path.islink(link))
+            # A second call is idempotent and leaves existing xdg/ untouched.
+            with open(os.path.join(xdg_dir, "app.cache"), "wb") as f:
+                f.write(b"xdg")
+            jail.prepare_cache_dir(d)
+            self.assertTrue(os.path.isfile(os.path.join(xdg_dir, "app.cache")))
 
     def test_supervisor_deadline_reaches_the_game(self):
         environment = self.jail(extra_env={"COUCHMIX_HEARTBEAT_DEADLINE_NS": "125000000"}).env()
@@ -1068,6 +1093,65 @@ class ShimVram(unittest.TestCase):
                                        capture_output=True, text=True, timeout=60)
                     self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                     self.assertIn(f"shim vram preload test ({mode}): ok", r.stdout)
+
+
+class ShimShaderCache(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "needs Linux ELF toolchain")
+    def test_egl_gl_and_vulkan_shader_cache_ownership(self):
+        """Exercises COUCHMIX_HIDE_SHADER_CACHE=1 across EGL_ANDROID_blob_cache,
+        GL_NUM_PROGRAM_BINARY_FORMATS / GL_{ARB,OES}_get_program_binary, and
+        vkGetPipelineCacheData in both RTLD_LOCAL and linked modes, plus inactive
+        pass-through and Vulkan layer/ICD pass-through."""
+        runner_dir = os.path.join(CONSOLE, "runner")
+        test_src = os.path.join(runner_dir, "tests", "shim_shader_cache_test.c")
+        with tempfile.TemporaryDirectory() as build:
+            shim_so = os.path.join(build, "couchmix-shim.so")
+            egl_so = os.path.join(build, "libegl-gl-stub.so")
+            vk_so = os.path.join(build, "libvulkan.so.1")
+            layer_so = os.path.join(build, "layer.so")
+            local_bin = os.path.join(build, "shim_shader_cache_test")
+            direct_bin = os.path.join(build, "shim_shader_cache_direct_test")
+            cflags = ["-O2", "-g", "-Wall", "-Wextra", "-Wno-unused-parameter", "-fPIC"]
+            c = subprocess.run(
+                ["cc", *cflags, "-fvisibility=hidden", "-shared", "-o", shim_so,
+                 os.path.join(runner_dir, "shim.c"), os.path.join(runner_dir, "shim_pulse.c"),
+                 "-ldl", "-lpthread"],
+                check=True, capture_output=True, text=True,
+            )
+            self.assertEqual(c.stderr, "", f"shim.c warnings:\n{c.stderr}")
+            subprocess.run(
+                ["cc", *cflags, "-shared", "-Wl,-Bsymbolic-functions",
+                 "-DSHIM_SC_STUB_EGL_GL", "-o", egl_so, test_src, "-ldl"],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-shared", "-Wl,-soname,libvulkan.so.1", "-Wl,-Bsymbolic-functions",
+                 "-DSHIM_SC_STUB_VK_LOADER", "-o", vk_so, test_src],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-shared", "-Wl,-Bsymbolic-functions",
+                 "-DSHIM_SC_STUB_VK_LAYER", "-o", layer_so, test_src],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-o", local_bin, test_src, "-ldl"],
+                check=True, capture_output=True, text=True,
+            )
+            subprocess.run(
+                ["cc", *cflags, "-DSHIM_SC_TEST_DIRECT", "-o", direct_bin, test_src,
+                 f"-L{build}", "-l:libegl-gl-stub.so", "-l:libvulkan.so.1",
+                 "-Wl,-rpath,$ORIGIN", "-ldl"],
+                check=True, capture_output=True, text=True,
+            )
+            env = dict(os.environ, LD_PRELOAD=shim_so)
+            for binary, mode in ((local_bin, "RTLD_LOCAL"), (direct_bin, "linked")):
+                for state in ("active", "inactive"):
+                    with self.subTest(mode=mode, state=state):
+                        r = subprocess.run([binary, egl_so, vk_so, layer_so, state], env=env,
+                                           capture_output=True, text=True, timeout=60)
+                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                        self.assertIn(f"shader cache shim test ({mode}, {state}): ok", r.stdout)
 
 
 @unittest.skipUnless(os.environ.get("WAYLAND_DISPLAY") and os.environ.get("XDG_RUNTIME_DIR"),

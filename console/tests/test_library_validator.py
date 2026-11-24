@@ -72,8 +72,8 @@ class ZipRules(Base):
         self.assertEqual(r["program"]["bytes"], len(elf()))
         self.assertEqual(r["program"]["interp"], validate.INTERP)
         self.assertEqual(r["program"]["needed"], [SDL2, "libc.so.6"])
-        self.assertEqual((r["runtime"], r["save_max"]), ("couchmix-1", 16 * MiB))
-        self.assertEqual((r["meta"]["runtime"], r["meta"]["save_max"]), ("couchmix-1", 16 * MiB))
+        self.assertEqual((r["runtime"], r["save_max"]), ("couchmix-1", 64 * MiB))
+        self.assertEqual((r["meta"]["runtime"], r["meta"]["save_max"]), ("couchmix-1", 64 * MiB))
         self.assertEqual((r["files"], r["unpacked_total"]),
                          (2, len(elf()) + len(json.dumps(DEFAULT_MANIFEST))))
         self.assertEqual((r["meta"]["domains"], r["meta"]["endpoints"]), ([], []))
@@ -479,7 +479,7 @@ class ManifestRules(Base):
         self.refused(cart(manifest=manifest(env=["A=1"])), "bad_env")
 
     def test_saves(self):
-        self.assertEqual(self.accepted(cart())["save_max"], 16 * MiB)
+        self.assertEqual(self.accepted(cart())["save_max"], 64 * MiB)
         self.assertEqual(self.accepted(cart(manifest=manifest(save={"max_bytes": 1024})))["save_max"], 1024)
         self.assertEqual(self.accepted(cart(manifest=manifest(save={"max_bytes": 256 * MiB})))["save_max"], 256 * MiB)
         r = self.refused(cart(manifest=manifest(save={"max_bytes": 256 * MiB + 1})), "save_too_large")

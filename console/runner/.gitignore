@@ -10,5 +10,8 @@ tests/shim_notice_test
 tests/shim_scale_test
 tests/local/
 tests/shim_local_test
+tests/shim_shader_cache_test
+tests/shim_shader_cache_direct_test
+tests/shadercache/
 tests/toplevel/
 tests/density/

@@ -676,6 +676,7 @@ if mode == "jail_failed":
     sys.exit(1)
 save_dir = binds.get("/save")
 cache_dir = binds.get("/var/cache/mesa")
+xdg_cache_dir = binds.get("/var/cache/xdg")
 us = lambda: int(time.monotonic() * 1e6)
 
 
@@ -872,8 +873,14 @@ def game():
             os.makedirs(os.path.join(cache_dir, "mesa_shader_cache_db", "part0"), exist_ok=True)
             with open(os.path.join(cache_dir, "mesa_shader_cache_db", "part0", "mesa_cache.db"), "wb") as f:
                 f.write(b"s" * (128 << 10))
+            if xdg_cache_dir:
+                with open(os.path.join(xdg_cache_dir, "app.cache"), "wb") as f:
+                    f.write(b"x" * (64 << 10))
         if frame == 10 and cache_dir and mode == "big_cache":
             with open(os.path.join(cache_dir, "huge.bin"), "wb") as f:
+                f.truncate((256 << 20) + 1)
+        if frame == 10 and xdg_cache_dir and mode == "big_xdg_cache":
+            with open(os.path.join(xdg_cache_dir, "huge-xdg.bin"), "wb") as f:
                 f.truncate((256 << 20) + 1)
         if frame == 10 and save_dir and mode == "many_saves":
             os.makedirs(os.path.join(save_dir, "many"), exist_ok=True)

@@ -4,7 +4,7 @@ read them (docs/MILESTONE_021.md, "The cart").
   {"couchmix": 1, "name": ..., "version": ..., "creator": ..., "description": ...,
    "cover": "cover.png", "players": 2,
    "exec": ["bin/game", "--fullscreen"], "env": {"GAME_DATA": "/app/assets"},
-   "runtime": "couchmix-1", "save": {"max_bytes": 16777216},
+   "runtime": "couchmix-1", "save": {"max_bytes": 67108864},
    "native_scale": false,             (true: the game sees a 4K TV as it is, not as 1920x1080)
    "net": {"endpoints": [...]}}       (net: exact public-internet destinations)
 
@@ -21,7 +21,7 @@ from runner import network_policy
 FORMAT = 1
 RUNTIME = "couchmix-1"
 MiB = 1 << 20
-SAVE_DEFAULT = 16 * MiB
+SAVE_DEFAULT = 64 * MiB
 SAVE_CAP = 256 * MiB
 SAVE_FILES_CAP = 10000
 MAX_ARGS = 32

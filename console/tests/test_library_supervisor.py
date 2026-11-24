@@ -633,21 +633,24 @@ class ShaderCache(Base):
 
     def bound(self):
         start = self.starts()[-1]
-        return start["binds"].get("/var/cache/mesa"), start["env"]
+        return start["binds"].get("/var/cache/mesa"), start["binds"].get("/var/cache/xdg"), start["env"]
 
     def test_each_game_has_its_own_beside_its_saves(self):
         gid = self.install("/game.cmx")
         self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
-        cache, env = self.bound()
-        self.assertEqual(cache, self.sup.cache_path(gid))
-        self.assertTrue(os.path.isdir(cache))
+        mesa_cache, xdg_cache, env = self.bound()
+        self.assertEqual(mesa_cache, os.path.join(self.sup.cache_path(gid), "mesa"))
+        self.assertEqual(xdg_cache, os.path.join(self.sup.cache_path(gid), "xdg"))
+        self.assertTrue(os.path.isdir(mesa_cache))
+        self.assertTrue(os.path.isdir(xdg_cache))
         self.assertEqual((env["MESA_SHADER_CACHE_DIR"], env["MESA_SHADER_CACHE_MAX_SIZE"]), ("/var/cache/mesa", "128M"))
-        self.assertEqual(env["XDG_CACHE_HOME"], "/tmp/.cache")
-        # Another profile: its own saves, the same cache.
+        self.assertEqual(env["XDG_CACHE_HOME"], "/var/cache/xdg")
+        self.assertEqual(env["COUCHMIX_HIDE_SHADER_CACHE"], "1")
+        # Another profile: its own saves, the same caches.
         pid = self.c.call("add_profile", name="Two")["id"]
         self.assertTrue(self.c.call("set_profile", id=pid)["ok"])
         self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
-        self.assertEqual(self.bound()[0], cache)
+        self.assertEqual(self.bound()[:2], (mesa_cache, xdg_cache))
         self.assertNotEqual(self.starts()[-1]["binds"]["/save"], self.starts()[0]["binds"]["/save"])
         # A dev cart's is its own.
         self.dev_cart("probe.cmx")
@@ -656,7 +659,9 @@ class ShaderCache(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
         self.c.call("quit")
         self.ended(m)
-        self.assertEqual(self.bound()[0], self.sup.cache_path("dev-probe"))
+        self.assertEqual(self.bound()[:2],
+                         (os.path.join(self.sup.cache_path("dev-probe"), "mesa"),
+                          os.path.join(self.sup.cache_path("dev-probe"), "xdg")))
 
     def test_its_not_in_the_saves_space(self):
         set_fake_mode(self.root, "cache")
@@ -667,26 +672,30 @@ class ShaderCache(Base):
         time.sleep(1.0)
         self.c.call("quit")
         self.assertEqual(self.ended(m)["reason"], "quit")
-        db = os.path.join(self.sup.cache_path(gid), "mesa_shader_cache_db", "part0", "mesa_cache.db")
+        db = os.path.join(self.sup.cache_path(gid), "mesa", "mesa_shader_cache_db", "part0", "mesa_cache.db")
+        xdg = os.path.join(self.sup.cache_path(gid), "xdg", "app.cache")
         self.assertEqual(os.path.getsize(db), 128 * 1024, "twice the save space, and the game played on")
+        self.assertEqual(os.path.getsize(xdg), 64 * 1024, "persistent XDG cache lives outside /save too")
         self.assertEqual(os.listdir(self.sup.save_path(gid)), ["save.bin"])
         self.assertEqual(self.game(gid)["save"]["bytes"], len(b"fakesave"))
 
     def test_past_its_cap_it_ends_the_game_and_goes(self):
-        set_fake_mode(self.root, "big_cache")
         gid = self.install("/game.cmx")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        term = self.ended(m, timeout=20)
-        self.assertEqual(term["reason"], "cache_too_large", self.sup.output())
-        self.assertIn("its shader cache takes 256.0 MiB", term["detail"])
-        self.assertTrue(self.c.call("sync")["ok"])
-        self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
-        self.assertEqual([e["game"] for e in self.sup.events() if e["kind"] == "cache_cleared"], [gid])
-        self.assertEqual(os.listdir(os.path.join(self.root, "caches")), [], "and its trash")
-        self.assertEqual(self.game(gid)["save"]["state"], "saved", "its saves are left as they are")
-        set_fake_mode(self.root, "run")
-        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit", "the next launch starts afresh")
+        for fake_mode in ("big_cache", "big_xdg_cache"):
+            with self.subTest(mode=fake_mode):
+                set_fake_mode(self.root, fake_mode)
+                m = self.c.mark()
+                self.assertTrue(self.c.call("launch", game=gid)["ok"])
+                term = self.ended(m, timeout=20)
+                self.assertEqual(term["reason"], "cache_too_large", self.sup.output())
+                self.assertIn("its shader cache takes 256.0 MiB", term["detail"])
+                self.assertTrue(self.c.call("sync")["ok"])
+                self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
+                self.assertTrue(any(e["game"] == gid for e in self.sup.events() if e["kind"] == "cache_cleared"))
+                self.assertEqual(os.listdir(os.path.join(self.root, "caches")), [], "and its trash")
+                self.assertEqual(self.game(gid)["save"]["state"], "saved", "its saves are left as they are")
+                set_fake_mode(self.root, "run")
+                self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit", "the next launch starts afresh")
 
     def test_uninstall_and_remove_clear_it(self):
         set_fake_mode(self.root, "cache")
@@ -1793,7 +1802,7 @@ class Launch(Base):
         self.assertNotIn("--die-with-parent", a["flags"])  # it outlives a supervisor's crash
         env = a["env"]
         self.assertEqual((env["HOME"], env["COUCHMIX_SAVE_DIR"], env["COUCHMIX_SAVE_MAX"]),
-                         ("/save", "/save", str(16 * MiB)))
+                         ("/save", "/save", str(64 * MiB)))
         self.assertIn("COUCHMIX_HEARTBEAT_FD", env)
         self.assertIn("COUCHMIX_CONTROL_FD", env)
         self.assertEqual(env["SDL_AUDIODRIVER"], "dummy")  # --game-env
@@ -1811,7 +1820,7 @@ class Launch(Base):
         self.assertEqual([e["bytes"] for e in logged], [len(b"fakesave")])
         self.assertEqual(self.c.events("save_failed", m), [])
         g = self.game(gid)
-        self.assertEqual((g["save_size"], g["runtime"]), (16 * MiB, "couchmix-1"))
+        self.assertEqual((g["save_size"], g["runtime"]), (64 * MiB, "couchmix-1"))
         self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(g["last_played"])
         self.assertEqual(g["play_count"], 1)
@@ -5787,7 +5796,7 @@ class RealJail(Base):
         self.assertEqual([e["cart"] for e in self.c.events("loaded", m)], [gid])
         self.assertGreaterEqual(len(self.c.events("saved", m, game=gid)), 2)
         g = self.game(gid)
-        self.assertEqual((g["save_size"], g["save"]["state"]), (16 * MiB, "saved"))
+        self.assertEqual((g["save_size"], g["save"]["state"]), (64 * MiB, "saved"))
         self.assertTrue(self.c.call("sync")["ok"])  # else the record's temp file may be there
         self.assertEqual(sorted(os.listdir(os.path.join(self.sup.dirs["library"], gid))),
                          ["game.json", "installed.json", "root"])

@@ -96,7 +96,7 @@ assets/...        anything else
   "exec": ["bin/game", "--some-flag"],
   "env": {"GAME_DATA": "/app/assets"},
   "runtime": "couchmix-1",
-  "save": {"max_bytes": 16777216}
+  "save": {"max_bytes": 67108864}
 }
 ```
 
@@ -106,7 +106,8 @@ adds environment variables, but none the console sets itself: no `LD_*`,
 `MESA_GLSL_CACHE_*`, `HOME` or `PATH`, and not the `SDL_*` ones it owns.
 No symlinks in the tree, and no paths out of it. The game runs in a jail:
 the tree read-only at `/app`, its working directory; its saves at `/save`;
-its shader cache at `/var/cache/mesa`; a 256 MiB `/tmp`; the GPU, the pads
+its persistent caches at `/var/cache/mesa` and `XDG_CACHE_HOME`
+(`/var/cache/xdg`); a 256 MiB `/tmp`; the GPU, the pads
 and sound. It starts offline by default.
 
 To test networking, declare `net.endpoints` in the manifest, then grant
@@ -133,11 +134,16 @@ for DNS handling, public-address restrictions and shared-IP limitations.
 The shader cache is Mesa's, kept from one launch to the next so a game
 doesn't compile its shaders again at every start (in the dev console,
 Defold's hello shows its first frame in 62 ms warm against 85 ms cold;
-on the Pi the GPU's compiler costs more). Mesa keeps it under 128 MiB.
-It isn't a save: it's not in `save.max_bytes` and the profiles share it,
-and removing or uninstalling the game clears it. Write nothing there
-yourself: past 256 MiB the game is ended (`cache_too_large`) and the
-cache cleared. Caches of your own go in `XDG_CACHE_HOME`, in `/tmp`.
+on the Pi the GPU's compiler costs more). Mesa keeps it under 128 MiB,
+and the console shim withholds driver shader/pipeline cache export APIs
+(`EGL_ANDROID_blob_cache`, GLES program binaries, and Vulkan
+`vkGetPipelineCacheData`) so engines don't duplicate Mesa's compiled
+binaries into `/save`. `XDG_CACHE_HOME` (`/var/cache/xdg`) is also
+persistent across launches and shared across profiles under the same
+per-game cache directory. None of it counts against `save.max_bytes`,
+and removing or uninstalling the game clears it. Write nothing into
+`/var/cache/mesa` yourself: past 256 MiB across the game's caches the
+game is ended (`cache_too_large`) and the cache cleared.
 
 Pads are `/dev/input/event0` to `event3`, each named for its player's
 slot, so a game's pad index is the console's player number, as SDL and
@@ -170,7 +176,7 @@ is, if your `--watch` globs take it in.
 
 Saves: `$HOME` is the game's own save directory, kept per profile and
 apart from the cart. Write saves anywhere under it (SDL's
-`SDL_GetPrefPath` does). `save.max_bytes` is how much it may keep: 16 MiB
+`SDL_GetPrefPath` does). `save.max_bytes` is how much it may keep: 64 MiB
 if the manifest doesn't say, 256 MiB at most, and 10,000 files and
 directories at most. A
 game that goes over is ended. You needn't fsync: once a save has
@@ -239,8 +245,11 @@ presentations count as frames; failed presentations do not. Queue dispatch
 stays with the loader, including when an engine uses multiple devices.
 
 Save through `user://`, which resolves under the jail's `/save` because
-`HOME` points there. Godot also keeps its shader cache there, so include
-that in the cart's save quota; even the small probe needs more than 1 MiB.
+`HOME` points there. On Compatibility (GLES3) and Vulkan, the console
+shim keeps driver shader and pipeline binaries in Mesa's shared
+`/var/cache/mesa` instead of `user://`. For Vulkan exports, enabling
+Godot 4.7's Shader Baker (`shader_baker/enabled=true`) also keeps
+CPU-compiled SPIR-V read-only in the `.pck` instead of `user://shader_cache`.
 Handle Godot's window-close notification to save
 before quitting. The console's existing close-window path delivers it.
 The probe in [console/carts/godot](../console/carts/godot/README.md) is a small
@@ -343,7 +352,7 @@ the end of the game's log. The reasons:
 | `static_binary` | the program is statically linked |
 | `bad_tree` | a symlink, or a path out of the tree |
 | `save_too_large` | `save.max_bytes` is over 256 MiB, or the saves grew past it |
-| `cache_too_large` | the game wrote past 256 MiB in its shader cache (`/var/cache/mesa`) |
+| `cache_too_large` | the game wrote past 256 MiB in its caches (`/var/cache/mesa`, `/var/cache/xdg`) |
 | `missing_library` | the loader couldn't find a library the program needs |
 | `jail_failed` | the console couldn't start the jail (the log says why) |
 | `manifest_damaged`, `not_a_zip`, `zip_damaged`, ... | the manifest or the zip |

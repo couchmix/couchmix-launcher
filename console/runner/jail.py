@@ -36,13 +36,15 @@ JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
 TMP_BYTES = 256 << 20
 RUN_BYTES = 16 << 20
-# The game's own shader cache (the supervisor's caches/<id>/): Mesa's
-# compiled shaders and pipelines, kept from one launch to the next so a
-# game doesn't compile them all again each time. Not saves: apart from
-# them, not counted in their space, not synced, cleared when the game is
-# removed. Mesa keeps it under CACHE_MESA_MAX; anything past CACHE_CAP is
-# the game's own doing, and the supervisor ends it for that.
+# The game's own cache directory (the supervisor's caches/<id>/), split into
+# two subdirectories bound separately into the jail:
+#   mesa/ -> /var/cache/mesa (MESA_SHADER_CACHE_DIR, capped by Mesa at 128 MiB)
+#   xdg/  -> /var/cache/xdg  (XDG_CACHE_HOME, for engines/libraries that follow XDG)
+# Both are kept across launches, shared across profiles, not counted in saves,
+# not synced, and cleared when the game is removed. Combined size is capped at
+# CACHE_CAP; anything past it ends the game (cache_too_large) and clears it.
 JAIL_CACHE = "/var/cache/mesa"
+JAIL_XDG_CACHE = "/var/cache/xdg"
 CACHE_MESA_MAX = "128M"
 CACHE_CAP = 256 << 20
 # The game's pads: couchmix-input's clones of the real ones, whose nodes are
@@ -226,6 +228,34 @@ def _memfd(name, data):
     return fd
 
 
+def prepare_cache_dir(cache_dir):
+    """Ensure cache_dir has separate mesa/ and xdg/ subdirectories.
+
+    Upgrades a legacy flat Mesa cache directory (where Mesa files lived
+    directly under cache_dir/) by moving pre-existing non-reserved entries
+    into mesa/ when mesa/ does not exist yet. Symlinks are never followed.
+    """
+    os.makedirs(cache_dir, exist_ok=True)
+    mesa_dir = os.path.join(cache_dir, "mesa")
+    xdg_dir = os.path.join(cache_dir, "xdg")
+    if not os.path.lexists(mesa_dir):
+        legacy = [name for name in os.listdir(cache_dir) if name not in ("mesa", "xdg")]
+        os.makedirs(mesa_dir, exist_ok=True)
+        for name in legacy:
+            src = os.path.join(cache_dir, name)
+            dst = os.path.join(mesa_dir, name)
+            try:
+                if os.path.islink(src) or os.path.lexists(dst):
+                    continue
+                os.rename(src, dst)
+            except OSError:
+                pass
+    else:
+        os.makedirs(mesa_dir, exist_ok=True)
+    os.makedirs(xdg_dir, exist_ok=True)
+    return mesa_dir, xdg_dir
+
+
 class Jail:
     """One launch's jail. build() makes the fds bwrap reads and returns the
     command; close() closes them once bwrap has started (or failed to)."""
@@ -281,9 +311,10 @@ class Jail:
         e.update({
             "HOME": "/save", "PATH": "/usr/bin:/bin", "USER": self.user, "LOGNAME": self.user,
             "TMPDIR": "/tmp", "XDG_RUNTIME_DIR": f"/run/user/{uid}",
-            # Caches (fontconfig's, a game's own) aren't saves: they'd
-            # count against the save space, and come back on their own.
-            # Mesa's shaders are kept in the game's cache, when it has one.
+            # Caches (fontconfig's, a game's own) aren't saves: without a
+            # persistent cache_dir they live in /tmp; with one, both Mesa's
+            # cache (/var/cache/mesa) and XDG_CACHE_HOME (/var/cache/xdg) live
+            # under the bounded, profile-shared cache_dir.
             "XDG_CACHE_HOME": "/tmp/.cache",
             "SDL_VIDEO_WAYLAND_WMCLASS": APP_ID, "SDL_VIDEO_X11_WMCLASS": APP_ID, "SDL_APP_ID": APP_ID,
             "SDL_APP_NAME": APP_ID, "SDL_AUDIO_DEVICE_APP_NAME": APP_ID,
@@ -306,6 +337,11 @@ class Jail:
             # No pointer on the couch: the shim hides the cursor over the
             # game's windows, whichever way it sets one.
             "COUCHMIX_HIDE_CURSOR": "1",
+            # Mesa owns shader/pipeline disk caching in /var/cache/mesa: hide
+            # redundant driver-binary export APIs (EGL_ANDROID_blob_cache,
+            # GLES program binaries, Vulkan pipeline-cache export) so engines
+            # do not duplicate compiled shaders into /save.
+            "COUCHMIX_HIDE_SHADER_CACHE": "1",
         })
         if not self.man.native_scale:
             # Every output at scale 1, at its logical size: a 4K TV, which
@@ -317,6 +353,7 @@ class Jail:
         if self.cache_dir:
             e["MESA_SHADER_CACHE_DIR"] = JAIL_CACHE
             e["MESA_SHADER_CACHE_MAX_SIZE"] = CACHE_MESA_MAX
+            e["XDG_CACHE_HOME"] = JAIL_XDG_CACHE
         if self.wayland_socket():
             e["WAYLAND_DISPLAY"] = "wayland-0"
             e["XDG_SESSION_TYPE"] = "wayland"
@@ -381,7 +418,8 @@ class Jail:
               "--size", str(TMP_BYTES), "--tmpfs", "/tmp",
               "--proc", "/proc", "--dev", "/dev"]
         if self.cache_dir:
-            a += ["--bind", self.cache_dir, JAIL_CACHE]
+            a += ["--bind", os.path.join(self.cache_dir, "mesa"), JAIL_CACHE,
+                  "--bind", os.path.join(self.cache_dir, "xdg"), JAIL_XDG_CACHE]
         for node in self.dri:
             a += ["--dev-bind", node, node]
         if self.dri:
@@ -423,6 +461,8 @@ class Jail:
         RuntimeError if couchmix-shim.so is missing."""
         if self.require_shim and not self.shim:
             raise RuntimeError("couchmix-shim.so isn't installed")
+        if self.cache_dir:
+            prepare_cache_dir(self.cache_dir)
         display = self.display_socket()
         if display and self.wayland is None:
             path = os.path.join(self.runtime_dir(), f"couchmix-game-{os.getpid()}-{id(self) & 0xFFFFFF:x}.wayland")
