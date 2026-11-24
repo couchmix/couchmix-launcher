@@ -9,6 +9,13 @@ Commands (client -> supervisor):
   {"cmd": "carts_changed"}             someone put a cart in --carts (couchmix-dev
                                        push): tells every client, so the launcher
                                        lists them again
+  {"cmd": "prepare_dev_cart", "cart": "x.cmx", "staged"?: ".push-...tmp",
+      "expected_sha256"?: ..., "expected_size"?: ...}
+                                       validate and durably install a dev cart off
+                                       the control loop without launching it; with
+                                       staged, atomically promotes the staged file
+                                       only after durable publication so a failed
+                                       update leaves any prior version playable
   {"cmd": "launch", "game": id}        start a game from the library
   {"cmd": "launch", "cart": "x.cmx"}   start a dev cart from --carts (a .cmx, or a
                                        directory with a cart's tree in it)
@@ -945,6 +952,7 @@ class Supervisor:
             args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
         self.library = store.Library(self)
         self.dev_checks = {}  # dev cart path -> (source stat identity, validation, unpacked tree)
+        self.dev_prepares = {}  # dev cart name -> active background prepare_dev_cart state
         dev_install.set_retirement(args.dev_trees, self.retire_dev_install,
                                    lambda **fields: self.events.write("dev_install_retirement", **fields))
         # Wakes the serve loop when a client has output waiting.
@@ -1010,6 +1018,10 @@ class Supervisor:
         if c in self.clients:
             self.clients.remove(c)
         c.out.clear()
+        for cart, prep in list(self.dev_prepares.items()):
+            if prep["conn"] is c:
+                prep["cancel"].set()
+                del self.dev_prepares[cart]
         try:
             c.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -1289,6 +1301,16 @@ class Supervisor:
                 return False
             return operation()
 
+    def _can_replace_dev_install(self, target):
+        """Must be called with self.lock held (inside publish)."""
+        game = self.game
+        return not (game and game.tree
+                    and os.path.abspath(game.tree) == os.path.join(os.path.abspath(target), "root"))
+
+    def _rollback_dev_promote(self, operation):
+        with self.lock:
+            operation()
+
     def remove_dev_preparations(self, paths, recovery_paths):
         dev_install.remove_preparations(paths)
         dev_install.retire_pending(self.args.dev_trees, recover=True, recovery_paths=recovery_paths)
@@ -1308,6 +1330,229 @@ class Supervisor:
         conn, game.prepare_conn = game.prepare_conn, None
         if conn is not None:
             self.reply(conn, {**result, "reply_to": "launch"})
+
+    @staticmethod
+    def _dev_refusal_reason(reason):
+        return {"too_large": "cart_too_large", "file_too_large": "cart_too_large"}.get(
+            reason, reason if reason in DEV_REASONS else "malformed")
+
+    @staticmethod
+    def _valid_sha256(value):
+        return (isinstance(value, str) and len(value) == 64
+                and all(c in "0123456789abcdef" for c in value))
+
+    def prepare_dev_cart(self, cart, conn, staged=None, expected_sha256=None, expected_size=None):
+        """Prepare (and optionally promote from a staged upload) a dev cart
+        without launching it or interrupting a running game."""
+        if not self._valid_dev_cart_name(cart):
+            return {"ok": False, "error": "bad_cart", "detail": f"invalid dev cart: {cart!r}"}
+        target_path = os.path.join(self.args.carts, cart)
+        if os.path.islink(target_path):
+            return {"ok": False, "error": "bad_cart", "detail": f"{cart}: symlinked dev carts are refused"}
+        staged_path = None
+        if staged is not None:
+            if (not self._valid_dev_cart_name(staged)
+                    or not staged.startswith(dev_install.STAGED_PREFIX)
+                    or not staged.endswith(dev_install.STAGED_SUFFIX)):
+                return {"ok": False, "error": "bad_staged", "detail": f"invalid staged cart: {staged!r}"}
+            if not cart.endswith(".cmx") or os.path.isdir(target_path):
+                return {"ok": False, "error": "bad_cart",
+                        "detail": f"staged preparation requires a .cmx target cart: {cart!r}"}
+            staged_path = os.path.join(self.args.carts, staged)
+            try:
+                st = os.lstat(staged_path)
+            except FileNotFoundError:
+                return {"ok": False, "error": "no_such_staged", "detail": f"no such staged cart: {staged}"}
+            except OSError as e:
+                return {"ok": False, "error": "disk_error", "detail": str(e)}
+            if not stat.S_ISREG(st.st_mode):
+                return {"ok": False, "error": "bad_staged",
+                        "detail": f"staged cart must be a regular file: {staged!r}"}
+        if expected_sha256 is not None and not self._valid_sha256(expected_sha256):
+            return {"ok": False, "error": "bad_sha256", "detail": "expected_sha256 must be 64 lowercase hex chars"}
+        if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
+            return {"ok": False, "error": "bad_size", "detail": "expected_size must be a non-negative integer"}
+        with self.lock:
+            if self.library.closing:
+                return {"ok": False, "error": "closing", "detail": "the supervisor is shutting down"}
+            if cart in self.dev_prepares:
+                return {"ok": False, "error": "busy", "detail": f"{cart} is already being prepared"}
+            prep = {"cart": cart, "conn": conn, "cancel": threading.Event()}
+            self.dev_prepares[cart] = prep
+            threading.Thread(
+                target=self._run_prepare_dev_cart,
+                args=(prep, target_path, staged_path, expected_sha256, expected_size),
+                daemon=True,
+            ).start()
+            return None
+
+    def _run_prepare_dev_cart(self, prep, target_path, staged_path, expected_sha256, expected_size):
+        cart, conn, cancel = prep["cart"], prep["conn"], prep["cancel"]
+        started = time.monotonic()
+        deadline = started + DEV_PREPARE_SECONDS
+        borrower = dev_install.Borrower(self.args.dev_trees)
+        promoted = False
+        final_key = None
+        last_report = {}
+
+        def progress(*_):
+            if cancel.is_set() or self.library.closing:
+                raise PreparationStopped()
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"preparing the dev cart exceeded {DEV_PREPARE_SECONDS:g}s")
+
+        def finish(result):
+            with self.lock:
+                if self.dev_prepares.get(cart) is prep:
+                    del self.dev_prepares[cart]
+                if conn is not None and not cancel.is_set():
+                    self.reply(conn, {**result, "reply_to": "prepare_dev_cart"})
+
+        def report(**fields):
+            last_report.update(fields)
+            self.events.write("dev_install", cart=cart, launch_id=None, **fields)
+            self.broadcast({
+                "event": "dev_install",
+                "t": time.monotonic(),
+                "cart": cart,
+                "launch_id": None,
+                **fields,
+            })
+
+        try:
+            progress()
+            if staged_path is None:
+                if not os.path.exists(target_path):
+                    if expected_sha256 is not None:
+                        finish({"ok": True, "ready": False, "need_upload": True})
+                    else:
+                        finish({"ok": False, "error": "no_such_cart", "detail": f"no such cart: {cart}"})
+                    return
+                if os.path.islink(target_path):
+                    finish({"ok": False, "error": "bad_cart",
+                            "detail": f"{cart}: symlinked dev carts are refused"})
+                    return
+                if os.path.isdir(target_path):
+                    if expected_sha256 is not None:
+                        finish({"ok": True, "ready": False, "need_upload": True})
+                        return
+                    _, _, problem = self.check_dev_cart(cart, target_path)
+                    if problem:
+                        finish({"ok": False, "reason": problem[0], "detail": problem[1]})
+                    else:
+                        finish({"ok": True, "ready": True, "reused": True,
+                                "took_s": round(time.monotonic() - started, 4)})
+                    return
+                source_key = self.dev_cart_key(target_path)
+                if expected_sha256 is not None:
+                    if expected_size is not None and source_key[2] != expected_size:
+                        finish({"ok": True, "ready": False, "need_upload": True})
+                        return
+                    rec = dev_install.locator_record(self.args.dev_trees, target_path)
+                    if rec is not None and rec["source"] == list(source_key):
+                        if rec["sha256"] != expected_sha256:
+                            finish({"ok": True, "ready": False, "need_upload": True})
+                            return
+                    else:
+                        actual = validate.sha256_file(target_path, progress=progress)
+                        progress()
+                        if actual != expected_sha256:
+                            finish({"ok": True, "ready": False, "need_upload": True})
+                            return
+                final_key = source_key
+
+                def publish(operation):
+                    with self.lock:
+                        if cancel.is_set() or self.library.closing:
+                            raise PreparationStopped()
+                        progress()
+                        if self.dev_cart_key(target_path) != source_key:
+                            raise OSError("the cart changed while it was being prepared; push it again")
+                        operation()
+
+                res, tree = dev_install.prepare(
+                    self.args.dev_trees, target_path, source_key, self.caps,
+                    self.args.download_reserve, progress, publish, report,
+                    borrower=borrower, can_replace=self._can_replace_dev_install,
+                    expected_sha256=expected_sha256)
+            else:
+                staged_key = self.dev_cart_key(staged_path)
+
+                def publish(operation):
+                    with self.lock:
+                        if cancel.is_set() or self.library.closing:
+                            raise PreparationStopped()
+                        progress()
+                        if promoted:
+                            if self.dev_cart_key(target_path) != final_key:
+                                raise OSError("the cart changed while it was being prepared; push it again")
+                        elif self.dev_cart_key(staged_path) != staged_key:
+                            raise OSError("the staged cart changed while it was being prepared; push it again")
+                        operation()
+
+                def promote():
+                    nonlocal promoted, final_key
+                    if os.path.islink(target_path) or os.path.isdir(target_path):
+                        raise OSError(f"{cart}: target path is not a regular file")
+                    os.replace(staged_path, target_path)
+                    promoted = True
+                    final_key = self.dev_cart_key(target_path)
+                    return final_key
+
+                res, tree = dev_install.prepare(
+                    self.args.dev_trees, staged_path, staged_key, self.caps,
+                    self.args.download_reserve, progress, publish, report,
+                    borrower=borrower, target_path=target_path, promote=promote,
+                    rollback=self._rollback_dev_promote,
+                    can_replace=self._can_replace_dev_install,
+                    expected_sha256=expected_sha256)
+
+            progress()
+            if not res["ok"]:
+                reason = self._dev_refusal_reason(res["reason"])
+                finish({"ok": False, "reason": reason, "detail": res["detail"]})
+                return
+            files = dev_install.cache_files(tree) if tree else {}
+            if files and not dev_install.cache_valid(files):
+                raise OSError("installed content changed during preparation; reinstall the developer cart")
+            digest = last_report.get("sha256") or os.path.basename(os.path.dirname(tree))
+            reused = bool(last_report.get("reused"))
+            with self.lock:
+                if cancel.is_set() or self.library.closing:
+                    return
+                if self.dev_cart_key(target_path) != final_key:
+                    raise OSError("the cart changed while it was being prepared; push it again")
+                self.dev_checks[target_path] = (final_key, res, tree)
+                self.dev_build(cart)
+                if promoted:
+                    self.broadcast({"event": "carts_changed"})
+            finish({
+                "ok": True,
+                "ready": True,
+                "reused": reused,
+                "sha256": digest,
+                "took_s": round(time.monotonic() - started, 4),
+            })
+        except PreparationStopped:
+            with self.lock:
+                if self.dev_prepares.get(cart) is prep:
+                    del self.dev_prepares[cart]
+        except validate.Refused as e:
+            self.events.write("dev_prepare_failed", cart=cart, error=repr(e))
+            finish({"ok": False, "reason": self._dev_refusal_reason(e.reason), "detail": e.detail})
+        except Exception as e:
+            self.events.write("dev_prepare_failed", cart=cart, error=repr(e))
+            reason = "prepare_timeout" if isinstance(e, TimeoutError) else "zip_damaged"
+            finish({"ok": False, "reason": reason, "detail": f"preparing it failed: {e}"})
+        finally:
+            if staged_path is not None and not promoted:
+                try:
+                    os.unlink(staged_path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pass
+            borrower.close()
 
     def prepare_dev_launch(self, game, path, source_key, relaunch):
         """Validate and unpack off the loop and lock; publish only this request.
@@ -1354,7 +1599,8 @@ class Supervisor:
 
             res, tree = dev_install.prepare(
                 self.args.dev_trees, path, source_key, self.caps,
-                self.args.download_reserve, progress, publish, report, borrower=borrower)
+                self.args.download_reserve, progress, publish, report,
+                borrower=borrower, can_replace=self._can_replace_dev_install)
             progress()
             files = dev_install.cache_files(tree) if tree else {}
             if files and not dev_install.cache_valid(files):
@@ -2847,6 +3093,12 @@ class Supervisor:
                             "reason": reason, "detail": detail, "restart": game.restart})
             if game.restart and self.relaunch(game):
                 return
+            if game.game_id is None and not self.library.closing:
+                threading.Thread(
+                    target=dev_install.retire_pending,
+                    args=(self.args.dev_trees,),
+                    daemon=True,
+                ).start()
             self.back_to_idle()
 
     def back_to_idle(self):
@@ -3709,6 +3961,14 @@ class Supervisor:
             # game; a cart copied in meanwhile would wait for one of those.
             self.broadcast({"event": "carts_changed"})
             return {"ok": True}
+        if cmd == "prepare_dev_cart":
+            return self.prepare_dev_cart(
+                msg.get("cart", ""),
+                conn=conn,
+                staged=msg.get("staged"),
+                expected_sha256=msg.get("expected_sha256"),
+                expected_size=msg.get("expected_size"),
+            )
         if cmd == "launch":
             return self.launch(msg.get("cart", ""), msg["args"] if "args" in msg else [],
                                game=msg.get("game"), conn=conn,
@@ -3834,7 +4094,7 @@ class Supervisor:
             # Snapshot before accepting commands, so no current preparation can
             # enter this list. Cleaning a crashed worker's large tree stays off
             # the loop just like cleaning a retired tree after a successful swap.
-            stale = dev_install.stale_preparations(self.args.dev_trees)
+            stale = dev_install.stale_preparations(self.args.dev_trees, carts_dir=self.args.carts)
             recoveries = dev_install.retirement_snapshot(self.args.dev_trees)
             if stale or os.path.isdir(self.args.dev_trees):
                 threading.Thread(target=self.remove_dev_preparations, args=(stale, recoveries), daemon=True).start()
@@ -4083,6 +4343,9 @@ def main():
             game = sup.game
             if sup.game and sup.game.preparing:
                 sup.game.prepare_cancel.set()
+            for prep in list(sup.dev_prepares.values()):
+                prep["cancel"].set()
+            sup.dev_prepares.clear()
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
         if game:

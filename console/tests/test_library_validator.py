@@ -902,6 +902,123 @@ class Extract(Base):
                 made.add((st.st_dev, st.st_ino))
         self.assertEqual(made - synced, set())
 
+    @unittest.skipUnless(sys.platform == "linux" and validate._sync_file_range_raw is not None,
+                         "requires Linux sync_file_range")
+    def test_linux_extract_pipelines_writeback_without_midfile_fdatasync(self):
+        data = cart(files=[(f"assets/{i // 10}/{i}.bin", os.urandom(100)) for i in range(40)]
+                    + [("assets/big.bin", os.urandom(9 * MiB))])
+        dest = os.path.join(self.dir, "root")
+        events = []
+        fdatasync_calls = []
+        real_wb = validate._writeback_fd
+        real_fsync_path = validate._fsync_path
+        real_fdatasync = validate.fdatasync
+
+        def track_wb(fd, offset=0, nbytes=0, wait=False):
+            events.append(("wait" if wait else "write", offset, nbytes))
+            return real_wb(fd, offset, nbytes, wait)
+
+        def track_fsync_path(path):
+            events.append(("fsync", path))
+            return real_fsync_path(path)
+
+        def track_fdatasync(fd):
+            fdatasync_calls.append(fd)
+            return real_fdatasync(fd)
+
+        validate._writeback_fd = track_wb
+        validate._fsync_path = track_fsync_path
+        validate.fdatasync = track_fdatasync
+        try:
+            validate.extract(self.path(data), dest)
+        finally:
+            validate._writeback_fd = real_wb
+            validate._fsync_path = real_fsync_path
+            validate.fdatasync = real_fdatasync
+
+        self.assertEqual(fdatasync_calls, [], "Linux extract should use sync_file_range instead of mid-file fdatasync")
+        first_fsync = next(i for i, e in enumerate(events) if e[0] == "fsync")
+        writes_before = [e for e in events[:first_fsync] if e[0] == "write"]
+        waits_before = [e for e in events[:first_fsync] if e[0] == "wait"]
+        self.assertGreaterEqual(len(writes_before), 40, "writeback kicked for files before batch fsync")
+        self.assertGreaterEqual(len(waits_before), 40, "batch writeback awaited before first journal fsync")
+
+    @unittest.skipUnless(sys.platform == "linux" and validate._sync_file_range_raw is not None,
+                         "requires Linux sync_file_range")
+    def test_linux_extract_bounds_writeback_across_many_medium_files(self):
+        # 12 x 2 MiB = 24 MiB > WRITEBACK_WINDOW (16 MiB), with each file under
+        # SYNC_BYTES (4 MiB): writeback must still be drained before all files finish.
+        chunk = b"M" * (2 * MiB)
+        data = cart(files=[(f"assets/part_{i:02d}.bin", chunk) for i in range(12)],
+                    compression=zipfile.ZIP_STORED)
+        dest = os.path.join(self.dir, "root")
+        events = []
+        fdatasync_calls = []
+        real_wb = validate._writeback_fd
+        real_wait_path = validate._wait_writeback_path
+        real_fsync_path = validate._fsync_path
+        real_fdatasync = validate.fdatasync
+
+        def track_wb(fd, offset=0, nbytes=0, wait=False):
+            events.append(("wait_fd" if wait else "write_fd", offset, nbytes))
+            return real_wb(fd, offset, nbytes, wait)
+
+        def track_wait_path(path):
+            events.append(("wait_path", path))
+            return real_wait_path(path)
+
+        def track_fsync_path(path):
+            events.append(("fsync", path))
+            return real_fsync_path(path)
+
+        def track_fdatasync(fd):
+            fdatasync_calls.append(fd)
+            return real_fdatasync(fd)
+
+        validate._writeback_fd = track_wb
+        validate._wait_writeback_path = track_wait_path
+        validate._fsync_path = track_fsync_path
+        validate.fdatasync = track_fdatasync
+        try:
+            validate.extract(self.path(data), dest)
+        finally:
+            validate._writeback_fd = real_wb
+            validate._wait_writeback_path = real_wait_path
+            validate._fsync_path = real_fsync_path
+            validate.fdatasync = real_fdatasync
+
+        self.assertEqual(fdatasync_calls, [])
+        # Confirm waits were interleaved BEFORE the final file's writeback kick.
+        write_indices = [i for i, e in enumerate(events) if e[0] == "write_fd"]
+        wait_indices = [i for i, e in enumerate(events) if e[0] == "wait_path"]
+        first_fsync = next(i for i, e in enumerate(events) if e[0] == "fsync")
+        self.assertTrue(wait_indices, "expected cross-file writeback waits")
+        self.assertLess(wait_indices[0], write_indices[-1],
+                        "must drain older files once cross-file dirty bytes reach WRITEBACK_WINDOW")
+        self.assertLess(wait_indices[-1], first_fsync,
+                        "all batch writeback waits must finish before the first fsync")
+
+    def test_extract_falls_back_to_fdatasync_without_sync_file_range(self):
+        data = cart(files=[("assets/big.bin", os.urandom(9 * MiB))])
+        dest = os.path.join(self.dir, "root")
+        fdatasync_calls = []
+        real_raw = validate._sync_file_range_raw
+        real_fdatasync = validate.fdatasync
+
+        def track_fdatasync(fd):
+            fdatasync_calls.append(fd)
+            return real_fdatasync(fd)
+
+        validate._sync_file_range_raw = None
+        validate.fdatasync = track_fdatasync
+        try:
+            validate.extract(self.path(data), dest)
+        finally:
+            validate._sync_file_range_raw = real_raw
+            validate.fdatasync = real_fdatasync
+
+        self.assertGreaterEqual(len(fdatasync_calls), 2)
+
     @unittest.skipUnless(SMALLFS, "needs a small tmpfs (COUCHMIX_TEST_SMALLFS)")
     def test_a_full_disk_leaves_nothing(self):
         data = cart(files=[("assets/big.bin", os.urandom(20 * MiB))], compression=zipfile.ZIP_STORED)

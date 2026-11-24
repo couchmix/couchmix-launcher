@@ -70,6 +70,9 @@ validate() never raises for a bad cart. It returns a dict, JSON as it is:
     python3 validate.py CART.cmx --extract DIR  validates, then unpacks
 """
 
+import collections
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -619,12 +622,62 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
 
 # ─── unpacking ────────────────────────────────────────────────────────────
 
-# Unpacking pushes what it writes to the card as it goes, as the download
-# does (fetch.SYNC_EVERY): files are synced in batches, the first fsync of
-# a batch doing the work for the rest, and a big file every 4 MiB.
+# Unpacking streams dirty pages to flash as it goes so a big cart doesn't
+# pile up hundreds of MiB of dirty cache behind a running game's save fsync,
+# without forcing an ext4 journal barrier every 4 MiB:
+#   - On Linux, sync_file_range(WRITE) starts async writeback every SYNC_BYTES
+#     and a sliding WAIT_BEFORE window caps in-flight dirty data at
+#     WRITEBACK_WINDOW with zero journal commits.
+#   - At batch boundaries, waiting for writeback on every file in the batch
+#     before calling fsync() resolves delayed allocations first, so the first
+#     fsync commits one journal transaction and the rest are kernel no-ops.
+#   - On platforms without sync_file_range, fall back to fdatasync per SYNC_BYTES.
 SYNC_BYTES = 4 * MiB
+WRITEBACK_WINDOW = 16 * MiB
 SYNC_FILES = 256
 fdatasync = getattr(os, "fdatasync", os.fsync)  # macOS has no fdatasync
+
+_SYNC_FILE_RANGE_WAIT_BEFORE = 1
+_SYNC_FILE_RANGE_WRITE = 2
+
+
+def _load_sync_file_range():
+    if sys.platform != "linux":
+        return None
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.sync_file_range
+        fn.argtypes = [ctypes.c_int, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        return fn
+    except (OSError, AttributeError):
+        return None
+
+
+_sync_file_range_raw = _load_sync_file_range()
+
+
+def _writeback_fd(fd, offset=0, nbytes=0, wait=False):
+    """Trigger or await page writeback without a journal barrier. Returns False
+    if sync_file_range is unavailable on this platform or filesystem."""
+    fn = _sync_file_range_raw
+    if fn is None:
+        return False
+    flags = _SYNC_FILE_RANGE_WAIT_BEFORE if wait else _SYNC_FILE_RANGE_WRITE
+    if fn(fd, offset, nbytes, flags) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err in (errno.ENOSYS, errno.EINVAL, errno.ESPIPE, errno.EOPNOTSUPP):
+        return False
+    raise OSError(err, os.strerror(err))
+
+
+def _wait_writeback_path(path):
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        _writeback_fd(fd, 0, 0, wait=True)
+    finally:
+        os.close(fd)
 
 
 def _fsync_path(path):
@@ -659,6 +712,29 @@ def extract(path, dest, progress=None, metrics=None):
         finally:
             costs[stage] += time.monotonic() - before
 
+    use_writeback = _sync_file_range_raw is not None
+    pending_wb = collections.deque()  # (path, unawaited_bytes) across closed files
+    pending_wb_bytes = 0
+
+    def drain_writeback(target_bytes):
+        nonlocal pending_wb_bytes
+        while pending_wb and pending_wb_bytes > target_bytes:
+            p, n = pending_wb.popleft()
+            pending_wb_bytes -= n
+            timed("sync_s", _wait_writeback_path, p)
+
+    def sync_batch(batch):
+        nonlocal pending_wb_bytes
+        if not batch:
+            return
+        if use_writeback and len(batch) > 1:
+            drain_writeback(0)
+        elif use_writeback:
+            pending_wb.clear()
+            pending_wb_bytes = 0
+        for p in batch:
+            timed("sync_s", _fsync_path, p)
+
     done, files, dirs = 0, {}, set()
     try:
         with zipfile.ZipFile(path) as z:
@@ -684,18 +760,41 @@ def extract(path, dest, progress=None, metrics=None):
                     target = os.path.join(dest, *name.split("/"))
                     fd = timed("file_create_s", os.open, target,
                                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                    file_written = kicked = waited = 0
                     with os.fdopen(fd, "wb") as out:
                         try:
                             with z.open(i) as f:
                                 while chunk := timed("read_decode_s", f.read, MiB):
                                     timed("write_s", out.write, chunk)
-                                    done += len(chunk)
-                                    since += len(chunk)
-                                    if since >= SYNC_BYTES:
+                                    n = len(chunk)
+                                    done += n
+                                    file_written += n
+                                    since += n
+                                    if use_writeback:
+                                        if file_written - kicked >= SYNC_BYTES:
+                                            timed("write_s", out.flush)
+                                            if timed("sync_s", _writeback_fd, out.fileno(),
+                                                     kicked, file_written - kicked, False):
+                                                kicked = file_written
+                                                if pending_wb_bytes + (kicked - waited) >= WRITEBACK_WINDOW:
+                                                    drain_writeback(max(0, SYNC_BYTES - (kicked - waited)))
+                                                if kicked - waited >= WRITEBACK_WINDOW:
+                                                    span = kicked - SYNC_BYTES - waited
+                                                    if span > 0:
+                                                        timed("sync_s", _writeback_fd, out.fileno(),
+                                                              waited, span, True)
+                                                        waited += span
+                                            else:
+                                                use_writeback = False
+                                                pending_wb.clear()
+                                                pending_wb_bytes = 0
+                                                timed("sync_s", fdatasync, out.fileno())
+                                                sync_batch(batch)
+                                                batch, since = [], 0
+                                    elif since >= SYNC_BYTES:
                                         timed("write_s", out.flush)
                                         timed("sync_s", fdatasync, out.fileno())
-                                        for p in batch:
-                                            timed("sync_s", _fsync_path, p)
+                                        sync_batch(batch)
                                         batch, since = [], 0
                                     if progress:
                                         progress(done, total)
@@ -703,13 +802,24 @@ def extract(path, dest, progress=None, metrics=None):
                             raise Refused("zip_damaged", f"{name!r} in the cartridge is damaged ({e})") from None
                         timed("write_s", out.flush)
                         os.fchmod(out.fileno(), mode)
+                        if use_writeback and file_written > kicked:
+                            if timed("sync_s", _writeback_fd, out.fileno(),
+                                     kicked, file_written - kicked, False):
+                                kicked = file_written
+                            else:
+                                use_writeback = False
+                                pending_wb.clear()
+                                pending_wb_bytes = 0
+                    if use_writeback and kicked > waited:
+                        pending_wb.append((target, kicked - waited))
+                        pending_wb_bytes += kicked - waited
+                        if pending_wb_bytes >= WRITEBACK_WINDOW:
+                            drain_writeback(SYNC_BYTES)
                     batch.append(target)
                     if len(batch) >= SYNC_FILES:
-                        for p in batch:
-                            timed("sync_s", _fsync_path, p)
+                        sync_batch(batch)
                         batch, since = [], 0
-                for p in batch:
-                    timed("sync_s", _fsync_path, p)
+                sync_batch(batch)
                 for d in sorted(dirs, reverse=True):  # children before their parent
                     timed("sync_s", _fsync_path, os.path.join(dest, *d.split("/")))
                 timed("sync_s", _fsync_path, dest)

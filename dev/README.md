@@ -396,12 +396,19 @@ so you can also start it from there.
   and Home pauses and resumes a game. It quits your game first. On a Pi someone
   has claimed (`console/pi/claim.sh`), the checks wait for the claim;
   `COUCHMIX_WHO=<your name on it>` lets yours through.
-- `couchmix-dev push some.cmx [--launch]` copies any cart over, and
-  plays it. Give it a tree and it packs it first.
+- `couchmix-dev push some.cmx [--launch]` copies any cart over, prepares and
+  installs it durably on the console before reporting success, and with
+  `--launch` starts it afterwards. Give it a tree and it packs it first. An
+  identical repeat push skips re-uploading and confirms the existing install.
+  A failed update leaves any previous version playable, and pushing while the
+  old version is running lets that session finish on its existing tree while
+  making the update ready for the next launch. `couchmix-dev run` prepares
+  staged updates the same way before restarting the game.
 
-The first launch of a new dev archive validates and installs it in the
-background, with up to 120 seconds for preparation. Status and Cancel stay
-responsive. Cancellation prevents the pending request from starting a game.
+Manually copied dev archives that were not prepared during push still validate
+and install in the background on first launch, with up to 120 seconds for
+preparation. Status and Cancel stay responsive. Cancellation prevents the
+pending request from starting a game.
 The installation uses the archive SHA-256 and installation format as its
 identity. Validated installations survive supervisor restarts and Pi reboots.
 An unchanged archive reuses its installed tree without extracting or hashing
