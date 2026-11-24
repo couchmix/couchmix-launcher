@@ -201,19 +201,23 @@ Fader {
                     spacing: 12 * panel.u
                     Repeater {
                         model: editor.mode === "avatar" ? pm.info.avatars || [] : []
-                        delegate: Ringed {
+                        delegate: Item {
+                            id: choice
                             required property string modelData
                             required property int index
+                            readonly property bool current: index === pm.info.cursor
                             width: (editor.width - 7 * 12 * panel.u) / 8
                             height: 92 * panel.u
-                            Accessible.role: Accessible.Button
+                            Accessible.role: Accessible.RadioButton
                             Accessible.name: modelData
-                            focused: index === pm.info.cursor
-                            fill: focused ? Theme.focusTint : "transparent"
+                            Accessible.focused: current
+                            Accessible.checked: pm.info.art === modelData
                             Avatar {
+                                id: avatar
                                 anchors.centerIn: parent
                                 width: 76 * panel.u
-                                art: parent.modelData
+                                art: choice.modelData
+                                transform: FocusLift { item: avatar; selected: choice.current; gain: 0.18 }
                             }
                         }
                     }

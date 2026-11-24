@@ -359,7 +359,22 @@ class Profiles(Driver, unittest.TestCase):
         self.both("profile-avatar-grid", lambda _: self.clear_of_hints("profileAvatarGrid"))
         panel = self.item("profileMenu")
         self.assertAlmostEqual(self.box(grid)[1] - self.box(panel)[1], panel.property("padding"), delta=1)
-        self.assertEqual(sum(it.objectName() == "avatarArt" for it, _ in self.drawn(grid)), len(prof.AVATARS))
+        portraits = [it for it, _ in self.drawn(grid) if it.objectName() == "avatarArt"]
+        self.assertEqual(len(portraits), len(prof.AVATARS))
+        current = la.pmenu_view()["cursor"]
+
+        def diameter(index):
+            left, _, right, _ = self.box(portraits[index])
+            return right - left
+
+        resting = diameter(current + 1)
+        self.assertGreater(diameter(current), resting)
+        self.tap("right")
+        self.assertTrue(self.pump(lambda: abs(diameter(current) - resting) < 0.1
+                                  and "focus" not in self.backend.anims))
+        focused = diameter(current + 1)
+        self.assertGreater(focused, resting)
+        self.assertTrue(self.pump(lambda: abs(diameter(current + 1) - focused) > 1))
         self.assertFalse(any(it.inherits("QQuickText") for it, _ in self.drawn(grid)))
         self.assertFalse(any(it.inherits("QQuickText") and it.property("text") == "Choose avatar"
                              for it, _ in self.drawn(self.item("profileMenu"))))
