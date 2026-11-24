@@ -373,6 +373,19 @@ def check_code(img, repo, board):
     r = img.run("ldd", f"{HOME}/couchmix/lib/couchmix-shim.so")
     missing = [l.strip() for l in r.stdout.splitlines() if "not found" in l]
     check("the shim's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
+    for rt_bin in ("/usr/lib/couchmix/runtimes/couchmix-libretro",
+                   "/usr/lib/couchmix/runtimes/couchmix-tic80",
+                   "/usr/lib/couchmix/runtimes/couchmix-love",
+                   "/usr/lib/couchmix/runtimes/couchmix-web",
+                   "/usr/lib/couchmix/runtimes/bin/tic80"):
+        host_bin = img.p(rt_bin)
+        ok_bin = os.path.isfile(host_bin) and os.access(host_bin, os.X_OK)
+        check(f"built-in runtime {rt_bin} present", ok_bin)
+        if ok_bin:
+            rr = img.run("ldd", rt_bin)
+            rmiss = [l.strip() for l in rr.stdout.splitlines() if "not found" in l]
+            check(f"{rt_bin} libraries all there", rr.returncode == 0 and not rmiss,
+                  "; ".join(rmiss) or rr.stderr.strip())
     check("no wasmcart runner left", not img.exists(f"{HOME}/couchmix/bin/wasmcart-run")
           and not img.exists(f"{HOME}/couchmix/src/wasmcart-native"))
     r = img.run("sh", "-c", "command -v bwrap && python3 -c 'import seccomp'")

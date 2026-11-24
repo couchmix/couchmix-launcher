@@ -1,0 +1,810 @@
+"""Offline unit & integration tests for Milestone 022 itch.io backend.
+
+Runs against a local fake itch.io API + separate-port fake Cloudflare R2 CDN
+server (so cross-host redirect Authorization stripping and GET-only Range
+quirks are exercised for real with zero internet access).
+"""
+
+import base64
+import io
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+import urllib.parse
+import urllib.request
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+CONSOLE = os.path.dirname(TESTS_DIR)
+if CONSOLE not in sys.path:
+    sys.path.insert(0, CONSOLE)
+
+from library import curation, fetch, itch, store, urls, validate  # noqa: E402
+from runner import manifest as mf  # noqa: E402
+
+PNG_TINY = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+    b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _zip_bytes(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+class FakeR2Server:
+    """Simulates Cloudflare R2 signed download host on a distinct loopback port.
+
+    Enforces the exact live-verified quirks from docs/MILESTONE_022.md:
+      - Rejects Authorization header with HTTP 400 Missing x-amz-content-sha256.
+      - Rejects HEAD requests with HTTP 403.
+      - Requires ?X-Amz-Signature=valid-sig query parameter.
+      - Supports GET and GET Range requests.
+    """
+
+    def __init__(self, blobs):
+        self.blobs = blobs  # key -> (bytes, etag)
+        self.seen_requests = []
+
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                parent.seen_requests.append(("HEAD", self.path, dict(self.headers)))
+                self.send_response(403)
+                self.end_headers()
+
+            def do_GET(self):
+                parent.seen_requests.append(("GET", self.path, dict(self.headers)))
+                if any(k.lower() == "authorization" for k in self.headers):
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(b"Missing x-amz-content-sha256")
+                    return
+                u = urllib.parse.urlsplit(self.path)
+                qs = urllib.parse.parse_qs(u.query)
+                if qs.get("X-Amz-Signature") != ["valid-sig"]:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                key = u.path.lstrip("/")
+                if key not in parent.blobs:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                data, etag = parent.blobs[key]
+                rng = self.headers.get("Range")
+                if rng and rng.startswith("bytes="):
+                    span = rng[6:].split("-", 1)
+                    start = int(span[0])
+                    end = int(span[1]) if span[1] else len(data) - 1
+                    chunk = data[start:end + 1]
+                    self.send_response(206)
+                    self.send_header("ETag", etag)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                    return
+                self.send_response(200)
+                self.send_header("ETag", etag)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, fmt, *args):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.srv.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class FakeItchServer:
+    """Fake itch.io API + /data.json server on 127.0.0.1."""
+
+    def __init__(self, r2):
+        self.r2 = r2
+        self.device_polls = []  # sequence of (http_status, body) to return on /oauth/device/poll
+        self.valid_token = "tok_secret_itch_999"
+        self.owned_paid = False
+        self.forbid_collection_view = False
+        self.empty_owned_dict = False
+        self.games = {
+            101: {
+                "id": 101,
+                "title": "Pocket Quest GBA",
+                "url": "https://indiedev.itch.io/pocket-quest",
+                "short_text": "Homebrew GBA RPG",
+                "min_price": 0,
+                "user": {"id": 7, "username": "indiedev", "display_name": "Indie Dev"},
+            },
+            102: {
+                "id": 102,
+                "title": "TIC Racer",
+                "url": "https://ticmaker.itch.io/tic-racer",
+                "short_text": "Tiny 60fps arcade racer",
+                "min_price": 0,
+                "user": {"id": 8, "username": "ticmaker", "display_name": "TIC Maker"},
+            },
+            103: {
+                "id": 103,
+                "title": "Love Jumper",
+                "url": "https://lovemaker.itch.io/love-jumper",
+                "short_text": "2D platformer in LOVE",
+                "min_price": 0,
+                "user": {"id": 9, "username": "lovemaker", "display_name": "Love Maker"},
+            },
+            104: {
+                "id": 104,
+                "title": "Web Jam",
+                "url": "https://webdev.itch.io/web-jam",
+                "short_text": "HTML5 gamepad jam entry",
+                "min_price": 0,
+                "tags": [{"name": "gamepad"}],
+                "user": {"id": 10, "username": "webdev", "display_name": "Web Dev"},
+            },
+            415749: {
+                "id": 415749,
+                "title": "Micro Mages",
+                "url": "https://morphcat.itch.io/micromages",
+                "short_text": "4-player NES dungeon crawler",
+                "min_price": 999,
+                "user": {"id": 11, "username": "morphcat", "display_name": "Morphcat Games"},
+            },
+        }
+        self.uploads = {
+            101: [
+                {"id": 1001, "filename": "pocket-quest.gba", "size": 4096, "storage": "hosted",
+                 "updated_at": "2026-10-01T00:00:00Z", "build_id": 10, "md5_hash": "aaa1"},
+            ],
+            102: [
+                {"id": 1002, "filename": "tic-racer.tic.zip", "size": 512, "storage": "hosted",
+                 "updated_at": "2026-10-01T00:00:00Z"},
+            ],
+            103: [
+                {"id": 1003, "filename": "love-jumper.love", "size": 512, "storage": "hosted",
+                 "updated_at": "2026-10-01T00:00:00Z"},
+            ],
+            104: [
+                {"id": 1004, "filename": "web-jam.zip", "type": "html", "size": 512, "storage": "hosted",
+                 "updated_at": "2026-10-01T00:00:00Z"},
+            ],
+            415749: [
+                {"id": 2001, "filename": "micromages-nes.zip", "size": 2048, "storage": "hosted",
+                 "updated_at": "2026-10-01T00:00:00Z"},
+            ],
+        }
+        self.upload_blob_key = {
+            1001: "pocket-quest.gba",
+            1002: "tic-racer.tic.zip",
+            1003: "love-jumper.love",
+            1004: "web-jam.zip",
+            2001: "micromages-nes.zip",
+        }
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _json(self, code, obj, etag=None):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                if etag:
+                    self.send_header("ETag", etag)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _authed(self):
+                return self.headers.get("Authorization") == f"Bearer {parent.valid_token}"
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8"))
+                u = urllib.parse.urlsplit(self.path)
+                if u.path == "/oauth/device":
+                    return self._json(200, {
+                        "device_code": "dev_secret_code_123",
+                        "user_code": "ABCD-1234",
+                        "verification_uri": f"{parent.base}/user/oauth/device",
+                        "verification_uri_complete": f"{parent.base}/user/oauth/device?code=ABCD-1234",
+                        "expires_in": 600,
+                        "interval": 1,
+                    })
+                if u.path == "/oauth/device/poll":
+                    if parent.device_polls:
+                        code, payload = parent.device_polls.pop(0)
+                        return self._json(code, payload)
+                    return self._json(200, {"status": "pending"})
+                if u.path == "/oauth/token":
+                    if body.get("code") == ["auth_code_ok"]:
+                        return self._json(200, {"access_token": parent.valid_token, "token_type": "Bearer"})
+                    return self._json(400, {"errors": ["invalid code"]})
+                return self._json(404, {"errors": ["not found"]})
+
+            def do_GET(self):
+                u = urllib.parse.urlsplit(self.path)
+                qs = urllib.parse.parse_qs(u.query)
+                if u.path.startswith("/cover/"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(PNG_TINY)))
+                    self.end_headers()
+                    self.wfile.write(PNG_TINY)
+                    return
+                if u.path.endswith("/data.json"):
+                    for g in parent.games.values():
+                        gu = urllib.parse.urlsplit(g["url"])
+                        if u.path == f"/{gu.hostname}{gu.path}/data.json":
+                            return self._json(200, {
+                                "id": g["id"], "title": g["title"], "url": g["url"],
+                                "cover_image": f"{parent.base}/cover/{g['id']}.png",
+                                "min_price": g["min_price"], "user": g["user"],
+                            })
+                    return self._json(404, {"errors": ["not found"]})
+                if u.path == "/profile":
+                    if not self._authed():
+                        return self._json(401, {"errors": ["invalid key"]})
+                    return self._json(200, {"user": {"id": 42, "username": "couchplayer", "display_name": "Couch Player"}})
+                if u.path == "/profile/owned-keys":
+                    if not self._authed():
+                        return self._json(401, {"errors": ["invalid key"]})
+                    if parent.empty_owned_dict:
+                        return self._json(200, {"per_page": 50, "owned_keys": {}, "page": 1})
+                    keys = [{"id": 7001, "game_id": 101, "game": parent._with_cover(101)}]
+                    if parent.owned_paid:
+                        keys.append({"id": 7415, "game_id": 415749, "game": parent._with_cover(415749)})
+                    if "game_ids" in qs:
+                        wanted = {int(x) for x in qs["game_ids"][0].split(",") if x.isdigit()}
+                        keys = [k for k in keys if k["game_id"] in wanted]
+                    return self._json(200, {"owned_keys": keys})
+                if u.path == "/profile/collections":
+                    if not self._authed():
+                        return self._json(401, {"errors": ["invalid key"]})
+                    return self._json(200, {"collections": [{"id": 8552871, "title": "Couchmix Test Picks", "games_count": 5}]})
+                if u.path == "/collections/8552871/collection-games":
+                    if parent.forbid_collection_view:
+                        return self._json(403, {"errors": ["api key does not permit `collection:view`"]})
+                    entries = [{"game": parent._with_cover(gid)} for gid in (101, 102, 103, 104, 415749)]
+                    return self._json(200, {"collection_games": entries}, etag='"coll-v1"')
+                if u.path.startswith("/games/") and u.path.endswith("/uploads"):
+                    gid = int(u.path.split("/")[2])
+                    if not self._authed():
+                        return self._json(401, {"errors": ["invalid key"]})
+                    return self._json(200, {"uploads": parent.uploads.get(gid, [])})
+                if u.path.startswith("/games/"):
+                    gid = int(u.path.split("/")[2])
+                    if gid in parent.games:
+                        return self._json(200, {"game": parent._with_cover(gid)})
+                    return self._json(404, {"errors": ["not found"]})
+                if u.path.startswith("/uploads/") and u.path.endswith("/download"):
+                    if not self._authed():
+                        return self._json(401, {"errors": ["invalid key"]})
+                    uid = int(u.path.split("/")[2])
+                    if uid == 2001 and not (parent.owned_paid and qs.get("download_key_id") == ["7415"]):
+                        return self._json(403, {"errors": ["invalid download key"]})
+                    key = parent.upload_blob_key.get(uid)
+                    if not key:
+                        return self._json(404, {"errors": ["upload unavailable"]})
+                    # 302 redirect to separate host/port R2 with signed query params
+                    self.send_response(302)
+                    self.send_header("Location", f"{parent.r2.base}/{key}?X-Amz-Signature=valid-sig")
+                    self.end_headers()
+                    return
+                return self._json(404, {"errors": ["not found"]})
+
+            def log_message(self, fmt, *args):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.srv.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def _with_cover(self, gid):
+        g = dict(self.games[gid])
+        g["cover_url"] = f"{self.base}/cover/{gid}.png"
+        return g
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class DummyEvents:
+    def __init__(self):
+        self.lines = []
+
+    def write(self, event, **fields):
+        self.lines.append(json.dumps({"event": event, **fields}))
+
+
+class DummySupervisor:
+    def __init__(self, tmp, api_base, allow_web=False):
+        self.lock = threading.RLock()
+        self.events = DummyEvents()
+        self.broadcasts = []
+        self.game = None
+        self.failures = {}
+        self.caps = dict(validate.CAPS)
+        self.args = types.SimpleNamespace(
+            library=os.path.join(tmp, "library"),
+            downloads=os.path.join(tmp, "downloads"),
+            saves=os.path.join(tmp, "saves"),
+            caches=os.path.join(tmp, "caches"),
+            profiles=os.path.join(tmp, "profiles.json"),
+            accounts=os.path.join(tmp, "accounts"),
+            results=os.path.join(tmp, "results"),
+            runtime_dir=os.path.join(tmp, "run"),
+            profile="default",
+            fetch_python=sys.executable,
+            download_stall=10.0,
+            download_reserve=1 << 20,
+            scope=False,
+            allow_private=True,
+            itch_client_id="couchmix-test-client",
+            itch_allow_web=allow_web,
+        )
+        os.makedirs(self.args.runtime_dir, exist_ok=True)
+        os.makedirs(self.args.results, exist_ok=True)
+
+    def broadcast(self, msg, droppable=False):
+        self.broadcasts.append(msg)
+
+    def running_game_id(self):
+        return None
+
+
+class ItchUnitAndIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cm-itch-test-")
+        self.r2 = FakeR2Server({
+            "pocket-quest.gba": (b"GBA_ROM_V1" + b"\x00" * 4086, '"gba-v1"'),
+            "pocket-quest-v2.gba": (b"GBA_ROM_V2" + b"\x00" * 4086, '"gba-v2"'),
+            "tic-racer.tic.zip": (_zip_bytes({"racer.tic": b"TIC_CART_DATA" * 16}), '"tic-v1"'),
+            "love-jumper.love": (_zip_bytes({"main.lua": b"function love.draw() end"}), '"love-v1"'),
+            "web-jam.zip": (_zip_bytes({"game/index.html": b"<!doctype html><html></html>",
+                                        "game/main.js": b"console.log(1);"}), '"web-v1"'),
+            "micromages-nes.zip": (_zip_bytes({"micromages.nes": b"NES\x1a" + b"\x00" * 1024}), '"nes-v1"'),
+        })
+        self.fake_itch = FakeItchServer(self.r2)
+        self._old_env = {k: os.environ.get(k) for k in ("COUCHMIX_ITCH_API_BASE", "COUCHMIX_ITCH_WEB_BASE")}
+        os.environ["COUCHMIX_ITCH_API_BASE"] = self.fake_itch.base
+        os.environ["COUCHMIX_ITCH_WEB_BASE"] = self.fake_itch.base
+
+    def tearDown(self):
+        self.fake_itch.close()
+        self.r2.close()
+        for k, v in self._old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_stable_itch_identity_and_page_url_parsing(self):
+        u1 = urls.itch_uri(123456)
+        self.assertEqual(u1, "itch://123456")
+        self.assertTrue(urls.is_itch_uri(u1))
+        self.assertEqual(urls.itch_game_id(u1), 123456)
+        # Same game_id always hashes to same 16-hex gid regardless of CDN/filename changes
+        self.assertEqual(urls.game_id(u1), urls.game_id("itch://123456"))
+        self.assertEqual(urls.parse_itch_page_url("https://morphcat.itch.io/micromages"),
+                         ("morphcat", "micromages", "https://morphcat.itch.io/micromages"))
+        self.assertEqual(urls.parse_itch_page_url("https://morphcat.itch.io/micromages/data.json"),
+                         ("morphcat", "micromages", "https://morphcat.itch.io/micromages"))
+        self.assertIsNone(urls.parse_itch_page_url("https://example.com/game.cmx"))
+
+    def test_upload_classifier_and_paid_gating(self):
+        samples = [
+            {"id": 1, "filename": "game.cmx", "storage": "hosted"},
+            {"id": 2, "filename": "game.gba", "storage": "hosted"},
+            {"id": 3, "filename": "game.gb", "storage": "hosted"},
+            {"id": 4, "filename": "game.nes", "storage": "hosted"},
+            {"id": 5, "filename": "game.tic.zip", "storage": "hosted"},
+            {"id": 6, "filename": "game.love", "storage": "hosted"},
+            {"id": 7, "filename": "web.zip", "type": "html", "storage": "hosted"},
+            {"id": 8, "filename": "win-setup.exe", "p_windows": True, "storage": "hosted"},
+            {"id": 9, "filename": "mac-app.dmg", "p_osx": True, "storage": "hosted"},
+            {"id": 10, "filename": "README.md", "storage": "hosted"},
+        ]
+        by_id = {u["id"]: itch.classify_upload(u, allow_web=False) for u in samples}
+        self.assertEqual((by_id[1]["playable"], by_id[1]["runtime"]), (True, "couchmix-1"))
+        self.assertEqual((by_id[2]["playable"], by_id[2]["adapter"]), (True, "libretro-gba"))
+        self.assertEqual((by_id[3]["playable"], by_id[3]["adapter"]), (True, "libretro-gb"))
+        self.assertEqual((by_id[4]["playable"], by_id[4]["adapter"]), (True, "libretro-nes"))
+        self.assertEqual((by_id[5]["playable"], by_id[5]["adapter"], by_id[5]["wrapped_zip"]),
+                         (True, "tic80", True))
+        self.assertEqual((by_id[6]["playable"], by_id[6]["adapter"]), (True, "love"))
+        self.assertFalse(by_id[7]["playable"])  # Phase 1 default allow_web=False
+        self.assertFalse(by_id[8]["playable"])
+        self.assertFalse(by_id[9]["playable"])
+        self.assertFalse(by_id[10]["playable"])  # README.md not mistaken for Genesis ROM
+
+        # Phase 2 allow_web=True enables HTML5 and checks gamepad tags
+        web_warn = itch.classify_upload(samples[6], game={"title": "Jam"}, allow_web=True)
+        self.assertTrue(web_warn["playable"])
+        self.assertEqual(web_warn["adapter"], "web-html5")
+        self.assertTrue(web_warn["needs_gamepad_warning"])
+        web_pad = itch.classify_upload(samples[6], game={"title": "Jam", "tags": [{"name": "gamepad"}]}, allow_web=True)
+        self.assertFalse(web_pad["needs_gamepad_warning"])
+
+        # Paid gating: min_price > 0 without download_key_id cannot download
+        paid = itch.game_purchase_info({"min_price": 999}, download_key_id=None)
+        self.assertTrue(paid["purchase_required"])
+        self.assertFalse(paid["can_download"])
+        owned_paid = itch.game_purchase_info({"min_price": 999}, download_key_id=7415)
+        self.assertFalse(owned_paid["purchase_required"])
+        self.assertTrue(owned_paid["can_download"])
+
+    def test_device_grant_state_machine_and_0600_storage(self):
+        client = itch.ItchClient(api_base=self.fake_itch.base, web_base=self.fake_itch.base,
+                                 client_id="cm-client", allow_private=True)
+        acct = itch.AccountStore(os.path.join(self.tmp, "accounts"))
+        events = []
+        auth = itch.AuthManager(client, acct, on_event=events.append)
+
+        # Simulate pending -> 429 slow_down -> approved
+        self.fake_itch.device_polls = [
+            (200, {"status": "pending"}),
+            (429, {"errors": ["rate limited"]}),
+            (200, {"status": "approved", "code": "auth_code_ok"}),
+        ]
+        # Avoid 10s sleep on 429 inside test by testing poll_device_auth directly & via AuthManager
+        sess = client.start_device_auth()
+        self.assertEqual(sess["user_code"], "ABCD-1234")
+        self.assertEqual(client.poll_device_auth(sess)["status"], "pending")
+        self.assertEqual(client.poll_device_auth(sess)["status"], "slow_down")
+        client._rate_until = 0.0
+        approved = client.poll_device_auth(sess)
+        self.assertEqual(approved["status"], "approved")
+        self.assertEqual(approved["code"], "auth_code_ok")
+
+        # Full AuthManager background poll -> authorized + 0600 file permissions
+        self.fake_itch.device_polls = [(200, {"status": "approved", "code": "auth_code_ok"})]
+        pub = auth.start_device("default")
+        self.assertEqual(pub["state"], "pending")
+        self.assertNotIn("device_code", pub)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not acct.load("default"):
+            time.sleep(0.05)
+        rec = acct.load("default")
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["user"]["username"], "couchplayer")
+        token_path = os.path.join(self.tmp, "accounts", "default", "itch.json")
+        self.assertEqual(stat.S_IMODE(os.stat(token_path).st_mode), 0o600)
+        # Public status never leaks token
+        self.assertNotIn("access_token", json.dumps(acct.public_status("default")))
+
+        # Denied state
+        self.fake_itch.device_polls = [(200, {"status": "denied"})]
+        auth.start_device("default")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not any(e.get("state") == "denied" for e in events):
+            time.sleep(0.05)
+        self.assertTrue(any(e.get("state") == "denied" for e in events))
+
+    def test_end_to_end_download_wrap_paid_gate_update_and_redaction(self):
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+
+        # Link default profile via API key
+        r_link = lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})
+        self.assertTrue(r_link["ok"], r_link)
+        self.assertTrue(lib.cmd_itch_status({})["linked"])
+
+        # Add second profile -> unlinked independently (per-profile login)
+        p2 = lib.cmd_add_profile({"name": "Player 2"})
+        self.assertTrue(p2["ok"])
+        self.assertFalse(lib.cmd_itch_status({"profile": p2["id"]})["linked"])
+
+        # Browse curated picks
+        picks = lib.cmd_itch_picks({})
+        self.assertTrue(picks["ok"])
+        self.assertEqual(len(picks["collections"][0]["games"]), 5)
+
+        # Paid game is gated until owned
+        r_paid = lib.cmd_itch_add({"game_id": 415749})
+        self.assertFalse(r_paid["ok"])
+        self.assertEqual(r_paid["error"], "purchase_required")
+        self.assertFalse(lib.cmd_itch_check_ownership({"game_id": 415749})["owned"])
+
+        # Install GBA, TIC-80 (.tic.zip), LOVE (.love), and HTML5 (.zip) games
+        def wait_dl(gid):
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                with sup.lock:
+                    if lib.dl is None and lib.games[gid]["state"] != "downloading":
+                        return dict(lib.games[gid])
+                time.sleep(0.05)
+            self.fail(f"download timed out for {gid}")
+
+        expected = [
+            (101, "couchmix-libretro", "libretro-gba", "payload/pocket-quest.gba"),
+            (102, "couchmix-tic80", "tic80", "payload/racer.tic"),
+            (103, "couchmix-love", "love", "payload/love-jumper.love"),
+            (104, "couchmix-web", "web-html5", "payload/index.html"),
+        ]
+        for igid, rt, ad, payload in expected:
+            with self.subTest(itch_id=igid, runtime=rt):
+                res = lib.cmd_itch_add({"game_id": igid})
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(res["started"], res)
+                rec = wait_dl(res["id"])
+                self.assertEqual(rec["state"], "installed", rec)
+                self.assertEqual(rec["runtime"], rt)
+                self.assertEqual(rec["adapter"], ad)
+                self.assertTrue(os.path.isfile(os.path.join(lib.cart(res["id"]), *payload.split("/"))))
+                self.assertIsNone(lib.check_installed(res["id"]))
+
+        # Verify R2 received NO Authorization headers and NO HEAD requests
+        self.assertTrue(self.r2.seen_requests)
+        for method, _path, hdrs in self.r2.seen_requests:
+            self.assertEqual(method, "GET")
+            self.assertFalse(any(k.lower() == "authorization" for k in hdrs))
+
+        # Now flip paid ownership -> check_ownership returns True -> install succeeds!
+        self.fake_itch.owned_paid = True
+        self.assertTrue(lib.cmd_itch_check_ownership({"game_id": 415749})["owned"])
+        r_nes = lib.cmd_itch_add({"game_id": 415749})
+        self.assertTrue(r_nes["ok"], r_nes)
+        rec_nes = wait_dl(r_nes["id"])
+        self.assertEqual(rec_nes["state"], "installed", rec_nes)
+        self.assertEqual(rec_nes["adapter"], "libretro-nes")
+
+        # Write a save for game 101, bump upstream build_id, check_updates -> update_game preserves save!
+        gba_id = urls.game_id(urls.itch_uri(101))
+        save_dir = lib.save_dir(gba_id)
+        os.makedirs(save_dir, exist_ok=True)
+        save_file = os.path.join(save_dir, "sram.bin")
+        with open(save_file, "wb") as f:
+            f.write(b"MY_PRECIOUS_SAVE")
+
+        self.fake_itch.uploads[101][0] = {
+            "id": 1001, "filename": "pocket-quest.gba", "size": 4096, "storage": "hosted",
+            "updated_at": "2026-11-01T00:00:00Z", "build_id": 11, "md5_hash": "aaa2",
+        }
+        self.fake_itch.upload_blob_key[1001] = "pocket-quest-v2.gba"
+        upd = lib.cmd_itch_check_updates({"id": gba_id})
+        self.assertTrue(upd["ok"])
+        self.assertEqual(len(upd["updates"]), 1)
+        r_upd = lib.cmd_update_game({"id": gba_id})
+        self.assertTrue(r_upd["ok"], r_upd)
+        rec_after = wait_dl(gba_id)
+        self.assertEqual(rec_after["state"], "installed", rec_after)
+        with open(os.path.join(lib.cart(gba_id), "payload", "pocket-quest.gba"), "rb") as f:
+            self.assertTrue(f.read(10).startswith(b"GBA_ROM_V2"))
+        # Save untouched!
+        with open(save_file, "rb") as f:
+            self.assertEqual(f.read(), b"MY_PRECIOUS_SAVE")
+
+        # Direct itch.io page URL in cmd_add resolves via /data.json!
+        r_url = lib.cmd_add({"url": "https://indiedev.itch.io/pocket-quest"})
+        self.assertTrue(r_url["ok"], r_url)
+        self.assertTrue(r_url["duplicate"])
+        self.assertEqual(r_url["id"], gba_id)
+
+        # Redaction check: zero tokens, download_key_id, or signed R2 signatures in logs or game.json
+        lib.writer.flush(timeout=5.0)
+        secrets_to_forbid = (self.fake_itch.valid_token, "X-Amz-Signature=valid-sig", "download_key_id=7415")
+        all_text = "\n".join(sup.events.lines)
+        for root_dir, _, files in os.walk(sup.args.library):
+            for fn in files:
+                if fn.endswith(".json"):
+                    with open(os.path.join(root_dir, fn), "r", encoding="utf-8", errors="replace") as f:
+                        all_text += "\n" + f.read()
+        for root_dir, _, files in os.walk(sup.args.results):
+            for fn in files:
+                with open(os.path.join(root_dir, fn), "r", encoding="utf-8", errors="replace") as f:
+                    all_text += "\n" + f.read()
+        for secret in secrets_to_forbid:
+            self.assertNotIn(secret, all_text, f"secret leaked: {secret}")
+
+        # Sign out leaves installed games playable offline!
+        r_out = lib.cmd_itch_sign_out({})
+        self.assertTrue(r_out["ok"])
+        self.assertFalse(lib.cmd_itch_status({})["linked"])
+        self.assertIsNone(lib.check_installed(gba_id))
+
+    def test_curation_ed25519_verify_and_store_integration(self):
+        seed = bytes(range(32))
+        pub = curation.ed25519_public_from_seed(seed)
+        wrong_pub = curation.ed25519_public_from_seed(bytes([99] * 32))
+
+        payload = {
+            "updated_at": "2026-11-23T00:00:00Z",
+            "games": {
+                "104": {
+                    "adapter": "web-html5",
+                    "keymap": "arrows-zx",
+                    "players": 2,
+                    "boards": ["pi5", "rock5c"],
+                    "verified": True,
+                }
+            },
+        }
+        signed = curation.sign_index(payload, seed)
+        raw = json.dumps(signed).encode("utf-8")
+
+        entries = curation.verify_and_parse_index(raw, [pub])
+        self.assertIn(104, entries)
+        self.assertEqual(entries[104]["keymap"], "arrows-zx")
+        self.assertEqual(entries[104]["players"], 2)
+
+        # Applying curation clears needs_gamepad_warning
+        enriched = curation.apply_curation(
+            {"itch_id": 104, "title": "Web Jam", "needs_gamepad_warning": True},
+            entries[104],
+        )
+        self.assertTrue(enriched["verified"])
+        self.assertFalse(enriched["needs_gamepad_warning"])
+        self.assertEqual(enriched["keymap"], "arrows-zx")
+
+        # Tampered payload rejected
+        tampered = dict(signed, payload={**payload, "updated_at": "tampered"})
+        with self.assertRaises(curation.CurationError) as ctx:
+            curation.verify_and_parse_index(json.dumps(tampered).encode("utf-8"), [pub])
+        self.assertEqual(ctx.exception.code, "bad_signature")
+
+        # Wrong public key rejected
+        with self.assertRaises(curation.CurationError) as ctx:
+            curation.verify_and_parse_index(raw, [wrong_pub])
+        self.assertEqual(ctx.exception.code, "bad_signature")
+
+        # Oversized index rejected
+        with self.assertRaises(curation.CurationError) as ctx:
+            curation.verify_and_parse_index(b"x" * (curation.INDEX_MAX_BYTES + 1), [pub])
+        self.assertEqual(ctx.exception.code, "too_large")
+
+        # Forbidden download_url field rejected even with valid signature
+        bad_payload = {"games": {"104": {"download_url": "https://evil.example/a.zip"}}}
+        bad_raw = json.dumps(curation.sign_index(bad_payload, seed)).encode("utf-8")
+        with self.assertRaises(curation.CurationError) as ctx:
+            curation.verify_and_parse_index(bad_raw, [pub])
+        self.assertEqual(ctx.exception.code, "forbidden_field")
+
+        # Store loads verified curation index and enriches cmd_itch_picks
+        idx_path = os.path.join(self.tmp, "curation.json")
+        with open(idx_path, "wb") as f:
+            f.write(raw)
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        sup.args.itch_curation_index = idx_path
+        sup.args.itch_curation_pubkey = base64.b64encode(pub).decode("ascii")
+        lib = store.Library(sup)
+        lib.reconcile()
+        picks = lib.cmd_itch_picks({})
+        self.assertTrue(picks["ok"])
+        by_id = {g["itch_id"]: g for g in picks["collections"][0]["games"]}
+        self.assertTrue(by_id[104]["verified"])
+        self.assertEqual(by_id[104]["keymap"], "arrows-zx")
+
+    def test_html5_zip_symlink_rejected_in_fetch_wrapper(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("index.html", b"<html></html>")
+            zi = zipfile.ZipInfo("secret.txt")
+            zi.create_system = 3
+            zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+            z.writestr(zi, "/etc/passwd")
+        self.r2.blobs["evil-web.zip"] = (buf.getvalue(), '"evil-v1"')
+        self.fake_itch.games[105] = {
+            "id": 105, "title": "Evil Web", "url": "https://evil.itch.io/web",
+            "short_text": "Symlink test", "min_price": 0,
+            "user": {"id": 99, "username": "evil", "display_name": "Evil"},
+        }
+        self.fake_itch.uploads[105] = [
+            {"id": 1005, "filename": "evil-web.zip", "type": "html", "size": len(buf.getvalue()), "storage": "hosted"},
+        ]
+        self.fake_itch.upload_blob_key[1005] = "evil-web.zip"
+
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+        res = lib.cmd_itch_add({"game_id": 105, "allow_web": True})
+        self.assertTrue(res["ok"], res)
+        deadline = time.monotonic() + 15.0
+        rec = None
+        while time.monotonic() < deadline:
+            with sup.lock:
+                if lib.dl is None and lib.games[res["id"]]["state"] != "downloading":
+                    rec = dict(lib.games[res["id"]])
+                    break
+            time.sleep(0.05)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["state"], "unplayable", rec)
+        self.assertEqual((rec.get("unplayable") or {}).get("reason"), "bad_tree")
+
+    def test_couchmix_web_loopback_http_server(self):
+        src = os.path.join(CONSOLE, "runner", "runtimes", "couchmix_web.c")
+        bin_path = os.path.join(self.tmp, "couchmix-web-test")
+        comp = subprocess.run(
+            ["gcc", "-O2", "-Wall", "-Wextra", "-pthread", src, "-o", bin_path],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(comp.returncode, 0, comp.stderr)
+
+        web_root = os.path.join(self.tmp, "webroot")
+        os.makedirs(web_root)
+        with open(os.path.join(web_root, "index.html"), "wb") as f:
+            f.write(b"<!doctype html><h1>ok</h1>")
+        os.symlink("/etc/hostname", os.path.join(web_root, "escape.html"))
+
+        proc = subprocess.Popen(
+            [bin_path, "--root", web_root, "--serve-once"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            line = proc.stdout.readline().strip()
+            self.assertTrue(line.startswith("PORT="), line)
+            port = int(line.split("=", 1)[1])
+
+            # 1) Valid index.html gets COOP/COEP/CSP headers
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/index.html", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Cross-Origin-Opener-Policy"), "same-origin")
+                self.assertEqual(resp.headers.get("Cross-Origin-Embedder-Policy"), "require-corp")
+                self.assertIn("default-src 'self'", resp.headers.get("Content-Security-Policy", ""))
+                self.assertEqual(resp.read(), b"<!doctype html><h1>ok</h1>")
+
+            # 2) Traversal ../ rejected with 403
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(b"GET /../etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                raw = s.recv(512)
+                self.assertTrue(raw.startswith(b"HTTP/1.1 403 "), raw)
+
+            # 3) Symlink rejected with 404 (O_NOFOLLOW)
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(b"GET /escape.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                raw = s.recv(512)
+                self.assertTrue(raw.startswith(b"HTTP/1.1 404 "), raw)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    def test_collection_view_403_fallback_and_lua_empty_owned_keys(self):
+        self.fake_itch.forbid_collection_view = True
+        self.fake_itch.empty_owned_dict = True
+        sup = DummySupervisor(self.tmp, self.fake_itch.base, allow_web=True)
+        lib = store.Library(sup)
+        lib.reconcile()
+        self.assertTrue(lib.cmd_itch_auth_start({"method": "api_key", "api_key": self.fake_itch.valid_token})["ok"])
+
+        # Empty Lua {} owned_keys returns [] cleanly
+        my_lib = lib.cmd_itch_library({})
+        self.assertTrue(my_lib["ok"], my_lib)
+        self.assertEqual(my_lib["games"], [])
+
+        # HTTP 403 collection:view falls back to verified seed metadata for collection 8552871
+        picks = lib.cmd_itch_picks({})
+        self.assertTrue(picks["ok"], picks)
+        ids = {g["itch_id"] for g in picks["collections"][0]["games"]}
+        self.assertIn(1110109, ids)  # Varooom 3D
+        self.assertIn(415749, ids)   # Micro Mages
+
+
+if __name__ == "__main__":
+    unittest.main()

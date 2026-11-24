@@ -36,7 +36,7 @@ Item {
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
-    readonly property bool modalOpen: picker.visible || dialog.visible || power.visible
+    readonly property bool modalOpen: picker.visible || dialog.visible || power.visible || itchModal.visible
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
     readonly property string tabFocus: backend.header.tabFocus || ""
 
@@ -174,7 +174,8 @@ Item {
                      || root.screen === "profile" || root.screen === "whos"
                      || root.screen === "wifipass" || root.screen === "wifijoin"
                      || root.screen === "setupwifi" || root.screen === "setuptv"
-                     || root.screen === "devmode"
+                     || root.screen === "devmode" || root.screen === "itch"
+                     || root.screen === "itchauth"
             focused: root.modalOpen ? "" : root.tabFocus
             buttons: root.screen !== "whos"
         }
@@ -212,6 +213,9 @@ Item {
         SetupTv { anchors.fill: parent; active: root.screen === "setuptv" }
         // Milestone 020: developer mode, from Settings > About.
         DevMode { anchors.fill: parent; active: root.screen === "devmode" }
+        // Milestone 022: itch.io browse and QR account linking.
+        ItchBrowse { anchors.fill: parent; active: root.screen === "itch" }
+        ItchAuth { anchors.fill: parent; active: root.screen === "itchauth" }
 
         // The profile tab shares the room backdrop with Settings and All games.
         ProfileMenu { anchors.fill: parent; active: root.profilePage }
@@ -245,6 +249,12 @@ Item {
         id: dialog
         anchors.fill: parent
         shown: root.screens && backend.dialog.kind !== undefined
+    }
+
+    ItchModal {
+        id: itchModal
+        anchors.fill: parent
+        shown: root.screens && (backend.itchModal.kind || "") !== ""
     }
 
     // The power menu, and the screen while the console restarts or shuts

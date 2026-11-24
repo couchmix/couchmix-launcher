@@ -309,6 +309,20 @@ if ldd "$CM/lib/couchmix-shim.so" | grep 'not found'; then
   echo "the shim is missing libraries" >&2
   exit 1
 fi
+for rt_bin in /usr/lib/couchmix/runtimes/couchmix-libretro \
+              /usr/lib/couchmix/runtimes/couchmix-tic80 \
+              /usr/lib/couchmix/runtimes/couchmix-love \
+              /usr/lib/couchmix/runtimes/couchmix-web \
+              /usr/lib/couchmix/runtimes/bin/tic80; do
+  if [ ! -x "$rt_bin" ]; then
+    echo "missing built-in runtime binary: $rt_bin" >&2
+    exit 1
+  fi
+  if ldd "$rt_bin" | grep 'not found'; then
+    echo "built-in runtime is missing libraries: $rt_bin" >&2
+    exit 1
+  fi
+done
 
 say "records"
 mkdir -p "$RECORD"

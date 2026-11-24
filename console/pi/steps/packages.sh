@@ -18,6 +18,14 @@ PKGS_RUNTIME=(
   # ones through Xwayland; libgles1 nothing else brings.
   libx11-6 libxext6 libxi6 libgles1
 )
+# Built-in open-source Phase 1 + Phase 2 runtime dependencies (docs/MILESTONE_022.md).
+# Strictly permissive/GPL cores only (no non-commercial license cores).
+PKGS_RUNTIMES=(
+  libretro-mgba libretro-gambatte libretro-nestopia
+  libretro-bsnes-mercury-performance
+  love
+  libwpewebkit-2.0-1 libwpebackend-fdo-1.0-1
+)
 # The host-side transport, firewall and DNS worker for a game's private
 # network namespace. Games use ordinary sockets and need none of these.
 PKGS_NETWORK=(slirp4netns nftables libnftables1 python3-dnspython iproute2)
@@ -31,10 +39,13 @@ PKGS_CONSOLE=(
   bubblewrap python3-seccomp
   "${PKGS_NETWORK[@]}"
   "${PKGS_RUNTIME[@]}"
+  "${PKGS_RUNTIMES[@]}"
 )
-# What the console builds: the runner's shim (console/runner/shim.c). The
-# image builds it, then removes what these brought in (image/customize.sh).
-PKGS_BUILD=(make gcc libc6-dev)
+# What the console builds: the runner's shim (console/runner/shim.c),
+# console-owned built-in runtime hosts (console/runner/runtimes/), and
+# native ARM64 TIC-80 (v1.4.1). The image builds them, then removes what
+# these brought in (image/customize.sh).
+PKGS_BUILD=(make gcc g++ cmake git libc6-dev pkg-config libsdl2-dev libegl-dev libgles-dev libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev)
 # The bench's: not in the image, where developer mode adds them.
 PKGS_BENCH=(evtest iperf3 python3-venv)
 # Board-specific packages for Radxa ROCK 5C (GPT partitioning tools for
@@ -89,7 +100,7 @@ step_packages() {
       tmp=$(mktemp)
       cat > "$tmp" <<'PREF'
 # Prefer newer Mesa (panfrost / panvk for Mali-G610) when trixie-backports is configured.
-Package: libegl-mesa0 libgbm1 libgl1-mesa-dri libglapi-mesa libglx-mesa0 mesa-vulkan-drivers mesa-libgallium
+Package: libegl-mesa0 libgbm1 libgbm-dev libgl1-mesa-dri libglapi-mesa libglx-mesa0 mesa-vulkan-drivers mesa-libgallium
 Pin: release n=trixie-backports
 Pin-Priority: 990
 PREF

@@ -304,6 +304,20 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         self.log.append(newurl)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
+            # Strip Authorization and Cookie headers on cross-host/scheme/port
+            # redirects (verified live: itch.io 302 -> Cloudflare R2 returns
+            # 400 Missing x-amz-content-sha256 if Bearer auth is forwarded).
+            old_u = urllib.parse.urlsplit(req.full_url)
+            new_u = urllib.parse.urlsplit(new.full_url)
+            if (old_u.scheme.lower(), (old_u.hostname or "").lower(), old_u.port) != (
+                new_u.scheme.lower(), (new_u.hostname or "").lower(), new_u.port
+            ):
+                for hdr in list(new.headers):
+                    if hdr.lower() in ("authorization", "cookie"):
+                        new.remove_header(hdr)
+                for hdr in list(new.unredirected_hdrs):
+                    if hdr.lower() in ("authorization", "cookie"):
+                        new.unredirected_hdrs.pop(hdr, None)
             # urllib reads the whole redirect body (fp.read()) before it
             # follows the redirect: a 302 with an endless body would be read
             # into memory until the cap killed us. Closed, it reads as empty.
@@ -541,10 +555,18 @@ def content_range(value):
 # ─── the download ─────────────────────────────────────────────────────────
 
 class Fetch:
-    def __init__(self, a):
+    def __init__(self, a, job=None):
         self.a = a
-        self.url = a.url
-        self.host = urllib.parse.urlsplit(a.url).hostname or "?"
+        self.job = job if isinstance(job, dict) else {}
+        self.identity_url = self.job.get("identity_url") or a.url
+        self.url = self.job.get("download_url") or a.url
+        self.extra_headers = dict(self.job.get("headers") or {})
+        self.source = dict(self.job.get("source") or {})
+        self.game_meta = dict(self.job.get("game_meta") or {})
+        self.is_itch = self.source.get("kind") == "itch"
+        self.allow_web = bool(self.job.get("allow_web", False))
+        self.update = bool(self.job.get("update", False))
+        self.host = urllib.parse.urlsplit(self.url).hostname or "?"
         self.part = os.path.join(a.downloads, a.id + ".part")
         self.side = os.path.join(a.downloads, a.id + ".json")
         self.dest_dir = os.path.join(a.library, a.id)
@@ -567,7 +589,7 @@ class Fetch:
         self.samples = collections.deque()
         self.last_emit = 0.0
         self.etag = self.last_modified = None
-        self.final_url = a.url
+        self.final_url = self.url
         self.hops = []
         self.prior_hops = []
         self.prior_insecure = False
@@ -578,6 +600,12 @@ class Fetch:
         self.slow = False
         self.slow_seen = None
         self.pace_mark = None
+
+    def _safe_url(self, u):
+        return urls.redact_url(u) if self.is_itch else u
+
+    def _safe_hops(self):
+        return [self._safe_url(u) for u in self.hops]
 
     # progress, the stall clock and the rate all hang off this
     def progress(self, force=False):
@@ -639,6 +667,7 @@ class Fetch:
         self.phase = "connecting"
         self.last_progress = time.monotonic()
         headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*"}
+        headers.update(self.extra_headers)
         if have:
             headers["Range"] = f"bytes={have}-"
             headers["If-Range"] = sc.get("etag") or sc["last_modified"]
@@ -649,6 +678,14 @@ class Fetch:
         except urllib.error.HTTPError as e:
             if e.code == 416:
                 return e
+            if self.is_itch and e.code in (400, 403, 404, 410, 451):
+                try:
+                    raw = e.read(1024).decode("utf-8", "replace")
+                except OSError:
+                    raw = ""
+                low = raw.lower()
+                if "suspend" in low or "quarantine" in low or "unavailable" in low:
+                    raise Fail("not_found", "this upload is currently unavailable on itch.io") from None
             raise classify_http(e.code, e.headers, self.current_host(), len(self.hops)) from None
         except RedirectRefused as e:
             raise classify_os(e, self.current_host(), False) from None
@@ -666,6 +703,7 @@ class Fetch:
         self.last_progress = time.monotonic()
         headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*",
                    "Range": f"bytes={start}-{end - 1}", "If-Range": validator}
+        headers.update(self.extra_headers)
         req = urllib.request.Request(self.url, headers=headers)
         try:
             resp = build_opener([], allow_private=self.allow_private).open(req, timeout=self.a.stall)
@@ -742,7 +780,8 @@ class Fetch:
 
             sc = self.load_sidecar()
             have = os.path.getsize(self.part) if os.path.exists(self.part) else 0
-            if have and not (sc and sc.get("url") == self.url and (sc.get("etag") or sc.get("last_modified"))):
+            expected_side_url = self.identity_url if self.is_itch else self.url
+            if have and not (sc and sc.get("url") == expected_side_url and (sc.get("etag") or sc.get("last_modified"))):
                 self.discard()  # can't resume safely without a validator
                 have, sc = 0, None
             if have and sc.get("total") is not None and have > sc["total"]:
@@ -776,12 +815,12 @@ class Fetch:
 
     def write_sidecar(self, started=None):
         write_json_atomic(self.side, {
-            "url": self.url,
+            "url": self.identity_url if self.is_itch else self.url,
             "etag": self.etag,
             "last_modified": self.last_modified,
             "total": self.total,
-            "final_url": self.final_url,
-            "redirects": list(self.hops),
+            "final_url": self._safe_url(self.final_url),
+            "redirects": self._safe_hops(),
             "insecure": self.insecure(),
             "started": started if isinstance(started, (int, float)) else time.time(),
         })
@@ -849,7 +888,7 @@ class Fetch:
                        size=self.total)
         self.check_space((self.total - have) if self.total is not None else None)
 
-        if (code == 200 and not self.prechecked and self.total is not None
+        if (code == 200 and not self.prechecked and not self.is_itch and self.total is not None
                 and self.total >= self.a.precheck_from and (self.etag or self.last_modified)
                 and "bytes" in (h.get("Accept-Ranges") or "").lower()):
             # A big cart: checked from the server before its body comes,
@@ -931,6 +970,12 @@ class Fetch:
         return self.verify(hasher.hexdigest() if hasher else None)
 
     def sniff(self, head, ctype):
+        if self.is_itch:
+            # Non-.cmx itch uploads (raw .gba/.gb/.nes/.tic) don't start with PK\x03\x04;
+            # still reject HTML error pages immediately.
+            if "html" in ctype or head.lstrip()[:1] == b"<":
+                raise Fail("not_a_cart", "this address is a web page, not a game upload", hint="web_page")
+            return
         if head[:4] == validate.ZIP_MAGIC:
             return
         if "html" in ctype or head.lstrip()[:1] == b"<":
@@ -966,6 +1011,324 @@ class Fetch:
         if ahead > 0:
             time.sleep(min(ahead, 1.0))
 
+    @staticmethod
+    def _safe_payload_name(filename, fallback):
+        base = os.path.basename(str(filename or "").replace("\\", "/")).strip()
+        cleaned = "".join(c if (c.isascii() and (c.isalnum() or c in "._-")) else "_" for c in base)
+        cleaned = cleaned.lstrip(".")
+        return cleaned[:120] if cleaned else fallback
+
+    def _is_native_cmx_file(self):
+        """True if self.part is a .cmx zip containing a top-level manifest.json."""
+        try:
+            with open(self.part, "rb") as f:
+                if f.read(4) != validate.ZIP_MAGIC:
+                    return False
+            import zipfile
+            with zipfile.ZipFile(self.part) as z:
+                return "manifest.json" in z.namelist()
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _commit_root(self, res, size, sha):
+        """Atomically publish root.part -> root (supporting in-place updates) and
+        write installed.json, then clean up downloads/<id>.part."""
+        self.committing = True
+        self.phase = "committing"
+        old_backup = None
+        try:
+            if os.path.lexists(self.root):
+                if self.update:
+                    old_backup = os.path.join(self.dest_dir, f".root-old-{time.time_ns()}")
+                    os.rename(self.root, old_backup)
+                elif os.path.exists(self.installed):
+                    raise Fail("interrupted", "the game is installed already")
+                else:
+                    shutil.rmtree(self.root)
+            os.rename(self.root_part, self.root)
+            fsync_dir(self.dest_dir)
+            write_json_atomic(self.installed, {
+                "version": 1,
+                "url": self.identity_url if self.is_itch else self.url,
+                "size": size,
+                "sha256": sha,
+                "etag": self.etag,
+                "last_modified": self.last_modified,
+                "final_url": self._safe_url(self.final_url),
+                "redirects": self._safe_hops(),
+                "insecure": self.insecure(),
+                "installed_at": time.time(),
+                "source": self.source if self.is_itch else {"kind": "url"},
+                "validation": res,
+            }, sync=True)
+            fsync_dir(self.dest_dir)
+            if old_backup and os.path.lexists(old_backup):
+                shutil.rmtree(old_backup, ignore_errors=True)
+            unlink(self.part)
+            unlink(self.side)
+            fsync_dir(self.a.downloads)
+        except FileNotFoundError:
+            raise Fail("interrupted", "the game was removed from the library during the download") from None
+        except OSError as e:
+            if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
+                try:
+                    os.rename(old_backup, self.root)
+                except OSError:
+                    pass
+            if e.errno == errno.ENOSPC:
+                raise Fail("no_space", "the disk filled up while installing", keep_part=True) from None
+            raise
+
+    def _wrap_itch_payload(self, size, sha, base, to_check):
+        """Locally wrap an itch.io ROM / .tic / .love / zipped upload into
+        library/<id>/root.part/ with a console-generated manifest.json."""
+        import zipfile
+        from runner import manifest as mf
+
+        # Direct extension table matching itch.DIRECT_EXTENSIONS
+        ext_map = {
+            ".gba": ("couchmix-libretro", "libretro-gba"),
+            ".gbc": ("couchmix-libretro", "libretro-gbc"),
+            ".gb": ("couchmix-libretro", "libretro-gb"),
+            ".nes": ("couchmix-libretro", "libretro-nes"),
+            ".sfc": ("couchmix-libretro", "libretro-snes"),
+            ".smc": ("couchmix-libretro", "libretro-snes"),
+            ".md": ("couchmix-libretro", "libretro-md"),
+            ".gen": ("couchmix-libretro", "libretro-md"),
+            ".smd": ("couchmix-libretro", "libretro-md"),
+            ".tic": ("couchmix-tic80", "tic80"),
+            ".love": ("couchmix-love", "love"),
+        }
+
+        fname = str(self.source.get("filename") or "")
+        low = fname.lower()
+        t0 = time.monotonic()
+
+        def build_manifest(runtime, adapter, payload_rel, keymap=None):
+            meta = self.game_meta
+            obj = {
+                "couchmix": mf.FORMAT,
+                "name": urls.display_text(str(meta.get("name") or fname or "Untitled game"), 100),
+                "runtime": runtime,
+                "adapter": adapter,
+                "payload": payload_rel,
+                "players": meta.get("players") if isinstance(meta.get("players"), int) else 1,
+                "net": {"endpoints": []},
+            }
+            if meta.get("creator"):
+                obj["creator"] = urls.display_text(str(meta["creator"]), 100)
+            if meta.get("description"):
+                obj["description"] = str(meta["description"])[:1000]
+            if meta.get("version"):
+                obj["version"] = urls.display_text(str(meta["version"]), 40)
+            if keymap and runtime == "couchmix-web":
+                obj["keymap"] = keymap
+            return obj
+
+        def write_manifest_and_sync(manifest_obj, file_count, unpacked_bytes):
+            man = mf.Manifest(manifest_obj)
+            mpath = os.path.join(self.root_part, "manifest.json")
+            with open(mpath, "w", encoding="utf-8") as f:
+                json.dump(manifest_obj, f, indent=1, sort_keys=True)
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+            validate._fsync_path(os.path.join(self.root_part, "payload"))
+            validate._fsync_path(self.root_part)
+            page = validate.page_meta(manifest_obj, self.identity_url)
+            page["runtime"] = man.runtime
+            page["adapter"] = man.adapter
+            page["save_max"] = man.save_max
+            page["endpoints"] = []
+            page["network_policy_hash"] = man.network_policy_hash
+            return {
+                "ok": True,
+                "reason": None,
+                "detail": None,
+                "size": size,
+                "full": True,
+                "took_s": round(time.monotonic() - t0, 4),
+                "manifest": manifest_obj,
+                "meta": page,
+                "program": {
+                    "exec": man.exec,
+                    "path": man.payload,
+                    "bytes": unpacked_bytes,
+                    "compressed_bytes": size,
+                    "runtime": man.runtime,
+                    "adapter": man.adapter,
+                },
+                "save_max": man.save_max,
+                "runtime": man.runtime,
+                "files": file_count + 1,
+                "unpacked_total": unpacked_bytes,
+            }
+
+        # Case 1: direct non-zip file (.gba, .gb, .gbc, .nes, .sfc, .smc, .md, .gen, .smd, .tic)
+        # or .love (which IS a zip archive — check zip safety before copying!)
+        direct_match = next(((ext, rt, ad) for ext, (rt, ad) in ext_map.items() if low.endswith(ext)), None)
+        if direct_match is not None:
+            ext, runtime, adapter = direct_match
+            rt_spec = mf.RUNTIME_ADAPTERS[runtime]
+            if size <= 0:
+                raise Fail("invalid_cart", "the downloaded file is empty", reason="bad_exec")
+            if size > rt_spec["max_payload_bytes"]:
+                raise Fail("too_large",
+                           f"the game is {validate.mib(size)}; the limit is {validate.mib(rt_spec['max_payload_bytes'])}")
+            if ext == ".love":
+                # Validate .love zip integrity, symlink rules, and zip-bomb caps
+                src = validate._File(self.part)
+                try:
+                    z, _, _total = validate._check_zip(src, self.caps)
+                    try:
+                        zfiles, _ = validate._check_tree(z.infolist())
+                        if not any(k.lower() == "main.lua" for k in zfiles):
+                            raise validate.Refused("invalid_cart", "this .love archive has no main.lua")
+                        validate._inflate_all(z)
+                    finally:
+                        z.close()
+                except validate.Refused as r:
+                    raise Fail("invalid_cart", r.detail, reason=r.reason) from None
+
+            free = free_bytes(self.dest_dir)
+            if free < size + self.a.reserve:
+                raise Fail("no_space", f"needs {validate.mib(size + self.a.reserve)}; {validate.mib(free)} is free",
+                           keep_part=True, free=free, need=size + self.a.reserve)
+
+            safe_name = self._safe_payload_name(fname, "game" + ext)
+            if not safe_name.lower().endswith(ext):
+                safe_name += ext
+            payload_rel = f"payload/{safe_name}"
+            payload_dir = os.path.join(self.root_part, "payload")
+            os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+            dst = os.path.join(payload_dir, safe_name)
+            with open(self.part, "rb") as src_f, open(dst, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f, MiB)
+                dst_f.flush()
+                os.fsync(dst_f.fileno())
+            os.chmod(dst, 0o644)
+            manifest_obj = build_manifest(runtime, adapter, payload_rel)
+            res = write_manifest_and_sync(manifest_obj, 1, size)
+            self.check_progress(to_check, to_check, force=True)
+            self._commit_root(res, size, sha)
+            return res
+
+        # Case 2: .zip archive — safely inspect and extract single ROM / .tic / .love / .cmx / HTML5
+        src = validate._File(self.part)
+        try:
+            z, _, unpacked_total = validate._check_zip(src, self.caps)
+        except validate.Refused as r:
+            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
+        try:
+            zfiles, _ = validate._check_tree(z.infolist())
+            validate._inflate_all(z)
+
+            # 2a. Nested .cmx inside zip
+            cmx_entries = [p for p in zfiles if p.lower().endswith(".cmx")]
+            if len(cmx_entries) == 1:
+                inner = os.path.join(self.a.downloads, self.a.id + ".inner.cmx")
+                try:
+                    with z.open(zfiles[cmx_entries[0]]) as rf, open(inner, "wb") as wf:
+                        shutil.copyfileobj(rf, wf, MiB)
+                    inner_res = validate.validate(inner, url=self.identity_url, caps=self.caps)
+                    if not inner_res["ok"]:
+                        raise Fail("invalid_cart", inner_res["detail"], reason=inner_res["reason"], validation=inner_res)
+                    validate.extract(inner, self.root_part)
+                    self.check_progress(to_check, to_check, force=True)
+                    self._commit_root(inner_res, size, sha)
+                    return inner_res
+                finally:
+                    unlink(inner)
+
+            # 2b. Single supported ROM / .tic / .love inside zip
+            matches = []
+            for p, info in zfiles.items():
+                pl = p.lower()
+                if "__macosx/" in pl:
+                    continue
+                for ext, (rt, ad) in ext_map.items():
+                    if pl.endswith(ext):
+                        if ext == ".md" and "readme" in pl:
+                            continue
+                        matches.append((p, info, ext, rt, ad))
+                        break
+            if len(matches) == 1:
+                p, info, ext, runtime, adapter = matches[0]
+                rt_spec = mf.RUNTIME_ADAPTERS[runtime]
+                if info.file_size <= 0 or info.file_size > rt_spec["max_payload_bytes"]:
+                    raise Fail("file_too_large", f"{p!r} exceeds the {runtime} size cap")
+                free = free_bytes(self.dest_dir)
+                if free < info.file_size + self.a.reserve:
+                    raise Fail("no_space", f"needs {validate.mib(info.file_size + self.a.reserve)}",
+                               keep_part=True, free=free, need=info.file_size + self.a.reserve)
+                safe_name = self._safe_payload_name(p, "game" + ext)
+                if not safe_name.lower().endswith(ext):
+                    safe_name += ext
+                payload_dir = os.path.join(self.root_part, "payload")
+                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+                dst = os.path.join(payload_dir, safe_name)
+                with z.open(info) as rf, open(dst, "wb") as wf:
+                    shutil.copyfileobj(rf, wf, MiB)
+                    wf.flush()
+                    os.fsync(wf.fileno())
+                os.chmod(dst, 0o644)
+                manifest_obj = build_manifest(runtime, adapter, f"payload/{safe_name}")
+                res = write_manifest_and_sync(manifest_obj, 1, info.file_size)
+                self.check_progress(to_check, to_check, force=True)
+                self._commit_root(res, size, sha)
+                return res
+
+            # 2c. Phase 2 HTML5 web zip (index.html at root or one top-level directory deep)
+            if self.allow_web:
+                real_files = [p for p in zfiles if not p.lower().startswith("__macosx/")]
+                html_entry = None
+                strip_prefix = ""
+                if "index.html" in real_files:
+                    html_entry = "index.html"
+                else:
+                    top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
+                    if len(top_dirs) == 1:
+                        cand = next(iter(top_dirs)) + "/index.html"
+                        if cand in real_files:
+                            html_entry = cand
+                            strip_prefix = next(iter(top_dirs)) + "/"
+                if html_entry is not None:
+                    rt_spec = mf.RUNTIME_ADAPTERS["couchmix-web"]
+                    if unpacked_total > rt_spec["max_payload_bytes"]:
+                        raise Fail("too_large", "HTML5 upload exceeds the web runtime size cap")
+                    need = unpacked_total + len(real_files) * BLOCK + self.a.reserve
+                    free = free_bytes(self.dest_dir)
+                    if free < need:
+                        raise Fail("no_space", f"needs {validate.mib(need)}; {validate.mib(free)} is free",
+                                   keep_part=True, free=free, need=need)
+                    payload_dir = os.path.join(self.root_part, "payload")
+                    os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+                    written = 0
+                    for p in sorted(real_files):
+                        rel = p[len(strip_prefix):] if strip_prefix and p.startswith(strip_prefix) else p
+                        if not mf.path_inside(rel):
+                            raise Fail("invalid_cart", f"bad path {p!r} inside web archive", reason="bad_tree")
+                        dst = os.path.join(payload_dir, *rel.split("/"))
+                        os.makedirs(os.path.dirname(dst), mode=0o755, exist_ok=True)
+                        with z.open(zfiles[p]) as rf, open(dst, "wb") as wf:
+                            shutil.copyfileobj(rf, wf, MiB)
+                            wf.flush()
+                            os.fsync(wf.fileno())
+                        os.chmod(dst, 0o644)
+                        written += zfiles[p].file_size
+                    keymap = self.game_meta.get("keymap")
+                    manifest_obj = build_manifest("couchmix-web", "web-html5", "payload/index.html", keymap=keymap)
+                    res = write_manifest_and_sync(manifest_obj, len(real_files), written)
+                    self.check_progress(to_check, to_check, force=True)
+                    self._commit_root(res, size, sha)
+                    return res
+
+            raise Fail("invalid_cart", "this archive doesn't contain a supported Couchmix game", reason="bad_tree")
+        except validate.Refused as r:
+            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
+        finally:
+            z.close()
+
     def verify(self, sha):
         """sha is None when the download didn't hash it as it came (a
         resume, or a part that was already whole): a pass to hash it, then
@@ -981,14 +1344,22 @@ class Fetch:
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
-        res = validate.validate(self.part, url=self.url, caps=self.caps, progress=checked)
+        if self.is_itch and not self._is_native_cmx_file():
+            res = self._wrap_itch_payload(size, sha, hashed + size, to_check)
+            finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
+                   final_url=self._safe_url(self.final_url), redirects=self._safe_hops(),
+                   insecure=self.insecure(), validation=res)
+            return 0
+
+        res = validate.validate(self.part, url=self.identity_url if self.is_itch else self.url,
+                                caps=self.caps, progress=checked)
         if not res["ok"]:
             raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
         self.check_progress(hashed + size, to_check, force=True)
         self.install(res, size, sha, hashed + size, to_check)
         finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
-               final_url=self.final_url, redirects=list(self.hops), insecure=self.insecure(),
-               validation=res)
+               final_url=self._safe_url(self.final_url), redirects=self._safe_hops(),
+               insecure=self.insecure(), validation=res)
         return 0
 
     def install(self, res, size, sha, base, to_check):
@@ -998,7 +1369,7 @@ class Fetch:
         unpacks leaves the part to resume from; from the rename on, a
         SIGTERM is noted and ignored, so "cancelled" never describes an
         installed cart."""
-        if os.path.lexists(self.root):
+        if os.path.lexists(self.root) and not self.update:
             if os.path.exists(self.installed):
                 raise Fail("interrupted", "the game is installed already")
             shutil.rmtree(self.root)  # a worker's, cut off before its installed.json
@@ -1033,28 +1404,7 @@ class Fetch:
                 raise Fail("no_space", "the disk filled up while unpacking the game", keep_part=True) from None
             raise
         self.check_progress(to_check, to_check, force=True)
-        self.committing = True
-        self.phase = "committing"
-        try:
-            os.rename(self.root_part, self.root)
-            fsync_dir(self.dest_dir)
-            write_json_atomic(self.installed, {
-                "version": 1, "url": self.url, "size": size, "sha256": sha, "etag": self.etag,
-                "last_modified": self.last_modified, "final_url": self.final_url,
-                "redirects": list(self.hops), "insecure": self.insecure(),
-                "installed_at": time.time(), "validation": res}, sync=True)
-            fsync_dir(self.dest_dir)
-            unlink(self.part)
-            unlink(self.side)
-            fsync_dir(self.a.downloads)
-        except FileNotFoundError:
-            raise Fail("interrupted", "the game was removed from the library during the download") from None
-        except OSError as e:
-            if e.errno == errno.ENOSPC:
-                # The half install goes (the supervisor's on_exit); the part
-                # stays, to install from once there's room.
-                raise Fail("no_space", "the disk filled up while installing", keep_part=True) from None
-            raise
+        self._commit_root(res, size, sha)
 
     def insecure(self):
         """Whether any hop was plain http. urllib follows https -> http
@@ -1077,7 +1427,9 @@ def _parse_caps(raw):
 
 def main():
     p = argparse.ArgumentParser(description="Download, validate and install one cart.")
-    p.add_argument("--url", required=True, help="the game's normalized URL")
+    p.add_argument("--url", default=None, help="the game's normalized URL")
+    p.add_argument("--job-stdin", action="store_true",
+                   help="read download job JSON (including auth headers) from stdin instead of --url")
     p.add_argument("--id", required=True)
     p.add_argument("--library", required=True)
     p.add_argument("--downloads", required=True)
@@ -1097,10 +1449,27 @@ def main():
     p.add_argument("--allow-private", action="store_true",
                    help="allow loopback and private peer addresses (tests only)")
     a = p.parse_args()
-    if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
-        p.error("--url must be normalized and --id must be its id")
+    job = None
+    if a.job_stdin:
+        try:
+            job = json.loads(sys.stdin.read())
+        except ValueError as e:
+            p.error(f"invalid --job-stdin JSON: {e}")
+        if not isinstance(job, dict) or not job.get("identity_url") or not job.get("download_url"):
+            p.error("--job-stdin must provide identity_url and download_url")
+        ident = job["identity_url"]
+        if urls.game_id(ident) != a.id:
+            p.error("identity_url does not match --id")
+        if not urls.is_itch_uri(ident) and urls.normalize(ident) != ident:
+            p.error("identity_url must be normalized or an itch:// URI")
+        urls.normalize(job["download_url"])
+    else:
+        if not a.url:
+            p.error("--url is required unless --job-stdin is used")
+        if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
+            p.error("--url must be normalized and --id must be its id")
 
-    fx = Fetch(a)
+    fx = Fetch(a, job=job)
 
     def on_term(*_):
         # Not while installing (so "cancelled" never describes an installed

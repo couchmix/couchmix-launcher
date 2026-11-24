@@ -82,6 +82,7 @@ import tempfile
 import time
 
 from . import covers
+from . import itch_ui
 from . import library_ui as lib
 from . import devmode
 from . import netsetup
@@ -223,7 +224,8 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # Settings, as the milestone 014 mockup draws it: these sections at the
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
-            ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"), ("power", "Power")]
+            ("accounts", "Accounts"), ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
+            ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
 PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
@@ -336,7 +338,11 @@ def clean_download(d, gid):
 
 
 def cover_view(key, rec=None):
-    """Use packaged artwork for the example library and its local dev carts."""
+    """Use cached itch.io cover art, packaged artwork, or procedural covers."""
+    cfile = string((rec or {}).get("cover_file") or (rec or {}).get("cover_path"))
+    if cfile and (cfile.startswith("file://") or os.path.isfile(cfile)):
+        uri = cfile if cfile.startswith("file://") else "file://" + os.path.abspath(cfile)
+        return {"image": uri, "backdrop": "", "title": "#ffffff", "bg": "#161820"}
     art = string((rec or {}).get("bundled_art"))
     if not rec and key and key.endswith(".cmx"):
         art = key[:-4].replace("_", "-")
@@ -494,7 +500,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, itch_ui.ItchMixin):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -505,6 +511,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.timer = timer
         self.clock = clock
         self.started = clock()
+        self.init_itch()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -858,6 +865,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.drop_stale_options()
         if self.power_menu:
             return self.press_power_menu(action)
+        if self.itch_modal:
+            return self.press_itch_modal(action)
         if self.dialog_key():
             return self.press_dialog(action)
         if self.opts:
@@ -872,6 +881,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
                    "add": self.press_add, "all": self.press_all,
+                   "itch": self.press_itch, "itchauth": self.press_itchauth,
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
@@ -993,6 +1003,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("forget_press", address=c["id"])
             if not self.bt.send(cmd="forget", address=c["id"]):
                 self.say(NO_BT)
+            return
+        if cmd == "itch_web_warn":
+            g = c.get("game") or {}
+            self.log("itch_web_warn_confirm", id=c["id"], itch_id=g.get("itch_id"))
+            if not self.sup.send(cmd="itch_add", game_id=g.get("itch_id"), upload_id=g.get("upload_id"),
+                                 page_url=g.get("page_url"), allow_web=True):
+                self.say(NOT_ANSWERING)
             return
         self.log(cmd + "_press", id=c["id"])  # remove_press (Delete), clear_save_press
         if not self.send_game_cmd(cmd, c["id"]):
@@ -1200,6 +1217,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.confirm = None
         self.picker = None
         self.pmenu = None
+        self.close_itch_modal()
+        if self.screen == "itchauth" and self.itch_auth_state.get("state") in ("starting", "pending"):
+            self.sup.send(cmd="itch_auth_cancel")
+            self.itch_auth_state = {"state": "idle"}
         if self.screen == "pairing":
             self.pair_return = "home"
             self.close_pairing("home")
@@ -1515,6 +1536,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.close_all()
         elif action == "confirm":
             return self.choose(items[i][0])
+        elif action == "y" and self.has_library:
+            return self.open_itch_browse(back_to="all")
         elif action == "start":
             return self.open_options(items[i][0], "all")
         if j != i:
@@ -1580,6 +1603,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def close_game(self):
         self.page = None
         self.page_rec = None
+        self.itch_preview = None
+        self.itch_preview_loading = False
+        self.close_itch_modal()
         self.confirm = None  # a question about this game has no answer now
         self.set_screen(self.page_from)
 
@@ -1595,14 +1621,36 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         The suspended game can resume or revoke an existing network grant.
         Close game is in its Options menu. While it closes, nothing."""
         gid = self.page
+        rec = self.page_rec or {}
+        if rec.get("state") == "itch_preview" and self.itch_preview:
+            p = self.itch_preview
+            acts = []
+            if not self.itch_preview_loading:
+                if p.get("purchase_required"):
+                    acts.append((f"Get on itch.io ({p.get('price_text') or ''})", "itch_buy"))
+                elif p.get("playable") is False:
+                    pass
+                else:
+                    acts.append(("Download", "itch_download"))
+            if p.get("page_url"):
+                acts.append(("View on itch.io", "itch_page"))
+            return acts
         if ("game", gid) == self.paused_key():
             if self.quitting():
                 return []
             acts = [("Resume", "resume")]
-            if lib.wants_network(self.page_rec or {}) and lib.network_choice(self.page_rec or {}) == "allow":
+            if lib.wants_network(rec) and lib.network_choice(rec) == "allow":
                 acts.append(("Deny network", "deny_network"))
             return acts
-        acts = [a for a in lib.actions(self.page_rec or {}, self.downloads.get(gid)) if a[1] != "back"]
+        acts = [a for a in lib.actions(rec, self.downloads.get(gid)) if a[1] != "back"]
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if src.get("kind") == "itch":
+            if rec.get("update_available") and rec.get("state") == "installed":
+                acts.insert(1, ("Update game", "update_game"))
+            elif rec.get("state") == "installed":
+                acts.insert(1, ("Check for updates", "check_updates"))
+            if src.get("page_url") or rec.get("url"):
+                acts.append(("View on itch.io", "itch_page"))
         if gid in self.blocked:
             return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
         return acts
@@ -1657,6 +1705,29 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.say(NOT_ANSWERING)
         elif cmd in lib.CONFIRM:
             self.ask_confirm(cmd, gid)
+        elif cmd == "itch_buy" and self.itch_preview:
+            self.open_itch_purchase_modal(self.itch_preview)
+        elif cmd == "itch_page":
+            target = self.itch_preview or self.page_rec or {}
+            src = target.get("source") if isinstance(target.get("source"), dict) else {}
+            url = target.get("page_url") or src.get("page_url") or target.get("url") or ""
+            if url:
+                self.open_itch_page_modal({**target, "page_url": url})
+        elif cmd == "itch_download" and self.itch_preview:
+            p = self.itch_preview
+            if not self.itch_acct.get("linked"):
+                self.open_itch_auth(back_to="game")
+                return
+            if p.get("needs_gamepad_warning"):
+                self.confirm = {"cmd": "itch_web_warn", "id": p.get("id"), "name": p.get("title") or "this game",
+                                "game": dict(p)}
+                return
+            self.sup.send(cmd="itch_add", game_id=p.get("itch_id"), upload_id=p.get("upload_id"),
+                          page_url=p.get("page_url"), allow_web=p.get("runtime") == "couchmix-web")
+        elif cmd == "check_updates" and gid:
+            self.sup.send(cmd="itch_check_updates", id=gid)
+        elif cmd == "update_game" and gid:
+            self.sup.send(cmd="update_game", id=gid)
 
     def ask_confirm(self, cmd, gid):
         """Delete, Clear save data or Discard download asks first; Discard
@@ -2009,6 +2080,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.place_pending is not None:
             self.place_pending = dict(p)
         self.log("profile", id=new, **{"from": old}, ours=self.profile_sent == new)
+        self.itch_lib_games = []
+        self.itch_lib_collections = []
+        self.refresh_itch_status()
         if self.profile_sent == new:
             self.profile_sent = None
             if self.at_screens() and self.screen in ("home", "whos", "profile"):
@@ -2978,6 +3052,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.check_setup()
 
     def on_sup(self, msg):
+        if self.on_itch_sup(msg):
+            return
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
             self.set_state(msg, True)
@@ -3431,6 +3507,19 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if ("game", self.page) == self.paused_key():
             return {"tone": "accent", "status": "Suspended.", "icon": "pause",
                     "detail": "", "progress": -2.0}
+        if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "itch_preview" and self.itch_preview:
+            p = self.itch_preview
+            if self.itch_preview_loading:
+                return {"tone": "busy", "status": "Checking itch.io...", "icon": "busy", "detail": "", "progress": -2.0}
+            if p.get("purchase_required"):
+                return {"tone": "accent", "status": f"Available on itch.io ({p.get('price_text') or ''}).",
+                        "icon": "", "detail": "Buy or claim on itch.io to download.", "progress": -2.0}
+            if p.get("playable") is False:
+                return {"tone": "bad", "status": "Not supported on Couchmix.", "icon": "bad",
+                        "detail": safe(p.get("unsupported_reason") or "", 300), "progress": -2.0}
+            badge = itch_ui.runtime_badge(p)
+            return {"tone": "ok", "status": f"Ready to download ({badge})." if badge else "Ready to download.",
+                    "icon": "", "detail": "From itch.io", "progress": -2.0}
         rec, dl = self.page_rec or {"id": self.page}, self.downloads.get(self.page)
         if self.page in self.blocked and lib.state_of(rec, dl) == "installed":
             return {"tone": "bad", "status": "It kept failing, so it was blocked. Play anyway tries again.",
@@ -3451,7 +3540,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
         # How long it's been played and when (milestone 016): nothing for a
         # game never played.
-        facts = [("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        facts = [("Source", "itch.io" if src.get("kind") == "itch" else None),
+                 ("Runtime", itch_ui.runtime_badge(rec) if src.get("kind") == "itch" or rec.get("adapter") else None),
+                 ("Creator", rec.get("creator")),
+                 ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
                  ("Players", lib.players_text(rec))]
         facts.extend(("Connection", label) for label in lib.endpoint_labels(rec))
@@ -3580,6 +3673,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget":
             return {"kind": "confirm", "title": safe(f"Forget {self.confirm['name']}?", 300),
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "itch_web_warn":
+            return {"kind": "confirm", "title": safe(f"Download {self.confirm['name']}?", 300),
+                    "body": "This HTML5 game isn't tagged for gamepads and may need a keyboard or mouse.",
+                    "yes": "Download anyway", "no": "Cancel"}
         if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             size = self.confirm.get("size")
@@ -3666,6 +3763,19 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.devmode_hints()
         if self.setup_first_step():
             return [("A", "Next")]
+        if self.itch_modal:
+            if self.itch_modal.get("kind") == "purchase":
+                return [("B", "Close"), ("A", "Check now")]
+            return [("B", "Close")]
+        if self.screen == "itchauth":
+            st = self.itch_auth_state.get("state")
+            if st in ("denied", "expired", "error", "cancelled"):
+                return [("B", "Back"), ("A", "Try again")]
+            return [("B", "Cancel")]
+        if self.screen == "itch":
+            if self.itch_tab == "library" and not self.itch_acct.get("linked"):
+                return [("B", "Back"), ("LB/RB", "Switch tab"), ("A", "Link itch.io")]
+            return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Refresh"), ("A", "View")]
         if self.screen == "home":
             if self.bar:
                 menu = self.bar != "avatar" or self.current() is not None
@@ -4158,6 +4268,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sup.send(cmd="storage")
         elif what == "network":
             self.scan_now()
+        elif what == "accounts":
+            self.refresh_itch_status()
         elif what == "timezone":
             self.ask_zones()  # the pickers' list, before A asks for it
 
@@ -4237,6 +4349,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.version_press()  # developer mode's way in (devmode.py)
         elif what == "tz":
             self.open_tz()  # the regions, then the cities (timezone.py)
+        elif what == "itch_link":
+            self.open_itch_auth(back_to="settings")
+        elif what == "itch_browse":
+            self.open_itch_browse(back_to="settings")
+        elif what == "itch_sign_out":
+            self.sup.send(cmd="itch_sign_out")
         elif what == "netjoin":
             x = self.network_of(act[1])
             if x and x["saved"]:
@@ -4432,7 +4550,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def setting_groups(self, what=None):
         what = what or self.section()
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "network": self.network_groups, "storage": self.storage_groups, "timezone": self.tz_groups,
+                "network": self.network_groups, "accounts": self.accounts_groups,
+                "storage": self.storage_groups, "timezone": self.tz_groups,
                 "about": self.about_groups, "power": self.power_groups}[what]()
 
     def setting_acts(self):
@@ -4619,8 +4738,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 g["rows"] = g["rows"][first:first + w]
                 g["more"] = f"{first + 1}–{first + w} of {n}"
         free = lib.fmt_size((self.storage or {}).get("free"))
+        itch_user = (self.itch_acct.get("user") or {}).get("username") if self.itch_acct.get("linked") else ""
         # Developer mode on says so beside About (milestone 020).
-        detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
+        detail = {"accounts": f"@{itch_user}" if itch_user else "",
+                  "storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
                   "about": "Developer mode on" if self.dev.get("on") else ""}
         return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
                 "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}

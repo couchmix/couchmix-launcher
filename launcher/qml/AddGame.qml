@@ -44,7 +44,7 @@ Fader {
         width: kbs.width - 2 * kbs.edge
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: "Type the address of a .cmx file. A keyboard works too, and Ctrl+V pastes."
+        text: "Type the address of a .cmx file or itch.io game page. A keyboard works too, and Ctrl+V pastes."
         color: Theme.text
         font.family: Theme.sans
         font.weight: Theme.medium

@@ -546,37 +546,55 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         meta = res["meta"] = page_meta(obj, url)
         m = mf.Manifest(obj)
         res["runtime"] = meta["runtime"] = m.runtime
+        meta["adapter"] = m.adapter
         res["save_max"] = meta["save_max"] = m.save_max
         meta["endpoints"] = m.endpoints
         meta["network_policy_hash"] = m.network_policy_hash
 
-        exe = m.exec[0]
-        what = f"the program {exe}"
-        info = files.get(exe)
-        if info is None:
-            raise Refused("bad_exec", f"{what} is a directory" if exe in dirs else
-                                      f"the cartridge has no {exe}, the program its manifest names")
-        if info.file_size > caps["program_bytes"]:
-            raise Refused("file_too_large", f"the program {exe!r} unpacks to {mib(info.file_size)}; "
-                                            f"the limit is {mib(caps['program_bytes'])}")
-        member = _Member(z, info, what)
-        try:
-            elf = mf.elf_info(member.read, info.file_size, what)
-        finally:
-            member.close()
-        res["program"] = {"exec": m.exec, "path": exe, "bytes": info.file_size,
-                          "compressed_bytes": info.compress_size, **elf}
-        if elf["interp"] != INTERP:
-            raise Refused("bad_elf", f"{what} asks for the loader {elf['interp'][:200]}; "
-                                     f"this console's is {INTERP}")
-        for rel, lib_info in sorted(files.items()):
-            if rel != exe and mf.is_bundled_lib(rel):
-                lib_what = f"the library {rel}"
-                lib_member = _Member(z, lib_info, lib_what)
-                try:
-                    mf.check_shared_lib(lib_member.read, lib_info.file_size, lib_what)
-                finally:
-                    lib_member.close()
+        if m.is_builtin_runtime:
+            rt_spec = mf.RUNTIME_ADAPTERS[m.runtime]
+            payload = m.payload
+            info = files.get(payload)
+            if info is None:
+                raise Refused("bad_exec", f"the payload {payload} is a directory" if payload in dirs else
+                                          f"the cartridge has no {payload}, the payload its manifest names")
+            if info.file_size <= 0:
+                raise Refused("bad_exec", f"the payload {payload!r} is empty")
+            if info.file_size > rt_spec["max_payload_bytes"]:
+                raise Refused("file_too_large",
+                              f"the payload {payload!r} unpacks to {mib(info.file_size)}; "
+                              f"the limit is {mib(rt_spec['max_payload_bytes'])}")
+            res["program"] = {"exec": m.exec, "path": payload, "bytes": info.file_size,
+                              "compressed_bytes": info.compress_size,
+                              "runtime": m.runtime, "adapter": m.adapter}
+        else:
+            exe = m.exec[0]
+            what = f"the program {exe}"
+            info = files.get(exe)
+            if info is None:
+                raise Refused("bad_exec", f"{what} is a directory" if exe in dirs else
+                                          f"the cartridge has no {exe}, the program its manifest names")
+            if info.file_size > caps["program_bytes"]:
+                raise Refused("file_too_large", f"the program {exe!r} unpacks to {mib(info.file_size)}; "
+                                                f"the limit is {mib(caps['program_bytes'])}")
+            member = _Member(z, info, what)
+            try:
+                elf = mf.elf_info(member.read, info.file_size, what)
+            finally:
+                member.close()
+            res["program"] = {"exec": m.exec, "path": exe, "bytes": info.file_size,
+                              "compressed_bytes": info.compress_size, **elf}
+            if elf["interp"] != INTERP:
+                raise Refused("bad_elf", f"{what} asks for the loader {elf['interp'][:200]}; "
+                                         f"this console's is {INTERP}")
+            for rel, lib_info in sorted(files.items()):
+                if rel != exe and mf.is_bundled_lib(rel):
+                    lib_what = f"the library {rel}"
+                    lib_member = _Member(z, lib_info, lib_what)
+                    try:
+                        mf.check_shared_lib(lib_member.read, lib_info.file_size, lib_what)
+                    finally:
+                        lib_member.close()
         meta["cover"] = _cover(obj, files, z, meta["notes"])
         if full:
             _inflate_all(z, progress)
@@ -641,7 +659,8 @@ def extract(path, dest, progress=None, metrics=None):
         with zipfile.ZipFile(path) as z:
             infos = z.infolist()
             files, dirs = _check_tree(infos)
-            exe = mf.Manifest(_read_manifest(z, files, CAPS)).exec[0]
+            man = mf.Manifest(_read_manifest(z, files, CAPS))
+            exe = None if man.is_builtin_runtime else man.exec[0]
             total = sum(i.file_size for i in files.values())
             os.mkdir(dest, 0o755)
             try:

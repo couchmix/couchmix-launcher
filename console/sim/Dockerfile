@@ -27,14 +27,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # transparent network's host-side dependencies come from the same list.
 COPY pi/steps/packages.sh /tmp/couchmix-packages.sh
 RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
-      && apt-get install -y --no-install-recommends "${PKGS_RUNTIME[@]}" "${PKGS_NETWORK[@]}"' \
+      && apt-get install -y --no-install-recommends "${PKGS_RUNTIME[@]}" "${PKGS_NETWORK[@]}" "${PKGS_RUNTIMES[@]}" \
+         libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev' \
     && rm -rf /var/lib/apt/lists/* /tmp/couchmix-packages.sh
 
-# The shim, where the runner looks for it when it isn't beside runner/
-# (the repo is mounted read-only for some suites).
+# The shim and built-in runtime adapters, where the runner looks for them
+# when they aren't beside runner/ (the repo is mounted read-only for some suites).
 COPY runner/shim.c runner/shim_pulse.c runner/shim_pulse.h runner/Makefile /build/shim/
 RUN make -C /build/shim couchmix-shim.so \
     && install -D -m 644 /build/shim/couchmix-shim.so /usr/local/lib/couchmix/couchmix-shim.so
+COPY runner/runtimes/ /build/runtimes/
+RUN make -C /build/runtimes all install \
+    && install -d -m 755 /usr/lib/couchmix/runtimes/cores
 
 RUN useradd -m couch
 USER couch

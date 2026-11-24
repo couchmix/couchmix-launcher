@@ -287,6 +287,10 @@ class Backend(QObject):
     setuptvChanged, setuptv = view_property("setuptv", "QVariantMap")
     # Milestone 020: developer mode's screen.
     devmodeChanged, devmode = view_property("devmode", "QVariantMap")
+    # Milestone 022: itch.io browse, QR auth, and purchase/attribution modal.
+    itchChanged, itch = view_property("itch", "QVariantMap")
+    itchAuthChanged, itchAuth = view_property("itchAuth", "QVariantMap")
+    itchModalChanged, itchModal = view_property("itchModal", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
@@ -319,6 +323,9 @@ class Backend(QObject):
         "setupwifi": Console.setupwifi_view,
         "setuptv": Console.setuptv_view,
         "devmode": Console.devmode_view,
+        "itch": Console.itch_view,
+        "itchAuth": Console.itchauth_view,
+        "itchModal": Console.itch_modal_view,
         "sleep": Console.sleep_view,
         "picker": Console.picker_view,
         "dialog": Console.dialog_view,

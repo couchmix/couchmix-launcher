@@ -1,0 +1,1204 @@
+"""itch.io OAuth 2.0, REST API client, upload classifier, and per-profile token store.
+
+Implements Milestone 022 (docs/MILESTONE_022.md):
+  - Pure Python standard library only (no butlerd, no scraping).
+  - Supports OAuth 2.0 Device Authorization Grant (urn:itchio:poll for QR login),
+    Authorization Code + PKCE loopback (http://127.0.0.1:8765/callback), and
+    direct API key linking (developer/test mode).
+  - Per-profile token storage at <accounts_root>/<profile_id>/itch.json with
+    0600 permissions, strictly outside saves/ and never logged.
+  - Strict ToS guardrails: own client_id, per-user tokens, API-only access,
+    lazy upload inspection with TTL/ETag caching, paid/PWYW gating
+    (min_price > 0 never bypassed), and secret/URL redaction.
+"""
+
+import base64
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import re
+import secrets
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from library import fetch as fetch_mod
+from library import urls
+from runner import manifest as mf
+
+API_BASE_DEFAULT = "https://api.itch.io"
+WEB_BASE_DEFAULT = "https://itch.io"
+USER_AGENT = "Couchmix-console/0.4 (+itch)"
+DEFAULT_REDIRECT_URI = "http://127.0.0.1:8765/callback"
+DEVICE_REDIRECT_URI = "urn:itchio:poll"
+DEFAULT_SCOPES = (
+    "profile:me",
+    "profile:owned",
+    "profile:collections",
+    "game:view:uploads",
+)
+DEFAULT_PICKS = (
+    {"id": 8552871, "title": "Couchmix Picks", "slug": "couchmix-test-picks"},
+)
+# Metadata-only fallback for collection 8552871 when itch.io OAuth tokens lack
+# collection:view (or when browsing unlinked). Zero download URLs or binaries —
+# all uploads/downloads are fetched live per-user via GET /games/<id>/uploads.
+DEFAULT_COLLECTION_SEEDS = {
+    8552871: (
+        {"id": 1110109, "title": "Varooom 3D", "url": "https://gvaliente.itch.io/varooom-3d",
+         "short_text": "3D GBA homebrew racer", "min_price": 0,
+         "user": {"username": "gvaliente", "display_name": "GValiente"}},
+        {"id": 1025316, "title": "Goodboy Galaxy DEMO", "url": "https://goodboygalaxy.itch.io/goodboy-galaxy-demo",
+         "short_text": "Exploration platformer for GBA", "min_price": 0,
+         "user": {"username": "goodboygalaxy", "display_name": "Goodboy Galaxy"}},
+        {"id": 400060, "title": "Tobu Tobu Girl Deluxe", "url": "https://tangramgames.itch.io/tobu-tobu-girl-deluxe",
+         "short_text": "Arcade platformer for Game Boy Color", "min_price": 0,
+         "user": {"username": "tangramgames", "display_name": "Tangram Games"}},
+        {"id": 464254, "title": "Deadeus", "url": "https://izma.itch.io/deadeus",
+         "short_text": "Authentic Game Boy horror adventure", "min_price": 0,
+         "user": {"username": "izma", "display_name": "IZMA"}},
+        {"id": 809762, "title": "Böbl", "url": "https://morphcatgames.itch.io/bobl",
+         "short_text": "Bubble-floating NES metroidvania", "min_price": 0,
+         "user": {"username": "morphcatgames", "display_name": "Morphcat Games"}},
+        {"id": 702978, "title": "FROM BELOW", "url": "https://mhughson.itch.io/from-below",
+         "short_text": "NES falling-block puzzle game with a Kraken", "min_price": 0,
+         "user": {"username": "mhughson", "display_name": "Matt Hughson"}},
+        {"id": 756868, "title": "Bokdown (TIC-80 edition)", "url": "https://jf1x.itch.io/bokdown-tic80",
+         "short_text": "TIC-80 arcade action", "min_price": 0,
+         "user": {"username": "jf1x", "display_name": "jf1x"}},
+        {"id": 788977, "title": "Labyrinth of Legendary Loot", "url": "https://dominaxis-games.itch.io/labyrinth-of-legendary-loot",
+         "short_text": "Turn-based roguelike built in LÖVE", "min_price": 0,
+         "user": {"username": "dominaxis-games", "display_name": "Dominaxis Games"}},
+        {"id": 156522, "title": "cityglitch", "url": "https://mindfungus.itch.io/cityglitch",
+         "short_text": "Minimalist LÖVE adventure", "min_price": 0,
+         "user": {"username": "mindfungus", "display_name": "mindfungus"}},
+        {"id": 415749, "title": "Micro Mages", "url": "https://morphcatgames.itch.io/micromages",
+         "short_text": "4-player NES platformer (paid on itch.io)", "min_price": 999,
+         "user": {"username": "morphcatgames", "display_name": "Morphcat Games"}},
+    ),
+}
+COLLECTION_TTL_S = 15 * 60
+UPLOADS_TTL_S = 5 * 60
+OWNED_TTL_S = 2 * 60
+COVER_MAX_BYTES = 8 * 1024 * 1024
+_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+
+# Extension -> (runtime, adapter, priority)
+DIRECT_EXTENSIONS = {
+    ".cmx": ("couchmix-1", "cmx", 100),
+    ".gba": ("couchmix-libretro", "libretro-gba", 85),
+    ".gbc": ("couchmix-libretro", "libretro-gbc", 84),
+    ".gb": ("couchmix-libretro", "libretro-gb", 83),
+    ".nes": ("couchmix-libretro", "libretro-nes", 82),
+    ".sfc": ("couchmix-libretro", "libretro-snes", 81),
+    ".smc": ("couchmix-libretro", "libretro-snes", 80),
+    ".md": ("couchmix-libretro", "libretro-md", 79),
+    ".gen": ("couchmix-libretro", "libretro-md", 78),
+    ".smd": ("couchmix-libretro", "libretro-md", 77),
+    ".tic": ("couchmix-tic80", "tic80", 75),
+    ".love": ("couchmix-love", "love", 74),
+}
+
+UNSUPPORTED_EXTENSIONS = (
+    ".exe", ".msi", ".dmg", ".pkg", ".apk", ".ipa", ".deb", ".rpm",
+    ".appimage", ".flatpak", ".snap", ".msi", ".bat", ".cmd",
+    ".pdf", ".epub", ".mp3", ".ogg", ".wav", ".flac", ".txt", ".md",
+)
+# Note: .md is Mega Drive ROM only when upload is not documentation; handled carefully below.
+_DESKTOP_ONLY_EXTS = (
+    ".exe", ".msi", ".dmg", ".pkg", ".apk", ".ipa", ".deb", ".rpm",
+    ".appimage", ".flatpak", ".snap", ".bat", ".cmd", ".pdf", ".epub",
+    ".mp3", ".ogg", ".wav", ".flac", ".txt",
+)
+
+_SENSITIVE_KEYS = frozenset((
+    "access_token", "token", "api_key", "authorization", "download_key",
+    "download_key_id", "device_code", "code_verifier", "client_secret", "secret",
+))
+
+_GAMEPAD_TAG_RE = re.compile(r"\b(gamepad|controller|joystick|xbox|playstation|switch|d-pad)\b", re.I)
+
+
+class ItchError(Exception):
+    def __init__(self, code, detail, status=None, retry_after=None):
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+        self.status = status
+        self.retry_after = retry_after
+
+
+# ─── redaction ────────────────────────────────────────────────────────────
+
+def redact(value):
+    """Return a deep copy of value with all tokens, keys, and signed URLs scrubbed."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            kl = str(k).lower()
+            if kl in _SENSITIVE_KEYS or any(s in kl for s in ("token", "secret", "authorization", "api_key")):
+                out[k] = "[REDACTED]"
+            elif kl in ("download_url", "signed_url", "final_url") and isinstance(v, str):
+                out[k] = urls.redact_url(v)
+            else:
+                out[k] = redact(v)
+        return out
+    if isinstance(value, list):
+        return [redact(x) for x in value]
+    if isinstance(value, tuple):
+        return tuple(redact(x) for x in value)
+    if isinstance(value, str):
+        if "Bearer " in value:
+            return re.sub(r"Bearer\s+\S+", "Bearer [REDACTED]", value)
+        if ("X-Amz-Signature=" in value or "download_key_id=" in value or "api_key=" in value):
+            return urls.redact_url(value)
+    return value
+
+
+def _as_list(val):
+    """Normalize itch.io Lua/cjson arrays where empty tables serialize as {}."""
+    if isinstance(val, list):
+        return val
+    if val == {}:
+        return []
+    return []
+
+
+def make_pkce():
+    """Return (code_verifier, code_challenge) for RFC 7636 S256 PKCE."""
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("ascii")
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def default_accounts_dir():
+    xdg = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(xdg, "couchmix", "accounts")
+
+
+def configured_picks():
+    """Return the configured curated itch.io collections."""
+    raw = os.environ.get("COUCHMIX_ITCH_PICKS")
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list) and parsed:
+                out = []
+                for item in parsed:
+                    if isinstance(item, dict) and item.get("id"):
+                        out.append({
+                            "id": int(item["id"]),
+                            "title": str(item.get("title") or f"Collection {item['id']}"),
+                            "slug": str(item.get("slug") or ""),
+                        })
+                if out:
+                    return out
+        except (ValueError, TypeError):
+            pass
+    return [dict(p) for p in DEFAULT_PICKS]
+
+
+def seed_games_for_collection(collection_id):
+    """Return metadata-only seed game dicts for a curated collection, if known."""
+    return [dict(g) for g in DEFAULT_COLLECTION_SEEDS.get(int(collection_id), ())]
+
+
+# ─── per-profile token store ──────────────────────────────────────────────
+
+class AccountStore:
+    """Stores per-profile itch.io OAuth tokens at <root>/<profile_id>/itch.json (0600)."""
+
+    def __init__(self, root=None):
+        self.root = os.path.abspath(root or default_accounts_dir())
+        self._lock = threading.Lock()
+
+    def _path(self, profile_id):
+        if not isinstance(profile_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", profile_id):
+            raise ValueError(f"invalid profile id: {profile_id!r}")
+        return os.path.join(self.root, profile_id, "itch.json")
+
+    def load(self, profile_id):
+        with self._lock:
+            path = self._path(profile_id)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                return None
+            if not isinstance(data, dict) or not isinstance(data.get("access_token"), str) or not data["access_token"]:
+                return None
+            return data
+
+    def save(self, profile_id, data):
+        with self._lock:
+            path = self._path(profile_id)
+            parent = os.path.dirname(path)
+            os.makedirs(self.root, mode=0o700, exist_ok=True)
+            os.makedirs(parent, mode=0o700, exist_ok=True)
+            os.chmod(parent, 0o700)
+            tmp = f"{path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=1, sort_keys=True)
+                    f.write("\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, path)
+                os.chmod(path, 0o600)
+                dfd = os.open(parent, os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+
+    def delete(self, profile_id):
+        with self._lock:
+            path = self._path(profile_id)
+            removed = False
+            try:
+                os.unlink(path)
+                removed = True
+            except FileNotFoundError:
+                pass
+            parent = os.path.dirname(path)
+            try:
+                if os.path.isdir(parent) and not os.listdir(parent):
+                    os.rmdir(parent)
+            except OSError:
+                pass
+            return removed
+
+    def token(self, profile_id):
+        rec = self.load(profile_id)
+        return rec["access_token"] if rec else None
+
+    def public_status(self, profile_id):
+        """Return safe status metadata for UI/IPC (never includes tokens)."""
+        rec = self.load(profile_id)
+        if not rec:
+            return {"linked": False, "profile": profile_id, "user": None}
+        u = rec.get("user") if isinstance(rec.get("user"), dict) else {}
+        return {
+            "linked": True,
+            "profile": profile_id,
+            "user": {
+                "id": u.get("id"),
+                "username": u.get("username") or "",
+                "display_name": u.get("display_name") or u.get("username") or "",
+                "url": u.get("url") or "",
+            },
+            "linked_at": rec.get("linked_at"),
+            "auth_method": rec.get("auth_method"),
+            "scopes": list(rec.get("scopes") or ()),
+        }
+
+
+# ─── upload classifier ────────────────────────────────────────────────────
+
+def _has_gamepad_hint(game):
+    if not isinstance(game, dict):
+        return False
+    tags = game.get("tags") or []
+    if isinstance(tags, list):
+        for t in tags:
+            name = t.get("name") if isinstance(t, dict) else str(t)
+            if _GAMEPAD_TAG_RE.search(name or ""):
+                return True
+    traits = game.get("traits") or []
+    if isinstance(traits, list):
+        for t in traits:
+            if _GAMEPAD_TAG_RE.search(str(t)):
+                return True
+    text = f"{game.get('short_text') or ''} {game.get('title') or ''}"
+    return bool(_GAMEPAD_TAG_RE.search(text))
+
+
+def classify_upload(upload, game=None, *, allow_web=False):
+    """Classify one itch.io upload object for Couchmix compatibility.
+
+    Returns a dict:
+      upload_id, filename, display_name, size, updated_at, build_id,
+      playable (bool), runtime, adapter, label, wrapped_zip (bool),
+      needs_gamepad_warning (bool), priority (int), reason (str|None)
+    """
+    uid = upload.get("id")
+    filename = str(upload.get("filename") or "")
+    display = str(upload.get("display_name") or filename or f"upload-{uid}")
+    low = filename.lower()
+    utype = str(upload.get("type") or "default").lower()
+    size = upload.get("size")
+    build = upload.get("build") if isinstance(upload.get("build"), dict) else {}
+    build_id = build.get("id") or upload.get("build_id")
+    updated_at = upload.get("updated_at") or build.get("updated_at") or upload.get("created_at")
+    traits = set(str(t).lower() for t in (upload.get("traits") or []))
+
+    base = {
+        "upload_id": uid,
+        "filename": filename,
+        "display_name": display,
+        "size": int(size) if isinstance(size, (int, float)) and not isinstance(size, bool) else None,
+        "updated_at": updated_at,
+        "build_id": build_id,
+        "md5_hash": upload.get("md5_hash"),
+        "storage": upload.get("storage") or "hosted",
+        "playable": False,
+        "runtime": None,
+        "adapter": None,
+        "label": None,
+        "wrapped_zip": False,
+        "needs_gamepad_warning": False,
+        "priority": 0,
+        "reason": None,
+    }
+
+    if upload.get("storage") == "external":
+        base["reason"] = "Hosted on an external site, not directly on itch.io."
+        return base
+
+    # 1. Direct native .cmx or single-file Phase 1 runtime formats
+    for ext, (rt, ad, prio) in DIRECT_EXTENSIONS.items():
+        if low.endswith(ext):
+            # Guard against README.md being mistaken for a Sega Genesis ROM
+            if ext == ".md" and ("readme" in low or utype in ("book", "other", "documentation")):
+                base["reason"] = "Documentation file, not a playable game."
+                return base
+            base.update(
+                playable=True,
+                runtime=rt,
+                adapter=ad,
+                label=mf.adapter_label(rt, ad),
+                priority=prio,
+            )
+            return base
+
+    # 2. Explicitly desktop/mobile/non-game extensions
+    if any(low.endswith(ext) for ext in _DESKTOP_ONLY_EXTS):
+        base["reason"] = "Built for another platform, not Couchmix."
+        return base
+
+    # 3. Zip archives: check compound extensions first (foo.gba.zip, foo.tic.zip, foo.love.zip, foo.cmx.zip)
+    if low.endswith(".zip"):
+        stem = low[:-4]
+        for ext, (rt, ad, prio) in DIRECT_EXTENSIONS.items():
+            if stem.endswith(ext):
+                base.update(
+                    playable=True,
+                    runtime=rt,
+                    adapter=ad,
+                    label=mf.adapter_label(rt, ad),
+                    wrapped_zip=True,
+                    priority=prio - 2,
+                )
+                return base
+
+        # HTML5 web zip upload
+        is_html = utype == "html" or "p_web" in traits or "html" in low or "web" in low
+        if is_html:
+            if allow_web:
+                has_pad = _has_gamepad_hint(game)
+                base.update(
+                    playable=True,
+                    runtime="couchmix-web",
+                    adapter="web-html5",
+                    label=mf.adapter_label("couchmix-web", "web-html5"),
+                    wrapped_zip=True,
+                    needs_gamepad_warning=not has_pad,
+                    priority=50 if has_pad else 40,
+                )
+                return base
+            base["reason"] = "HTML5 web game (requires Phase 2 web runtime)."
+            return base
+
+        # Platform-tagged Windows/macOS/Android desktop zips are not Couchmix-playable
+        desktop_tagged = bool(
+            upload.get("p_windows") or upload.get("p_osx") or upload.get("p_android")
+            or ("p_windows" in traits) or ("p_osx" in traits) or ("p_android" in traits)
+            or re.search(r"(win32|win64|windows|macos|osx|darwin|x86_64|amd64)", low)
+        )
+        # Hints for zipped homebrew ROMs or TIC-80/LÖVE builds (common on itch.io!)
+        rom_hints = (
+            (r"\b(gba|game\s*boy\s*advance)\b", "couchmix-libretro", "libretro-gba", 68),
+            (r"\b(gbc|game\s*boy\s*color)\b", "couchmix-libretro", "libretro-gbc", 67),
+            (r"\b(gb|game\s*boy|rom)\b", "couchmix-libretro", "libretro-gb", 66),
+            (r"\b(nes|famicom)\b", "couchmix-libretro", "libretro-nes", 65),
+            (r"\b(snes|sfc|super\s*famicom)\b", "couchmix-libretro", "libretro-snes", 64),
+            (r"\b(genesis|megadrive|mega\s*drive)\b", "couchmix-libretro", "libretro-md", 63),
+            (r"\b(tic-?80)\b", "couchmix-tic80", "tic80", 62),
+            (r"\b(love2d|l[oö]ve)\b", "couchmix-love", "love", 61),
+        )
+        haystack = f"{filename} {display}".lower()
+        for pat, rt, ad, prio in rom_hints:
+            if re.search(pat, haystack):
+                base.update(
+                    playable=True,
+                    runtime=rt,
+                    adapter=ad,
+                    label=mf.adapter_label(rt, ad),
+                    wrapped_zip=True,
+                    priority=prio,
+                )
+                return base
+
+        if desktop_tagged:
+            base["reason"] = "Built for Windows, macOS, or x86 desktop, not Couchmix."
+            return base
+
+        # Untagged zip (common for homebrew ROM zips whose filename is just game.zip)
+        base.update(
+            playable=True,
+            runtime="couchmix-auto",
+            adapter="zip-inspect",
+            label="Archive",
+            wrapped_zip=True,
+            priority=30,
+        )
+        return base
+
+    base["reason"] = "Unsupported file format on Couchmix."
+    return base
+
+
+def select_best_upload(uploads, game=None, *, allow_web=False):
+    """Classify all uploads and return (best_playable_or_None, all_classified)."""
+    classified = [classify_upload(u, game=game, allow_web=allow_web) for u in (uploads or [])]
+    playable = [c for c in classified if c["playable"]]
+    playable.sort(key=lambda c: (-c["priority"], -(c.get("upload_id") or 0)))
+    return (playable[0] if playable else None), classified
+
+
+def game_purchase_info(game, download_key_id=None):
+    """Evaluate itch.io monetization state without ever bypassing min_price > 0."""
+    min_price = 0
+    if isinstance(game, dict):
+        raw = game.get("min_price")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            min_price = max(0, int(raw))
+    owned = download_key_id is not None
+    purchase_required = min_price > 0 and not owned
+    if min_price > 0:
+        dollars = min_price / 100.0
+        price_text = f"${dollars:.2f}"
+    else:
+        price_text = "Free"
+    return {
+        "min_price": min_price,
+        "price_text": price_text,
+        "owned": owned,
+        "purchase_required": purchase_required,
+        "can_download": not purchase_required,
+    }
+
+
+# ─── TTL / ETag metadata cache ────────────────────────────────────────────
+
+class MetadataCache:
+    """Small JSON cache with TTL and ETag tracking."""
+
+    def __init__(self, path=None):
+        self.path = path
+        self._lock = threading.Lock()
+        self._entries = {}
+        if path:
+            self._load()
+
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                self._entries = raw
+        except (OSError, ValueError):
+            self._entries = {}
+
+    def _save(self):
+        if not self.path:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = f"{self.path}.tmp-{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._entries, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def get(self, key, ttl_s):
+        with self._lock:
+            e = self._entries.get(key)
+            if not isinstance(e, dict):
+                return None, None
+            etag = e.get("etag")
+            if time.time() - (e.get("at") or 0) <= ttl_s:
+                return e.get("value"), etag
+            return None, etag
+
+    def stale_value(self, key):
+        with self._lock:
+            e = self._entries.get(key)
+            return e.get("value") if isinstance(e, dict) else None
+
+    def put(self, key, value, etag=None):
+        with self._lock:
+            self._entries[key] = {"at": time.time(), "etag": etag, "value": value}
+            self._save()
+
+    def touch(self, key):
+        with self._lock:
+            e = self._entries.get(key)
+            if isinstance(e, dict):
+                e["at"] = time.time()
+                self._save()
+
+    def invalidate_prefix(self, prefix):
+        with self._lock:
+            gone = [k for k in self._entries if k.startswith(prefix)]
+            for k in gone:
+                del self._entries[k]
+            if gone:
+                self._save()
+
+
+# ─── HTTP / REST client ───────────────────────────────────────────────────
+
+class ItchClient:
+    """Standard-library itch.io API + OAuth client."""
+
+    def __init__(self, *, api_base=None, web_base=None, client_id=None, redirect_uri=None,
+                 allow_private=False, cache_path=None, timeout=15.0):
+        self.api_base = (api_base or os.environ.get("COUCHMIX_ITCH_API_BASE") or API_BASE_DEFAULT).rstrip("/")
+        self.web_base = (web_base or os.environ.get("COUCHMIX_ITCH_WEB_BASE") or WEB_BASE_DEFAULT).rstrip("/")
+        self.client_id = client_id or os.environ.get("COUCHMIX_ITCH_CLIENT_ID") or os.environ.get("ITCH_CLIENT_ID") or ""
+        self.redirect_uri = redirect_uri or os.environ.get("COUCHMIX_ITCH_REDIRECT_URI") or DEFAULT_REDIRECT_URI
+        self.allow_private = bool(allow_private)
+        self.timeout = float(timeout)
+        self.cache = MetadataCache(cache_path)
+        self._rate_until = 0.0
+
+    def _opener(self):
+        return fetch_mod.build_opener([], allow_private=self.allow_private)
+
+    def _request_json(self, method, path, *, token=None, form=None, params=None, etag=None):
+        now = time.monotonic()
+        if now < self._rate_until:
+            wait = round(self._rate_until - now, 1)
+            raise ItchError("rate_limited", f"itch.io asked us to slow down; retry in {wait}s",
+                            status=429, retry_after=wait)
+        url = path if path.startswith(("http://", "https://")) else f"{self.api_base}{path}"
+        if params:
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}{urllib.parse.urlencode(params)}"
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if etag:
+            headers["If-None-Match"] = etag
+        data = None
+        if form is not None:
+            data = urllib.parse.urlencode(form).encode("utf-8")
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with self._opener().open(req, timeout=self.timeout) as resp:
+                raw = resp.read(4 * 1024 * 1024).decode("utf-8", "replace")
+                body = json.loads(raw) if raw.strip() else {}
+                return resp.status, body, resp.headers.get("ETag")
+        except urllib.error.HTTPError as e:
+            if e.code == 304:
+                return 304, None, etag
+            if e.code == 429:
+                ra = e.headers.get("Retry-After") if e.headers else None
+                delay = int(ra) if ra and ra.strip().isdigit() else 10
+                self._rate_until = time.monotonic() + min(delay, 60)
+                raise ItchError("rate_limited", "itch.io rate limit reached; try again shortly",
+                                status=429, retry_after=delay) from None
+            raw = e.read(4096).decode("utf-8", "replace")
+            try:
+                err_body = json.loads(raw)
+            except ValueError:
+                err_body = {}
+            errs = err_body.get("errors") if isinstance(err_body, dict) else None
+            msg = "; ".join(str(x) for x in errs) if isinstance(errs, list) and errs else f"HTTP {e.code}"
+            if e.code in (401, 403):
+                code = "auth_revoked" if e.code == 401 else "access_denied"
+                raise ItchError(code, msg, status=e.code) from None
+            if e.code in (404, 410):
+                raise ItchError("not_found", msg, status=e.code) from None
+            raise ItchError("api_error", msg, status=e.code) from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+            raise ItchError("network_error", f"couldn't reach itch.io ({e})") from None
+
+    # ── OAuth endpoints ──
+    def start_device_auth(self, *, client_id=None, scopes=DEFAULT_SCOPES):
+        cid = client_id or self.client_id
+        if not cid:
+            raise ItchError("missing_client_id", "no itch.io OAuth client_id is configured")
+        verifier, challenge = make_pkce()
+        _, body, _ = self._request_json(
+            "POST",
+            "/oauth/device",
+            form={
+                "client_id": cid,
+                "scope": " ".join(scopes),
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        if not isinstance(body, dict) or not body.get("device_code"):
+            raise ItchError("oauth_error", "itch.io didn't return a device code")
+        now = time.time()
+        expires_in = int(body.get("expires_in") or 600)
+        interval = max(2, int(body.get("interval") or 5))
+        return {
+            "client_id": cid,
+            "device_code": body["device_code"],
+            "code_verifier": verifier,
+            "user_code": str(body.get("user_code") or ""),
+            "verification_uri": str(body.get("verification_uri") or f"{self.web_base}/user/oauth/device"),
+            "verification_uri_complete": str(body.get("verification_uri_complete") or body.get("verification_uri") or ""),
+            "interval": interval,
+            "expires_at": now + expires_in,
+            "scopes": list(scopes),
+        }
+
+    def poll_device_auth(self, session):
+        """Poll /oauth/device/poll once. Returns dict with status:
+        pending | slow_down | approved (with code) | denied | expired."""
+        try:
+            _, body, _ = self._request_json(
+                "POST",
+                "/oauth/device/poll",
+                form={
+                    "client_id": session["client_id"],
+                    "device_code": session["device_code"],
+                },
+            )
+        except ItchError as e:
+            if e.code == "rate_limited":
+                return {"status": "slow_down", "retry_after": e.retry_after}
+            raise
+        if not isinstance(body, dict):
+            return {"status": "pending"}
+        status = str(body.get("status") or "pending").lower()
+        if status == "approved":
+            return {"status": "approved", "code": body.get("code")}
+        if status in ("denied", "expired", "pending", "slow_down"):
+            return {"status": status}
+        return {"status": "error", "detail": str(body.get("error") or status)}
+
+    def exchange_code(self, *, client_id, code, redirect_uri, code_verifier):
+        _, body, _ = self._request_json(
+            "POST",
+            "/oauth/token",
+            form={
+                "grant_type": "authorization_code",
+                "client_id": client_id,
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "code_verifier": code_verifier,
+            },
+        )
+        if not isinstance(body, dict) or not body.get("access_token"):
+            raise ItchError("oauth_error", "itch.io didn't return an access token")
+        return body
+
+    def pkce_authorize_url(self, *, client_id=None, redirect_uri=None, scopes=DEFAULT_SCOPES):
+        cid = client_id or self.client_id
+        ruri = redirect_uri or self.redirect_uri
+        if not cid:
+            raise ItchError("missing_client_id", "no itch.io OAuth client_id is configured")
+        verifier, challenge = make_pkce()
+        state = secrets.token_urlsafe(16)
+        qs = urllib.parse.urlencode({
+            "client_id": cid,
+            "scope": " ".join(scopes),
+            "response_type": "code",
+            "redirect_uri": ruri,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": state,
+        })
+        return {
+            "client_id": cid,
+            "redirect_uri": ruri,
+            "code_verifier": verifier,
+            "state": state,
+            "auth_url": f"{self.web_base}/user/oauth?{qs}",
+            "scopes": list(scopes),
+        }
+
+    # ── Profile, collections, owned keys, uploads ──
+    def get_profile(self, token):
+        _, body, _ = self._request_json("GET", "/profile", token=token)
+        user = body.get("user") if isinstance(body, dict) else None
+        if not isinstance(user, dict):
+            raise ItchError("api_error", "missing user profile from itch.io")
+        return user
+
+    def list_owned_keys(self, token, *, game_ids=None, page=1, per_page=100, force=False):
+        params = {"page": int(page), "per_page": int(per_page)}
+        if game_ids:
+            params["game_ids"] = ",".join(str(int(g)) for g in game_ids[:50])
+        ckey = f"owned:{hashlib.sha256(token.encode()).hexdigest()[:12]}:{json.dumps(params, sort_keys=True)}"
+        if not force:
+            cached, etag = self.cache.get(ckey, OWNED_TTL_S)
+            if cached is not None:
+                return cached
+        else:
+            etag = None
+        st, body, new_etag = self._request_json("GET", "/profile/owned-keys", token=token, params=params, etag=etag)
+        if st == 304:
+            self.cache.touch(ckey)
+            return self.cache.stale_value(ckey) or []
+        keys = _as_list(body.get("owned_keys")) if isinstance(body, dict) else []
+        self.cache.put(ckey, keys, new_etag)
+        return keys
+
+    def find_download_key(self, token, game_id):
+        """Return download_key_id for game_id if the user owns it, else None."""
+        if not token:
+            return None
+        keys = self.list_owned_keys(token, game_ids=[int(game_id)], force=True)
+        for k in keys:
+            if isinstance(k, dict) and int(k.get("game_id") or 0) == int(game_id):
+                return k.get("id")
+        return None
+
+    def list_collections(self, token, *, force=False):
+        ckey = f"colls:{hashlib.sha256(token.encode()).hexdigest()[:12]}"
+        if not force:
+            cached, etag = self.cache.get(ckey, COLLECTION_TTL_S)
+            if cached is not None:
+                return cached
+        else:
+            etag = None
+        st, body, new_etag = self._request_json("GET", "/profile/collections", token=token, etag=etag)
+        if st == 304:
+            self.cache.touch(ckey)
+            return self.cache.stale_value(ckey) or []
+        colls = _as_list(body.get("collections")) if isinstance(body, dict) else []
+        self.cache.put(ckey, colls, new_etag)
+        return colls
+
+    def list_collection_games(self, collection_id, *, token=None, page=1, per_page=100, force=False):
+        ckey = f"coll_games:{int(collection_id)}:{int(page)}:{bool(token)}"
+        if not force:
+            cached, etag = self.cache.get(ckey, COLLECTION_TTL_S)
+            if cached is not None:
+                return cached
+        else:
+            etag = None
+        st, body, new_etag = self._request_json(
+            "GET",
+            f"/collections/{int(collection_id)}/collection-games",
+            token=token,
+            params={"page": int(page), "per_page": int(per_page)},
+            etag=etag,
+        )
+        if st == 304:
+            self.cache.touch(ckey)
+            return self.cache.stale_value(ckey) or []
+        entries = _as_list(body.get("collection_games")) if isinstance(body, dict) else []
+        games = []
+        for entry in entries:
+            g = entry.get("game") if isinstance(entry, dict) else None
+            if isinstance(g, dict) and g.get("id"):
+                games.append(g)
+        self.cache.put(ckey, games, new_etag)
+        return games
+
+    def list_game_uploads(self, game_id, *, token=None, download_key_id=None, force=False):
+        params = {}
+        if download_key_id is not None:
+            params["download_key_id"] = str(download_key_id)
+        ckey = f"uploads:{int(game_id)}:{download_key_id or 'none'}"
+        if not force:
+            cached, etag = self.cache.get(ckey, UPLOADS_TTL_S)
+            if cached is not None:
+                return cached
+        else:
+            etag = None
+        st, body, new_etag = self._request_json(
+            "GET",
+            f"/games/{int(game_id)}/uploads",
+            token=token,
+            params=params or None,
+            etag=etag,
+        )
+        if st == 304:
+            self.cache.touch(ckey)
+            return self.cache.stale_value(ckey) or []
+        uploads = _as_list(body.get("uploads")) if isinstance(body, dict) else []
+        self.cache.put(ckey, uploads, new_etag)
+        return uploads
+
+    def get_game(self, game_id, *, token=None):
+        _, body, _ = self._request_json("GET", f"/games/{int(game_id)}", token=token)
+        g = body.get("game") if isinstance(body, dict) else None
+        if not isinstance(g, dict):
+            raise ItchError("not_found", f"itch.io game {game_id} not found")
+        return g
+
+    def resolve_page_url(self, page_url):
+        """Resolve https://<creator>.itch.io/<slug> via its public /data.json."""
+        parsed = urls.parse_itch_page_url(page_url)
+        if parsed is None:
+            raise ItchError("bad_url", "not an itch.io game page address")
+        _, _, canonical = parsed
+        # Support test overrides via COUCHMIX_ITCH_WEB_BASE
+        if self.web_base != WEB_BASE_DEFAULT:
+            u = urllib.parse.urlsplit(canonical)
+            data_url = f"{self.web_base}/{u.hostname}{u.path}/data.json"
+        else:
+            data_url = f"{canonical}/data.json"
+        _, body, _ = self._request_json("GET", data_url)
+        if not isinstance(body, dict) or not body.get("id"):
+            raise ItchError("not_found", "couldn't find an itch.io game at that address")
+        return {
+            "id": int(body["id"]),
+            "title": str(body.get("title") or ""),
+            "url": str(body.get("url") or canonical),
+            "cover_url": body.get("cover_image") or body.get("cover_url"),
+            "user": body.get("user") if isinstance(body.get("user"), dict) else {},
+            "min_price": int(body.get("min_price") or 0),
+        }
+
+    def upload_download_url(self, upload_id, *, download_key_id=None):
+        url = f"{self.api_base}/uploads/{int(upload_id)}/download"
+        if download_key_id is not None:
+            url = f"{url}?{urllib.parse.urlencode({'download_key_id': str(download_key_id)})}"
+        return url
+
+    def fetch_cover(self, cover_url, dest_stem):
+        """Fetch cover_url directly from itch.io into dest_stem.{png,jpg}.
+        Returns the saved file path or None if invalid/unavailable."""
+        if not isinstance(cover_url, str) or not cover_url.startswith(("http://", "https://")):
+            return None
+        req = urllib.request.Request(cover_url, headers={"User-Agent": USER_AGENT, "Accept": "image/png,image/jpeg,*/*"})
+        try:
+            with self._opener().open(req, timeout=self.timeout) as resp:
+                data = resp.read(COVER_MAX_BYTES + 1)
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
+            return None
+        if not data or len(data) > COVER_MAX_BYTES:
+            return None
+        if data.startswith(_IMAGE_MAGIC[0]):
+            ext = ".png"
+        elif data.startswith(_IMAGE_MAGIC[1]):
+            ext = ".jpg"
+        else:
+            return None
+        dest = dest_stem + ext
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        tmp = f"{dest}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, dest)
+            return dest
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return None
+
+
+def summarize_game(game, *, owned_key_id=None, best_upload=None, uploads=None, installed_id=None, cover_path=None):
+    """Build a TV-friendly itch.io game summary dict for RPC & UI."""
+    gid = int(game["id"])
+    user = game.get("user") if isinstance(game.get("user"), dict) else {}
+    creator = user.get("display_name") or user.get("username") or game.get("author") or ""
+    purchase = game_purchase_info(game, download_key_id=owned_key_id)
+    playable = bool(best_upload and best_upload.get("playable")) if best_upload is not None else None
+    runtime_label = best_upload.get("label") if best_upload and best_upload.get("playable") else None
+    reason = None
+    if uploads is not None and not playable:
+        if not uploads:
+            reason = "This game has no downloadable files on itch.io."
+        else:
+            reason = next((u.get("reason") for u in uploads if u.get("reason")), "Not supported on Couchmix.")
+    return {
+        "itch_id": gid,
+        "id": urls.game_id(urls.itch_uri(gid)),
+        "title": urls.display_text(str(game.get("title") or f"Game {gid}"), 120),
+        "creator": urls.display_text(str(creator), 80),
+        "short_text": urls.display_text(str(game.get("short_text") or ""), 240),
+        "page_url": str(game.get("url") or ""),
+        "cover_url": game.get("cover_url") or game.get("cover_image") or "",
+        "cover_path": cover_path or "",
+        "source": "itch",
+        "installed": bool(installed_id),
+        "playable": playable,
+        "runtime": best_upload.get("runtime") if best_upload else None,
+        "adapter": best_upload.get("adapter") if best_upload else None,
+        "runtime_label": runtime_label,
+        "upload_id": best_upload.get("upload_id") if best_upload else None,
+        "upload_size": best_upload.get("size") if best_upload else None,
+        "needs_gamepad_warning": bool(best_upload.get("needs_gamepad_warning")) if best_upload else False,
+        "unsupported_reason": reason,
+        **purchase,
+    }
+
+
+# ─── background OAuth controller (Device Grant + PKCE loopback) ──────────
+
+class AuthManager:
+    """Manages one active OAuth login session at a time (Device Grant or PKCE)."""
+
+    def __init__(self, client, store, on_event=None):
+        self.client = client
+        self.store = store
+        self.on_event = on_event or (lambda _ev: None)
+        self._lock = threading.Lock()
+        self._active = None  # dict with stop Event, profile, state, public info
+
+    def state(self, profile_id=None):
+        with self._lock:
+            a = self._active
+            if a is None or (profile_id and a["profile"] != profile_id):
+                return {"state": "idle"}
+            return dict(a["public"])
+
+    def cancel(self):
+        with self._lock:
+            a = self._active
+            if a is None:
+                return {"ok": True, "cancelled": False}
+            a["stop"].set()
+            srv = a.get("server")
+            if srv is not None:
+                try:
+                    srv.shutdown()
+                except OSError:
+                    pass
+            a["public"]["state"] = "cancelled"
+            self._active = None
+        self.on_event({"event": "itch_auth", "state": "cancelled", "profile": a["profile"]})
+        return {"ok": True, "cancelled": True}
+
+    def link_api_key(self, profile_id, api_key):
+        """Developer/test helper: link using an existing itch.io API key or OAuth token."""
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ItchError("bad_token", "API key is empty")
+        tok = api_key.strip()
+        user = self.client.get_profile(tok)
+        self.store.save(profile_id, {
+            "access_token": tok,
+            "user": {
+                "id": user.get("id"),
+                "username": user.get("username") or "",
+                "display_name": user.get("display_name") or user.get("username") or "",
+                "url": user.get("url") or "",
+            },
+            "scopes": list(DEFAULT_SCOPES),
+            "linked_at": time.time(),
+            "auth_method": "api_key",
+        })
+        st = self.store.public_status(profile_id)
+        self.on_event({"event": "itch_auth", "state": "authorized", "profile": profile_id, "user": st["user"]})
+        return st
+
+    def start_device(self, profile_id, *, client_id=None):
+        self.cancel()
+        sess = self.client.start_device_auth(client_id=client_id)
+        stop = threading.Event()
+        pub = {
+            "state": "pending",
+            "method": "device",
+            "profile": profile_id,
+            "user_code": sess["user_code"],
+            "verification_uri": sess["verification_uri"],
+            "verification_uri_complete": sess["verification_uri_complete"],
+            "expires_at": sess["expires_at"],
+            "interval": sess["interval"],
+        }
+        entry = {"profile": profile_id, "stop": stop, "public": pub, "session": sess}
+        with self._lock:
+            self._active = entry
+        self.on_event({"event": "itch_auth", **pub})
+        threading.Thread(target=self._poll_device_loop, args=(entry,), daemon=True, name="itch-device-poll").start()
+        return dict(pub)
+
+    def _poll_device_loop(self, entry):
+        sess = entry["session"]
+        stop = entry["stop"]
+        interval = sess["interval"]
+        while not stop.is_set():
+            if time.time() >= sess["expires_at"]:
+                self._finish(entry, "expired", detail="The sign-in code expired. Try again.")
+                return
+            if stop.wait(interval):
+                return
+            try:
+                res = self.client.poll_device_auth(sess)
+            except ItchError as e:
+                if e.code == "network_error":
+                    continue
+                self._finish(entry, "error", detail=e.detail)
+                return
+            st = res.get("status")
+            if st == "pending":
+                continue
+            if st == "slow_down":
+                interval = min(interval * 2, 60)
+                with self._lock:
+                    entry["public"]["interval"] = interval
+                continue
+            if st == "approved" and res.get("code"):
+                try:
+                    tok = self.client.exchange_code(
+                        client_id=sess["client_id"],
+                        code=res["code"],
+                        redirect_uri=DEVICE_REDIRECT_URI,
+                        code_verifier=sess["code_verifier"],
+                    )
+                    access_token = tok["access_token"]
+                    user = self.client.get_profile(access_token)
+                    self.store.save(entry["profile"], {
+                        "access_token": access_token,
+                        "user": {
+                            "id": user.get("id"),
+                            "username": user.get("username") or "",
+                            "display_name": user.get("display_name") or user.get("username") or "",
+                            "url": user.get("url") or "",
+                        },
+                        "scopes": sess["scopes"],
+                        "linked_at": time.time(),
+                        "auth_method": "device",
+                    })
+                    status = self.store.public_status(entry["profile"])
+                    self._finish(entry, "authorized", user=status["user"])
+                except ItchError as e:
+                    self._finish(entry, "error", detail=e.detail)
+                return
+            if st in ("denied", "expired"):
+                self._finish(entry, st, detail="Sign-in was declined." if st == "denied" else "The sign-in code expired.")
+                return
+            self._finish(entry, "error", detail=res.get("detail") or "Sign-in failed.")
+            return
+
+    def start_pkce(self, profile_id, *, client_id=None, redirect_uri=None, timeout=300):
+        self.cancel()
+        sess = self.client.pkce_authorize_url(client_id=client_id, redirect_uri=redirect_uri)
+        parsed = urllib.parse.urlsplit(sess["redirect_uri"])
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 8765
+        expected_path = parsed.path or "/callback"
+        stop = threading.Event()
+        got = {"code": None, "state": None, "error": None}
+        done = threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                u = urllib.parse.urlsplit(self.path)
+                if u.path != expected_path:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                qs = urllib.parse.parse_qs(u.query)
+                got["code"] = (qs.get("code") or [None])[0]
+                got["state"] = (qs.get("state") or [None])[0]
+                got["error"] = (qs.get("error") or [None])[0]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                msg = "Couchmix linked! You can close this tab." if got["code"] else "Couchmix sign-in cancelled."
+                self.wfile.write(f"<h1>{msg}</h1>".encode("utf-8"))
+                done.set()
+
+            def log_message(self, fmt, *args):
+                pass
+
+        try:
+            server = http.server.HTTPServer((host, port), Handler)
+        except OSError as e:
+            raise ItchError("pkce_bind_failed", f"couldn't listen on {host}:{port} ({e})") from None
+
+        expires_at = time.time() + timeout
+        pub = {
+            "state": "pending",
+            "method": "pkce",
+            "profile": profile_id,
+            "user_code": "",
+            "verification_uri": sess["auth_url"],
+            "verification_uri_complete": sess["auth_url"],
+            "redirect_uri": sess["redirect_uri"],
+            "expires_at": expires_at,
+        }
+        entry = {"profile": profile_id, "stop": stop, "public": pub, "session": sess, "server": server}
+        with self._lock:
+            self._active = entry
+        self.on_event({"event": "itch_auth", **pub})
+
+        def serve():
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                while not stop.is_set() and not done.is_set():
+                    if time.time() >= expires_at:
+                        self._finish(entry, "expired", detail="Sign-in timed out.")
+                        return
+                    done.wait(0.2)
+            finally:
+                try:
+                    server.shutdown()
+                    server.server_close()
+                except OSError:
+                    pass
+            if stop.is_set():
+                return
+            if got["error"] or not got["code"] or got["state"] != sess["state"]:
+                self._finish(entry, "denied", detail=got["error"] or "Sign-in was cancelled.")
+                return
+            try:
+                tok = self.client.exchange_code(
+                    client_id=sess["client_id"],
+                    code=got["code"],
+                    redirect_uri=sess["redirect_uri"],
+                    code_verifier=sess["code_verifier"],
+                )
+                access_token = tok["access_token"]
+                user = self.client.get_profile(access_token)
+                self.store.save(entry["profile"], {
+                    "access_token": access_token,
+                    "user": {
+                        "id": user.get("id"),
+                        "username": user.get("username") or "",
+                        "display_name": user.get("display_name") or user.get("username") or "",
+                        "url": user.get("url") or "",
+                    },
+                    "scopes": sess["scopes"],
+                    "linked_at": time.time(),
+                    "auth_method": "pkce",
+                })
+                status = self.store.public_status(entry["profile"])
+                self._finish(entry, "authorized", user=status["user"])
+            except ItchError as e:
+                self._finish(entry, "error", detail=e.detail)
+
+        threading.Thread(target=serve, daemon=True, name="itch-pkce-wait").start()
+        return dict(pub)
+
+    def _finish(self, entry, state, **extra):
+        with self._lock:
+            if self._active is entry:
+                self._active = None
+            entry["public"]["state"] = state
+            entry["public"].update(extra)
+            payload = dict(entry["public"])
+        self.on_event({"event": "itch_auth", **payload})

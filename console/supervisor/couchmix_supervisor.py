@@ -340,7 +340,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import dev_install, store, validate  # noqa: E402
+from library import dev_install, itch, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
@@ -350,7 +350,15 @@ from runner.diagnostics import threads_of as threads_of  # noqa: E402
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
                     "uninstall", "remove",
                     "clear_save", "set_network", "storage", "profiles", "add_profile", "edit_profile",
-                    "set_profile", "delete_profile")
+                    "set_profile", "delete_profile",
+                    "itch_status", "itch_auth_start", "itch_auth_cancel", "itch_sign_out",
+                    "itch_picks", "itch_library", "itch_game_info", "itch_check_ownership",
+                    "itch_add", "itch_check_updates", "update_game")
+
+# Library commands that perform network I/O off self.lock and answer asynchronously via reply().
+ASYNC_LIBRARY_COMMANDS = ("add", "download", "itch_auth_start", "itch_picks", "itch_library",
+                          "itch_game_info", "itch_check_ownership", "itch_add",
+                          "itch_check_updates", "update_game")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
@@ -1248,7 +1256,8 @@ class Supervisor:
             try:
                 man = self._read_manifest_nofollow(path)
                 cartjail.check_program(path, man)
-                self._check_dev_tree_libs(path, man.exec[0])
+                if not getattr(man, "is_builtin_runtime", False):
+                    self._check_dev_tree_libs(path, man.exec[0])
             except cartmanifest.Refused as e:
                 return info, None, (e.reason, e.detail)
             except OSError as e:
@@ -1520,6 +1529,9 @@ class Supervisor:
                             "detail": "the explicit network grant must match this cart's endpoints"}
                 endpoints = man.endpoints
             if extra_args:
+                if getattr(man, "is_builtin_runtime", False):
+                    return {"ok": False, "error": "bad_args",
+                            "detail": "built-in runtime games do not accept extra arguments"}
                 man.exec = man.exec + list(extra_args)
             os.makedirs(save_dir, exist_ok=True)
             os.makedirs(cache_dir, exist_ok=True)
@@ -3669,7 +3681,8 @@ class Supervisor:
     # ── main loop ──
     def handle(self, conn, msg):
         cmd = msg.get("cmd")
-        self.events.write("cmd", **{k: v for k, v in msg.items() if k != "t"}, t_client=msg.get("t"))
+        safe_msg = itch.redact(msg)
+        self.events.write("cmd", **{k: v for k, v in safe_msg.items() if k != "t"}, t_client=msg.get("t"))
         if cmd == "list":
             try:
                 entries = os.listdir(self.args.carts)
@@ -3706,6 +3719,9 @@ class Supervisor:
                 if cmd == "set_network" and conn is not None:
                     return self.library.cmd_set_network(
                         msg, lambda result: self.reply(conn, {**result, "reply_to": "set_network"}))
+                if cmd in ASYNC_LIBRARY_COMMANDS and conn is not None:
+                    return getattr(self.library, "cmd_" + cmd)(
+                        msg, reply=lambda result, _c=cmd: self.reply(conn, {**result, "reply_to": _c}))
                 return getattr(self.library, "cmd_" + cmd)(msg)
             except OSError as e:
                 # A full or failing disk is an answer, not a supervisor crash.
@@ -3946,6 +3962,17 @@ def arg_parser():
                         "016's play history is its")
     p.add_argument("--profiles", default=None,
                    help="the profiles and the active one (default: profiles.json beside --saves)")
+    p.add_argument("--accounts", default=None,
+                   help="per-profile online account tokens (default: ~/.local/share/couchmix/accounts)")
+    p.add_argument("--itch-client-id", default=os.environ.get("COUCHMIX_ITCH_CLIENT_ID")
+                   or os.environ.get("ITCH_CLIENT_ID") or "",
+                   help="itch.io OAuth application client_id")
+    p.add_argument("--itch-allow-web", action="store_true",
+                   help="enable Phase 2 HTML5 web uploads via couchmix-web")
+    p.add_argument("--itch-curation-index", default=os.environ.get("COUCHMIX_ITCH_CURATION_INDEX") or None,
+                   help="path to Ed25519-signed curation metadata JSON (Phase 2)")
+    p.add_argument("--itch-curation-pubkey", default=os.environ.get("COUCHMIX_ITCH_CURATION_PUBKEY") or None,
+                   help="base64-encoded 32-byte Ed25519 public key for --itch-curation-index")
     p.add_argument("--fetch-python", default=sys.executable or "python3")
     p.add_argument("--fetch-cpu-weight", type=int, default=20)
     p.add_argument("--fetch-memory-max", default="512M")

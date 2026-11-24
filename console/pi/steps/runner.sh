@@ -22,6 +22,113 @@ step_runner() {
     echo "$stamp" > "$CM/lib/couchmix-shim.stamp"
     echo "shim built: $CM/lib/couchmix-shim.so"
   fi
+  # Built-in runtime adapters (milestone 022): built and installed into
+  # /usr/lib/couchmix/runtimes (read-only inside the jail, never writable by games).
+  if [ -d "$CONSOLE/runner/runtimes" ]; then
+    say "runner: built-in runtimes"
+    local rstamp rbuild
+    rstamp=$(cat "$CONSOLE/runner/runtimes/Makefile" "$CONSOLE/runner/runtimes/"*.c 2>/dev/null | sha256sum | cut -d' ' -f1)
+    if [ -d /usr/lib/couchmix/runtimes ] && [ "$(cat "$CM/lib/couchmix-runtimes.stamp" 2>/dev/null)" = "$rstamp" ]; then
+      echo "runtimes up to date"
+    else
+      rbuild=$(mktemp -d)
+      cp "$CONSOLE/runner/runtimes/Makefile" "$CONSOLE/runner/runtimes/"*.c "$rbuild/"
+      make -s -C "$rbuild" all
+      if live; then
+        sudo install -d -m 755 /usr/lib/couchmix/runtimes /usr/lib/couchmix/runtimes/cores
+        for bin in couchmix-libretro couchmix-tic80 couchmix-love couchmix-web; do
+          if [ -f "$rbuild/$bin" ]; then
+            sudo install -m 755 "$rbuild/$bin" "/usr/lib/couchmix/runtimes/$bin.new"
+            sudo mv -f "/usr/lib/couchmix/runtimes/$bin.new" "/usr/lib/couchmix/runtimes/$bin"
+          fi
+        done
+      else
+        install -d -m 755 /usr/lib/couchmix/runtimes /usr/lib/couchmix/runtimes/cores
+        for bin in couchmix-libretro couchmix-tic80 couchmix-love couchmix-web; do
+          if [ -f "$rbuild/$bin" ]; then
+            install -m 755 "$rbuild/$bin" "/usr/lib/couchmix/runtimes/$bin"
+          fi
+        done
+      fi
+      rm -rf "$rbuild"
+      echo "$rstamp" > "$CM/lib/couchmix-runtimes.stamp"
+      echo "runtimes installed: /usr/lib/couchmix/runtimes"
+    fi
+  fi
+  # Native TIC-80 fantasy console (MIT, milestone 022): built from a pinned
+  # upstream commit against system dynamic SDL2 with 16 KiB PT_LOAD page
+  # alignment so couchmix-shim.so works on both Pi 5 (16 KiB pages) and ROCK 5C.
+  say "runner: tic80"
+  local tic_repo="https://github.com/nesbox/TIC-80.git"
+  local tic_tag="v1.4.1"
+  local tic_commit="b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9"
+  local tic_stamp="${tic_tag}:${tic_commit}:sdl2-sys-16k-v1"
+  if [ -x /usr/lib/couchmix/runtimes/bin/tic80 ] && [ "$(cat "$CM/lib/couchmix-tic80.stamp" 2>/dev/null)" = "$tic_stamp" ]; then
+    echo "tic80 up to date ($tic_tag)"
+  else
+    local tbuild tlink=""
+    # Build on disk (/var/tmp) rather than /tmp (which is a ~1 GiB RAM tmpfs on
+    # 2 GiB boards) so the checkout, object files, and GCC temps don't eat RAM.
+    tbuild=$(mktemp -d -p /var/tmp couchmix-tic80.XXXXXX)
+    mkdir -p "$tbuild/tmp"
+    # Clean up on failure as well as success so neither live consoles nor images keep build trees.
+    trap 'rm -rf "${tbuild:-}"' RETURN
+    git -C "$tbuild" init -q
+    git -C "$tbuild" fetch --depth 1 "$tic_repo" "$tic_commit"
+    git -C "$tbuild" checkout -q --detach FETCH_HEAD
+    if [ "$(git -C "$tbuild" rev-parse HEAD)" != "$tic_commit" ]; then
+      echo "tic80 commit verification failed" >&2
+      return 1
+    fi
+    # Initialize scripting/core submodules; skip vendor/sdl2 (PREFER_SYSTEM_SDL2=ON),
+    # vendor/mruby (BUILD_WITH_RUBY=OFF), and vendor/sokol (BUILD_SOKOL=OFF).
+    local sub
+    for sub in $(git -C "$tbuild" config --file .gitmodules --get-regexp path | awk '{print $2}'); do
+      case "$sub" in
+        vendor/sdl2|vendor/mruby|vendor/sokol|vendor/sdl-gpu|vendor/naett|vendor/dlfcn) continue ;;
+      esac
+      git -C "$tbuild" submodule update --init --depth 1 -- "$sub"
+    done
+    case "$(uname -m)" in
+      aarch64|arm64) tlink="-Wl,-z,max-page-size=16384" ;;
+    esac
+    # Cap build parallelism by RAM (~1.5 GiB/job) and disable GCC LTO so 2-4 GiB
+    # boards (ROCK 5C / Pi 5) never OOM-thrash while compiling C++ script engines.
+    local mem_mb jobs
+    mem_mb=$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 2048)
+    jobs=$(( mem_mb / 1536 ))
+    [ "$jobs" -lt 1 ] && jobs=1
+    [ "$jobs" -gt "$(nproc)" ] && jobs=$(nproc)
+    TMPDIR="$tbuild/tmp" cmake -S "$tbuild" -B "$tbuild/build" \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_C_FLAGS_RELEASE="-O2 -g0 -fno-lto -DNDEBUG" \
+      -DCMAKE_CXX_FLAGS_RELEASE="-O2 -g0 -fno-lto -DNDEBUG" \
+      -DCMAKE_EXE_LINKER_FLAGS="$tlink" \
+      -DBUILD_SOKOL=OFF \
+      -DBUILD_SDL=ON \
+      -DBUILD_SDLGPU=OFF \
+      -DPREFER_SYSTEM_SDL2=ON \
+      -DBUILD_SURF=OFF \
+      -DBUILD_PRO=OFF \
+      -DBUILD_LIBRETRO=OFF \
+      -DBUILD_PLAYER=OFF \
+      -DBUILD_TOOLS=OFF \
+      -DBUILD_WITH_ALL=ON \
+      -DBUILD_WITH_RUBY=OFF
+    TMPDIR="$tbuild/tmp" cmake --build "$tbuild/build" --target tic80 -j"$jobs"
+    if live; then
+      sudo install -d -m 755 /usr/lib/couchmix/runtimes/bin
+      sudo install -m 755 "$tbuild/build/bin/tic80" /usr/lib/couchmix/runtimes/bin/tic80.new
+      sudo mv -f /usr/lib/couchmix/runtimes/bin/tic80.new /usr/lib/couchmix/runtimes/bin/tic80
+    else
+      install -d -m 755 /usr/lib/couchmix/runtimes/bin
+      install -m 755 "$tbuild/build/bin/tic80" /usr/lib/couchmix/runtimes/bin/tic80
+    fi
+    rm -rf "$tbuild"
+    trap - RETURN
+    echo "$tic_stamp" > "$CM/lib/couchmix-tic80.stamp"
+    echo "tic80 installed: /usr/lib/couchmix/runtimes/bin/tic80 ($tic_tag)"
+  fi
   # What the wasmcart runner left on a console set up before (its binary,
   # its source and libnode's cache).
   rm -rf "$CM/bin/wasmcart-run" "$CM/bin/wasmcart-run.stamp" "$CM/bin/wasmcart-run.new" \

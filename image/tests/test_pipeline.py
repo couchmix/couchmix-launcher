@@ -193,22 +193,29 @@ class Steps(unittest.TestCase):
 
     def test_no_wasmcart_runner(self):
         """Milestone 021: the runner is the repo's own (console/runner); no
-        pin, no libnode, no runner build in the image."""
+        wasmcart pin, no libnode, no wasmcart build in the image."""
         for path in (("console", "pi", "setup.sh"), ("image", "customize.sh")):
             text = read(*path)
             for word in ("WASMCART", "LIBNODE", "wasmcart-native", "libnode"):
                 self.assertNotIn(word, text, "/".join(path))
-        runner = read("console", "pi", "steps", "runner.sh")
-        for word in ("git clone", "cmake", "curl"):
-            self.assertNotIn(word, runner, "nothing fetched or built but the shim")
 
-    def test_the_shim_is_built_and_stamped(self):
+    def test_the_shim_and_builtin_runtimes_are_built_pinned_and_checked(self):
         runner = read("console", "pi", "steps", "runner.sh")
         self.assertIn("make -s -C", runner)
         self.assertIn("couchmix-shim.stamp", runner)
-        self.assertIn("RUNTIME=couchmix-1", read("image", "customize.sh"), "recorded in /etc/couchmix-release")
+        self.assertIn("couchmix-runtimes.stamp", runner)
+        self.assertIn("couchmix-tic80.stamp", runner)
+        self.assertRegex(runner, r'tic_commit="[0-9a-f]{40}"', "TIC-80 must be pinned to a full commit SHA")
+        self.assertIn("-DPREFER_SYSTEM_SDL2=ON", runner)
+        self.assertIn("-Wl,-z,max-page-size=16384", runner)
+        self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", runner)
+        custom = read("image", "customize.sh")
+        self.assertIn("RUNTIME=couchmix-1", custom, "recorded in /etc/couchmix-release")
+        self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", custom)
+        check_src = read("image", "check", "check_rootfs.py")
+        self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", check_src)
         packages = read("console", "pi", "steps", "packages.sh")
-        for pkg in ("bubblewrap", "python3-seccomp", "libsdl2-2.0-0", "libsdl3-0"):
+        for pkg in ("bubblewrap", "python3-seccomp", "libsdl2-2.0-0", "libsdl3-0", "cmake", "g++"):
             self.assertIn(pkg, packages)
 
 

@@ -14,12 +14,14 @@ a dev cart is copied by hand. Standard library only.
 """
 
 import json
+import os
 import struct
 
 from runner import network_policy
 
 FORMAT = 1
 RUNTIME = "couchmix-1"
+RUNTIMES_DIR = "/usr/lib/couchmix/runtimes"
 MiB = 1 << 20
 SAVE_DEFAULT = 64 * MiB
 SAVE_CAP = 256 * MiB
@@ -28,6 +30,121 @@ MAX_ARGS = 32
 MAX_ENV = 32
 MAX_ARG_LEN = 4096
 MANIFEST_MAX = 64 * 1024
+
+# Console-owned built-in runtime adapters (docs/MILESTONE_022.md).
+# An untrusted cartridge declaring one of these runtimes can only supply
+# data under payload/ — never native executables, host paths, custom flags,
+# custom environment variables, or outbound network endpoints.
+WEB_KEYMAP_PRESETS = frozenset(("none", "arrows-zx", "arrows-space", "wasd-space", "wasd-jk"))
+
+RUNTIME_ADAPTERS = {
+    "couchmix-libretro": {
+        "binary": "couchmix-libretro",
+        "adapters": {
+            "libretro-gb": {
+                "core": "sameboy_libretro.so",
+                "fallback_cores": ("gambatte_libretro.so", "mgba_libretro.so"),
+                "extensions": (".gb",),
+                "label": "GB",
+            },
+            "libretro-gbc": {
+                "core": "sameboy_libretro.so",
+                "fallback_cores": ("gambatte_libretro.so", "mgba_libretro.so"),
+                "extensions": (".gbc",),
+                "label": "GBC",
+            },
+            "libretro-gba": {
+                "core": "mgba_libretro.so",
+                "fallback_cores": (),
+                "extensions": (".gba",),
+                "label": "GBA",
+            },
+            "libretro-nes": {
+                "core": "nestopia_libretro.so",
+                "fallback_cores": (),
+                "extensions": (".nes",),
+                "label": "NES",
+            },
+            "libretro-snes": {
+                "core": "bsnes_mercury_performance_libretro.so",
+                "fallback_cores": ("bsnes_mercury_balanced_libretro.so",),
+                "extensions": (".sfc", ".smc"),
+                "label": "SNES",
+            },
+            "libretro-md": {
+                "core": "blastem_libretro.so",
+                "fallback_cores": ("picodrive_libretro.so",),
+                "extensions": (".md", ".gen", ".smd"),
+                "label": "Genesis",
+            },
+        },
+        "max_payload_bytes": 128 * MiB,
+        "default_save_bytes": 16 * MiB,
+        "env": {},
+    },
+    "couchmix-tic80": {
+        "binary": "couchmix-tic80",
+        "adapters": {
+            "tic80": {
+                "extensions": (".tic",),
+                "label": "TIC-80",
+            },
+        },
+        "max_payload_bytes": 64 * MiB,
+        "default_save_bytes": 16 * MiB,
+        "env": {},
+    },
+    "couchmix-love": {
+        "binary": "couchmix-love",
+        "adapters": {
+            "love": {
+                "extensions": (".love",),
+                "label": "LÖVE",
+            },
+        },
+        "max_payload_bytes": 512 * MiB,
+        "default_save_bytes": 64 * MiB,
+        "env": {"XDG_DATA_HOME": "/save", "XDG_CONFIG_HOME": "/save"},
+    },
+    "couchmix-web": {
+        "binary": "couchmix-web",
+        "adapters": {
+            "web-html5": {
+                "extensions": (".html",),
+                "label": "HTML5",
+            },
+        },
+        "max_payload_bytes": 512 * MiB,
+        "default_save_bytes": 64 * MiB,
+        "env": {"XDG_DATA_HOME": "/save/webdata", "XDG_CONFIG_HOME": "/save/webdata"},
+    },
+}
+
+ALL_RUNTIMES = frozenset((RUNTIME, *RUNTIME_ADAPTERS.keys()))
+
+
+def adapter_spec(runtime, adapter):
+    """Return (runtime_spec, adapter_spec) or (None, None)."""
+    rt = RUNTIME_ADAPTERS.get(runtime)
+    if not rt:
+        return None, None
+    ad = rt["adapters"].get(adapter)
+    return (rt, ad) if ad else (rt, None)
+
+
+def adapter_label(runtime, adapter=None):
+    """Short TV-readable runtime badge label."""
+    if runtime == RUNTIME:
+        return "Cartridge"
+    _, ad = adapter_spec(runtime, adapter)
+    if ad and ad.get("label"):
+        return ad["label"]
+    return {
+        "couchmix-libretro": "Homebrew",
+        "couchmix-tic80": "TIC-80",
+        "couchmix-love": "LÖVE",
+        "couchmix-web": "HTML5",
+    }.get(runtime, "Game")
 
 # The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
 EM_AARCH64 = 183
@@ -126,40 +243,77 @@ class Manifest:
         runtime = obj.get("runtime", RUNTIME)
         if not isinstance(runtime, str):
             raise Refused("manifest_damaged", "\"runtime\" isn't a string")
-        if runtime != RUNTIME:
+        if runtime != RUNTIME and runtime not in RUNTIME_ADAPTERS:
             raise Refused("runtime_unsupported", f"built for runtime {runtime[:64]}; this console has {RUNTIME}")
         self.runtime = runtime
+        self.is_builtin_runtime = runtime in RUNTIME_ADAPTERS
+        self.adapter = None
+        self.payload = None
+        self.keymap = None
 
-        exe = obj.get("exec")
-        if not isinstance(exe, list) or not exe:
-            raise Refused("bad_exec", "\"exec\" isn't a list with the program first")
-        if len(exe) > MAX_ARGS:
-            raise Refused("bad_exec", f"\"exec\" has more than {MAX_ARGS} items")
-        for a in exe:
-            if not isinstance(a, str) or len(a.encode()) > MAX_ARG_LEN or "\0" in a:
-                raise Refused("bad_exec", f"\"exec\" has an item that isn't a string of at most {MAX_ARG_LEN} bytes")
-        if any(a == "--script-budget-profile" or a.startswith("--script-budget-profile=") for a in exe):
-            raise Refused("bad_exec", "\"exec\" may not select a developer script budget profile")
-        if not path_inside(exe[0]):
-            raise Refused("bad_exec", f"the program {exe[0][:200]!r} isn't a path inside the cart")
-        self.exec = list(exe)
+        if self.is_builtin_runtime:
+            rt_spec = RUNTIME_ADAPTERS[runtime]
+            if "exec" in obj:
+                raise Refused("bad_exec", f"built-in runtime {runtime} may not specify \"exec\"")
+            if "env" in obj and obj["env"]:
+                raise Refused("bad_env", f"built-in runtime {runtime} may not set \"env\"")
+            if self.endpoints:
+                raise Refused("manifest_damaged", f"built-in runtime {runtime} cartridges are offline only")
+            adapter = obj.get("adapter")
+            if not isinstance(adapter, str) or adapter not in rt_spec["adapters"]:
+                raise Refused("runtime_unsupported",
+                              f"adapter {str(adapter)[:64]!r} isn't supported by runtime {runtime}")
+            ad_spec = rt_spec["adapters"][adapter]
+            payload = obj.get("payload")
+            if not isinstance(payload, str) or not path_inside(payload) or not payload.startswith("payload/"):
+                raise Refused("bad_exec", f"\"payload\" {str(payload)[:200]!r} must be a path under payload/")
+            low = payload.lower()
+            if not any(low.endswith(ext) for ext in ad_spec["extensions"]):
+                raise Refused("bad_exec",
+                              f"payload {payload[:200]!r} doesn't match allowed extensions {ad_spec['extensions']}")
+            if adapter == "web-html5" and os.path.basename(low) != "index.html":
+                raise Refused("bad_exec", "web-html5 payload must point to an index.html file")
+            keymap = obj.get("keymap")
+            if keymap is not None:
+                if runtime != "couchmix-web" or not isinstance(keymap, str) or keymap not in WEB_KEYMAP_PRESETS:
+                    raise Refused("manifest_damaged", f"\"keymap\" {str(keymap)[:64]!r} isn't a supported preset")
+                self.keymap = keymap
+            self.adapter = adapter
+            self.payload = payload
+            self.exec = [payload]
+            self.env = {}
+        else:
+            exe = obj.get("exec")
+            if not isinstance(exe, list) or not exe:
+                raise Refused("bad_exec", "\"exec\" isn't a list with the program first")
+            if len(exe) > MAX_ARGS:
+                raise Refused("bad_exec", f"\"exec\" has more than {MAX_ARGS} items")
+            for a in exe:
+                if not isinstance(a, str) or len(a.encode()) > MAX_ARG_LEN or "\0" in a:
+                    raise Refused("bad_exec", f"\"exec\" has an item that isn't a string of at most {MAX_ARG_LEN} bytes")
+            if any(a == "--script-budget-profile" or a.startswith("--script-budget-profile=") for a in exe):
+                raise Refused("bad_exec", "\"exec\" may not select a developer script budget profile")
+            if not path_inside(exe[0]):
+                raise Refused("bad_exec", f"the program {exe[0][:200]!r} isn't a path inside the cart")
+            self.exec = list(exe)
 
-        env = obj.get("env", {})
-        if not isinstance(env, dict):
-            raise Refused("bad_env", "\"env\" isn't an object")
-        if len(env) > MAX_ENV:
-            raise Refused("bad_env", f"\"env\" has more than {MAX_ENV} keys")
-        for k, v in env.items():
-            if not env_key_allowed(k):
-                raise Refused("bad_env", f"\"env\" may not set {k[:128]}")
-            if not isinstance(v, str) or len(v.encode()) > MAX_ARG_LEN or "\0" in v:
-                raise Refused("bad_env", f"\"env\": {k} isn't a string of at most {MAX_ARG_LEN} bytes")
-        self.env = dict(env)
+            env = obj.get("env", {})
+            if not isinstance(env, dict):
+                raise Refused("bad_env", "\"env\" isn't an object")
+            if len(env) > MAX_ENV:
+                raise Refused("bad_env", f"\"env\" has more than {MAX_ENV} keys")
+            for k, v in env.items():
+                if not env_key_allowed(k):
+                    raise Refused("bad_env", f"\"env\" may not set {k[:128]}")
+                if not isinstance(v, str) or len(v.encode()) > MAX_ARG_LEN or "\0" in v:
+                    raise Refused("bad_env", f"\"env\": {k} isn't a string of at most {MAX_ARG_LEN} bytes")
+            self.env = dict(env)
 
         save = obj.get("save", {})
         if not isinstance(save, dict):
             raise Refused("manifest_damaged", "\"save\" isn't an object")
-        mb = save.get("max_bytes", SAVE_DEFAULT)
+        default_save = RUNTIME_ADAPTERS[runtime]["default_save_bytes"] if self.is_builtin_runtime else SAVE_DEFAULT
+        mb = save.get("max_bytes", default_save)
         if not _whole(mb) or mb < 0:
             raise Refused("manifest_damaged", "\"save\".\"max_bytes\" isn't a whole number of bytes")
         if mb > SAVE_CAP:
@@ -178,6 +332,22 @@ class Manifest:
         if not isinstance(native, bool):
             raise Refused("manifest_damaged", "\"native_scale\" isn't true or false")
         self.native_scale = native
+
+    def host_exec(self, runtimes_dir=RUNTIMES_DIR):
+        """Return the fixed console-owned argv inside the jail for a built-in runtime."""
+        if not self.is_builtin_runtime:
+            return ["/app/" + self.exec[0], *self.exec[1:]]
+        rt_spec = RUNTIME_ADAPTERS[self.runtime]
+        binary = os.path.join(runtimes_dir, rt_spec["binary"])
+        app_payload = "/app/" + self.payload
+        if self.runtime == "couchmix-libretro":
+            return [binary, "--adapter", self.adapter, app_payload]
+        if self.runtime == "couchmix-web":
+            cmd = [binary, "--root", "/app/payload", "--entry", app_payload]
+            if self.keymap and self.keymap != "none":
+                cmd += ["--keymap", self.keymap]
+            return cmd
+        return [binary, app_payload]
 
 
 # ─── the program ──────────────────────────────────────────────────────────

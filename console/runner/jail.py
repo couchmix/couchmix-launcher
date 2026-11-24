@@ -60,6 +60,13 @@ SHIM_PLACES = (
     "/usr/local/lib/couchmix/couchmix-shim.so",
 )
 
+# Where console-owned built-in runtime adapters live, first found wins.
+RUNTIMES_PLACES = (
+    "/usr/lib/couchmix/runtimes",
+    os.path.expanduser("~/couchmix/runtimes"),
+    os.path.join(HERE, "runtimes"),
+)
+
 # Files from the host's /etc a game's libraries read.
 ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
        "/etc/gai.conf", "/etc/vulkan")
@@ -127,12 +134,84 @@ TIOCLINUX = 0x541C
 FALLOC_FL_KEEP_SIZE = 0x01
 
 
-def check_program(root, man):
-    """The tree's program checked as the validator does: a regular file in
-    the tree (no symlink on the way), a dynamically linked aarch64 ELF that
-    may load its graphics libraries at runtime. Refused if not; returns
-    its ELF facts. The first-frame deadline verifies presentation."""
+def find_runtimes_dir(environ=None):
+    env = os.environ if environ is None else environ
+    override = env.get("COUCHMIX_RUNTIMES_DIR") or ""
+    for p in (override, *RUNTIMES_PLACES):
+        if p and os.path.isdir(p):
+            return p
+    return None
+
+
+def _check_payload_tree_no_symlinks(root):
+    """Refuse any symlink or special file under root/payload."""
     from runner import manifest
+    payload_root = os.path.join(root, "payload")
+    try:
+        st_p = os.lstat(payload_root)
+    except FileNotFoundError:
+        raise manifest.Refused("bad_exec", "payload directory isn't in the cart") from None
+    if stat.S_ISLNK(st_p.st_mode) or not stat.S_ISDIR(st_p.st_mode):
+        raise manifest.Refused("bad_tree", "payload isn't a directory")
+    for dirpath, dirnames, filenames in os.walk(payload_root, followlinks=False):
+        for d in list(dirnames):
+            full_d = os.path.join(dirpath, d)
+            if os.path.islink(full_d):
+                rel = os.path.relpath(full_d, root).replace(os.sep, "/")
+                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            st = os.lstat(full)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if stat.S_ISLNK(st.st_mode):
+                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
+            if not stat.S_ISREG(st.st_mode):
+                raise manifest.Refused("bad_tree", f"{rel} isn't a regular file")
+
+
+def check_program(root, man, runtimes_dir=None):
+    """The tree's program checked as the validator does: for couchmix-1, a
+    regular file in the tree (no symlink on the way), a dynamically linked
+    aarch64 ELF; for a built-in runtime, a validated payload file under
+    payload/ and an installed console-owned runtime binary."""
+    from runner import manifest
+    if getattr(man, "is_builtin_runtime", False):
+        _check_payload_tree_no_symlinks(root)
+        rt_spec = manifest.RUNTIME_ADAPTERS[man.runtime]
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            parts = man.payload.split("/")
+            for part in parts[:-1]:
+                try:
+                    nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except OSError:
+                    raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't in the cart") from None
+                os.close(fd)
+                fd = nfd
+            try:
+                pfd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError:
+                raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't in the cart") from None
+        finally:
+            os.close(fd)
+        try:
+            st = os.fstat(pfd)
+            if not stat.S_ISREG(st.st_mode):
+                raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't a regular file")
+            if st.st_size <= 0:
+                raise manifest.Refused("bad_exec", f"the payload {man.payload} is empty")
+            if st.st_size > rt_spec["max_payload_bytes"]:
+                raise manifest.Refused("file_too_large", f"the payload {man.payload} exceeds the runtime cap")
+        finally:
+            os.close(pfd)
+        rdir = runtimes_dir or find_runtimes_dir()
+        binary = os.path.join(rdir, rt_spec["binary"]) if rdir else None
+        if not binary or not os.path.isfile(binary):
+            raise manifest.Refused("runtime_unsupported",
+                                   f"built-in runtime {man.runtime} isn't installed on this console")
+        return {"runtime": man.runtime, "adapter": man.adapter, "payload": man.payload,
+                "bytes": st.st_size, "needed": []}
+
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         parts = man.exec[0].split("/")
@@ -262,7 +341,7 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, network=False, require_shim=True):
+                 die_with_parent=True, cache_dir=None, network=False, require_shim=True, runtimes_dir=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir)
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
@@ -286,6 +365,7 @@ class Jail:
         self.network_lock = threading.Lock()
         self.require_shim = require_shim
         self.shim = shim or find_shim(self.environ)
+        self.runtimes_dir = os.path.abspath(runtimes_dir) if runtimes_dir else find_runtimes_dir(self.environ)
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
             self.user = pwd.getpwuid(self.uid).pw_name
@@ -369,6 +449,9 @@ class Jail:
             # to its working directory, /app, read-only).
             e["SDL_DISKAUDIOFILE"] = JAIL_DISK_AUDIO
             e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
+        if getattr(self.man, "is_builtin_runtime", False):
+            from runner import manifest
+            e.update(manifest.RUNTIME_ADAPTERS[self.man.runtime].get("env") or {})
         e.update(self.extra_env)
         e.update(self.man.env)  # the manifest can't set any key above
         return e
@@ -440,6 +523,20 @@ class Jail:
         a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
+        from runner import manifest
+        if getattr(self.man, "is_builtin_runtime", False):
+            if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
+                raise RuntimeError(f"built-in runtime directory for {self.man.runtime} isn't installed")
+            a += ["--ro-bind", self.runtimes_dir, manifest.RUNTIMES_DIR]
+            # Debian's love package points /usr/bin/love -> /etc/alternatives/love;
+            # expose that single symlink target inside /etc (before --remount-ro /).
+            if self.man.runtime == "couchmix-love":
+                real = os.path.realpath("/usr/bin/love")
+                if os.path.isfile(real) and os.access(real, os.X_OK):
+                    a += ["--ro-bind", real, "/etc/alternatives/love"]
+        elif os.path.isdir(manifest.RUNTIMES_DIR):
+            # Untrusted native couchmix-1 cartridges never see or invoke built-in runtimes.
+            a += ["--size", "4096", "--tmpfs", manifest.RUNTIMES_DIR]
         audio = self.disk_audio()
         if audio:
             a += ["--bind", audio, JAIL_DISK_AUDIO]
@@ -449,8 +546,10 @@ class Jail:
         a += ["--remount-ro", "/", "--chdir", "/app"]
         for k, v in sorted(self.env().items()):
             a += ["--setenv", k, v]
-        a += ["--seccomp", str(seccomp_fd), "--info-fd", str(info_fd),
-              "--", "/app/" + self.man.exec[0]] + self.man.exec[1:]
+        cmd = self.man.host_exec(manifest.RUNTIMES_DIR) if getattr(self.man, "is_builtin_runtime", False) else (
+            ["/app/" + self.man.exec[0]] + self.man.exec[1:]
+        )
+        a += ["--seccomp", str(seccomp_fd), "--info-fd", str(info_fd), "--"] + cmd
         return a
 
     def build(self):

@@ -1,0 +1,45 @@
+# Console-owned built-in runtime adapters (docs/MILESTONE_022.md).
+# Linked dynamically (and with 16 KiB PT_LOAD page alignment on aarch64 for Pi 5
+# + Radxa ROCK 5C) so couchmix-shim.so works unmodified.
+
+CC ?= gcc
+ARCH := $(shell uname -m)
+CFLAGS ?= -O2 -g
+CFLAGS += -Wall -Wextra -Wno-unused-parameter
+LDFLAGS_ALIGN :=
+ifeq ($(filter aarch64 arm64,$(ARCH)),$(ARCH))
+LDFLAGS_ALIGN := -Wl,-z,max-page-size=16384
+endif
+
+SDL2_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
+SDL2_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
+WPE_CFLAGS := $(shell pkg-config --cflags wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 2>/dev/null)
+WPE_LIBS := $(shell pkg-config --libs wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 2>/dev/null)
+
+all: couchmix-tic80 couchmix-love couchmix-web $(if $(SDL2_LIBS),couchmix-libretro,)
+
+couchmix-libretro: couchmix_libretro.c
+	$(CC) $(CFLAGS) $(SDL2_CFLAGS) $(LDFLAGS_ALIGN) -o $@ $< $(SDL2_LIBS) -ldl -lm
+
+couchmix-tic80: couchmix_tic80.c
+	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
+
+couchmix-love: couchmix_love.c
+	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
+
+couchmix-web: couchmix_web.c
+	$(CC) $(CFLAGS) $(if $(and $(SDL2_LIBS),$(WPE_LIBS)),-DHAVE_WPE_WEBKIT $(SDL2_CFLAGS) $(WPE_CFLAGS),) $(LDFLAGS_ALIGN) -o $@ $< $(if $(and $(SDL2_LIBS),$(WPE_LIBS)),$(SDL2_LIBS) $(WPE_LIBS),) -lpthread
+
+install: all
+	install -d $(DESTDIR)/usr/lib/couchmix/runtimes
+	install -m 755 couchmix-tic80 $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-tic80
+	install -m 755 couchmix-love $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-love
+	install -m 755 couchmix-web $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-web
+	if [ -f couchmix-libretro ]; then \
+	  install -m 755 couchmix-libretro $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-libretro; \
+	fi
+
+clean:
+	rm -f couchmix-libretro couchmix-tic80 couchmix-love couchmix-web
+
+.PHONY: all install clean
