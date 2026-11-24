@@ -1,0 +1,742 @@
+"""Offline end-to-end tests for Milestone 023 (Wave 1 & Wave 2) store, fetch,
+catalog, QR LAN Drop, PortMaster BYOD, and supervisor wire protocol wiring.
+"""
+
+import io
+import json
+import os
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+import urllib.parse
+import urllib.request
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+CONSOLE = os.path.dirname(TESTS_DIR)
+if CONSOLE not in sys.path:
+    sys.path.insert(0, CONSOLE)
+
+from library import fetch, store, urls, validate  # noqa: E402
+from supervisor import couchmix_supervisor  # noqa: E402
+
+PNG_TINY = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+    b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _zip_bytes(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for key, data in entries.items():
+            if isinstance(key, zipfile.ZipInfo):
+                z.writestr(key, data)
+            else:
+                z.writestr(key, data)
+    return buf.getvalue()
+
+
+def _make_gba_rom(title="POCKET QUEST", game_code="PQ01", size=4096):
+    buf = bytearray(size)
+    t = title.encode("ascii")[:12].ljust(12, b"\x00")
+    c = game_code.encode("ascii")[:4].ljust(4, b"0")
+    buf[0x00A0:0x00AC] = t
+    buf[0x00AC:0x00B0] = c
+    return bytes(buf)
+
+
+def _make_genesis_rom(title="SONIC HOMEBREW", size=4096):
+    buf = bytearray(size)
+    buf[0x100:0x110] = b"SEGA MEGA DRIVE "
+    t = title.encode("ascii")[:48].ljust(48, b" ")
+    buf[0x120:0x150] = t
+    buf[0x150:0x180] = t
+    return bytes(buf)
+
+
+def _make_swf(body=b"\x00" * 64):
+    return b"CWS\x0a" + struct.pack("<I", 8 + len(body)) + body
+
+
+def _make_godot_pck(major=4, minor=3, patch=0, fmt_ver=2):
+    header = struct.pack("<4s4I", b"GDPC", fmt_ver, major, minor, patch)
+    return header + b"\x00" * 128
+
+
+def _make_portmaster_zip(slug, sh_name, extra_files=None):
+    files = {
+        sh_name: f"#!/bin/sh\necho running {slug}\n".encode("utf-8"),
+        f"{slug}/port.json": json.dumps({"version": 3, "name": f"{slug}.zip", "attr": {"title": slug}}).encode("utf-8"),
+    }
+    if extra_files:
+        files.update(extra_files)
+    return _zip_bytes(files)
+
+
+def _multipart_body(boundary, field_name, filename, data):
+    b = boundary.encode("ascii")
+    return (
+        b"--" + b + b"\r\n"
+        + f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'.encode("utf-8")
+        + b"Content-Type: application/octet-stream\r\n\r\n"
+        + data
+        + b"\r\n--" + b + b"--\r\n"
+    )
+
+
+class FakeWave12Server:
+    """Local loopback HTTP server serving Homebrew Hub, TIC-80 Surf, PortMaster,
+    and Wave 1/2 wrapping fixtures with zero internet access."""
+
+    def __init__(self):
+        self.blobs = {}
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, code, ctype, data):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("ETag", '"test-etag-1"')
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _json(self, code, obj):
+                self._send(code, "application/json", json.dumps(obj).encode("utf-8"))
+
+            def do_GET(self):
+                u = urllib.parse.urlsplit(self.path)
+                path = u.path
+
+                if path.startswith("/covers/"):
+                    return self._send(200, "image/png", PNG_TINY)
+
+                if path == "/hh/api/search":
+                    return self._json(200, {
+                        "entries": [
+                            {
+                                "slug": "apotris-test",
+                                "title": "Apotris Test",
+                                "developer": "akouzoukos",
+                                "platform": "gba",
+                                "description": "Falling-block puzzle homebrew for GBA.",
+                                "filename": "apotris.gba",
+                                "download_url": f"{parent.base}/files/apotris.gba",
+                                "cover_url": f"{parent.base}/covers/apotris.png",
+                                "tags": ["puzzle", "arcade"],
+                                "updated_at": "2026-01-01",
+                            }
+                        ]
+                    })
+
+                if path == "/hh/api/entry/apotris-test.json":
+                    return self._json(200, {
+                        "entry": {
+                            "slug": "apotris-test",
+                            "title": "Apotris Test",
+                            "developer": "akouzoukos",
+                            "platform": "gba",
+                            "description": "Falling-block puzzle homebrew for GBA.",
+                            "filename": "apotris.gba",
+                            "download_url": f"{parent.base}/files/apotris.gba",
+                            "cover_url": f"{parent.base}/covers/apotris.png",
+                            "tags": ["puzzle", "arcade"],
+                            "updated_at": "2026-01-01",
+                        }
+                    })
+
+                if path == "/tic80/play":
+                    return self._json(200, {
+                        "carts": [
+                            {
+                                "id": "9001",
+                                "title": "Surf Racer 80",
+                                "author": "nesbox",
+                                "description": "Tiny 60fps arcade racer.",
+                                "filename": "surf-racer.tic",
+                                "download_url": f"{parent.base}/files/surf-racer.tic",
+                                "cover_url": f"{parent.base}/covers/surf-racer.png",
+                                "players": 2,
+                                "tags": ["racing", "arcade"],
+                                "updated_at": "2026-02-02",
+                            }
+                        ]
+                    })
+
+                if path == "/pm/ports.json":
+                    return self._json(200, {
+                        "ports": {
+                            "hydracastlelabyrinth.zip": {
+                                "name": "hydracastlelabyrinth.zip",
+                                "attr": {
+                                    "title": "Hydra Castle Labyrinth",
+                                    "porter": "PortMaster Team",
+                                    "desc": "Freeware action Metroidvania.",
+                                    "rtr": True,
+                                    "genres": ["action", "platformer"],
+                                    "arch": ["aarch64"],
+                                },
+                                "source": {
+                                    "url": f"{parent.base}/files/hydracastlelabyrinth.zip",
+                                    "date_updated": "2026-01-10",
+                                },
+                                "cover_url": f"{parent.base}/covers/hydra.png",
+                            },
+                            "balatro.zip": {
+                                "name": "balatro.zip",
+                                "attr": {
+                                    "title": "Balatro",
+                                    "porter": "LocalThunk / PortMaster",
+                                    "desc": "Poker roguelike deckbuilder (BYOD).",
+                                    "rtr": False,
+                                    "inst": "Drop Balatro.exe into gamedata/ via QR LAN Drop.",
+                                    "required_files": ["gamedata/Balatro.exe"],
+                                    "genres": ["roguelike", "card"],
+                                    "arch": ["aarch64"],
+                                },
+                                "source": {
+                                    "url": f"{parent.base}/files/balatro.zip",
+                                    "date_updated": "2026-02-15",
+                                },
+                                "cover_url": f"{parent.base}/covers/balatro.png",
+                            },
+                        }
+                    })
+
+                if path.startswith("/files/"):
+                    key = path[len("/files/"):]
+                    if key in parent.blobs:
+                        return self._send(200, "application/octet-stream", parent.blobs[key])
+                    return self._json(404, {"error": "not_found"})
+
+                return self._json(404, {"error": "not_found"})
+
+            def log_message(self, fmt, *args):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.srv.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class DummyEvents:
+    def __init__(self):
+        self.lines = []
+
+    def write(self, event, **fields):
+        self.lines.append(json.dumps({"event": event, **fields}))
+
+
+class DummySupervisor:
+    def __init__(self, tmp, allow_web=True):
+        self.lock = threading.RLock()
+        self.events = DummyEvents()
+        self.broadcasts = []
+        self.game = None
+        self.failures = {}
+        self.caps = dict(validate.CAPS)
+        self.args = types.SimpleNamespace(
+            library=os.path.join(tmp, "library"),
+            downloads=os.path.join(tmp, "downloads"),
+            saves=os.path.join(tmp, "saves"),
+            caches=os.path.join(tmp, "caches"),
+            profiles=os.path.join(tmp, "profiles.json"),
+            accounts=os.path.join(tmp, "accounts"),
+            results=os.path.join(tmp, "results"),
+            runtime_dir=os.path.join(tmp, "run"),
+            profile="default",
+            fetch_python=sys.executable,
+            download_stall=10.0,
+            download_reserve=1 << 20,
+            scope=False,
+            allow_private=True,
+            itch_client_id="",
+            itch_allow_web=allow_web,
+            lan_drop_bind_host="127.0.0.1",
+        )
+        os.makedirs(self.args.runtime_dir, exist_ok=True)
+        os.makedirs(self.args.results, exist_ok=True)
+
+    def broadcast(self, msg, droppable=False):
+        self.broadcasts.append(msg)
+
+    def running_game_id(self):
+        return None
+
+
+class Wave12StoreIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cm-wave12-test-")
+        self.srv = FakeWave12Server()
+
+        # Symlink zip for Godot desktop extraction security test
+        sym_info = zipfile.ZipInfo("evil_link")
+        sym_info.create_system = 3
+        sym_info.external_attr = (stat.S_IFLNK | 0o777) << 16
+
+        self.srv.blobs.update({
+            "apotris.gba": _make_gba_rom("APOTRIS", "APTR"),
+            "surf-racer.tic": b"TIC80_CART_DATA" * 32,
+            "hydracastlelabyrinth.zip": _make_portmaster_zip(
+                "hydracastlelabyrinth",
+                "Hydra Castle Labyrinth.sh",
+                extra_files={"hydracastlelabyrinth/game.bin": b"FREEWARE_DATA"},
+            ),
+            "balatro.zip": _make_portmaster_zip(
+                "balatro",
+                "Balatro.sh",
+                extra_files={"gamedata/README.txt": b"Drop Balatro.exe here"},
+            ),
+            "sonic-homebrew.md": _make_genesis_rom("SONIC HOMEBREW"),
+            "arcade-romset.zip": _zip_bytes({
+                "201-p1.p1": b"\x01" * 256,
+                "201-s1.s1": b"\x02" * 256,
+                "201-c1.c1": b"\x03" * 256,
+            }),
+            "flash-hero.swf": _make_swf(b"\x11" * 128),
+            "flash-hero.swf.zip": _zip_bytes({"flash-hero.swf": _make_swf(b"\x22" * 128)}),
+            "godot4-win64.zip": _zip_bytes({
+                "SpaceGame.exe": b"MZ" + b"\x00" * 512,
+                "SpaceGame.pck": _make_godot_pck(4, 3, 0),
+                "README.txt": b"Windows export",
+            }),
+            "godot3-linux.zip": _zip_bytes({
+                "RetroGame.x86_64": b"\x7fELF" + b"\x00" * 512,
+                "RetroGame.pck": _make_godot_pck(3, 5, 2),
+            }),
+            "godot4-symlink.zip": _zip_bytes({
+                "Good.pck": _make_godot_pck(4, 2, 1),
+                sym_info: b"/etc/passwd",
+            }),
+        })
+
+        self._env_keys = (
+            "COUCHMIX_HOMEBREW_HUB_API_BASE",
+            "COUCHMIX_TIC80_BASE_URL",
+            "COUCHMIX_PORTMASTER_MANIFEST_URL",
+        )
+        self._old_env = {k: os.environ.get(k) for k in self._env_keys}
+        os.environ["COUCHMIX_HOMEBREW_HUB_API_BASE"] = f"{self.srv.base}/hh/api"
+        os.environ["COUCHMIX_TIC80_BASE_URL"] = f"{self.srv.base}/tic80"
+        os.environ["COUCHMIX_PORTMASTER_MANIFEST_URL"] = f"{self.srv.base}/pm/ports.json"
+
+    def tearDown(self):
+        self.srv.close()
+        for k, v in self._old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _wait_dl(self, sup, lib, gid, timeout=15.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with sup.lock:
+                if lib.dl is None and lib.games[gid]["state"] != "downloading":
+                    return dict(lib.games[gid])
+            time.sleep(0.05)
+        self.fail(f"download timed out for {gid}")
+
+    def test_catalog_list_info_add_homebrew_hub_and_tic80_surf(self):
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            # Homebrew Hub list + info + add
+            hh_list = lib.cmd_catalog_list({"catalog": "homebrew_hub"})
+            self.assertTrue(hh_list["ok"], hh_list)
+            self.assertEqual(hh_list["catalog"], "homebrew_hub")
+            self.assertEqual(len(hh_list["games"]), 1)
+            self.assertFalse(hh_list["games"][0]["installed"])
+
+            hh_info = lib.cmd_catalog_game_info({"catalog": "homebrew_hub", "item_id": "apotris-test"})
+            self.assertTrue(hh_info["ok"], hh_info)
+            self.assertEqual(hh_info["game"]["adapter"], "libretro-gba")
+            self.assertTrue(os.path.isfile(hh_info["game"]["cover_path"]))
+
+            r_hh = lib.cmd_catalog_add({"catalog": "homebrew_hub", "item_id": "apotris-test"})
+            self.assertTrue(r_hh["ok"], r_hh)
+            self.assertTrue(r_hh["started"], r_hh)
+            rec_hh = self._wait_dl(sup, lib, r_hh["id"])
+            self.assertEqual(rec_hh["state"], "installed", rec_hh)
+            self.assertEqual(rec_hh["runtime"], "couchmix-libretro")
+            self.assertEqual(rec_hh["adapter"], "libretro-gba")
+            self.assertEqual(rec_hh["source"]["kind"], "homebrew_hub")
+            self.assertEqual(rec_hh["normalized_url"], "hh://apotris-test")
+            self.assertIsNone(lib.check_installed(r_hh["id"]))
+
+            # Annotated list now reflects installed state
+            hh_list_after = lib.cmd_catalog_list({"catalog": "homebrew_hub"})
+            self.assertTrue(hh_list_after["games"][0]["installed"])
+            self.assertEqual(hh_list_after["games"][0]["state"], "installed")
+            self.assertEqual(hh_list_after["games"][0]["game_id"], r_hh["id"])
+
+            # TIC-80 Surf list + info + add
+            t_list = lib.cmd_catalog_list({"catalog": "tic80_surf"})
+            self.assertTrue(t_list["ok"], t_list)
+            self.assertEqual(len(t_list["games"]), 1)
+
+            t_info = lib.cmd_catalog_game_info({"catalog": "tic80_surf", "item_id": "9001"})
+            self.assertTrue(t_info["ok"], t_info)
+            self.assertEqual(t_info["game"]["adapter"], "tic80")
+
+            r_tic = lib.cmd_catalog_add({"catalog": "tic80_surf", "item_id": "9001"})
+            self.assertTrue(r_tic["ok"], r_tic)
+            self.assertTrue(r_tic["started"], r_tic)
+            rec_tic = self._wait_dl(sup, lib, r_tic["id"])
+            self.assertEqual(rec_tic["state"], "installed", rec_tic)
+            self.assertEqual(rec_tic["runtime"], "couchmix-tic80")
+            self.assertEqual(rec_tic["adapter"], "tic80")
+            self.assertEqual(rec_tic["source"]["kind"], "tic80_surf")
+            self.assertEqual(rec_tic["normalized_url"], "tic80://9001")
+            self.assertIsNone(lib.check_installed(r_tic["id"]))
+
+            # Reconcile reload preserves canonical hh:// and tic80:// records
+            lib.writer.flush(timeout=5.0)
+            lib2 = store.Library(sup)
+            lib2.reconcile()
+            self.assertEqual(lib2.games[r_hh["id"]]["state"], "installed")
+            self.assertEqual(lib2.games[r_tic["id"]]["state"], "installed")
+        finally:
+            lib.close()
+
+    def test_portmaster_rtr_and_byod_lifecycle_with_reconcile(self):
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            pm_all = lib.cmd_catalog_list({"catalog": "portmaster"})
+            self.assertTrue(pm_all["ok"], pm_all)
+            self.assertEqual(len(pm_all["games"]), 2)
+
+            # 1. Ready-to-Run freeware PortMaster port installs directly to "installed"
+            r_rtr = lib.cmd_catalog_add({"catalog": "portmaster", "item_id": "hydracastlelabyrinth"})
+            self.assertTrue(r_rtr["ok"], r_rtr)
+            self.assertFalse(r_rtr["needs_data"])
+            rec_rtr = self._wait_dl(sup, lib, r_rtr["id"])
+            self.assertEqual(rec_rtr["state"], "installed", rec_rtr)
+            self.assertEqual(rec_rtr["runtime"], "couchmix-portmaster")
+            self.assertEqual(rec_rtr["adapter"], "portmaster")
+            self.assertEqual(rec_rtr["byod_missing"], [])
+            self.assertIsNone(lib.check_installed(r_rtr["id"]))
+
+            # 2. Commercial BYOD port installs wrapper -> transitions to "needs_data"
+            r_byod = lib.cmd_catalog_add({"catalog": "portmaster", "item_id": "balatro"})
+            self.assertTrue(r_byod["ok"], r_byod)
+            self.assertTrue(r_byod["needs_data"])
+            gid = r_byod["id"]
+            rec_byod = self._wait_dl(sup, lib, gid)
+            self.assertEqual(rec_byod["state"], "needs_data", rec_byod)
+            self.assertEqual(rec_byod["byod_missing"], ["gamedata/Balatro.exe"])
+            self.assertIn("Balatro.exe", rec_byod["byod_instructions"])
+
+            # Launch is refused while state == "needs_data"
+            chk_refused = lib.check_installed(gid)
+            self.assertIsNotNone(chk_refused)
+            self.assertEqual(chk_refused[0], "needs_data")
+
+            # Reloading via reconcile() preserves "needs_data" and byod_missing
+            lib.writer.flush(timeout=5.0)
+            lib2 = store.Library(sup)
+            lib2.reconcile()
+            self.assertEqual(lib2.games[gid]["state"], "needs_data")
+            self.assertEqual(lib2.games[gid]["byod_missing"], ["gamedata/Balatro.exe"])
+
+            # Symlink asset is rejected by cmd_portmaster_install_data
+            sym_src = os.path.join(self.tmp, "Balatro.exe.link")
+            os.symlink("/etc/hostname", sym_src)
+            r_sym = lib2.cmd_portmaster_install_data({"id": gid, "paths": [sym_src]})
+            self.assertFalse(r_sym["ok"])
+            self.assertEqual(lib2.games[gid]["state"], "needs_data")
+
+            # Supplying real Balatro.exe transitions cleanly to "installed"
+            real_exe = os.path.join(self.tmp, "Balatro.exe")
+            with open(real_exe, "wb") as f:
+                f.write(b"BALATRO_GAME_DATA" * 64)
+            r_data = lib2.cmd_portmaster_install_data({"id": gid, "paths": [real_exe]})
+            self.assertTrue(r_data["ok"], r_data)
+            self.assertEqual(r_data["state"], "installed")
+            self.assertEqual(r_data["missing_files"], [])
+            self.assertEqual(lib2.games[gid]["state"], "installed")
+            self.assertEqual(lib2.games[gid]["byod_missing"], [])
+            self.assertTrue(os.path.isfile(os.path.join(lib2.cart(gid), "payload", "gamedata", "Balatro.exe")))
+            self.assertIsNone(lib2.check_installed(gid))
+        finally:
+            lib.close()
+
+    def test_fetch_wrapping_genesis_arcade_ruffle_and_godot_pck(self):
+        lib_dir = os.path.join(self.tmp, "fetch-lib")
+        dl_dir = os.path.join(self.tmp, "fetch-dl")
+        os.makedirs(lib_dir, exist_ok=True)
+        os.makedirs(dl_dir, exist_ok=True)
+
+        def run_catalog_job(ident, filename, adapter, runtime, game_meta=None, godot_extract=False):
+            gid = urls.game_id(ident)
+            os.makedirs(os.path.join(lib_dir, gid), exist_ok=True)
+            job = {
+                "identity_url": ident,
+                "download_url": f"{self.srv.base}/files/{filename}",
+                "headers": {},
+                "wrap": True,
+                "source": {
+                    "kind": "itch",
+                    "adapter": adapter,
+                    "runtime": runtime,
+                    "filename": filename,
+                    "godot_extract": godot_extract,
+                },
+                "game_meta": game_meta or {"name": filename},
+                "allow_web": False,
+            }
+            job_file = os.path.join(self.tmp, f"job-{gid}.json")
+            with open(job_file, "w", encoding="utf-8") as jf:
+                json.dump(job, jf)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    store.FETCH,
+                    "--catalog-job", job_file,
+                    "--id", gid,
+                    "--library", lib_dir,
+                    "--downloads", dl_dir,
+                    "--reserve", str(1 << 20),
+                    "--allow-private",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            lines = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+            final = lines[-1] if lines else {}
+            return proc.returncode, final, os.path.join(lib_dir, gid, "root")
+
+        # 1. Genesis .md ROM
+        rc, final, root = run_catalog_job("itch://9101", "sonic-homebrew.md", "libretro-genesis", "couchmix-libretro")
+        self.assertEqual(rc, 0, final)
+        with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
+            man = json.load(f)
+        self.assertEqual(man["runtime"], "couchmix-libretro")
+        self.assertEqual(man["adapter"], "libretro-genesis")
+        self.assertEqual(man["payload"], "payload/sonic-homebrew.md")
+        self.assertTrue(os.path.isfile(os.path.join(root, "payload", "sonic-homebrew.md")))
+
+        # 2. Arcade .zip pass-through
+        rc, final, root = run_catalog_job("itch://9102", "arcade-romset.zip", "libretro-arcade", "couchmix-libretro")
+        self.assertEqual(rc, 0, final)
+        with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
+            man = json.load(f)
+        self.assertEqual(man["runtime"], "couchmix-libretro")
+        self.assertEqual(man["adapter"], "libretro-arcade")
+        self.assertEqual(man["payload"], "payload/arcade-romset.zip")
+        self.assertTrue(os.path.isfile(os.path.join(root, "payload", "arcade-romset.zip")))
+
+        # 3. Ruffle .swf with default keymap ("arrows-space")
+        rc, final, root = run_catalog_job("itch://9103", "flash-hero.swf", "ruffle-swf", "couchmix-ruffle")
+        self.assertEqual(rc, 0, final)
+        with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
+            man = json.load(f)
+        self.assertEqual(man["runtime"], "couchmix-ruffle")
+        self.assertEqual(man["adapter"], "ruffle-swf")
+        self.assertEqual(man["keymap"], "arrows-space")
+        self.assertEqual(man["payload"], "payload/flash-hero.swf")
+
+        # 4. Ruffle .swf.zip with explicit keymap propagation
+        rc, final, root = run_catalog_job(
+            "itch://9104", "flash-hero.swf.zip", "ruffle-swf", "couchmix-ruffle",
+            game_meta={"name": "Flash Hero", "keymap": "wasd-space"},
+        )
+        self.assertEqual(rc, 0, final)
+        with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
+            man = json.load(f)
+        self.assertEqual(man["keymap"], "wasd-space")
+        self.assertEqual(man["payload"], "payload/flash-hero.swf")
+
+        # 5. Godot 4 Windows desktop .zip -> extracts ONLY .pck, ignores .exe, selects godot-4
+        rc, final, root = run_catalog_job(
+            "itch://9105", "godot4-win64.zip", "godot-3", "couchmix-godot", godot_extract=True
+        )
+        self.assertEqual(rc, 0, final)
+        with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
+            man = json.load(f)
+        self.assertEqual(man["runtime"], "couchmix-godot")
+        self.assertEqual(man["adapter"], "godot-4")
+        self.assertEqual(man["payload"], "payload/SpaceGame.pck")
+        self.assertTrue(os.path.isfile(os.path.join(root, "payload", "SpaceGame.pck")))
+        self.assertFalse(os.path.exists(os.path.join(root, "payload", "SpaceGame.exe")))
+
+        # 6. Godot 3 Linux desktop .zip -> extracts ONLY .pck, ignores .x86_64, selects godot-3
+        rc, final, root = run_catalog_job(
+            "itch://9106", "godot3-linux.zip", "godot-4", "couchmix-godot", godot_extract=True
+        )
+        self.assertEqual(rc, 0, final)
+        with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
+            man = json.load(f)
+        self.assertEqual(man["runtime"], "couchmix-godot")
+        self.assertEqual(man["adapter"], "godot-3")
+        self.assertEqual(man["payload"], "payload/RetroGame.pck")
+        self.assertFalse(os.path.exists(os.path.join(root, "payload", "RetroGame.x86_64")))
+
+        # 7. Godot desktop .zip with symlink -> rejected with bad_tree
+        rc, final, _root = run_catalog_job(
+            "itch://9107", "godot4-symlink.zip", "godot-4", "couchmix-godot", godot_extract=True
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertEqual((final.get("error") or {}).get("reason"), "bad_tree")
+
+    def test_lan_drop_http_loopback_general_gba_and_swf(self):
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            st = lib.cmd_lan_drop_start({"bind_host": "127.0.0.1"})
+            self.assertTrue(st["ok"], st)
+            self.assertTrue(st["active"])
+            self.assertTrue(st["url"].startswith("http://127.0.0.1:"))
+            self.assertTrue(st.get("token_hint"))
+
+            status_now = lib.cmd_lan_drop_status({})
+            self.assertTrue(status_now["ok"])
+            self.assertTrue(status_now["active"])
+
+            # 1. Raw HTTP POST upload of a .gba ROM
+            gba_bytes = _make_gba_rom("LAN QUEST", "LNQ1")
+            req_gba = urllib.request.Request(
+                st["url"] + "/upload",
+                data=gba_bytes,
+                headers={"X-Filename": "lan-quest.gba", "Content-Type": "application/octet-stream"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_gba, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+                body_gba = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body_gba["ok"], body_gba)
+            gid_gba = body_gba["drop"]["id"]
+            rec_gba = lib.games[gid_gba]
+            self.assertEqual(rec_gba["state"], "installed")
+            self.assertEqual(rec_gba["source"]["kind"], "lan_drop")
+            self.assertEqual(rec_gba["runtime"], "couchmix-libretro")
+            self.assertEqual(rec_gba["adapter"], "libretro-gba")
+            self.assertEqual(rec_gba["name"], "LAN QUEST")
+            self.assertIsNone(lib.check_installed(gid_gba))
+
+            # 2. Multipart HTTP POST upload of a .swf Flash game
+            swf_bytes = _make_swf(b"\x55" * 128)
+            boundary = "----CouchmixWave12Boundary"
+            mp_data = _multipart_body(boundary, "file", "tower-defense.swf", swf_bytes)
+            req_swf = urllib.request.Request(
+                st["url"] + "/upload",
+                data=mp_data,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_swf, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+                body_swf = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body_swf["ok"], body_swf)
+            gid_swf = body_swf["drop"]["id"]
+            rec_swf = lib.games[gid_swf]
+            self.assertEqual(rec_swf["state"], "installed")
+            self.assertEqual(rec_swf["source"]["kind"], "lan_drop")
+            self.assertEqual(rec_swf["runtime"], "couchmix-ruffle")
+            self.assertEqual(rec_swf["adapter"], "ruffle-swf")
+            with open(os.path.join(lib.cart(gid_swf), "manifest.json"), encoding="utf-8") as f:
+                swf_man = json.load(f)
+            self.assertEqual(swf_man["keymap"], "arrows-space")
+            self.assertIsNone(lib.check_installed(gid_swf))
+
+            # Stop LAN Drop and confirm broadcast + inactive status
+            stop_res = lib.cmd_lan_drop_stop({})
+            self.assertTrue(stop_res["ok"])
+            self.assertFalse(stop_res["active"])
+            self.assertFalse(lib.cmd_lan_drop_status({})["active"])
+            self.assertTrue(any(ev.get("event") == "lan_drop" and ev.get("active") is False for ev in sup.broadcasts))
+        finally:
+            lib.close()
+
+    def test_lan_drop_http_loopback_targeted_portmaster_byod(self):
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            r_byod = lib.cmd_catalog_add({"catalog": "portmaster", "item_id": "balatro"})
+            self.assertTrue(r_byod["ok"], r_byod)
+            gid = r_byod["id"]
+            rec = self._wait_dl(sup, lib, gid)
+            self.assertEqual(rec["state"], "needs_data", rec)
+
+            st = lib.cmd_lan_drop_start({"target_game_id": gid, "bind_host": "127.0.0.1"})
+            self.assertTrue(st["ok"], st)
+            self.assertEqual(st["target_game_id"], gid)
+            self.assertEqual(st["required_files"], ["gamedata/Balatro.exe"])
+
+            # Upload Balatro.exe over real HTTP loopback
+            req = urllib.request.Request(
+                st["url"] + "/upload",
+                data=b"BALATRO_PC_DATA" * 32,
+                headers={"X-Filename": "Balatro.exe", "Content-Type": "application/octet-stream"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body["ok"], body)
+            self.assertTrue(body["ready"], body)
+            self.assertEqual(body["missing_files"], [])
+
+            self.assertEqual(lib.games[gid]["state"], "installed")
+            self.assertEqual(lib.games[gid]["byod_missing"], [])
+            self.assertIsNone(lib.check_installed(gid))
+            self.assertTrue(any(ev.get("event") == "library_changed" and ev.get("id") == gid for ev in sup.broadcasts))
+            self.assertTrue(any(ev.get("event") == "lan_drop" for ev in sup.broadcasts))
+        finally:
+            lib.close()
+
+    def test_supervisor_wire_protocol_registration_and_needs_data_refusal(self):
+        expected_cmds = (
+            "catalog_list", "catalog_game_info", "catalog_add",
+            "lan_drop_start", "lan_drop_stop", "lan_drop_status",
+            "portmaster_install_data",
+        )
+        for cmd in expected_cmds:
+            self.assertIn(cmd, couchmix_supervisor.LIBRARY_COMMANDS)
+        for cmd in ("catalog_list", "catalog_game_info", "catalog_add", "portmaster_install_data"):
+            self.assertIn(cmd, couchmix_supervisor.ASYNC_LIBRARY_COMMANDS)
+
+        # Verify Supervisor.check_library_game refuses a needs_data record cleanly
+        fake_sup = types.SimpleNamespace(
+            library=types.SimpleNamespace(
+                games={
+                    "abcd1234abcd1234": {
+                        "id": "abcd1234abcd1234",
+                        "state": "needs_data",
+                        "byod_missing": ["gamedata/Balatro.exe"],
+                        "byod_instructions": "Drop Balatro.exe via LAN Drop.",
+                    }
+                }
+            )
+        )
+        rec, info, problem = couchmix_supervisor.Supervisor.check_library_game(fake_sup, "abcd1234abcd1234")
+        self.assertIsNotNone(rec)
+        self.assertIsNone(info)
+        self.assertEqual(problem[0], "needs_data")
+        self.assertIn("Balatro.exe", problem[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
