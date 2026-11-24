@@ -1286,6 +1286,13 @@ class Fetch:
                         by_ad = [m for m in matches if m[4] == wanted_adapter]
                         if len(by_ad) == 1:
                             matches = by_ad
+                        elif len(by_ad) > 1 and wanted_adapter.startswith("libretro-"):
+                            # Some releases include alternate ROMs beside the one named for the archive.
+                            archive_name = os.path.basename(low[:-4])
+                            named = [m for m in by_ad if os.path.basename(m[0]).lower()
+                                     in (archive_name, archive_name + m[2])]
+                            if len(named) == 1:
+                                matches = named
                     if len(matches) > 1 and {m[2] for m in matches} <= {".gb", ".gbc"}:
                         gbc = [m for m in matches if m[2] == ".gbc"]
                         if len(gbc) == 1:

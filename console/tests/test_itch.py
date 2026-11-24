@@ -575,7 +575,23 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
                 time.sleep(0.05)
             self.fail(f"download timed out for {gid}")
 
+        # A signed pick with a browser build and two GBA ROMs inside its native release.
+        racer = 1110109
+        self.fake_itch.games[racer] = {"id": racer, "title": "Varooom 3D", "min_price": 0}
+        archive = _zip_bytes({"varooom-3d_slow.gba": b"slow", "varooom-3d.gba": b"standard"})
+        self.r2.blobs["varooom-3d.zip"] = (archive, '"racer-v1"')
+        self.fake_itch.uploads[racer] = [
+            {"id": 2010, "filename": "template.zip", "type": "html"},
+            {"id": 2011, "filename": "varooom-3d.zip", "size": len(archive)},
+        ]
+        self.fake_itch.upload_blob_key[2011] = "varooom-3d.zip"
+        lib.itch_curation = lib._load_curation(curation.BUNDLED_INDEX, curation.PUBLIC_KEY)
+        preview = lib.cmd_itch_game_info({"game_id": racer})["game"]
+        self.assertEqual((preview["upload_id"], preview["adapter"]), (2011, "libretro-gba"))
+        self.assertFalse(preview["needs_gamepad_warning"])
+
         expected = [
+            (racer, "couchmix-libretro", "libretro-gba", "payload/varooom-3d.gba"),
             (101, "couchmix-libretro", "libretro-gba", "payload/pocket-quest.gba"),
             (102, "couchmix-tic80", "tic80", "payload/racer.tic"),
             (103, "couchmix-love", "love", "payload/love-jumper.love"),
@@ -673,7 +689,7 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
             seeds = itch.seed_games_for_collection(8552871)
             self.assertTrue(set(entries).issubset({game["id"] for game in seeds}))
             for entry in entries.values():
-                classified = itch.classify_upload({"filename": entry["upload_match"]})
+                classified = itch.classify_upload({"filename": entry["upload_match"]}, curated=entry)
                 self.assertEqual(classified["adapter"], entry["adapter"])
             preferred = next(iter(entries.values()))
             name = preferred["upload_match"]

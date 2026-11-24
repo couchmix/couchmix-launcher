@@ -1,7 +1,7 @@
 {
   "version": 1,
   "alg": "ed25519",
-  "signature": "irMC/PtqqgsSTV4jWkkxZPtaIZoVrW1OAU1gKdJ0A3QLAyc8SL3GgaqgHPNy+pgNvi2kcmUM4VYG8QlXT1d5Aw==",
+  "signature": "6gSEZViYpZYOwo0r2pEoxln4gK8MSbcT6Qw9bWftOPe8N0drHlo/53D91W4ACngbKBKUcA2e7bZQxOlmJkbnAA==",
   "payload": {
     "games": {
       "400060": {
@@ -201,6 +201,14 @@
       "1818931": {
         "adapter": "libretro-gb",
         "upload_match": "YOUAREASKELETON.gb",
+        "keymap": null,
+        "players": null,
+        "boards": [],
+        "verified": false
+      },
+      "1110109": {
+        "adapter": "libretro-gba",
+        "upload_match": "varooom-3d.zip",
         "keymap": null,
         "players": null,
         "boards": [],

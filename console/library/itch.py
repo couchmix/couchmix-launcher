@@ -292,7 +292,7 @@ def _has_gamepad_hint(game):
     return bool(_GAMEPAD_TAG_RE.search(text))
 
 
-def classify_upload(upload, game=None, *, allow_web=False):
+def classify_upload(upload, game=None, *, allow_web=False, curated=None):
     """Classify one itch.io upload object for Couchmix compatibility.
 
     Returns a dict:
@@ -439,6 +439,14 @@ def classify_upload(upload, game=None, *, allow_web=False):
                 )
                 return base
 
+        # A signed pick can identify the format of an otherwise unmarked ROM archive.
+        if curated and low == str(curated.get("upload_match") or "").lower():
+            adapter = curated.get("adapter")
+            if adapter in mf.RUNTIME_ADAPTERS["couchmix-libretro"]["adapters"]:
+                base.update(playable=True, runtime="couchmix-libretro", adapter=adapter,
+                            label=mf.adapter_label("couchmix-libretro", adapter), wrapped_zip=True, priority=30)
+                return base
+
         # Untagged zip (common for homebrew ROM zips whose filename is just game.zip)
         base.update(
             playable=True,
@@ -456,7 +464,7 @@ def classify_upload(upload, game=None, *, allow_web=False):
 
 def select_best_upload(uploads, game=None, *, allow_web=False, curated=None):
     """Classify all uploads and return (best_playable_or_None, all_classified)."""
-    classified = [classify_upload(u, game=game, allow_web=allow_web) for u in (uploads or [])]
+    classified = [classify_upload(u, game=game, allow_web=allow_web, curated=curated) for u in (uploads or [])]
     playable = [c for c in classified if c["playable"]]
     playable.sort(key=lambda c: (-c["priority"], -(c.get("upload_id") or 0)))
     if curated:
