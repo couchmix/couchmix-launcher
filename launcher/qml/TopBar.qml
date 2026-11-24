@@ -72,7 +72,10 @@ Item {
         id: divider
         objectName: "headerDivider"
         visible: pageHeading.visible
-        x: 169 * bar.u
+        // Split the visible space, including the grid's transparent inset when collapsed.
+        readonly property real libraryEdge: libraryButton.x + (56 * bar.u - libraryButton.iconInk)
+                                            / 2 * (1 - libraryButton.expansion)
+        x: Math.round((headingMetrics.tightBoundingRect.width + libraryEdge - width) / 2)
         anchors.verticalCenter: parent.verticalCenter
         width: 2 * bar.u
         height: 39 * bar.u
@@ -84,7 +87,7 @@ Item {
         id: libraryButton
         objectName: "library"
         visible: bar.buttons && bar.step === ""
-        x: divider.visible ? divider.x + 33 * bar.u : 0
+        x: divider.visible ? 202 * bar.u : 0
         on: bar.focused === "library"
         title: "Library"
         path: Theme.icons.all
