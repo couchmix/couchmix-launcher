@@ -623,6 +623,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # couchmix-system: Settings, the power menu (milestone 006).
         self.system = system or NoSocket()
         self.sys = {}  # its latest state: display, sound, power
+        self.seen_displays = None  # {(name, display)} from the last system event, to notice hotplugs
         self.sys_info = None  # its answer to "info": versions and facts
         # Settings: the focused section; whether its rows have the focus
         # (pane), and which (what it does, else its place); a long list's
@@ -2499,6 +2500,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not want:
             self.pair_retry_at = None
 
+    def liven_pairing(self, why):
+        """Someone's back at the pairing screen (woke it, or plugged in a
+        display): bring discovery back to fast bursts and let pads that
+        failed earlier try again."""
+        if self.pair_session is not None and self.pair_wanted():
+            if self.bt.send(cmd="pair_liven"):
+                self.log("pair_liven_sent", session=self.pair_session["id"], why=why)
+
     def pair_retry(self, at):
         if self.pair_retry_at == at:
             self.pair_retry_at = None
@@ -3918,6 +3927,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.join_screen_seen()
         if old != "awake":
             self.scan_now()  # a list of networks up: none were asked for in the dark
+            if source != "pairing":
+                self.liven_pairing(source)
         self.check_sleep()
 
     def output_power(self):
@@ -3994,8 +4005,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sys = {"display": self.clean_display(msg.get("display")),
                         "sound": self.clean_sound(msg.get("sound")),
                         "power": power if isinstance(power, dict) else None}
+            now_displays = {(o["name"], o["display"]) for o in self.sys["display"]["outputs"]}
+            new_display = self.seen_displays is not None and bool(now_displays - self.seen_displays)
+            self.seen_displays = now_displays
             self.trial_changed()
             self.power_changed()
+            if new_display and not self.woken_by("display", None, False):
+                self.liven_pairing("display")
             self.screen_power_seen()
             self.check_sleep()  # Screen off after may have changed
             self.on_country_state(msg.get("wifi_country"))

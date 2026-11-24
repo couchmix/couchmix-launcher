@@ -207,6 +207,10 @@ class Base(unittest.TestCase):
         op, name = args[1:]
         if op in self.wlopm_fails:
             return subprocess.CompletedProcess(args, 1, "", "ERROR: failed to set power mode\n")
+        if name == "*":
+            for k in self.power:
+                self.power[k] = op[2:]
+            return subprocess.CompletedProcess(args, 0, "", "")
         if name not in self.power:
             return subprocess.CompletedProcess(args, 1, "", f"ERROR: output {name} not found\n")
         self.power[name] = op[2:]
@@ -561,6 +565,23 @@ class Screen(Base):
         c = self.start(sup_state="running")
         self.assertTrue(c.wait(lambda m: m.get("event") == "system" and m["display"]["screen"]["power"] == "on"))
         self.assertEqual(self.power["HDMI-A-1"], "on")
+
+    def test_hotplug_refreshes_output_power(self):
+        """Hotplugging a TV while screen_power was off re-reads wlopm so
+        screen.power matches the new output."""
+        self.randr.outs = []
+        self.power = {}
+        self.connector("disconnected", b"")
+        c = self.start()
+        c.wait(lambda m: m.get("event") == "system")
+        self.assertTrue(c.call("screen_power", on=False)["ok"])
+        self.assertEqual(c.call("status")["display"]["screen"]["power"], "off")
+        self.randr.plug("lg-1080p")
+        self.power = {"HDMI-A-1": "on"}
+        self.connector("connected", b"lg")
+        got = c.state(lambda m: bool(m["display"]["outputs"]) and m["display"]["screen"]["power"] == "on",
+                      timeout=3)
+        self.assertTrue(got, self.logged("output_power_read"))
 
 
 class FakeWlopm(unittest.TestCase):

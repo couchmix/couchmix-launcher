@@ -21,9 +21,9 @@ from couchmix_launcher.console import Console  # noqa: E402
 from test_console import Base, Sock, game  # noqa: E402
 
 
-def screen(off_s=900, dim_s=None, power="on"):
+def screen(off_s=900, dim_s=None, power="on", outputs=()):
     """couchmix-system's "system" event, with only what these read."""
-    return {"event": "system", "display": {"outputs": [], "trial": None, "error": None,
+    return {"event": "system", "display": {"outputs": list(outputs), "trial": None, "error": None,
                                            "screen": {"off_s": off_s, "dim_s": dim_s, "power": power}},
             "sound": {}, "power": None}
 
@@ -298,6 +298,71 @@ class Sleep(LivingBase):
         self.idle(301)
         c.on_sup({"event": "download", "id": "b2", "state": "installed"})
         self.assertEqual(c.sleep, "dim")
+
+    def test_display_hotplug_wakes_and_livens_pairing(self):
+        """Booted headless, slept to off, then HDMI is plugged in: wakes,
+        turns output power on, and livens the pairing session."""
+        c = self.connect()
+        c.on_system(screen(outputs=[]))
+        c.on_input({"event": "pads", "pads": []})
+        self.advance(4)
+        self.assertEqual(c.screen, "pairing")
+        c.on_bt_up()
+        c.on_bt({"reply_to": "pair_start", "ok": True, "session": {"id": 1}})
+        self.idle(901)
+        self.assertEqual(c.sleep, "off")
+        c.dark_drawn()
+        c.on_system({"reply_to": "screen_power", "ok": True, "power": "off"})
+        c.on_system(screen(power="off", outputs=[{"name": "HDMI-A-1", "display": "LG TV"}]))
+        self.assertEqual(c.sleep, "awake")
+        self.assertEqual(self.kinds("screen_wake")[-1]["source"], "display")
+        self.assertEqual(self.ons(), [{"cmd": "screen_power", "on": True}])
+        self.assertEqual([m for m in self.bt.sent if m["cmd"] == "pair_liven"], [{"cmd": "pair_liven"}])
+
+    def test_display_hotplug_while_awake_resets_idle_and_livens_pairing(self):
+        """HDMI plugged in before dim (e.g. after fast_for elapsed): resets
+        the idle timer and still livens pairing."""
+        c = self.connect()
+        c.on_system(screen(outputs=[]))
+        c.on_input({"event": "pads", "pads": []})
+        self.advance(4)
+        c.on_bt_up()
+        c.on_bt({"reply_to": "pair_start", "ok": True, "session": {"id": 1}})
+        self.idle(240)
+        c.on_system(screen(outputs=[{"name": "HDMI-A-1", "display": "LG TV"}]))
+        self.assertEqual([m for m in self.bt.sent if m["cmd"] == "pair_liven"], [{"cmd": "pair_liven"}])
+        self.idle(120)
+        self.assertEqual(c.sleep, "awake", "idle timer restarted on hotplug")
+
+    def test_same_display_on_system_reconnect_does_not_wake_but_replug_does(self):
+        tv = [{"name": "HDMI-A-1", "display": "LG TV"}]
+        c = self.connect()
+        c.on_system(screen(outputs=tv))
+        self.idle(301)
+        self.assertEqual(c.sleep, "dim")
+        c.on_system_down()
+        c.on_system(screen(outputs=tv))
+        self.assertEqual(c.sleep, "dim", "same TV across service restart doesn't wake")
+        c.on_system(screen(outputs=[]))
+        self.assertEqual(c.sleep, "dim", "unplugging doesn't wake")
+        c.on_system(screen(outputs=tv))
+        self.assertEqual((c.sleep, self.kinds("screen_wake")[-1]["source"]), ("awake", "display"))
+
+    def test_waking_on_pairing_screen_livens_unless_woken_by_pairing(self):
+        c = self.connect()
+        c.on_input({"event": "pads", "pads": []})
+        self.advance(4)
+        c.on_bt_up()
+        c.on_bt({"reply_to": "pair_start", "ok": True, "session": {"id": 7}})
+        self.idle(301)
+        c.on_bt({"event": "pairing", "session": 7, "address": "AA:02", "name": "8BitDo"})
+        self.assertEqual(c.sleep, "awake")
+        self.assertEqual([m for m in self.bt.sent if m["cmd"] == "pair_liven"], [],
+                         "couchmix-bt already livened itself for a new pad")
+        self.idle(301)
+        c.power_pressed("button")
+        self.assertEqual(c.sleep, "awake")
+        self.assertEqual([m for m in self.bt.sent if m["cmd"] == "pair_liven"], [{"cmd": "pair_liven"}])
 
 
 class CancelLaunch(LivingBase):

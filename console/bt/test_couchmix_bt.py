@@ -1472,6 +1472,34 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(c.wait("session_done", session=sid)["result"], "canceled")
         self.assertFalse(self.discovering())
 
+    def test_multi_pair_liven_cuts_idle_rest_and_clears_failed_tries(self):
+        """pair_liven brings an idle multi session back to fast bursts right
+        away (ending a long rest) and lets pads that exhausted MULTI_TRIES
+        try again."""
+        sid = self.start_multi("--retry-after", "0.2", "--burst-on", "0.4", "--burst-off", "0.4",
+                               "--idle-on", "0.2", "--idle-off", "20", "--fast-for", "1.5")
+        c = self.client
+        a = self.add_device(self.PAD_A, rssi=None, pair=pair_error("org.bluez.Error.AuthenticationTimeout"))
+        self.hear(self.PAD_A, lambda: len(c.all("failed", address=self.PAD_A)) >= 3, what="three tries")
+        wait_until(lambda: not self.session()["fast"] and self.session()["state"] == "resting",
+                   timeout=8, what="idle rest")
+        # Now the pad will succeed if tried again; without pair_liven it is
+        # stuck in a 20 s rest and locked out by MULTI_TRIES.
+        self.mock(a).AddMethod(DEVICE, "Pair", "", "", PAIR_OK)
+        with c.cond:
+            c.cursor = len(c.events)
+        t = time.monotonic()
+        r = c.cmd("pair_liven")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["session"]["fast"])
+        c.wait("discovering", on=True, session=sid, timeout=2)
+        self.assertLess(time.monotonic() - t, 1.5, "idle rest ended immediately")
+        self.hear(self.PAD_A, lambda: c.all("connected", address=self.PAD_A), what="pad pairs after liven")
+        self.assertEqual(self.logged("pair_liven")[-1]["cleared"], [self.PAD_A])
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["result"], "canceled")
+        self.assertFalse(c.cmd("pair_liven")["ok"], "refused with no multi session")
+
     # ── the settle: a pad that just connected is set up with the radio quiet ──
     def test_multi_waits_while_a_new_pad_is_set_up(self):
         # On the Pi hid-nintendo's setup of a pad timed out with inquiry
@@ -2301,6 +2329,49 @@ class FakeBackendTest(unittest.TestCase):
         done = c.wait("session_done", session=sid)
         self.assertEqual(done["paired"], [own, "E4:17:D8:00:07:01", "E4:17:D8:00:07:03"])
         self.assertFalse(c.cmd("status")["adapter"]["discovering"])
+
+    def test_multi_pair_liven_restores_fast_bursts_and_retries(self):
+        """pair_liven ends a long idle rest immediately, restores fast bursts,
+        and clears per-pad failure counts so a pad that failed three times can
+        pair again."""
+        c = self.client
+        self.assertFalse(c.cmd("pair_liven")["ok"], "refused with no session")
+        addr = "E4:17:D8:00:08:01"
+        # Use a fast retry-after manager for this test.
+        c.close()
+        self.mgr.stop()
+        self.mgr = ManagerProcess(self.tmp, "fake", ["--connect-delay", "0.05", "--retry-after", "0.05",
+                                                     "--settle", "0"])
+        self.client = c = Client(self.mgr.sock)
+        c.cmd("fake", op="advertise", address=addr, after=0.05,
+              pair_error="org.bluez.Error.AuthenticationTimeout")
+        r = c.cmd("pair_start", multi=True, burst_on=0.5, burst_off=0.2,
+                  idle_on=0.2, idle_off=20.0, fast_for=1.5)
+        self.assertTrue(r["ok"], r)
+        sid = r["session"]["id"]
+        for n in range(1, 4):
+            wait_until(lambda: len(c.all("failed", address=addr)) >= n, timeout=5, what=f"try {n}")
+            if n < 3:
+                time.sleep(0.1)  # past retry_after
+                c.cmd("fake", op="advertise", address=addr, after=0.05,
+                      pair_error="org.bluez.Error.AuthenticationTimeout")
+        wait_until(lambda: (s := c.cmd("status")["session"]) and not s["fast"] and s["state"] == "resting",
+                   timeout=8, what="idle rest")
+        # Re-advertise the same pad without pair_error: stuck in a 20 s rest
+        # and locked out by MULTI_TRIES until pair_liven arrives.
+        c.cmd("fake", op="advertise", address=addr, after=0.05)
+        with c.cond:
+            c.cursor = len(c.events)
+        t = time.monotonic()
+        lr = c.cmd("pair_liven")
+        self.assertTrue(lr["ok"], lr)
+        self.assertTrue(lr["session"]["fast"])
+        c.wait("discovering", on=True, session=sid, timeout=2)
+        self.assertLess(time.monotonic() - t, 1.5, "idle rest ended immediately")
+        c.wait("connected", address=addr, timeout=5)
+        c.cmd("pair_cancel")
+        self.assertEqual(c.wait("session_done", session=sid)["result"], "canceled")
+        self.assertFalse(c.cmd("pair_liven")["ok"], "refused after cancel")
 
     def test_socket_permissions_and_cleanup_on_stop(self):
         import stat

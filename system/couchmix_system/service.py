@@ -484,6 +484,9 @@ class Service:
         first = self.display.first()
         if self.display.refresh(why):
             self.log("display", why=why, **self.display.wire())
+            if why == "hotplug":
+                power, err = self.read_screen_power()
+                self.log("output_power_read", outputs=power, error=err, power=self.screen_power)
             now = self.display.first()
             if (first and first.name) != (now and now.name):
                 self.sound_soon()  # the HDMI sink to use is the one on its port

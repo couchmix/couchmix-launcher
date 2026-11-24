@@ -81,6 +81,10 @@ Commands (client -> manager):
   {"cmd": "scan", "seconds": 20, "transport": ...}
                                        discovery only: report what's around, pair nothing
   {"cmd": "pair_cancel"}               stop a pair or scan session
+  {"cmd": "pair_liven"}                return a running multi session to fast
+                                       bursts (ending any rest now) and clear
+                                       per-pad failure counts so they can try
+                                       again
   {"cmd": "forget", "address": "E4:17:D8:C5:97:08"}
   {"cmd": "answer", "id": 3, "accept": true}
                                        answer a prompt
@@ -1155,6 +1159,7 @@ class Session:
         self.fast_until = time.monotonic() + self.fast_for
         self.burst_end = None    # this burst's discovery stops then
         self.wake = asyncio.Event()  # a rest is cut short (someone's here), or a hold changed
+        self.rest_cut = False    # pair_liven: end the rest under way right now
         self.fast_bursts = None  # the last burst's pace, for the log
         self.deadline = None if window is None else time.monotonic() + window
         self.state = "starting"
@@ -1216,10 +1221,13 @@ class Session:
     def nonstop(self):
         return not self.burst_off and not self.idle_off
 
-    def liven(self):
+    def liven(self, immediate=False):
         """Someone's at the console: bursts every burst_off again, for
-        fast_for, starting with the rest under way."""
+        fast_for, starting with the rest under way. With immediate, a rest
+        under way ends now."""
         self.fast_until = max(self.fast_until, time.monotonic() + self.fast_for)
+        if immediate and self.state == "resting":
+            self.rest_cut = True
         self.wake.set()
 
     def interrupt(self):
@@ -1964,6 +1972,7 @@ class Manager:
         pad connecting meanwhile shortens it to burst_off; the hold its
         connection brings is waited out after (hush). Nothing's found while
         it lasts."""
+        s.rest_cut = False
         s.state = "resting"
         try:
             await self.discover(s, False, quiet=True)
@@ -1972,6 +1981,9 @@ class Manager:
         began = time.monotonic()
         while True:
             s.wake.clear()
+            if s.rest_cut:
+                s.rest_cut = False
+                return
             left = began + s.pace[1] - time.monotonic()
             if left <= 0:
                 return
@@ -2339,6 +2351,19 @@ class Manager:
                 return {"ok": False, "error": "no session"}
             self.session.cancel()
             return {"ok": True}
+        if cmd == "pair_liven":
+            s = self.session
+            if not s or not s.multi or s.canceling or s.state in ("stopping", "done"):
+                return {"ok": False, "error": "no multi session"}
+            cleared = sorted(set(s.tries) | set(s.fresh))
+            s.tries.clear()
+            s.retry_at.clear()
+            s.fresh.clear()
+            s.liven(immediate=True)
+            if s.discovering and s.burst_end is not None and not self.held():
+                s.burst_end = max(s.burst_end, time.monotonic() + s.burst_on)
+            self.log("pair_liven", session=s.id, cleared=cleared)
+            return {"ok": True, "session": s.describe()}
         if cmd == "forget":
             if self.args.read_only:
                 return {"ok": False, "error": "read-only"}
