@@ -353,12 +353,17 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
                     "set_profile", "delete_profile",
                     "itch_status", "itch_auth_start", "itch_auth_cancel", "itch_sign_out",
                     "itch_picks", "itch_library", "itch_game_info", "itch_check_ownership",
-                    "itch_add", "itch_check_updates", "update_game")
+                    "itch_add", "itch_check_updates", "update_game",
+                    "catalog_list", "catalog_game_info", "catalog_add",
+                    "lan_drop_start", "lan_drop_stop", "lan_drop_status",
+                    "portmaster_install_data")
 
 # Library commands that perform network I/O off self.lock and answer asynchronously via reply().
 ASYNC_LIBRARY_COMMANDS = ("add", "download", "itch_auth_start", "itch_picks", "itch_library",
                           "itch_game_info", "itch_check_ownership", "itch_add",
-                          "itch_check_updates", "update_game")
+                          "itch_check_updates", "update_game",
+                          "catalog_list", "catalog_game_info", "catalog_add",
+                          "portmaster_install_data")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
@@ -1404,6 +1409,12 @@ class Supervisor:
         if rec["state"] == "unplayable":
             u = rec.get("unplayable") or {}
             return rec, None, ("unplayable", u.get("detail") or u.get("reason") or "this game can't run here")
+        if rec["state"] == "needs_data":
+            missing = rec.get("byod_missing") or []
+            detail = rec.get("byod_instructions") or (
+                f"Missing required game files: {', '.join(missing)}" if missing else "Required game data files are missing"
+            )
+            return rec, None, ("needs_data", detail)
         if rec["state"] != "installed":
             return None, None, f"not installed (state {rec['state']})"
         problem = self.library.check_installed(gid)
@@ -4087,6 +4098,7 @@ def main():
                 sup.add_playtime(sup.game, sup.behind(sup.game))
         if game:
             sup.close_network(game)
+        sup.library.stop_lan_drop()
         sup.library.writer.flush()
         sup.events.close()  # what it had queued is in events.jsonl
 

@@ -69,11 +69,25 @@ import threading
 import time
 import traceback
 
-from library import curation, itch, urls, validate
+from library import (
+    curation,
+    fetch,
+    homebrew_hub,
+    identify,
+    itch,
+    lan_drop,
+    portmaster,
+    tic80_surf,
+    urls,
+    validate,
+)
 from runner import manifest as mf
 from runner import network_policy
 
-GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
+GAME_STATES = ("downloading", "installed", "needs_data", "failed", "not_installed", "unplayable")
+CATALOG_KINDS = ("portmaster", "homebrew_hub", "tic80_surf")
+NON_URL_SOURCE_KINDS = frozenset(("itch", "homebrew_hub", "tic80_surf", "portmaster", "lan_drop"))
+_SAFE_CACHE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
 KILL_GRACE = 3.0
@@ -439,10 +453,11 @@ class Library:
             cached = self.published_index.cached()
             if cached is not None:
                 self.itch_curation = cached
+        allow_private = bool(getattr(a, "allow_private", False))
         self.itch_accounts = itch.AccountStore(self.accounts_root)
         self.itch_client = itch.ItchClient(
             client_id=getattr(a, "itch_client_id", None),
-            allow_private=bool(getattr(a, "allow_private", False)),
+            allow_private=allow_private,
             cache_path=os.path.join(self.caches_root, "itch-meta.json"),
         )
         self.itch_auth = itch.AuthManager(
@@ -450,6 +465,26 @@ class Library:
             self.itch_accounts,
             on_event=self._on_itch_auth_event,
         )
+        self.catalog_covers_dir = os.path.join(self.caches_root, "catalog-covers")
+        self.homebrew_hub_client = homebrew_hub.HomebrewHubClient(
+            allow_private=allow_private,
+            cache_path=os.path.join(self.caches_root, "homebrew-hub-meta.json"),
+        )
+        self.tic80_surf_client = tic80_surf.Tic80SurfClient(
+            allow_private=allow_private,
+            cache_path=os.path.join(self.caches_root, "tic80-surf-meta.json"),
+        )
+        self.portmaster_client = portmaster.PortMasterClient(
+            allow_private=allow_private,
+            cache_path=os.path.join(self.caches_root, "portmaster-meta.json"),
+        )
+        self._catalog_clients = {
+            "homebrew_hub": self.homebrew_hub_client,
+            "tic80_surf": self.tic80_surf_client,
+            "portmaster": self.portmaster_client,
+        }
+        self._lan_drop_server = None
+        self._lan_drop_lock = threading.Lock()
         self._pending_jobs = {}  # gid -> stdin job payload (kept in RAM only, never in game.json)
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
         self.active = a.profile
@@ -592,13 +627,14 @@ class Library:
         self.sup.broadcast({"event": "library_changed", "id": gid})
 
     def new_record(self, entered, url, gid):
-        stem = "" if urls.is_itch_uri(url) else urls.file_stem(url)
+        stem = "" if fetch.is_canonical_uri(url) else urls.file_stem(url)
         return {"id": gid, "url": entered, "normalized_url": url, "state": "not_installed",
                 "added": time.time(), "name": stem or "Untitled game",
                 "name_source": "url" if stem else "default", "version": None, "players": None,
                 "domains": [], "endpoints": [], "notes": [], "runtime": None, "adapter": None,
                 "creator": None, "description": None, "cover": None, "cover_file": None,
                 "source": {"kind": "url"}, "update_available": None,
+                "byod_missing": [], "byod_instructions": "",
                 "size": None, "sha256": None, "etag": None, "last_modified": None,
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
                 "installed_at": None, "validation": None, "error": None,
@@ -614,7 +650,11 @@ class Library:
         meta = res.get("meta") or {}
         for k in ("name", "name_source", "version", "players", "domains", "endpoints", "notes", "runtime",
                   "adapter", "creator", "description", "cover"):
-            if k in meta and (k != "name" or rec.get("name_source") != "itch" or meta.get("name_source") == "manifest"):
+            if k in meta and (
+                k != "name"
+                or rec.get("name_source") not in NON_URL_SOURCE_KINDS
+                or meta.get("name_source") == "manifest"
+            ):
                 rec[k] = meta[k]
         rec["validation"] = res
         self.normalize_network(rec)
@@ -669,6 +709,8 @@ class Library:
                "source": rec.get("source") or {"kind": "url"},
                "cover_file": rec.get("cover_file"),
                "update_available": rec.get("update_available"),
+               "byod_missing": list(rec.get("byod_missing") or []),
+               "byod_instructions": rec.get("byod_instructions") or "",
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
                "partial": rec["partial"]}
@@ -748,6 +790,12 @@ class Library:
                  "page_url": src.get("page_url"), "allow_web": self.itch_allow_web},
                 reply=reply,
             )
+        if src.get("kind") in CATALOG_KINDS:
+            item_id = src.get("item_id") or src.get("slug") or src.get("cart_id")
+            if item_id:
+                return self.cmd_catalog_add({"catalog": src["kind"], "item_id": item_id}, reply=reply)
+        if src.get("kind") == "lan_drop":
+            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
         r = self.start_download(gid)
         if r.get("ok"):
             self.changed(gid)
@@ -784,7 +832,7 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         if self.dl and self.dl.gid == gid:
             return {"ok": False, "error": "downloading", "detail": "cancel the download first"}
-        if rec["state"] in ("installed", "unplayable"):
+        if rec["state"] in ("installed", "needs_data", "unplayable"):
             return {"ok": False, "error": "installed"}
         freed = (self.partial(gid) or {}).get("got") or 0
         unlink(self.part(gid))
@@ -816,7 +864,7 @@ class Library:
         # not_installed. The other order would bring the tree back. The
         # writer syncs the directory before it renames the record in.
         removed = self.remove_tree(gid)
-        rec.update(state="not_installed", error=None, partial=None, unplayable=None, installed_at=None)
+        rec.update(state="not_installed", error=None, partial=None, unplayable=None, installed_at=None, byod_missing=[])
         self.write(rec)
         self.sup.events.write("uninstalled", id=gid, removed_cart=removed)
         self.changed(gid)
@@ -1572,6 +1620,7 @@ class Library:
             "build_id": chosen.get("build_id"),
             "adapter": chosen.get("adapter"),
             "filename": chosen.get("filename"),
+            "godot_extract": bool(chosen.get("godot_extract")),
             "updated_at": chosen.get("updated_at"),
             "md5_hash": chosen.get("md5_hash"),
         }
@@ -1818,6 +1867,748 @@ class Library:
             reply=reply,
         )
 
+    # ── Wave 1 & Wave 2 catalogs, QR LAN Drop, & PortMaster BYOD (milestone 023) ──
+    def _catalog_client(self, catalog):
+        key = str(catalog or "").strip().lower()
+        client = self._catalog_clients.get(key)
+        return (key, client) if client is not None else (None, None)
+
+    def _catalog_cover_stem(self, catalog, item_id):
+        safe = _SAFE_CACHE_KEY_RE.sub("_", str(item_id or "")).strip("._") or "item"
+        return os.path.join(self.catalog_covers_dir, f"{catalog}-{safe[:96]}")
+
+    def _existing_catalog_cover(self, catalog, item_id):
+        stem = self._catalog_cover_stem(catalog, item_id)
+        for ext in (".png", ".jpg"):
+            p = stem + ext
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def _fetch_catalog_cover(self, catalog, item_id, cover_url):
+        existing = self._existing_catalog_cover(catalog, item_id)
+        if existing:
+            return existing
+        if not isinstance(cover_url, str) or not cover_url.startswith(("http://", "https://")):
+            return None
+        return self.itch_client.fetch_cover(cover_url, self._catalog_cover_stem(catalog, item_id))
+
+    def _annotate_catalog_game(self, game, games_snap=None):
+        out = dict(game)
+        gid = out.get("id") or (urls.game_id(out["canonical_id"]) if out.get("canonical_id") else None)
+        rec = (games_snap if games_snap is not None else self.games).get(gid) if gid else None
+        if rec is not None:
+            out["installed"] = rec.get("state") == "installed"
+            out["state"] = rec.get("state")
+            out["game_id"] = rec["id"]
+            if rec.get("state") == "needs_data":
+                out["needs_data"] = True
+                out["byod_missing"] = list(rec.get("byod_missing") or [])
+            if rec.get("cover_file"):
+                out["cover_path"] = rec["cover_file"]
+        else:
+            out["installed"] = False
+            out["state"] = None
+            out["game_id"] = None
+            cpath = self._existing_catalog_cover(out.get("catalog"), out.get("item_id"))
+            out["cover_path"] = cpath or ""
+        return out
+
+    @staticmethod
+    def _apply_catalog_meta(rec, meta, ident=None):
+        if not isinstance(meta, dict):
+            return
+        if meta.get("url"):
+            rec["url"] = meta["url"]
+        elif ident and not rec.get("url"):
+            rec["url"] = ident
+        if meta.get("name"):
+            rec["name"] = meta["name"]
+            rec["name_source"] = meta.get("name_source") or "itch"
+        if meta.get("creator"):
+            rec["creator"] = meta["creator"]
+        if meta.get("description"):
+            rec["description"] = meta["description"]
+        if meta.get("cover_file"):
+            rec["cover_file"] = meta["cover_file"]
+        if meta.get("byod_instructions") is not None:
+            rec["byod_instructions"] = str(meta["byod_instructions"] or "")
+
+    def cmd_catalog_list(self, msg, reply=None):
+        catalog, client = self._catalog_client(msg.get("catalog"))
+        if client is None:
+            return {"ok": False, "error": "bad_catalog", "detail": f"unknown catalog {msg.get('catalog')!r}"}
+        force = bool(msg.get("force"))
+        category = msg.get("category")
+
+        def work():
+            try:
+                raw_games = client.list_games(force=force, category=category)
+                with self.sup.lock:
+                    snap = {gid: dict(r) for gid, r in self.games.items()}
+                games_out = [self._annotate_catalog_game(g, snap) for g in raw_games]
+                res = {"ok": True, "catalog": catalog, "games": games_out}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("catalog_cmd_failed", cmd="catalog_list", catalog=catalog, error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name=f"catalog-list-{catalog}").start()
+        return None
+
+    def cmd_catalog_game_info(self, msg, reply=None):
+        catalog, client = self._catalog_client(msg.get("catalog"))
+        if client is None:
+            return {"ok": False, "error": "bad_catalog", "detail": f"unknown catalog {msg.get('catalog')!r}"}
+        item_id = msg.get("item_id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            return {"ok": False, "error": "bad_request", "detail": "item_id is required"}
+        force = bool(msg.get("force"))
+
+        def work():
+            try:
+                try:
+                    game = client.get_game(item_id.strip(), force=force)
+                except KeyError as e:
+                    res = {"ok": False, "error": "not_found", "detail": str(e)}
+                    if reply:
+                        reply(res)
+                    return res
+                cpath = self._fetch_catalog_cover(catalog, game["item_id"], game.get("cover_url"))
+                with self.sup.lock:
+                    snap = {gid: dict(r) for gid, r in self.games.items()}
+                annotated = self._annotate_catalog_game(game, snap)
+                if cpath and not annotated.get("cover_path"):
+                    annotated["cover_path"] = cpath
+                res = {"ok": True, "catalog": catalog, "game": annotated}
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("catalog_cmd_failed", cmd="catalog_game_info", catalog=catalog, error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name=f"catalog-info-{catalog}").start()
+        return None
+
+    def cmd_catalog_add(self, msg, reply=None):
+        catalog, client = self._catalog_client(msg.get("catalog"))
+        if client is None:
+            return {"ok": False, "error": "bad_catalog", "detail": f"unknown catalog {msg.get('catalog')!r}"}
+        game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else None
+        item_id = msg.get("item_id") or (game_hint.get("item_id") if game_hint else None)
+        if not isinstance(item_id, str) or not item_id.strip():
+            return {"ok": False, "error": "bad_request", "detail": "item_id is required"}
+        item_id = item_id.strip()
+
+        def work():
+            try:
+                try:
+                    game = client.get_game(item_id)
+                except KeyError as e:
+                    res = {"ok": False, "error": "not_found", "detail": str(e)}
+                    if reply:
+                        reply(res)
+                    return res
+
+                dl_url = game.get("download_url")
+                try:
+                    dl_url = urls.normalize(dl_url)
+                except urls.BadURL as e:
+                    res = {"ok": False, "error": "bad_url", "detail": e.detail}
+                    if reply:
+                        reply(res)
+                    return res
+
+                cpath = self._fetch_catalog_cover(catalog, game["item_id"], game.get("cover_url"))
+                ident = game["canonical_id"]
+                gid = urls.game_id(ident)
+
+                if catalog == "homebrew_hub":
+                    source = {
+                        "kind": "homebrew_hub",
+                        "slug": game["item_id"],
+                        "item_id": game["item_id"],
+                        "platform": game.get("platform"),
+                        "page_url": str(game.get("page_url") or ""),
+                        "download_url": dl_url,
+                        "adapter": game.get("adapter"),
+                        "filename": str(game.get("filename") or ""),
+                        "updated_at": game.get("updated_at"),
+                    }
+                elif catalog == "tic80_surf":
+                    source = {
+                        "kind": "tic80_surf",
+                        "cart_id": game["item_id"],
+                        "item_id": game["item_id"],
+                        "page_url": str(game.get("page_url") or ""),
+                        "download_url": dl_url,
+                        "adapter": "tic80",
+                        "filename": str(game.get("filename") or ""),
+                        "updated_at": game.get("updated_at"),
+                    }
+                else:
+                    source = {
+                        "kind": "portmaster",
+                        "slug": game["item_id"],
+                        "item_id": game["item_id"],
+                        "page_url": str(game.get("page_url") or ""),
+                        "download_url": dl_url,
+                        "adapter": "portmaster",
+                        "filename": str(game.get("filename") or ""),
+                        "ready_to_run": bool(game.get("ready_to_run", False)),
+                        "byod_instructions": str(game.get("byod_instructions") or ""),
+                        "required_files": list(game.get("required_files") or []),
+                        "updated_at": game.get("updated_at"),
+                    }
+
+                job = {
+                    "identity_url": ident,
+                    "download_url": dl_url,
+                    "headers": {},
+                    "source": {**source, "runtime": game.get("runtime")},
+                    "game_meta": {
+                        "name": str(game.get("title") or game["item_id"]),
+                        "creator": game.get("creator"),
+                        "description": game.get("description"),
+                        "players": game.get("players") or 1,
+                        "required_files": list(game.get("required_files") or []),
+                    },
+                    "allow_web": False,
+                    "update": False,
+                }
+                pending_meta = {
+                    "url": source.get("page_url") or ident,
+                    "name": urls.display_text(str(game.get("title") or game["item_id"]), 100),
+                    "name_source": catalog,
+                    "creator": urls.display_text(str(game["creator"]), 100) if game.get("creator") else None,
+                    "description": urls.display_text(str(game["description"]), 1000) if game.get("description") else None,
+                    "cover_file": cpath or None,
+                    "byod_instructions": str(game.get("byod_instructions") or ""),
+                }
+
+                with self.sup.lock:
+                    duplicate = gid in self.games
+                    if not duplicate:
+                        os.makedirs(self.dir(gid), exist_ok=True)
+                        self.writer.dirty(self.root)
+                        rec = self.new_record(source.get("page_url") or ident, ident, gid)
+                        self.games[gid] = rec
+                        rec["source"] = source
+                        self._apply_catalog_meta(rec, pending_meta, ident)
+                        if game.get("needs_data"):
+                            rec["byod_missing"] = list(game.get("required_files") or [])
+                        self.write(rec)
+                        self.sup.events.write("game_added", id=gid, url=ident, source=catalog, item_id=game["item_id"])
+                        started = self.start_download(gid, job=job, allow_update=False,
+                                                      pending_source=source, pending_meta=pending_meta)
+                        self.changed(gid)
+                    else:
+                        rec = self.games[gid]
+                        installed_now = rec["state"] in ("installed", "needs_data") or self.installed_info(gid) is not None
+                        if installed_now:
+                            started = {"ok": False, "error": "already_installed"}
+                        else:
+                            rec["source"] = source
+                            self._apply_catalog_meta(rec, pending_meta, ident)
+                            if game.get("needs_data"):
+                                rec["byod_missing"] = list(game.get("required_files") or [])
+                            self.write(rec)
+                            started = self.start_download(gid, job=job, allow_update=False,
+                                                          pending_source=source, pending_meta=pending_meta)
+                            self.changed(gid)
+                    res = {
+                        "ok": True,
+                        "id": gid,
+                        "catalog": catalog,
+                        "item_id": game["item_id"],
+                        "duplicate": duplicate,
+                        "started": started.get("ok", False),
+                        "needs_data": bool(game.get("needs_data", False)),
+                    }
+                    if not started.get("ok"):
+                        res["not_started"] = started.get("error")
+                        if "busy" in started:
+                            res["busy"] = started["busy"]
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("catalog_cmd_failed", cmd="catalog_add", catalog=catalog, error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name=f"catalog-add-{catalog}").start()
+        return None
+
+    def _check_portmaster_byod(self, gid, rec):
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if src.get("kind") != "portmaster":
+            return {"ready": True, "present": [], "missing": []}
+        req_files = list(src.get("required_files") or [])
+        if not req_files:
+            return {"ready": True, "present": [], "missing": []}
+        payload_dir = os.path.join(self.cart(gid), "payload")
+        return portmaster.check_byod_assets(payload_dir, req_files)
+
+    @staticmethod
+    def _resolve_byod_rel(rel, required_files):
+        rel_norm = str(rel or "").replace("\\", "/").lstrip("/")
+        if not mf.path_inside(rel_norm):
+            return None
+        rel_fold = rel_norm.casefold()
+        for req in required_files:
+            if req.casefold() == rel_fold:
+                return req
+        if "/" in rel_norm:
+            tail = rel_norm.split("/", 1)[1]
+            tail_fold = tail.casefold()
+            for req in required_files:
+                if req.casefold() == tail_fold:
+                    return req
+        else:
+            matches = [req for req in required_files if os.path.basename(req).casefold() == rel_fold]
+            if len(matches) == 1:
+                return matches[0]
+        return rel_norm
+
+    @staticmethod
+    def _safe_byod_dest(payload_dir, payload_real, rel):
+        if not mf.path_inside(rel):
+            raise ValueError(f"disallowed relative path: {rel!r}")
+        parts = rel.split("/")
+        cur = payload_dir
+        for part in parts[:-1]:
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                raise ValueError(f"symlink directory component refused: {part!r}")
+            if not os.path.exists(cur):
+                os.mkdir(cur, 0o755)
+            elif not os.path.isdir(cur):
+                raise ValueError(f"non-directory component in path: {part!r}")
+        if os.path.commonpath([payload_real, os.path.realpath(cur)]) != payload_real:
+            raise ValueError("destination escapes payload directory")
+        dest = os.path.join(cur, parts[-1])
+        if os.path.islink(dest):
+            raise ValueError(f"symlink destination refused: {rel!r}")
+        if os.path.isdir(dest):
+            raise ValueError(f"destination is a directory: {rel!r}")
+        return dest, cur
+
+    def _install_portmaster_data(self, gid, paths):
+        with self.sup.lock:
+            rec = self.games.get(gid)
+            if not rec:
+                return {"ok": False, "error": "no_such_game", "detail": "No such game"}
+            if self.sup.running_game_id() == gid:
+                return {"ok": False, "error": "running", "detail": "quit the game first"}
+            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            payload_dir = os.path.join(self.cart(gid), "payload")
+            if os.path.islink(self.cart(gid)) or os.path.islink(payload_dir) or not os.path.isdir(payload_dir):
+                return {"ok": False, "error": "not_installed", "detail": "Install the PortMaster wrapper first."}
+            required_files = list(src.get("required_files") or rec.get("byod_missing") or [])
+
+        if not isinstance(paths, (list, tuple)) or not paths:
+            return {"ok": False, "error": "bad_request", "detail": "paths must be a non-empty list"}
+
+        payload_real = os.path.realpath(payload_dir)
+        max_bytes = mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"]
+        written_total = 0
+        dirty_dirs = {payload_dir}
+        zip_caps = {**self.sup.caps, "entry_bytes": max(self.sup.caps.get("entry_bytes", 0), max_bytes)}
+
+        def write_stream(rf, dest, mode=0o644):
+            nonlocal written_total
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(dest, flags, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as wf:
+                    while True:
+                        chunk = rf.read(fetch.MiB)
+                        if not chunk:
+                            break
+                        written_total += len(chunk)
+                        if written_total > max_bytes:
+                            raise ValueError("supplied game data exceeds PortMaster size cap")
+                        wf.write(chunk)
+                    wf.flush()
+                    os.fsync(wf.fileno())
+                os.chmod(dest, mode)
+            except BaseException:
+                unlink(dest)
+                raise
+
+        try:
+            for raw_path in paths:
+                if not isinstance(raw_path, str) or not raw_path:
+                    return {"ok": False, "error": "bad_path", "detail": "invalid file path"}
+                if os.path.islink(raw_path) or not os.path.isfile(raw_path):
+                    return {"ok": False, "error": "bad_path", "detail": f"refused missing or symlink file: {os.path.basename(raw_path)}"}
+                if raw_path.lower().endswith(".zip"):
+                    zsrc = validate._File(raw_path)
+                    try:
+                        z, _, unpacked_total = validate._check_zip(zsrc, zip_caps)
+                    except validate.Refused as r:
+                        return {"ok": False, "error": r.reason, "detail": r.detail}
+                    try:
+                        zfiles, _ = validate._check_tree(z.infolist())
+                        if written_total + unpacked_total > max_bytes:
+                            return {"ok": False, "error": "too_large", "detail": "archive exceeds PortMaster size cap"}
+                        validate._inflate_all(z)
+                        for p in sorted(zfiles):
+                            if p.lower().startswith("__macosx/") or os.path.basename(p) == ".DS_Store":
+                                continue
+                            dest_rel = self._resolve_byod_rel(p, required_files)
+                            if not dest_rel:
+                                return {"ok": False, "error": "bad_tree", "detail": f"disallowed path {p!r}"}
+                            dest, parent = self._safe_byod_dest(payload_dir, payload_real, dest_rel)
+                            dirty_dirs.add(parent)
+                            info = zfiles[p]
+                            mode = 0o755 if ((info.external_attr >> 16) & 0o111) else 0o644
+                            with z.open(info) as rf:
+                                write_stream(rf, dest, mode=mode)
+                    except validate.Refused as r:
+                        return {"ok": False, "error": r.reason, "detail": r.detail}
+                    finally:
+                        z.close()
+                else:
+                    base = os.path.basename(raw_path)
+                    if not base or base in (".", "..") or base.startswith(".") or "\0" in base:
+                        return {"ok": False, "error": "bad_filename", "detail": f"disallowed filename {base!r}"}
+                    dest_rel = self._resolve_byod_rel(base, required_files)
+                    if not dest_rel:
+                        return {"ok": False, "error": "bad_filename", "detail": f"disallowed path {base!r}"}
+                    dest, parent = self._safe_byod_dest(payload_dir, payload_real, dest_rel)
+                    dirty_dirs.add(parent)
+                    with open(raw_path, "rb") as rf:
+                        write_stream(rf, dest, mode=0o644)
+        except (ValueError, OSError) as e:
+            return {"ok": False, "error": "install_data_failed", "detail": str(e)}
+
+        for d in sorted(dirty_dirs, reverse=True):
+            fsync_dir(d)
+
+        check = portmaster.check_byod_assets(payload_dir, required_files)
+        with self.sup.lock:
+            rec = self.games.get(gid)
+            if rec is None:
+                return {"ok": False, "error": "no_such_game"}
+            if check["ready"]:
+                rec["state"] = "installed"
+                rec["byod_missing"] = []
+            else:
+                rec["state"] = "needs_data"
+                rec["byod_missing"] = list(check["missing"])
+            state_now = rec["state"]
+            self.write(rec)
+            self.sup.events.write("portmaster_byod_updated", id=gid, state=state_now, missing=check["missing"])
+            self.changed(gid)
+
+        return {
+            "ok": True,
+            "id": gid,
+            "state": state_now,
+            "ready": check["ready"],
+            "present": check["present"],
+            "missing": check["missing"],
+            "missing_files": check["missing"],
+        }
+
+    def cmd_portmaster_install_data(self, msg, reply=None):
+        gid = msg.get("id")
+        paths = msg.get("paths")
+        if not isinstance(gid, str) or not gid:
+            return {"ok": False, "error": "bad_request", "detail": "id is required"}
+        if not isinstance(paths, list) or not paths:
+            return {"ok": False, "error": "bad_request", "detail": "paths must be a non-empty list"}
+
+        def work():
+            try:
+                res = self._install_portmaster_data(gid, paths)
+            except Exception as e:  # noqa: BLE001
+                self.sup.events.write("portmaster_install_data_failed", id=gid, error=str(e))
+                res = {"ok": False, "error": "internal_error", "detail": str(e)}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="portmaster-byod").start()
+        return None
+
+    def _on_lan_drop_change(self, st):
+        self.sup.events.write(
+            "lan_drop",
+            active=st.get("active"),
+            port=st.get("port"),
+            target_game_id=st.get("target_game_id"),
+            drops_count=len(st.get("drops") or ()),
+        )
+        self.sup.broadcast({"event": "lan_drop", **st})
+
+    def _fetch_lan_drop_cover_async(self, gid, cover_url):
+        def _bg():
+            if self.closing:
+                return
+            try:
+                cpath = self._fetch_catalog_cover("landrop", gid, cover_url)
+                if not cpath or self.closing:
+                    return
+                with self.sup.lock:
+                    rec = self.games.get(gid)
+                    if rec is not None and not rec.get("cover_file"):
+                        rec["cover_file"] = cpath
+                        self.write(rec)
+                        self.changed(gid)
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=_bg, daemon=True, name=f"landrop-cover-{gid[:8]}").start()
+
+    def _on_lan_drop_file(self, staged_path, ident):
+        sha = ident.get("sha256") or ""
+        if len(sha) < 16:
+            return {"ok": False, "error": "bad_hash", "detail": "Missing file hash"}
+        ident_uri = f"landrop://{sha[:16]}"
+        gid = urls.game_id(ident_uri)
+        fname = os.path.basename(staged_path)
+
+        with self.sup.lock:
+            existing = self.games.get(gid)
+            if existing is not None and existing.get("state") == "installed" and self.installed_info(gid) is not None:
+                return {"ok": True, "id": gid, "game_id": gid, "duplicate": True, "status": "installed"}
+            if self.dl and self.dl.gid == gid:
+                return {"ok": False, "error": "downloading", "detail": "Game is currently downloading"}
+            os.makedirs(self.dir(gid), exist_ok=True)
+            self.writer.dirty(self.root)
+
+        root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
+        try:
+            if ident.get("runtime") == "couchmix-1":
+                res = validate.validate(staged_path, url=ident_uri, caps=self.sup.caps)
+                if not res["ok"]:
+                    return {"ok": False, "error": res["reason"] or "invalid_cart", "detail": res["detail"]}
+                validate.extract(staged_path, root_part)
+            else:
+                res = fetch.wrap_local_payload(
+                    staged_path,
+                    root_part,
+                    identity_url=ident_uri,
+                    filename=fname,
+                    source={
+                        "kind": "lan_drop",
+                        "runtime": ident.get("runtime"),
+                        "adapter": ident.get("adapter"),
+                        "filename": fname,
+                        "godot_extract": ident.get("runtime") == "couchmix-godot" and bool(ident.get("wrapped_zip")),
+                    },
+                    game_meta={
+                        "name": ident.get("title") or fname,
+                        "creator": ident.get("creator"),
+                        "players": ident.get("players") or 1,
+                        "keymap": ident.get("keymap"),
+                    },
+                    caps=self.sup.caps,
+                    reserve_bytes=self.sup.args.download_reserve,
+                    allow_web=True,
+                    scratch_dir=self.downloads,
+                    scratch_id=gid,
+                )
+
+            now = time.time()
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+            source_rec = {
+                "kind": "lan_drop",
+                "sha256": sha,
+                "filename": fname,
+                "runtime": res.get("runtime") or ident.get("runtime"),
+                "adapter": (res.get("meta") or {}).get("adapter") or ident.get("adapter"),
+                "dropped_at": now_iso,
+            }
+            installed_payload = {
+                "version": 1,
+                "url": ident_uri,
+                "size": int(ident.get("size") or os.path.getsize(staged_path)),
+                "sha256": sha,
+                "etag": None,
+                "last_modified": None,
+                "final_url": None,
+                "redirects": [],
+                "insecure": False,
+                "installed_at": now,
+                "source": source_rec,
+                "validation": res,
+            }
+            inst_new = self.installed_path(gid) + ".new"
+            fetch.write_json_atomic(inst_new, installed_payload, sync=True)
+            root_dest = self.cart(gid)
+            old_backup = None
+            if os.path.lexists(root_dest):
+                old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
+                os.rename(root_dest, old_backup)
+            os.rename(root_part, root_dest)
+            fsync_dir(self.dir(gid))
+            os.replace(inst_new, self.installed_path(gid))
+            fsync_dir(self.dir(gid))
+            if old_backup and os.path.lexists(old_backup):
+                shutil.rmtree(old_backup, ignore_errors=True)
+        except (fetch.Fail, validate.Refused) as e:
+            if os.path.lexists(root_part):
+                shutil.rmtree(root_part, ignore_errors=True)
+            return {"ok": False, "error": getattr(e, "kind", None) or getattr(e, "reason", "invalid_cart"), "detail": e.detail}
+        except OSError as e:
+            if os.path.lexists(root_part):
+                shutil.rmtree(root_part, ignore_errors=True)
+            return {"ok": False, "error": "io_error", "detail": str(e)}
+        finally:
+            unlink(staged_path)
+
+        with self.sup.lock:
+            rec = self.games.get(gid)
+            if rec is None:
+                rec = self.new_record(ident_uri, ident_uri, gid)
+                self.games[gid] = rec
+            self.apply_validation(rec, res)
+            if ident.get("title") and rec.get("name_source") != "manifest":
+                rec["name"] = ident["title"]
+                rec["name_source"] = "lan_drop"
+            rec.update(
+                state="installed",
+                source=source_rec,
+                size=installed_payload["size"],
+                sha256=sha,
+                installed_at=now,
+                error=None,
+                unplayable=None,
+                partial=None,
+                byod_missing=[],
+            )
+            self.write(rec)
+            self.sup.events.write("lan_drop_installed", id=gid, runtime=rec.get("runtime"),
+                                  adapter=rec.get("adapter"), title=rec.get("name"))
+            self.changed(gid)
+
+        if ident.get("cover_url"):
+            self._fetch_lan_drop_cover_async(gid, ident["cover_url"])
+
+        return {"ok": True, "id": gid, "game_id": gid, "status": "installed", "duplicate": False}
+
+    def _on_lan_drop_byod(self, target_gid, staged_paths):
+        res = self._install_portmaster_data(target_gid, staged_paths)
+        for p in staged_paths:
+            unlink(p)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("detail") or res.get("error") or "Failed to install PortMaster data")
+        return res
+
+    def cmd_lan_drop_start(self, msg, reply=None):
+        target_game_id = msg.get("target_game_id") or None
+        target_name = None
+        required_files = []
+        byod_instructions = ""
+        if target_game_id is not None:
+            rec = self.games.get(target_game_id)
+            if not rec:
+                return {"ok": False, "error": "no_such_game", "detail": "Target game not found"}
+            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            target_name = rec.get("name") or target_game_id
+            required_files = list(rec.get("byod_missing") or src.get("required_files") or [])
+            byod_instructions = str(rec.get("byod_instructions") or src.get("byod_instructions") or "")
+
+        bind_host = msg.get("bind_host") or getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
+        port = msg.get("port", 0)
+        idle_timeout_s = msg.get("idle_timeout_s", lan_drop.DEFAULT_IDLE_TIMEOUT_S)
+        max_upload_bytes = msg.get("max_upload_bytes", lan_drop.DEFAULT_MAX_UPLOAD_BYTES)
+
+        self.stop_lan_drop()
+        staging_dir = os.path.join(self.caches_root, "lan-drop-staging", secrets.token_hex(6))
+        srv = lan_drop.LanDropServer(
+            staging_dir=staging_dir,
+            bind_host=bind_host,
+            port=port,
+            max_upload_bytes=max_upload_bytes,
+            idle_timeout_s=idle_timeout_s,
+            on_drop=self._on_lan_drop_file,
+            on_byod_drop=self._on_lan_drop_byod,
+            on_change=self._on_lan_drop_change,
+            target_game_id=target_game_id,
+            target_name=target_name,
+            required_files=required_files,
+            byod_instructions=byod_instructions,
+        )
+        try:
+            st = srv.start()
+        except (ValueError, OSError, RuntimeError) as e:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            return {"ok": False, "error": "lan_drop_start_failed", "detail": str(e)}
+        with self._lan_drop_lock:
+            self._lan_drop_server = srv
+        token_hint = (srv.token or "")[:6]
+        return {"ok": True, **st, "token_hint": token_hint}
+
+    def stop_lan_drop(self):
+        with self._lan_drop_lock:
+            srv = self._lan_drop_server
+            self._lan_drop_server = None
+        if srv is None:
+            return False
+        staging_dir = srv.staging_dir
+        try:
+            srv.stop()
+        finally:
+            if staging_dir:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+        return True
+
+    def cmd_lan_drop_stop(self, msg=None):
+        was_active = self.stop_lan_drop()
+        if not was_active:
+            self.sup.broadcast({
+                "event": "lan_drop",
+                "active": False,
+                "url": "",
+                "port": None,
+                "target_game_id": None,
+                "target_name": None,
+                "required_files": [],
+                "byod_instructions": "",
+                "drops": [],
+            })
+        return {"ok": True, "active": False}
+
+    def cmd_lan_drop_status(self, msg=None):
+        with self._lan_drop_lock:
+            srv = self._lan_drop_server
+        if srv is not None and srv.active:
+            st = srv.status()
+            return {"ok": True, **st, "token_hint": (srv.token or "")[:6]}
+        return {
+            "ok": True,
+            "active": False,
+            "url": "",
+            "port": None,
+            "target_game_id": None,
+            "target_name": None,
+            "required_files": [],
+            "byod_instructions": "",
+            "drops": [],
+        }
+
+    def close(self):
+        self.closing = True
+        self.stop_lan_drop()
+
+    shutdown = close
+
     # ── downloads ──
     def start_download(self, gid, job=None, allow_update=False, pending_source=None, pending_meta=None):
         rec = self.games[gid]
@@ -1828,7 +2619,7 @@ class Library:
             if self.dl.gid == gid:
                 return {"ok": True, "already": True}
             return {"ok": False, "error": "busy", "busy": self.dl.gid}
-        if not allow_update and (rec["state"] == "installed" or self.installed_info(gid) is not None):
+        if not allow_update and (rec["state"] in ("installed", "needs_data") or self.installed_info(gid) is not None):
             return {"ok": False, "error": "already_installed"}
         dl = Download(gid)
         dl.is_update = bool(allow_update)
@@ -2036,18 +2827,28 @@ class Library:
             if getattr(dl, "is_update", False):
                 self.drop_cache(dl.gid)
             self.apply_validation(rec, msg.get("validation") or {})
-            new_src = inst.get("source") if isinstance(inst.get("source"), dict) and inst["source"].get("kind") == "itch" else None
+            inst_src = inst.get("source") if isinstance(inst.get("source"), dict) else None
+            new_src = inst_src if inst_src and inst_src.get("kind") in NON_URL_SOURCE_KINDS else None
             if new_src:
                 rec["source"] = new_src
             elif getattr(dl, "pending_source", None):
                 rec["source"] = dl.pending_source
             if getattr(dl, "pending_meta", None):
-                self._apply_itch_meta(rec, dl.pending_meta)
-            rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
+                self._apply_catalog_meta(rec, dl.pending_meta)
+            src_now = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            if src_now.get("kind") == "portmaster" and src_now.get("required_files"):
+                byod_check = self._check_portmaster_byod(dl.gid, rec)
+                byod_missing = list(byod_check["missing"])
+            else:
+                byod_missing = list(msg.get("byod_missing") or [])
+            final_state = "needs_data" if byod_missing else "installed"
+            rec.update(state=final_state, size=msg.get("size"), sha256=msg.get("sha256"),
                        etag=msg.get("etag"), last_modified=msg.get("last_modified"),
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
                        insecure=bool(msg.get("insecure")), installed_at=time.time(), error=None,
-                       unplayable=None, partial=None, update_available=None)
+                       unplayable=None, partial=None, update_available=None,
+                       byod_missing=byod_missing,
+                       byod_instructions=str(src_now.get("byod_instructions") or rec.get("byod_instructions") or ""))
         elif inst is not None:
             if getattr(dl, "is_update", False) and inst.get("sha256") == rec.get("sha256"):
                 # The update failed or was cancelled before committing: keep the
@@ -2063,7 +2864,7 @@ class Library:
                 # (a tree is there) until a restart. The disk decides, as after
                 # a restart.
                 self.reconcile_one(rec, [])
-                if rec["state"] == "installed":
+                if rec["state"] in ("installed", "needs_data"):
                     state, err = "installed", None
                     dl.state = state
         elif state == "installed":
@@ -2307,6 +3108,12 @@ class Library:
         of thousands of files and gigabytes. Returns None, or (reason,
         detail) to refuse with."""
         rec = self.games[gid]
+        if rec.get("state") == "needs_data":
+            missing = rec.get("byod_missing") or []
+            detail = rec.get("byod_instructions") or (
+                f"Missing required game files: {', '.join(missing)}" if missing else "Required game data files are missing"
+            )
+            return "needs_data", detail
         root = self.cart(gid)
         if os.path.islink(root) or not os.path.isdir(root):
             rec.update(state="not_installed", installed_at=None)
@@ -2420,7 +3227,7 @@ class Library:
                 url = rec.get("normalized_url")
                 if not isinstance(url, str) or urls.game_id(url) != name:
                     raise ValueError("its URL isn't this game's")
-                if not urls.is_itch_uri(url):
+                if not fetch.is_canonical_uri(url):
                     urls.normalize(url)
             except (OSError, ValueError, RecursionError) as e:
                 # No record: the add was cut off before game.json landed
@@ -2449,7 +3256,7 @@ class Library:
             if gid not in self.games or ".tmp" in f:
                 unlink(os.path.join(self.downloads, f))
                 notes.append(("download_removed", f))
-            elif self.games[gid]["state"] == "installed" and f in (gid + ".json", gid + ".part"):
+            elif self.games[gid]["state"] in ("installed", "needs_data") and f in (gid + ".json", gid + ".part"):
                 # An install's download, which its worker deletes once its
                 # installed.json is down: a worker killed in between, or a
                 # power cut that brought them back.
@@ -2492,7 +3299,12 @@ class Library:
                 shutil.rmtree(path, ignore_errors=True)
                 notes.append(("trash_emptied", "caches/" + name))
                 continue
-            if name in ("itch-covers", "itch-meta.json"):
+            if name in (
+                "itch-covers", "itch-meta.json",
+                "catalog-covers", "homebrew-hub-meta.json",
+                "tic80-surf-meta.json", "portmaster-meta.json",
+                "lan-drop-staging",
+            ):
                 continue
             if name.startswith("dev-") and name[4:] in dev:
                 continue
@@ -2518,16 +3330,23 @@ class Library:
         inst = self.installed_info(gid)
         if inst is not None:
             same = inst["sha256"] == rec.get("sha256")
-            if rec["state"] == "installed" and same:
+            if rec["state"] in ("installed", "needs_data") and same:
                 # Installed for a format or runtime this console no longer
                 # has: refused now, so its page says why before anyone
                 # presses Play.
                 refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
                 if refusal is None:
+                    byod = self._check_portmaster_byod(gid, rec)
+                    if not byod["ready"]:
+                        rec["state"] = "needs_data"
+                        rec["byod_missing"] = list(byod["missing"])
+                    elif rec["state"] == "needs_data":
+                        rec["state"] = "installed"
+                        rec["byod_missing"] = []
                     return
                 self.remove_tree(gid)
                 self.set_unplayable(rec, *refusal, "validation")
-                rec.update(installed_at=None)
+                rec.update(installed_at=None, byod_missing=[])
                 notes.append(("runtime_now_refused", gid))
                 return
             if rec["state"] == "unplayable" and u.get("source") == "runner" and same:
@@ -2567,17 +3386,27 @@ class Library:
                 insecure = bool(inst["insecure"])
             else:
                 insecure = bool(rec.get("insecure"))
-            rec.update(state="installed", size=inst["size"], sha256=inst["sha256"],
+            inst_src = inst.get("source") if isinstance(inst.get("source"), dict) else None
+            if not same and inst_src and inst_src.get("kind") in NON_URL_SOURCE_KINDS:
+                rec["source"] = inst_src
+                rec["update_available"] = None
+            src_now = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            if src_now.get("kind") == "portmaster" and src_now.get("required_files"):
+                byod = self._check_portmaster_byod(gid, rec)
+                byod_missing = list(byod["missing"])
+            else:
+                byod_missing = list(res.get("byod_missing") or [])
+            adopted_state = "needs_data" if byod_missing else "installed"
+            rec.update(state=adopted_state, size=inst["size"], sha256=inst["sha256"],
                        etag=inst.get("etag", rec.get("etag")),
                        last_modified=inst.get("last_modified", rec.get("last_modified")),
                        final_url=inst.get("final_url") or rec.get("final_url"),
                        redirects=redirects,
                        insecure=insecure,
                        installed_at=installed_at if type(installed_at) in (int, float) else time.time(),
-                       error=None, unplayable=None, partial=None)
-            if not same and isinstance(inst.get("source"), dict) and inst["source"].get("kind") == "itch":
-                rec["source"] = inst["source"]
-                rec["update_available"] = None
+                       error=None, unplayable=None, partial=None,
+                       byod_missing=byod_missing,
+                       byod_instructions=str(src_now.get("byod_instructions") or rec.get("byod_instructions") or ""))
             # The worker deletes its download once installed.json is down;
             # killed in between, it's here still.
             if unlink(self.part(gid)) | unlink(self.sidecar(gid)):
@@ -2604,8 +3433,8 @@ class Library:
             rec.update(state="not_installed", error=None, unplayable=None, partial=None)
             notes.append(("refusal_lifted", f"{gid}: {u.get('reason')}"))
             return
-        if rec["state"] == "installed" or (rec["state"] == "unplayable" and u.get("source") == "runner"):
-            rec.update(state="not_installed", installed_at=None, unplayable=None)
+        if rec["state"] in ("installed", "needs_data") or (rec["state"] == "unplayable" and u.get("source") == "runner"):
+            rec.update(state="not_installed", installed_at=None, unplayable=None, byod_missing=[])
             notes.append(("cart_missing", gid))
 
 
