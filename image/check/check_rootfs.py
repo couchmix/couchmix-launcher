@@ -642,6 +642,7 @@ def check_packages(img, repo, records, devpi_packages, board):
     check("openssh-server installed (developer mode starts it)", "openssh-server" in have)
     for p in ("sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"):
         check(f"{p} installed", p in have)
+    check("qt6-svg-plugins installed (Moonlight SVG icons)", "qt6-svg-plugins" in have)
     if board == "pi5":
         removed = list(REMOVED_FROM_BASE)
         if records and os.path.exists(os.path.join(records, "removed-from-base.txt")):
