@@ -162,7 +162,8 @@ step_memory_cgroup() {
 
 # Choose ROCK 5C Contiguous Memory Allocator (CMA) reservation for RK3588 VPU
 # 4K decode buffers (docs/MILESTONE_023.md): 256M on 2 GB SKUs (and universal
-# SD card image builds), 512M on 4 GB+ boards, or CM_ROCK5C_CMA when overridden.
+# SD card image builds, where couchmix-firstboot upgrades 4 GB+ boards to 512M),
+# 512M on 4 GB+ boards in live mode, or CM_ROCK5C_CMA when overridden.
 rock5c_cma_size() {
   if [ -n "${CM_ROCK5C_CMA:-}" ]; then
     printf '%s\n' "$CM_ROCK5C_CMA"

@@ -11,10 +11,11 @@
 # GPT/MBR root partition across mmcblk1, mmcblk0 or nvme0n1.
 set -eu
 user=${1:?usage: couchmix-firstboot USER}
-log=/var/log/couchmix-firstboot.log
+log=${LOG:-/var/log/couchmix-firstboot.log}
+release_file=${CM_RELEASE:-/etc/couchmix-release}
 say() { echo "$(date -Is) $*" | tee -a "$log"; }
 
-say "first boot of $(cat /etc/couchmix-release 2> /dev/null | sed -n 's/^IMAGE=//p'), for $user"
+say "first boot of $(cat "$release_file" 2> /dev/null | sed -n 's/^IMAGE=//p'), for $user"
 if ! systemd-detect-virt --container --quiet 2> /dev/null \
     && ! [ -e /usr/lib/systemd/system/rpi-resize.service ] \
     && ! [ -e /lib/systemd/system/rpi-resize.service ]; then
@@ -47,6 +48,56 @@ fi
 if ! ls /etc/ssh/ssh_host_*_key > /dev/null 2>&1 && command -v ssh-keygen > /dev/null 2>&1; then
   ssh-keygen -A > /dev/null 2>&1
   say "SSH host keys generated"
+fi
+# Universal ROCK 5C images ship with cma=256M so 2 GB SKUs boot safely;
+# upgrade that default to cma=512M on 4 GB+ boards (>= 3500000 KiB RAM),
+# leaving custom user cma= settings and 2 GB SKUs untouched.
+armbian_env=${ARMBIAN_ENV:-/boot/armbianEnv.txt}
+meminfo=${CM_MEMINFO:-/proc/meminfo}
+if [ -f "$armbian_env" ]; then
+  board=$(sed -n 's/^BOARD=//p' "$release_file" 2> /dev/null | head -n 1 || true)
+  if [ -z "$board" ] || [ "$board" = rock5c ]; then
+    mem_kb=$(awk '/^MemTotal:/ { print $2; exit }' "$meminfo" 2> /dev/null || echo 0)
+    case $mem_kb in
+      ''|*[!0-9]*) mem_kb=0 ;;
+    esac
+    if [ "$mem_kb" -ge 3500000 ]; then
+      tmp_env=$(mktemp "$(dirname "$armbian_env")/.armbianEnv.XXXXXX")
+      if awk '
+        /^extraargs=/ {
+          val = substr($0, 11)
+          n = split(val, w, /[[:space:]]+/)
+          changed = 0
+          out = ""
+          for (i = 1; i <= n; i++) {
+            if (w[i] == "") continue
+            if (w[i] == "cma=256M") {
+              w[i] = "cma=512M"
+              changed = 1
+            }
+            out = (out == "" ? w[i] : out " " w[i])
+          }
+          if (changed) {
+            print "extraargs=" out
+          } else {
+            print
+          }
+          next
+        }
+        { print }
+      ' "$armbian_env" > "$tmp_env"; then
+        if ! cmp -s "$tmp_env" "$armbian_env"; then
+          chmod 644 "$tmp_env"
+          mv -f "$tmp_env" "$armbian_env"
+          say "upgraded ROCK 5C CMA from cma=256M to cma=512M in $armbian_env (${mem_kb} KiB RAM)"
+        else
+          rm -f "$tmp_env"
+        fi
+      else
+        rm -f "$tmp_env"
+      fi
+    fi
+  fi
 fi
 # Keep the user manager up when the console session stops, as setup.sh's
 # step_user_units does: runs started with systemd-run --user survive it.

@@ -45,6 +45,37 @@ EOF
   rm -f "$tmp"
 }
 
+# Atomically install a staged directory tree into $dst_dir without overwriting
+# mapped shared-library inodes in place: creates directories, installs regular
+# files via <dst>.new + mv -f, and updates symlinks via ln -sfn.
+runner_install_tree_atomic() {
+  local src_dir=${1%/} dst_dir=${2%/}
+  local run=()
+  if live; then
+    run=(sudo)
+  fi
+  ${run[@]+"${run[@]}"} install -d -m 755 "$dst_dir"
+  local path rel target mode
+  while IFS= read -r -d '' path; do
+    rel=${path#"$src_dir"/}
+    ${run[@]+"${run[@]}"} install -d -m 755 "$dst_dir/$rel"
+  done < <(find "$src_dir" -mindepth 1 -type d -print0)
+  while IFS= read -r -d '' path; do
+    rel=${path#"$src_dir"/}
+    mode=644
+    if [ -x "$path" ]; then
+      mode=755
+    fi
+    ${run[@]+"${run[@]}"} install -m "$mode" "$path" "$dst_dir/$rel.new"
+    ${run[@]+"${run[@]}"} mv -f "$dst_dir/$rel.new" "$dst_dir/$rel"
+  done < <(find "$src_dir" -mindepth 1 -type f -print0)
+  while IFS= read -r -d '' path; do
+    rel=${path#"$src_dir"/}
+    target=$(readlink "$path")
+    ${run[@]+"${run[@]}"} ln -sfn "$target" "$dst_dir/$rel"
+  done < <(find "$src_dir" -mindepth 1 -type l -print0)
+}
+
 step_runner() {
   say "runner: the shim"
   mkdir -p "$CM/lib" "$CM/carts" "$CM/results"
@@ -174,10 +205,10 @@ step_runner() {
   if [ "$target_board" = rock5c ]; then
     # 1) Rockchip MPP (librockchip_mpp, Apache-2.0)
     say "runner: rock5c mpp"
-    local mpp_repo="${COUCHMIX_MPP_REPO:-https://github.com/rockchip-linux/mpp.git}"
-    local mpp_ref="${COUCHMIX_MPP_REF:-1.0.10}"
-    local mpp_commit="${COUCHMIX_MPP_COMMIT:-8015136387712ad80257b01337fa36865823117e}"
-    local mpp_stamp="${mpp_ref}:${mpp_commit}:rkmpp-16k-v1"
+    local mpp_repo="${COUCHMIX_MPP_REPO:-https://github.com/nyanmisaka/mpp.git}"
+    local mpp_ref="${COUCHMIX_MPP_REF:-jellyfin-mpp}"
+    local mpp_commit="${COUCHMIX_MPP_COMMIT:-848b885f95587994a53216e435f650041a894e31}"
+    local mpp_stamp="${mpp_ref}:${mpp_commit}:rkmpp-16k-v2"
     if ls "$rt_libdir"/librockchip_mpp.so* >/dev/null 2>&1 \
         && [ "$(cat "$CM/lib/couchmix-mpp.stamp" 2>/dev/null)" = "$mpp_stamp" ]; then
       echo "mpp up to date ($mpp_ref)"
@@ -208,13 +239,7 @@ step_runner() {
           -DBUILD_TEST=OFF
         TMPDIR="$mbuild/tmp" cmake --build "$mbuild/build" -j"$jobs"
         DESTDIR="$mbuild/stage" cmake --install "$mbuild/build"
-        if live; then
-          sudo install -d -m 755 "$rt_libdir" "$rt_libdir/pkgconfig" "$rt_prefix/include"
-          sudo cp -a "$mbuild/stage$rt_prefix/." "$rt_prefix/"
-        else
-          install -d -m 755 "$rt_libdir" "$rt_libdir/pkgconfig" "$rt_prefix/include"
-          cp -a "$mbuild/stage$rt_prefix/." "$rt_prefix/"
-        fi
+        runner_install_tree_atomic "$mbuild/stage$rt_prefix" "$rt_prefix"
         runner_record_source_offer "mpp" "Apache-2.0" "$mpp_repo" "$mpp_ref" "$resolved" "$rt_libdir"
       )
       echo "$mpp_stamp" > "$CM/lib/couchmix-mpp.stamp"
@@ -261,28 +286,23 @@ step_runner() {
           ${meson_link_args[@]+"${meson_link_args[@]}"}
         TMPDIR="$gbuild/tmp" ninja -C "$gbuild/build" -j"$jobs"
         DESTDIR="$gbuild/stage" ninja -C "$gbuild/build" install
-        if live; then
-          sudo install -d -m 755 "$rt_libdir" "$rt_libdir/pkgconfig" "$rt_prefix/include"
-          sudo cp -a "$gbuild/stage$rt_prefix/." "$rt_prefix/"
-        else
-          install -d -m 755 "$rt_libdir" "$rt_libdir/pkgconfig" "$rt_prefix/include"
-          cp -a "$gbuild/stage$rt_prefix/." "$rt_prefix/"
-        fi
+        runner_install_tree_atomic "$gbuild/stage$rt_prefix" "$rt_prefix"
         runner_record_source_offer "librga" "Apache-2.0" "$rga_repo" "$rga_ref" "$resolved" "$rt_libdir"
       )
       echo "$rga_stamp" > "$CM/lib/couchmix-librga.stamp"
       echo "librga installed: $rt_libdir/librga.so ($rga_ref)"
     fi
 
-    # 3) Minimal decoder-only ffmpeg-rockchip (LGPL-3.0-or-later)
+    # 3) Minimal decoder-only ffmpeg-rockchip 7.1 (LGPL-3.0-or-later)
     say "runner: rock5c ffmpeg-rockchip"
     local ff_repo="${COUCHMIX_FFMPEG_ROCKCHIP_REPO:-https://github.com/nyanmisaka/ffmpeg-rockchip.git}"
-    local ff_ref="${COUCHMIX_FFMPEG_ROCKCHIP_REF:-master}"
-    local ff_commit="${COUCHMIX_FFMPEG_ROCKCHIP_COMMIT:-9f4b3ed30399f2fb84579c4597482940638e0442}"
-    local ff_stamp="${ff_ref}:${ff_commit}:${mpp_stamp}:${rga_stamp}:rkmpp-dec-v1"
+    local ff_ref="${COUCHMIX_FFMPEG_ROCKCHIP_REF:-7.1}"
+    local ff_commit="${COUCHMIX_FFMPEG_ROCKCHIP_COMMIT:-0dc90ed512267173074e96ba0a129c3219fd355f}"
+    local ff_stamp="${ff_ref}:${ff_commit}:${mpp_stamp}:${rga_stamp}:rkmpp-dec-v2"
     rk_stack_stamp="$ff_stamp"
     if ls "$rt_libdir"/libavcodec.so* >/dev/null 2>&1 \
         && ls "$rt_libdir"/libavutil.so* >/dev/null 2>&1 \
+        && ls "$rt_libdir"/libswscale.so* >/dev/null 2>&1 \
         && [ "$(cat "$CM/lib/couchmix-ffmpeg-rockchip.stamp" 2>/dev/null)" = "$ff_stamp" ]; then
       echo "ffmpeg-rockchip up to date ($ff_ref)"
     else
@@ -316,25 +336,22 @@ step_runner() {
           --enable-rkmpp \
           "$rga_flag" \
           --enable-libdrm \
+          --enable-swscale \
           --disable-programs \
           --disable-doc \
           --disable-encoders \
           --disable-muxers \
+          --disable-demuxers \
           --disable-avdevice \
-          --disable-postproc \
+          --disable-avformat \
+          --disable-avfilter \
           --disable-decoders \
           --enable-decoder=h264_rkmpp,hevc_rkmpp,av1_rkmpp,h264,hevc,opus,aac,pcm_s16le \
           --extra-cflags="-O2 -g0 -I$rt_prefix/include" \
           --extra-ldflags="-L$rt_libdir -Wl,-rpath,$rt_libdir $tlink"
         TMPDIR="$fbuild/tmp" make -j"$jobs"
         DESTDIR="$fbuild/stage" make install
-        if live; then
-          sudo install -d -m 755 "$rt_libdir" "$rt_libdir/pkgconfig" "$rt_prefix/include"
-          sudo cp -a "$fbuild/stage$rt_prefix/." "$rt_prefix/"
-        else
-          install -d -m 755 "$rt_libdir" "$rt_libdir/pkgconfig" "$rt_prefix/include"
-          cp -a "$fbuild/stage$rt_prefix/." "$rt_prefix/"
-        fi
+        runner_install_tree_atomic "$fbuild/stage$rt_prefix" "$rt_prefix"
         runner_record_source_offer "ffmpeg-rockchip" "LGPL-3.0-or-later" "$ff_repo" "$ff_ref" "$resolved" "$rt_libdir"
       )
       echo "$ff_stamp" > "$CM/lib/couchmix-ffmpeg-rockchip.stamp"
@@ -350,7 +367,7 @@ step_runner() {
   local ml_repo="${COUCHMIX_MOONLIGHT_REPO:-https://github.com/moonlight-stream/moonlight-qt.git}"
   local ml_tag="${COUCHMIX_MOONLIGHT_TAG:-v6.1.0}"
   local ml_commit="${COUCHMIX_MOONLIGHT_COMMIT:-f786e94c7b2f943e24e65d7d74deb539b827fc84}"
-  local ml_stamp="${ml_tag}:${ml_commit}:qt6-wayland-16k-${target_board}:${rk_stack_stamp}:v1"
+  local ml_stamp="${ml_tag}:${ml_commit}:qt6-wayland-16k-${target_board}:${rk_stack_stamp}:v2"
   if [ -x /usr/lib/couchmix/runtimes/bin/moonlight-qt ] \
       && [ "$(cat "$CM/lib/couchmix-moonlight-qt.stamp" 2>/dev/null)" = "$ml_stamp" ]; then
     echo "moonlight-qt up to date ($ml_tag)"
@@ -368,7 +385,10 @@ step_runner() {
         echo "moonlight-qt commit verification failed ($resolved != $ml_commit)" >&2
         exit 1
       fi
-      git -C "$mlbuild" submodule update --init --recursive --depth 1
+      # Initialize only Linux build submodules; skip the ~300 MB Windows/macOS
+      # `libs` prebuilts and `soundio/libsoundio`.
+      git -C "$mlbuild" submodule update --init --recursive --depth 1 -- moonlight-common-c/moonlight-common-c
+      git -C "$mlbuild" submodule update --init --depth 1 -- qmdnsengine/qmdnsengine h264bitstream/h264bitstream app/SDL_GameControllerDB
       mlink=$(runner_page_align_ldflags)
       if [ "$target_board" = rock5c ]; then
         export PKG_CONFIG_PATH="$rt_libdir/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"

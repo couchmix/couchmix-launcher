@@ -62,16 +62,17 @@ if [ "$AS" = rock5c ]; then
   touch /usr/lib/couchmix/runtimes/lib/librockchip_mpp.so \
     /usr/lib/couchmix/runtimes/lib/librga.so \
     /usr/lib/couchmix/runtimes/lib/libavcodec.so \
-    /usr/lib/couchmix/runtimes/lib/libavutil.so
-  mpp_stamp="1.0.10:8015136387712ad80257b01337fa36865823117e:rkmpp-16k-v1"
+    /usr/lib/couchmix/runtimes/lib/libavutil.so \
+    /usr/lib/couchmix/runtimes/lib/libswscale.so
+  mpp_stamp="jellyfin-mpp:848b885f95587994a53216e435f650041a894e31:rkmpp-16k-v2"
   rga_stamp="jellyfin-rga:1d330cc28551943bed3380261a5a9c6fbd58ff53:librga-16k-v1"
-  ff_stamp="master:9f4b3ed30399f2fb84579c4597482940638e0442:${mpp_stamp}:${rga_stamp}:rkmpp-dec-v1"
+  ff_stamp="7.1:0dc90ed512267173074e96ba0a129c3219fd355f:${mpp_stamp}:${rga_stamp}:rkmpp-dec-v2"
   echo "$mpp_stamp" > "$H/couchmix/lib/couchmix-mpp.stamp"
   echo "$rga_stamp" > "$H/couchmix/lib/couchmix-librga.stamp"
   echo "$ff_stamp" > "$H/couchmix/lib/couchmix-ffmpeg-rockchip.stamp"
-  echo "v6.1.0:f786e94c7b2f943e24e65d7d74deb539b827fc84:qt6-wayland-16k-rock5c:${ff_stamp}:v1" > "$H/couchmix/lib/couchmix-moonlight-qt.stamp"
+  echo "v6.1.0:f786e94c7b2f943e24e65d7d74deb539b827fc84:qt6-wayland-16k-rock5c:${ff_stamp}:v2" > "$H/couchmix/lib/couchmix-moonlight-qt.stamp"
 else
-  echo "v6.1.0:f786e94c7b2f943e24e65d7d74deb539b827fc84:qt6-wayland-16k-pi5:none:v1" > "$H/couchmix/lib/couchmix-moonlight-qt.stamp"
+  echo "v6.1.0:f786e94c7b2f943e24e65d7d74deb539b827fc84:qt6-wayland-16k-pi5:none:v2" > "$H/couchmix/lib/couchmix-moonlight-qt.stamp"
 fi
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud

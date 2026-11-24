@@ -25,7 +25,7 @@ PKGS_RUNTIME=(
 PKGS_MOONLIGHT=(
   openssl avahi-utils
   libqt6core6t64 libqt6gui6 libqt6network6 libqt6qml6 libqt6quick6
-  libqt6quickcontrols2-6 libqt6svg6 libqt6waylandclient6
+  libqt6quickcontrols2-6 libqt6svg6 qt6-svg-plugins libqt6waylandclient6
   qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates
   libavcodec61 libavutil59 libswscale8 libopus0 libssl3t64
   libdrm2 libva2 libva-drm2 libva-wayland2
