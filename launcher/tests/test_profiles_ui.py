@@ -145,6 +145,27 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Start"]])
 
     # ── the menu, Add, Edit, Delete ──
+    def test_avatar_has_equal_visible_gaps_to_clock_and_gear(self):
+        self.ready([{"id": "default", "name": "Sam", "avatar": 22}])
+        self.look("dark")
+        self.item("clock").setProperty("text", "11:00 AM")
+        for height in (720, 1080):
+            with self.subTest(height=height):
+                self.view.resize(height * 16 // 9, height)
+                frame = self.draw()
+
+                def visible_edges(name):
+                    left, top, right, bottom = map(round, self.box(self.item(name)))
+                    columns = [x for x in range(left, right) if any(
+                        frame.pixelColor(x, y).lightness() > 165 for y in range(top, bottom))]
+                    self.assertTrue(columns, name)
+                    return columns[0], columns[-1] + 1
+
+                _, clock_end = visible_edges("clock")
+                badge_start, badge_end = visible_edges("headerAvatar")
+                gear_start, _ = visible_edges("gear")
+                self.assertAlmostEqual(badge_start - clock_end, gear_start - badge_end, delta=2)
+
     def test_focused_nav_pill_alignment(self):
         self.ready(ONE)
         self.look("light")

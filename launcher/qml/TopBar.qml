@@ -129,6 +129,8 @@ Item {
             font.weight: Theme.semibold
             font.pixelSize: 28 * bar.u
 
+            TextMetrics { id: clockMetrics; font: clock.font; text: clock.text }
+
             function tick() {
                 const now = new Date()
                 backend.setLocalHour(Number(Qt.formatTime(now, "HH")))
@@ -151,6 +153,13 @@ Item {
 
         HeaderButton {
             id: playerButton
+            // Center the resting badge between the last clock glyph and the first gear tooth.
+            readonly property real clockInset: clockMetrics.advanceWidth
+                                               - clockMetrics.tightBoundingRect.x - clockMetrics.tightBoundingRect.width
+            readonly property real gearInset: (56 * bar.u - settingsButton.iconInk) / 2
+            transform: Translate {
+                x: (playerButton.gearInset - playerButton.clockInset) / 2 * (1 - bar.rightExpansion)
+            }
             expansion: bar.rightExpansion * (1 - bar.gearShare)
             objectName: "avatar"
             on: bar.focused === "avatar"
@@ -222,6 +231,7 @@ Item {
                         objectName: "headerAvatar"
                         // Keep one detailed raster as the badge changes size on focus.
                         anchors.centerIn: parent
+                        anchors.alignWhenCentered: false
                         width: 112 * bar.u
                         scale: parent.width / width
                         art: backend.header.art || ""
