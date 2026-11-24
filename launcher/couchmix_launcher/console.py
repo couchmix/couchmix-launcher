@@ -168,6 +168,10 @@ REASONS = {
     "disk_error": "couldn't be started: the console couldn't read its storage",
     "restart_failed": "couldn't be started again",
     "cancelled": "was cancelled",
+    "host_unreachable": "couldn't reach your PC",
+    "host_not_paired": "is on a PC that isn't paired anymore",
+    "cert_mismatch": "couldn't verify your PC's security certificate",
+    "moonlight_offline": "couldn't connect because your PC is offline",
 }
 # How a game ended that needs no toast: the player chose it.
 QUIET_ENDS = ("quit", "exited", "cancelled")
@@ -610,6 +614,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # pad's Test and Forget, with its "address" and "key").
         self.picker = None
         self.kb = None  # the on-screen keyboard, on the add screen
+        self.add_shortcut = None  # None (field/OSK) | 0 (Browse itch.io) | 1 (Stream from PC)
         self.add_draft = None  # what was typed when B left the keyboard
         self.add_restored = False
         self.add_error = None
@@ -1011,7 +1016,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.say(NOT_ANSWERING)
             return
         if cmd == "ml_unpin":
-            if not self.sup.send(cmd="moonlight_unpin_app", game_id=c["id"]):
+            gid = c["id"]
+            rec = self.game_rec(gid) or {}
+            src = lib.moonlight_source(rec)
+            pending_unpin = {"game_id": gid, "host_uuid": src.get("host_uuid"), "app_id": src.get("app_id")}
+            if self.sup.send(cmd="moonlight_unpin_app", game_id=gid):
+                self.ml_pending_unpin = pending_unpin
+                self.ml_pending_unpins.append(pending_unpin)
+            else:
                 self.say(NOT_ANSWERING)
             return
         if cmd == "ml_reconnect":
@@ -1696,11 +1708,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if lib.is_moonlight(rec):
             host_name = safe(lib.moonlight_source(rec).get("host_name") or "", 60)
             play_label = f"Play on {host_name}" if host_name else "Play"
-            return [
-                (play_label, "play"),
-                (f"Stream preset: {self.moonlight_game_preset_label(gid)}", "ml_game_preset"),
-                ("Unpin from Library", "ml_unpin"),
-            ]
+            acts = [(play_label, "play")]
+            if self.moonlight_is_running_remote(rec):
+                acts.append(("Quit PC Game", "ml_quit_remote"))
+            acts.append((f"Stream preset: {self.moonlight_game_preset_label(gid)}", "ml_game_preset"))
+            acts.append(("Unpin from Library", "ml_unpin"))
+            return acts
         acts = [a for a in lib.actions(rec, self.downloads.get(gid)) if a[1] != "back"]
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
         if src.get("kind") == "itch":
@@ -1973,6 +1986,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # mustn't throw it away: what was typed comes back, and Clear
         # starts over.
         self.kb = osk.Keyboard(self.add_draft) if self.add_draft else osk.Keyboard()
+        self.add_shortcut = None
         self.add_restored = bool(self.add_draft)
         self.add_error = None
         self.add_pending = None
@@ -1986,6 +2000,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.kb:
             self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
         self.kb = None
+        self.add_shortcut = None
         self.set_screen("all")
 
     def press_add(self, action):
@@ -1997,8 +2012,34 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         if self.add_pending:
             return  # waiting for the supervisor's answer
+        if self.add_shortcut is not None:
+            if action in ("left", "right"):
+                nxt = 0 if action == "left" else 1
+                if nxt != self.add_shortcut:
+                    old = self.add_shortcut
+                    self.add_shortcut = nxt
+                    self.log("focus_moved", screen="add", **{"from": ["shortcut", old], "to": ["shortcut", nxt]})
+            elif action == "down":
+                self.add_shortcut = None
+                kb.focus_field()
+                self.log("focus_moved", screen="add", **{"from": "shortcut", "to": [kb.row, kb.goal]})
+            elif action == "up":
+                self.add_shortcut = None
+                kb.row = len(kb.layout) - 1
+                self.log("focus_moved", screen="add", **{"from": "shortcut", "to": [kb.row, kb.goal]})
+            elif action == "confirm":
+                choice = self.add_shortcut
+                if choice == 0:
+                    self.open_itch_browse(back_to="add")
+                else:
+                    self.open_moonlight(back_to="add")
+            return
         before = kb.text
         moves = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+        if action == "up" and kb.row == osk.FIELD and kb.text in ("", osk.PREFILL):
+            self.add_shortcut = 0
+            self.log("focus_moved", screen="add", **{"from": [kb.row, kb.goal], "to": ["shortcut", 0]})
+            return
         if action in moves:
             focus = (kb.row, kb.goal)
             kb.move(*moves[action])
@@ -2058,6 +2099,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.add_error = "There's nothing to paste."
         if n:
             # Typing on a real keyboard: the field takes focus, so Enter adds.
+            self.add_shortcut = None
             self.kb.focus_field()
             self.add_error = None
 
@@ -3130,10 +3172,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_sup_up(self):
         self.has_library = None  # it may be a different supervisor now
         self.storage = None
+        self.ml_hosts_loaded = False
+        self.ml_hosts_requested = False
+        self.ml_auto_route_browse = False
         self.sup.send(cmd="list")
         self.sup.send(cmd="status")
         self.refresh_library()
         self.sup.send(cmd="profiles")
+        self.refresh_moonlight_hosts()
 
     def on_sup_down(self):
         self.switch = None
@@ -3161,6 +3207,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.ml_discovering = False
         self.ml_apps_loading = False
         self.ml_pending_play = None
+        self.ml_hosts_requested = False
+        self.ml_auto_route_browse = False
+        self.ml_pending_unpin = None
+        self.ml_pending_unpins.clear()
+        self.ml_pending_settings.clear()
+        self.ml_pending_game_preset = None
+        self.ml_pending_quit_remote = None
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -3398,12 +3451,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.has_library = True
         if first:
             self.refresh_details()
+            if not self.ml_hosts_loaded and not self.ml_hosts_requested:
+                self.refresh_moonlight_hosts()
         games = msg.get("games")
         if games is None:
             games = msg.get("library")
         self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
         for g in self.games:
             self.sync_download(g)
+        self.sync_moonlight_pinned_from_library()
         self.place_arrived()
 
     def sync_download(self, rec):
@@ -3822,10 +3878,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = "This is what you typed last time. Clear starts over.", "dim"
         else:
             note, tone = "", "dim"
+        shortcut = -1 if self.add_shortcut is None else self.add_shortcut
+        row = -2 if self.add_shortcut is not None else (-1 if k is None else kb.row)
         return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
                 "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift,
-                "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
-                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone}
+                "row": row, "col": 0 if k is None else k.col,
+                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone,
+                "shortcut": shortcut}
 
     @staticmethod
     def player(slot):
@@ -3923,11 +3982,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "ml_reconnect":
             c = self.confirm
             host_name = c.get("host_name") or "your PC"
-            body = ("Your PC couldn't be reached. Make sure it's awake and on the same network."
-                    if c.get("reason") == "host_unreachable"
-                    else "The stream connection dropped. Your game may still be running on your PC.")
+            if c.get("rejected") or c.get("reason") in ("host_unreachable", "moonlight_offline"):
+                return {"kind": "confirm", "title": safe(f"Couldn't reach {host_name}", 300),
+                        "body": "Make sure your PC is awake, on the same network, and running Sunshine.",
+                        "yes": "Try again", "no": "Back to Library"}
             return {"kind": "confirm", "title": safe(f"Lost connection to {host_name}", 300),
-                    "body": body, "yes": "Reconnect", "no": "Back to Library"}
+                    "body": "The stream connection dropped. Your game may still be running on your PC.",
+                    "yes": "Reconnect", "no": "Back to Library"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "delete_profile":
             name = self.confirm["name"]
             return {"kind": "confirm", "title": safe(f"Delete {name} and {name}'s saves?", 300),
@@ -4091,6 +4152,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "all":
             items = self.all_items()
             return self.tile_hints(items[self.all_index()][0], [("B", "Back")]) if items else [("B", "Back")]
+        if self.screen == "add" and self.add_shortcut is not None:
+            return [("B", "Cancel"), ("A", "Select")]
         if self.screen == "game":
             return HINTS["game"] if self.page_actions() else HINTS["game_none"]
         if self.screen == "order" and self.order and self.order_all_pressed():
@@ -4099,9 +4162,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def tile_hints(self, key, back):
         """Options when the tile has a menu, then B (on All games), then
-        what A does, rightmost."""
+        Stream from PC (when Moonlight is available), then what A does, rightmost."""
         options = [("Start", "Options")] if key[0] in ("game", "cart") and self.option_items(key) else []
-        return options + back + [("A", self.a_does(key))]
+        stream = [("X", "Stream from PC")] if self.has_library and self.ml_hosts_loaded else []
+        return options + back + stream + [("A", self.a_does(key))]
 
     # ── the screen dimming and going off (milestone 016) ──
     def screen_setting(self):

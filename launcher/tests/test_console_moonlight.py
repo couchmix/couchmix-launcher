@@ -2,8 +2,14 @@
 
 import json
 import os
+import queue
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LAUNCHER not in sys.path:
@@ -175,12 +181,13 @@ class ConsoleMoonlightTests(unittest.TestCase):
         self.assertEqual([r["label"] for r in pv["rows"]], ["Living Room PC", "Enter IP manually", "Scan again"])
         self.assertGreaterEqual(pv["qr"]["size"], 21)
 
-        # Select discovered PC -> starts PIN pairing
+        # Select discovered PC -> starts PIN pairing using http_port (NEVER HTTPS port 47984!)
         sup.sent.clear()
         c.press("confirm", "pad0")
         start = sup.last("moonlight_pair_start")
         self.assertEqual(start["address"], "192.168.1.50")
-        self.assertEqual(start["port"], 47984)
+        self.assertEqual(start["http_port"], 47989)
+        self.assertNotIn("port", start)
         self.assertEqual(c.moonlight_pair_view()["mode"], "pin")
 
         # Supervisor returns 4-digit PIN and setup_url
@@ -217,7 +224,8 @@ class ConsoleMoonlightTests(unittest.TestCase):
         c.press("confirm", "pad0")  # field is focused after type_text -> submits
         start2 = sup.last("moonlight_pair_start")
         self.assertEqual(start2["address"], "192.168.1.88")
-        self.assertEqual(start2["port"], 47989)
+        self.assertEqual(start2["http_port"], 47989)
+        self.assertNotIn("port", start2)
         self.assertEqual(c.moonlight_pair_view()["mode"], "pin")
 
         # Push events: pairing -> paired with steam_app
@@ -245,15 +253,25 @@ class ConsoleMoonlightTests(unittest.TestCase):
         self.assertTrue(c.moonlight_pair_view()["pinnedSteam"])
         self.assertEqual(c.moonlight_pair_view()["buttons"], ["Browse PC apps", "Done"])
 
-        # Failed pairing retry
+        # Failed pairing retry from discovered host preserves http_port (NEVER HTTPS port 47984)
         c.open_moonlight_pair(back_to="home")
-        c.start_moonlight_pair("192.168.1.50")
+        c.on_sup({
+            "reply_to": "moonlight_discover", "ok": True,
+            "hosts": [
+                {"uuid": HOST_2["uuid"], "name": "Office Rig", "address": "192.168.1.77",
+                 "port": 47984, "http_port": 47989, "mac": HOST_2["mac"], "paired": False, "online": True},
+            ],
+        })
+        c.press("confirm", "pad0")
         c.on_sup({"event": "moonlight_pair", "state": "failed", "error": "Wrong PIN", "reason": "bad_pin"})
         self.assertEqual(c.moonlight_pair_view()["mode"], "failed")
         self.assertEqual(c.moonlight_pair_view()["error"], "Wrong PIN")
         sup.sent.clear()
         c.press("confirm", "pad0")  # Try again
-        self.assertEqual(sup.last("moonlight_pair_start")["address"], "192.168.1.50")
+        retry = sup.last("moonlight_pair_start")
+        self.assertEqual(retry["address"], "192.168.1.77")
+        self.assertEqual(retry["http_port"], 47989)
+        self.assertNotIn("port", retry)
 
     # ── 3. Browse apps, multi-PC switcher, Pin/Unpin, Refresh, Play Now, Resume highlight ──
     def test_browse_multi_pc_pin_unpin_refresh_play_and_resume_highlight(self):
@@ -287,16 +305,17 @@ class ConsoleMoonlightTests(unittest.TestCase):
         c.press("y", "pad0")
         self.assertEqual(sup.last("moonlight_apps"), {"cmd": "moonlight_apps", "host_uuid": HOST_1["uuid"], "force": True})
 
-        # Unpin focused Steam Big Picture with X
+        # Unpin focused Steam Big Picture with X (works even with minimal supervisor reply!)
         sup.sent.clear()
         c.press("x", "pad0")
         unpin = sup.last("moonlight_unpin_app")
         self.assertEqual(unpin["host_uuid"], HOST_1["uuid"])
         self.assertEqual(unpin["app_id"], 881448767)
         self.assertEqual(unpin["game_id"], "ml_steam")
-        c.on_sup({"reply_to": "moonlight_unpin_app", "ok": True, "host_uuid": HOST_1["uuid"],
-                  "app_id": 881448767, "game_id": "ml_steam"})
+        c.on_sup({"reply_to": "moonlight_unpin_app", "ok": True, "save_kept": False})
         self.assertFalse(c.moonlight_browse_view()["apps"][0]["pinned"])
+        self.assertEqual(c.moonlight_browse_view()["apps"][0]["badge"], "")
+        self.assertIsNone(c.game_rec("ml_steam"))
 
         # Move to Hades (unpinned, running) -> hints show Resume & Pin
         c.press("right", "pad0")
@@ -604,6 +623,395 @@ class ConsoleMoonlightTests(unittest.TestCase):
         for view in (c.settings_view, c.moonlight_pair_view, c.moonlight_browse_view,
                      c.page_view, c.page_status_view, c.launch_view, c.dialog_view, c.options_view):
             json.dumps(view())
+
+    # ── 9. Settings rollback on rejection & per-game reply without game_id ──
+    def test_settings_720p60_and_rollback_on_rejection(self):
+        rec = make_ml_game("ml_steam", "Steam Big Picture", HOST_1, 881448767)
+        c, sup, _ = self.make_console(games=[rec], hosts=[HOST_1])
+        c.open_settings("moonlight")
+        c.on_sup({
+            "reply_to": "moonlight_settings_get", "ok": True,
+            "settings": {"preset": "1080p60", "resolution": "1920x1080", "fps": 60,
+                         "bitrate_kbps": 20000, "codec": "auto", "audio_config": "stereo",
+                         "wol_enabled": True, "stats_overlay": False},
+            "effective": {"resolution": "1920x1080", "fps": 60, "codec": "hevc", "bitrate_kbps": 20000},
+        })
+        # Optimistically choose 720p60, then supervisor rejects it -> rolls back!
+        sup.sent.clear()
+        c.moonlight_picker_choose({"kind": "ml_preset"}, "720p60")
+        self.assertEqual(c.ml_settings["preset"], "720p60")
+        self.assertEqual(sup.last("moonlight_settings_set")["settings"]["preset"], "720p60")
+        c.on_sup({"reply_to": "moonlight_settings_set", "ok": False, "error": "bad_settings",
+                  "detail": "Preset not supported."})
+        self.assertEqual(c.ml_settings["preset"], "1080p60")
+        self.assertEqual(c.ml_settings["resolution"], "1920x1080")
+        self.assertEqual(c.ml_settings["bitrate_kbps"], 20000)
+        self.assertIsNotNone(sup.last("moonlight_settings_get"))
+        self.assertEqual(c.toasts_said[-1], "Preset not supported.")
+
+        # Per-game override: reply without game_id still updates game override without clobbering ml_effective
+        c.open_game("ml_steam")
+        sup.sent.clear()
+        c.moonlight_picker_choose({"kind": "ml_game_preset", "game_id": "ml_steam"}, "4k60")
+        c.on_sup({
+            "reply_to": "moonlight_settings_set", "ok": True,
+            "settings": dict(c.ml_settings),
+            "effective": {"resolution": "3840x2160", "fps": 60, "codec": "hevc", "bitrate_kbps": 45000},
+            "game_override": {"preset": "4k60", "resolution": "3840x2160", "fps": 60, "bitrate_kbps": 45000},
+        })
+        self.assertEqual(c.ml_game_overrides["ml_steam"]["preset"], "4k60")
+        self.assertEqual(c.ml_effective["resolution"], "1920x1080", "global effective must not be clobbered")
+
+        # Per-game override rejected -> reverts cleanly back to 4k60
+        c.moonlight_picker_choose({"kind": "ml_game_preset", "game_id": "ml_steam"}, "1440p60")
+        self.assertEqual(c.ml_game_overrides["ml_steam"]["preset"], "1440p60")
+        c.on_sup({"reply_to": "moonlight_settings_set", "ok": False, "error": "bad_settings"})
+        self.assertEqual(c.ml_game_overrides["ml_steam"]["preset"], "4k60")
+
+    # ── 10. Friendly rejection & unreachable reconnect dialog ──
+    def test_friendly_rejection_and_unreachable_reconnect_dialog(self):
+        rec = make_ml_game("ml_steam", "Steam Big Picture", HOST_1, 881448767)
+        c, sup, _ = self.make_console(games=[rec], hosts=[HOST_1])
+        c.press("confirm", "pad0")
+        c.send_launch("frame")
+        c.on_sup({"event": "rejected", "game": "ml_steam", "reason": "host_unreachable"})
+
+        # Opens friendly "Couldn't reach <PC>" dialog with Try again / Back to Library (no raw reason toast!)
+        self.assertEqual(c.toasts_said, [])
+        dv = c.dialog_view()
+        self.assertEqual(dv["title"], "Couldn't reach Living Room PC")
+        self.assertEqual(dv["yes"], "Try again")
+        self.assertEqual(dv["no"], "Back to Library")
+        self.assertEqual(dv["focus"], "yes")
+
+        # Try again starts play again
+        c.press("confirm", "pad0")
+        self.assertEqual(c.dialog_view(), {})
+        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "ml_steam"})
+        c.launch_cmd = None
+
+        # host_not_paired and cert_mismatch show friendly toasts, NEVER raw reason codes
+        for reason in ("host_not_paired", "cert_mismatch"):
+            c.on_sup({"event": "rejected", "game": "ml_steam", "reason": reason})
+            self.assertEqual(c.dialog_view(), {})
+            self.assertNotIn(reason, c.toasts_said[-1])
+            self.assertIn("Living Room PC", c.toasts_said[-1])
+
+    # ── 11. open_moonlight auto-routes to Browse & Home/All Games X hint ──
+    def test_open_moonlight_auto_routes_to_browse_and_shows_x_hint(self):
+        sup, inp, bt, sys_sock = FakeSock(), FakeSock(), FakeSock(), FakeSock()
+        clock = FakeClock()
+        c = Console(sup, inp, bt, lambda *a, **kw: None, clock.timer, clock=clock, system=sys_sock)
+        c.on_sup_up()
+        self.assertIn("moonlight_hosts", sup.cmds())
+        c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c.on_sup({"reply_to": "library", "ok": True, "games": []})
+        c.on_sup({"reply_to": "profiles", "ok": True, "active": "default",
+                  "profiles": [{"id": "default", "name": "Chris", "avatar": 0}]})
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
+        self.assertFalse(c.ml_hosts_loaded)
+
+        # Pressed before hosts finish loading -> opens pair, marks auto-route
+        c.open_moonlight(back_to="home")
+        self.assertEqual(c.screen, "moonlight_pair")
+        self.assertTrue(c.ml_auto_route_browse)
+
+        # Hosts arrive with a paired PC -> auto-routes to moonlight_browse!
+        c.on_sup({"reply_to": "moonlight_hosts", "ok": True, "hosts": [dict(HOST_1)]})
+        self.assertEqual(c.screen, "moonlight_browse")
+        self.assertEqual(c.ml_browse_from, "home")
+        self.assertFalse(c.ml_auto_route_browse)
+
+        # Back to Home & All Games: X Stream from PC hint is visible once Moonlight hosts loaded
+        c.press("back", "pad0")
+        self.assertEqual(c.screen, "home")
+        self.assertIn(("X", "Stream from PC"), c.hints())
+        c.open_all()
+        self.assertIn(("X", "Stream from PC"), c.hints())
+
+    # ── 12. Game Page Quit PC Game when running remotely after Disconnect ──
+    def test_game_page_quit_pc_game_when_running_remotely(self):
+        rec = make_ml_game("ml_steam", "Steam Big Picture", HOST_1, 881448767)
+        running_host = dict(HOST_1, online=True, status="online", current_game=881448767)
+        c, sup, _ = self.make_console(games=[rec], hosts=[running_host])
+        c.open_game("ml_steam")
+        actions = [a[0] for a in c.page_actions()]
+        self.assertEqual(actions[0], "Play on Living Room PC")
+        self.assertEqual(actions[1], "Quit PC Game")
+
+        # Confirm Quit PC Game -> sends moonlight_quit_remote WITHOUT close_stream
+        sup.sent.clear()
+        c.press("down", "pad0")
+        c.press("confirm", "pad0")
+        req = sup.last("moonlight_quit_remote")
+        self.assertEqual(req, {"cmd": "moonlight_quit_remote", "host_uuid": HOST_1["uuid"]})
+        self.assertNotIn("close_stream", req)
+        self.assertFalse(c.closing)
+
+        # Reply clears current_game, removes Quit PC Game, and refreshes hosts
+        sup.sent.clear()
+        c.on_sup({"reply_to": "moonlight_quit_remote", "ok": True, "cancelled": True, "closed_stream": False})
+        self.assertNotIn("Quit PC Game", [a[0] for a in c.page_actions()])
+        self.assertIsNotNone(sup.last("moonlight_hosts"))
+
+    # ── 13. AddGame shortcut bar activates Browse itch.io & Stream from PC ──
+    def test_add_game_shortcut_bar_reaches_itch_and_moonlight(self):
+        c, sup, _ = self.make_console(hosts=[HOST_1])
+        c.open_all()
+        c.open_add()
+        self.assertEqual(c.kb_view()["row"], 0)
+        self.assertEqual(c.kb_view()["shortcut"], -1)
+
+        # Up to field, then Up again to shortcut bar (Browse itch.io)
+        c.press("up", "pad0")
+        self.assertEqual(c.kb_view()["row"], -1)
+        self.assertEqual(c.kb_view()["shortcut"], -1)
+        c.press("up", "pad0")
+        self.assertEqual(c.kb_view()["row"], -2)
+        self.assertEqual(c.kb_view()["shortcut"], 0)
+        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
+
+        # Confirm on Browse itch.io opens itch screen and B returns to AddGame
+        c.press("confirm", "pad0")
+        self.assertEqual(c.screen, "itch")
+        c.press("back", "pad0")
+        self.assertEqual(c.screen, "add")
+        self.assertEqual(c.kb_view()["shortcut"], 0)
+
+        # Right moves to Stream from PC -> Confirm opens MoonlightBrowse, B returns to AddGame
+        c.press("right", "pad0")
+        self.assertEqual(c.kb_view()["shortcut"], 1)
+        c.press("confirm", "pad0")
+        self.assertEqual(c.screen, "moonlight_browse")
+        c.press("back", "pad0")
+        self.assertEqual(c.screen, "add")
+
+        # Down returns to field, Down again returns to OSK row 0
+        c.press("down", "pad0")
+        self.assertEqual(c.kb_view()["row"], -1)
+        self.assertEqual(c.kb_view()["shortcut"], -1)
+        c.press("down", "pad0")
+        self.assertEqual(c.kb_view()["row"], 0)
+
+
+class _SupervisorAdapterSock:
+    """In-process socket adapter wiring Console directly to a real Supervisor."""
+
+    def __init__(self, sup, *, on_broadcast=None):
+        self.sup = sup
+        self.up = True
+        self.sent = []
+        self._outbox = queue.Queue()
+        self._inbox = queue.Queue()
+        self._on_broadcast_hook = on_broadcast
+        self._orig_broadcast = sup.broadcast
+        sup.broadcast = self._handle_broadcast
+
+    def _handle_broadcast(self, msg, droppable=False):
+        if self._on_broadcast_hook:
+            self._on_broadcast_hook(msg)
+        self._inbox.put(dict(msg))
+        return self._orig_broadcast(msg, droppable)
+
+    def send(self, **msg):
+        if not self.up:
+            return False
+        self.sent.append(dict(msg))
+        self._outbox.put(dict(msg))
+        return True
+
+    def last(self, cmd=None):
+        items = [m for m in self.sent if cmd is None or m.get("cmd") == cmd]
+        return items[-1] if items else None
+
+    def drain(self, console):
+        progressed = False
+        while True:
+            did_any = False
+            while not self._outbox.empty():
+                msg = self._outbox.get_nowait()
+                cmd = msg.get("cmd")
+                res = self.sup.handle(None, msg)
+                if isinstance(res, dict):
+                    self._inbox.put({**res, "reply_to": cmd})
+                did_any = True
+                progressed = True
+            while not self._inbox.empty():
+                ev = self._inbox.get_nowait()
+                console.on_sup(ev)
+                did_any = True
+                progressed = True
+            if not did_any:
+                break
+        return progressed
+
+    def pump_until(self, console, pred, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.drain(console)
+            if pred():
+                return True
+            time.sleep(0.02)
+        self.drain(console)
+        return bool(pred())
+
+
+class ConsoleMoonlightEndToEndTests(unittest.TestCase):
+    """End-to-end controller tests wiring real Console -> real Supervisor -> FakeSunshineServer."""
+
+    def setUp(self):
+        repo_root = os.path.dirname(LAUNCHER)
+        console_dir = os.path.join(repo_root, "console")
+        console_tests = os.path.join(console_dir, "tests")
+        for p in (console_dir, console_tests):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        import test_moonlight as tm
+
+        self.tmp = tempfile.mkdtemp(prefix="cm-launcher-ml-e2e-")
+        self.sunshine = tm.FakeSunshineServer(self.tmp)
+        self.sup = tm._make_supervisor(self.tmp)
+
+    def tearDown(self):
+        try:
+            self.sup.library.writer.flush()
+        except Exception:
+            pass
+        try:
+            self.sup.events.close()
+        except Exception:
+            pass
+        self.sunshine.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_full_controller_flow_with_real_supervisor_and_fake_sunshine(self):
+        def on_bcast(msg):
+            if msg.get("event") == "moonlight_pair" and msg.get("state") == "pin" and msg.get("pin"):
+                self.sunshine.expected_pin = msg["pin"]
+                self.sunshine.pin_ready_event.set()
+
+        sup_sock = _SupervisorAdapterSock(self.sup, on_broadcast=on_bcast)
+        inp, bt, sys_sock = FakeSock(), FakeSock(), FakeSock()
+        clock = FakeClock()
+        c = Console(sup_sock, inp, bt, lambda *a, **kw: None, clock.timer, clock=clock, system=sys_sock)
+        c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
+        c.on_sup_up()
+        sup_sock.drain(c)
+        self.assertTrue(c.ml_hosts_loaded)
+        self.assertIn(("X", "Stream from PC"), c.hints())
+
+        # 1. Discover fake Sunshine PC -> pair via discovered row (proves http_port works end-to-end!) -> pin Steam
+        escaped_name = self.sunshine.hostname.replace(" ", r"\032")
+        fake_avahi = (
+            f"=;eth0;IPv4;{escaped_name};_nvstream._tcp;local;"
+            f"gaming.local;127.0.0.1;{self.sunshine.http_port};\n"
+        )
+        real_run = subprocess.run
+
+        def selective_run(cmd, *a, **kw):
+            if cmd and cmd[0] == "avahi-browse":
+                return subprocess.CompletedProcess(cmd, 0, stdout=fake_avahi, stderr="")
+            return real_run(cmd, *a, **kw)
+
+        with patch("subprocess.run", side_effect=selective_run):
+            c.press("x", "pad0")  # Home -> Stream from PC (no paired hosts -> MoonlightPair)
+            sup_sock.drain(c)
+
+        self.assertEqual(c.screen, "moonlight_pair")
+        pv = c.moonlight_pair_view()
+        self.assertEqual(pv["rows"][0]["label"], self.sunshine.hostname)
+        self.assertEqual(c.ml_discovered[0]["port"], self.sunshine.https_port)
+        self.assertEqual(c.ml_discovered[0]["http_port"], self.sunshine.http_port)
+
+        sup_sock.sent.clear()
+        c.press("confirm", "pad0")  # Pair discovered host
+        start_req = sup_sock.last("moonlight_pair_start")
+        self.assertEqual(start_req["address"], "127.0.0.1")
+        self.assertEqual(start_req["http_port"], self.sunshine.http_port)
+        self.assertNotIn("port", start_req)
+
+        self.assertTrue(sup_sock.pump_until(c, lambda: c.moonlight_pair_view().get("mode") == "paired", timeout=10.0))
+        self.assertEqual(c.moonlight_pair_view()["buttons"][0], "Pin Steam Big Picture to Home")
+
+        # One-press pin Steam Big Picture
+        c.press("confirm", "pad0")
+        sup_sock.drain(c)
+        steam_games = [g for g in c.games if g.get("name") == "Steam Big Picture"]
+        self.assertEqual(len(steam_games), 1)
+        steam_gid = steam_games[0]["id"]
+
+        # 2. Browse -> unpin (proving real supervisor reply clears Pinned badge!) -> re-pin
+        c.press("confirm", "pad0")  # "Browse PC apps"
+        sup_sock.drain(c)
+        self.assertEqual(c.screen, "moonlight_browse")
+        bv = c.moonlight_browse_view()
+        self.assertEqual(bv["apps"][0]["name"], "Steam Big Picture")
+        self.assertTrue(bv["apps"][0]["pinned"])
+        self.assertEqual(bv["apps"][0]["badge"], "Pinned")
+
+        c.press("x", "pad0")  # Unpin
+        sup_sock.drain(c)
+        bv_after = c.moonlight_browse_view()
+        self.assertFalse(bv_after["apps"][0]["pinned"])
+        self.assertEqual(bv_after["apps"][0]["badge"], "")
+        self.assertIsNone(c.game_rec(steam_gid))
+
+        c.press("x", "pad0")  # Re-pin
+        sup_sock.drain(c)
+        self.assertTrue(c.moonlight_browse_view()["apps"][0]["pinned"])
+        self.assertIsNotNone(c.game_rec(steam_gid))
+
+        # 3. Settings > PC Streaming -> select 720p60 and 4k60 + verify rollback on rejected setting
+        c.open_settings("moonlight")
+        sup_sock.drain(c)
+        c.press("confirm", "pad0")  # Enter PC Streaming pane
+        c.press("down", "pad0")     # Living Room PC
+        c.press("down", "pad0")     # Quality preset
+        c.press("confirm", "pad0")  # Open Quality preset picker (focused on Auto)
+        for _ in range(4):
+            c.press("down", "pad0")  # 1080p60 -> 1440p60 -> 4k60 -> 720p60
+        c.press("confirm", "pad0")
+        sup_sock.drain(c)
+        self.assertEqual(c.ml_settings["preset"], "720p60")
+        self.assertEqual(self.sup.library.moonlight_store.load_settings()["preset"], "720p60")
+
+        c.press("confirm", "pad0")  # Open Quality preset picker (focused on 720p60)
+        c.press("up", "pad0")       # 4k60
+        c.press("confirm", "pad0")
+        sup_sock.drain(c)
+        self.assertEqual(c.ml_settings["preset"], "4k60")
+        self.assertEqual(self.sup.library.moonlight_store.load_settings()["preset"], "4k60")
+
+        # Rejected setting rolls back cleanly to 4k60
+        c.moonlight_picker_choose({"kind": "ml_preset"}, "invalid_999p")
+        sup_sock.drain(c)
+        self.assertEqual(c.ml_settings["preset"], "4k60")
+        self.assertEqual(self.sup.library.moonlight_store.load_settings()["preset"], "4k60")
+
+        # 4. Game Page -> Quit PC Game when current_game == app_id (proves /cancel reaches FakeSunshineServer!)
+        self.sunshine.current_game = 881448767
+        c.open_game(steam_gid)
+        sup_sock.drain(c)
+        actions = [a[0] for a in c.page_actions()]
+        self.assertEqual(actions[:2], ["Play on Living Room PC", "Quit PC Game"])
+        c.press("down", "pad0")
+        c.press("confirm", "pad0")
+        sup_sock.drain(c)
+        self.assertEqual(self.sunshine.cancelled_sessions, 1)
+        self.assertEqual(self.sunshine.current_game, 0)
+        self.assertNotIn("Quit PC Game", [a[0] for a in c.page_actions()])
+
+        # 5. Add Game shortcut bar -> Stream from PC reaches Moonlight Browse!
+        c.open_all()
+        c.open_add()
+        c.press("up", "pad0")       # Address field
+        c.press("up", "pad0")       # Shortcut bar: Browse itch.io
+        c.press("right", "pad0")    # Shortcut bar: Stream from PC
+        c.press("confirm", "pad0")
+        sup_sock.drain(c)
+        self.assertEqual(c.screen, "moonlight_browse")
+        c.press("back", "pad0")
+        self.assertEqual(c.screen, "add")
 
 
 if __name__ == "__main__":
