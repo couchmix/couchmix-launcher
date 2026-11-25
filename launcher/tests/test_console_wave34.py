@@ -122,13 +122,26 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertEqual([a["label"] for a in av["actions"]],
                          ["Discover Catalogs", "Drop from Phone / PC", "Browse itch.io"])
         self.assertEqual([a["label"] for a in av["extra_actions"]],
-                         ["GOG.com", "Streaming"])
+                         ["Streaming"])
+        all_glyphs = [a["glyph"] for a in av["actions"] + av["extra_actions"]]
+        for bogus in ("LT", "L2", "ZL"):
+            self.assertNotIn(bogus, all_glyphs)
+        self.assertIn(av["actions"][0]["glyph"], ("View", "Create", "−", "Select"))
 
-        # LT opens GogBrowse, B returns to AllGames
+        # Bogus LT does nothing on AllGames
         c.press("lt", "pad")
+        self.assertEqual(c.screen, "all")
+
+        # Select opens CatalogBrowse, X inside CatalogBrowse opens GogBrowse, B returns cleanly
+        c.press("select", "pad")
+        self.assertEqual(c.screen, "catalog")
+        sup.sent.clear()
+        c.press("x", "pad")
         self.assertEqual(c.screen, "gog")
         self.assertIsNotNone(sup.last("gog_status"))
         self.assertIsNotNone(sup.last("gog_library"))
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "catalog")
         c.press("back", "pad")
         self.assertEqual(c.screen, "all")
 
@@ -139,6 +152,50 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertIsNotNone(sup.last("streaming_status"))
         c.press("back", "pad")
         self.assertEqual(c.screen, "all")
+
+    def test_achievement_toast_deferred_while_game_in_front(self):
+        gid = "ps1_crash_0001"
+        rec = {
+            "id": gid, "name": "Crash Bandicoot", "state": "installed",
+            "runtime": "couchmix-libretro", "adapter": "libretro-ps1",
+        }
+        c, _, clock = self.make_console(games=[rec])
+
+        # Game is running in front -> look() == "clear"
+        c.on_sup({"event": "state", "state": "running", "game": gid})
+        self.assertEqual(c.look(), "clear")
+
+        c.on_sup({
+            "event": "achievement_unlocked", "profile": "default", "game_id": gid,
+            "achievement": {"id": 201, "title": "First Unlock", "description": "While in game.", "points": 10},
+        })
+        c.on_sup({
+            "event": "achievement_unlocked", "profile": "default", "game_id": gid,
+            "achievement": {"id": 202, "title": "Second Unlock", "description": "Also in game.", "points": 25},
+        })
+
+        # Deferred while running: nothing shown, timer NOT started
+        self.assertEqual(c.achievement_toast_view(), {})
+        self.assertIsNone(c.ach_toast)
+        self.assertEqual(len(c.ach_toast_queue), 2)
+        clock.advance(30.0)
+        self.assertEqual(c.achievement_toast_view(), {})
+        self.assertEqual(len(c.ach_toast_queue), 2)
+
+        # Opening Home menu (state -> paused, look -> content) flushes the first toast with a fresh 5s timer
+        c.on_sup({"event": "state", "state": "paused", "game": gid})
+        self.assertEqual(c.look(), "content")
+        tv1 = c.achievement_toast_view()
+        self.assertTrue(tv1["visible"])
+        self.assertEqual(tv1["title"], "First Unlock")
+
+        clock.advance(wave34_ui.ACHIEVEMENT_TOAST_S + 0.1)
+        tv2 = c.achievement_toast_view()
+        self.assertTrue(tv2["visible"])
+        self.assertEqual(tv2["title"], "Second Unlock")
+
+        clock.advance(wave34_ui.ACHIEVEMENT_TOAST_S + 0.1)
+        self.assertEqual(c.achievement_toast_view(), {})
 
     def test_retroachievements_toast_queue_dismissal_and_gamepage_progress(self):
         gid = "ps1_crash_0001"
@@ -374,9 +431,13 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertTrue(cpv["psn_focused"])
         self.assertIn("PSN Account ID", cpv["error"])
 
-        # Enter Base64 PSN Account ID, switch back to Pair button, and submit
+        # Enter Base64 PSN Account ID, return to Pair button via D-pad down, and submit
         self.assertTrue(c.type_consolepair("YWJjZGVmMTI="))
-        c.press("y", "pad")
+        c.press("down", "pad")  # row 0 on PIN keypad
+        c.press("down", "pad")  # row 1
+        c.press("down", "pad")  # row 2
+        c.press("down", "pad")  # row 3
+        c.press("down", "pad")  # row 4 = Pair console button
         cpv = c.consolepair_view()
         self.assertEqual(cpv["edit_field"], "pin")
         self.assertEqual(cpv["psn_account_id"], "YWJjZGVmMTI=")
@@ -426,7 +487,7 @@ class ConsoleWave34Tests(unittest.TestCase):
         c.on_sup({"reply_to": "chiaki_unpair", "ok": True, "host_id": "ps5-living"})
         self.assertEqual([r["kind"] for r in c.streaming_view()["ps_rows"] if r["kind"] == "console"], [])
 
-    def test_streaming_hub_cloud_tabs_qr_auth_preview_and_pin(self):
+    def test_streaming_hub_cloud_tabs_honest_session_clear_and_pin(self):
         c, sup, _ = self.make_console()
         c.open_streaming_browse(back_to="all")
 
@@ -435,24 +496,10 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertEqual(c.streaming_view()["tab"], "xcloud")
         self.assertEqual(sup.last("cloud_catalog"), {"cmd": "cloud_catalog", "provider": "xcloud", "force": False})
 
-        # Unlinked with empty catalog -> Confirm starts cloud_auth_start
-        c.on_sup({"reply_to": "cloud_catalog", "ok": True, "provider": "xcloud", "linked": False, "games": []})
-        sup.sent.clear()
-        c.press("confirm", "pad")
-        self.assertEqual(sup.last("cloud_auth_start"), {"cmd": "cloud_auth_start", "provider": "xcloud"})
+        # Honest status: no fake QR auth modal; unauthenticated shows "Sign in on first launch"
         c.on_sup({
-            "reply_to": "cloud_auth_start", "ok": True, "provider": "xcloud",
-            "auth": {"state": "pending", "user_code": "XBOX-4242", "url": "https://microsoft.com/link?code=XBOX-4242"},
-        })
-        sv = c.streaming_view()
-        self.assertEqual(sv["auth"]["state"], "pending")
-        self.assertGreaterEqual(sv["auth"]["qr"]["size"], 21)
-
-        # Auth completes -> refreshes xcloud catalog
-        c.on_sup({"event": "cloud_auth", "provider": "xcloud", "state": "authorized", "username": "Chief117"})
-        self.assertTrue(c.cloud_accts["xcloud"]["linked"])
-        c.on_sup({
-            "reply_to": "cloud_catalog", "ok": True, "provider": "xcloud", "linked": True,
+            "reply_to": "cloud_catalog", "ok": True, "provider": "xcloud",
+            "linked": False, "signed_in": False,
             "games": [{
                 "id": "xc_halo_01", "game_id": "halo-infinite", "title": "Halo Infinite",
                 "creator": "343 Industries", "description": "Master Chief returns.",
@@ -461,8 +508,18 @@ class ConsoleWave34Tests(unittest.TestCase):
             }],
         })
         sv = c.streaming_view()
+        self.assertNotIn("auth", sv)
+        self.assertFalse(sv["signed_in"])
+        self.assertEqual(sv["session_status"], "Sign in on first launch")
+        self.assertFalse(sv["can_clear_session"])
         self.assertEqual(sv["games"][0]["badge"], "xCloud")
         json.dumps(sv)
+
+        # Pressing Y when not signed in does not send cloud_sign_out or cloud_auth_start
+        sup.sent.clear()
+        c.press("y", "pad")
+        self.assertIsNone(sup.last("cloud_auth_start"))
+        self.assertIsNone(sup.last("cloud_sign_out"))
 
         # Confirm on Halo Infinite -> GamePage cloud_preview -> Pin to Home -> cloud_pin
         c.press("confirm", "pad")
@@ -480,9 +537,29 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertIsNone(c.cloud_preview)
         self.assertIn("Pinned Halo Infinite", c.toasts_said[-1])
 
-        # Switch to GeForce NOW tab
+        # Back to StreamingBrowse: once browser profile exists (signed_in/profile_exists),
+        # status says "Signed in" and Y clears the cloud session via cloud_sign_out
         c.press("back", "pad")
         self.assertEqual(c.screen, "streaming")
+        c.on_sup({
+            "reply_to": "streaming_status", "ok": True, "consoles": [],
+            "cloud_accounts": {"xcloud": {"profile_exists": True, "username": "Chief117"}, "gfn": {"profile_exists": False}},
+        })
+        sv_signed = c.streaming_view()
+        self.assertTrue(sv_signed["signed_in"])
+        self.assertEqual(sv_signed["session_status"], "Signed in")
+        self.assertTrue(sv_signed["can_clear_session"])
+        self.assertIn(("Y", "Clear Cloud Session"), c.hints())
+
+        sup.sent.clear()
+        c.press("y", "pad")
+        self.assertEqual(sup.last("cloud_sign_out"), {"cmd": "cloud_sign_out", "provider": "xcloud"})
+        c.on_sup({"reply_to": "cloud_sign_out", "ok": True, "provider": "xcloud"})
+        sv_cleared = c.streaming_view()
+        self.assertFalse(sv_cleared["signed_in"])
+        self.assertEqual(sv_cleared["session_status"], "Sign in on first launch")
+
+        # Switch to GeForce NOW tab
         c.press("rb", "pad")
         self.assertEqual(c.streaming_view()["tab"], "gfn")
         self.assertEqual(sup.last("cloud_catalog")["provider"], "gfn")
@@ -563,6 +640,22 @@ class ConsoleWave34Tests(unittest.TestCase):
         c.on_sup({"reply_to": "ra_sign_out", "ok": True, "linked": False})
         self.assertFalse(c.ra_acct["linked"])
 
+        # Clicking unlinked RetroAchievements opens LanDrop in retroachievements auth_mode (no fake setup helper toast!)
+        sup.sent.clear()
+        prev_toasts = len(c.toasts_said)
+        c.press("confirm", "pad")
+        self.assertEqual(c.screen, "landrop")
+        self.assertEqual(
+            sup.last("lan_drop_start"),
+            {"cmd": "lan_drop_start", "target_game_id": None, "auth_mode": "retroachievements"},
+        )
+        self.assertEqual(c.landrop_view()["auth_mode"], "retroachievements")
+        self.assertEqual(len(c.toasts_said), prev_toasts)
+        # Back returns to ProfileMenu > Linked accounts at row 1
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "home")
+        self.assertEqual(c.pmenu_view()["linkedRow"], 1)
+
         # Row 2 = GOG.com -> unlink confirm -> gog_sign_out
         c.press("down", "pad")
         self.assertEqual(c.pmenu_view()["linkedRow"], 2)
@@ -620,20 +713,8 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertEqual(c.gog_view()["auth"]["state"], "idle")
         self.assertEqual(sup.last("gog_library"), {"cmd": "gog_library", "force": True})
 
-        # Cloud auth completion with state="linked" (xcloud and gfn)
+        # Cloud auth broadcast updates signed_in status and refreshes catalog
         c.open_streaming_browse(back_to="all", tab="xcloud")
-        c.start_cloud_auth("xcloud")
-        c.on_sup({
-            "event": "cloud_auth",
-            "state": "pending",
-            "profile": "default",
-            "provider": "xcloud",
-            "qr_url": "https://www.xbox.com/play?code=XC-1234",
-            "verification_uri": "https://www.xbox.com/play",
-            "user_code": "XC-1234",
-        })
-        self.assertEqual(c.streaming_view()["auth"]["state"], "pending")
-
         sup.sent.clear()
         c.on_sup({
             "event": "cloud_auth",
@@ -643,15 +724,16 @@ class ConsoleWave34Tests(unittest.TestCase):
             "username": "spartan117",
         })
         self.assertTrue(c.cloud_accts["xcloud"]["linked"])
+        self.assertTrue(c.streaming_view()["signed_in"])
         self.assertEqual(c.cloud_accts["xcloud"]["username"], "spartan117")
-        self.assertEqual(c.streaming_view()["auth"]["state"], "idle")
         self.assertEqual(
             sup.last("cloud_catalog"),
             {"cmd": "cloud_catalog", "provider": "xcloud", "force": True},
         )
 
-    def test_gog_and_cloud_qr_url_fields_and_partial_merge(self):
-        """Regression #6: GOG reads auth_url and preserves URLs across partial merges; Cloud reads qr_url."""
+    def test_gog_companion_qr_url_partial_merge_and_osk_fallback(self):
+        """GOG prefers LAN companion_url / verification_uri_complete, preserves URLs across partial merges,
+        and supports on-console OSK code entry fallback."""
         c, sup, _ = self.make_console()
 
         # GOG: broadcast with only auth_url renders valid QR
@@ -668,12 +750,13 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertEqual(gv["auth"]["url"], "https://auth.gog.com/auth?code=ONLYAUTHURL")
         self.assertGreaterEqual(gv["auth"]["qr"]["size"], 21)
 
-        # GOG: reply with verification_uri_complete + user_code is preserved when partial gog_auth event arrives
+        # GOG: LAN companion_url is preferred over verification_uri_complete & auth_url, and preserved on partial events
         c.on_sup({
             "reply_to": "gog_auth_start",
             "ok": True,
             "auth": {
                 "state": "pending",
+                "companion_url": "http://192.168.1.42:49300/drop/gogtoken",
                 "verification_uri_complete": "https://auth.gog.com/device?code=KEEP-1234",
                 "verification_uri": "https://auth.gog.com/device",
                 "user_code": "KEEP-1234",
@@ -686,9 +769,18 @@ class ConsoleWave34Tests(unittest.TestCase):
             "auth_url": "https://auth.gog.com/auth?fallback=1",
         })
         gv2 = c.gog_view()
-        self.assertEqual(gv2["auth"]["url"], "https://auth.gog.com/device?code=KEEP-1234")
+        self.assertEqual(gv2["auth"]["url"], "http://192.168.1.42:49300/drop/gogtoken")
         self.assertEqual(gv2["auth"]["user_code"], "KEEP-1234")
         self.assertGreaterEqual(gv2["auth"]["qr"]["size"], 21)
+
+        # Pressing Y while pending opens the on-console OSK fallback; submitting sends gog_auth_start(code=...)
+        c.press("y", "pad")
+        self.assertTrue(c.gog_view()["code_osk"])
+        c.type_text("GOG_REDIRECT_CODE_123")
+        sup.sent.clear()
+        c.press("start", "pad")
+        self.assertFalse(c.gog_view()["code_osk"])
+        self.assertEqual(sup.last("gog_auth_start"), {"cmd": "gog_auth_start", "code": "GOG_REDIRECT_CODE_123"})
 
         # GOG: top-level auth_url on gog_auth_start reply (without nested auth dict) works
         c.cancel_gog_auth()
@@ -704,52 +796,6 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertEqual(gv3["auth"]["url"], "https://auth.gog.com/top-level")
         self.assertGreaterEqual(gv3["auth"]["qr"]["size"], 21)
 
-        # Cloud: qr_url with pre-filled code is preferred over bare verification_uri
-        c.open_streaming_browse(back_to="all", tab="xcloud")
-        c.start_cloud_auth("xcloud")
-        c.on_sup({
-            "reply_to": "cloud_auth_start",
-            "ok": True,
-            "provider": "xcloud",
-            "auth": {
-                "state": "pending",
-                "verification_uri": "https://www.xbox.com/play",
-                "qr_url": "https://www.xbox.com/play?code=XBOX-7777",
-                "user_code": "XBOX-7777",
-            },
-        })
-        sv = c.streaming_view()
-        self.assertEqual(sv["auth"]["url"], "https://www.xbox.com/play?code=XBOX-7777")
-        self.assertEqual(sv["auth"]["user_code"], "XBOX-7777")
-        self.assertGreaterEqual(sv["auth"]["qr"]["size"], 21)
-
-        # Cloud: partial pending cloud_auth event preserves qr_url and user_code
-        c.on_sup({
-            "event": "cloud_auth",
-            "state": "pending",
-            "profile": "default",
-            "provider": "xcloud",
-        })
-        sv2 = c.streaming_view()
-        self.assertEqual(sv2["auth"]["url"], "https://www.xbox.com/play?code=XBOX-7777")
-        self.assertEqual(sv2["auth"]["user_code"], "XBOX-7777")
-
-        # Cloud: top-level qr_url on cloud_auth_start reply (without nested auth dict) works
-        c.cancel_cloud_auth("xcloud")
-        c.switch_streaming_tab("gfn")
-        c.start_cloud_auth("gfn")
-        c.on_sup({
-            "reply_to": "cloud_auth_start",
-            "ok": True,
-            "provider": "gfn",
-            "verification_uri": "https://play.geforcenow.com/",
-            "qr_url": "https://play.geforcenow.com/?code=GFN-8888",
-            "user_code": "GFN-8888",
-        })
-        sv3 = c.streaming_view()
-        self.assertEqual(sv3["auth"]["url"], "https://play.geforcenow.com/?code=GFN-8888")
-        self.assertGreaterEqual(sv3["auth"]["qr"]["size"], 21)
-
     def test_consolepair_psn_account_id_editing_and_validation(self):
         """Regression #7: ConsolePair exposes PSN Account ID editing, toggles, and inline validation."""
         c, sup, _ = self.make_console()
@@ -763,7 +809,7 @@ class ConsoleWave34Tests(unittest.TestCase):
         cpv = c.consolepair_view()
         self.assertEqual(cpv["edit_field"], "pin")
         self.assertFalse(cpv["psn_focused"])
-        self.assertEqual(cpv["psn_hint"], "Paste or type your Base64 PSN Account ID")
+        self.assertEqual(cpv["psn_hint"], wave34_ui.PSN_ACCOUNT_ID_HINT)
         self.assertEqual(cpv["psn_account_id"], "")
 
         # D-pad up from top keypad row moves focus to PSN Account ID field
@@ -940,8 +986,8 @@ class ConsoleWave34Tests(unittest.TestCase):
         c.caret_home_end(True)
         c.caret_home_end(False)
 
-        # Toggle to PIN field via Y and type PIN digits via type_text + backspace via keyboard
-        c.press("y", "keyboard")
+        # Move to PIN field via Down and type PIN digits via type_text + backspace via keyboard
+        c.press("down", "keyboard")
         self.assertEqual(c.consolepair_view()["edit_field"], "pin")
         c.type_text("12345679")
         self.assertEqual(c.consolepair_view()["pin"], "12345679")
@@ -965,6 +1011,83 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertFalse(c.typing())
         c.consolepair["pairing"] = False
         self.assertTrue(c.typing())
+
+    def test_consolepair_controller_only_osk_manual_ip_psn_and_y_toggle(self):
+        """Controller-only ConsolePair: Y toggles PS5/PS4, LB/RB cycles consoles + Manual IP,
+        Select re-discovers, and A on Host IP or PSN Account ID opens the built-in osk.Keyboard."""
+        from couchmix_launcher import osk
+
+        c, sup, _ = self.make_console()
+        c.ps_discovered = [
+            {"host_name": "Living Room PS5", "host_ip": "192.168.1.50", "host_type": "ps5", "mac": "AA:BB"},
+            {"host_name": "Bedroom PS4", "host_ip": "192.168.1.60", "host_type": "ps4", "mac": "CC:DD"},
+        ]
+        c.open_console_pair(c.ps_discovered[0])
+        self.assertIn(("Y", "PS5/PS4"), c.hints())
+
+        # Y toggles PS5 <-> PS4
+        self.assertEqual(c.consolepair_view()["host_type"], "ps5")
+        c.press("y", "pad")
+        self.assertEqual(c.consolepair_view()["host_type"], "ps4")
+        c.press("y", "pad")
+        self.assertEqual(c.consolepair_view()["host_type"], "ps5")
+
+        # RB cycles through discovered consoles and Manual IP
+        c.press("rb", "pad")
+        self.assertEqual(c.consolepair_view()["host_ip"], "192.168.1.60")
+        self.assertEqual(c.consolepair_view()["host_type"], "ps4")
+        c.press("rb", "pad")
+        self.assertTrue(c.consolepair_view()["manual_host"])
+        self.assertEqual(c.consolepair_view()["host_ip"], "")
+
+        # Select triggers LAN discovery
+        sup.sent.clear()
+        c.press("select", "pad")
+        self.assertEqual(sup.last("chiaki_discover"), {"cmd": "chiaki_discover"})
+
+        # Navigate up twice from keypad row 0 -> PSN ID (row -1) -> Host IP (row -2)
+        c.press("up", "pad")
+        self.assertEqual(c.consolepair_view()["edit_field"], "psn_account_id")
+        c.press("up", "pad")
+        self.assertEqual(c.consolepair_view()["edit_field"], "host_ip")
+
+        # Press A on Host IP -> opens built-in OSK, enter IP purely with controller presses
+        c.press("confirm", "pad")
+        self.assertEqual(c.consolepair_view()["osk_field"], "host_ip")
+        self.assertIsNotNone(c.text_kb())
+        for step in osk.plan("192.168.1.99"):
+            c.press(step, "pad")
+        self.assertEqual(c.consolepair_view()["osk_field"], "")
+        self.assertEqual(c.consolepair_view()["host_ip"], "192.168.1.99")
+
+        # Down to PSN Account ID -> press A -> enter Base64 ID purely with controller presses (incl. Shift)
+        c.press("down", "pad")
+        self.assertEqual(c.consolepair_view()["edit_field"], "psn_account_id")
+        c.press("confirm", "pad")
+        self.assertEqual(c.consolepair_view()["osk_field"], "psn_account_id")
+        for step in osk.plan("Ab12=="):
+            c.press(step, "pad")
+        self.assertEqual(c.consolepair_view()["osk_field"], "")
+        self.assertEqual(c.consolepair_view()["psn_account_id"], "Ab12==")
+
+        # Toggle PS4 -> PS5, navigate down to keypad and enter 8-digit PIN "11111111" with pad
+        c.press("y", "pad")
+        self.assertEqual(c.consolepair_view()["host_type"], "ps5")
+        c.press("down", "pad")
+        for _ in range(8):
+            c.press("confirm", "pad")  # keypad (0,0) = "1"; 8th digit auto-focuses Pair button
+        self.assertTrue(c.consolepair_view()["pair_focused"])
+        self.assertTrue(c.consolepair_view()["pair_ready"])
+
+        # Press A on Pair console -> sends chiaki_pair with controller-entered IP, PSN ID, host_type, PIN
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        pair_cmd = sup.last("chiaki_pair")
+        self.assertIsNotNone(pair_cmd)
+        self.assertEqual(pair_cmd["host_ip"], "192.168.1.99")
+        self.assertEqual(pair_cmd["host_type"], "ps5")
+        self.assertEqual(pair_cmd["psn_account_id"], "Ab12==")
+        self.assertEqual(pair_cmd["pin"], "11111111")
 
 
 if __name__ == "__main__":

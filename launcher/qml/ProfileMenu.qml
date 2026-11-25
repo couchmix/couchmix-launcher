@@ -65,9 +65,14 @@ Fader {
                         focused: pm.info.inside === true && (pm.info.linkedRow || 0) === index && !root.modalOpen
                         fill: focused ? Theme.focusTint : Theme.glassRow
                         Text {
+                            id: linkedAcctLabel
                             textFormat: Text.PlainText
-                            x: 28 * panel.u
+                            anchors.left: parent.left
+                            anchors.leftMargin: 28 * panel.u
+                            anchors.right: linkedAcctDetail.left
+                            anchors.rightMargin: 16 * panel.u
                             anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideRight
                             text: modelData.label || ""
                             color: parent.labelColor
                             font.family: Theme.sans
@@ -75,10 +80,14 @@ Fader {
                             font.pixelSize: 30 * panel.u
                         }
                         Text {
+                            id: linkedAcctDetail
                             textFormat: Text.PlainText
                             anchors.right: parent.right
                             anchors.rightMargin: 28 * panel.u
                             anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth, parent.width * 0.44)
+                            horizontalAlignment: Text.AlignRight
+                            elide: Text.ElideRight
                             text: ((modelData.detail || "") !== "" ? (modelData.detail + "    ") : "") + "›"
                             color: parent.labelColor
                             font.family: Theme.sans

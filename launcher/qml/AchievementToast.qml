@@ -6,8 +6,8 @@ Rectangle {
     id: banner
     property bool shown: true
     readonly property real u: root.u
-    readonly property var data: backend.achievementToast || ({})
-    readonly property bool active: data.visible === true && (data.title || "") !== ""
+    readonly property var info: backend.achievementToast || ({})
+    readonly property bool active: info.visible === true && (info.title || "") !== ""
     property var kept: ({})
     property real slideX: 60 * u
 
@@ -26,7 +26,7 @@ Rectangle {
 
     onActiveChanged: {
         if (active) {
-            kept = data
+            kept = info
             outAnim.stop()
             if (root.frozen) {
                 opacity = 1
@@ -45,9 +45,9 @@ Rectangle {
         }
     }
 
-    onDataChanged: {
+    onInfoChanged: {
         if (active) {
-            kept = data
+            kept = info
         }
     }
 

@@ -2,17 +2,22 @@
 
 Pure logic (no Qt dependency) mixed into Console alongside itch_ui.ItchMixin
 and catalog_ui.CatalogMixin. Covers:
-  - RetroAchievements per-profile status, live achievement_unlocked toast queue,
+  - RetroAchievements per-profile status, deferred achievement_unlocked toast
+    queue (waits until look() == "content" before starting dismiss timers),
     and per-game progress summary on GamePage
   - GogBrowse.qml (Curated "Ready to play on Couchmix" GOG native recipes,
-    QR account linking, and gog_preview on GamePage)
+    LAN companion QR linking + on-console OSK code fallback, and gog_preview)
   - StreamingBrowse.qml (3-tab Streaming Hub: PlayStation Remote Play,
-    Xbox Cloud Gaming, GeForce NOW)
-  - ConsolePair.qml (PlayStation 4/5 LAN discovery + 8-digit PIN pairing flow)
+    Xbox Cloud Gaming, GeForce NOW — honest in-browser first-launch sign-in
+    with Clear Cloud Session)
+  - ConsolePair.qml (PlayStation 4/5 LAN discovery + Manual IP + PS5/PS4
+    toggle + built-in osk.Keyboard for Host IP & Base64 PSN Account ID +
+    8-digit PIN pairing flow)
 """
 
 from . import covers
 from . import itch_ui
+from . import osk
 
 ACHIEVEMENT_TOAST_S = 5.0
 ACH_QUEUE_MAX = 8
@@ -53,9 +58,10 @@ PIN_KEYPAD = (
     ("clear", "0", "back"),
 )
 PIN_KEY_LABELS = {"clear": "Clear", "back": "⌫"}
-PSN_ACCOUNT_ID_HINT = "Paste or type your Base64 PSN Account ID"
+PSN_ACCOUNT_ID_HINT = "Press A to enter your Base64 PSN Account ID"
 _PSN_ID_ALLOWED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=._-")
 _PSN_ID_MAX_LEN = 128
+_HOST_IP_MAX_LEN = 64
 
 
 def _merge_auth_pending(prev, incoming):
@@ -86,6 +92,38 @@ def _int_or_zero(val):
     if val != val or abs(val) == float("inf"):
         return 0
     return max(0, int(val))
+
+
+def _kb_snapshot(kb, error="", shift_note="Shift is on: letters are capitals."):
+    if not kb:
+        return {}
+    k = kb.focused()
+    note = error or (shift_note if kb.shift else "")
+    tone = "bad" if error else ("accent" if kb.shift else "dim")
+    return {
+        "text": kb.text,
+        "cursor": kb.cursor,
+        "before": kb.before(),
+        "after": kb.after(),
+        "utf16_cursor": kb.utf16_cursor(),
+        "shift": kb.shift,
+        "row": -1 if k is None else kb.row,
+        "col": 0 if k is None else k.col,
+        "span": osk.COLS if k is None else k.span,
+        "note": note,
+        "tone": tone,
+    }
+
+
+def _cloud_is_signed_in(info):
+    if not isinstance(info, dict):
+        return False
+    return bool(
+        info.get("signed_in")
+        or info.get("has_session")
+        or info.get("profile_exists")
+        or info.get("linked")
+    )
 
 
 def gog_recipe_badge(rec):
@@ -129,10 +167,11 @@ def _empty_consolepair():
         "host_type": "ps5",
         "host_name": "",
         "mac": "",
+        "manual_host": False,
         "psn_account_id": "",
         "pin": "",
-        "edit_field": "pin",  # "pin" | "psn_account_id"
-        "row": 0,   # -1 = PSN Account ID field, 0..3 = keypad rows, 4 = Pair console button
+        "edit_field": "pin",  # "host_ip" | "psn_account_id" | "pin"
+        "row": 0,   # -2 = Host IP, -1 = PSN Account ID, 0..3 = keypad rows, 4 = Pair console button
         "col": 0,   # 0..2
         "disc_idx": 0,
         "pairing": False,
@@ -157,6 +196,8 @@ class Wave34Mixin:
         self.gog_acct = {"linked": False, "username": ""}
         self.gog_auth_state = {"state": "idle"}
         self.gog_auth_from_pmenu = False
+        self.gog_code_kb = None
+        self.gog_code_error = ""
         self.gog_from = "all"
         self.gog_games = []
         self.gog_loading = False
@@ -176,8 +217,7 @@ class Wave34Mixin:
         self.ps_discovering = False
         self.ps_sel = 0
         self.ps_action_idx = 0
-        self.cloud_accts = {p: {"linked": False, "username": ""} for p in CLOUD_PROVIDERS}
-        self.cloud_auth = {p: {"state": "idle"} for p in CLOUD_PROVIDERS}
+        self.cloud_accts = {p: {"linked": False, "signed_in": False, "username": ""} for p in CLOUD_PROVIDERS}
         self.cloud_games = {p: [] for p in CLOUD_PROVIDERS}
         self.cloud_loaded = {p: False for p in CLOUD_PROVIDERS}
         self.cloud_loading = {p: False for p in CLOUD_PROVIDERS}
@@ -187,12 +227,17 @@ class Wave34Mixin:
         self.cloud_preview = None
         self.cloud_pinning = False
 
-        # ConsolePair (PS4/PS5 8-digit PIN pairing)
+        # ConsolePair (PS4/PS5 8-digit PIN pairing + built-in OSK for Host IP / PSN ID)
         self.consolepair = _empty_consolepair()
+        self.consolepair_kb = None
+        self.consolepair_osk_field = None
+        self.consolepair_osk_error = ""
 
     def on_wave34_sup_down(self):
         self.gog_loading = False
         self.gog_adding = False
+        self.gog_code_kb = None
+        self.gog_code_error = ""
         if self.gog_auth_state.get("state") in ("starting", "pending"):
             self.gog_auth_state = {"state": "error", "detail": "Lost touch with the console."}
         self.streaming_status_loading = False
@@ -200,8 +245,6 @@ class Wave34Mixin:
         self.cloud_pinning = False
         for p in CLOUD_PROVIDERS:
             self.cloud_loading[p] = False
-            if self.cloud_auth[p].get("state") in ("starting", "pending"):
-                self.cloud_auth[p] = {"state": "error", "detail": "Lost touch with the console."}
         if self.consolepair.get("pairing"):
             self.consolepair["pairing"] = False
             self.consolepair["error"] = "Lost touch with the console."
@@ -210,13 +253,16 @@ class Wave34Mixin:
         self.ra_acct = {"linked": False, "username": ""}
         self.ra_progress = {}
         self.ra_progress_requested_gid = None
+        self.ach_toast = None
+        self.ach_toast_queue = []
         self.gog_acct = {"linked": False, "username": ""}
         self.gog_auth_state = {"state": "idle"}
+        self.gog_code_kb = None
+        self.gog_code_error = ""
         self.gog_games = []
         self.gog_loading = False
         self.gog_error = None
-        self.cloud_accts = {p: {"linked": False, "username": ""} for p in CLOUD_PROVIDERS}
-        self.cloud_auth = {p: {"state": "idle"} for p in CLOUD_PROVIDERS}
+        self.cloud_accts = {p: {"linked": False, "signed_in": False, "username": ""} for p in CLOUD_PROVIDERS}
         self.cloud_games = {p: [] for p in CLOUD_PROVIDERS}
         self.cloud_loaded = {p: False for p in CLOUD_PROVIDERS}
         self.cloud_loading = {p: False for p in CLOUD_PROVIDERS}
@@ -263,11 +309,22 @@ class Wave34Mixin:
     def enqueue_achievement_toast(self, item):
         self.ach_toasts_seen.append(dict(item))
         del self.ach_toasts_seen[:-ACH_SEEN_MAX]
+        # Defer displaying and starting dismiss timers while a game is in front
+        # so unlocks are never missed behind a covered launcher window.
+        if self.look() != "content":
+            self.ach_toast_queue.append(dict(item))
+            del self.ach_toast_queue[:-ACH_QUEUE_MAX]
+            return
         if self.ach_toast is None:
             self._show_achievement_toast(item)
         else:
             self.ach_toast_queue.append(dict(item))
             del self.ach_toast_queue[:-ACH_QUEUE_MAX]
+
+    def flush_achievement_toasts(self):
+        if self.ach_toast is None and self.ach_toast_queue and self.look() == "content":
+            nxt = self.ach_toast_queue.pop(0)
+            self._show_achievement_toast(nxt)
 
     def _show_achievement_toast(self, item):
         self.ach_toast_seq += 1
@@ -279,11 +336,14 @@ class Wave34Mixin:
         if seq is not None and (not self.ach_toast or self.ach_toast.get("seq") != seq):
             return
         self.ach_toast = None
-        if self.ach_toast_queue:
+        if self.ach_toast_queue and self.look() == "content":
             nxt = self.ach_toast_queue.pop(0)
             self._show_achievement_toast(nxt)
 
     def achievement_toast_view(self):
+        if self.look() != "content":
+            return {}
+        self.flush_achievement_toasts()
         if not isinstance(self.ach_toast, dict):
             return {}
         return dict(self.ach_toast)
@@ -296,9 +356,11 @@ class Wave34Mixin:
     def open_gog_browse(self, back_to=None, start_auth=False):
         if back_to is not None:
             self.gog_from = back_to
-        elif self.screen in ("home", "all", "add", "settings"):
+        elif self.screen in ("home", "all", "add", "settings", "catalog"):
             self.gog_from = self.screen
         self.gog_auth_from_pmenu = bool(start_auth and self.gog_from == "profile_menu")
+        self.gog_code_kb = None
+        self.gog_code_error = ""
         self.gog_sel = 0
         self.gog_row = 0
         self.set_screen("gog")
@@ -307,12 +369,38 @@ class Wave34Mixin:
         if start_auth and not self.gog_acct.get("linked"):
             self.start_gog_auth()
 
+    def open_gog_code_osk(self):
+        kb = osk.Keyboard("")
+        kb.prefill = ""
+        self.gog_code_kb = kb
+        self.gog_code_error = ""
+
+    def close_gog_code_osk(self):
+        self.gog_code_kb = None
+        self.gog_code_error = ""
+
+    def submit_gog_code_osk(self):
+        kb = self.gog_code_kb
+        if not kb:
+            return
+        raw = kb.value().strip()
+        if not raw:
+            self.gog_code_error = "Enter the GOG.com redirect URL or authorization code first."
+            return
+        self.gog_code_kb = None
+        self.gog_code_error = ""
+        self.gog_auth_state = {"state": "starting"}
+        if not self.sup.send(cmd="gog_auth_start", code=raw):
+            self.gog_auth_state = {"state": "error", "detail": "The console isn't answering."}
+
     def cancel_gog_auth(self):
+        self.close_gog_code_osk()
         if self.gog_auth_state.get("state") in ("starting", "pending"):
             self.sup.send(cmd="gog_auth_cancel")
         self.gog_auth_state = {"state": "idle"}
 
     def start_gog_auth(self):
+        self.close_gog_code_osk()
         self.gog_auth_state = {"state": "starting"}
         if not self.sup.send(cmd="gog_auth_start"):
             self.gog_auth_state = {"state": "error", "detail": "The console isn't answering."}
@@ -327,7 +415,7 @@ class Wave34Mixin:
             if self.pmenu:
                 self.pmenu.update(section=1, inside=True, linkedRow=2)
         else:
-            back = self.gog_from if self.gog_from in ("home", "all", "add", "settings") else "all"
+            back = self.gog_from if self.gog_from in ("home", "all", "add", "settings", "catalog") else "all"
             self.set_screen(back)
 
     def fetch_gog_library(self, force=False):
@@ -338,6 +426,31 @@ class Wave34Mixin:
             self.gog_error = "The console isn't answering."
 
     def press_gog(self, action):
+        if self.gog_code_kb is not None:
+            kb = self.gog_code_kb
+            if action == "back":
+                self.close_gog_code_osk()
+                return
+            before = kb.text
+            if action in osk.MOVES:
+                kb.move(*osk.MOVES[action])
+            elif action == "confirm":
+                if kb.press() == "submit":
+                    return self.submit_gog_code_osk()
+            elif action == "start":
+                return self.submit_gog_code_osk()
+            elif action == "x":
+                kb.backspace()
+            elif action == "delete":
+                kb.delete()
+            elif action == "y":
+                kb.toggle_shift()
+            elif action in ("lb", "rb"):
+                kb.caret(-1 if action == "lb" else 1)
+            if kb.text != before:
+                self.gog_code_error = ""
+            return
+
         auth_st = self.gog_auth_state.get("state")
         if action == "back":
             if auth_st in ("starting", "pending", "error"):
@@ -346,7 +459,11 @@ class Wave34Mixin:
                     return self.close_gog_browse()
                 return
             return self.close_gog_browse()
-        if auth_st in ("starting", "pending"):
+        if auth_st == "pending":
+            if action == "y":
+                return self.open_gog_code_osk()
+            return
+        if auth_st == "starting":
             return
         if auth_st == "error":
             if action == "confirm":
@@ -430,7 +547,9 @@ class Wave34Mixin:
         a = self.gog_auth_state if isinstance(self.gog_auth_state, dict) else {}
         ast = str(a.get("state") or "idle")
         aurl = (
-            a.get("verification_uri_complete")
+            a.get("companion_url")
+            or a.get("lan_url")
+            or a.get("verification_uri_complete")
             or a.get("verification_uri")
             or a.get("auth_url")
             or a.get("url")
@@ -440,6 +559,8 @@ class Wave34Mixin:
         return {
             "linked": bool(self.gog_acct.get("linked")),
             "username": self.safe_text(self.gog_acct.get("username") or "", 80),
+            "code_osk": self.gog_code_kb is not None,
+            "kb": _kb_snapshot(self.gog_code_kb, self.gog_code_error) if self.gog_code_kb else {},
             "auth": {
                 "state": ast,
                 "url": aurl,
@@ -551,26 +672,13 @@ class Wave34Mixin:
         if self.streaming_tab in CLOUD_PROVIDERS:
             self.fetch_cloud_catalog(self.streaming_tab, force=False)
 
-    def cancel_cloud_auth(self, provider):
+    def clear_cloud_session(self, provider):
         if provider not in CLOUD_PROVIDERS:
             return
-        if self.cloud_auth[provider].get("state") in ("starting", "pending"):
-            self.sup.send(cmd="cloud_auth_cancel", provider=provider)
-        self.cloud_auth[provider] = {"state": "idle"}
-
-    def cancel_all_cloud_auth(self):
-        for p in CLOUD_PROVIDERS:
-            self.cancel_cloud_auth(p)
-
-    def start_cloud_auth(self, provider):
-        if provider not in CLOUD_PROVIDERS:
-            return
-        self.cloud_auth[provider] = {"state": "starting"}
-        if not self.sup.send(cmd="cloud_auth_start", provider=provider):
-            self.cloud_auth[provider] = {"state": "error", "detail": "The console isn't answering."}
+        if not self.sup.send(cmd="cloud_sign_out", provider=provider):
+            self.say("The console isn't answering. Try again in a moment.")
 
     def close_streaming_browse(self):
-        self.cancel_all_cloud_auth()
         self.streaming_tabs_focused = False
         back = self.streaming_from if self.streaming_from in ("home", "all", "add", "settings") else "all"
         self.set_screen(back)
@@ -582,7 +690,6 @@ class Wave34Mixin:
             idx = STREAMING_TAB_IDS.index(self.streaming_tab) if self.streaming_tab in STREAMING_TAB_IDS else 0
             nxt = STREAMING_TAB_IDS[(idx + int(step_or_id)) % len(STREAMING_TAB_IDS)]
         if nxt != self.streaming_tab:
-            self.cancel_all_cloud_auth()
             self.streaming_tab = nxt
         if nxt in CLOUD_PROVIDERS:
             self.fetch_cloud_catalog(nxt, force=False)
@@ -646,17 +753,6 @@ class Wave34Mixin:
 
     def press_streaming(self, action):
         tab = self.streaming_tab
-        if tab in CLOUD_PROVIDERS:
-            ast = self.cloud_auth[tab].get("state")
-            if action == "back" and ast in ("starting", "pending", "error"):
-                return self.cancel_cloud_auth(tab)
-            if ast in ("starting", "pending"):
-                return
-            if ast == "error":
-                if action == "confirm":
-                    return self.start_cloud_auth(tab)
-                return
-
         if action == "back":
             return self.close_streaming_browse()
         if action in ("lb", "prev_tab"):
@@ -723,15 +819,13 @@ class Wave34Mixin:
     def _press_streaming_cloud(self, provider, action):
         if action == "x":
             return self.fetch_cloud_catalog(provider, force=True)
-        linked = bool((self.cloud_accts.get(provider) or {}).get("linked"))
-        if action == "y" and not linked:
-            return self.start_cloud_auth(provider)
+        signed_in = _cloud_is_signed_in(self.cloud_accts.get(provider))
+        if action == "y" and signed_in:
+            return self.clear_cloud_session(provider)
         games = list(self.cloud_games.get(provider) or [])
         if not games:
             if action == "up":
                 self.streaming_tabs_focused = True
-            elif action == "confirm" and not linked:
-                self.start_cloud_auth(provider)
             return
         i = max(0, min(self.cloud_sel.get(provider, 0), len(games) - 1))
         if action == "left":
@@ -773,17 +867,16 @@ class Wave34Mixin:
             ps_rows_view.append(row)
 
         cloud_tiles = []
-        cloud_linked = False
+        cloud_signed_in = False
         cloud_user = ""
         cloud_loading = False
         cloud_err = ""
         cloud_focus = 0
         cloud_row = 0
-        cloud_auth_view = {"state": "idle", "url": "", "user_code": "", "qr": {"size": 0, "modules": []}, "detail": ""}
 
         if tab in CLOUD_PROVIDERS:
             acct = self.cloud_accts.get(tab) or {}
-            cloud_linked = bool(acct.get("linked"))
+            cloud_signed_in = _cloud_is_signed_in(acct)
             cloud_user = self.safe_text(acct.get("username") or "", 80)
             cloud_loading = bool(self.cloud_loading.get(tab))
             cloud_err = self.safe_text(self.cloud_error.get(tab) or "", 300)
@@ -810,23 +903,6 @@ class Wave34Mixin:
                     "installed": inst,
                     "cover": self._tile_cover(g, f"{tab}:{g.get('game_id') or ''}"),
                 })
-            ca = self.cloud_auth.get(tab) or {}
-            cst = str(ca.get("state") or "idle")
-            curl = (
-                ca.get("verification_uri_complete")
-                or ca.get("qr_url")
-                or ca.get("verification_uri")
-                or ca.get("url")
-                or ""
-            )
-            curl = curl if isinstance(curl, str) else ""
-            cloud_auth_view = {
-                "state": cst,
-                "url": curl,
-                "user_code": self.safe_text(ca.get("user_code") or "", 40),
-                "qr": itch_ui.safe_qr(curl) if cst == "pending" and curl else {"size": 0, "modules": []},
-                "detail": self.safe_text(ca.get("detail") or "", 240),
-            }
 
         return {
             "tab": tab,
@@ -836,12 +912,14 @@ class Wave34Mixin:
             "ps_rows": ps_rows_view,
             "ps_focus": ps_sel,
             "ps_action_focus": max(0, min(self.ps_action_idx, len(PS_CONSOLE_ACTIONS) - 1)),
-            "linked": cloud_linked,
+            "linked": cloud_signed_in,
+            "signed_in": cloud_signed_in,
+            "session_status": "Signed in" if cloud_signed_in else "Sign in on first launch",
+            "can_clear_session": cloud_signed_in,
             "username": cloud_user,
             "provider_name": CLOUD_PROVIDER_NAMES.get(tab, ""),
             "loading": cloud_loading if tab in CLOUD_PROVIDERS else bool(self.streaming_status_loading),
             "error": cloud_err,
-            "auth": cloud_auth_view,
             "focus": cloud_focus,
             "row": cloud_row,
             "cols": CLOUD_COLS,
@@ -916,6 +994,9 @@ class Wave34Mixin:
     # ── ConsolePair (PlayStation 4/5 Pairing, ConsolePair.qml) ──
     def open_console_pair(self, host=None):
         cp = _empty_consolepair()
+        self.consolepair_kb = None
+        self.consolepair_osk_field = None
+        self.consolepair_osk_error = ""
         src = host if isinstance(host, dict) else (self.ps_discovered[0] if self.ps_discovered else None)
         if isinstance(src, dict):
             cp["host_ip"] = str(src.get("host_ip") or "")
@@ -925,6 +1006,13 @@ class Wave34Mixin:
             cp["mac"] = str(src.get("mac") or "")
             if src.get("psn_account_id"):
                 cp["psn_account_id"] = str(src.get("psn_account_id") or "").strip()[:_PSN_ID_MAX_LEN]
+        else:
+            cp["manual_host"] = True
+        if not cp["psn_account_id"]:
+            for existing in self.ps_consoles:
+                if isinstance(existing, dict) and existing.get("psn_account_id"):
+                    cp["psn_account_id"] = str(existing["psn_account_id"]).strip()[:_PSN_ID_MAX_LEN]
+                    break
         self.consolepair = cp
         self.set_screen("consolepair")
         if not self.ps_discovered and self.sup.up:
@@ -932,16 +1020,65 @@ class Wave34Mixin:
 
     def close_console_pair(self):
         self.consolepair["pairing"] = False
+        self.close_consolepair_osk()
         self.streaming_tab = "playstation"
         self.ps_sel = 0
         self.ps_action_idx = 0
         self.set_screen("streaming")
 
+    def open_consolepair_osk(self, field):
+        if field not in ("host_ip", "psn_account_id"):
+            return
+        initial = (self.consolepair.get(field) or "").strip()
+        kb = osk.Keyboard(initial)
+        kb.prefill = ""
+        kb.max_len = _HOST_IP_MAX_LEN if field == "host_ip" else _PSN_ID_MAX_LEN
+        self.consolepair_kb = kb
+        self.consolepair_osk_field = field
+        self.consolepair_osk_error = ""
+
+    def close_consolepair_osk(self):
+        self.consolepair_kb = None
+        self.consolepair_osk_field = None
+        self.consolepair_osk_error = ""
+
+    def submit_consolepair_osk(self):
+        kb = self.consolepair_kb
+        field = self.consolepair_osk_field
+        if not kb or field not in ("host_ip", "psn_account_id"):
+            self.close_consolepair_osk()
+            return
+        raw = kb.value().strip()
+        cp = self.consolepair
+        if field == "host_ip":
+            if not raw or any(ch.isspace() for ch in raw) or "://" in raw:
+                self.consolepair_osk_error = "Enter a valid PlayStation IP address (for example 192.168.1.50)."
+                return
+            cp["host_ip"] = raw[:_HOST_IP_MAX_LEN]
+            cp["manual_host"] = True
+            cp["host_name"] = ""
+            cp["mac"] = ""
+            cp["error"] = ""
+            self.close_consolepair_osk()
+            return
+        if not raw:
+            self.consolepair_osk_error = "Enter your Base64 PSN Account ID first."
+            return
+        if len(raw) > _PSN_ID_MAX_LEN or not all(ch in _PSN_ID_ALLOWED for ch in raw):
+            self.consolepair_osk_error = "Invalid PSN Account ID format. Use Base64 characters only."
+            return
+        cp["psn_account_id"] = raw
+        cp["error"] = ""
+        self.close_consolepair_osk()
+        if len(cp.get("pin") or "") == 8:
+            cp["edit_field"] = "pin"
+            cp["row"] = 4
+
     def set_console_pair_fields(self, host_ip=None, host_type=None, psn_account_id=None,
                                 host_name=None, mac=None, pin=None, edit_field=None):
         cp = self.consolepair
         if host_ip is not None:
-            cp["host_ip"] = str(host_ip).strip()
+            cp["host_ip"] = str(host_ip).strip()[:_HOST_IP_MAX_LEN]
         if host_type in ("ps4", "ps5"):
             cp["host_type"] = host_type
         if psn_account_id is not None:
@@ -953,22 +1090,45 @@ class Wave34Mixin:
         if pin is not None:
             digits = "".join(ch for ch in str(pin) if ch.isdigit())[:8]
             cp["pin"] = digits
-        if edit_field in ("pin", "psn_account_id"):
+        if edit_field in ("host_ip", "psn_account_id", "pin"):
             cp["edit_field"] = edit_field
-            if edit_field == "psn_account_id":
+            if edit_field == "host_ip":
+                cp["row"] = -2
+            elif edit_field == "psn_account_id":
                 cp["row"] = -1
             elif cp.get("row", 0) < 0:
                 cp["row"] = 0
         cp["error"] = ""
 
     def type_consolepair(self, text):
-        """Type or paste characters into the active ConsolePair field (PIN or PSN Account ID)."""
+        """Type or paste characters into the active ConsolePair field (Host IP, PSN Account ID, or PIN)."""
         cp = self.consolepair
         if cp.get("pairing") or not isinstance(text, str) or not text:
             return False
+        if self.consolepair_kb is not None:
+            n = self.consolepair_kb.type_text(text)
+            if n:
+                self.consolepair_kb.focus_field()
+                self.consolepair_osk_error = ""
+            return bool(n)
         changed = False
-        field = cp.get("edit_field") if cp.get("edit_field") in ("pin", "psn_account_id") else "pin"
-        if field == "psn_account_id":
+        field = cp.get("edit_field") if cp.get("edit_field") in ("host_ip", "psn_account_id", "pin") else "pin"
+        if field == "host_ip":
+            cur = cp.get("host_ip") or ""
+            for ch in text:
+                if ch in ("\b", "\x7f"):
+                    if cur:
+                        cur = cur[:-1]
+                        changed = True
+                elif not ch.isspace() and ch.isprintable() and len(cur) < _HOST_IP_MAX_LEN:
+                    cur += ch
+                    changed = True
+            if changed:
+                cp["host_ip"] = cur
+                cp["manual_host"] = True
+                cp["host_name"] = ""
+                cp["mac"] = ""
+        elif field == "psn_account_id":
             cur = cp.get("psn_account_id") or ""
             for ch in text:
                 if ch in ("\b", "\x7f"):
@@ -1001,7 +1161,22 @@ class Wave34Mixin:
         cp = self.consolepair
         if cp.get("pairing"):
             return False
-        field = cp.get("edit_field") if cp.get("edit_field") in ("pin", "psn_account_id") else "pin"
+        if self.consolepair_kb is not None:
+            before = self.consolepair_kb.text
+            self.consolepair_kb.backspace()
+            if self.consolepair_kb.text != before:
+                self.consolepair_osk_error = ""
+                return True
+            return False
+        field = cp.get("edit_field") if cp.get("edit_field") in ("host_ip", "psn_account_id", "pin") else "pin"
+        if field == "host_ip":
+            cur = cp.get("host_ip") or ""
+            cp["error"] = ""
+            if cur:
+                cp["host_ip"] = cur[:-1]
+                cp["manual_host"] = True
+                return True
+            return False
         if field == "psn_account_id":
             cur = cp.get("psn_account_id") or ""
             cp["error"] = ""
@@ -1017,13 +1192,28 @@ class Wave34Mixin:
         return False
 
     def _select_discovered_host(self, step):
-        if not self.ps_discovered:
-            return
         cp = self.consolepair
-        idx = (cp.get("disc_idx", 0) + step) % len(self.ps_discovered)
+        if not self.ps_discovered:
+            cp["manual_host"] = True
+            cp["host_name"] = ""
+            cp["mac"] = ""
+            cp["error"] = ""
+            return
+        total = len(self.ps_discovered) + 1  # last slot is Manual IP
+        idx = (cp.get("disc_idx", 0) + step) % total
         cp["disc_idx"] = idx
+        if idx == len(self.ps_discovered):
+            discovered_ips = {str(d.get("host_ip") or "") for d in self.ps_discovered if isinstance(d, dict)}
+            if cp.get("host_ip") in discovered_ips:
+                cp["host_ip"] = ""
+            cp["manual_host"] = True
+            cp["host_name"] = ""
+            cp["mac"] = ""
+            cp["error"] = ""
+            return
         h = self.ps_discovered[idx]
         if isinstance(h, dict):
+            cp["manual_host"] = False
             cp["host_ip"] = str(h.get("host_ip") or "")
             ht = str(h.get("host_type") or "ps5").lower()
             cp["host_type"] = ht if ht in ("ps4", "ps5") else "ps5"
@@ -1033,6 +1223,31 @@ class Wave34Mixin:
 
     def press_consolepair(self, action):
         cp = self.consolepair
+        if self.consolepair_kb is not None:
+            kb = self.consolepair_kb
+            if action == "back":
+                self.close_consolepair_osk()
+                return
+            before = kb.text
+            if action in osk.MOVES:
+                kb.move(*osk.MOVES[action])
+            elif action == "confirm":
+                if kb.press() == "submit":
+                    return self.submit_consolepair_osk()
+            elif action == "start":
+                return self.submit_consolepair_osk()
+            elif action == "x":
+                kb.backspace()
+            elif action == "delete":
+                kb.delete()
+            elif action == "y":
+                kb.toggle_shift()
+            elif action in ("lb", "rb"):
+                kb.caret(-1 if action == "lb" else 1)
+            if kb.text != before:
+                self.consolepair_osk_error = ""
+            return
+
         if action == "back":
             return self.close_console_pair()
         if cp.get("pairing"):
@@ -1041,31 +1256,34 @@ class Wave34Mixin:
             self.backspace_consolepair()
             return
         if action == "y":
-            if cp.get("edit_field") == "psn_account_id":
-                cp["edit_field"] = "pin"
-                cp["row"] = 4 if len(cp.get("pin") or "") == 8 else 0
-            else:
-                cp["edit_field"] = "psn_account_id"
-                cp["row"] = -1
+            cp["host_type"] = "ps4" if cp.get("host_type") == "ps5" else "ps5"
             cp["error"] = ""
             return
         if action in ("lb", "rb"):
             self._select_discovered_host(-1 if action == "lb" else 1)
             return
+        if action == "select":
+            return self.start_chiaki_discover()
         if action == "start":
             return self.submit_console_pair()
-        field = cp.get("edit_field") if cp.get("edit_field") in ("pin", "psn_account_id") else "pin"
-        if field == "psn_account_id":
+
+        field = cp.get("edit_field") if cp.get("edit_field") in ("host_ip", "psn_account_id", "pin") else "pin"
+        if field == "host_ip":
             if action == "down":
+                cp["edit_field"] = "psn_account_id"
+                cp["row"] = -1
+            elif action == "confirm":
+                self.open_consolepair_osk("host_ip")
+            return
+        if field == "psn_account_id":
+            if action == "up":
+                cp["edit_field"] = "host_ip"
+                cp["row"] = -2
+            elif action == "down":
                 cp["edit_field"] = "pin"
                 cp["row"] = 0
             elif action == "confirm":
-                if (cp.get("psn_account_id") or "").strip():
-                    cp["edit_field"] = "pin"
-                    cp["row"] = 4 if len(cp.get("pin") or "") == 8 else 0
-                    cp["error"] = ""
-                else:
-                    cp["error"] = "Enter your Base64 PSN Account ID before pairing."
+                self.open_consolepair_osk("psn_account_id")
             return
         r, c = max(0, cp.get("row", 0)), cp.get("col", 0)
         if action == "up":
@@ -1102,7 +1320,9 @@ class Wave34Mixin:
             return
         host_ip = (cp.get("host_ip") or "").strip()
         if not host_ip:
-            cp["error"] = "No PlayStation IP selected. Run Discover on LAN first."
+            cp["edit_field"] = "host_ip"
+            cp["row"] = -2
+            cp["error"] = "No PlayStation IP selected. Enter a manual IP or press Select to discover."
             return
         psn_account_id = (cp.get("psn_account_id") or "").strip()
         if not psn_account_id:
@@ -1137,7 +1357,7 @@ class Wave34Mixin:
         cp = self.consolepair
         pin = cp.get("pin") or ""
         psn_id = (cp.get("psn_account_id") or "").strip()
-        edit_field = cp.get("edit_field") if cp.get("edit_field") in ("pin", "psn_account_id") else "pin"
+        edit_field = cp.get("edit_field") if cp.get("edit_field") in ("host_ip", "psn_account_id", "pin") else "pin"
         keypad = []
         for r, row in enumerate(PIN_KEYPAD):
             for c, key in enumerate(row):
@@ -1153,7 +1373,7 @@ class Wave34Mixin:
                 "host_name": self.safe_text(d.get("host_name") or "PlayStation", 80),
                 "host_ip": self.safe_text(d.get("host_ip") or "", 64),
                 "host_type": str(d.get("host_type") or "ps5").lower(),
-                "selected": str(d.get("host_ip") or "") == cp.get("host_ip"),
+                "selected": (not cp.get("manual_host")) and str(d.get("host_ip") or "") == cp.get("host_ip"),
             }
             for d in self.ps_discovered if isinstance(d, dict)
         ]
@@ -1161,15 +1381,19 @@ class Wave34Mixin:
         pin_ready = len(pin) == 8 and bool(cp.get("host_ip"))
         psn_ready = bool(psn_id)
         return {
-            "host_ip": self.safe_text(cp.get("host_ip") or "", 64),
+            "host_ip": self.safe_text(cp.get("host_ip") or "", _HOST_IP_MAX_LEN),
             "host_type": cp.get("host_type") if cp.get("host_type") in ("ps4", "ps5") else "ps5",
             "host_name": self.safe_text(cp.get("host_name") or "", 80),
             "mac": self.safe_text(cp.get("mac") or "", 32),
+            "manual_host": bool(cp.get("manual_host")),
+            "host_ip_focused": edit_field == "host_ip",
             "psn_account_id": self.safe_text(psn_id, _PSN_ID_MAX_LEN),
             "psn_hint": PSN_ACCOUNT_ID_HINT,
             "psn_focused": edit_field == "psn_account_id",
             "psn_ready": psn_ready,
             "edit_field": edit_field,
+            "osk_field": self.consolepair_osk_field or "",
+            "kb": _kb_snapshot(self.consolepair_kb, self.consolepair_osk_error) if self.consolepair_kb else {},
             "pin": pin,
             "pin_display": pin_formatted,
             "pin_ready": pin_ready,
@@ -1208,6 +1432,23 @@ class Wave34Mixin:
                 self.fetch_ra_game_progress(item["game_id"])
             return True
 
+        if ev == "ra_auth":
+            ev_prof = msg.get("profile")
+            if ev_prof and cur_prof and ev_prof != cur_prof:
+                return True
+            st = msg.get("state")
+            if st in ("authorized", "linked"):
+                user = msg.get("username") or ""
+                self.ra_acct = {"linked": True, "username": self.safe_text(user, 80)}
+                who = self.ra_acct["username"] or "RetroAchievements"
+                self.say(f"Linked RetroAchievements ({who}).")
+                if self.screen == "landrop" and self.landrop_state.get("auth_mode") == "retroachievements":
+                    self.close_lan_drop()
+            elif st == "signed_out":
+                self.ra_acct = {"linked": False, "username": ""}
+                self.ra_progress = {}
+            return True
+
         if rt == "ra_status":
             if msg.get("ok"):
                 reply_prof = msg.get("profile")
@@ -1227,6 +1468,8 @@ class Wave34Mixin:
                 }
                 who = self.ra_acct["username"] or "RetroAchievements"
                 self.say(f"Linked RetroAchievements ({who}).")
+                if self.screen == "landrop" and self.landrop_state.get("auth_mode") == "retroachievements":
+                    self.close_lan_drop()
             else:
                 self.say(self.safe_text(msg.get("detail") or msg.get("error") or "RetroAchievements sign-in failed.", 200))
             return True
@@ -1274,8 +1517,11 @@ class Wave34Mixin:
                 user = msg.get("username") or (raw_u.get("username") if isinstance(raw_u, dict) else "") or ""
                 self.gog_acct = {"linked": True, "username": self.safe_text(user, 80)}
                 self.gog_auth_state = {"state": "idle"}
+                self.close_gog_code_osk()
                 self.say(f"Linked GOG.com account ({self.gog_acct['username'] or 'GOG.com'}).")
-                if self.gog_auth_from_pmenu:
+                if self.screen == "landrop" and self.landrop_state.get("auth_mode") == "gog":
+                    self.close_lan_drop()
+                elif self.gog_auth_from_pmenu:
                     self.close_gog_browse()
                 elif self.screen == "gog":
                     self.fetch_gog_library(force=True)
@@ -1306,6 +1552,8 @@ class Wave34Mixin:
             if self.screen != "gog":
                 if msg.get("ok") and (
                     isinstance(msg.get("auth"), dict)
+                    or msg.get("companion_url")
+                    or msg.get("lan_url")
                     or msg.get("verification_uri_complete")
                     or msg.get("verification_uri")
                     or msg.get("auth_url")
@@ -1321,13 +1569,17 @@ class Wave34Mixin:
                     else:
                         self.gog_auth_state = dict(auth_obj)
                 elif (
-                    msg.get("verification_uri_complete")
+                    msg.get("companion_url")
+                    or msg.get("lan_url")
+                    or msg.get("verification_uri_complete")
                     or msg.get("verification_uri")
                     or msg.get("auth_url")
                     or msg.get("url")
                 ):
                     resolved_url = (
-                        msg.get("verification_uri_complete")
+                        msg.get("companion_url")
+                        or msg.get("lan_url")
+                        or msg.get("verification_uri_complete")
                         or msg.get("verification_uri")
                         or msg.get("auth_url")
                         or msg.get("url")
@@ -1337,6 +1589,8 @@ class Wave34Mixin:
                         self.gog_auth_state,
                         {
                             "state": "pending",
+                            "companion_url": msg.get("companion_url") or "",
+                            "lan_url": msg.get("lan_url") or "",
                             "verification_uri_complete": msg.get("verification_uri_complete") or "",
                             "verification_uri": msg.get("verification_uri") or "",
                             "auth_url": msg.get("auth_url") or "",
@@ -1347,6 +1601,7 @@ class Wave34Mixin:
                 elif msg.get("linked") or msg.get("state") in ("authorized", "linked"):
                     self.gog_acct = {"linked": True, "username": self.safe_text(msg.get("username") or "", 80)}
                     self.gog_auth_state = {"state": "idle"}
+                    self.close_gog_code_osk()
                     if self.gog_auth_from_pmenu:
                         self.close_gog_browse()
                     else:
@@ -1359,6 +1614,7 @@ class Wave34Mixin:
             return True
 
         if rt == "gog_auth_cancel":
+            self.close_gog_code_osk()
             self.gog_auth_state = {"state": "idle"}
             return True
 
@@ -1413,8 +1669,10 @@ class Wave34Mixin:
                     for p in CLOUD_PROVIDERS:
                         info = accts.get(p)
                         if isinstance(info, dict):
+                            signed = _cloud_is_signed_in(info)
                             self.cloud_accts[p] = {
-                                "linked": bool(info.get("linked")),
+                                "linked": signed,
+                                "signed_in": signed,
                                 "username": self.safe_text(info.get("username") or "", 80),
                             }
             return True
@@ -1426,6 +1684,8 @@ class Wave34Mixin:
                 self.ps_discovered = found
                 if self.screen == "consolepair" and found and not self.consolepair.get("host_ip"):
                     h = found[0]
+                    self.consolepair["manual_host"] = False
+                    self.consolepair["disc_idx"] = 0
                     self.consolepair["host_ip"] = str(h.get("host_ip") or "")
                     ht = str(h.get("host_type") or "ps5").lower()
                     self.consolepair["host_type"] = ht if ht in ("ps4", "ps5") else "ps5"
@@ -1488,88 +1748,23 @@ class Wave34Mixin:
             prov = msg.get("provider")
             if prov in CLOUD_PROVIDERS:
                 st = msg.get("state")
-                if st in ("authorized", "linked"):
+                if st in ("authorized", "linked", "signed_in"):
                     raw_u = msg.get("user")
                     user = msg.get("username") or (raw_u.get("username") if isinstance(raw_u, dict) else "") or ""
-                    self.cloud_accts[prov] = {"linked": True, "username": self.safe_text(user, 80)}
-                    self.cloud_auth[prov] = {"state": "idle"}
-                    self.say(f"Linked {CLOUD_PROVIDER_NAMES[prov]}.")
-                    self.fetch_cloud_catalog(prov, force=True)
+                    self.cloud_accts[prov] = {"linked": True, "signed_in": True, "username": self.safe_text(user, 80)}
+                    if self.screen == "streaming" and self.streaming_tab == prov:
+                        self.fetch_cloud_catalog(prov, force=True)
                 elif st == "signed_out":
-                    self.cloud_accts[prov] = {"linked": False, "username": ""}
-                    self.cloud_auth[prov] = dict(msg)
-                elif st == "pending":
-                    merged = _merge_auth_pending(self.cloud_auth.get(prov), msg)
-                    merged["state"] = "pending"
-                    self.cloud_auth[prov] = merged
-                else:
-                    self.cloud_auth[prov] = dict(msg)
-            return True
-
-        if rt == "cloud_auth_start":
-            prov = msg.get("provider") if msg.get("provider") in CLOUD_PROVIDERS else self.streaming_tab
-            if prov not in CLOUD_PROVIDERS:
-                return True
-            if self.screen != "streaming":
-                if msg.get("ok"):
-                    self.sup.send(cmd="cloud_auth_cancel", provider=prov)
-                return True
-            if msg.get("ok"):
-                if isinstance(msg.get("auth"), dict):
-                    auth_obj = msg["auth"]
-                    if auth_obj.get("state") in (None, "", "starting", "pending"):
-                        self.cloud_auth[prov] = _merge_auth_pending(self.cloud_auth.get(prov), auth_obj)
-                    else:
-                        self.cloud_auth[prov] = dict(auth_obj)
-                elif (
-                    msg.get("verification_uri_complete")
-                    or msg.get("qr_url")
-                    or msg.get("verification_uri")
-                    or msg.get("url")
-                ):
-                    resolved_url = (
-                        msg.get("verification_uri_complete")
-                        or msg.get("qr_url")
-                        or msg.get("verification_uri")
-                        or msg.get("url")
-                        or ""
-                    )
-                    self.cloud_auth[prov] = _merge_auth_pending(
-                        self.cloud_auth.get(prov),
-                        {
-                            "state": "pending",
-                            "verification_uri_complete": msg.get("verification_uri_complete") or "",
-                            "qr_url": msg.get("qr_url") or "",
-                            "verification_uri": msg.get("verification_uri") or "",
-                            "url": resolved_url,
-                            "user_code": msg.get("user_code") or "",
-                        },
-                    )
-                elif msg.get("linked") or msg.get("state") in ("authorized", "linked"):
-                    self.cloud_accts[prov] = {"linked": True, "username": self.safe_text(msg.get("username") or "", 80)}
-                    self.cloud_auth[prov] = {"state": "idle"}
-                    self.fetch_cloud_catalog(prov, force=True)
-            else:
-                self.cloud_auth[prov] = {
-                    "state": "error",
-                    "detail": msg.get("detail") or msg.get("error") or f"Couldn't start {CLOUD_PROVIDER_NAMES[prov]} sign-in.",
-                }
-            return True
-
-        if rt == "cloud_auth_cancel":
-            prov = msg.get("provider")
-            if prov in CLOUD_PROVIDERS:
-                self.cloud_auth[prov] = {"state": "idle"}
-            else:
-                for p in CLOUD_PROVIDERS:
-                    self.cloud_auth[p] = {"state": "idle"}
+                    self.cloud_accts[prov] = {"linked": False, "signed_in": False, "username": ""}
             return True
 
         if rt == "cloud_sign_out":
             prov = msg.get("provider")
             if msg.get("ok") and prov in CLOUD_PROVIDERS:
-                self.cloud_accts[prov] = {"linked": False, "username": ""}
-                self.say(f"Signed out of {CLOUD_PROVIDER_NAMES[prov]}.")
+                self.cloud_accts[prov] = {"linked": False, "signed_in": False, "username": ""}
+                self.say(f"Cleared {CLOUD_PROVIDER_NAMES[prov]} session.")
+            elif not msg.get("ok"):
+                self.say(self.safe_text(msg.get("detail") or msg.get("error") or "Couldn't clear cloud session.", 200))
             return True
 
         if rt == "cloud_catalog":
@@ -1578,8 +1773,10 @@ class Wave34Mixin:
                 return True
             self.cloud_loading[prov] = False
             if msg.get("ok"):
-                if "linked" in msg:
-                    self.cloud_accts[prov]["linked"] = bool(msg.get("linked"))
+                if any(k in msg for k in ("signed_in", "has_session", "profile_exists", "linked")):
+                    signed = _cloud_is_signed_in(msg)
+                    self.cloud_accts[prov]["signed_in"] = signed
+                    self.cloud_accts[prov]["linked"] = signed
                 self.cloud_games[prov] = [g for g in (msg.get("games") or []) if isinstance(g, dict)]
                 self.cloud_loaded[prov] = True
                 self.cloud_error[prov] = None
@@ -1602,7 +1799,7 @@ class Wave34Mixin:
                         self.page_rec["state"] = "installed"
                     self.send_game_cmd("game", gid)
             else:
-                self.say(self.safe_text(msg.get("detail") or msg.get("error") or "Couldn't pin that cloud game.", 200))
+                self.say(self.safe_text(msg.get("detail") or msg.get("error") or "Couldn't pin cloud game to Home.", 200))
             return True
 
         return False

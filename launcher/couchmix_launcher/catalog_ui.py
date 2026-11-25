@@ -3,7 +3,8 @@
 Pure logic (no Qt dependency) mixed into Console alongside itch_ui.ItchMixin. Covers:
   - CatalogBrowse.qml (PortMaster, Homebrew Hub, TIC-80 Surf tabs)
   - GamePage.qml catalog_preview state, BYOD needs_data state, and source attribution
-  - LanDrop.qml (QR LAN Drop for general games and targeted PortMaster BYOD asset drops)
+  - LanDrop.qml (QR LAN Drop for general games, PortMaster BYOD asset drops,
+    and LAN companion auth flows for RetroAchievements & GOG.com)
 """
 
 from . import covers
@@ -17,6 +18,8 @@ CATALOG_TABS = (
 )
 CATALOG_TAB_IDS = tuple(tid for tid, _ in CATALOG_TABS)
 CATALOG_TAB_LABELS = dict(CATALOG_TABS)
+
+LAN_DROP_AUTH_MODES = ("retroachievements", "gog")
 
 SOURCE_LABELS = {
     "itch": "itch.io",
@@ -58,6 +61,7 @@ def _empty_landrop():
         "url": "",
         "token_hint": "",
         "port": None,
+        "auth_mode": None,
         "target_game_id": None,
         "target_name": "",
         "required_files": [],
@@ -165,6 +169,8 @@ class CatalogMixin:
         if action in ("rb", "next_tab"):
             return self.next_catalog_tab()
         if action == "x":
+            return self.open_gog_browse(back_to="catalog")
+        if action == "y":
             return self.fetch_catalog_tab(force=True)
         if self.catalog_tabs_focused:
             if action == "left":
@@ -322,16 +328,19 @@ class CatalogMixin:
             self.say("The console isn't answering. Try again in a moment.")
 
     # ── QR LAN Drop (LanDrop.qml) ──
-    def open_lan_drop(self, back_to=None, target_game_id=None):
+    def open_lan_drop(self, back_to=None, target_game_id=None, auth_mode=None):
         if back_to is not None:
             self.landrop_from = back_to
-        elif self.screen in ("home", "all", "add", "settings", "game", "catalog"):
+        elif self.screen in ("home", "all", "add", "settings", "game", "catalog", "gog"):
             self.landrop_from = self.screen
         else:
             self.landrop_from = "all"
+        mode = auth_mode if auth_mode in LAN_DROP_AUTH_MODES else None
         st = _empty_landrop()
         st["starting"] = True
-        st["target_game_id"] = target_game_id if isinstance(target_game_id, str) and target_game_id else None
+        st["auth_mode"] = mode
+        st["target_game_id"] = (None if mode
+                                else (target_game_id if isinstance(target_game_id, str) and target_game_id else None))
         if st["target_game_id"]:
             rec = self.game_rec(st["target_game_id"]) or {}
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
@@ -349,7 +358,10 @@ class CatalogMixin:
             st["byod_instructions"] = rec.get("byod_instructions") or src.get("byod_instructions") or ""
         self.landrop_state = st
         self.set_screen("landrop")
-        if not self.sup.send(cmd="lan_drop_start", target_game_id=st["target_game_id"]):
+        req_msg = {"cmd": "lan_drop_start", "target_game_id": st["target_game_id"]}
+        if mode is not None:
+            req_msg["auth_mode"] = mode
+        if not self.sup.send(**req_msg):
             self.landrop_state["starting"] = False
             self.landrop_state["error"] = "The console isn't answering."
 
@@ -359,11 +371,18 @@ class CatalogMixin:
         self.landrop_state = _empty_landrop()
 
     def close_lan_drop(self):
+        auth_mode = self.landrop_state.get("auth_mode")
         self.stop_lan_drop_server()
         back = self.landrop_from
+        if back == "profile_menu":
+            self.set_screen("home")
+            self.open_pmenu()
+            if self.pmenu:
+                self.pmenu.update(section=1, inside=True, linkedRow=(2 if auth_mode == "gog" else 1))
+            return
         if back == "game" and not self.page:
             back = "all"
-        if back not in ("home", "all", "add", "settings", "game", "catalog"):
+        if back not in ("home", "all", "add", "settings", "game", "catalog", "gog"):
             back = "all"
         self.set_screen(back)
         if back == "game" and self.page:
@@ -376,8 +395,12 @@ class CatalogMixin:
             if self.sup.up:
                 self.sup.send(cmd="lan_drop_status")
             return
-        if action == "confirm" and self.landrop_state.get("error") and not self.landrop_state.get("active"):
-            self.open_lan_drop(back_to=self.landrop_from, target_game_id=self.landrop_state.get("target_game_id"))
+        if action == "confirm" and not self.landrop_state.get("active") and not self.landrop_state.get("starting"):
+            self.open_lan_drop(
+                back_to=self.landrop_from,
+                target_game_id=self.landrop_state.get("target_game_id"),
+                auth_mode=self.landrop_state.get("auth_mode"),
+            )
 
     def _normalize_drops(self, raw_drops):
         if not isinstance(raw_drops, list):
@@ -411,6 +434,8 @@ class CatalogMixin:
     def _apply_landrop_payload(self, msg):
         st = self.landrop_state
         prev_count = len(st.get("drops") or [])
+        if msg.get("auth_mode") in LAN_DROP_AUTH_MODES:
+            st["auth_mode"] = msg["auth_mode"]
         if "active" in msg:
             st["active"] = bool(msg.get("active"))
         if isinstance(msg.get("url"), str):
@@ -463,6 +488,22 @@ class CatalogMixin:
             st["error"] = ""
         if len(st.get("drops") or []) > prev_count:
             self.refresh_library()
+        auth_mode = st.get("auth_mode")
+        auth_done = (msg.get("auth_status") in ("authorized", "linked", "ok", "complete")
+                     or msg.get("auth_completed") is True)
+        if auth_mode and auth_done and self.screen == "landrop":
+            uname = self.safe_text(msg.get("username") or "", 80)
+            if auth_mode == "retroachievements":
+                if uname or not self.ra_acct.get("linked"):
+                    self.ra_acct = {"linked": True, "username": uname or self.ra_acct.get("username") or ""}
+                self.refresh_ra_status()
+                self.say(f"Linked RetroAchievements ({self.ra_acct.get('username') or 'RetroAchievements'}).")
+            elif auth_mode == "gog":
+                if uname or not self.gog_acct.get("linked"):
+                    self.gog_acct = {"linked": True, "username": uname or self.gog_acct.get("username") or ""}
+                self.refresh_gog_status()
+                self.say(f"Linked GOG.com account ({self.gog_acct.get('username') or 'GOG.com'}).")
+            self.close_lan_drop()
 
     def landrop_view(self):
         if self.screen != "landrop":
@@ -476,6 +517,7 @@ class CatalogMixin:
         return {
             "active": active,
             "starting": bool(st.get("starting")),
+            "auth_mode": st.get("auth_mode") or "",
             "url": url,
             "token_hint": self.safe_text(st.get("token_hint") or "", 40),
             "qr": itch_ui.safe_qr(url) if active and url else {"size": 0, "modules": []},

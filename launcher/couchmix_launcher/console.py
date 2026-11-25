@@ -743,8 +743,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.stop_lan_drop_server()
         if self.screen == "gog" and name != "gog":
             self.cancel_gog_auth()
-        if self.screen == "streaming" and name != "streaming":
-            self.cancel_all_cloud_auth()
+        if self.screen == "consolepair" and name != "consolepair":
+            self.close_consolepair_osk()
         if name != self.screen:
             if "wifipass" in (name, self.screen):
                 # The password keyboard: couchmix-input logs presses unnamed
@@ -821,6 +821,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.check_no_pad()
             self.check_sleep()
             self.check_setup()
+            self.flush_achievement_toasts()
 
     def game_rec(self, gid):
         if self.page_rec and self.page_rec.get("id") == gid:
@@ -1283,10 +1284,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.stop_lan_drop_server()
         if self.screen == "gog":
             self.cancel_gog_auth()
-        if self.screen == "streaming":
-            self.cancel_all_cloud_auth()
         if self.screen == "consolepair":
             self.consolepair["pairing"] = False
+            self.close_consolepair_osk()
         if self.screen == "moonlight_pair":
             if self.ml_pair_mode == "pin":
                 self.sup.send(cmd="moonlight_pair_cancel")
@@ -1642,13 +1642,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif action == "y" and self.has_library:
             return self.open_itch_browse(back_to="all")
         elif action == "x" and self.has_library:
-            return self.open_catalog(back_to="all")
+            return self.open_moonlight(back_to="all")
         elif action == "rb" and self.has_library:
             return self.open_lan_drop(back_to="all")
         elif action == "lb" and self.has_library:
             return self.open_streaming_browse(back_to="all")
-        elif action in ("lt", "select") and self.has_library:
-            return self.open_gog_browse(back_to="all")
+        elif action == "select" and self.has_library:
+            return self.open_catalog(back_to="all")
         elif action == "start":
             return self.open_options(items[i][0], "all")
         if j != i:
@@ -2059,10 +2059,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.starting = None
             self.ml_waking = None
             self.check_sleep()
+            self.flush_achievement_toasts()
             return
         if self.sup.send(cmd="quit", t=self.clock()):
             self.cancelling = True
             self.ml_waking = None
+            self.flush_achievement_toasts()
         else:
             self.say(NOT_ANSWERING)
 
@@ -2073,6 +2075,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.ml_waking = None
         if self.state not in GAME_FRONT:
             self.starting = None
+        self.flush_achievement_toasts()
 
     # ── add a game ──
     def open_add(self):
@@ -2179,7 +2182,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.wifi["kb"].focus_field()  # Enter joins
                 self.wifi["error"] = None
             return
+        if self.screen == "gog" and self.gog_code_kb:
+            if self.gog_code_kb.type_text(text, paste=paste):
+                self.gog_code_kb.focus_field()
+                self.gog_code_error = ""
+            return
         if self.screen == "consolepair":
+            if self.consolepair_kb:
+                if self.consolepair_kb.type_text(text, paste=paste):
+                    self.consolepair_kb.focus_field()
+                    self.consolepair_osk_error = ""
+                return
             if isinstance(text, str) and text:
                 cleaned = osk.clean(text.strip()[:512]) if paste else text
                 if cleaned:
@@ -2224,6 +2237,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.kb
         if self.screen == "moonlight_pair" and self.ml_pair_mode == "manual_ip" and self.ml_pair_kb:
             return self.ml_pair_kb
+        if self.screen == "consolepair" and self.consolepair_kb:
+            return self.consolepair_kb
+        if self.screen == "gog" and self.gog_code_kb:
+            return self.gog_code_kb
         if self.screen == "profile" and self.pform and self.pform.area != "avatars":
             return self.pform.kb
         if self.screen == "wifipass" and self.wifi:
@@ -2502,8 +2519,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     if self.ra_acct.get("linked"):
                         self.confirm = {"cmd": "ra_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
                     else:
-                        self.refresh_ra_status()
-                        self.say("Sign in to RetroAchievements from the Couchmix setup helper.")
+                        self.pmenu = None
+                        self.open_lan_drop(back_to="profile_menu", auth_mode="retroachievements")
                 elif row == 2:
                     if self.gog_acct.get("linked"):
                         self.confirm = {"cmd": "gog_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
@@ -3438,6 +3455,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "pairing", "setupwifi", "setuptv", "profile", "wifipass", "wifijoin"):
             self.setup_show()  # a game from elsewhere took the screen meanwhile
         self.check_setup()
+        self.flush_achievement_toasts()
 
     def on_sup(self, msg):
         if self.on_itch_sup(msg):
@@ -3532,6 +3550,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("command_refused", cmd=rt, error=msg.get("error"))
             if rt == "resume":
                 self.resume_pending = False
+                self.flush_achievement_toasts()
         elif rt == "quit" and not msg.get("ok") and self.switch and self.state == "idle":
             self.switched()  # it had already gone
         elif rt == "quit" and not msg.get("ok") and (self.closing or self.state == "idle"):
@@ -3826,9 +3845,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def all_actions(self):
         if not self.has_library:
             return []
-        rb = {"playstation": "R1", "nintendo": "R"}.get(self.pad_layout(), "RB")
+        layout = self.pad_layout()
+        rb = {"playstation": "R1", "nintendo": "R"}.get(layout, "RB")
+        sel = (PAD_LABELS.get(layout) or PAD_LABELS["generic"])["back"]
         return [
-            {"id": "catalog", "label": "Discover Catalogs", "glyph": self.glyph("X")},
+            {"id": "catalog", "label": "Discover Catalogs", "glyph": sel},
             {"id": "landrop", "label": "Drop from Phone / PC", "glyph": rb},
             {"id": "itch", "label": "Browse itch.io", "glyph": self.glyph("Y")},
         ]
@@ -3838,9 +3859,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return []
         layout = self.pad_layout()
         lb = {"playstation": "L1", "nintendo": "L"}.get(layout, "LB")
-        lt = {"playstation": "L2", "nintendo": "ZL"}.get(layout, "LT")
         return [
-            {"id": "gog", "label": "GOG.com", "glyph": lt},
             {"id": "streaming", "label": "Streaming", "glyph": lb},
         ]
 
@@ -3921,7 +3940,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             },
             {
                 "id": "ra",
-                "label": "Unlink RetroAchievements" if ra_linked else "RetroAchievements",
+                "label": "Unlink RetroAchievements" if ra_linked else "Link RetroAchievements",
                 "detail": ra_user if ra_linked and ra_user else ("Linked" if ra_linked else "Not linked"),
                 "linked": ra_linked,
             },
@@ -4430,15 +4449,24 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 return [("B", "Back"), ("LB/RB", "Switch tab"), ("A", "Link itch.io")]
             return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Refresh"), ("A", "View")]
         if self.screen == "catalog":
-            return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Refresh"), ("A", "View")]
+            return [("B", "Back"), ("LB/RB", "Switch tab"), ("Y", "Refresh"), ("X", "GOG.com"), ("A", "View")]
         if self.screen == "landrop":
-            if self.landrop_state.get("error") and not self.landrop_state.get("active"):
-                return [("B", "Back"), ("A", "Try again")]
+            if not self.landrop_state.get("active") and not self.landrop_state.get("starting"):
+                if self.landrop_state.get("error"):
+                    return [("B", "Back"), ("A", "Try again")]
+                return [("B", "Back"), ("A", "Restart")]
             return [("B", "Back"), ("X", "Refresh")]
         if self.screen == "gog":
+            if self.gog_code_kb is not None:
+                k = self.gog_code_kb.focused()
+                done = k is None or k.action == osk.DONE
+                return [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
+                        ("Start", "Connect"), ("A", "Connect" if done else "Type")]
             ast = self.gog_auth_state.get("state")
-            if ast in ("starting", "pending"):
+            if ast == "starting":
                 return [("B", "Cancel")]
+            if ast == "pending":
+                return [("B", "Cancel"), ("Y", "Enter code")]
             if ast == "error":
                 return [("B", "Back"), ("A", "Try again")]
             if not self.gog_acct.get("linked") and not self.gog_games:
@@ -4449,20 +4477,24 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "streaming":
             if self.streaming_tab == "playstation":
                 return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Discover"), ("A", "Select")]
-            ca = self.cloud_auth.get(self.streaming_tab) or {}
-            if ca.get("state") in ("starting", "pending"):
-                return [("B", "Cancel")]
-            if ca.get("state") == "error":
-                return [("B", "Back"), ("A", "Try again")]
-            linked = bool((self.cloud_accts.get(self.streaming_tab) or {}).get("linked"))
+            signed_in = wave34_ui._cloud_is_signed_in(self.cloud_accts.get(self.streaming_tab))
             games = self.cloud_games.get(self.streaming_tab) or []
-            if not linked and not games:
-                return [("B", "Back"), ("LB/RB", "Switch tab"), ("A", "Connect")]
-            if not linked:
-                return [("B", "Back"), ("LB/RB", "Switch tab"), ("Y", "Connect"), ("X", "Refresh"), ("A", "View")]
-            return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Refresh"), ("A", "View")]
+            hints = [("B", "Back"), ("LB/RB", "Switch tab")]
+            if signed_in:
+                hints.append(("Y", "Clear Cloud Session"))
+            hints.append(("X", "Refresh"))
+            if games:
+                hints.append(("A", "View"))
+            return hints
         if self.screen == "consolepair":
-            return [("B", "Back"), ("Y", "PS5/PS4"), ("X", "Delete"), ("Start", "Pair"), ("A", "Select")]
+            if self.consolepair_kb is not None:
+                k = self.consolepair_kb.focused()
+                done = k is None or k.action == osk.DONE
+                return [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
+                        ("Start", "Done"), ("A", "Done" if done else "Type")]
+            ef = (self.consolepair or {}).get("edit_field")
+            a_lbl = "Edit" if ef in ("host_ip", "psn_account_id") else "Select"
+            return [("B", "Back"), ("Y", "PS5/PS4"), ("X", "Delete"), ("Start", "Pair"), ("A", a_lbl)]
         if self.screen == "moonlight_pair":
             return self.moonlight_pair_hints()
         if self.screen == "moonlight_browse":
