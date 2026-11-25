@@ -706,7 +706,7 @@ def is_downloadable(rec):
     if isinstance(src, dict):
         if src.get("stream_only") is True:
             return False
-        if src.get("kind") in ("chiaki", "cloud", "moonlight", "lan_drop"):
+        if src.get("kind") in ("moonlight", "lan_drop"):
             return False
     return True
 

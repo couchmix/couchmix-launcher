@@ -199,19 +199,13 @@ RUNTIME_REASONS = ("format_unsupported", "runtime_unsupported")
 _INTERNAL_ONLY_RUNTIMES = frozenset((
     "couchmix-moonlight",
     "couchmix-portmaster",
-    "couchmix-chiaki",
-    "couchmix-cloud",
 ))
 _STREAMING_INTERNAL_RUNTIMES = frozenset((
     "couchmix-moonlight",
-    "couchmix-chiaki",
-    "couchmix-cloud",
 ))
 _INTERNAL_RUNTIME_SOURCE_KIND = {
     "couchmix-moonlight": "moonlight",
     "couchmix-portmaster": "portmaster",
-    "couchmix-chiaki": "chiaki",
-    "couchmix-cloud": "cloud",
 }
 
 
@@ -229,8 +223,7 @@ def runtime_refusal(obj, allow_streaming=False, *, allow_internal_runtime=False,
     """(reason, detail) when a manifest (as parsed) names a cart format or
     runtime this console doesn't have, else None.
 
-    Console-only internal runtimes (`couchmix-moonlight`, `couchmix-portmaster`,
-    `couchmix-chiaki`, `couchmix-cloud`) are refused unless explicitly permitted
+    Console-only internal runtimes (`couchmix-moonlight`, `couchmix-portmaster`) are refused unless explicitly permitted
     via `allow_internal_runtime=True` or a matching console-owned `source_kind`
     (or `allow_streaming=True` for streaming runtimes only)."""
     if not isinstance(obj, dict):

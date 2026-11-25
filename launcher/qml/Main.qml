@@ -37,7 +37,7 @@ Item {
     readonly property bool screens: look === "content"
     readonly property bool modalOpen: picker.visible || dialog.visible || power.visible || itchModal.visible
     readonly property bool shelfHome: screen === "home" && !profilePage
-    readonly property bool browsePage: shelfHome || ["shelves", "search", "connections"].includes(root.screen)
+    readonly property bool browsePage: shelfHome || ["shelves", "search"].includes(root.screen)
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
     readonly property string tabFocus: backend.header.tabFocus || ""
 
@@ -107,7 +107,6 @@ Item {
                      || root.screen === "devmode" || root.screen === "itch"
                      || root.screen === "itchauth" || root.screen === "catalog"
                      || root.screen === "landrop" || root.screen === "gog"
-                     || root.screen === "streaming" || root.screen === "consolepair"
                      || root.screen === "moonlight_pair" || root.screen === "moonlight_browse"
             heading: root.screen === "search" ? "Search" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "all" ? "Library" : ""
@@ -160,10 +159,8 @@ Item {
         // Milestone 024: catalog browser and QR LAN Drop.
         CatalogBrowse { anchors.fill: parent; active: root.screen === "catalog" }
         LanDrop { anchors.fill: parent; active: root.screen === "landrop" }
-        // Milestone 025: GOG native recipes, Streaming Hub, and PlayStation pairing.
+        // Milestone 025: GOG native recipes.
         GogBrowse { anchors.fill: parent; active: root.screen === "gog" }
-        StreamingBrowse { anchors.fill: parent; active: root.screen === "streaming" }
-        ConsolePair { anchors.fill: parent; active: root.screen === "consolepair" }
 
     }
 

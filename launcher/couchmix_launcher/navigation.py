@@ -1,11 +1,10 @@
 """Home shelves, Library filters and Search navigation for the launcher."""
 from . import library_ui as lib, osk
 from .console import Console
-from .wave34_ui import is_stream_only
 
 TABS = ("home", "library", "search", "avatar", "gear")
 SHELVES = ("Continue Playing", "Featured Picks", "Couch Co-op", "Old School Classics",
-           "Indie Gems & Quick Play", "Console Streaming", "Your Libraries", "Browse by Genre")
+           "Indie Gems & Quick Play", "PC Streaming", "Your Libraries", "Browse by Genre")
 GENRES = {
     "Arcade": ("breakout", "planetoid", "exolon", "sub-strike"),
     "Adventure": ("mansion", "pathfinder", "pixelcrypt", "lantern-keep"),
@@ -14,7 +13,6 @@ GENRES = {
     "Racing": ("neon-drift", "starfield-racer"),
     "Platformer": ("snowline", "pixelcrypt"),
 }
-SERVICES = {"pc": "PC", "playstation": "PlayStation", "xcloud": "Xbox Cloud Gaming", "gfn": "GeForce NOW"}
 
 
 class LauncherMenus(Console):
@@ -77,10 +75,10 @@ class LauncherMenus(Console):
     def all_items(self):
         games = self.game_items()
         if self.library_filter == "Streamed":
-            games = [(k, r) for k, r in games if r and self.is_stream(r)]
+            games = [(k, r) for k, r in games if r and lib.is_moonlight(r)]
         elif self.library_filter == "Installed":
             games = [(k, r) for k, r in games if not r or
-                     (r.get("state") == "installed" and not self.is_stream(r))]
+                     (r.get("state") == "installed" and not lib.is_moonlight(r))]
         if self.library_sort == "A–Z":
             games.sort(key=lambda item: (lib.display_name(item[1]) if item[1] else item[0][-1]).casefold())
         elif self.library_sort == "Most played":
@@ -88,9 +86,6 @@ class LauncherMenus(Console):
         return games + ([(("add",), None)] if self.has_library else [])
 
     def all_actions(self):
-        return []
-
-    def all_extra_actions(self):
         return []
 
     def press_all(self, action):
@@ -109,7 +104,6 @@ class LauncherMenus(Console):
         sources = [(tab, games) for tab, games in self.catalog_games.items()]
         sources += [("itch", self.itch_lib_games), ("gog", self.gog_games)]
         sources.extend(("itch", group.get("games", [])) for group in self.itch_picks)
-        sources.extend(self.cloud_games.items())
         seen = {r["id"] for r in self.games}
         entries = []
         for source, games in sources:
@@ -132,13 +126,8 @@ class LauncherMenus(Console):
             return self.row_items()
         if shelf == 5:
             connected = [(("host", h["uuid"]), {"name": h.get("name") or "PC"}) for h in self.ml_hosts if h.get("uuid")]
-            connected += [(("service", "playstation"), {"name": h.get("host_name") or "PlayStation"})
-                          for h in self.ps_consoles]
-            connected += [(("service", p), {"name": SERVICES[p]}) for p in ("xcloud", "gfn")
-                          if self.cloud_accts[p].get("linked")]
-            if connected:
-                return connected + [(k, r) for k, r in games if r and self.is_stream(r)] + [(("connect",), {"name": "Connect another…"})]
-            return [(("service", k), {"name": v}) for k, v in SERVICES.items()]
+            streams = [(k, r) for k, r in games if lib.is_moonlight(r)]
+            return connected + streams + [(("pair_pc",), {"name": "Pair a PC"})]
         if shelf == 6:
             return [(("store", s), {"name": s}) for s in ("itch.io", "GOG.com")]
         if shelf == 7:
@@ -160,17 +149,13 @@ class LauncherMenus(Console):
         tags = rec.get("genres") or rec.get("tags") or []
         return rec.get("id") in GENRES.get(genre, ()) or genre.casefold() in [str(t).casefold() for t in tags]
 
-    @staticmethod
-    def is_stream(rec):
-        return lib.is_moonlight(rec) or is_stream_only(rec) or str(rec.get("adapter", "")).startswith(("cloud-", "chiaki"))
-
     def tile(self, key, rec):
         t = super().tile(key, rec)
         if key[0] == "add":
             t["name"] = "Add your own games"
         if t["badge"] == "Not installed":
             t.update(brief="", icon="busy")
-        elif rec and self.is_stream(rec) and not t["badge"]:
+        elif rec and lib.is_moonlight(rec) and not t["badge"]:
             t.update(badge="Stream", brief="", icon="cast")
         return t
 
@@ -180,10 +165,9 @@ class LauncherMenus(Console):
             if key[0] in ("cart", "game", "all"):
                 cards.append(self.tile(key, rec))
             elif key[0] == "listing":
-                cloud = key[1] in ("xcloud", "gfn")
                 cards.append(dict(kind="game", name=rec.get("title") or rec.get("name") or key[-1],
-                                  cover=self._tile_cover(rec, key[-1]), badge="Stream" if cloud else "Download",
-                                  icon="cast" if cloud else "busy", brief=""))
+                                  cover=self._tile_cover(rec, key[-1]), badge="Download",
+                                  icon="busy", brief=""))
             else:
                 cards.append({"kind": key[0], "name": rec["name"]})
         return cards
@@ -202,29 +186,20 @@ class LauncherMenus(Console):
                 rows.append(dict(title=title, cards=self.cards(entries[first:first + 6]), index=selected - first))
             view["browse"] = dict(rows=rows, current=current, first=self.first_shelf)
             return view
-        if self.screen not in ("search", "connections"):
+        if self.screen != "search":
             return view
-        entries = self.visible_entries()
+        entries = self.entries(self.shelf)
         self.item_index = min(self.item_index, max(0, len(entries) - 1))
         first = self.item_index // 6 * 6
-        title = SHELVES[self.shelf]
-        if self.screen == "search":
-            title = self.search_genre or ("Search results" if self.search_keys.text else "Browse by Genre")
-        elif self.screen == "connections":
-            title = "Connect a device or service"
+        title = self.search_genre or ("Search results" if self.search_keys.text else "Browse by Genre")
         kb = self.search_keys
         view["browse"] = dict(title=title, cards=self.cards(entries[first:first + 6]), index=self.item_index - first,
                               count=len(entries), query=kb.text, field=self.search_field, editing=self.editing_search,
                               keyRow=kb.row, keyCol=kb.focused().col if kb.focused() else -1, shift=kb.shift)
         return view
 
-    def visible_entries(self):
-        if self.screen == "connections":
-            return [(("service", k), {"name": v}) for k, v in SERVICES.items()]
-        return self.entries(self.shelf)
-
     def press_home(self, action):
-        if self.screen not in ("shelves", "search", "connections"):
+        if self.screen not in ("shelves", "search"):
             if self.screen == "home" and not self.bar and action == "down":
                 self.shelf = 1
                 self.item_index = self.shelf_positions.get(1, 0)
@@ -248,7 +223,7 @@ class LauncherMenus(Console):
             elif action == "back":
                 self.to_home()
             return
-        items = self.visible_entries()
+        items = self.entries(self.shelf)
         if action in ("left", "right"):
             self.item_index = max(0, min(len(items) - 1, self.item_index + (1 if action == "right" else -1)))
         elif action == "confirm" and items:
@@ -258,10 +233,7 @@ class LauncherMenus(Console):
         elif search and action == "back" and (self.search_genre or self.search_keys.text):
             self.start_search()
         elif action == "back":
-            if self.screen == "connections":
-                self.set_screen("shelves")
-            else:
-                self.to_home()
+            self.to_home()
         elif self.screen == "shelves" and action in ("up", "down"):
             self.shelf_positions[self.shelf] = self.item_index
             self.shelf = max(0, min(len(SHELVES) - 1, self.shelf + (1 if action == "down" else -1)))
@@ -269,7 +241,7 @@ class LauncherMenus(Console):
             if not self.shelf:
                 self.set_screen("home")
             elif self.shelf == 5:
-                self.refresh_streaming_status()
+                self.refresh_moonlight_hosts()
 
     def select_entry(self, key, rec):
         kind = key[0]
@@ -279,9 +251,7 @@ class LauncherMenus(Console):
         elif kind == "listing":
             origin = self.screen
             source = key[1]
-            if source in ("xcloud", "gfn"):
-                self.open_cloud_game(source, rec)
-            elif source == "itch":
+            if source == "itch":
                 self.open_itch_game(rec)
             elif source == "gog":
                 self.open_gog_game(rec)
@@ -292,9 +262,6 @@ class LauncherMenus(Console):
             self.choose(key)
         elif kind == "genre":
             self.start_search(key[1])
-        elif kind == "connect":
-            self.item_index = 0
-            self.set_screen("connections")
         elif kind == "store":
             if key[1] == "itch.io":
                 self.open_itch_browse(back_to="home")
@@ -302,10 +269,8 @@ class LauncherMenus(Console):
                 self.open_gog_browse(back_to="home")
         elif kind == "host":
             self.open_moonlight_browse(key[1], back_to="home")
-        elif key[1] == "pc":
+        elif kind == "pair_pc":
             self.open_moonlight_pair(back_to="home")
-        else:
-            self.open_streaming_browse(back_to="home", tab=key[1])
 
     def typing(self):
         if self.screen == "search" and self.search_field and not self.browsing_tabs:
@@ -344,40 +309,7 @@ class LauncherMenus(Console):
         self.search_genre = ""
         self.item_index = 0
 
-    def pmenu_view(self):
-        view = super().pmenu_view()
-        if view:
-            view["linkedRow"] = self.pmenu.get("linkedRow", 0)
-            view["linkedAccounts"] += [dict(id=p, label=SERVICES[p], detail="Linked" if self.cloud_accts[p].get("linked")
-                                           else "Link account") for p in ("xcloud", "gfn")]
-        return view
-
-    def press_pmenu(self, action):
-        m = self.pmenu
-        if m["inside"] and m["section"] == 1:
-            i = m.get("linkedRow", 0)
-            if action in ("up", "down"):
-                m["linkedRow"] = max(0, min(4, i + (1 if action == "down" else -1)))
-                return
-            if action == "confirm" and i >= 3:
-                self.pmenu = None
-                return self.open_streaming_browse(back_to="home", tab=("xcloud", "gfn")[i - 3])
-        return super().press_pmenu(action)
-
-    def moonlight_groups(self):
-        devices, quality = super().moonlight_groups()
-        rows = [r for r in devices["rows"] if r.get("kind") != "info"]
-        rows.append(self.setting_row("action", "PlayStation Remote Play", "Pair or manage", ("ps_devices",)))
-        return [self.setting_group("Devices", rows, window=3), quality]
-
-    def setting_do(self, act):
-        if act[0] == "ps_devices":
-            return self.open_streaming_browse(back_to="settings", tab="playstation")
-        return super().setting_do(act)
-
     def hints_for(self):
         if self.look() == "content" and self.screen in ("home", "shelves", "all", "search", "settings", "profile"):
             return []
-        if self.screen == "connections" and not (self.browsing_tabs or self.dialog_key() or self.power_menu):
-            return [("B", "Back"), ("A", "Select")]
         return super().hints_for()

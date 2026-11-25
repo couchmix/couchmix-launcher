@@ -85,7 +85,6 @@ from library import (
     moonlight,
     portmaster,
     retroachievements,
-    streaming,
     tic80_surf,
     urls,
     validate,
@@ -97,7 +96,7 @@ GAME_STATES = ("downloading", "installed", "needs_data", "failed", "not_installe
 CATALOG_KINDS = ("portmaster", "homebrew_hub", "tic80_surf")
 NON_URL_SOURCE_KINDS = frozenset((
     "itch", "homebrew_hub", "tic80_surf", "portmaster", "lan_drop",
-    "gog", "chiaki", "cloud",
+    "gog",
 ))
 _SAFE_CACHE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
@@ -510,14 +509,6 @@ class Library:
             account_store=self.gog_accounts,
             allow_private=True if allow_private else None,
         )
-        self.chiaki = streaming.ChiakiManager(
-            accounts_root=self.accounts_root,
-        )
-        self.cloud = streaming.CloudGamingManager(
-            accounts_root=self.accounts_root,
-            cache_dir=os.path.join(self.caches_root, "streaming"),
-            allow_private=allow_private,
-        )
         self._lan_drop_server = None
         self._lan_drop_lock = threading.Lock()
 
@@ -868,7 +859,7 @@ class Library:
                 return self.cmd_catalog_add({"catalog": src["kind"], "item_id": item_id}, reply=reply)
         if src.get("kind") == "gog" and src.get("product_id"):
             return self.cmd_gog_add({"product_id": src["product_id"]}, reply=reply)
-        if src.get("kind") in ("chiaki", "cloud", "moonlight") or src.get("stream_only"):
+        if src.get("kind") == "moonlight" or src.get("stream_only"):
             return {"ok": False, "error": "stream_only", "detail": "Streamed tiles do not require downloading."}
         if src.get("kind") == "lan_drop":
             return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
@@ -1318,8 +1309,15 @@ class Library:
         self.itch_accounts.delete(pid)
         self.ra_accounts.delete(pid)
         self.gog_client.sign_out(pid)
-        for prov in ("xcloud", "gfn"):
-            self.cloud.sign_out(pid, prov)
+        # Profiles from older images can still contain streaming login data.
+        account_dir = os.path.join(self.accounts_root, pid)
+        if os.path.isdir(account_dir) and not os.path.islink(account_dir):
+            unlink(os.path.join(account_dir, "cloud.json"))
+            browser_dir = os.path.join(account_dir, "cloud-profile")
+            if os.path.islink(browser_dir):
+                unlink(browser_dir)
+            elif os.path.isdir(browser_dir):
+                shutil.rmtree(browser_dir)
         if removed:
             self.writer.dirty(self.saves_root)
             self.writer.after(lambda: None)  # profiles.json and the rename durable first
@@ -3147,7 +3145,7 @@ class Library:
             "drops": [],
         }
 
-    # ── Wave 3 & Wave 4: RetroAchievements, GOG & Streaming (milestone 024) ──
+    # ── Wave 3 & Wave 4: RetroAchievements and GOG (milestone 024) ──
 
     # ── RetroAchievements ──
     def cmd_ra_status(self, msg):
@@ -4564,663 +4562,6 @@ class Library:
         except moonlight.MoonlightError as e:
             return {"ok": False, "error": e.code, "detail": e.detail}
 
-
-    # ── Streaming Unification: PlayStation Remote Play (Chiaki) & Cloud Gaming ──
-    def _write_stream_cart_tree(
-        self,
-        gid,
-        ident,
-        manifest_obj,
-        payload_rel,
-        payload_bytes,
-        source_rec,
-        *,
-        payload_mode=0o644,
-        name_source="chiaki",
-        cover_file=None,
-    ):
-        """Atomically stage and commit a console-owned streaming cart tree (`couchmix-chiaki`
-        or `couchmix-cloud`) + `installed.json` and register it in `self.games` without creating
-        any local gameplay save directory. Persists `game.json` BEFORE committing the tree (#38)."""
-        man = mf.Manifest(manifest_obj, allow_internal_runtime=True)
-        created_new_record = False
-        with self.sup.lock:
-            if self.sup.running_game_id() == gid:
-                raise streaming.StreamingError("running", "quit the active streaming session first")
-            os.makedirs(self.dir(gid), exist_ok=True)
-            self.writer.dirty(self.root)
-            rec = self.games.get(gid)
-            if rec is None:
-                rec = self.new_record(ident, ident, gid)
-                rec["name"] = manifest_obj["name"]
-                rec["name_source"] = name_source
-                rec["source"] = source_rec
-                rec["no_local_saves"] = True
-                rec["online_only"] = True
-                self.games[gid] = rec
-                self.write(rec)
-                created_new_record = True
-        if created_new_record:
-            self.writer.flush(timeout=5.0)
-
-        root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
-        try:
-            payload_dir = os.path.join(root_part, "payload")
-            os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-            rel_parts = payload_rel.split("/")
-            if len(rel_parts) < 2 or rel_parts[0] != "payload" or not mf.path_inside(payload_rel):
-                raise streaming.StreamingError("bad_payload", f"invalid stream payload path: {payload_rel!r}")
-            payload_path = os.path.join(root_part, *rel_parts)
-            os.makedirs(os.path.dirname(payload_path), mode=0o755, exist_ok=True)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-            pfd = os.open(payload_path, flags, payload_mode)
-            with os.fdopen(pfd, "wb") as pf:
-                pf.write(payload_bytes)
-                pf.flush()
-                os.fsync(pf.fileno())
-            os.chmod(payload_path, payload_mode)
-
-            mpath = os.path.join(root_part, "manifest.json")
-            with open(mpath, "w", encoding="utf-8") as mf_f:
-                json.dump(manifest_obj, mf_f, indent=1, sort_keys=True)
-                mf_f.write("\n")
-                mf_f.flush()
-                os.fsync(mf_f.fileno())
-            os.chmod(mpath, 0o644)
-            validate._fsync_path(payload_dir)
-            validate._fsync_path(root_part)
-
-            now = time.time()
-            sha = hashlib.sha256(payload_bytes).hexdigest()
-            page = validate.page_meta(manifest_obj, ident)
-            page["runtime"] = man.runtime
-            page["adapter"] = man.adapter
-            page["save_max"] = man.save_max
-            page["endpoints"] = []
-            page["network_policy_hash"] = man.network_policy_hash
-            val_res = {
-                "ok": True,
-                "reason": None,
-                "detail": None,
-                "size": len(payload_bytes),
-                "full": True,
-                "took_s": 0.0,
-                "manifest": manifest_obj,
-                "meta": page,
-                "program": {
-                    "exec": man.exec,
-                    "path": man.payload,
-                    "bytes": len(payload_bytes),
-                    "compressed_bytes": len(payload_bytes),
-                    "runtime": man.runtime,
-                    "adapter": man.adapter,
-                },
-                "save_max": man.save_max,
-                "runtime": man.runtime,
-                "files": 2,
-                "unpacked_total": len(payload_bytes),
-            }
-            installed_payload = {
-                "version": 1,
-                "url": ident,
-                "size": len(payload_bytes),
-                "sha256": sha,
-                "etag": None,
-                "last_modified": None,
-                "final_url": None,
-                "redirects": [],
-                "insecure": False,
-                "installed_at": now,
-                "source": source_rec,
-                "validation": val_res,
-            }
-            inst_new = self.installed_path(gid) + ".new"
-            fetch.write_json_atomic(inst_new, installed_payload, sync=True)
-            old_backup = None
-            with self.sup.lock:
-                rec = self.games.get(gid)
-                if rec is None:
-                    unlink(inst_new)
-                    shutil.rmtree(root_part, ignore_errors=True)
-                    raise streaming.StreamingError("no_such_game", "Streaming tile was removed before commit")
-                root_dest = self.cart(gid)
-                if os.path.lexists(root_dest):
-                    old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
-                    os.rename(root_dest, old_backup)
-                os.rename(root_part, root_dest)
-                os.replace(inst_new, self.installed_path(gid))
-                self.apply_validation(rec, val_res)
-                rec["name"] = manifest_obj["name"]
-                rec["name_source"] = name_source
-                if cover_file:
-                    rec["cover_file"] = cover_file
-                rec.update(
-                    state="installed",
-                    source=source_rec,
-                    no_local_saves=True,
-                    online_only=True,
-                    size=len(payload_bytes),
-                    sha256=sha,
-                    installed_at=now,
-                    error=None,
-                    unplayable=None,
-                    partial=None,
-                    byod_missing=[],
-                )
-                self.write(rec)
-                self.changed(gid)
-            fsync_dir(self.dir(gid))
-            if old_backup and os.path.lexists(old_backup):
-                shutil.rmtree(old_backup, ignore_errors=True)
-        except BaseException:
-            if os.path.lexists(root_part):
-                shutil.rmtree(root_part, ignore_errors=True)
-            if created_new_record:
-                with self.sup.lock:
-                    if self.games.get(gid, {}).get("state") == "not_installed":
-                        self.games.pop(gid, None)
-                        unlink(self.record_path(gid))
-            raise
-
-        return rec
-
-    def cmd_streaming_status(self, msg):
-        pid = msg.get("profile") or self.active
-        if not self.profile(pid):
-            return self.no_such_profile()
-        consoles = self.chiaki.list_hosts()
-        cloud_accounts = self.cloud.status(pid)
-        return {
-            "ok": True,
-            "profile": pid,
-            "consoles": consoles,
-            "cloud_accounts": cloud_accounts,
-        }
-
-    def cmd_chiaki_discover(self, msg, reply=None):
-        timeout_s = msg.get("timeout_s", 1.5)
-
-        def work():
-            try:
-                discovered = self.chiaki.discover(timeout_s=timeout_s)
-                res = {"ok": True, "discovered": discovered}
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-            except Exception as e:  # noqa: BLE001
-                err_txt = streaming.redact(str(e))
-                self.sup.events.write("streaming_cmd_failed", cmd="chiaki_discover", error=err_txt)
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="chiaki-discover").start()
-        return None
-
-    def cmd_chiaki_pair(self, msg, reply=None):
-        host_ip = msg.get("host_ip")
-        host_type = msg.get("host_type")
-        pin = msg.get("pin")
-        psn_account_id = msg.get("psn_account_id")
-        host_name = msg.get("host_name")
-        mac = msg.get("mac")
-        host_id = msg.get("host_id")
-
-        def work():
-            try:
-                host = self.chiaki.pair_host(
-                    host_ip,
-                    host_type,
-                    pin,
-                    psn_account_id,
-                    host_name=host_name,
-                    mac=mac,
-                    host_id=host_id,
-                )
-                self.sup.events.write(
-                    "chiaki_paired",
-                    host_id=host["host_id"],
-                    host_type=host["host_type"],
-                    host_name=host["host_name"],
-                )
-                self.sup.broadcast({
-                    "event": "streaming_changed",
-                    "kind": "chiaki",
-                    "host_id": host["host_id"],
-                })
-                res = {"ok": True, "host": host}
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-            except Exception as e:  # noqa: BLE001
-                err_txt = streaming.redact(str(e))
-                self.sup.events.write("streaming_cmd_failed", cmd="chiaki_pair", error=err_txt)
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="chiaki-pair").start()
-        return None
-
-    def cmd_chiaki_unpair(self, msg, reply=None):
-        host_id = msg.get("host_id")
-        norm_hid = str(host_id).strip().lower() if isinstance(host_id, str) else ""
-
-        def work():
-            with self.sup.lock:
-                running_gid = self.sup.running_game_id()
-                if running_gid is not None and norm_hid:
-                    for gid, rec in list(self.games.items()):
-                        if gid != running_gid:
-                            continue
-                        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-                        if src.get("kind") == "chiaki" and str(src.get("host_id") or "").strip().lower() == norm_hid:
-                            res = {
-                                "ok": False,
-                                "error": "running",
-                                "detail": "Disconnect the active PlayStation stream before unpairing.",
-                            }
-                            if reply:
-                                reply(res)
-                            return res
-            try:
-                # Disk write/fsync off self.sup.lock (#94)
-                removed = self.chiaki.remove_host(host_id)
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-                if reply:
-                    reply(res)
-                return res
-            if not removed:
-                res = {"ok": False, "error": "host_not_found", "detail": f"unknown PlayStation host: {host_id!r}"}
-                if reply:
-                    reply(res)
-                return res
-
-            with self.sup.lock:
-                for gid, rec in list(self.games.items()):
-                    src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-                    if src.get("kind") == "chiaki" and str(src.get("host_id") or "").strip().lower() == norm_hid:
-                        self.remove_tree(gid)
-                        rec.update(
-                            state="not_installed",
-                            installed_at=None,
-                            error={
-                                "kind": "host_unpaired",
-                                "retryable": False,
-                                "detail": "PlayStation console was unpaired",
-                            },
-                        )
-                        self.write(rec)
-                        self.changed(gid)
-                self.sup.events.write("chiaki_unpaired", host_id=host_id)
-                self.sup.broadcast({"event": "streaming_changed", "kind": "chiaki", "host_id": host_id})
-            res = {"ok": True, "host_id": host_id, "removed": True}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="chiaki-unpair").start()
-        return None
-
-    def cmd_chiaki_wake(self, msg, reply=None):
-        host_id = msg.get("host_id")
-
-        def work():
-            try:
-                sent = self.chiaki.wake_host(host_id)
-                self.sup.events.write("chiaki_wake", host_id=host_id, sent=bool(sent))
-                res = {"ok": True, "host_id": host_id, "sent": bool(sent)}
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-            except Exception as e:  # noqa: BLE001
-                err_txt = streaming.redact(str(e))
-                self.sup.events.write("streaming_cmd_failed", cmd="chiaki_wake", error=err_txt)
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="chiaki-wake").start()
-        return None
-
-    def cmd_chiaki_pin(self, msg, reply=None):
-        host_id = msg.get("host_id")
-        preset = msg.get("preset") or "1080p60"
-
-        def work():
-            try:
-                desc = self.chiaki.build_stream_descriptor(host_id, preset=preset)
-                tile = self.chiaki.make_home_tile_metadata(host_id, preset=preset)
-                manifest_obj = {
-                    "couchmix": mf.FORMAT,
-                    "name": tile["title"],
-                    "creator": tile["creator"],
-                    "description": tile["description"],
-                    "runtime": "couchmix-chiaki",
-                    "adapter": "chiaki-ps",
-                    "payload": "payload/stream.json",
-                    "save": {"max_bytes": 0},
-                    "players": 1,
-                    "net": {"endpoints": []},
-                }
-                payload_bytes = (json.dumps(desc, indent=1, sort_keys=True) + "\n").encode("utf-8")
-                self._write_stream_cart_tree(
-                    tile["id"],
-                    tile["canonical_id"],
-                    manifest_obj,
-                    "payload/stream.json",
-                    payload_bytes,
-                    tile["source"],
-                    payload_mode=0o644,
-                    name_source="chiaki",
-                )
-                self.sup.events.write(
-                    "chiaki_pinned",
-                    id=tile["id"],
-                    host_id=tile["source"]["host_id"],
-                    preset=preset,
-                )
-                res = {
-                    "ok": True,
-                    "id": tile["id"],
-                    "host_id": tile["source"]["host_id"],
-                    "canonical_id": tile["canonical_id"],
-                }
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-            except Exception as e:  # noqa: BLE001
-                err_txt = streaming.redact(str(e))
-                self.sup.events.write("streaming_cmd_failed", cmd="chiaki_pin", error=err_txt)
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="chiaki-pin").start()
-        return None
-
-    def cmd_cloud_auth_start(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
-        if not self.profile(pid):
-            return self.no_such_profile()
-        provider = msg.get("provider")
-        token = msg.get("token")
-        username = msg.get("username")
-        refresh_token = msg.get("refresh_token")
-        session_token = msg.get("session_token")
-
-        def work():
-            try:
-                if token is not None and str(token).strip():
-                    st = self.cloud.complete_auth(
-                        pid,
-                        provider,
-                        username or "Cloud Player",
-                        str(token).strip(),
-                        refresh_token=refresh_token,
-                        session_token=session_token,
-                    )
-                    self.sup.events.write(
-                        "cloud_auth_linked",
-                        profile=pid,
-                        provider=st["provider"],
-                        username=st["username"],
-                    )
-                    self.sup.broadcast({
-                        "event": "cloud_auth",
-                        "state": "authorized",
-                        "profile": pid,
-                        "provider": st["provider"],
-                        "username": st["username"],
-                    })
-                    res = {"ok": True, **st}
-                else:
-                    prov = streaming._validate_provider(provider)
-                    pdir = self.cloud.profile_dir(pid, prov, create=True)
-                    st_all = self.cloud.status(pid)
-                    prov_st = st_all.get(prov) if isinstance(st_all, dict) else {}
-                    signed_in = bool(
-                        self.cloud.has_browser_session(pid, prov)
-                        or (isinstance(prov_st, dict) and prov_st.get("linked"))
-                    )
-                    pub = {
-                        "provider": prov,
-                        "profile": pid,
-                        "mode": "on_console_browser",
-                        "signed_in": signed_in,
-                        "linked": signed_in,
-                        "profile_dir": pdir,
-                        "message": "Sign in inside the browser on first launch.",
-                    }
-                    self.sup.events.write("cloud_auth_started", profile=pid, provider=prov, mode="on_console_browser")
-                    res = {"ok": True, **pub}
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-            except Exception as e:  # noqa: BLE001
-                err_txt = streaming.redact(str(e))
-                self.sup.events.write("streaming_cmd_failed", cmd="cloud_auth_start", error=err_txt)
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="cloud-auth").start()
-        return None
-
-    def cmd_cloud_auth_cancel(self, msg):
-        pid = msg.get("profile") or self.active
-        if not self.profile(pid):
-            return self.no_such_profile()
-        try:
-            res = self.cloud.cancel_auth(pid, msg.get("provider"))
-        except streaming.StreamingError as e:
-            return {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-        self.sup.broadcast({
-            "event": "cloud_auth",
-            "state": "cancelled",
-            "profile": pid,
-            "provider": res["provider"],
-        })
-        return {"ok": True, **res}
-
-    def cmd_cloud_sign_out(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
-        if not self.profile(pid):
-            return self.no_such_profile()
-        provider = msg.get("provider")
-
-        def work():
-            try:
-                # Disk removal/fsync of browser profile dir & account file off self.sup.lock (#94)
-                res_out = self.cloud.sign_out(pid, provider)
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-                if reply:
-                    reply(res)
-                return res
-            except Exception as e:  # noqa: BLE001
-                err_txt = streaming.redact(str(e))
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-                if reply:
-                    reply(res)
-                return res
-            with self.sup.lock:
-                self.sup.events.write("cloud_sign_out", profile=pid, provider=res_out["provider"])
-                self.sup.broadcast({
-                    "event": "cloud_auth",
-                    "state": "signed_out",
-                    "profile": pid,
-                    "provider": res_out["provider"],
-                })
-            res = {"ok": True, **res_out}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="cloud-sign-out").start()
-        return None
-
-    def cmd_cloud_catalog(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
-        if not self.profile(pid):
-            return self.no_such_profile()
-        provider = msg.get("provider")
-        force = bool(msg.get("force"))
-
-        def work():
-            try:
-                prov = streaming._validate_provider(provider)
-                raw_games = self.cloud.list_games(prov, force=force)
-                cloud_st = self.cloud.status(pid)
-                prov_st = cloud_st.get(prov) or {}
-                linked = bool(prov_st.get("linked"))
-                has_browser_session = bool(prov_st.get("has_browser_session"))
-                signed_in = bool(linked or has_browser_session or prov_st.get("signed_in"))
-                with self.sup.lock:
-                    snap = {gid: dict(r) for gid, r in self.games.items()}
-                games_out = []
-                for g in raw_games:
-                    out = dict(g)
-                    rec = snap.get(out["id"])
-                    if rec is not None:
-                        out["pinned"] = rec.get("state") == "installed"
-                        out["installed"] = rec.get("state") == "installed"
-                        out["state"] = rec.get("state")
-                        out["library_id"] = rec["id"]
-                    else:
-                        out["pinned"] = False
-                        out["installed"] = False
-                        out["state"] = None
-                        out["library_id"] = None
-                    games_out.append(out)
-                res = {
-                    "ok": True,
-                    "provider": prov,
-                    "linked": linked,
-                    "signed_in": signed_in,
-                    "has_browser_session": has_browser_session,
-                    "games": games_out,
-                }
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-            except Exception as e:  # noqa: BLE001
-                err_txt = streaming.redact(str(e))
-                self.sup.events.write("streaming_cmd_failed", cmd="cloud_catalog", error=err_txt)
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="cloud-catalog").start()
-        return None
-
-    def cmd_cloud_pin(self, msg, reply=None):
-        provider = msg.get("provider")
-        game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else None
-        game_id = msg.get("game_id") or (game_hint.get("game_id") if game_hint else None)
-        preset = msg.get("preset") or "1080p60"
-
-        def work():
-            try:
-                tile = self.cloud.make_home_tile_metadata(provider, game_id, game_hint=game_hint, preset=preset)
-                desc = self.cloud.build_stream_descriptor(
-                    provider,
-                    game_id,
-                    preset=preset,
-                    launch_url=tile["source"]["launch_url"],
-                )
-                players = (game_hint or {}).get("players")
-                if not isinstance(players, int) or isinstance(players, bool) or not (1 <= players <= 8):
-                    cat_game = self.cloud.get_game(tile["source"]["provider"], tile["source"]["game_id"])
-                    players = int(cat_game.get("players") or 1) if cat_game else 1
-                manifest_obj = {
-                    "couchmix": mf.FORMAT,
-                    "name": tile["title"],
-                    "creator": tile["creator"],
-                    "description": tile["description"],
-                    "runtime": "couchmix-cloud",
-                    "adapter": tile["adapter"],
-                    "payload": "payload/cloud.json",
-                    "save": {"max_bytes": 0},
-                    "players": players,
-                    "net": {"endpoints": []},
-                }
-                cpath = self._existing_catalog_cover(
-                    f"cloud-{tile['source']['provider']}",
-                    tile["source"]["game_id"],
-                )
-                cover_url = tile.get("cover_url")
-                if not cpath and isinstance(cover_url, str) and cover_url.startswith(("http://", "https://")):
-                    host = (urllib.parse.urlsplit(cover_url).hostname or "").lower()
-                    if not self.cloud.allow_private or host in ("127.0.0.1", "::1"):
-                        try:
-                            cpath = self._fetch_catalog_cover(
-                                f"cloud-{tile['source']['provider']}",
-                                tile["source"]["game_id"],
-                                cover_url,
-                            )
-                        except Exception:  # noqa: BLE001
-                            cpath = None
-                payload_bytes = (json.dumps(desc, indent=1, sort_keys=True) + "\n").encode("utf-8")
-                self._write_stream_cart_tree(
-                    tile["id"],
-                    tile["canonical_id"],
-                    manifest_obj,
-                    "payload/cloud.json",
-                    payload_bytes,
-                    tile["source"],
-                    payload_mode=0o644,
-                    name_source="cloud",
-                    cover_file=cpath,
-                )
-                self.sup.events.write(
-                    "cloud_pinned",
-                    id=tile["id"],
-                    provider=tile["source"]["provider"],
-                    game_id=tile["source"]["game_id"],
-                    preset=preset,
-                )
-                res = {
-                    "ok": True,
-                    "id": tile["id"],
-                    "provider": tile["source"]["provider"],
-                    "game_id": tile["source"]["game_id"],
-                    "canonical_id": tile["canonical_id"],
-                }
-            except streaming.StreamingError as e:
-                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-            except Exception as e:  # noqa: BLE001
-                err_txt = streaming.redact(str(e))
-                self.sup.events.write("streaming_cmd_failed", cmd="cloud_pin", error=err_txt)
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="cloud-pin").start()
-        return None
-
     def close(self):
         self.closing = True
         self.stop_lan_drop()
@@ -5235,7 +4576,7 @@ class Library:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         if job is None:
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-            if src.get("kind") in ("chiaki", "cloud", "moonlight") or src.get("stream_only"):
+            if src.get("kind") == "moonlight" or src.get("stream_only"):
                 return {"ok": False, "error": "stream_only", "detail": "Streamed tiles do not require downloading."}
             if src.get("kind") == "lan_drop":
                 return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
@@ -5982,6 +5323,9 @@ class Library:
                 url = rec.get("normalized_url")
                 if not isinstance(url, str) or urls.game_id(url) != name:
                     raise ValueError("its URL isn't this game's")
+                # Keep old pins on disk but omit retired services from the active library.
+                if url.startswith(("chiaki://", "cloud://")):
+                    continue
                 if not fetch.is_canonical_uri(url) and not urls.is_moonlight_url(url):
                     urls.normalize(url)
             except (OSError, ValueError, RecursionError) as e:
@@ -6058,7 +5402,7 @@ class Library:
                 "itch-covers", "itch-meta.json", "moonlight-covers",
                 "catalog-covers", "homebrew-hub-meta.json",
                 "tic80-surf-meta.json", "portmaster-meta.json",
-                "ra", "gog", "streaming",
+                "ra", "gog",
             ):
                 continue
             if name == "lan-drop-staging":
@@ -6119,7 +5463,7 @@ class Library:
                 # Installed for a format or runtime this console no longer
                 # has: refused now, so its page says why before anyone
                 # presses Play. Console-owned internal runtimes (Moonlight,
-                # PortMaster, Chiaki, Cloud) require matching source.kind.
+                # PortMaster) require matching source.kind.
                 refusal = validate.runtime_refusal(
                     (rec.get("validation") or {}).get("manifest"),
                     source_kind=rec_src.get("kind") or "url",

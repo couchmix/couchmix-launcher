@@ -13,7 +13,7 @@ Extends Couchmix's Milestone 022 pluggable-source and console-owned runtime arch
 
 ### 1. Built-in Console Runtimes (`console/runner/manifest.py`)
 
-All new runtimes follow the Milestone 022 built-in runtime rules: untrusted cartridges supply data strictly under `payload/` (no `exec`, no custom `env`, no outbound network endpoints, no symlinks). Console-only internal runtimes (`couchmix-portmaster`, `couchmix-moonlight`, `couchmix-chiaki`, `couchmix-cloud`) are refused in untrusted `.cmx` archives and require a matching console-managed `source.kind`.
+All new runtimes follow the Milestone 022 built-in runtime rules: untrusted cartridges supply data strictly under `payload/` (no `exec`, no custom `env`, no outbound network endpoints, no symlinks). Console-only internal runtimes (`couchmix-portmaster`, `couchmix-moonlight`) are refused in untrusted `.cmx` archives and require a matching console-managed `source.kind`.
 
 | Runtime | Binary | Adapter(s) | Core / Engine | Extensions | Badge Label | Max Payload | Default Save |
 |---|---|---|---|---|---|---|---|

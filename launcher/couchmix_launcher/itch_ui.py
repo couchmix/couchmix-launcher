@@ -37,9 +37,6 @@ RUNTIME_LABELS = {
     "godot-4": "Godot 4",
     "ruffle-swf": "Flash",
     "portmaster": "PortMaster",
-    "chiaki-ps": "PS Remote",
-    "cloud-xcloud": "xCloud",
-    "cloud-gfn": "GeForce NOW",
     "moonlight": "Stream",
 }
 
@@ -62,8 +59,6 @@ def runtime_badge(rec):
             "couchmix-godot": "Godot",
             "couchmix-ruffle": "Flash",
             "couchmix-portmaster": "PortMaster",
-            "couchmix-chiaki": "PS Remote",
-            "couchmix-cloud": "Cloud",
             "couchmix-moonlight": "Stream",
         }.get(rt)
         if label:

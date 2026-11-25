@@ -36,8 +36,6 @@ JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
 JAIL_MOONLIGHT_LAUNCH = "/run/couchmix/stream-launch.json"
 JAIL_MOONLIGHT_CREDS = "/run/couchmix/moonlight-creds"
-JAIL_CHIAKI_CREDS = "/run/chiaki-creds"
-JAIL_CLOUD_PROFILE = "/run/cloud-profile"
 JAIL_RA_DIR = "/run/couchmix-ra"
 JAIL_PORTMASTER_DIR = "/opt/tools/PortMaster"
 TMP_BYTES = 256 << 20
@@ -76,12 +74,6 @@ RUNTIMES_PLACES = (
 # Files from the host's /etc a game's libraries read.
 ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
        "/etc/gai.conf", "/etc/vulkan")
-
-# Read-only CA bundle & resolver switch exposed ONLY to jails with granted
-# public-internet networking (never host /etc/resolv.conf or /etc/hosts).
-PUBLIC_NET_ETC = ("/etc/nsswitch.conf", "/etc/ssl/certs")
-STREAMING_RUNTIMES = frozenset(("couchmix-chiaki", "couchmix-cloud"))
-STREAMING_NET_MODES = frozenset(("lan_stream", "public-internet", "cloud_stream"))
 
 # What Mesa needs to find the GPU from its render node (libdrm reads the
 # device's sysfs entry). Read-only.
@@ -359,20 +351,6 @@ def _check_moonlight_creds_dir(creds_dir):
             )
 
 
-def _check_chiaki_creds_dir(creds_dir):
-    if os.path.lexists(os.path.join(creds_dir, "consoles.json")):
-        raise ValueError(
-            "chiaki_creds_dir must not contain consoles.json (single-host credential isolation)"
-        )
-    creds_path = os.path.join(creds_dir, "creds.json")
-    if os.path.lexists(creds_path):
-        st = os.lstat(creds_path)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            raise ValueError("chiaki_creds_dir/creds.json must be a regular file")
-        if stat.S_IMODE(st.st_mode) & 0o077:
-            raise ValueError("chiaki_creds_dir/creds.json must have mode 0600 (no group/other permissions)")
-
-
 def seccomp_filter_fd():
     """A memfd holding the filter's BPF program, at offset 0, inheritable."""
     if seccomp is None:
@@ -447,9 +425,8 @@ class Jail:
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
                  die_with_parent=True, cache_dir=None, network=False, require_shim=True, runtimes_dir=None,
                  network_mode=None, lan_stream_host=None, lan_stream_https_port=None, lan_stream_http_port=None,
-                 lan_stream_profile=None,
                  moonlight_launch=None, moonlight_creds_dir=None,
-                 chiaki_creds_dir=None, cloud_profile_dir=None, ra_ram_dir=None,
+                 ra_ram_dir=None,
                  native_scale=None, video_decoders=None):
         from runner import manifest, network_linux
         self.root = os.path.abspath(root)
@@ -458,62 +435,31 @@ class Jail:
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
         self.man = man
         self.is_moonlight = man.runtime == "couchmix-moonlight"
-        self.is_chiaki = man.runtime == "couchmix-chiaki"
-        self.is_cloud = man.runtime == "couchmix-cloud"
-        self.is_lan_stream_runtime = self.is_moonlight or self.is_chiaki
         self.is_builtin_offline = (
             getattr(man, "is_builtin_runtime", False)
             and not self.is_moonlight
-            and not self.is_chiaki
-            and not self.is_cloud
         )
         if network_mode not in (None, "public-internet", "lan_stream"):
             raise ValueError(f"unsupported network_mode: {network_mode!r}")
-        tcp_ports = None
-        udp_ports = None
         if network_mode == "lan_stream":
-            if not self.is_lan_stream_runtime:
+            if not self.is_moonlight:
                 raise manifest.Refused("runtime_unsupported",
                                        f"runtime {man.runtime} may not use network_mode='lan_stream'")
             if not lan_stream_host:
                 raise ValueError("lan_stream_host is required for network_mode='lan_stream'")
-            if self.is_chiaki:
-                if not network:
-                    raise ValueError("network=True is required for couchmix-chiaki network_mode='lan_stream'")
-                if lan_stream_https_port is not None or lan_stream_http_port is not None:
-                    raise ValueError("lan_stream https/http ports are only valid for couchmix-moonlight")
-                if lan_stream_profile not in (None, "chiaki"):
-                    raise ValueError(f"unsupported lan_stream_profile for couchmix-chiaki: {lan_stream_profile!r}")
-                profile = "chiaki"
-                https_port = None
-                http_port = None
-                try:
-                    lan_stream_host = network_linux.validate_lan_stream_host(lan_stream_host)
-                    tcp_ports, udp_ports = network_linux.lan_stream_ports(profile="chiaki")
-                except network_linux.NetworkError as e:
-                    raise ValueError(str(e)) from e
-            else:
-                if lan_stream_profile not in (None, "moonlight"):
-                    raise ValueError(f"unsupported lan_stream_profile for couchmix-moonlight: {lan_stream_profile!r}")
-                profile = "moonlight"
-                https_port = (network_linux.DEFAULT_LAN_STREAM_HTTPS_PORT
-                              if lan_stream_https_port is None else lan_stream_https_port)
-                http_port = (network_linux.DEFAULT_LAN_STREAM_HTTP_PORT
-                             if lan_stream_http_port is None else lan_stream_http_port)
-                try:
-                    lan_stream_host = network_linux.validate_lan_stream_host(lan_stream_host)
-                    tcp_ports, udp_ports = network_linux.lan_stream_ports(
-                        https_port=https_port, http_port=http_port, profile="moonlight",
-                    )
-                except network_linux.NetworkError as e:
-                    raise ValueError(str(e)) from e
-                network = True
+            https_port = (network_linux.DEFAULT_LAN_STREAM_HTTPS_PORT
+                          if lan_stream_https_port is None else lan_stream_https_port)
+            http_port = (network_linux.DEFAULT_LAN_STREAM_HTTP_PORT
+                         if lan_stream_http_port is None else lan_stream_http_port)
+            try:
+                lan_stream_host = network_linux.validate_lan_stream_host(lan_stream_host)
+                network_linux.lan_stream_ports(https_port=https_port, http_port=http_port)
+            except network_linux.NetworkError as e:
+                raise ValueError(str(e)) from e
+            network = True
         else:
-            profile = None
-            if lan_stream_profile is not None:
-                raise ValueError("lan_stream_profile requires network_mode='lan_stream'")
             if lan_stream_host is not None:
-                if not self.is_lan_stream_runtime:
+                if not self.is_moonlight:
                     raise manifest.Refused("runtime_unsupported",
                                            f"runtime {man.runtime} may not set lan_stream_host")
                 raise ValueError("lan_stream_host requires network_mode='lan_stream'")
@@ -523,21 +469,15 @@ class Jail:
                                            f"runtime {man.runtime} may not set lan_stream ports")
                 raise ValueError("lan_stream ports require network_mode='lan_stream'")
             if network_mode == "public-internet":
-                if self.is_lan_stream_runtime:
+                if self.is_moonlight:
                     raise manifest.Refused("runtime_unsupported",
                                            f"{man.runtime} may not use network_mode='public-internet'")
                 if self.is_builtin_offline:
                     raise manifest.Refused("runtime_unsupported",
                                            f"runtime {man.runtime} is offline only")
-            if self.is_builtin_offline:
+            if self.is_builtin_offline or self.is_moonlight:
                 # Offline built-in runtimes can never enable networking.
                 network = False
-            elif self.is_lan_stream_runtime:
-                # Never fail open: Moonlight/Chiaki require explicit network_mode='lan_stream'.
-                network = False
-            elif self.is_cloud:
-                # Never fail open: couchmix-cloud requires BOTH network=True AND network_mode='public-internet'.
-                network = bool(network) and (network_mode == "public-internet")
             https_port = None
             http_port = None
         if moonlight_launch is not None and not self.is_moonlight:
@@ -546,12 +486,6 @@ class Jail:
         if moonlight_creds_dir is not None and not self.is_moonlight:
             raise manifest.Refused("runtime_unsupported",
                                    f"runtime {man.runtime} may not mount moonlight_creds_dir")
-        if chiaki_creds_dir is not None and not self.is_chiaki:
-            raise manifest.Refused("runtime_unsupported",
-                                   f"runtime {man.runtime} may not mount chiaki_creds_dir")
-        if cloud_profile_dir is not None and not self.is_cloud:
-            raise manifest.Refused("runtime_unsupported",
-                                   f"runtime {man.runtime} may not mount cloud_profile_dir")
         if ra_ram_dir is not None and man.runtime != "couchmix-libretro":
             raise manifest.Refused("runtime_unsupported",
                                    f"runtime {man.runtime} may not mount ra_ram_dir")
@@ -562,25 +496,16 @@ class Jail:
         self.lan_stream_host = lan_stream_host
         self.lan_stream_https_port = https_port
         self.lan_stream_http_port = http_port
-        self.lan_stream_profile = profile
-        self.lan_stream_tcp_ports = tcp_ports
-        self.lan_stream_udp_ports = udp_ports
         self.moonlight_launch = os.path.abspath(moonlight_launch) if moonlight_launch else None
         self.moonlight_creds_dir = os.path.abspath(moonlight_creds_dir) if moonlight_creds_dir else None
-        self.chiaki_creds_dir = os.path.abspath(chiaki_creds_dir) if chiaki_creds_dir else None
-        self.cloud_profile_dir = os.path.abspath(cloud_profile_dir) if cloud_profile_dir else None
         self.ra_ram_dir = os.path.abspath(ra_ram_dir) if ra_ram_dir else None
         if self.is_moonlight and self.moonlight_creds_dir:
             _check_moonlight_creds_dir(self.moonlight_creds_dir)
-        if self.is_chiaki and self.chiaki_creds_dir:
-            _check_chiaki_creds_dir(self.chiaki_creds_dir)
         self.native_scale = man.native_scale if native_scale is None else bool(native_scale)
         self.has_writable_save = (
             bool(self.save_dir)
             and man.save_max > 0
             and not self.is_moonlight
-            and not self.is_chiaki
-            and not self.is_cloud
         )
         self.video_decoders = (
             (video_decoder_nodes() if video_decoders is None else list(video_decoders))
@@ -743,9 +668,6 @@ class Jail:
             if self.network_mode == "lan_stream":
                 a += ["--block-fd", str(self.network_block_r)]
             else:
-                if self.is_cloud:
-                    for p in PUBLIC_NET_ETC:
-                        a += ["--ro-bind-try", p, p]
                 a += ["--ro-bind-data", str(self.resolv_fd), "/etc/resolv.conf",
                       "--block-fd", str(self.network_block_r)]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
@@ -788,13 +710,6 @@ class Jail:
             a += ["--ro-bind", self.moonlight_launch, JAIL_MOONLIGHT_LAUNCH]
         if self.is_moonlight and self.moonlight_creds_dir:
             a += ["--ro-bind", self.moonlight_creds_dir, JAIL_MOONLIGHT_CREDS]
-        if self.is_chiaki and self.chiaki_creds_dir:
-            a += ["--ro-bind", self.chiaki_creds_dir, JAIL_CHIAKI_CREDS]
-        if self.is_cloud:
-            if self.cloud_profile_dir:
-                a += ["--bind", self.cloud_profile_dir, JAIL_CLOUD_PROFILE]
-            else:
-                a += ["--perms", "0700", "--dir", JAIL_CLOUD_PROFILE]
         if self.man.runtime == "couchmix-libretro":
             if self.ra_ram_dir:
                 a += ["--bind", self.ra_ram_dir, JAIL_RA_DIR]
@@ -843,8 +758,6 @@ class Jail:
             raise RuntimeError("couchmix-shim.so isn't installed")
         if self.is_moonlight and self.moonlight_creds_dir:
             _check_moonlight_creds_dir(self.moonlight_creds_dir)
-        if self.is_chiaki and self.chiaki_creds_dir:
-            _check_chiaki_creds_dir(self.chiaki_creds_dir)
         if self.cache_dir:
             prepare_cache_dir(self.cache_dir)
         display = self.display_socket()
@@ -854,7 +767,7 @@ class Jail:
         audio = self.disk_audio()
         if audio and not os.path.exists(audio):
             open(audio, "ab").close()
-        home_dir = JAIL_CLOUD_PROFILE if self.is_cloud else ("/save" if self.has_writable_save else "/tmp")
+        home_dir = "/save" if self.has_writable_save else "/tmp"
         passwd = (f"{self.user}:x:{self.uid}:{self.gid}:Couchmix game:{home_dir}:/usr/sbin/nologin\n"
                   "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n").encode()
         group = f"{self.user}:x:{self.gid}:\nnogroup:x:65534:\n".encode()

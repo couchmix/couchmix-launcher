@@ -48,9 +48,6 @@ PKGS_RUNTIMES_OPTIONAL=(
   dosbox
   innoextract
   unzip
-  chiaki
-  chromium
-  cog
 )
 # The host-side transport, firewall and DNS worker for a game's private
 # network namespace. Games use ordinary sockets and need none of these.

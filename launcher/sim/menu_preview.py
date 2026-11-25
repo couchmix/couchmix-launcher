@@ -38,11 +38,9 @@ def main():
                     games.append(dict(id=gid, item_id=gid, title=title, catalog=msg["catalog"],
                                       cover_path=str(ROOT / "launcher/assets/covers" / (gid + ".jpg"))))
                 return dict(ok=True, catalog=msg["catalog"], games=games)
-            if cmd == "streaming_status":
-                return dict(ok=True, consoles=[], cloud_accounts={})
-            if cmd in ("gog_library", "cloud_catalog"):
+            if cmd == "gog_library":
                 return dict(ok=True, provider=msg.get("provider"), linked=False, games=[])
-            if cmd in ("moonlight_discover", "chiaki_discover"):
+            if cmd == "moonlight_discover":
                 return dict(ok=True, hosts=[], discovered=[])
             return super().handle(msg)
 

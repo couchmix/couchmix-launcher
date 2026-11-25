@@ -1,8 +1,4 @@
-"""Offline end-to-end tests for Milestone 024 (Wave 3 & Wave 4) fetch wrapping,
-library store (RetroAchievements, GOG native recipes + PortMaster bridge,
-PlayStation Remote Play Chiaki, Cloud Gaming xCloud/GeForce NOW), and supervisor
-wire protocol & streaming jail policy wiring.
-"""
+"""Offline tests for library imports, RetroAchievements, GOG and supervisor commands."""
 
 import io
 import json
@@ -27,8 +23,8 @@ CONSOLE = os.path.dirname(TESTS_DIR)
 if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
-from library import fetch, gog, retroachievements, store, streaming, urls, validate  # noqa: E402
-from runner import jail as cartjail, manifest as mf, network as netmod  # noqa: E402
+from library import fetch, gog, retroachievements, store, urls, validate  # noqa: E402
+from runner import manifest as mf  # noqa: E402
 from supervisor import couchmix_supervisor  # noqa: E402
 
 PNG_TINY = (
@@ -373,19 +369,31 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"download timed out for {gid}")
 
+    def test_library_ignores_retired_pins_and_keeps_moonlight(self):
+        lib = store.Library(DummySupervisor(self.tmp))
+        self.addCleanup(lib.close)
+        pins = {"chiaki": "chiaki://ps5", "cloud": "cloud://gfn/example",
+                "moonlight": "moonlight://living-room/1"}
+        for kind, uri in pins.items():
+            gid = urls.game_id(uri)
+            os.makedirs(lib.dir(gid), exist_ok=True)
+            rec = lib.new_record(uri, uri, gid)
+            rec["source"] = {"kind": kind}
+            with open(os.path.join(lib.dir(gid), "game.json"), "w") as out:
+                json.dump(rec, out)
+        lib.reconcile()
+        self.assertEqual(set(lib.games), {urls.game_id(pins["moonlight"])})
+
     def test_canonical_uris_and_wave3_fetch_wrapping_and_security(self):
         # Canonical URI validation
         for ok_uri in (
             "gog://1207658695",
-            "chiaki://aabbccddeeff",
-            "chiaki://ps5-123456789abc/main",
-            "cloud://xcloud/halo-infinite",
-            "cloud://gfn/cyberpunk-2077",
         ):
             self.assertTrue(fetch.is_canonical_uri(ok_uri), ok_uri)
         for bad_uri in (
             "gog://../escape",
-            "chiaki://host/a/b",
+            "chiaki://aabbccddeeff",
+            "cloud://gfn/cyberpunk-2077",
             "cloud://evil/game",
             "cloud://xcloud/bad..id",
             "file:///etc/passwd",
@@ -773,316 +781,11 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         finally:
             lib.close()
 
-    def test_chiaki_discover_pair_wake_pin_reconcile_and_unpair_zero_leaks(self):
-        sup = DummySupervisor(self.tmp)
-        lib = store.Library(sup)
-        lib.reconcile()
-        try:
-            # 1. Mock UDP discovery returning a PS5
-            ps5_resp = (
-                b"HTTP/1.1 200 Ok\r\n"
-                b"host-id:AABBCCDDEEFF\r\n"
-                b"host-type:PS5\r\n"
-                b"host-name:Living Room PS5\r\n"
-                b"host-request-port:997\r\n"
-                b"device-discovery-protocol-version:00030010\r\n"
-            )
-            lib.chiaki._udp_probe = lambda payload, port, timeout: (
-                [(ps5_resp, ("192.168.1.50", port))] if port == streaming.PS5_DISCOVERY_PORT else []
-            )
-            disc = lib.cmd_chiaki_discover({"timeout_s": 0.1})
-            self.assertTrue(disc["ok"], disc)
-            self.assertEqual(len(disc["discovered"]), 1)
-            self.assertEqual(disc["discovered"][0]["host_id"], "aabbccddeeff")
-            self.assertEqual(disc["discovered"][0]["host_type"], "ps5")
-
-            # 2. Pair rejects bad PIN, accepts valid 8-digit PIN
-            bad_pair = lib.cmd_chiaki_pair({
-                "host_ip": "192.168.1.50",
-                "host_type": "ps5",
-                "pin": "1234",
-                "psn_account_id": "PSN_ACCT_123==",
-            })
-            self.assertFalse(bad_pair["ok"])
-            self.assertEqual(bad_pair["error"], "invalid_pin")
-
-            # Mock real RP-Regist transport so pair_host exercises store without live PS5 hardware
-            lib.chiaki._register_fn = lambda *args, **kwargs: {
-                "regist_key": "1122334455667788",
-                "rp_key": "aabbccddeeff00112233445566778899",
-            }
-            pair = lib.cmd_chiaki_pair({
-                "host_ip": "192.168.1.50",
-                "host_type": "ps5",
-                "pin": "12345678",
-                "psn_account_id": "PSN_ACCT_123==",
-                "host_name": "Living Room PS5",
-                "mac": "AA:BB:CC:DD:EE:FF",
-            })
-            self.assertTrue(pair["ok"], pair)
-            host = pair["host"]
-            host_id = host["host_id"]
-            self.assertEqual(host_id, "aabbccddeeff")
-            self.assertNotIn("regist_key", host)
-            self.assertNotIn("rp_key", host)
-            self.assertNotIn("pin", host)
-
-            # Pull secret keys directly from store to assert zero leakage everywhere else
-            secret_rec = lib.chiaki.get_host(host_id, include_secrets=True)
-            reg_key = secret_rec["regist_key"]
-            rp_key = secret_rec["rp_key"]
-            consoles_path = os.path.join(sup.args.accounts, "streaming", "consoles.json")
-            self.assertEqual(stat.S_IMODE(os.stat(consoles_path).st_mode), 0o600)
-            self.assertFalse(os.path.abspath(consoles_path).startswith(os.path.abspath(sup.args.saves)))
-
-            # 3. streaming_status exposes public host with zero secrets
-            sst = lib.cmd_streaming_status({})
-            self.assertTrue(sst["ok"])
-            self.assertEqual(len(sst["consoles"]), 1)
-            sst_blob = json.dumps(sst)
-            self.assertNotIn(reg_key, sst_blob)
-            self.assertNotIn(rp_key, sst_blob)
-            self.assertNotIn("12345678", sst_blob)
-
-            # 4. Wake-on-LAN sends 102-byte magic packet
-            sent_packets = []
-
-            class FakeSock:
-                def setsockopt(self, *args):
-                    pass
-
-                def sendto(self, data, addr):
-                    sent_packets.append((data, addr))
-                    return len(data)
-
-                def close(self):
-                    pass
-
-            orig_wake = lib.chiaki.wake_host
-            lib.chiaki.wake_host = lambda hid: orig_wake(hid, sock_factory=FakeSock)
-            wake_res = lib.cmd_chiaki_wake({"host_id": host_id})
-            self.assertTrue(wake_res["ok"], wake_res)
-            self.assertTrue(wake_res["sent"])
-            self.assertEqual(len(sent_packets), 2)
-            ddp_pkts = [p for p in sent_packets if p[0].startswith(b"WAKEUP * HTTP/1.1")]
-            wol_pkts = [p for p in sent_packets if len(p[0]) == 102 and p[0].startswith(b"\xff" * 6)]
-            self.assertEqual(len(ddp_pkts), 1, sent_packets)
-            self.assertEqual(ddp_pkts[0][1], ("192.168.1.50", 9302))
-            self.assertEqual(len(wol_pkts), 1, sent_packets)
-
-            # 5. chiaki_pin builds valid couchmix-chiaki cart tree with NON-SECRET stream.json & zero local saves (#46)
-            pin_res = lib.cmd_chiaki_pin({"host_id": host_id, "preset": "1080p60"})
-            self.assertTrue(pin_res["ok"], pin_res)
-            gid = pin_res["id"]
-            rec = lib.games[gid]
-            self.assertEqual(rec["state"], "installed")
-            self.assertEqual(rec["runtime"], "couchmix-chiaki")
-            self.assertEqual(rec["adapter"], "chiaki-ps")
-            self.assertTrue(rec["source"]["stream_only"])
-            self.assertTrue(rec["no_local_saves"])
-            self.assertEqual(rec["normalized_url"], f"chiaki://{host_id}")
-            self.assertIsNone(lib.check_installed(gid))
-
-            stream_json_path = os.path.join(lib.cart(gid), "payload", "stream.json")
-            self.assertTrue(os.path.isfile(stream_json_path))
-            with open(stream_json_path, encoding="utf-8") as sf:
-                stream_json_text = sf.read()
-            # Secrets MUST NEVER be stored in payload/stream.json (#46)
-            self.assertNotIn(reg_key, stream_json_text)
-            self.assertNotIn(rp_key, stream_json_text)
-            self.assertNotIn("regist_key", stream_json_text)
-            self.assertNotIn("rp_key", stream_json_text)
-
-            with open(os.path.join(lib.cart(gid), "manifest.json"), encoding="utf-8") as f:
-                man_obj = json.load(f)
-            with self.assertRaises(mf.Refused):
-                mf.Manifest(man_obj)
-            man = mf.Manifest(man_obj, allow_internal_runtime=True)
-            self.assertEqual(man.runtime, "couchmix-chiaki")
-            self.assertEqual(man.adapter, "chiaki-ps")
-            self.assertEqual(man.save_max, 0)
-            self.assertEqual(man.network_mode, "lan_stream")
-            # Zero local save directory created for stream_only tile
-            self.assertFalse(os.path.exists(lib.save_dir(gid)))
-            # Retry/download on stream_only tile refused cleanly (#99)
-            dl_res = lib.cmd_download({"id": gid})
-            self.assertFalse(dl_res["ok"])
-            self.assertEqual(dl_res["error"], "stream_only")
-
-            # Zero secret leakage in game.json, installed.json, events, broadcasts, or replies
-            lib.writer.flush(timeout=5.0)
-            with open(lib.record_path(gid), encoding="utf-8") as rf:
-                rec_disk = rf.read()
-            with open(lib.installed_path(gid), encoding="utf-8") as inf:
-                inst_disk = inf.read()
-            for leak_blob in (
-                json.dumps(rec),
-                rec_disk,
-                inst_disk,
-                "\n".join(sup.events.lines),
-                json.dumps(sup.broadcasts),
-                json.dumps(pin_res),
-            ):
-                self.assertNotIn(reg_key, leak_blob)
-                self.assertNotIn(rp_key, leak_blob)
-                self.assertNotIn("12345678", leak_blob)
-
-            # Reconcile round-trip preserves stream_only tile
-            lib2 = store.Library(sup)
-            lib2.reconcile()
-            self.assertEqual(lib2.games[gid]["state"], "installed")
-            self.assertIsNone(lib2.check_installed(gid))
-
-            # 6. chiaki_unpair refuses while that host's tile is actively streaming (prevents stranding stream.json)
-            orig_running = sup.running_game_id
-            sup.running_game_id = lambda: gid
-            try:
-                blocked = lib2.cmd_chiaki_unpair({"host_id": host_id})
-                self.assertFalse(blocked["ok"])
-                self.assertEqual(blocked["error"], "running")
-                self.assertIn("Disconnect", blocked["detail"])
-                # Host and pinned stream.json remain intact until stream disconnects
-                self.assertEqual(len(lib2.cmd_streaming_status({})["consoles"]), 1)
-                self.assertTrue(os.path.isfile(stream_json_path))
-                self.assertEqual(lib2.games[gid]["state"], "installed")
-            finally:
-                sup.running_game_id = orig_running
-
-            # Once disconnected, chiaki_unpair removes host and scrubs stream.json from pinned tile
-            unpair = lib2.cmd_chiaki_unpair({"host_id": host_id})
-            self.assertTrue(unpair["ok"], unpair)
-            self.assertEqual(lib2.cmd_streaming_status({})["consoles"], [])
-            self.assertFalse(os.path.exists(stream_json_path))
-            self.assertEqual(lib2.games[gid]["state"], "not_installed")
-        finally:
-            lib.close()
-
-    def test_cloud_auth_catalog_pin_and_malicious_url_rejection(self):
-        sup = DummySupervisor(self.tmp)
-        lib = store.Library(sup)
-        lib.reconcile()
-        try:
-            # 1. Honest on-console browser cloud auth status (no fake QR OAuth!)
-            auth1 = lib.cmd_cloud_auth_start({"provider": "xcloud"})
-            self.assertTrue(auth1["ok"], auth1)
-            self.assertEqual(auth1["mode"], "on_console_browser")
-            self.assertEqual(auth1["provider"], "xcloud")
-            self.assertIn("browser", auth1["message"].lower())
-            self.assertNotIn("qr_url", auth1)
-            self.assertNotIn("device_code", auth1)
-            self.assertTrue(os.path.isdir(auth1["profile_dir"]))
-
-            cloud_secret = "xcloud-secret-oauth-token-123"
-            sup.broadcasts.clear()
-            done = lib.cmd_cloud_auth_start({
-                "provider": "xcloud",
-                "username": "XboxPlayer",
-                "token": cloud_secret,
-            })
-            self.assertTrue(done["ok"], done)
-            self.assertTrue(done["linked"])
-            self.assertNotIn("token", done)
-            self.assertNotIn("access_token", done)
-            cloud_done_bcast = [m for m in sup.broadcasts if m.get("event") == "cloud_auth"]
-            self.assertTrue(cloud_done_bcast)
-            self.assertEqual(cloud_done_bcast[-1]["state"], "authorized")
-
-            sst = lib.cmd_streaming_status({})
-            self.assertTrue(sst["cloud_accounts"]["xcloud"]["linked"])
-            self.assertEqual(sst["cloud_accounts"]["xcloud"]["username"], "XboxPlayer")
-            self.assertFalse(sst["cloud_accounts"]["gfn"]["linked"])
-            self.assertNotIn(cloud_secret, json.dumps(sst))
-            self.assertNotIn(cloud_secret, "\n".join(sup.events.lines))
-
-            # 2. Cloud catalog (xCloud + GeForce NOW)
-            xc_cat = lib.cmd_cloud_catalog({"provider": "xcloud"})
-            self.assertTrue(xc_cat["ok"], xc_cat)
-            self.assertEqual(xc_cat["provider"], "xcloud")
-            self.assertTrue(xc_cat["linked"])
-            self.assertGreaterEqual(len(xc_cat["games"]), 12)
-            self.assertFalse(xc_cat["games"][0]["pinned"])
-
-            gfn_cat = lib.cmd_cloud_catalog({"provider": "gfn"})
-            self.assertTrue(gfn_cat["ok"], gfn_cat)
-            self.assertEqual(gfn_cat["provider"], "gfn")
-            self.assertFalse(gfn_cat["linked"])
-            self.assertGreaterEqual(len(gfn_cat["games"]), 10)
-
-            # 3. Pin xCloud and GeForce NOW tiles -> valid couchmix-cloud cart trees
-            pin_xc = lib.cmd_cloud_pin({"provider": "xcloud", "game_id": "halo-infinite", "preset": "1080p60"})
-            self.assertTrue(pin_xc["ok"], pin_xc)
-            xc_gid = pin_xc["id"]
-            rec_xc = lib.games[xc_gid]
-            self.assertEqual(rec_xc["state"], "installed")
-            self.assertEqual(rec_xc["runtime"], "couchmix-cloud")
-            self.assertEqual(rec_xc["adapter"], "cloud-xcloud")
-            self.assertTrue(rec_xc["source"]["stream_only"])
-            self.assertEqual(rec_xc["normalized_url"], "cloud://xcloud/halo-infinite")
-            self.assertIsNone(lib.check_installed(xc_gid))
-
-            with open(os.path.join(lib.cart(xc_gid), "payload", "cloud.json"), encoding="utf-8") as f:
-                xc_desc = json.load(f)
-            self.assertTrue(xc_desc["url"].startswith("https://www.xbox.com/"))
-            self.assertEqual(xc_desc["adapter"], "cloud-xcloud")
-
-            pin_gfn = lib.cmd_cloud_pin({"provider": "gfn", "game_id": "cyberpunk-2077", "preset": "720p60"})
-            self.assertTrue(pin_gfn["ok"], pin_gfn)
-            gfn_gid = pin_gfn["id"]
-            self.assertEqual(lib.games[gfn_gid]["adapter"], "cloud-gfn")
-            self.assertIsNone(lib.check_installed(gfn_gid))
-
-            # Catalog now annotates pinned=True
-            xc_cat_after = lib.cmd_cloud_catalog({"provider": "xcloud"})
-            halo = next(g for g in xc_cat_after["games"] if g["game_id"] == "halo-infinite")
-            self.assertTrue(halo["pinned"])
-            self.assertEqual(halo["state"], "installed")
-
-            # 4. Malicious / non-allowlisted URLs strictly rejected
-            for bad_url in (
-                "https://evil.example/play/game",
-                "http://www.xbox.com/en-US/play/games/halo-infinite",
-                "https://www.xbox.com@evil.example/play",
-                "https://www.xbox.com/../../etc/passwd",
-                "https://play.geforcenow.com/games?game-id=cross-provider",
-            ):
-                bad_pin = lib.cmd_cloud_pin({
-                    "provider": "xcloud",
-                    "game_id": "evil-game",
-                    "game": {"title": "Evil", "launch_url": bad_url},
-                })
-                self.assertFalse(bad_pin["ok"], bad_url)
-                self.assertEqual(bad_pin["error"], "disallowed_url", bad_pin)
-            self.assertNotIn(urls.game_id("cloud://xcloud/evil-game"), lib.games)
-
-            # 5. Reconcile round-trip preserves cloud tiles + sign out wipes browser profile dir
-            pdir = lib.cloud.profile_dir("default", "xcloud", create=True)
-            cookie_file = os.path.join(pdir, "Cookies")
-            with open(cookie_file, "wb") as cf:
-                cf.write(b"fake-cookie-data")
-            lib.writer.flush(timeout=5.0)
-            lib2 = store.Library(sup)
-            lib2.reconcile()
-            self.assertEqual(lib2.games[xc_gid]["state"], "installed")
-            self.assertEqual(lib2.games[gfn_gid]["state"], "installed")
-
-            so = lib2.cmd_cloud_sign_out({"provider": "xcloud"})
-            self.assertTrue(so["ok"])
-            self.assertFalse(so["linked"])
-            self.assertFalse(os.path.exists(cookie_file))
-            self.assertFalse(lib2.cmd_streaming_status({})["cloud_accounts"]["xcloud"]["linked"])
-        finally:
-            lib.close()
-
-    def test_supervisor_wire_protocol_jail_stream_network_and_stream_only_saves(self):
-        # 1. Verify all 21 Milestone 024 commands are registered in LIBRARY_COMMANDS
+    def test_supervisor_wire_protocol_and_stream_only_saves(self):
         expected_all = (
             "ra_status", "ra_login", "ra_sign_out", "ra_game_progress",
             "gog_status", "gog_auth_start", "gog_auth_cancel", "gog_sign_out",
             "gog_library", "gog_add",
-            "streaming_status", "chiaki_discover", "chiaki_pair", "chiaki_unpair",
-            "chiaki_pin", "chiaki_wake",
-            "cloud_auth_start", "cloud_auth_cancel", "cloud_sign_out",
-            "cloud_catalog", "cloud_pin",
         )
         for cmd in expected_all:
             self.assertIn(cmd, couchmix_supervisor.LIBRARY_COMMANDS, cmd)
@@ -1091,140 +794,17 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         expected_async = (
             "ra_login", "ra_sign_out", "ra_game_progress",
             "gog_auth_start", "gog_sign_out", "gog_library", "gog_add",
-            "chiaki_discover", "chiaki_pair", "chiaki_unpair", "chiaki_pin", "chiaki_wake",
-            "cloud_auth_start", "cloud_sign_out", "cloud_catalog", "cloud_pin",
         )
         for cmd in expected_async:
             self.assertIn(cmd, couchmix_supervisor.ASYNC_LIBRARY_COMMANDS, cmd)
-
-        # 2. Verify Supervisor._stream_network_allowed & real NetworkSession Jail guardrails
-        rt_dir = os.path.join(self.tmp, "runtimes")
-        os.makedirs(rt_dir, exist_ok=True)
-        app_dir = os.path.join(self.tmp, "app")
-        save_dir = os.path.join(self.tmp, "save")
-        chiaki_creds = os.path.join(self.tmp, "chiaki-creds")
-        cloud_prof = os.path.join(self.tmp, "cloud-prof")
-        os.makedirs(app_dir, exist_ok=True)
-        os.makedirs(save_dir, exist_ok=True)
-        os.makedirs(chiaki_creds, mode=0o700, exist_ok=True)
-        os.makedirs(cloud_prof, mode=0o700, exist_ok=True)
-        creds_file = os.path.join(chiaki_creds, "creds.json")
-        with open(creds_file, "w", encoding="utf-8") as cf:
-            json.dump({"host_id": "aabbccddeeff", "regist_key": "k", "rp_key": "r"}, cf)
-        os.chmod(creds_file, 0o600)
-
-        chiaki_man = mf.Manifest({
-            "couchmix": 1,
-            "name": "PS5",
-            "runtime": "couchmix-chiaki",
-            "adapter": "chiaki-ps",
-            "payload": "payload/stream.json",
-            "save": {"max_bytes": 0},
-        }, allow_internal_runtime=True)
-        cloud_man = mf.Manifest({
-            "couchmix": 1,
-            "name": "Halo",
-            "runtime": "couchmix-cloud",
-            "adapter": "cloud-xcloud",
-            "payload": "payload/cloud.json",
-            "save": {"max_bytes": 0},
-        }, allow_internal_runtime=True)
-        untrusted_man = mf.Manifest({
-            "couchmix": 1,
-            "name": "Untrusted Native Cart",
-            "runtime": "couchmix-1",
-            "exec": ["bin/game"],
-        })
-        offline_man = mf.Manifest({
-            "couchmix": 1,
-            "name": "N64 ROM",
-            "runtime": "couchmix-libretro",
-            "adapter": "libretro-n64",
-            "payload": "payload/game.z64",
-        })
-
-        # Dev carts (rec=None) and untrusted/mismatched provenance NEVER get stream_network
-        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man))
-        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man))
-        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man, None))
-        self.assertFalse(couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man, None))
-        for bad_src in ("url", "lan_drop", "itch", "gog", "portmaster"):
-            self.assertFalse(
-                couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man, {"source": {"kind": bad_src}})
-            )
-            self.assertFalse(
-                couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man, {"source": {"kind": bad_src}})
-            )
-        # Cross-provider mismatch rejected
-        self.assertFalse(
-            couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man, {"source": {"kind": "cloud"}})
-        )
-        self.assertFalse(
-            couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man, {"source": {"kind": "chiaki"}})
-        )
-        # Verified provenance enables stream_network ONLY for matching streaming runtime
-        self.assertTrue(
-            couchmix_supervisor.Supervisor._stream_network_allowed(chiaki_man, {"source": {"kind": "chiaki"}})
-        )
-        self.assertTrue(
-            couchmix_supervisor.Supervisor._stream_network_allowed(cloud_man, {"source": {"kind": "cloud"}})
-        )
-        self.assertFalse(
-            couchmix_supervisor.Supervisor._stream_network_allowed(untrusted_man, {"source": {"kind": "chiaki"}})
-        )
-        self.assertFalse(
-            couchmix_supervisor.Supervisor._stream_network_allowed(offline_man, {"source": {"kind": "cloud"}})
-        )
-
-        # Chiaki jail ALWAYS keeps --unshare-net, uses lan_stream/chiaki, and mounts /run/chiaki-creds RO
-        j_chiaki = cartjail.Jail(
-            app_dir, None, chiaki_man, environ={}, dri=[], require_shim=False,
-            runtimes_dir=rt_dir, network=True, network_mode="lan_stream",
-            lan_stream_profile="chiaki", lan_stream_host="192.168.1.50",
-            chiaki_creds_dir=chiaki_creds,
-        )
-        self.assertTrue(j_chiaki.network)
-        self.assertEqual(j_chiaki.network_mode, "lan_stream")
-        self.assertEqual(j_chiaki.lan_stream_profile, "chiaki")
-        argv_chiaki = j_chiaki.argv(10, 11, 12, 13)
-        self.assertIn("--unshare-net", argv_chiaki)
-        self.assertIn(cartjail.JAIL_CHIAKI_CREDS, argv_chiaki)
-
-        # Cloud jail ALWAYS keeps --unshare-net, uses public-internet, and mounts /run/cloud-profile (never /save)
-        j_cloud = cartjail.Jail(
-            app_dir, None, cloud_man, environ={}, dri=[], require_shim=False,
-            runtimes_dir=rt_dir, network=True, network_mode="public-internet",
-            cloud_profile_dir=cloud_prof,
-        )
-        self.assertTrue(j_cloud.network)
-        self.assertEqual(j_cloud.network_mode, "public-internet")
-        self.assertFalse(j_cloud.has_writable_save)
-        argv_cloud = j_cloud.argv(10, 11, 12, 13)
-        self.assertIn("--unshare-net", argv_cloud)
-        self.assertIn(cartjail.JAIL_CLOUD_PROFILE, argv_cloud)
-
-        # Offline built-in runtimes NEVER get network even if forced!
-        j_offline = cartjail.Jail(
-            app_dir, save_dir, offline_man, environ={}, dri=[], require_shim=False,
-            runtimes_dir=rt_dir, network=True,
-        )
-        self.assertFalse(j_offline.network)
-        self.assertIsNone(j_offline.network_mode)
-        self.assertIn("--unshare-net", j_offline.argv(10, 11, 12, 13))
 
         # 3. Verify Supervisor.handle() redacts Milestone 024 secrets from command event logs
         ev_log = DummyEvents()
         fake_sup = types.SimpleNamespace(
             events=ev_log,
             library=types.SimpleNamespace(
-                cmd_chiaki_pair=lambda msg: {"ok": True},
                 cmd_ra_login=lambda msg: {"ok": True},
             ),
-        )
-        couchmix_supervisor.Supervisor.handle(
-            fake_sup,
-            None,
-            {"cmd": "chiaki_pair", "host_ip": "192.168.1.50", "pin": "87654321", "psn_account_id": "ACCT=="},
         )
         couchmix_supervisor.Supervisor.handle(
             fake_sup,
@@ -1232,7 +812,6 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             {"cmd": "ra_login", "username": "u1", "password": "top-secret-ra-password", "token": "tok-secret"},
         )
         logged = "\n".join(ev_log.lines)
-        self.assertNotIn("87654321", logged)
         self.assertNotIn("top-secret-ra-password", logged)
         self.assertNotIn("tok-secret", logged)
 
@@ -1247,7 +826,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             def sync_progress(self):
                 return {}
 
-        g_stream = couchmix_supervisor.Game("chiaki-tile", "/tmp/l.log", "/tmp/l.frames", game_id="abcd1234abcd1234", man=chiaki_man)
+        g_stream = couchmix_supervisor.Game("moonlight-tile", "/tmp/l.log", "/tmp/l.frames", game_id="abcd1234abcd1234", man=types.SimpleNamespace(save_max=0))
         g_stream.stream_only = True
         g_stream.save_dir = os.path.join(self.tmp, "nonexistent-save-dir")
         g_stream.saves = ExplodingSaves()
@@ -1330,9 +909,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         finally:
             lib.close()
 
-    def test_supervisor_chiaki_cloud_and_live_ra_launch_wiring(self):
-        """#1, #3, #4, #17, #32, #46, #77, #81: Chiaki creds dir + NetworkSession,
-        Cloud public-internet endpoints + cloud_profile_dir, live RA ram.bin arg & polling."""
+    def test_supervisor_live_ra_launch_wiring(self):
         sup = DummySupervisor(self.tmp)
         lib = store.Library(sup)
         lib.reconcile()
@@ -1413,77 +990,6 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             # Cleanup removed ra_ram_dir on launch failure
             self.assertFalse(os.path.exists(ra_dir))
 
-            # 2. Verify Chiaki _write_chiaki_creds_dir writes ONLY 0600 creds.json (no consoles.json) & cleans up
-            lib.chiaki._register_fn = lambda *args, **kwargs: {
-                "regist_key": "1122334455667788",
-                "rp_key": "aabbccddeeff00112233445566778899",
-            }
-            p_res = lib.cmd_chiaki_pair({
-                "host_ip": "192.168.1.50",
-                "host_type": "ps5",
-                "pin": "12345678",
-                "psn_account_id": "PSN_ACCT_123==",
-                "host_name": "PS5",
-            })
-            hid = p_res["host"]["host_id"]
-            sup_helper = types.SimpleNamespace(
-                args=sup.args,
-                library=lib,
-                launch_seq=1,
-            )
-            cdir = couchmix_supervisor.Supervisor._write_chiaki_creds_dir(sup_helper, hid, "1080p60")
-            self.assertEqual(stat.S_IMODE(os.stat(cdir).st_mode), 0o700)
-            self.assertEqual(os.listdir(cdir), ["creds.json"])
-            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(cdir, "creds.json")).st_mode), 0o600)
-            self.assertFalse(os.path.exists(os.path.join(cdir, "consoles.json")))
-
-            # Verify start_network wires Chiaki with lan_stream_profile="chiaki" (no https/http ports)
-            g_chiaki = couchmix_supervisor.Game("ps5", "/tmp/l.log", "/tmp/l.frames", game_id="chiaki1", profile="default")
-            g_chiaki.network_mode = "lan_stream"
-            g_chiaki.lan_stream_profile = "chiaki"
-            g_chiaki.lan_stream_host = "192.168.1.50"
-            g_chiaki.chiaki_creds_dir = cdir
-            g_chiaki.chiaki_creds_temp = True
-            g_chiaki.jail = mock.Mock(namespace_ids={"net": 1})
-            g_chiaki.jail.read_info.return_value = 9999
-            g_chiaki.proc = mock.Mock()
-            g_chiaki.proc.poll.return_value = None
-            fake_net_sess = mock.Mock()
-            fake_net_sess.alive.return_value = False
-            net_sup = types.SimpleNamespace(
-                args=types.SimpleNamespace(scope=False),
-                lock=threading.RLock(),
-                game=None,
-                events=sup.events,
-                watch_network=mock.Mock(),
-                find_game=mock.Mock(),
-            )
-            with mock.patch.object(netmod, "NetworkSession", return_value=fake_net_sess) as ns_mock:
-                couchmix_supervisor.Supervisor.start_network(net_sup, g_chiaki)
-            ns_kwargs = ns_mock.call_args.kwargs
-            self.assertEqual(ns_kwargs["mode"], "lan_stream")
-            self.assertEqual(ns_kwargs["lan_stream_profile"], "chiaki")
-            self.assertEqual(ns_kwargs["lan_stream_host"], "192.168.1.50")
-            self.assertNotIn("lan_stream_https_port", ns_kwargs)
-            self.assertNotIn("lan_stream_http_port", ns_kwargs)
-
-            couchmix_supervisor.Supervisor._cleanup_moonlight_launch(g_chiaki)
-            self.assertFalse(os.path.exists(cdir))
-
-            # 3. Verify Cloud endpoints use netmod.cloud_stream_endpoints & public-internet NetworkSession
-            xc_eps = netmod.cloud_stream_endpoints("cloud-xcloud")
-            self.assertTrue(xc_eps)
-            g_cloud = couchmix_supervisor.Game("halo", "/tmp/l.log", "/tmp/l.frames", game_id="cloud1", profile="default")
-            g_cloud.network_mode = "public-internet"
-            g_cloud.network_endpoints = list(xc_eps)
-            g_cloud.jail = mock.Mock(namespace_ids={"net": 2})
-            g_cloud.jail.read_info.return_value = 9998
-            g_cloud.proc = mock.Mock()
-            g_cloud.proc.poll.return_value = None
-            with mock.patch.object(netmod, "NetworkSession", return_value=fake_net_sess) as ns_mock2:
-                couchmix_supervisor.Supervisor.start_network(net_sup, g_cloud)
-            self.assertEqual(ns_mock2.call_args.kwargs.get("mode", "public-internet"), "public-internet")
-            self.assertEqual(ns_mock2.call_args.args[1], xc_eps)
         finally:
             lib.close()
 

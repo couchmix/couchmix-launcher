@@ -351,7 +351,7 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import curation, dev_install, gog, itch, moonlight, retroachievements, store, streaming, validate  # noqa: E402
+from library import curation, dev_install, gog, itch, moonlight, retroachievements, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
@@ -371,10 +371,6 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
                     "ra_status", "ra_login", "ra_sign_out", "ra_game_progress",
                     "gog_status", "gog_auth_start", "gog_auth_cancel", "gog_sign_out",
                     "gog_library", "gog_add",
-                    "streaming_status", "chiaki_discover", "chiaki_pair", "chiaki_unpair",
-                    "chiaki_pin", "chiaki_wake",
-                    "cloud_auth_start", "cloud_auth_cancel", "cloud_sign_out",
-                    "cloud_catalog", "cloud_pin",
                     "moonlight_hosts", "moonlight_discover", "moonlight_pair_start",
                     "moonlight_pair_cancel", "moonlight_unpair", "moonlight_apps",
                     "moonlight_pin_app", "moonlight_unpin_app", "moonlight_quit_remote",
@@ -388,8 +384,6 @@ ASYNC_LIBRARY_COMMANDS = ("add", "download", "itch_auth_start", "itch_picks", "i
                           "portmaster_install_data",
                           "ra_login", "ra_sign_out", "ra_game_progress",
                           "gog_auth_start", "gog_sign_out", "gog_library", "gog_add",
-                          "chiaki_discover", "chiaki_pair", "chiaki_unpair", "chiaki_pin", "chiaki_wake",
-                          "cloud_auth_start", "cloud_sign_out", "cloud_catalog", "cloud_pin",
                           "moonlight_hosts", "moonlight_discover", "moonlight_pair_start",
                           "moonlight_apps", "moonlight_pin_app", "moonlight_quit_remote")
 
@@ -430,8 +424,6 @@ DRM_CONNECTOR = re.compile(r"^card\d+-(.+)$")
 _INTERNAL_RUNTIME_SOURCE_KIND = {
     "couchmix-moonlight": "moonlight",
     "couchmix-portmaster": "portmaster",
-    "couchmix-chiaki": "chiaki",
-    "couchmix-cloud": "cloud",
 }
 RA_ELIGIBLE_ADAPTERS = frozenset((
     "libretro-gb", "libretro-gbc", "libretro-gba",
@@ -444,7 +436,7 @@ RA_RAM_MAX_BYTES = 16 * 1024 * 1024
 
 def internal_runtime_allowed(man, rec=None):
     """Return True iff man.runtime is permitted for library record rec.
-    Console-only internal runtimes (Moonlight, PortMaster, Chiaki, Cloud) require
+    Console-only internal runtimes (Moonlight, PortMaster) require
     a matching console-owned source.kind and are never allowed for dev carts or
     untrusted URL/LAN Drop cartridges."""
     rt = getattr(man, "runtime", None)
@@ -458,20 +450,6 @@ def internal_runtime_allowed(man, rec=None):
         return False
     expected = _INTERNAL_RUNTIME_SOURCE_KIND.get(rt)
     return expected is not None and src.get("kind") == expected
-
-
-def stream_network_allowed(man, rec=None):
-    """Return True ONLY for console-owned streaming runtimes (couchmix-chiaki,
-    couchmix-cloud) with a declared streaming network_mode AND verified library
-    record provenance (source.kind == 'chiaki' or 'cloud'). Never True for dev
-    carts (rec is None), untrusted couchmix-1 carts, or non-streaming sources."""
-    if not (
-        bool(getattr(man, "is_builtin_runtime", False))
-        and getattr(man, "runtime", None) in cartjail.STREAMING_RUNTIMES
-        and getattr(man, "network_mode", "offline") in cartjail.STREAMING_NET_MODES
-    ):
-        return False
-    return internal_runtime_allowed(man, rec)
 
 
 def has_connected_display(drm_root="/sys/class/drm"):
@@ -962,7 +940,6 @@ class Game:
         self.network = None
         self.network_endpoints = []
         self.network_mode = None
-        self.lan_stream_profile = None
         self.lan_stream_host = None
         self.lan_stream_https_port = moonlight.DEFAULT_HTTPS_PORT
         self.lan_stream_http_port = moonlight.DEFAULT_HTTP_PORT
@@ -971,9 +948,6 @@ class Game:
         self.moonlight_creds_temp = False
         self.moonlight_host = None
         self.moonlight_live_app = None
-        self.chiaki_creds_dir = None
-        self.chiaki_creds_temp = False
-        self.cloud_profile_dir = None
         self.ra_ram_dir = None
         self.ra_ram_temp = False
         self.ra_thread = None
@@ -2090,28 +2064,6 @@ class Supervisor:
             raise
         return creds_dir
 
-    def _write_chiaki_creds_dir(self, host_id, preset):
-        """Create a per-launch 0700 directory containing ONLY creds.json (0600)
-        for the single target PlayStation host (never mounting consoles.json)."""
-        creds = self.library.chiaki.build_launch_credentials(host_id, preset=preset)
-        os.makedirs(self.args.runtime_dir, exist_ok=True)
-        creds_dir = tempfile.mkdtemp(
-            prefix=f"couchmix-chiaki-creds-{os.getpid()}-{self.launch_seq}-",
-            dir=self.args.runtime_dir,
-        )
-        try:
-            os.chmod(creds_dir, 0o700)
-            creds_path = os.path.join(creds_dir, "creds.json")
-            data = (json.dumps(creds, indent=1, sort_keys=True) + "\n").encode("utf-8")
-            fd = os.open(creds_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            os.chmod(creds_path, 0o600)
-        except BaseException:
-            shutil.rmtree(creds_dir, ignore_errors=True)
-            raise
-        return creds_dir
-
     def _make_ra_ram_dir(self):
         """Create a per-launch 0700 directory mounted at /run/couchmix-ra for
         RetroAchievements RAM snapshots."""
@@ -2137,11 +2089,6 @@ class Supervisor:
             game.moonlight_creds_dir = None
             game.moonlight_creds_temp = False
             shutil.rmtree(creds_dir, ignore_errors=True)
-        chiaki_dir = getattr(game, "chiaki_creds_dir", None)
-        if chiaki_dir and getattr(game, "chiaki_creds_temp", False):
-            game.chiaki_creds_dir = None
-            game.chiaki_creds_temp = False
-            shutil.rmtree(chiaki_dir, ignore_errors=True)
         ra_dir = getattr(game, "ra_ram_dir", None)
         if ra_dir and getattr(game, "ra_ram_temp", False):
             game.ra_ram_dir = None
@@ -2375,15 +2322,9 @@ class Supervisor:
             if not self.library.profile(profile):
                 return {"ok": False, "error": f"no such profile: {profile}"}
             is_moonlight = False
-            is_chiaki = False
-            is_cloud = False
             is_portmaster = False
             moonlight_host = None
             moonlight_effective = None
-            chiaki_host = None
-            chiaki_resolved_ip = None
-            chiaki_creds_dir = None
-            cloud_profile_dir = None
             ra_ram_dir = None
             rec = None
             src = {}
@@ -2400,11 +2341,9 @@ class Supervisor:
                 src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
                 src_kind = src.get("kind")
                 is_moonlight = src_kind == "moonlight"
-                is_chiaki = src_kind == "chiaki"
-                is_cloud = src_kind == "cloud"
                 is_portmaster = src_kind == "portmaster"
                 save_dir = None if (
-                    is_moonlight or is_chiaki or is_cloud or rec.get("no_local_saves")
+                    is_moonlight or rec.get("no_local_saves")
                 ) else self.game_save_dir(game, profile)
                 cache_dir = self.library.cache_dir(game)
                 label = game
@@ -2461,13 +2400,8 @@ class Supervisor:
                             moonlight_host["http_port"] = prep_host["http_port"]
                     else:
                         moonlight_host = stored_host
-                elif is_chiaki:
-                    chiaki_host_id = str(src.get("host_id") or "").strip().lower()
-                    chiaki_host = self.library.chiaki.store.get(chiaki_host_id, include_secrets=True) if chiaki_host_id else None
-                    if not chiaki_host:
-                        problem = ("host_not_paired", "This PlayStation console is no longer paired with Couchmix.")
                 if not problem:
-                    allow_internal = bool(is_moonlight or is_portmaster or is_chiaki or is_cloud)
+                    allow_internal = bool(is_moonlight or is_portmaster)
                     try:
                         man = self._read_manifest_nofollow(tree, allow_internal_runtime=allow_internal)
                         if not internal_runtime_allowed(man, rec):
@@ -2480,16 +2414,6 @@ class Supervisor:
                             if (str(payload_data.get("host_uuid") or "").strip().lower() != moonlight_host["uuid"]
                                     or payload_data.get("app_id") != src.get("app_id")):
                                 problem = ("cart_changed", "stream.json does not match the pinned Moonlight app")
-                        elif is_chiaki:
-                            if man.runtime != "couchmix-chiaki":
-                                problem = ("runtime_unsupported", "Chiaki tile manifest runtime mismatch")
-                            else:
-                                payload_data = self._read_stream_payload_nofollow(tree)
-                                if str(payload_data.get("host_id") or "").strip().lower() != chiaki_host["host_id"]:
-                                    problem = ("cart_changed", "stream.json does not match the paired PlayStation host")
-                        elif is_cloud:
-                            if man.runtime != "couchmix-cloud":
-                                problem = ("runtime_unsupported", "Cloud tile manifest runtime mismatch")
                     except cartmanifest.Refused as e:
                         problem = (e.reason, e.detail)
                     except OSError as e:
@@ -2506,7 +2430,7 @@ class Supervisor:
                             "detail": "built-in runtime games do not accept extra arguments"}
                 man.exec = man.exec + list(extra_args)
             is_stream_only = bool(
-                is_moonlight or is_chiaki or is_cloud
+                is_moonlight
                 or (gid and isinstance(rec.get("source"), dict) and rec["source"].get("stream_only"))
             )
 
@@ -2578,36 +2502,8 @@ class Supervisor:
                 launch_json_path = None
                 creds_dir = None
 
-            if is_chiaki:
-                from runner import network_linux
-                chiaki_resolved_ip = self._resolve_moonlight_ipv4(chiaki_host["host_ip"])
-                if not chiaki_resolved_ip:
-                    return self.reject(
-                        key, gid, "host_unreachable",
-                        f"Couldn't resolve IPv4 address for {chiaki_host.get('host_name') or chiaki_host['host_ip']}.",
-                    )
-                try:
-                    chiaki_resolved_ip = network_linux.validate_lan_stream_host(chiaki_resolved_ip)
-                except network_linux.NetworkError as e:
-                    return self.reject(key, gid, "host_unreachable", str(e))
-                try:
-                    chiaki_creds_dir = self._write_chiaki_creds_dir(
-                        chiaki_host["host_id"],
-                        src.get("preset") or "1080p60",
-                    )
-                except streaming.StreamingError as e:
-                    return self.reject(key, gid, e.code, streaming.redact(e.detail))
-
             endpoints = []
-            if is_cloud:
-                from runner import network as netmod
-                endpoints = list(netmod.cloud_stream_endpoints(man.adapter))
-                cloud_provider = src.get("provider") or ("xcloud" if man.adapter == "cloud-xcloud" else "gfn")
-                try:
-                    cloud_profile_dir = self.library.cloud.profile_dir(profile, cloud_provider, create=True)
-                except streaming.StreamingError as e:
-                    return self.reject(key, gid, e.code, streaming.redact(e.detail))
-            elif not is_moonlight and not is_chiaki:
+            if not is_moonlight:
                 if gid:
                     if network_policy.grant_matches(rec, man.network_policy_hash):
                         endpoints = man.endpoints
@@ -2642,7 +2538,6 @@ class Supervisor:
             g.network_endpoints = list(endpoints)
             if is_moonlight:
                 g.network_mode = "lan_stream"
-                g.lan_stream_profile = "moonlight"
                 g.lan_stream_host = resolved_ip
                 g.lan_stream_https_port = int(moonlight_host.get("port") or moonlight.DEFAULT_HTTPS_PORT)
                 g.lan_stream_http_port = int(moonlight_host.get("http_port") or moonlight.DEFAULT_HTTP_PORT)
@@ -2651,15 +2546,6 @@ class Supervisor:
                 g.moonlight_creds_temp = True
                 g.moonlight_host = moonlight_host
                 g.native_scale = bool(moonlight_effective["native_scale"])
-            elif is_chiaki:
-                g.network_mode = "lan_stream"
-                g.lan_stream_profile = "chiaki"
-                g.lan_stream_host = chiaki_resolved_ip
-                g.chiaki_creds_dir = chiaki_creds_dir
-                g.chiaki_creds_temp = True
-            elif is_cloud:
-                g.network_mode = "public-internet"
-                g.cloud_profile_dir = cloud_profile_dir
             if ra_ram_dir:
                 g.ra_ram_dir = ra_ram_dir
                 g.ra_ram_temp = True
@@ -2784,8 +2670,6 @@ class Supervisor:
             self.write_pidfile()
             return {"ok": False, "error": "internal_error", "detail": repr(e)}
 
-    _stream_network_allowed = staticmethod(stream_network_allowed)
-
     def spawn_game(self, g):
         """bwrap, the game in its jail, and the threads that follow it.
         Under the lock. -> launch's reply. A jail that can't be built or a
@@ -2808,15 +2692,7 @@ class Supervisor:
         extra_env["COUCHMIX_HEARTBEAT_DEADLINE_NS"] = str(int(self.args.heartbeat_deadline * 1e9))
         network_mode = getattr(g, "network_mode", None)
         uses_lan_stream = network_mode == "lan_stream"
-        lan_stream_profile = getattr(g, "lan_stream_profile", None)
-        is_chiaki_stream = uses_lan_stream and (
-            lan_stream_profile == "chiaki" or getattr(man, "runtime", None) == "couchmix-chiaki"
-        )
-        uses_cloud = (
-            getattr(man, "runtime", None) == "couchmix-cloud"
-            and network_mode == "public-internet"
-        )
-        needs_network = bool(g.network_endpoints) or uses_lan_stream or uses_cloud
+        needs_network = bool(g.network_endpoints) or uses_lan_stream
         ra_ram_dir = getattr(g, "ra_ram_dir", None)
         jail_kwargs = {
             "heartbeat_fd": w,
@@ -2829,28 +2705,15 @@ class Supervisor:
             "cache_dir": g.cache_path,
             "network": needs_network,
         }
-        if is_chiaki_stream:
+        if uses_lan_stream:
             jail_kwargs.update({
                 "network_mode": "lan_stream",
-                "lan_stream_profile": "chiaki",
-                "lan_stream_host": getattr(g, "lan_stream_host", None),
-                "chiaki_creds_dir": getattr(g, "chiaki_creds_dir", None),
-            })
-        elif uses_lan_stream:
-            jail_kwargs.update({
-                "network_mode": "lan_stream",
-                "lan_stream_profile": "moonlight",
                 "lan_stream_host": getattr(g, "lan_stream_host", None),
                 "lan_stream_https_port": getattr(g, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT),
                 "lan_stream_http_port": getattr(g, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT),
                 "moonlight_launch": getattr(g, "moonlight_launch_path", None),
                 "moonlight_creds_dir": getattr(g, "moonlight_creds_dir", None),
                 "native_scale": getattr(g, "native_scale", None),
-            })
-        elif uses_cloud:
-            jail_kwargs.update({
-                "network_mode": "public-internet",
-                "cloud_profile_dir": getattr(g, "cloud_profile_dir", None),
             })
         if ra_ram_dir:
             jail_kwargs["ra_ram_dir"] = ra_ram_dir
@@ -2947,7 +2810,7 @@ class Supervisor:
             save=None if no_local_save else save_dir,
             cache=g.cache_path,
             profile=profile,
-            network="lan_stream" if uses_lan_stream else ("public-internet" if uses_cloud else ("starting" if g.network_endpoints else "none")),
+            network="lan_stream" if uses_lan_stream else ("starting" if g.network_endpoints else "none"),
             launch_id=g.launch_id,
             **self.thread_sampler.identity,
         )
@@ -3047,33 +2910,16 @@ class Supervisor:
                         raise RuntimeError("bwrap did not report its network namespace")
                     if not game.network_cancel.is_set() and game.proc.poll() is None:
                         if getattr(game, "network_mode", None) == "lan_stream":
-                            profile = getattr(game, "lan_stream_profile", None) or (
-                                "chiaki"
-                                if getattr(getattr(game, "man", None), "runtime", None) == "couchmix-chiaki"
-                                else "moonlight"
+                            game.network = netmod.NetworkSession(
+                                pid, [],
+                                namespace_ids=game.jail.namespace_ids,
+                                launch_id=game.stem,
+                                scope=self.args.scope,
+                                mode="lan_stream",
+                                lan_stream_host=game.lan_stream_host,
+                                lan_stream_https_port=getattr(game, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT),
+                                lan_stream_http_port=getattr(game, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT),
                             )
-                            if profile == "chiaki":
-                                game.network = netmod.NetworkSession(
-                                    pid, [],
-                                    namespace_ids=game.jail.namespace_ids,
-                                    launch_id=game.stem,
-                                    scope=self.args.scope,
-                                    mode="lan_stream",
-                                    lan_stream_host=game.lan_stream_host,
-                                    lan_stream_profile="chiaki",
-                                )
-                            else:
-                                game.network = netmod.NetworkSession(
-                                    pid, [],
-                                    namespace_ids=game.jail.namespace_ids,
-                                    launch_id=game.stem,
-                                    scope=self.args.scope,
-                                    mode="lan_stream",
-                                    lan_stream_host=game.lan_stream_host,
-                                    lan_stream_profile="moonlight",
-                                    lan_stream_https_port=getattr(game, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT),
-                                    lan_stream_http_port=getattr(game, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT),
-                                )
                         else:
                             game.network = netmod.NetworkSession(
                                 pid, game.network_endpoints,
@@ -5113,7 +4959,7 @@ class Supervisor:
     # ── main loop ──
     def handle(self, conn, msg):
         cmd = msg.get("cmd")
-        safe_msg = moonlight.redact(streaming.redact(gog.redact(retroachievements.redact(itch.redact(msg)))))
+        safe_msg = moonlight.redact(gog.redact(retroachievements.redact(itch.redact(msg))))
         self.events.write("cmd", **{k: v for k, v in safe_msg.items() if k != "t"}, t_client=msg.get("t"))
         if cmd == "list":
             try:

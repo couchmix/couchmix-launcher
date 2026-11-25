@@ -1,7 +1,6 @@
 """Real PySide6 QML loading & render tests for Waves 1–4 screens:
 CatalogBrowse, LanDrop (general, BYOD overflow, idle restart, RA auth mode),
-GogBrowse (QR auth, OSK code fallback, library grid), StreamingBrowse (PlayStation
-+ honest Cloud Gaming tabs), ConsolePair (main view + controller OSK), and
+GogBrowse (QR auth, OSK code fallback, library grid), and
 AchievementToast (loads with zero QML warnings, defers while game runs, renders on Home).
 """
 
@@ -269,128 +268,6 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             self.assertTrue(self.pump(lambda: len(la.gog_view().get("games") or []) == 6))
             self.on_screen("gogStatus")
             self.on_screen("gogGrid")
-
-    def test_streaming_browse_playstation_and_honest_cloud_tabs(self):
-        from PySide6.QtQuick import QQuickItem
-        from fake_library_supervisor import Fake
-
-        signed_in = False
-        sign_outs = []
-        original = Fake.handle
-
-        def handle(server, msg):
-            cmd = msg["cmd"]
-            if cmd == "streaming_status":
-                return {
-                    "ok": True,
-                    "consoles": [{
-                        "host_id": "ps5-living", "host_name": "Living Room PS5",
-                        "host_type": "ps5", "host_ip": "192.168.1.50",
-                    }],
-                    "cloud_accounts": {
-                        "xcloud": {"signed_in": signed_in, "username": "Chief117" if signed_in else ""},
-                        "gfn": {"signed_in": False},
-                    },
-                }
-            if cmd == "cloud_catalog":
-                return {
-                    "ok": True, "provider": msg.get("provider", "xcloud"),
-                    "signed_in": signed_in,
-                    "games": [
-                        {
-                            "id": f"xc_{i}", "game_id": f"game-{i}", "title": f"Cloud Hit {i + 1}",
-                            "runtime": "couchmix-cloud", "adapter": "cloud-xcloud",
-                        }
-                        for i in range(5)
-                    ],
-                }
-            if cmd == "cloud_sign_out":
-                sign_outs.append(msg.get("provider"))
-                return {"ok": True, "provider": msg.get("provider")}
-            return original(server, msg)
-
-        with patch.object(Fake, "handle", handle):
-            la = self.start()
-            la.open_streaming_browse(back_to="all")
-            self.assertTrue(self.pump(lambda: any(r["kind"] == "console"
-                                                  for r in la.streaming_view().get("ps_rows") or [])))
-            self.on_screen("streamingTabs")
-            self.on_screen("psStreamingTab")
-
-            # Switch to Xbox Cloud tab -> honest status, NO fake QR pane in QML
-            self.tap("rb")
-            self.assertTrue(self.pump(lambda: la.streaming_view().get("tab") == "xcloud"
-                                      and len(la.streaming_view().get("games") or []) == 5))
-            self.assertIsNone(self.view.rootObject().findChild(QQuickItem, "cloudAuthPane"))
-            self.assertIsNone(self.view.rootObject().findChild(QQuickItem, "cloudAuthQr"))
-            self.on_screen("cloudStatus")
-            self.on_screen("cloudGrid")
-            self.assertTrue(self.item("cloudSessionPill").isVisible())
-            self.assertFalse(self.item("cloudClearPill").isVisible())
-
-            # When signed in, Clear Cloud Session pill appears and Y calls cloud_sign_out
-            signed_in = True
-            self.fake.broadcast({
-                "event": "cloud_auth", "state": "linked",
-                "profile": la.current()["id"], "provider": "xcloud", "username": "Chief117",
-            })
-            self.assertTrue(self.pump(lambda: la.streaming_view().get("signed_in") is True))
-            self.draw()
-            self.assertTrue(self.item("cloudClearPill").isVisible())
-            self.on_screen("cloudStatus")
-
-            signed_in = False
-            self.tap("y")
-            self.assertTrue(self.pump(lambda: sign_outs == ["xcloud"] and not la.streaming_view().get("signed_in")))
-            self.draw()
-            self.assertFalse(self.item("cloudClearPill").isVisible())
-
-    def test_console_pair_layout_y_toggle_and_controller_osk(self):
-        from couchmix_launcher import osk
-        from fake_library_supervisor import Fake
-
-        original = Fake.handle
-
-        def handle(server, msg):
-            if msg["cmd"] == "chiaki_discover":
-                return {"ok": True, "discovered": []}
-            return original(server, msg)
-
-        with patch.object(Fake, "handle", handle):
-            la = self.start()
-            la.ps_discovered = [
-                {"host_name": f"PlayStation {i + 1}", "host_ip": f"192.168.1.{50 + i}",
-                 "host_type": "ps5", "mac": f"AA:BB:CC:DD:EE:0{i}"}
-                for i in range(5)
-            ]
-            la.open_console_pair(la.ps_discovered[0])
-            self.assertTrue(self.pump(lambda: la.screen == "consolepair"))
-            self.on_screen("pairLeftCol")
-            self.on_screen("pairRightCol")
-            self.assertTrue(self.item("pairHostTypeBadge").isVisible())
-            self.assertTrue(self.item("pairHostIpField").isVisible())
-            self.assertTrue(self.item("pairPsnField").isVisible())
-            self.assertTrue(self.item("pairKeypad").isVisible())
-            self.assertTrue(self.item("pairSubmitButton").isVisible())
-
-            # Y toggles PS5 -> PS4
-            self.tap("y")
-            self.assertEqual(la.consolepair_view()["host_type"], "ps4")
-
-            # Up -> PSN Account ID row -> A opens built-in OSK overlay cleanly above Hints
-            self.tap("up")
-            self.assertEqual(la.consolepair_view()["edit_field"], "psn_account_id")
-            self.tap("a")
-            self.assertTrue(self.pump(lambda: la.consolepair_view().get("osk_field") == "psn_account_id"))
-            self.on_screen("pairOskField")
-            self.on_screen("pairOskKeys")
-
-            # Enter Base64 PSN ID using controller taps only and submit
-            for step in osk.plan("Ab12=="):
-                self.tap(step)
-            self.assertTrue(self.pump(lambda: la.consolepair_view().get("osk_field") == ""))
-            self.assertEqual(la.consolepair_view()["psn_account_id"], "Ab12==")
-            self.on_screen("pairRightCol")
 
     def test_achievement_toast_loads_defers_while_running_and_renders_on_return(self):
         la = self.start()

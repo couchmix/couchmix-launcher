@@ -1035,12 +1035,9 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
         self.assertIn("Balatro.exe", problem[1])
 
     def test_internal_runtimes_refused_in_untrusted_cmx_and_provenance_gated(self):
-        """#5: untrusted .cmx cartridges must refuse couchmix-portmaster, couchmix-chiaki,
-        couchmix-cloud, and couchmix-moonlight; runtime_refusal gates strictly on source.kind."""
+        """#5: untrusted .cmx cartridges must refuse couchmix-portmaster and couchmix-moonlight; runtime_refusal gates strictly on source.kind."""
         for rt, ad, payload_rel, good_kind in (
             ("couchmix-portmaster", "portmaster", "payload/run.sh", "portmaster"),
-            ("couchmix-chiaki", "chiaki-ps", "payload/stream.json", "chiaki"),
-            ("couchmix-cloud", "cloud-xcloud", "payload/cloud.json", "cloud"),
             ("couchmix-moonlight", "moonlight", "payload/stream.json", "moonlight"),
         ):
             with self.subTest(runtime=rt):

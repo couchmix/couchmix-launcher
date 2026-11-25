@@ -53,15 +53,13 @@ FORBIDDEN4 = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
               "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
               "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4")
 
-# Dedicated LAN streaming scope for console-owned LAN streaming runtimes
-# (couchmix-moonlight and couchmix-chiaki). Public-internet cart policy above
+# Dedicated LAN streaming scope for the console-owned couchmix-moonlight
+# runtime only (docs/MILESTONE_023.md). Public-internet cart policy above
 # remains completely unchanged.
 DEFAULT_LAN_STREAM_HTTPS_PORT = 47984
 DEFAULT_LAN_STREAM_HTTP_PORT = 47989
 LAN_STREAM_TCP_PORTS = (47984, 47989, 48010)
 LAN_STREAM_UDP_PORTS = (47998, 47999, 48000, 48010)
-CHIAKI_TCP_PORTS = (9295,)
-CHIAKI_UDP_PORTS = (987, 9296, 9297, 9302)
 LAN_STREAM_FORBIDDEN4 = (
     "0.0.0.0/8",
     "127.0.0.0/8",
@@ -80,45 +78,22 @@ class NetworkError(RuntimeError):
     """A fail-closed network setup or control failure."""
 
 
-def _validate_port_tuple(ports, label):
-    if not isinstance(ports, (list, tuple)) or not ports or len(ports) > 32:
-        raise NetworkError(f"invalid lan_stream {label}: {ports!r}")
-    out = set()
-    for p in ports:
-        if type(p) is not int or not 1 <= p <= 65535:
-            raise NetworkError(f"invalid lan_stream {label} port: {p!r}")
-        out.add(p)
-    return tuple(sorted(out))
+def lan_stream_ports(https_port=DEFAULT_LAN_STREAM_HTTPS_PORT, http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
+    """Validate and derive Sunshine TCP and UDP ports for lan_stream.
 
-
-def lan_stream_ports(https_port=DEFAULT_LAN_STREAM_HTTPS_PORT, http_port=DEFAULT_LAN_STREAM_HTTP_PORT,
-                     *, profile="moonlight", tcp_ports=None, udp_ports=None):
-    """Validate and derive TCP and UDP ports for lan_stream.
-
-    For profile="moonlight" (default), (https_port=47984, http_port=47989) yields:
+    Default (https_port=47984, http_port=47989) yields:
       TCP: (47984, 47989, 48010)
       UDP: (47998, 47999, 48000, 48010)
-    For profile="chiaki" (PlayStation Remote Play), yields:
-      TCP: (9295,)
-      UDP: (987, 9296, 9297, 9302)
     """
-    if tcp_ports is not None or udp_ports is not None:
-        if tcp_ports is None or udp_ports is None:
-            raise NetworkError("lan_stream requires both tcp_ports and udp_ports when overriding")
-        return _validate_port_tuple(tcp_ports, "tcp_ports"), _validate_port_tuple(udp_ports, "udp_ports")
-    if profile == "chiaki":
-        return CHIAKI_TCP_PORTS, CHIAKI_UDP_PORTS
-    if profile != "moonlight":
-        raise NetworkError(f"unsupported lan_stream profile: {profile!r}")
     if type(https_port) is not int or not 1 <= https_port <= 65535:
         raise NetworkError(f"invalid lan_stream https_port: {https_port!r}")
     if type(http_port) is not int or not 1 <= http_port <= 65535:
         raise NetworkError(f"invalid lan_stream http_port: {http_port!r}")
     if http_port + 21 > 65535:
         raise NetworkError(f"lan_stream http_port derived ports exceed 65535: {http_port}")
-    tcp = tuple(sorted({https_port, http_port, http_port + 21}))
-    udp = tuple(sorted({http_port + 9, http_port + 10, http_port + 11, http_port + 21}))
-    return tcp, udp
+    tcp_ports = tuple(sorted({https_port, http_port, http_port + 21}))
+    udp_ports = tuple(sorted({http_port + 9, http_port + 10, http_port + 11, http_port + 21}))
+    return tcp_ports, udp_ports
 
 
 def validate_lan_stream_host(host):
@@ -557,29 +532,20 @@ def _replace_rules(values, published_at=None, now=None):
 
 def _lan_stream_rules(host, generation, *,
                       https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
-                      http_port=DEFAULT_LAN_STREAM_HTTP_PORT,
-                      profile="moonlight",
-                      tcp_ports=None,
-                      udp_ports=None):
-    """Strict default-drop nftables ruleset for lan_stream (Moonlight & Chiaki).
+                      http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
+    """Strict default-drop nftables ruleset for couchmix-moonlight lan_stream.
 
     Allows ONLY established/related return traffic + outbound TCP to <host> on
-    the profile's TCP ports and outbound UDP to <host> on the profile's UDP
-    ports via cmx0. Blocks DNS, loopback (127.0.0.1), pasta gateway (10.0.2.2),
-    TAP (10.0.2.100), every other LAN IP, and the public internet.
+    Sunshine's TCP ports and outbound UDP to <host> on Sunshine's UDP ports via
+    cmx0. Blocks DNS, loopback (127.0.0.1), pasta gateway (10.0.2.2), TAP
+    (10.0.2.100), every other LAN IP, and the public internet.
     """
     if type(generation) is not int or not 1 <= generation <= 0x7FFFFFFF:
         raise ValueError("invalid network generation")
     target = validate_lan_stream_host(host)
-    tcp_tuple, udp_tuple = lan_stream_ports(
-        https_port=https_port,
-        http_port=http_port,
-        profile=profile,
-        tcp_ports=tcp_ports,
-        udp_ports=udp_ports,
-    )
-    tcp_ports_s = ", ".join(str(p) for p in tcp_tuple)
-    udp_ports_s = ", ".join(str(p) for p in udp_tuple)
+    tcp_tuple, udp_tuple = lan_stream_ports(https_port=https_port, http_port=http_port)
+    tcp_ports = ", ".join(str(p) for p in tcp_tuple)
+    udp_ports = ", ".join(str(p) for p in udp_tuple)
     return f"""add table inet {TABLE}
 add set inet {TABLE} active {{ type nf_proto; elements = {{ ipv4 }}; }}
 add chain inet {TABLE} gate
@@ -602,8 +568,8 @@ add rule inet {TABLE} input ip saddr != {target} drop
 add rule inet {TABLE} input ct mark {generation} ct state related ip protocol icmp icmp type {{ destination-unreachable, time-exceeded, parameter-problem }} accept
 add rule inet {TABLE} output ct mark {generation} ct state {{ new, established }} ct direction original meta l4proto {{ tcp, udp }} accept
 add rule inet {TABLE} input ct mark {generation} ct state established ct direction reply meta l4proto {{ tcp, udp }} accept
-add rule inet {TABLE} output ct mark 0 ct state new ct direction original ip daddr {target} tcp dport {{ {tcp_ports_s} }} tcp flags & (fin | syn | rst | ack) == syn jump admit
-add rule inet {TABLE} output ct mark 0 ct state new ct direction original ip daddr {target} udp dport {{ {udp_ports_s} }} jump admit
+add rule inet {TABLE} output ct mark 0 ct state new ct direction original ip daddr {target} tcp dport {{ {tcp_ports} }} tcp flags & (fin | syn | rst | ack) == syn jump admit
+add rule inet {TABLE} output ct mark 0 ct state new ct direction original ip daddr {target} udp dport {{ {udp_ports} }} jump admit
 """
 
 
@@ -611,34 +577,22 @@ lan_stream_rules = _lan_stream_rules
 
 
 class LanStreamBackend:
-    """Dedicated pasta + nftables backend pinned to one paired LAN streaming IP.
+    """Dedicated pasta + nftables backend pinned to one paired Sunshine IP.
 
-    Used exclusively by console-owned LAN streaming runtimes (couchmix-moonlight
-    and couchmix-chiaki). Never exposes DNS, loopback, pasta gateway, other LAN
-    hosts, or public internet.
+    Used exclusively by the console-owned couchmix-moonlight runtime. Never
+    exposes DNS, loopback, pasta gateway, other LAN hosts, or public internet.
     """
 
     def __init__(self, target_pid, host, namespace_ids=None, generation=1, setup_timeout=3.0, *,
                  https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
-                 http_port=DEFAULT_LAN_STREAM_HTTP_PORT,
-                 profile="moonlight",
-                 tcp_ports=None,
-                 udp_ports=None):
+                 http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
         if type(target_pid) is not int or target_pid <= 0:
             raise ValueError("invalid network namespace process")
         if type(generation) is not int or not 1 <= generation <= 0x7FFFFFFF:
             raise ValueError("invalid network generation")
         self.target_pid = target_pid
         self.host = validate_lan_stream_host(host)
-        self.profile = profile
-        self.tcp_ports, self.udp_ports = lan_stream_ports(
-            https_port=https_port,
-            http_port=http_port,
-            profile=profile,
-            tcp_ports=tcp_ports,
-            udp_ports=udp_ports,
-        )
-        self._explicit_ports = tcp_ports is not None or udp_ports is not None
+        self.tcp_ports, self.udp_ports = lan_stream_ports(https_port=https_port, http_port=http_port)
         self.https_port = https_port
         self.http_port = http_port
         self.namespace_ids = namespace_ids
@@ -669,24 +623,10 @@ class LanStreamBackend:
             ownerfd = fcntl.ioctl(netfd, NS_GET_USERNS)
             self._control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             self._control.settimeout(self.setup_timeout)
-            helper_cmd = [
-                sys.executable, os.path.abspath(__file__), "--lan-helper", str(child.fileno()),
-                str(ownerfd), str(netfd), str(self._pidfd), str(self.generation), self.host,
-            ]
-            if self._explicit_ports:
-                helper_cmd += [
-                    "--lan-tcp-ports", ",".join(str(p) for p in self.tcp_ports),
-                    "--lan-udp-ports", ",".join(str(p) for p in self.udp_ports),
-                ]
-            elif self.profile != "moonlight":
-                helper_cmd += ["--lan-profile", self.profile]
-            else:
-                helper_cmd += [
-                    "--lan-https-port", str(self.https_port),
-                    "--lan-http-port", str(self.http_port),
-                ]
             self._helper = subprocess.Popen(
-                helper_cmd,
+                [sys.executable, os.path.abspath(__file__), "--lan-helper", str(child.fileno()),
+                 str(ownerfd), str(netfd), str(self._pidfd), str(self.generation), self.host,
+                 "--lan-https-port", str(self.https_port), "--lan-http-port", str(self.http_port)],
                 pass_fds=(child.fileno(), ownerfd, netfd, self._pidfd),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True)
@@ -962,37 +902,20 @@ def _helper(control_fd, ownerfd, netfd, pidfd, generation):
 
 def _lan_helper(control_fd, ownerfd, netfd, pidfd, generation, host,
                 https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
-                http_port=DEFAULT_LAN_STREAM_HTTP_PORT,
-                profile="moonlight",
-                tcp_ports=None,
-                udp_ports=None):
+                http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
     _limits()
     control = socket.socket(fileno=control_fd)
     nft = None
     configured = False
     try:
         target = validate_lan_stream_host(host)
-        lan_stream_ports(
-            https_port=https_port,
-            http_port=http_port,
-            profile=profile,
-            tcp_ports=tcp_ports,
-            udp_ports=udp_ports,
-        )
+        lan_stream_ports(https_port=https_port, http_port=http_port)
         _setns(ownerfd, CLONE_NEWUSER)
         _setns(netfd, CLONE_NEWNET)
         os.close(ownerfd)
         os.close(netfd)
         nft = _Nft()
-        nft.run(_lan_stream_rules(
-            target,
-            generation,
-            https_port=https_port,
-            http_port=http_port,
-            profile=profile,
-            tcp_ports=tcp_ports,
-            udp_ports=udp_ports,
-        ))
+        nft.run(_lan_stream_rules(target, generation, https_port=https_port, http_port=http_port))
         configured = True
         _configure_sysctls()
         _restrict_helper()
@@ -1031,19 +954,9 @@ def _lan_helper(control_fd, ownerfd, netfd, pidfd, generation, host,
         os.close(pidfd)
 
 
-def _parse_port_csv(raw):
-    if not raw:
-        raise SystemExit("private network helper; empty port list")
-    parts = [int(p) for p in raw.split(",")]
-    return tuple(parts)
-
-
 def _parse_lan_port_flags(args):
     https_port = DEFAULT_LAN_STREAM_HTTPS_PORT
     http_port = DEFAULT_LAN_STREAM_HTTP_PORT
-    profile = "moonlight"
-    tcp_ports = None
-    udp_ports = None
     i = 0
     while i < len(args):
         flag = args[i]
@@ -1053,26 +966,19 @@ def _parse_lan_port_flags(args):
             https_port = int(args[i + 1])
         elif flag == "--lan-http-port":
             http_port = int(args[i + 1])
-        elif flag == "--lan-profile":
-            profile = args[i + 1]
-        elif flag == "--lan-tcp-ports":
-            tcp_ports = _parse_port_csv(args[i + 1])
-        elif flag == "--lan-udp-ports":
-            udp_ports = _parse_port_csv(args[i + 1])
         else:
             raise SystemExit("private network helper; unexpected argument")
         i += 2
-    return https_port, http_port, profile, tcp_ports, udp_ports
+    return https_port, http_port
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 7 and sys.argv[1] == "--helper":
         _helper(*(int(value) for value in sys.argv[2:]))
     elif len(sys.argv) >= 8 and sys.argv[1] == "--lan-helper":
-        _https_port, _http_port, _profile, _tcp_ports, _udp_ports = _parse_lan_port_flags(sys.argv[8:])
+        _https_port, _http_port = _parse_lan_port_flags(sys.argv[8:])
         _lan_helper(*(int(value) for value in sys.argv[2:7]), sys.argv[7],
-                    https_port=_https_port, http_port=_http_port,
-                    profile=_profile, tcp_ports=_tcp_ports, udp_ports=_udp_ports)
+                    https_port=_https_port, http_port=_http_port)
     elif len(sys.argv) > 3 and sys.argv[1] == "--transport":
         _parent_death(int(sys.argv[2]))
         _transport_limits()

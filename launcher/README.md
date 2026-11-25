@@ -174,6 +174,8 @@ suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone.
 
+The PC Streaming shelf lists paired Sunshine PCs and pinned Moonlight games. Select **Pair a PC** to connect another host.
+
 Up from Continue Playing focuses Home. Up from the first Library row focuses Library. Left and Right move between Home, Library, Search, Profile, and Settings. The focused icon expands into a labeled pill in the room’s accent color. The page heading identifies the open section. Press A
 to open the focused tab, Down to return to the visible page, or B to return
 to the home row. A focused game tile grows and gently pulses. When focus

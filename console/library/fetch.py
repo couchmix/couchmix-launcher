@@ -99,9 +99,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import itch_archive, urls, validate  # noqa: E402
 
 _CANONICAL_URI_RE = re.compile(
-    r"^(?:(?:hh|tic80|portmaster|landrop|gog)://[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
-    r"|chiaki://[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?"
-    r"|cloud://(?:xcloud|gfn)/[A-Za-z0-9][A-Za-z0-9._-]{0,127})$"
+    r"^(?:hh|tic80|portmaster|landrop|gog)://[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 )
 _MD_DOC_NAME_RE = re.compile(
     r"(^|[^a-z0-9])(readme|changelog|changes|license|licence|manual|credits|notes|guide|faq|todo|contributing|history|notice)([^a-z0-9]|$)",

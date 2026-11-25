@@ -111,7 +111,7 @@ step_runner() {
       make -s -C "$rbuild" REQUIRE_FULL=1 all
       if live; then
         sudo install -d -m 755 /usr/lib/couchmix/runtimes /usr/lib/couchmix/runtimes/cores /usr/lib/couchmix/runtimes/bin /usr/lib/couchmix/runtimes/portmaster
-        for bin in couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster couchmix-chiaki couchmix-cloud; do
+        for bin in couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster; do
           if [ -f "$rbuild/$bin" ]; then
             sudo install -m 755 "$rbuild/$bin" "/usr/lib/couchmix/runtimes/$bin.new"
             sudo mv -f "/usr/lib/couchmix/runtimes/$bin.new" "/usr/lib/couchmix/runtimes/$bin"
@@ -133,7 +133,7 @@ step_runner() {
         fi
       else
         install -d -m 755 /usr/lib/couchmix/runtimes /usr/lib/couchmix/runtimes/cores /usr/lib/couchmix/runtimes/bin /usr/lib/couchmix/runtimes/portmaster
-        for bin in couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster couchmix-chiaki couchmix-cloud; do
+        for bin in couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster; do
           if [ -f "$rbuild/$bin" ]; then
             install -m 755 "$rbuild/$bin" "/usr/lib/couchmix/runtimes/$bin"
           fi

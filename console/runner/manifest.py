@@ -205,42 +205,6 @@ RUNTIME_ADAPTERS = {
         "env": {"XDG_DATA_HOME": "/save", "XDG_CONFIG_HOME": "/save"},
         "console_only": True,
     },
-    "couchmix-chiaki": {
-        "binary": "couchmix-chiaki",
-        "adapters": {
-            "chiaki-ps": {
-                "extensions": (".json",),
-                "label": "PS Remote",
-            },
-        },
-        "max_payload_bytes": 1 * MiB,
-        "default_save_bytes": 0,
-        "network_mode": "lan_stream",
-        "env": {"QT_QPA_PLATFORM": "wayland", "SDL_VIDEODRIVER": "wayland"},
-        "console_only": True,
-    },
-    "couchmix-cloud": {
-        "binary": "couchmix-cloud",
-        "adapters": {
-            "cloud-xcloud": {
-                "extensions": (".json",),
-                "label": "xCloud",
-            },
-            "cloud-gfn": {
-                "extensions": (".json",),
-                "label": "GeForce NOW",
-            },
-        },
-        "max_payload_bytes": 1 * MiB,
-        "default_save_bytes": 0,
-        "network_mode": "public-internet",
-        "env": {
-            "HOME": "/run/cloud-profile",
-            "XDG_DATA_HOME": "/run/cloud-profile",
-            "XDG_CONFIG_HOME": "/run/cloud-profile",
-        },
-        "console_only": True,
-    },
     "couchmix-moonlight": {
         "binary": "couchmix-moonlight",
         "adapters": {
@@ -259,8 +223,6 @@ RUNTIME_ADAPTERS = {
 INTERNAL_RUNTIMES = frozenset((
     "couchmix-moonlight",
     "couchmix-portmaster",
-    "couchmix-chiaki",
-    "couchmix-cloud",
 ))
 ALL_RUNTIMES = frozenset((RUNTIME, *RUNTIME_ADAPTERS.keys()))
 CART_RUNTIMES = frozenset(r for r in ALL_RUNTIMES if r not in INTERNAL_RUNTIMES)
@@ -300,8 +262,6 @@ def adapter_label(runtime, adapter=None):
         "couchmix-godot": "Godot",
         "couchmix-ruffle": "Flash",
         "couchmix-portmaster": "PortMaster",
-        "couchmix-chiaki": "PS Remote",
-        "couchmix-cloud": "Cloud",
         "couchmix-moonlight": "Stream",
     }.get(runtime, "Game")
 
@@ -532,7 +492,7 @@ class Manifest:
         rt_spec = RUNTIME_ADAPTERS[self.runtime]
         binary = os.path.join(runtimes_dir, rt_spec["binary"])
         app_payload = "/app/" + self.payload
-        if self.runtime in ("couchmix-libretro", "couchmix-godot", "couchmix-cloud"):
+        if self.runtime in ("couchmix-libretro", "couchmix-godot"):
             return [binary, "--adapter", self.adapter, app_payload]
         if self.runtime == "couchmix-web":
             cmd = [binary, "--root", "/app/payload", "--entry", app_payload]

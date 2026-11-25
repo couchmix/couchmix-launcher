@@ -16,9 +16,9 @@ what the console does now, and every suite and the Pi's bench ran again
 on it. Post-MVP milestones 022–025 added itch.io and built-in ARM64
 runtimes ([MILESTONE_022.md](MILESTONE_022.md)), Moonlight PC streaming
 ([MILESTONE_023.md](MILESTONE_023.md)), Wave 1–2 catalogs/LAN Drop/runtimes
-([MILESTONE_024.md](MILESTONE_024.md)), and Wave 3–4 3D cores/RetroAchievements/GOG/Chiaki/Cloud
+([MILESTONE_024.md](MILESTONE_024.md)), and Wave 3–4 3D cores/RetroAchievements/GOG
 ([MILESTONE_025.md](MILESTONE_025.md)); their offline test suites are
-recorded below while the 90 rows track the core MVP. A status is one of:
+recorded below while the 90 rows track the core MVP. Moonlight is the only streaming system in the current launcher. A status is one of:
 
 - **done:** code, plus a test, bench check or measurement that shows it;
 - **partial:** what's missing is said;
@@ -36,8 +36,7 @@ On Milestones 023–025 (2026-11-24, after migrating game networking from
 Wave 1–4 integrations), offline unit, supervisor, image-pipeline, and
 headless PySide6 QML suites passed in the dev container (264 tests across
 17 suites). On-device Pi 5 and ROCK 5C hardware verification (Moonlight
-Gate 0 4K60 V4L2/RKMPP, GLES `HW_RENDER` 3D cores, and Cloud WebRTC under
-2 GB `MemoryMax`) is still pending.
+Gate 0 4K60 V4L2/RKMPP and GLES `HW_RENDER` 3D cores) is still pending.
 
 | Suite | Milestone | Result |
 |---|---|---|

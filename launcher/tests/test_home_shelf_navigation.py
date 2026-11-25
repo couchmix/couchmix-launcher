@@ -26,6 +26,15 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         self.tap("start")
         self.assertEqual([card["name"] for card in la.home_view()["browse"]["cards"]], ["Planetoid"])
 
+    def test_pc_streaming_shelf_opens_moonlight_pairing(self):
+        la = self.start(seed="design")
+        rows = la.home_view()["browse"]["rows"]
+        i = next(i for i, row in enumerate(rows) if row["title"] == "PC Streaming")
+        self.assertEqual([card["name"] for card in rows[i]["cards"]], ["Pair a PC"])
+        self.tap("down", i)
+        self.tap("a")
+        self.assertEqual(la.screen, "moonlight_pair")
+
     def test_game_options_keep_only_the_selected_cover_bright(self):
         self.start(seed="design")
         self.view.rootObject().setProperty("focusPulseAmount", 0.0)
