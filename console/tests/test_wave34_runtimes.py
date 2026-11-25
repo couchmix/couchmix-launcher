@@ -1,4 +1,4 @@
-"""Unit & integration tests for Milestone 024 Wave 3 & Wave 4 built-in runtimes.
+"""Unit & integration tests for Milestone 025 Wave 3 & Wave 4 built-in runtimes.
 
 Covers:
   - Manifest specs, commercially clean cores, per-adapter caps, INTERNAL_RUNTIMES

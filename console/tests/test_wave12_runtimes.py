@@ -1,4 +1,4 @@
-"""Unit & integration tests for Milestone 023 Wave 1 & Wave 2 built-in runtimes.
+"""Unit & integration tests for Milestone 024 Wave 1 & Wave 2 built-in runtimes.
 
 Covers:
   - Manifest parsing, commercially clean GPL/permissive core tables, badge labels,

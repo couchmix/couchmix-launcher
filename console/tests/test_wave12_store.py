@@ -1,4 +1,4 @@
-"""Offline end-to-end tests for Milestone 023 (Wave 1 & Wave 2) store, fetch,
+"""Offline end-to-end tests for Milestone 024 (Wave 1 & Wave 2) store, fetch,
 catalog, QR LAN Drop, PortMaster BYOD, and supervisor wire protocol wiring.
 """
 

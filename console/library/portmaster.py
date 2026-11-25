@@ -1,6 +1,6 @@
 """PortMaster catalog client and BYOD asset verification helper.
 
-Implements Milestone 023 Wave 2.2 (docs/MILESTONE_023.md):
+Implements Milestone 024 Wave 2.2 (docs/MILESTONE_024.md):
   - Pure Python standard library only.
   - Consumes PortMaster's open ports.json manifest with 15-minute TTL caching
     and a curated offline fallback covering both Ready-to-Run freeware/open-source

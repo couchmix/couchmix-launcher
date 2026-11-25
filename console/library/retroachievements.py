@@ -1,6 +1,6 @@
 """RetroAchievements Connect API client, ROM hasher, trigger evaluator, and per-profile token store.
 
-Implements Milestone 024 (`docs/MILESTONE_024.md`, Section 3):
+Implements Milestone 025 (`docs/MILESTONE_025.md`, Section 3):
   - Pure Python standard library only.
   - Per-profile `0600` credential storage at `<accounts_root>/<profile_id>/retroachievements.json`
     strictly outside `saves/`, with full secret redaction.

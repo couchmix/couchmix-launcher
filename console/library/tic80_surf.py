@@ -1,6 +1,6 @@
 """TIC-80 Surf (tic80.com) public cartridge catalog client.
 
-Implements Milestone 023 Wave 1.1 (docs/MILESTONE_023.md):
+Implements Milestone 024 Wave 1.1 (docs/MILESTONE_024.md):
   - Pure Python standard library only.
   - Fetches the public TIC-80 cartridge catalog from https://tic80.com/play/games/top
     (and /play/games/recent or /play/games/new) with bounded HTML parsing and

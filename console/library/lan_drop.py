@@ -1,6 +1,6 @@
 """Session-scoped QR LAN Drop HTTP server for game, PortMaster BYOD, and companion auth flows.
 
-Implements Milestone 023 Wave 1.2 (`docs/MILESTONE_023.md`, Section 4) and
+Implements Milestone 024 Wave 1.2 (`docs/MILESTONE_024.md`, Section 4) and
 hardened companion auth mode for GOG.com & RetroAchievements linking:
   - Pure Python standard library only (no `cgi` module; streaming multipart &
     HTTP/1.1 `Transfer-Encoding: chunked` parsers).

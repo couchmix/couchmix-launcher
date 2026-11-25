@@ -1,4 +1,4 @@
-"""Offline unit tests for Milestone 023/024 catalog clients, itch.io classifier,
+"""Offline unit tests for Milestone 024/025 catalog clients, itch.io classifier,
 and ROM/disc/archive auto-identification accuracy.
 
 Exercises:

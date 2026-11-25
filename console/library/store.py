@@ -2010,7 +2010,7 @@ class Library:
             reply=reply,
         )
 
-    # ── Wave 1 & Wave 2 catalogs, QR LAN Drop, & PortMaster BYOD (milestone 023) ──
+    # ── Wave 1 & Wave 2 catalogs, QR LAN Drop, & PortMaster BYOD (milestone 024) ──
     def _catalog_client(self, catalog):
         key = str(catalog or "").strip().lower()
         client = self._catalog_clients.get(key)
@@ -3235,7 +3235,7 @@ class Library:
             "drops": [],
         }
 
-    # ── Wave 3 & Wave 4: RetroAchievements and GOG (milestone 024) ──
+    # ── Wave 3 & Wave 4: RetroAchievements and GOG (milestone 025) ──
 
     # ── RetroAchievements ──
     def cmd_ra_status(self, msg):

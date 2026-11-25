@@ -1,6 +1,6 @@
 """Homebrew Hub (hh3.gbdev.io) catalog client for GB / GBC / GBA homebrew.
 
-Implements Milestone 023 Wave 1.1 (docs/MILESTONE_023.md):
+Implements Milestone 024 Wave 1.1 (docs/MILESTONE_024.md):
   - Pure Python standard library only.
   - Queries https://hh3.gbdev.io/api for Game Boy, Game Boy Color, and
     Game Boy Advance homebrew titles with 15-minute TTL caching.

@@ -1,6 +1,6 @@
 """GOG.com OAuth client, per-profile token store, curated native ARM64 recipes, and safe payload extractor.
 
-Implements Milestone 024 (`docs/MILESTONE_024.md`, Section 4):
+Implements Milestone 025 (`docs/MILESTONE_025.md`, Section 4):
   - Pure Python standard library only.
   - Strictly native ARM64 recipes ONLY (ScummVM, DOSBox-Pure, PortMaster BYOD asset bridge) —
     never Wine, Box64, or unsupported Windows-only GOG installers.

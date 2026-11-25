@@ -1,6 +1,6 @@
 /*
  * couchmix-libretro: thin Couchmix-owned libretro host
- * (docs/MILESTONE_022.md, docs/MILESTONE_023.md, docs/MILESTONE_024.md).
+ * (docs/MILESTONE_022.md, docs/MILESTONE_024.md, docs/MILESTONE_025.md).
  *
  * Loads one strictly allowlisted commercially clean (GPL/permissive) libretro
  * core by --adapter name (falling back to native Debian Trixie scummvm / dosbox

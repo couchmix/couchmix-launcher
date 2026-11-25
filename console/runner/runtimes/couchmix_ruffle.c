@@ -1,6 +1,6 @@
 /*
  * couchmix-ruffle: console adapter for Flash .swf games via native Ruffle
- * desktop (MIT/Apache-2.0, docs/MILESTONE_023.md).
+ * desktop (MIT/Apache-2.0, docs/MILESTONE_024.md).
  *
  * Validates optional --keymap <allowlisted> and that the .swf path is strictly
  * inside /app/payload/ without traversal (rejecting '.' and '..' segments),

@@ -1,6 +1,6 @@
 """Unit and loopback HTTP tests for RetroAchievements, GOG Curated Recipes, and Wave 3 Identification.
 
-Covers Milestone 024 (`docs/MILESTONE_024.md`):
+Covers Milestone 025 (`docs/MILESTONE_025.md`):
   - `console/library/retroachievements.py`: 0600 credential storage & traversal rejection,
     deep secret redaction, rcheevos-compatible ROM & disc hashing (NES iNES strip, SNES 8 KiB+512
     copier strip, N64 .z64/.v64/.n64 normalization, Arcade filename stem hash, PS1 ISO9660

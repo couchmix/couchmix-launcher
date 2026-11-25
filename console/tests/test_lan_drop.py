@@ -1,6 +1,6 @@
 """Unit and live loopback HTTP tests for QR LAN Drop, Companion Auth & Auto-Identification.
 
-Covers Milestone 023 Wave 1.2 + Waves 1-4 hardening:
+Covers Milestone 024 Wave 1.2 + Waves 1-4 hardening:
   - `console/library/identify.py`: GB, GBC, GBA, NES, SNES (LoROM, HiROM,
     512-byte copier header), Genesis (`.md`/`.gen`/`.smd`, overseas/domestic
     titles, `README.md` rejection), Arcade (`.fba` & ROMset `.zip`), `.tic`,

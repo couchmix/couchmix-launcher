@@ -1,6 +1,6 @@
 /*
  * couchmix-portmaster: console adapter for verified ARM64 PortMaster ports
- * (docs/MILESTONE_023.md).
+ * (docs/MILESTONE_024.md).
  *
  * Validates that the payload path is strictly inside /app/payload/ ending in
  * .sh or .json (rejecting '.' and '..' path segments, no symlinks). For .json

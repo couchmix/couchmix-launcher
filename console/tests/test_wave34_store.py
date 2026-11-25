@@ -798,7 +798,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         for cmd in expected_async:
             self.assertIn(cmd, couchmix_supervisor.ASYNC_LIBRARY_COMMANDS, cmd)
 
-        # 3. Verify Supervisor.handle() redacts Milestone 024 secrets from command event logs
+        # 3. Verify Supervisor.handle() redacts Milestone 025 secrets from command event logs
         ev_log = DummyEvents()
         fake_sup = types.SimpleNamespace(
             events=ev_log,

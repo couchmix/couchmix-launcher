@@ -1,6 +1,6 @@
 """Auto-identification and boxart URL lookup for LAN-dropped game files.
 
-Implements Milestone 023 Wave 1.2 (`docs/MILESTONE_023.md`, Section 4):
+Implements Milestone 024 Wave 1.2 (`docs/MILESTONE_024.md`, Section 4):
   - Pure Python standard library only.
   - Streams files once to compute SHA-256, CRC32 (8-char uppercase hex), MD5,
     and byte size without loading large files into memory.
