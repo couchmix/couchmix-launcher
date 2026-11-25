@@ -12,7 +12,8 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/display.py` | wlr-randr's output read (`--json`, or the plain text before 0.4), the mode rules, the player's choice with a 15 s trial; turning the outputs off and on with `wlopm`. |
 | `couchmix_system/scanout.py` | Read-only atomic KMS plane queries through libdrm (`vc4` on Pi 5, `rockchip` VOP2 on ROCK 5C), without root or DRM master. |
 | `couchmix_system/edid.py` | The mode the kernel command line's `video=` makes up for a TV that doesn't list it, told apart by the TV's EDID, so it's never picked. |
-| `couchmix_system/sound.py` | Which sink is the HDMI one (`vc4-hdmi-0`/`1` on Pi 5, `rockchiphdmi0`/`rockchip-hdmi0`/`hdmi0-sound` on ROCK 5C), and volume and mute through `wpctl`, behind an interface tests fake. |
+| `couchmix_system/sound.py` | Which sink is the HDMI one (`vc4-hdmi-0`/`1` on Pi 5, `rockchiphdmi0`/`rockchip-hdmi0`/`hdmi0-sound` on ROCK 5C), and volume and mute through `wpctl`, behind an interface tests fake. Each volume step plays `tick.wav` on the HDMI sink with `pw-play`, at most one every 0.12 s. |
+| `couchmix_system/make_tick.py` | Makes `tick.wav`, the volume step's sound (`python3 -m couchmix_system.make_tick`, from system/). |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, board `model` (`/proc/device-tree/model`), uptime, temperature, throttling (`vcgencmd` on Pi 5; `None` when absent on ROCK 5C). |
 | `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli` (milestone 018): the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. |
@@ -24,9 +25,9 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/timezone.py` | The time zone (decided 2026-10-08): looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
 | `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
-| `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs; `fake_iw.py`, iw and the country's helper pretended; `sim/wificountry/`, the helper itself in a systemd container, through polkit. |
-| `tests/` | Unit tests, `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output, and `iw/`: the Pi's iw (a scan, its domain, its devices; names and addresses changed). |
-| `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink) and `check_restart.py` (a real Restart over a game with a save, timed). |
+| `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`, `pw-play`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs; `fake_iw.py`, iw and the country's helper pretended; `sim/wificountry/`, the helper itself in a systemd container, through polkit; `sim/devmode/`, developer mode end to end (`run.py`: a systemd container standing in for a household console, with another as the Mac; `spoof_mdns.py`, a host claiming the console's mDNS name). |
+| `tests/` | Unit tests, `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output, and `iw/`: the Pi's iw (a scan, its domain, its devices; names and addresses changed). `nm_mock.py` is python-dbusmock's NetworkManager template, made to join and fail like NetworkManager, for `test_network.py` against the real nmcli (`sim/nm/`). |
+| `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink), `check_tick.py` (the volume step's tick against the same recording: one per step, none stacked while a direction is held), `check_restart.py` (a real Restart over a game with a save, timed) and `check_display.py` (the physical KMS scanout plane across mode changes, Home/Resume and screen wake; see Defaults). |
 
 ## Defaults
 
@@ -254,7 +255,7 @@ save is on disk before logind is asked) needs bwrap and the native savecart, so 
 the sim image (skipped elsewhere):
 
 ```sh
-docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim:m021 sh -c \
+docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim sh -c \
   'CONSOLE=/repo/console . /repo/console/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
 ```
 
@@ -323,11 +324,13 @@ python3 -m couchmix_system --send '{"cmd": "wifi_country"}'       # the country,
 python3 -m couchmix_system --send '{"cmd": "time_zone"}'          # the zone, and the picker's list
 ```
 
-The checks in `pi/`, on the Pi:
+The checks in `pi/`, on the Pi, with the Pi's claim held (`console/pi/claim.sh`;
+`check_display.py` is under Defaults):
 
 ```sh
 python3 ~/couchmix-system/pi/check_sound.py           # the probe's tone at 80, 40 and muted
 python3 ~/couchmix-system/pi/check_sound.py --source tone   # the same sine from pw-play
+python3 ~/couchmix-system/pi/check_tick.py            # one tick per volume step, none stacked when held
 python3 ~/couchmix-system/pi/check_restart.py press   # with savecart running; it restarts
 python3 ~/couchmix-system/pi/check_restart.py after   # once it's back
 ```

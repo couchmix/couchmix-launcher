@@ -6,7 +6,7 @@ save on the way out, and only then is logind called. Needs bwrap with user
 namespaces, so it runs in the sim image with --privileged; from the repo
 root:
 
-  docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim:m021 sh -c \
+  docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim sh -c \
     'CONSOLE=/repo/console . /repo/console/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
 """
 
