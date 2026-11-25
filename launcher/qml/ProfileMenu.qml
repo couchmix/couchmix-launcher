@@ -65,7 +65,6 @@ Fader {
                         focused: pm.info.inside === true && (pm.info.linkedRow || 0) === index && !root.modalOpen
                         fill: focused ? Theme.focusTint : Theme.glassRow
                         Text {
-                            id: linkedAcctLabel
                             textFormat: Text.PlainText
                             anchors.left: parent.left
                             anchors.leftMargin: 28 * panel.u

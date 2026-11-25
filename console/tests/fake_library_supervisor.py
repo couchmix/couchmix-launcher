@@ -32,8 +32,7 @@ waits for it), launch {cart} or {game}, home, resume,
 pad_lost (pauses a running game and says so, as couchmix-input's does), quit,
 force_quit, restart, hold_raise and cleared (how each game was raised goes
 in raises: "first_frame", or "cleared" after a hold), and refocus (the
-state each came in goes in refocused; with no_refocus set, it's refused,
-as a supervisor from before it would). A launched game
+state each came in goes in refocused). A launched game
 "runs" for --play-seconds, writes a save and exits; a restart saves, then
 launches it again. Fake
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
@@ -234,7 +233,6 @@ class Fake:
         self.quit_seconds = 0.0  # how long a quit takes to end the game (the fake op)
         self.front_since = None  # when the game in front began running (playtime)
         self.quit_at = None  # when the quit under way ends it
-        self.no_refocus = False  # refuse it, as a supervisor from before it
         # Profiles (milestone 017), as the real one keeps them: the first is
         # the seed's (its games' last_played, playtime_s and save); another
         # profile's are in each game's "_by", so its recent order and saves
@@ -637,7 +635,7 @@ class Fake:
                 self.raise_pending = False
                 self.raises.append("cleared")
             return {"ok": True}
-        if cmd == "refocus" and not self.no_refocus:
+        if cmd == "refocus":
             self.refocused.append(self.state)
             return {"ok": True, "focused": self.state == "running" and not self.raise_pending}
         if cmd == "home":

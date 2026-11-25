@@ -19,7 +19,7 @@ CATALOG_TABS = (
 CATALOG_TAB_IDS = tuple(tid for tid, _ in CATALOG_TABS)
 CATALOG_TAB_LABELS = dict(CATALOG_TABS)
 
-LAN_DROP_AUTH_MODES = ("retroachievements", "gog")
+LAN_DROP_AUTH_MODES = ("retroachievements",)
 
 SOURCE_LABELS = {
     "itch": "itch.io",
@@ -86,7 +86,6 @@ class CatalogMixin:
         self.catalog_row = 0
         self.catalog_tabs_focused = False
         self.catalog_preview = None
-        self.catalog_preview_loading = False
         self.catalog_adding = False
         self.landrop_from = "all"
         self.landrop_state = _empty_landrop()
@@ -95,7 +94,6 @@ class CatalogMixin:
         self.catalog_pending.clear()
         for tid in CATALOG_TAB_IDS:
             self.catalog_loaded[tid] = False
-        self.catalog_preview_loading = False
         self.catalog_adding = False
         if self.landrop_state.get("active") or self.landrop_state.get("starting"):
             self.landrop_state["active"] = False
@@ -103,13 +101,11 @@ class CatalogMixin:
             self.landrop_state["error"] = "Lost touch with the console."
 
     # ── Catalog Browser (CatalogBrowse.qml) ──
-    def open_catalog(self, back_to=None, tab=None):
+    def open_catalog(self, back_to=None):
         if back_to is not None:
             self.catalog_from = back_to
         elif self.screen in ("home", "all", "add", "settings"):
             self.catalog_from = self.screen
-        if tab in CATALOG_TAB_IDS:
-            self.catalog_tab = tab
         self.catalog_sel = 0
         self.catalog_row = 0
         self.catalog_tabs_focused = False
@@ -276,7 +272,6 @@ class CatalogMixin:
         existing = self.game_rec(gid) if isinstance(gid, str) and gid else None
         if existing is not None:
             self.catalog_preview = None
-            self.catalog_preview_loading = False
             self.catalog_adding = False
             self.page_from = "catalog"
             self.open_game(gid)
@@ -290,7 +285,6 @@ class CatalogMixin:
         self.itch_preview = None
         self.itch_preview_loading = False
         self.catalog_preview = {**summary, "catalog": cat}
-        self.catalog_preview_loading = True
         self.catalog_adding = False
         self.page_rec = {
             "id": page_id,
@@ -314,8 +308,7 @@ class CatalogMixin:
         self.page_sel = None
         self.page_idx = 0
         self.set_screen("game")
-        if not self.sup.send(cmd="catalog_game_info", catalog=cat, item_id=item_id):
-            self.catalog_preview_loading = False
+        self.sup.send(cmd="catalog_game_info", catalog=cat, item_id=item_id)
 
     def start_catalog_add(self):
         p = self.catalog_preview
@@ -371,14 +364,13 @@ class CatalogMixin:
         self.landrop_state = _empty_landrop()
 
     def close_lan_drop(self):
-        auth_mode = self.landrop_state.get("auth_mode")
         self.stop_lan_drop_server()
         back = self.landrop_from
         if back == "profile_menu":
             self.set_screen("home")
             self.open_pmenu()
             if self.pmenu:
-                self.pmenu.update(section=1, inside=True, linkedRow=(2 if auth_mode == "gog" else 1))
+                self.pmenu.update(section=1, inside=True, linkedRow=1)
             return
         if back == "game" and not self.page:
             back = "all"
@@ -498,11 +490,6 @@ class CatalogMixin:
                     self.ra_acct = {"linked": True, "username": uname or self.ra_acct.get("username") or ""}
                 self.refresh_ra_status()
                 self.say(f"Linked RetroAchievements ({self.ra_acct.get('username') or 'RetroAchievements'}).")
-            elif auth_mode == "gog":
-                if uname or not self.gog_acct.get("linked"):
-                    self.gog_acct = {"linked": True, "username": uname or self.gog_acct.get("username") or ""}
-                self.refresh_gog_status()
-                self.say(f"Linked GOG.com account ({self.gog_acct.get('username') or 'GOG.com'}).")
             self.close_lan_drop()
 
     def landrop_view(self):
@@ -595,7 +582,6 @@ class CatalogMixin:
             return True
 
         if rt == "catalog_game_info":
-            self.catalog_preview_loading = False
             if msg.get("ok") and isinstance(msg.get("game"), dict):
                 g = msg["game"]
                 p = self.catalog_preview
@@ -630,7 +616,6 @@ class CatalogMixin:
                 gid = msg.get("id")
                 prev = self.catalog_preview or {}
                 self.catalog_preview = None
-                self.catalog_preview_loading = False
                 if isinstance(gid, str) and gid:
                     self.page = gid
                     self.refresh_library()
@@ -671,16 +656,6 @@ class CatalogMixin:
         if rt == "lan_drop_status":
             if msg.get("ok") and self.screen == "landrop":
                 self._apply_landrop_payload(msg)
-            return True
-
-        if rt == "portmaster_install_data":
-            if msg.get("ok"):
-                self.refresh_library()
-                gid = msg.get("id")
-                if self.screen == "game" and self.page and gid == self.page:
-                    self.send_game_cmd("game", gid)
-            else:
-                self.say(msg.get("detail") or msg.get("error") or "Couldn't install game files.")
             return True
 
         return False

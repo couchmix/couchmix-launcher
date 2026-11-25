@@ -38,24 +38,23 @@ def avatar(p):
 class Form:
     """Edit a name and avatar using the controller."""
 
-    def __init__(self, pid=None, name="", *, deletable=False, avatar=None):
+    def __init__(self, pid=None, name="", *, avatar=None):
         self.avatar = random_avatar([]) if avatar is None else avatar
         self.avatar_cursor = self.avatar
         self.picked_avatar = False
         self.pid = pid
         self.kb = osk.Keyboard(name, names=True)
         self.area = "keys"
-        self.deletable = deletable
         self.error = None
         self.pending = None  # when add_profile or edit_profile was sent
-        self.setup = False  # the first-time setup's Who's playing (milestone 018): no Delete, Next
+        self.setup = False  # the first-time setup's Who's playing (milestone 018): Next
 
     def focus(self):
         """Where the focus is, for the log: [area, place]."""
         if self.area == "avatars":
             return ["avatars", self.avatar_cursor]
-        if self.area in ("avatar", "delete"):
-            return [self.area]
+        if self.area == "avatar":
+            return ["avatar"]
         if self.area == "field":
             return ["field", self.kb.cursor]
         return ["keys", self.kb.row, self.kb.goal]
@@ -67,10 +66,10 @@ class Form:
             row = max(0, min((len(AVATARS) - 1) // AVATAR_COLUMNS, row + dy))
             col = max(0, min(AVATAR_COLUMNS - 1, col + dx))
             self.avatar_cursor = min(len(AVATARS) - 1, row * AVATAR_COLUMNS + col)
-        elif self.area in ("avatar", "delete"):
+        elif self.area == "avatar":
             if dx:
-                self.area = "delete" if dx > 0 and self.deletable else "avatar"
-            elif dy < 0:
+                return  # Choose avatar has nothing beside it
+            if dy < 0:
                 self.area = "field"
                 kb.focus_field()
             else:
@@ -91,8 +90,8 @@ class Form:
             kb.move(dx, dy)
 
     def press(self):
-        """A: "submit" (the field, or Done), "delete" (Delete profile), or
-        None (a key typed, an avatar chosen)."""
+        """A: "submit" (the field, or Done), or None (a key typed, an
+        avatar chosen)."""
         if self.area == "avatars":
             self.avatar = self.avatar_cursor
             self.picked_avatar = True
@@ -100,8 +99,6 @@ class Form:
             return None
         if self.area == "field":
             return "submit"
-        if self.area == "delete":
-            return "delete"
         if self.area == "avatar":
             self.avatar_cursor = self.avatar
             self.area = "avatars"

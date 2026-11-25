@@ -76,7 +76,6 @@ Fader {
                     fill: focused ? Theme.focusTint : Theme.glassRow
 
                     Text {
-                        id: rowLabel
                         x: 28 * pair.u
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width * 0.52

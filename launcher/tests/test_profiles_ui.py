@@ -261,7 +261,7 @@ class Profiles(Driver, unittest.TestCase):
     def test_profile_form_and_avatar_grid_use_the_same_gutter(self):
         la = self.ready(ONE)
         self.look("light")
-        self.backend.wrap(la.open_pform)(la.profile)
+        self.backend.wrap(la.open_pform)()
         pane = self.item("profileFormPane")
         for height in (720, 1080):
             self.view.resize(height * 16 // 9, height)
@@ -280,8 +280,11 @@ class Profiles(Driver, unittest.TestCase):
                 self.assertTrue(ink)
                 xs, ys = zip(*ink)
                 bounds = self.box(self.item("avatarGrid" if area == "avatars" else "profileKeys"))
-                for inset in (min(xs) - left, min(ys) - top, bounds[0] - left, right - bounds[2], bottom - bounds[3]):
+                for inset in (min(xs) - left, bounds[0] - left, right - bounds[2], bottom - bounds[3]):
                     self.assertAlmostEqual(inset, gap, delta=2)
+                # Add profile's A comes to a point, so at 720 its first dark
+                # pixel is a little under the other capitals' tops.
+                self.assertAlmostEqual(min(ys) - top, gap, delta=3)
                 self.assertLess(bottom, self.view.height())
             self.tap("b")  # return from the chooser to the form
         self.assertNotIn("paneResize", self.backend.anims)

@@ -295,9 +295,6 @@ class Keyboard:
     def after(self):
         return self.shown()[self.cursor:]
 
-    def utf16_cursor(self):
-        return len(self.before().encode("utf-16-le")) // 2
-
     def ready(self):
         """Something to submit: more than a bare scheme."""
         v = self.value()

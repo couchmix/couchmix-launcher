@@ -34,7 +34,6 @@ Fader {
 
     // Host switcher bar (pills for each paired PC, showing live status).
     Row {
-        id: hostRow
         objectName: "moonlightHosts"
         x: browse.edge
         y: 224 * browse.u
@@ -171,7 +170,6 @@ Fader {
                     tone: modelData.tone || "muted"
                     icon: modelData.icon || ""
                     cover: modelData.cover || ({})
-                    compact: true
                     target: focused ? browse.tile + 18 * browse.u : browse.tile
                     side: browse.tile + 18 * browse.u
                     x: browse.edge + c * browse.columnPitch - (size - browse.tile) / 2

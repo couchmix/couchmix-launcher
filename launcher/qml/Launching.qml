@@ -1,5 +1,5 @@
 // A game that's slow to start, in the milestone 014 design: on the
-// ground, the game's tile as home draws it (its cover and name, 400 px),
+// ground, the game's tile (its cover and name, 400 px),
 // "Starting <name>..." under it and a bar whose block sweeps, the
 // download bar's colours. Most carts are in front within a second on the
 // Pi, which this waits out (console.py, LAUNCH_SHOW_S); a Godot one took

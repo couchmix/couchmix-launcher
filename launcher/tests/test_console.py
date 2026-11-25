@@ -166,7 +166,7 @@ class Home(Base):
         self.assertEqual(tiles["cart:probe.cmx"]["name"], "Probe")
         self.assertEqual(tiles["game:a1"]["cover"], covers.cover("a1"), "the mockups' cover for its id")
         self.assertEqual(c.row_index(), 0)
-        self.assertEqual((home["focus"], home["bar"], home["ring"]), (0, "", True))
+        self.assertEqual(home["focus"], 0)
 
     def test_the_row_holds_twelve_games(self):
         games = [game(f"g{i:02}", f"Game {i}", last_played=NOW - i) for i in range(15)]
@@ -217,23 +217,10 @@ class Home(Base):
         c.on_sup({"reply_to": "list", "ok": True, "carts": ["mygame.cmx", "probe.cmx"]})
         self.assertIn(("cart", "mygame.cmx"), keys(c.row_items()))
 
-    def test_a_supervisor_without_a_library(self):
-        c = self.c
-        c.on_sup_up()
-        c.on_sup({"reply_to": "list", "ok": True, "carts": ["hang.cmx", "probe.cmx"]})
-        c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
-        c.on_sup({"reply_to": "library", "ok": False, "error": "unknown command 'library'"})
-        self.assertIs(c.has_library, False)
-        self.assertEqual(keys(c.row_items()), [("cart", "hang.cmx"), ("cart", "probe.cmx"), ("all",)])
-        self.assertEqual(keys(c.all_items()), [("cart", "hang.cmx"), ("cart", "probe.cmx")], "no Add a game")
-        self.press("right", "confirm")
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "cart": "probe.cmx"})
-        self.assertEqual(len(self.kinds("library_unsupported")), 1)
-
     def test_up_to_the_top_bar_and_the_gear_opens_settings(self):
         c = self.connect()
         self.press("right", "up")
-        self.assertEqual((c.row_index(), c.bar, c.home_view()["ring"]), (1, "home", False))
+        self.assertEqual((c.row_index(), c.bar), (1, "home"))
         self.press("left")
         self.assertEqual(c.bar, "home")
         self.press("right", "right", "right")
@@ -261,7 +248,7 @@ class Home(Base):
         self.press("back")
         self.assertEqual((c.screen, c.bar), ("settings", "gear"), "back on the gear")
         self.press("back")
-        self.assertEqual((c.screen, c.row_index(), c.bar, c.home_view()["ring"]), ("home", 1, None, True))
+        self.assertEqual((c.screen, c.row_index(), c.bar), ("home", 1, None))
         self.press("up")
         self.assertEqual(c.bar, "home")
         self.press("back")
@@ -390,7 +377,6 @@ class Options(Base):
         c = self.open("c3")
         self.assertEqual(c.options_view(), {"on": "home", "index": 1, "focus": 0,
                                             "items": ["Game info", "Pause download", "Delete"]})
-        self.assertEqual(c.home_view()["ring"], False, "no ring on the tile while its menu is open")
         self.assertEqual(self.kinds("options_open")[-1]["key"], ["game", "c3"])
 
     def test_up_and_down_then_b_or_options_closes_it(self):
@@ -492,7 +478,7 @@ class Options(Base):
         c = self.open("a1")
         c.on_sup({"event": "library_changed"})
         c.on_sup({"reply_to": "library", "ok": True, "games": [dict(g) for g in GAMES[1:]]})
-        self.assertEqual((c.opts, c.options_view(), c.home_view()["ring"]), (None, {}, True))
+        self.assertEqual((c.opts, c.options_view()), (None, {}))
         self.press("right")
         self.assertEqual(c.row_index(), 1)
         self.assertNotIn("game", self.sup.cmds())
@@ -2810,23 +2796,6 @@ class Toasts(Base):
         c.on_sup({"event": "download", "id": "c3", "state": "installed"})
         self.assertEqual(c.toasts_said, [])
 
-    def test_couldnt_save(self):
-        c = self.connect()
-        c.on_sup({"event": "save_failed", "game": "a1", "reason": "write_failed"})
-        self.assertEqual(c.toasts_said[-1], "Couldn't save Alpha. Any earlier save is kept.")
-
-    def test_a_later_save_takes_back_couldnt_save(self):
-        """During a game the toast waits for the window,
-        and a save that worked meanwhile makes it wrong."""
-        c = self.connect(state="running")
-        c.on_sup({"event": "save_failed", "game": "a1", "cart": "a1", "reason": "write_failed"})
-        c.on_sup({"event": "save_failed", "cart": "probe.cmx", "reason": "write_failed"})
-        c.on_sup({"event": "saved", "game": "a1", "cart": "a1", "id": "a1"})
-        self.assertEqual(c.toast_queue, ["Couldn't save Probe. Any earlier save is kept."])
-        c.on_sup({"event": "save_set_aside", "game": "a1", "cart": "a1"})
-        c.on_sup({"event": "saved", "game": None, "cart": "probe.cmx"})
-        self.assertEqual(c.toast_queue, ["Alpha started fresh: its save didn't match the game, and was set aside."])
-
     def test_a_crash(self):
         c = self.connect()
         c.on_sup({"event": "terminated", "cart": "probe.cmx", "reason": "crashed"})
@@ -2930,7 +2899,7 @@ class Robustness(Base):
         fields = ["id", "name", "state", "url", "size", "has_save", "last_played", "added", "version",
                   "players", "notes", "error", "download", "save", "manifest", "unplayable", "partial",
                   "endpoints", "network", "network_policy_hash", "network_grant_hash",
-                  "validation", "stubbed_gl", "has_cart", "reason", "detail"]
+                  "validation", "has_cart", "reason", "detail"]
 
         def any_():
             r = rnd.random()
@@ -2948,7 +2917,7 @@ class Robustness(Base):
 
         def sup_msg():
             m = rnd.choice([{"event": rnd.choice(["state", "pad_lost", "terminated", "rejected", "download",
-                                                  "library_changed", "saved", "save_failed", "save_set_aside"])},
+                                                  "library_changed", "saved"])},
                             {"reply_to": rnd.choice(["list", "status", "library", "game", "add", "storage",
                                                      "download", "remove", "clear_save", "resume", "launch",
                                                      "quit"]), "ok": rnd.choice([True, False, any_()])}])

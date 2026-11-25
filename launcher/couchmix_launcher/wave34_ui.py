@@ -64,7 +64,6 @@ def _kb_snapshot(kb, error="", shift_note="Shift is on: letters are capitals."):
         "cursor": kb.cursor,
         "before": kb.before(),
         "after": kb.after(),
-        "utf16_cursor": kb.utf16_cursor(),
         "shift": kb.shift,
         "row": -1 if k is None else kb.row,
         "col": 0 if k is None else k.col,
@@ -489,7 +488,6 @@ class Wave34Mixin:
         self.itch_preview = None
         self.itch_preview_loading = False
         self.catalog_preview = None
-        self.catalog_preview_loading = False
         self.gog_preview = dict(summary)
         self.gog_adding = False
         self.ra_progress_requested_gid = None
@@ -583,20 +581,6 @@ class Wave34Mixin:
                 }
             return True
 
-        if rt == "ra_login":
-            if msg.get("ok"):
-                self.ra_acct = {
-                    "linked": bool(msg.get("linked", True)),
-                    "username": self.safe_text(msg.get("username") or "", 80),
-                }
-                who = self.ra_acct["username"] or "RetroAchievements"
-                self.say(f"Linked RetroAchievements ({who}).")
-                if self.screen == "landrop" and self.landrop_state.get("auth_mode") == "retroachievements":
-                    self.close_lan_drop()
-            else:
-                self.say(self.safe_text(msg.get("detail") or msg.get("error") or "RetroAchievements sign-in failed.", 200))
-            return True
-
         if rt == "ra_sign_out":
             if msg.get("ok"):
                 self.ra_acct = {"linked": False, "username": ""}
@@ -642,9 +626,7 @@ class Wave34Mixin:
                 self.gog_auth_state = {"state": "idle"}
                 self.close_gog_code_osk()
                 self.say(f"Linked GOG.com account ({self.gog_acct['username'] or 'GOG.com'}).")
-                if self.screen == "landrop" and self.landrop_state.get("auth_mode") == "gog":
-                    self.close_lan_drop()
-                elif self.gog_auth_from_pmenu:
+                if self.gog_auth_from_pmenu:
                     self.close_gog_browse()
                 elif self.screen == "gog":
                     self.fetch_gog_library(force=True)

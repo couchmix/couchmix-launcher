@@ -17,8 +17,6 @@ from . import qr
 PURCHASE_POLL_S = 5.0
 ITCH_COLS = 5
 
-RUNTIME_LABELS = lib.RUNTIME_LABELS
-
 
 def runtime_badge(rec):
     return lib.runtime_badge(rec, include_host=False)
@@ -46,7 +44,6 @@ class ItchMixin:
         self.itch_picks_loading = False
         self.itch_picks_error = None
         self.itch_lib_games = []
-        self.itch_lib_collections = []
         self.itch_lib_loading = False
         self.itch_lib_error = None
         self.itch_sel = 0
@@ -109,13 +106,11 @@ class ItchMixin:
         }
 
     # ── Browse screen (ItchBrowse.qml) ──
-    def open_itch_browse(self, back_to=None, tab=None):
+    def open_itch_browse(self, back_to=None):
         if back_to is not None:
             self.itch_from = back_to
         elif self.screen in ("home", "all", "add", "settings"):
             self.itch_from = self.screen
-        if tab in ("picks", "library"):
-            self.itch_tab = tab
         self.itch_sel = 0
         self.itch_row = 0
         self.set_screen("itch")
@@ -236,7 +231,6 @@ class ItchMixin:
             "row": self.itch_row,
             "cols": ITCH_COLS,
             "games": tiles,
-            "collections_count": len(self.itch_lib_collections),
         }
 
     # ── Opening an itch.io game on GamePage ──
@@ -444,7 +438,6 @@ class ItchMixin:
             elif st == "signed_out":
                 self.itch_acct = {"linked": False, "profile": msg.get("profile"), "user": None}
                 self.itch_lib_games = []
-                self.itch_lib_collections = []
             return True
 
         if rt == "itch_status":
@@ -495,7 +488,6 @@ class ItchMixin:
             self.itch_lib_loading = False
             if msg.get("ok"):
                 self.itch_lib_games = list(msg.get("games") or [])
-                self.itch_lib_collections = list(msg.get("collections") or [])
                 self.itch_lib_error = None
             else:
                 self.itch_lib_error = msg.get("detail") or msg.get("error") or "Couldn't load your itch.io library."

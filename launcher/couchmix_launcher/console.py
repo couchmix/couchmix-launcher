@@ -148,9 +148,7 @@ REASONS = {
     "launch_timeout": "took too long to start",
     "oom": "ran out of memory",
     "tasks_max": "tried to run more threads than this console allows",
-    "trap": "crashed",
     "crashed": "crashed",
-    "load_failed": "could not be loaded",
     "force_quit": "was force quit",
     "quit_timeout": "did not quit in time and was stopped",
     "malformed": "is not a valid cartridge",
@@ -179,7 +177,6 @@ REASONS = {
     "host_unreachable": "couldn't reach your PC",
     "host_not_paired": "is on a PC that isn't paired anymore",
     "cert_mismatch": "couldn't verify your PC's security certificate",
-    "moonlight_offline": "couldn't connect because your PC is offline",
 }
 # How a game ended that needs no toast: the player chose it.
 QUIET_ENDS = ("quit", "exited", "cancelled")
@@ -505,7 +502,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.cart = None
         self.game = None  # the library game in front, if any
         self.carts = []
-        self.has_library = None  # None: not asked yet; False: a milestone 001/002 supervisor
+        self.has_library = None  # None until the library first answers
         self.games = []  # records, recently played first
         self.downloads = {}  # id -> the latest download event
         self.storage = None
@@ -549,9 +546,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # couchmix-bt.
         self.bt_pads = []
         self.prompt = None
-        # The pairing screen: why it opened, where B goes, and the pads
-        # pairing on it ({address: {"name", "state", "reason", "n"}}).
-        self.pair_why = None
+        # The pairing screen: where B goes, and the pads pairing on it
+        # ({address: {"name", "state", "reason", "n"}}).
         self.pair_return = "home"
         self.pair_pads = {}
         self.pair_seen = 0
@@ -609,7 +605,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.toast_queue = []
         self.toasts_said = []  # the latest toasts (TOASTS_KEPT), for tests
         self.quiet = set()  # toasts drawn quietly: news, but nothing to act on
-        self.save_warnings = {}  # game or cart -> its "Couldn't save" toast, until a save works
         # couchmix-system: Settings, the power menu (milestone 006).
         self.system = system or NoSocket()
         self.sys = {}  # its latest state: display, sound, power
@@ -665,14 +660,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # are back (look), with nothing to press until the launch is gone.
         self.cancelling = False
         # Profiles (milestone 017), as the supervisor says: [{id, name,
-        # avatar}], the active one's id, and whether it has profiles at all
-        # (None: not said yet; False: one from before them).
+        # avatar}], the active one's id, and whether it has said yet.
         self.profiles = []
         self.profile = None
         self.has_profiles = None
         self.pmenu = None  # the Profile grid focus
         self.legacy_profile_colors = False  # older supervisors require a colour on add_profile
-        self.pform = None  # Add or Edit profile (profiles.Form), the "profile" screen
+        self.pform = None  # Add profile (profiles.Form), the "profile" screen
         self.whos = None  # Who's playing: {"idx", "why"}, up or due once the pairing screen closes
         self.profile_sent = None  # a set_profile of ours on its way: the id
         self.profile_deleting = None  # a delete_profile on its way: (name, was active)
@@ -1019,7 +1013,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             src = lib.moonlight_source(rec)
             pending_unpin = {"game_id": gid, "host_uuid": src.get("host_uuid"), "app_id": src.get("app_id")}
             if self.sup.send(cmd="moonlight_unpin_app", game_id=gid):
-                self.ml_pending_unpin = pending_unpin
                 self.ml_pending_unpins.append(pending_unpin)
             else:
                 self.say(NOT_ANSWERING)
@@ -1177,8 +1170,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     # ── home: the row ──
     def game_items(self):
         """[(key, record or None)]: the library's games, recently played
-        first, then dev carts (their file names). Without a library (a
-        milestone 001/002 supervisor) just the carts."""
+        first, then dev carts (their file names)."""
         items = []
         if self.has_library:
             items += [(("game", g["id"]), g) for g in self.games]
@@ -1611,11 +1603,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return self.all_row
 
     def refresh_library(self):
-        """Ask for everything the library screens show. A supervisor that
-        predates the library answers "library" with an error, and is then
-        asked again only when it reconnects."""
-        if self.has_library is False:
-            return
+        """Ask for everything the library screens show."""
         self.sup.send(cmd="library")
         if self.has_library:
             self.refresh_details()
@@ -1668,7 +1656,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.itch_preview = None
         self.itch_preview_loading = False
         self.catalog_preview = None
-        self.catalog_preview_loading = False
         self.catalog_adding = False
         self.gog_preview = None
         self.gog_adding = False
@@ -2193,8 +2180,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The supervisor's list, in reply to "profiles" or as its event
         after any change: who's here, and who's playing."""
         if not msg.get("ok", True):
-            if "unknown command" in str(msg.get("error")):
-                self.has_profiles = False  # one from before profiles: the old avatar, no menu
             return
         old = self.profile
         ps = []
@@ -2248,7 +2233,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.confirm and self.confirm.get("cmd") == "itch_web_warn":
             self.confirm = None
         self.itch_lib_games = []
-        self.itch_lib_collections = []
         self.itch_acct = {}
         self.pmenu = None
         self.refresh_itch_status()
@@ -2454,7 +2438,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             kind, pid = tiles[i]
             if kind == "add":
                 self.pmenu = None
-                self.open_pform(None)
+                self.open_pform()
             else:
                 self.choose_profile(pid, "menu")
         if j != i:
@@ -2512,22 +2496,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def profile_deletable(self):
         return len(self.profiles) > 1 and self.state != "paused"
 
-    # Add profile and Edit profile.
-    def open_pform(self, pid):
-        """The name keyboard and avatar chooser. Edit has Delete profile,
-        unless it's the last profile, or its game is suspended (that save
-        is its)."""
-        if pid:
-            p = next((p for p in self.profiles if p["id"] == pid), None)
-            if not p:
-                return
-            self.pform = prof.Form(pid, p["name"],
-                                   deletable=len(self.profiles) > 1 and self.state != "paused", avatar=p["avatar"])
-        else:
-            self.pform = prof.Form(avatar=prof.random_avatar(self.profiles))
+    # Add profile. Edit profile is the profile menu's own (press_pmenu).
+    def open_pform(self):
+        """The name keyboard and avatar chooser, for a new profile."""
+        self.pform = prof.Form(avatar=prof.random_avatar(self.profiles))
         self.bar = "avatar"  # where B comes back to
         self.set_screen("profile")
-        self.log("profile_form_open", id=pid, deletable=self.pform.deletable)
+        self.log("profile_form_open", id=None, deletable=False)
 
     def close_pform(self, why):
         self.log("profile_form_close", why=why)
@@ -2572,9 +2547,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             what = f.press() if action == "confirm" else "submit"
             if what == "submit":
                 return self.submit_pform()
-            if what == "delete":
-                self.confirm = {"cmd": "delete_profile", "id": f.pid, "name": self.profile_name(f.pid)}
-                self.log("confirm_open", cmd="delete_profile", id=f.pid)
         elif action == "x":
             kb.backspace()
         elif action == "delete":
@@ -2598,10 +2570,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if f.setup and not f.pid:
             # The setup renames the first profile, which isn't in yet: an
             # add_profile would make a second one (milestone 018's review).
-            if self.has_profiles is False:
-                self.log("profile_form_close", why="no_profiles", setup=True)
-                self.pform = None
-                return self.setup_profile_saved()  # a supervisor without profiles: nothing to name
             f.error = netsetup.WAITING
             return
         cmd = {"cmd": "edit_profile", "id": f.pid} if f.pid else {"cmd": "add_profile"}
@@ -2694,7 +2662,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.join_screen_closed()
             self.wifi = None
         self.page = self.page_rec = None
-        self.pair_why = why
         self.pair_pads = {}
         self.pair_error = None
         self.no_pad_armed = False
@@ -3402,22 +3369,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sup.send(cmd="list")  # a dev cart pushed from the Mac (couchmix-dev)
         elif ev == "saved":
             self.on_saved(msg)
-        elif ev in ("save_failed", "save_error"):
-            self.log("save_failed_seen", id=msg.get("id") or msg.get("game"), reason=msg.get("reason"))
-            text = f"Couldn't save {self.title_of(msg)}. Any earlier save is kept."
-            if msg.get("detail"):
-                text += f" ({safe(msg['detail'], 120)})"
-            self.say(text)
-            key = self.save_key(msg)
-            if key:
-                self.save_warnings[key] = safe(text, 300)
-        elif ev == "save_set_aside":
-            # The save on disk didn't fit the cart, so the runner moved it to
-            # <save>.invalid-<n> and the game started fresh.
-            self.log("save_set_aside_seen", id=msg.get("id") or msg.get("game"))
-            # One line on the toast, for most names.
-            self.say(f"{self.title_of(msg)} started fresh: its save didn't match the game, "
-                     "and was set aside.")
         elif rt == "list" and msg.get("ok"):
             carts = msg.get("carts")
             self.carts = [c for c in carts if string(c)] if isinstance(carts, list) else []
@@ -3433,7 +3384,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if msg.get("ok"):
                 self.storage = msg
                 self.check_storage()
-        elif rt in ("download", "cancel_download", "discard_download", "uninstall", "remove", "clear_save"):
+        elif rt in ("download", "cancel_download", "discard_download", "remove", "clear_save"):
             self.on_done(msg)
         elif rt == "set_network":
             self.on_network(msg)
@@ -3464,8 +3415,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.log("launch_refused", reason=msg.get("reason"), detail=msg.get("detail"))
             else:
                 self.say(safe(msg.get("detail") or msg.get("error") or "That game didn't start.", 200))
-        elif rt and not msg.get("ok") and rt not in ("library", "set_pads", "set_pause_mode", "mark",
-                                                     "reset_failures", "refocus"):
+        elif rt and not msg.get("ok") and rt not in ("library", "reset_failures", "refocus"):
             reason = string(msg.get("reason"))
             self.say(safe(msg.get("detail") or msg.get("error") or REASONS.get(reason, reason)
                           or "That didn't work.", 200))
@@ -3490,17 +3440,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_library(self, msg):
         if not msg.get("ok"):
-            if "unknown command" in str(msg.get("error")):
-                if self.has_library is not False:
-                    self.log("library_unsupported")
-                self.has_library = False
-                self.place_arrived()
-                # The supervisor was swapped for one without a library: the
-                # Game info and the keyboard have nothing behind them now.
-                if self.screen == "game":
-                    self.close_game()
-                elif self.screen == "add":
-                    self.close_add()
             return
         first = not self.has_library
         self.has_library = True
@@ -3509,8 +3448,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if not self.ml_hosts_loaded and not self.ml_hosts_requested:
                 self.refresh_moonlight_hosts()
         games = msg.get("games")
-        if games is None:
-            games = msg.get("library")
         self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
         for g in self.games:
             self.sync_download(g)
@@ -3655,29 +3592,21 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 elif st != "cancelled":
                     self.say(f"{name} didn't download.")
 
-    @staticmethod
-    def save_key(msg):
-        return string(msg.get("id")) or string(msg.get("game")) or string(msg.get("cart"))
-
     def on_saved(self, msg):
         gid = msg.get("id") or msg.get("game")
         self.log("save_seen", id=gid)
-        # A save that worked takes back a "Couldn't save" nobody has seen
-        # yet: during a game, toasts wait for the window to show.
-        warning = self.save_warnings.pop(self.save_key(msg), None)
-        if warning in self.toast_queue:
-            self.toast_queue.remove(warning)
         for rec in self.games + ([self.page_rec] if self.page_rec else []):
             if rec.get("id") == gid:
-                rec.update(has_save=True, save={"state": "saved", "mtime": time.time()})
+                rec.update(has_save=True, save={"state": "saved", "last_saved": time.time()})
 
     # ── what the screens show (read by backend.py after every change) ──
     def tile(self, key, rec):
-        """One tile, for home's row or All games. A game's or dev cart's
+        """One tile, for home's shelves or All games. A game's or dev cart's
         has its generated cover. A badge only when something's off, or for
-        the suspended game: {badge, brief (on All games' smaller tiles),
-        tone (sky, text, muted, coral: Theme.qml's), icon (busy, pause,
-        bad)}. Progress is a fraction, -1 for an unknown total, or -2 when idle."""
+        the suspended game: {badge (the whole of it, for a screen reader),
+        brief (the words drawn on the tile), tone (sky, text, muted, coral:
+        Theme.qml's), icon (busy, pause, bad)}. Progress is a fraction, -1
+        for an unknown total, or -2 when idle."""
         t = {"key": ":".join(key), "kind": key[0], "name": "", "badge": "", "brief": "", "tone": "text",
              "icon": "", "progress": -2.0, "cover": {}}
         if key[0] == "game":
@@ -3690,7 +3619,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 t.update(badge=status, tone="sky", icon="busy",
                          progress=-1.0 if frac is None else float(frac))
             elif st == "not_installed":
-                # "Not installed" doesn't fit All games' tiles: what A does.
+                # "Not installed" doesn't fit on a tile: what A does.
                 t.update(badge="Not installed", brief="Download", tone="muted", icon="busy")
             elif st == "failed":
                 t.update(badge="Download failed", brief="Failed", tone="coral", icon="bad")
@@ -3720,16 +3649,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return [self.tile(k, rec) for k, rec in self.all_items()]
 
     def home_view(self):
-        """Home's focus: the row's selected tile (the big one, at the left),
-        and the top bar's button when it has the focus instead ("" when
-        not). ring: the focus ring is on the row's tile. Worked out on
-        every refresh, which is also when a moved place is booked to be
+        """Home's focus: the selected place in the first shelf. Worked out
+        on every refresh, which is also when a moved place is booked to be
         saved (once a restored one has met the library)."""
         focus = self.row_index()
         if self.place_pending is None:
             self.keep_place()
-        return {"focus": focus, "bar": self.bar or "",
-                "ring": not self.bar and not (self.opts and self.opts["on"] == "home")}
+        return {"focus": focus}
 
     def all_view(self):
         active = self.screen == "all"
@@ -3779,7 +3705,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not p:
             return {"initial": PROFILE_INITIAL, **step}
         a = prof.avatar(p)
-        return {"art": a["art"], "name": safe(a["name"], 40), **step}
+        return {"art": a["art"], **step}
 
     def pmenu_view(self):
         """Profile grid contents and controller focus."""
@@ -3827,12 +3753,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "shift": kb.shift if kb else False, "deletable": self.profile_deletable(),
                 "rows": rows, "focus": self.pmenu["idx"], "section": self.pmenu["section"],
                 "inside": self.pmenu["inside"], "player": self.profile_name(self.profile),
-                "linked": itch_linked,
-                "user": itch_user,
                 "linkedRow": max(0, min(self.pmenu.get("linkedRow", 0), 2)),
-                "linkedAccounts": linked_accounts,
-                "ra_linked": ra_linked, "ra_username": ra_user,
-                "gog_linked": gog_linked, "gog_username": gog_user}
+                "linkedAccounts": linked_accounts}
 
     def whos_view(self):
         """Who's playing: every profile's avatar, the focused one."""
@@ -3842,8 +3764,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "profiles": [{**prof.avatar(p), "active": p["id"] == self.profile} for p in self.profiles]}
 
     def pform_view(self):
-        """Add or Edit profile: the name (as kb_view has the address), the
-        avatar preview and current focus."""
+        """Add profile, or the setup's Who's playing: the name (as kb_view
+        has the address), the avatar preview and current focus."""
         f = self.pform
         if self.screen != "profile" or not f:
             return {}
@@ -3854,14 +3776,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = f.error, "bad"
         else:
             note, tone = "", "dim"
-        return {"title": "Who's playing?" if f.setup else "Edit profile" if f.pid else "Add profile",
+        return {"title": "Who's playing?" if f.setup else "Add profile",
                 "line": "Choose a name and avatar.",
                 "avatars": list(prof.AVATARS) if f.area == "avatars" else [],
                 "avatarCursor": f.avatar_cursor, "avatarColumns": prof.AVATAR_COLUMNS,
                 "text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift, "area": f.area,
+                "shift": kb.shift, "area": f.area,
                 "row": kb.row if k else -1, "col": k.col if k else 0, "span": k.span if k else osk.COLS,
-                "deletable": f.deletable, "note": note, "tone": tone,
+                "note": note, "tone": tone,
                 # The keyboard's Done key: the setup's
                 # step goes on, it isn't done (milestone 018's review).
                 "done": "Next" if f.setup else "",
@@ -3947,10 +3869,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
         # How long it's been played and when (milestone 016): nothing for a
         # game never played.
-        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
         if lib.is_moonlight(rec):
             badge = lib.runtime_badge(rec) or "Stream"
-            host_name = src.get("host_name") or ""
             facts = [
                 ("Runtime", badge),
                 ("PC status", self.moonlight_host_status_label(rec)),
@@ -3962,8 +3882,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             acts = self.page_actions()
             return {
                 "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
-                "badge": safe(badge, 80), "host_name": safe(host_name, 80),
-                "host_status": self.moonlight_host_status_label(rec),
+                "badge": safe(badge, 80),
                 "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
                 "notes": [safe(n, 300) for n in lib.notes(rec)],
                 "actions": [a[0] for a in acts], "focus": self.page_index(acts),
@@ -4041,7 +3960,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         else:
             note, tone = "", "dim"
         return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift,
+                "shift": kb.shift,
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
                 "span": osk.COLS if k is None else k.span, "note": note, "tone": tone}
 
@@ -4147,7 +4066,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "ml_reconnect":
             c = self.confirm
             host_name = c.get("host_name") or "your PC"
-            if c.get("rejected") or c.get("reason") in ("host_unreachable", "moonlight_offline"):
+            if c.get("rejected") or c.get("reason") == "host_unreachable":
                 return {"kind": "confirm", "title": safe(f"Couldn't reach {host_name}", 300),
                         "body": "Make sure your PC is awake, on the same network, and running Sunshine.",
                         "yes": "Try again", "no": "Back to Library"}
@@ -4211,7 +4130,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     "cover": cover_view(gid, self.game_rec(gid)) if gid and self.game_rec(gid) else {},
                     "name": safe(name, 120),
                     "note": note,
-                    "waking": True,
                     "progress": frac,
                 }
             return {
@@ -4219,7 +4137,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "cover": cover_view(gid, self.game_rec(gid)) if gid and self.game_rec(gid) else {},
                 "name": safe(name, 120),
                 "note": "PC is awake. Starting stream...",
-                "waking": True,
                 "progress": -1.0,
             }
         if not self.starting:
@@ -4978,12 +4895,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """window: rows in view at once, scrolled to the focus (0: all)."""
         return {"label": label, "rows": list(rows), "note": safe(note, 400), "tone": tone, "window": window}
 
-    def setting_groups(self, what=None):
-        what = what or self.section()
+    def setting_groups(self):
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
                 "network": self.network_groups, "moonlight": self.moonlight_groups,
                 "storage": self.storage_groups, "timezone": self.tz_groups,
-                "about": self.about_groups, "power": self.power_groups}[what]()
+                "about": self.about_groups, "power": self.power_groups}[self.section()]()
 
     def setting_acts(self):
         return [r["act"] for g in self.setting_groups() for r in g["rows"] if r["act"]]

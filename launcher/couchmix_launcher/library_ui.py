@@ -16,7 +16,7 @@ record: version, players and endpoints are None or empty until a download
 has been validated, and players is None when the manifest's value isn't 1
 to 4 (absent already became 1). A game refused at validation or by the
 supervisor carries unplayable: {reason, detail, source}; the save is
-{state, last_saved}. The older spellings (manifest, gl_stubbed, save.mtime) are read too.
+{state, last_saved}. The older manifest spelling is read too.
 network is the player's answer for the endpoint set identified by
 network_policy_hash: "allow", "deny", or None until asked. A committed
 answer has a matching network_grant_hash.
@@ -81,10 +81,8 @@ UNPLAYABLE = {
 UNPLAYABLE_DEFAULT = "This game can't run on this console."
 
 # What "add" can be refused for: the store answers error "bad_url" with one
-# of these reasons. invalid_url and unsupported_scheme are older spellings.
+# of these reasons.
 ADD_ERRORS = {
-    "invalid_url": "That isn't a web address. It should start with https://.",
-    "unsupported_scheme": "Only http and https addresses work.",
     "bad_scheme": "Only addresses that start with https:// or http:// work.",
     "bad_host": "The website's name in that address isn't valid. Check it.",
     "bad_port": "The port number in that address isn't valid. Check it.",
@@ -106,7 +104,6 @@ COMMAND_ERRORS = {
     "no_such_game": "That game isn't in the library anymore.",
     "disk_error": "The console couldn't write to its storage.",
     "policy_changed": "The game's requested connections changed. Review them before choosing again.",
-    "network_save_failed": "The network choice couldn't be saved. Try again.",
     "network_pending": "The console is still saving the network choice.",
 }
 COMMAND_DEFAULT = "That didn't work. Try again."
@@ -410,24 +407,17 @@ def network_use_text(rec):
 
 
 def save_state(rec):
-    """(none | saved | cleared, when it was saved or None)."""
-    def first(d, *keys):
-        return next((d[k] for k in keys if d.get(k) is not None), None)
-
+    """(none | saved | cleared, when it was saved or None). A summary has
+    has_save and last_saved outside "save"."""
     s = rec.get("save")
     if isinstance(s, dict):
         state = s.get("state")
-        when = to_epoch(first(s, "last_saved", "mtime", "saved_at"))
+        when = to_epoch(s.get("last_saved"))
     else:
-        state = rec.get("save_state")
-        when = to_epoch(first(rec, "last_saved", "save_mtime", "saved_at"))
+        state = None
+        when = to_epoch(rec.get("last_saved"))
     if state not in ("none", "saved", "cleared"):
-        if rec.get("has_save"):
-            state = "saved"
-        elif rec.get("save_cleared"):
-            state = "cleared"
-        else:
-            state = "none"
+        state = "saved" if rec.get("has_save") else "none"
     return state, when
 
 
@@ -448,16 +438,6 @@ def has_save(rec):
     return save_state(rec)[0] == "saved"
 
 
-def stubbed_gl(rec):
-    """GL functions the cart imports that the runner only stubs."""
-    v = rec.get("validation") if isinstance(rec.get("validation"), dict) else {}
-    meta = v.get("meta") if isinstance(v.get("meta"), dict) else {}
-    for s in (rec.get("stubbed_gl"), rec.get("gl_stubbed"), v.get("gl_stubbed"), meta.get("stubbed_gl")):
-        if isinstance(s, list) and s:
-            return [str(x) for x in s]
-    return []
-
-
 def _sentence(s):
     s = s.strip()
     if not s:
@@ -467,19 +447,13 @@ def _sentence(s):
 
 
 def notes(rec):
-    """The notes under the game's facts. The supervisor's own notes come
-    first, as sentences; the stubbed-GL note is the launcher's wording,
-    and replaces the supervisor's version of it."""
-    stubs = stubbed_gl(rec)
+    """The notes under the game's facts: the supervisor's own notes, as
+    sentences, then a plain-http warning."""
     out = []
     for n in rec.get("notes") if isinstance(rec.get("notes"), list) else []:
         n = str(n) if n else ""
-        if n and not any(name in n for name in stubs):
+        if n:
             out.append(_sentence(n))
-    if stubs:
-        shown = ", ".join(stubs[:4]) + (f" and {len(stubs) - 4} more" if len(stubs) > 4 else "")
-        out.append(f"Some graphics calls it uses are only stubs here ({shown}), "
-                   "so parts of it may not draw.")
     # Plain http if it was asked for, or if a redirect went there (urllib
     # follows https -> http without a word).
     def scheme(k):

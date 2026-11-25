@@ -103,7 +103,6 @@ Fader {
                     icon: model.icon
                     progress: model.progress
                     cover: model.cover
-                    compact: true
                     target: focused ? all.tile + 2 * all.grow : all.tile
                     side: all.tile + 2 * all.grow
                     x: all.edge + all.colOf(index) * all.pitch - (size - all.tile) / 2

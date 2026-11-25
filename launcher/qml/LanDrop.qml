@@ -8,7 +8,7 @@ Fader {
     readonly property bool activeServer: info.active === true
     readonly property bool starting: info.starting === true
     readonly property string authMode: info.auth_mode || ""
-    readonly property bool authFlow: authMode === "retroachievements" || authMode === "gog"
+    readonly property bool authFlow: authMode === "retroachievements"
     readonly property bool targeted: !authFlow && (info.target_game_id || "") !== ""
     readonly property var requiredFiles: info.required_files || []
     readonly property var presentFiles: info.present_files || []
@@ -46,7 +46,6 @@ Fader {
         pane: surface
         objectName: "lanDropHeading"
         text: drop.authMode === "retroachievements" ? "Link RetroAchievements"
-              : drop.authMode === "gog" ? "Link GOG.com"
               : drop.targeted ? "Drop game files"
               : "Send a game file"
     }
@@ -59,11 +58,9 @@ Fader {
         textFormat: Text.PlainText
         text: drop.authMode === "retroachievements"
               ? "Sign in on your phone to track achievements and earn unlock banners on this profile."
-              : drop.authMode === "gog"
-                ? "Sign in on your phone to connect your GOG.com library and install native classics."
-                : drop.targeted
-                  ? ("For: " + (drop.info.target_name || drop.info.target_game_id))
-                  : "Connect your phone or PC to the same network as your console."
+              : drop.targeted
+                ? ("For: " + (drop.info.target_name || drop.info.target_game_id))
+                : "Connect your phone or PC to the same network as your console."
         color: Theme.muted
         font.family: Theme.sans
         font.weight: Theme.medium
@@ -126,11 +123,9 @@ Fader {
                   : drop.activeServer
                     ? (drop.authMode === "retroachievements"
                        ? "Scan the QR code on your phone to enter your RetroAchievements username and Web API key."
-                       : drop.authMode === "gog"
-                         ? "Scan the QR code on your phone, sign in to GOG.com, and submit the redirect link."
-                         : drop.targeted
-                           ? "Scan the QR code to upload the required game files from your phone or computer."
-                           : "Scan the QR code with your phone or open this address in any browser on your network.")
+                       : drop.targeted
+                         ? "Scan the QR code to upload the required game files from your phone or computer."
+                         : "Scan the QR code with your phone or open this address in any browser on your network.")
                     : "LAN Drop paused after inactivity. Press A to restart."
             color: (drop.info.error || "") !== "" ? Theme.coral
                    : drop.allFilesReceived ? Theme.accent
@@ -163,9 +158,7 @@ Fader {
             maximumLineCount: 3
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            text: drop.authMode === "retroachievements"
-                  ? "Find your Web API key at retroachievements.org/settings. This screen closes automatically once linked."
-                  : "This screen closes automatically once your GOG.com account is linked."
+            text: "Find your Web API key at retroachievements.org/settings. This screen closes automatically once linked."
             color: Theme.muted
             font.family: Theme.sans
             font.weight: Theme.medium

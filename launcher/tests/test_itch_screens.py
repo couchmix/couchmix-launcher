@@ -115,7 +115,7 @@ class ItchScreens(Base, unittest.TestCase):
             linked = True
             self.fake.broadcast({"event": "itch_auth", "state": "authorized", "profile": console.current()["id"],
                                  "user": {"username": "couchplayer"}})
-            self.assertTrue(self.pump(lambda: console.screen == "home" and console.pmenu_view().get("linked")))
+            self.assertTrue(self.pump(lambda: console.screen == "home" and console.pmenu_view().get("linkedAccounts", [{}])[0].get("linked")))
             self.tap("home")
             console.open_all()
             console.all_key = ("add",)

@@ -149,28 +149,6 @@ Fader {
                     font.pixelSize: 28 * form.u
                 }
             }
-            Rectangle {
-                id: del
-                readonly property bool selected: form.f.area === "delete"
-                transform: FocusLift { item: del; selected: del.selected }
-                objectName: "profileDelete"
-                visible: form.f.deletable === true
-                anchors.right: parent.right
-                width: delText.implicitWidth + 64 * form.u
-                height: actions.height
-                radius: height / 2
-                color: selected ? Theme.focusTint : Theme.raised
-                Text {
-                    id: delText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: "Delete profile"
-                    color: del.selected ? Theme.focusWarning : Theme.coralOnPanel
-                    font.family: Theme.sans
-                    font.weight: Theme.semibold
-                    font.pixelSize: 28 * form.u
-                }
-            }
         }
 
         Item {

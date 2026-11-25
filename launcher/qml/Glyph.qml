@@ -1,22 +1,18 @@
-// A controller button's name in a badge (used by PadTest's hold prompt): a 44 px
-// disc for one letter or symbol (A, B, +), a pill for longer names (LB/RB,
-// Start). The Menu/Options button's lines (≡) and a PlayStation pad's
-// symbols are drawn, not typed: Figtree has no glyphs for them.
+// The hold prompt's button (PadTest): a 44 px disc with the B button's
+// name, or a PlayStation pad's ○, which is drawn, not typed: Figtree has no
+// glyph for it.
 import QtQuick
 
 Rectangle {
     id: glyph
     property string label
-    property color fill: Theme.text
-    property color ink: Theme.ground
-    readonly property var drawn: ({"≡": "menu", "×": "cross", "○": "circle", "□": "square", "△": "triangle"})
-    readonly property bool round: label.length === 1
+    readonly property var drawn: ({"○": "circle"})
     readonly property real u: root.u
 
     height: 44 * u
-    width: round ? height : name.implicitWidth + 28 * u
+    width: height
     radius: height / 2
-    color: fill
+    color: Theme.text
 
     Text {
         id: name
@@ -24,10 +20,10 @@ Rectangle {
         visible: glyph.drawn[glyph.label] === undefined
         textFormat: Text.PlainText
         text: glyph.label
-        color: glyph.ink
+        color: Theme.ground
         font.family: Theme.sans
         font.weight: Theme.bold
-        font.pixelSize: (glyph.label === "+" ? 30 : glyph.round ? 24 : 20) * glyph.u
+        font.pixelSize: 24 * glyph.u
     }
 
     Icon {
@@ -36,7 +32,7 @@ Rectangle {
         width: 26 * glyph.u
         height: width
         path: visible ? Theme.icons[glyph.drawn[glyph.label]] : ""
-        color: glyph.ink
+        color: Theme.ground
         stroke: 2.6
     }
 }

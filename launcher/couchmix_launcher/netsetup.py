@@ -722,7 +722,7 @@ class NetSetup:
         shown = kb.shown()
         return {"title": self.safe_text(w["ssid"], 64), "line": "Type the network's password. A keyboard works too.",
                 "text": shown, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift, "hidden": kb.hidden,
+                "shift": kb.shift, "hidden": kb.hidden,
                 "show": "Show" if kb.hidden else "Hide",
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
                 "span": osk.COLS if k is None else k.span, "note": note, "tone": tone,
@@ -923,7 +923,6 @@ class NetSetup:
             if self.screen != "pairing":
                 self.open_pairing("setup")
             self.pair_return = "setup"  # up already (no pad), it's the first step now
-            self.pair_why = "setup"
         elif s["step"] == 2:
             self.setup_sel, self.setup_first, self.setup_key = 0, 0, None
             self.setup_settle_at = self.clock()

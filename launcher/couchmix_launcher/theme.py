@@ -148,7 +148,7 @@ def theme(mode, pal=GRAPHITE):
                          panels, 4.6, step)
     coral_on_panel = fit(*err, panels, 4.6, step)
 
-    return {"light": light, "ground": ground, "accent": fill, "onAccent": on_accent, "mark": ring,
+    return {"light": light, "ground": ground, "accent": fill, "onAccent": on_accent,
             "ring": ring, "raised": raised, "raised2": raised2, "text": text, "muted": muted, "sky": sky,
             "focusTint": focus_tint, "coral": coral, "mutedOnFocus": muted_on_focus, "coralOnPanel": coral_on_panel,
             "scrim": alpha(pal["dark"], 0.18 if light else 0.40)}

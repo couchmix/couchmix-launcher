@@ -331,8 +331,7 @@ class ConsoleWave34Tests(unittest.TestCase):
         pmv = c.pmenu_view()
         self.assertEqual([a["id"] for a in pmv["linkedAccounts"]], ["itch", "ra", "gog"])
         self.assertEqual(pmv["linkedRow"], 0)
-        self.assertTrue(pmv["ra_linked"])
-        self.assertTrue(pmv["gog_linked"])
+        self.assertEqual([a["linked"] for a in pmv["linkedAccounts"]][1:], [True, True])
 
         # Row 1 = RetroAchievements -> unlink confirm -> ra_sign_out
         c.press("down", "pad")

@@ -78,7 +78,7 @@ class OneProfile(ProfileBase):
         self.assertIn("profiles", self.sup.cmds())
         self.assertEqual(c.header_view(), {"initial": "C"}, "the mockups' until the supervisor says")
         c.on_sup(profiles_msg(ONE))
-        self.assertEqual(c.header_view(), {"art": "Fox", "name": "Player 1"})
+        self.assertEqual(c.header_view(), {"art": "Fox"})
 
     def test_nothing_asks_at_boot(self):
         c = self.join()
@@ -107,15 +107,6 @@ class OneProfile(ProfileBase):
         self.assertEqual((c.browsing_tabs, c.bar), (True, "avatar"))
         self.press("back")
         self.assertIsNone(c.pmenu)
-
-    def test_a_supervisor_from_before_profiles(self):
-        c = self.connect()
-        c.on_sup({"reply_to": "profiles", "ok": False, "error": "unknown command 'profiles'"})
-        self.assertIs(c.has_profiles, False)
-        self.assertEqual(c.toasts_said, [], "not news")
-        self.press(*TO_AVATAR)
-        self.press("confirm")
-        self.assertEqual((c.pmenu, c.header_view()), (None, {"initial": "C", "tabFocus": "avatar"}))
 
 
 class WhosPlaying(ProfileBase):
@@ -327,7 +318,7 @@ class Form(ProfileBase):
     def test_add_types_a_name_and_switches(self):
         c = self.open_add()
         v = c.pform_view()
-        self.assertEqual((v["title"], v["text"], v["area"], v["deletable"]), ("Add profile", "", "keys", False))
+        self.assertEqual((v["title"], v["text"], v["area"]), ("Add profile", "", "keys"))
         self.assertNotIn("colors", v)
         self.assertTrue(v["shift"], "a name starts with a capital")
         self.type_name("Sam")

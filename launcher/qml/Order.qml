@@ -95,7 +95,6 @@ Fader {
         // The pads, in their new order, on one raised panel, rounded, 2 px
         // of ground between them.
         Item {
-            id: padList
             width: parent.width
             height: rows.height
 

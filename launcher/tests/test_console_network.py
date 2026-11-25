@@ -726,8 +726,7 @@ class Setup(NetBase):
         # Who's playing: the first profile, renamed.
         self.assertEqual(c.screen, "profile")
         v = c.pform_view()
-        self.assertEqual((v["title"], v["text"], v["deletable"], v["done"]), ("Who's playing?", "Player 1", False,
-                                                                              "Next"))
+        self.assertEqual((v["title"], v["text"], v["done"]), ("Who's playing?", "Player 1", "Next"))
         c.pform.kb.text, c.pform.kb.cursor = "", 0
         c.type_text("Sam")
         self.press("start")
@@ -936,7 +935,8 @@ class Setup(NetBase):
         c.on_bt_up()
         c.on_input({"event": "pads", "pads": []})
         self.advance(3.1)
-        self.assertEqual((c.screen, c.pair_why), ("pairing", "no_controller"))
+        self.assertEqual(c.screen, "pairing")
+        self.assertEqual(self.kinds("pair_open")[-1]["why"], "no_controller")
         self.sys(network(in_use=None), setup=True)
         self.assertEqual((c.screen, c.pairing_view()["done"]), ("pairing", "Next"))
         c.press("confirm", "keyboard")

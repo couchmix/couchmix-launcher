@@ -55,9 +55,9 @@ with your own password), and the setup is undone at its step 3.
      nothing; on a pad with analogue triggers it follows the pull. Does
      ZL light ZL on screen (not ZR)?
    - No Rumble button any more.
-4. **Edit profile's hints.** Avatar > Edit profile, up to Choose avatar and
-   right to Delete profile: the hints say "A Delete profile" (and "X
-   Delete" for a letter). B leaves.
+4. **Edit profile's hints.** Avatar > Edit profile, down to Delete
+   profile: the hints say "A Delete profile" (and "X Delete" for a
+   letter). B leaves.
 5. **The Network screen.** Settings > Network: Azule, Connected, its
    signal; under it Azule-guest and whatever else is around, strongest
    first, a lock on the secured ones.
@@ -130,8 +130,8 @@ or delete it, as you like.
    profiles, "Who's playing?" comes up, the last one focused, and one A
    carries on. It also comes up when the screen wakes from off.
 6. **Edit and delete.** Edit profile: change the name or avatar. Delete
-   profile is to the right of Choose avatar and asks "Delete X and X's
-   saves?", starting on Cancel.
+   profile is the row under Avatar and asks "Delete X and X's saves?",
+   starting on Cancel.
 
 ## Milestone 016: dim and wake, and the test screen (about 10 minutes)
 

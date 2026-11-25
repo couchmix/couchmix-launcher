@@ -388,11 +388,10 @@ class Password(unittest.TestCase):
         kb.type_text("x" * 100)
         self.assertEqual(len(kb.text), osk.PASSWORD_MAX)
 
-    def test_before_after_and_utf16_cursor_for_astral_plane_chars(self):
+    def test_before_after_for_astral_plane_chars(self):
         kb = osk.Keyboard("a🎮b")
         kb.caret(-1)
         self.assertEqual(kb.cursor, 2)
-        self.assertEqual(kb.utf16_cursor(), 3)
         self.assertEqual(kb.before(), "a🎮")
         self.assertEqual(kb.after(), "b")
 

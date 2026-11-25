@@ -20,7 +20,7 @@ import traceback
 import types
 
 try:
-    from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, QProcess, QTimer,
+    from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, QTimer,
                                 Qt, Property, Signal, Slot)
     from PySide6.QtGui import QGuiApplication
 except ImportError:
@@ -138,7 +138,6 @@ except ImportError:
         def singleShot(_ms, *args):
             pass
 
-    QProcess = None
     QGuiApplication = None
     Qt = types.SimpleNamespace(
         UserRole=256, QueuedConnection=0, DirectConnection=0,
@@ -178,7 +177,6 @@ TOAST_MS = 4500
 TOAST_GAP_MS = 350  # between one toast leaving and the next arriving
 # Keys that repeat while held, as couchmix-input repeats a pad's buttons.
 REPEATS = ("up", "down", "left", "right", "x", "lb", "rb", "delete")
-GAME_APP_ID = "couchmix-game"
 
 
 class Tiles(QAbstractListModel):
@@ -690,8 +688,6 @@ class Backend(QObject):
         c.on_sup(msg)
         if msg.get("reply_to") == "status":
             self.refocus()
-        elif msg.get("reply_to") == "refocus" and not msg.get("ok"):
-            self.refocus_refused(msg)
 
     def on_first_frame(self):
         self.first_done = True
@@ -719,12 +715,6 @@ class Backend(QObject):
         self.refocused = True
         self.log("refocus_game", state=self.console.state)
         self.sup.send(cmd="refocus")
-
-    def refocus_refused(self, msg):
-        """A supervisor from before "refocus": wlrctl, as before it."""
-        self.log("refocus_refused", error=msg.get("error"))
-        if self.console.state in GAME_FRONT:
-            QProcess.startDetached("wlrctl", ["toplevel", "focus", f"app_id:{GAME_APP_ID}"])
 
     # ── launching ──
     def schedule_launch(self):

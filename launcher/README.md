@@ -304,11 +304,12 @@ eight profiles. Each profile has its own saves, playtime and recent games.
 The library, settings and player order are shared. The Profile tab shows four avatars per row with player names underneath. A check marks the active player. Press A on a player to switch to that profile, or choose Edit profile in the left column to rename, change avatar, or delete. The final + opens Add profile while there are fewer than eight players.
 Choosing another player switches to their profile;
 with a game suspended it asks "Close X and switch to Y?" first, as the save
-is its profile's. Add and Edit are one screen: the name on a keyboard of
-letters, digits and a space (a capital starts each word), Choose avatar
-under the name, and, in Edit, Delete profile at the right, which
-asks "Delete Sam and Sam's saves?" on Cancel. The last profile has no
-Delete, and neither has one whose game is suspended. Home's place is kept
+is its profile's. Add profile is its own screen: the name on a keyboard of
+letters, digits and a space (a capital starts each word), and Choose avatar
+under the name. Edit profile, in the Profile tab's left column, has Name,
+Avatar and Delete profile rows, and Delete profile asks "Delete Sam and
+Sam's saves?" on Cancel. The last profile has no Delete, and neither has
+one whose game is suspended. Home's place is kept
 per profile in `launcher-state.json`.
 
 With two or more profiles, Who's playing comes up at boot (a file in the

@@ -253,7 +253,7 @@ class ConsoleItchUiTests(unittest.TestCase):
         c.on_sup({"event": "itch_auth", "state": "authorized", "profile": "default",
                   "user": {"id": 42, "username": "couchplayer", "display_name": "Couch Player"}})
         self.assertEqual(c.screen, "home")
-        self.assertEqual(c.pmenu_view()["user"], "couchplayer")
+        self.assertEqual(c.pmenu_view()["linkedAccounts"][0]["detail"], "@couchplayer")
         c.press("confirm", "pad")
         self.assertEqual(c.dialog_view()["focus"], "no")
         c.press("left", "pad")
@@ -470,7 +470,7 @@ class ConsoleItchUiTests(unittest.TestCase):
         })
         # Late itch_library reply for previous profile "default" must NOT populate p2's library
         c.on_sup({"reply_to": "itch_library", "ok": True, "profile": "default",
-                  "games": [{"itch_id": 101, "title": "Chris Secret Game"}], "collections": []})
+                  "games": [{"itch_id": 101, "title": "Chris Secret Game"}]})
         self.assertEqual(c.itch_lib_games, [])
 
         # Late ownership reply for game 111 while game 222's purchase modal is open must NOT buy/add 222

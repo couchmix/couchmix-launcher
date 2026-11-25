@@ -759,26 +759,24 @@ class ConsoleAuditFixesTest(Base):
         c = self.connect()
         c.open_add_link()
         c.type_text("a🎮b")
-        c.kb.caret(-1)  # cursor between 🎮 and b: Python cursor=2, UTF-16 offset=3
+        c.kb.caret(-1)  # cursor between 🎮 and b
         kv = c.kb_view()
         self.assertEqual(kv["text"], "https://a🎮b")
         self.assertEqual(kv["before"], "https://a🎮")
         self.assertEqual(kv["after"], "b")
         self.assertEqual(kv["cursor"], len("https://a🎮"))
-        self.assertEqual(kv["utf16_cursor"], len("https://a🎮") + 1)
 
         # ProfileForm with emoji in name.
         c.to_home()
         c.on_sup({"reply_to": "profiles", "ok": True, "active": "p1",
                   "profiles": [{"id": "p1", "name": "One", "color": 0}]})
-        c.open_pform(None)
+        c.open_pform()
         c.type_text("Jo🎮Bo")
         c.pform.kb.caret(-2)  # right after 🎮
         pv = c.pform_view()
         self.assertEqual(pv["before"], "Jo🎮")
         self.assertEqual(pv["after"], "Bo")
         self.assertEqual(pv["cursor"], 3)
-        self.assertEqual(pv["utf16_cursor"], 4)
 
         # WifiPassword hidden vs shown.
         c.open_wifipass("MyNet", "settings")
@@ -791,7 +789,6 @@ class ConsoleAuditFixesTest(Base):
         wv_shown = c.wifipass_view()
         self.assertEqual(wv_shown["before"], "ab🎮")
         self.assertEqual(wv_shown["after"], "cd")
-        self.assertEqual(wv_shown["utf16_cursor"], 4)
 
 
 class RenderThreadSnapshotTest(unittest.TestCase):

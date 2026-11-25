@@ -203,7 +203,6 @@ Fader {
                     brief: modelData.badge || ""
                     tone: modelData.tone || "muted"
                     cover: modelData.cover || ({})
-                    compact: true
                     target: focused ? browse.tile + 18 * browse.u : browse.tile
                     side: browse.tile + 18 * browse.u
                     x: browse.edge + c * browse.columnPitch - (size - browse.tile) / 2

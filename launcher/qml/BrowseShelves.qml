@@ -83,7 +83,6 @@ Item {
                     target: entry.selected ? 258 * browse.u : browse.cardSide
                     kind: entry.modelData.kind
                     ring: entry.selected && !browse.optionsOpen
-                    compact: true
                     detailOpacity: strip.detailOpacity
                     badge: entry.modelData.badge || ""
                     brief: entry.modelData.brief || ""

@@ -275,10 +275,9 @@ class MoonlightMixin:
             self.ml_discovering = False
             self.ml_discover_error = "The console isn't answering."
 
-    def start_moonlight_pair(self, address, port=None, name=None, http_port=None):
+    def start_moonlight_pair(self, address, name=None, http_port=None):
         self.ml_auto_route_browse = False
-        pair_port = http_port if http_port is not None else port
-        self.ml_pair_target = {"address": address, "http_port": pair_port, "name": name or address}
+        self.ml_pair_target = {"address": address, "http_port": http_port, "name": name or address}
         self.ml_pair_mode = "pin"
         self.ml_pair_state = {
             "state": "starting",
@@ -292,8 +291,8 @@ class MoonlightMixin:
         self.ml_pair_post_sel = 0
         self.ml_pair_pinned_steam = False
         req = {"cmd": "moonlight_pair_start", "address": address}
-        if pair_port is not None:
-            req["http_port"] = pair_port
+        if http_port is not None:
+            req["http_port"] = http_port
         if name:
             req["name"] = name
         if not self.sup.send(**req):
@@ -498,7 +497,6 @@ class MoonlightMixin:
             "discoverError": self.safe_text(self.ml_discover_error, 200),
             "rows": [],
             "focus": 0,
-            "setupUrl": setup_url,
             "qr": safe_qr(setup_url),
             "pin": str(st.get("pin") or ""),
             "pinDisplay": spaced_pin(st.get("pin")),
@@ -527,7 +525,7 @@ class MoonlightMixin:
             tone = "bad" if self.ml_pair_ip_error else ("accent" if kb.shift else "dim")
             view["kb"] = {
                 "text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift,
+                "shift": kb.shift,
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
                 "span": osk.COLS if k is None else k.span, "note": note, "tone": tone,
             }
@@ -683,15 +681,10 @@ class MoonlightMixin:
         huuid = host["uuid"] if host else ""
         hosts_out = []
         for h in self.ml_hosts:
-            st_key, st_label, st_tone = host_status_of(h)
+            _, st_label, _ = host_status_of(h)
             hosts_out.append({
-                "uuid": h.get("uuid") or "",
                 "name": self.safe_text(h.get("name") or h.get("address") or "PC", 60),
                 "status": st_label,
-                "statusKey": st_key,
-                "tone": st_tone,
-                "online": st_key == "online",
-                "currentGame": _safe_int(h.get("current_game"), 0),
                 "selected": h.get("uuid") == huuid,
             })
         apps = self._browse_apps_list()
@@ -722,14 +715,10 @@ class MoonlightMixin:
                 "icon": icon,
                 "cover": app_cover_view(huuid, app),
             })
-        host_status = host_status_of(host)[1] if host else ""
         return {
             "title": "Stream from PC",
             "hosts": hosts_out,
-            "multiHost": len(hosts_out) > 1,
-            "hostUuid": huuid,
             "hostName": self.safe_text(host.get("name") or host.get("address") or "", 60) if host else "",
-            "hostStatus": host_status,
             "currentGame": cur_game,
             "activeAppName": active_name,
             "loading": bool(self.ml_apps_loading),
@@ -1016,11 +1005,11 @@ class MoonlightMixin:
         rec = self.game_rec(gid) if gid else None
         is_ml = lib.is_moonlight(rec) if rec else False
 
-        ml_reasons = ("host_unreachable", "host_not_paired", "cert_mismatch", "moonlight_offline")
+        ml_reasons = ("host_unreachable", "host_not_paired", "cert_mismatch")
         if not isinstance(stream_reason, str) and not reconnectable:
             if is_rejected and raw_reason in ml_reasons:
                 stream_reason = raw_reason
-                if raw_reason in ("host_unreachable", "moonlight_offline"):
+                if raw_reason == "host_unreachable":
                     reconnectable = True
             else:
                 return False
@@ -1053,7 +1042,7 @@ class MoonlightMixin:
             self.say(f"{host_name} isn't paired anymore. Pair it again in Settings > PC Streaming.")
         elif stream_reason == "cert_mismatch":
             self.say(f"Couldn't verify {host_name}'s security certificate. Re-pair it in Settings > PC Streaming.")
-        elif stream_reason in ("host_unreachable", "moonlight_offline"):
+        elif stream_reason == "host_unreachable":
             self.say(f"Couldn't reach {host_name}. Check that your PC is awake and Sunshine is running.")
         elif is_ml and is_rejected:
             self.say(f"Couldn't connect to {host_name}.")

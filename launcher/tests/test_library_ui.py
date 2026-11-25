@@ -297,20 +297,18 @@ class Facts(unittest.TestCase):
         self.assertEqual(lib.save_fact({"has_save": True}), "On this console")
         self.assertEqual(lib.save_fact({"save": {"state": "saved", "last_saved": NOW - 300}}, NOW),
                          "Last written 5 minutes ago")
-        self.assertEqual(lib.save_fact({"save": {"state": "saved", "mtime": NOW - 30}}, NOW), "Last written just now")
+        self.assertEqual(lib.save_fact({"save": {"state": "saved", "last_saved": NOW - 30}}, NOW),
+                         "Last written just now")
         self.assertEqual(lib.save_fact({"save": {"state": "cleared"}}), "Cleared")
         # A summary's keys, outside "save".
-        self.assertEqual(lib.save_fact({"has_save": True, "save_mtime": NOW - 7200}, NOW),
+        self.assertEqual(lib.save_fact({"has_save": True, "last_saved": NOW - 7200}, NOW),
                          "Last written 2 hours ago")
-        self.assertEqual(lib.save_fact({"save_cleared": True}), "Cleared")
 
     def test_notes(self):
-        stubs = ["glA", "glB", "glC", "glD", "glE", "glF"]
-        n = lib.notes({"validation": {"gl_stubbed": stubs}, "url": "http://lan:8000/g.cmx",
-                       "notes": ["From the supervisor."]})
+        n = lib.notes({"url": "http://lan:8000/g.cmx", "notes": ["From the supervisor."]})
         self.assertEqual(n[0], "From the supervisor.")
-        self.assertIn("glA, glB, glC, glD and 2 more", n[1])
-        self.assertIn("isn't secure", n[2])
+        self.assertIn("isn't secure", n[1])
+        self.assertEqual(len(n), 2)
         self.assertEqual(lib.notes({"url": "https://x.example/g.cmx"}), [])
         self.assertEqual(len(lib.notes({"url": "https://x.example/g.cmx", "not_secure": True})), 1)
 
@@ -334,7 +332,7 @@ def store_record(**kw):
     rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.cmx",
            "normalized_url": "https://x.example/blocks.cmx", "state": "not_installed",
            "added": NOW - 60, "name": "blocks", "name_source": "url", "version": None, "players": None,
-           "endpoints": [], "notes": [], "gl": None, "stubbed_gl": [], "runtime": None, "creator": None,
+           "endpoints": [], "notes": [], "runtime": None, "creator": None,
            "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
            "installed_at": None, "validation": None, "error": None, "unplayable": None,
            "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
@@ -345,7 +343,7 @@ def store_record(**kw):
 
 def installed(**kw):
     meta = {"name": "Blocks", "version": "2.0", "players": 2, "endpoints": [{"host": "scores.example", "port": 443, "proto": "tcp"}],
-            "notes": [], "stubbed_gl": []}
+            "notes": []}
     fields = dict(state="installed", size=5_000_000, installed_at=NOW - 30,
                   final_url="https://cdn.x.example/blocks.cmx", validation={"ok": True, "meta": meta},
                   **{k: v for k, v in meta.items() if k != "notes"})
@@ -434,15 +432,6 @@ class StoreRecords(unittest.TestCase):
         self.assertEqual(lib.actions(rec)[0], ("Resume download", "download"))
         self.assertEqual(lib.actions(store_record())[0], ("Download", "download"))
 
-    def test_gl_note_once_in_the_launchers_words(self):
-        note = "uses 2 GL function(s) this console only stubs (glReadPixels, glFoo); it may not draw correctly"
-        rec = installed(stubbed_gl=["glReadPixels", "glFoo"],
-                        notes=[note, "players is 7 in the manifest; the console treats it as 1"])
-        n = lib.notes(rec)
-        self.assertEqual(n[0], "Players is 7 in the manifest; the console treats it as 1.")
-        self.assertIn("only stubs here (glReadPixels, glFoo)", n[1])
-        self.assertEqual(len(n), 2)
-
     def test_redirected_to_plain_http(self):
         self.assertEqual(lib.notes(installed()), [])
         n = lib.notes(installed(final_url="http://cdn.x.example/blocks.cmx"))
@@ -454,8 +443,8 @@ class StoreRecords(unittest.TestCase):
         self.assertEqual(lib.add_error({"ok": False, "error": "bad_url", "reason": "bad_scheme",
                                         "detail": "ftp: addresses aren't supported"}),
                          lib.ADD_ERRORS["bad_scheme"])
-        self.assertEqual(lib.add_error({"ok": False, "error": "unsupported_scheme"}),
-                         lib.ADD_ERRORS["unsupported_scheme"])
+        self.assertEqual(lib.add_error({"ok": False, "error": "bad_host"}),
+                         lib.ADD_ERRORS["bad_host"])
         self.assertEqual(lib.add_error({"ok": False, "error": "bad_url", "reason": "new_rule"}), lib.ADD_DEFAULT)
 
     def test_command_refusals(self):

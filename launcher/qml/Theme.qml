@@ -54,14 +54,12 @@ QtObject {
         order: "M4 7h10M4 12h10M4 17h10M19 5v13M16 15l3 3 3-3",
         // A row that opens a list to choose from (the TV mode).
         chevron: "M9 5.5l6.5 6.5-6.5 6.5",
-        // The buttons that aren't letters: the Menu/Options button's lines
-        // and a PlayStation pad's symbols.
+        // The buttons that aren't letters: the Home button and the
+        // Menu/Options button's lines (the controller diagram), and a
+        // PlayStation pad's ○ (the hold prompt).
         home: "M3 10.5L12 3l9 7.5M5.5 9v11h5v-6h3v6h5V9",
         menu: "M5 7h14M5 12h14M5 17h14",
-        cross: "M7 7l10 10M17 7L7 17",
         circle: "M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14z",
-        square: "M6 6h12v12H6z",
-        triangle: "M12 5l7.5 13h-15z",
         // A network's signal (milestone 018): a dot and up to three arcs,
         // one more for each bar; wifi4 is the whole fan, drawn faintly
         // under the bars a network has.

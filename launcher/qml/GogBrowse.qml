@@ -238,7 +238,6 @@ Fader {
     }
 
     Item {
-        id: codeNote
         objectName: "gogCodeNote"
         x: gog.edge
         y: 388 * gog.u
@@ -442,7 +441,6 @@ Fader {
                     brief: modelData.badge || ""
                     tone: modelData.tone || "muted"
                     cover: modelData.cover || ({})
-                    compact: true
                     target: focused ? gog.tile + 18 * gog.u : gog.tile
                     side: gog.tile + 18 * gog.u
                     x: gog.edge + c * gog.columnPitch - (size - gog.tile) / 2

@@ -26,7 +26,9 @@ class Theme(unittest.TestCase):
         for mode in ("light", "dark"):
             ours, theirs = theme.THEMES[mode], REF["theme"][mode]
             for k, v in theirs.items():
-                if k in ("scrim", "dim"):
+                # The mockups' mark is their ring again, which the launcher
+                # doesn't hand to QML twice.
+                if k in ("scrim", "dim", "mark"):
                     continue
                 self.assertEqual(ours[k], v, f"{mode} {k}")
 

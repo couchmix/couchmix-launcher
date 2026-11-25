@@ -50,40 +50,6 @@ def bt_call(path, **msg):
                 return reply
 
 
-class StubLegacy:
-    """A milestone 001/002 supervisor: list and status, nothing else."""
-
-    def __init__(self, path):
-        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.srv.bind(path)
-        self.srv.listen(4)
-        threading.Thread(target=self.run, daemon=True).start()
-
-    def run(self):
-        while True:
-            conn, _ = self.srv.accept()
-            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
-
-    def serve(self, conn):
-        buf = b""
-        while True:
-            data = conn.recv(65536)
-            if not data:
-                return
-            buf += data
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                cmd = json.loads(line).get("cmd")
-                if cmd == "list":
-                    r = {"ok": True, "carts": ["hang.cmx", "probe.cmx"]}
-                elif cmd == "status":
-                    r = {"ok": True, "state": "idle", "slots": {}}
-                else:
-                    r = {"ok": False, "error": f"unknown command {cmd!r}"}
-                r["reply_to"] = cmd
-                conn.sendall((json.dumps(r) + "\n").encode())
-
-
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Headless(Driver, unittest.TestCase):
     def setUp(self):
@@ -382,7 +348,6 @@ class Headless(Driver, unittest.TestCase):
         tile = self.shelf_cards()[0]
         self.assertEqual((tile["name"], tile["badge"]), ("Hello GL", "Suspended"))
         self.assertEqual(self.backend.views["home"]["focus"], 0)
-        self.assertTrue(self.backend.views["home"]["ring"])
         self.shot("home-suspended")
         self.tap("right")
         self.assertEqual(self.backend.views["home"]["focus"], 1)
@@ -1015,18 +980,6 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["dialog"]["kind"], "prompt")
         self.shot("prompt")
 
-    def test_falls_back_without_a_library(self):
-        StubLegacy(self.sock)
-        la = self.launcher()
-        self.assertTrue(self.pump(lambda: la.has_library is False and la.carts and la.look() == "content"))
-        self.assertEqual([k for k, _ in la.row_items()], [("cart", "hang.cmx"), ("cart", "probe.cmx"), ("all",)])
-        self.tap("right")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: self.logged("launch_sent")))
-        self.assertEqual(self.logged("launch_press")[-1]["cart"], "probe.cmx")
-        self.assertEqual(len(self.logged("library_unsupported")), 1)
-        self.shot("legacy")
-
     def test_a_name_that_cant_be_drawn(self):
         la = self.ready()
         bad = {"id": "badbadbadbadbad0", "name": "Evil\x00Game\ud800\x1b[2J", "state": "installed",
@@ -1035,7 +988,7 @@ class Headless(Driver, unittest.TestCase):
         la.row_key = ("game", bad["id"])
         self.draw()
         la.open_game(bad["id"])
-        la.page_rec = dict(bad, save={"state": "saved", "mtime": time.time()})
+        la.page_rec = dict(bad, save={"state": "saved", "last_saved": time.time()})
         self.draw()
         la.say(bad["name"] + " is ready to play.")
         self.draw()
@@ -1070,7 +1023,6 @@ class Headless(Driver, unittest.TestCase):
             url="http://x.example/" + "path/" * 60 + "game.cmx",
             error={"kind": "publisher_unavailable", "detail": "HTTP 503 " + "y" * 200},
             notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
-            stubbed_gl=["glBlitFramebuffer", "glTexStorage3D", "glDrawBuffers", "glReadBuffer", "glFenceSync"],
             has_save=True, save={"state": "saved", "last_saved": time.time()})
         on_screen("about")
         details = on_screen("details")
@@ -1210,22 +1162,6 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.state, "running")
         self.fake_call({"cmd": "force_quit"})
 
-    def detached(self):
-        """Stands in for QProcess.startDetached in the backend: the commands
-        it would have run."""
-        from couchmix_launcher import backend
-        ran = []
-        real = backend.QProcess
-
-        class Fake:
-            @staticmethod
-            def startDetached(prog, args):
-                ran.append([prog] + list(args))
-                return True
-        backend.QProcess = Fake
-        self.addCleanup(setattr, backend, "QProcess", real)
-        return ran
-
     def test_a_restart_under_a_game_asks_the_supervisor_for_the_focus(self):
         """Restarted under a running game, the launcher hands the focus back
         through the supervisor, which owns it and gives it to the game only
@@ -1233,7 +1169,6 @@ class Headless(Driver, unittest.TestCase):
         own, landed up to 240 ms later in the soak: after a Home pressed
         meanwhile had raised the menu, which it then covered, so the menu
         was gone and the Resume after it froze without a clear frame."""
-        ran = self.detached()
         self.start_fake(play_seconds=30)
         self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
         time.sleep(0.8)
@@ -1242,21 +1177,6 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.fake.refocused, ["running"])
         self.assertTrue(self.logged("refocus_game"))
         self.pump(timeout=0.2)
-        self.assertEqual(ran, [])
-        self.assertEqual(la.toasts_said, [])
-        self.fake_call({"cmd": "force_quit"})
-
-    def test_a_supervisor_without_refocus_gets_wlrctl(self):
-        """A supervisor from before "refocus": wlrctl, as before, and no
-        toast for the refusal."""
-        ran = self.detached()
-        self.start_fake(play_seconds=30)
-        self.fake.no_refocus = True
-        self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
-        time.sleep(0.8)
-        la = self.launcher()
-        self.assertTrue(self.pump(lambda: self.backend.frozen_ and ran))
-        self.assertEqual(ran, [["wlrctl", "toplevel", "focus", "app_id:couchmix-game"]])
         self.assertEqual(la.toasts_said, [])
         self.fake_call({"cmd": "force_quit"})
 

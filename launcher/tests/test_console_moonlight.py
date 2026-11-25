@@ -290,7 +290,7 @@ class ConsoleMoonlightTests(unittest.TestCase):
             ],
         })
         bv = c.moonlight_browse_view()
-        self.assertTrue(bv["multiHost"])
+        self.assertEqual(len(bv["hosts"]), 2)
         self.assertEqual(bv["currentGame"], 202)
         self.assertEqual(bv["activeAppName"], "Hades")
         self.assertEqual(bv["apps"][0]["badge"], "Pinned")
@@ -325,7 +325,8 @@ class ConsoleMoonlightTests(unittest.TestCase):
         # Switch PC with RB -> fetches apps for HOST_2
         sup.sent.clear()
         c.press("rb", "pad0")
-        self.assertEqual(c.moonlight_browse_view()["hostUuid"], HOST_2["uuid"])
+        self.assertEqual([h["name"] for h in c.moonlight_browse_view()["hosts"] if h["selected"]],
+                         [HOST_2["name"]])
         self.assertEqual(sup.last("moonlight_apps")["host_uuid"], HOST_2["uuid"])
 
         # Switch back with LB and Play Now on unpinned app -> pins then auto-launches!
@@ -356,7 +357,6 @@ class ConsoleMoonlightTests(unittest.TestCase):
         pv = c.page_view()
         st = c.page_status_view()
         self.assertEqual(pv["badge"], "Stream · Living Room PC")
-        self.assertEqual(pv["host_status"], "Online")
         self.assertIn("Online", st["status"])
         self.assertEqual(pv["actions"][0], "Play on Living Room PC")
         facts = {f["label"]: f["value"] for f in pv["facts"]}
@@ -465,7 +465,6 @@ class ConsoleMoonlightTests(unittest.TestCase):
         lv = c.launch_view()
         self.assertEqual(lv["title"], "Waking Office Rig...")
         self.assertAlmostEqual(lv["progress"], 0.2)
-        self.assertTrue(lv["waking"])
 
         # Cancel WoL with B sends quit and returns to content
         sup.sent.clear()

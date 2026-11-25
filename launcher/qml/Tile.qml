@@ -1,5 +1,5 @@
 // One tile, as the mockups' tile(): a game's generated cover with its name
-// at the bottom, or a plain tile (All games, Add a game) with its icon.
+// at the bottom, or the plain Add a game tile with its icon.
 // Square, its corners rounded at 8% of its side. A badge only when
 // something's off (downloading, not installed, can't be played) or for
 // the suspended game. A ring around the download arrow shows progress.
@@ -23,7 +23,6 @@ Item {
     property string icon
     property real progress: -2
     property var cover: ({})
-    property bool compact: false  // All games: shorter badges
     property real detailOpacity: 1
     property bool ring: false
     readonly property real u: root.u
@@ -72,7 +71,7 @@ Item {
         height: width
         scale: tile.k
         transformOrigin: Item.TopLeft
-        path: tile.kind === "all" ? Theme.icons.all : tile.kind === "add" ? Theme.icons.add : ""
+        path: tile.kind === "add" ? Theme.icons.add : ""
         color: Theme.text
         stroke: 1.6
     }
@@ -108,7 +107,7 @@ Item {
         readonly property real inset: Math.max(14, Math.round(tile.s * 0.035)) * tile.u
         readonly property bool downloading: tile.progress >= -1
         readonly property color ink: downloading ? Theme.focusTint : Theme.tone(tile.tone)
-        readonly property string words: downloading ? "" : (tile.compact ? tile.brief : tile.badge)
+        readonly property string words: downloading ? "" : tile.brief
         readonly property bool bare: words === ""
         visible: tile.badge !== ""
         x: inset

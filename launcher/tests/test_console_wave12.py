@@ -52,7 +52,7 @@ class FakeClock:
 
 class RuntimeBadgeTests(unittest.TestCase):
     def test_wave12_adapter_badges_and_runtime_fallbacks(self):
-        self.assertNotIn("godot-3", itch_ui.RUNTIME_LABELS)
+        self.assertNotIn("godot-3", library_ui.RUNTIME_LABELS)
         cases = [
             ({"adapter": "libretro-genesis", "runtime": "couchmix-libretro"}, "Genesis"),
             ({"adapter": "libretro-arcade", "runtime": "couchmix-libretro"}, "Arcade"),
