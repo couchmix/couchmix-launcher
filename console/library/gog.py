@@ -5,8 +5,10 @@ Implements Milestone 024 (`docs/MILESTONE_024.md`, Section 4):
   - Strictly native ARM64 recipes ONLY (ScummVM, DOSBox-Pure, PortMaster BYOD asset bridge) —
     never Wine, Box64, or unsupported Windows-only GOG installers.
   - Per-profile `0600` credential store at `<accounts_root>/<profile_id>/gog.json` strictly outside
-    `saves/`, with full token/secret/signed-URL redaction.
-  - Safe archive extraction rejecting symlinks, path traversal (`..`), absolute paths, encrypted
+    `saves/`, with full token/secret/signed-URL redaction and automatic `refresh_token` rotation.
+  - Real GOG installer extraction supporting plain `.zip`, Linux makeself/MojoSetup `.sh`
+    (embedded ZIP with `data/noarch/game/` stripping), and Windows Inno Setup `.exe` (via
+    `innoextract`), always rejecting symlinks, path traversal (`..`), absolute paths, encrypted
     entries, and zip bombs before writing any files.
 """
 
@@ -21,6 +23,8 @@ import secrets
 import shutil
 import stat
 import struct
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -35,17 +39,25 @@ AUTH_BASE_DEFAULT = "https://auth.gog.com"
 API_BASE_DEFAULT = "https://embed.gog.com"
 USER_AGENT = "Couchmix-console/0.6 (+gog)"
 DEFAULT_CLIENT_ID = "46899977096215655"
+DEFAULT_CLIENT_SECRET = (
+    "9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9"
+)
 DEFAULT_REDIRECT_URI = "https://embed.gog.com/on_login_success?origin=client"
 
 OWNED_TTL_S = 5 * 60
+TOKEN_REFRESH_MARGIN_S = 60
 MAX_RESPONSE_BYTES = 8 * (1 << 20)
 MAX_EXTRACT_FILES = 10_000
 MAX_EXTRACT_BYTES = 4 * (1 << 30)  # 4 GiB cap
 MAX_ZIP_DIR_BYTES = 16 * (1 << 20)  # 16 MiB central directory cap
 EXTRACT_CHUNK = 64 * 1024
+INNOEXTRACT_DEFAULT_BIN = "/usr/bin/innoextract"
+INNOEXTRACT_TIMEOUT_S = 300
 
 _PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+_INNO_MARKERS = (b"Inno Setup", b"inno setup", b"My Inno Setup")
+_INSTALLER_EXTS = frozenset((".zip", ".sh", ".exe", ".bin", ".pkg", ".dmg"))
 
 _SENSITIVE_EXACT_KEYS = frozenset((
     "access_token",
@@ -129,6 +141,41 @@ def make_pkce():
     return verifier, challenge
 
 
+def extract_auth_code_and_state(raw_input):
+    """Extract `(code, state, is_gog_direct_redirect)` from either a raw code or a pasted redirect URL.
+
+    Supports pasting the full GOG redirect URL:
+      `https://embed.gog.com/on_login_success?origin=client&code=...`
+    as well as callback URLs containing both `code` and `state`, or raw authorization codes.
+    """
+    text = str(raw_input or "").strip()
+    if not text:
+        return "", None, False
+
+    low = text.lower()
+    if low.startswith(("http://", "https://")):
+        try:
+            parsed = urllib.parse.urlsplit(text)
+        except ValueError:
+            return "", None, False
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+        code = (qs.get("code") or [""])[0].strip()
+        url_state = (qs.get("state") or [None])[0]
+        if url_state is not None:
+            url_state = url_state.strip() or None
+        origin = (qs.get("origin") or [""])[0].strip().lower()
+        is_gog_direct = (
+            (parsed.hostname or "").lower() == "embed.gog.com"
+            and parsed.path.rstrip("/") == "/on_login_success"
+            and origin == "client"
+            and url_state is None
+            and bool(code)
+        )
+        return code, url_state, is_gog_direct
+
+    return text, None, False
+
+
 def default_accounts_dir():
     xdg = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     return os.path.join(xdg, "couchmix", "accounts")
@@ -178,10 +225,10 @@ def _atomic_write_json(path, data, *, mode=0o600, dir_mode=0o700):
         raise
 
 
-# ─── curated native ARM64 recipes (NO Wine / Box64) ──────────────────────
+# ─── curated native ARM64 recipes (14 live-verified catalog.gog.com IDs) ──
 
 GOG_RECIPES = {
-    # ── ScummVM (7 recipes) ──
+    # ── ScummVM (7 live-verified recipes) ──
     1207658695: {
         "product_id": 1207658695,
         "slug": "beneath-a-steel-sky",
@@ -194,13 +241,13 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-scummvm",
         "runtime_label": "ScummVM",
-        "cover_url": "https://images.gog-statics.com/beneath-a-steel-sky.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/beneath_a_steel_sky",
         "players": 1,
         "free": True,
     },
-    1207658719: {
-        "product_id": 1207658719,
+    1207659723: {
+        "product_id": 1207659723,
         "slug": "flight-of-the-amazon-queen",
         "title": "Flight of the Amazon Queen",
         "creator": "Interactive Binary Illusions",
@@ -211,13 +258,13 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-scummvm",
         "runtime_label": "ScummVM",
-        "cover_url": "https://images.gog-statics.com/flight-of-the-amazon-queen.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/flight_of_the_amazon_queen",
         "players": 1,
         "free": True,
     },
-    1424861753: {
-        "product_id": 1424861753,
+    1207666253: {
+        "product_id": 1207666253,
         "slug": "secret-of-monkey-island",
         "title": "The Secret of Monkey Island: Special Edition",
         "creator": "LucasArts",
@@ -228,13 +275,13 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-scummvm",
         "runtime_label": "ScummVM",
-        "cover_url": "https://images.gog-statics.com/secret-of-monkey-island.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/the_secret_of_monkey_island_special_edition",
         "players": 1,
         "free": False,
     },
-    1445516929: {
-        "product_id": 1445516929,
+    1456922969: {
+        "product_id": 1456922969,
         "slug": "day-of-the-tentacle",
         "title": "Day of the Tentacle Remastered",
         "creator": "LucasArts / Double Fine",
@@ -245,7 +292,7 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-scummvm",
         "runtime_label": "ScummVM",
-        "cover_url": "https://images.gog-statics.com/day-of-the-tentacle.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/day_of_the_tentacle_remastered",
         "players": 1,
         "free": False,
@@ -262,13 +309,13 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-scummvm",
         "runtime_label": "ScummVM",
-        "cover_url": "https://images.gog-statics.com/grim-fandango.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/grim_fandango_remastered",
         "players": 1,
         "free": False,
     },
-    1207658691: {
-        "product_id": 1207658691,
+    1207658900: {
+        "product_id": 1207658900,
         "slug": "broken-sword-dc",
         "title": "Broken Sword: Director's Cut",
         "creator": "Revolution Software",
@@ -279,13 +326,13 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-scummvm",
         "runtime_label": "ScummVM",
-        "cover_url": "https://images.gog-statics.com/broken-sword-dc.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/broken_sword_directors_cut",
         "players": 1,
         "free": False,
     },
-    1424795838: {
-        "product_id": 1424795838,
+    1207666303: {
+        "product_id": 1207666303,
         "slug": "sam-and-max-hit-the-road",
         "title": "Sam & Max Hit the Road",
         "creator": "LucasArts",
@@ -296,14 +343,14 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-scummvm",
         "runtime_label": "ScummVM",
-        "cover_url": "https://images.gog-statics.com/sam-and-max-hit-the-road.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/sam_max_hit_the_road",
         "players": 1,
         "free": False,
     },
-    # ── DOSBox-Pure (5 recipes) ──
-    1207658924: {
-        "product_id": 1207658924,
+    # ── DOSBox-Pure (4 live-verified recipes) ──
+    1207658901: {
+        "product_id": 1207658901,
         "slug": "tyrian-2000",
         "title": "Tyrian 2000",
         "creator": "Eclipse Productions / Epic MegaGames",
@@ -314,30 +361,13 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-dosbox",
         "runtime_label": "DOS",
-        "cover_url": "https://images.gog-statics.com/tyrian-2000.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/tyrian_2000",
         "players": 2,
         "free": True,
     },
-    1435827232: {
-        "product_id": 1435827232,
-        "slug": "doom-classic",
-        "title": "DOOM Classic",
-        "creator": "id Software",
-        "description": "Iconic 1993 first-person shooter running natively via DOSBox-Pure.",
-        "recipe_kind": "dosbox",
-        "scummvm_id": None,
-        "target_port_slug": None,
-        "runtime": "couchmix-libretro",
-        "adapter": "libretro-dosbox",
-        "runtime_label": "DOS",
-        "cover_url": "https://images.gog-statics.com/doom-classic.jpg",
-        "page_url": "https://www.gog.com/en/game/doom_1993",
-        "players": 1,
-        "free": False,
-    },
-    1435828198: {
-        "product_id": 1435828198,
+    1440166133: {
+        "product_id": 1440166133,
         "slug": "quake",
         "title": "Quake",
         "creator": "id Software",
@@ -348,13 +378,30 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-dosbox",
         "runtime_label": "DOS",
-        "cover_url": "https://images.gog-statics.com/quake.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/quake_the_offering",
         "players": 1,
         "free": False,
     },
-    1424803582: {
-        "product_id": 1424803582,
+    1207658969: {
+        "product_id": 1207658969,
+        "slug": "simcity-2000",
+        "title": "SimCity 2000 Special Edition",
+        "creator": "Maxis",
+        "description": "Timeless isometric city-building simulation running natively via DOSBox-Pure.",
+        "recipe_kind": "dosbox",
+        "scummvm_id": None,
+        "target_port_slug": None,
+        "runtime": "couchmix-libretro",
+        "adapter": "libretro-dosbox",
+        "runtime_label": "DOS",
+        "cover_url": None,
+        "page_url": "https://www.gog.com/en/game/simcity_2000_special_edition",
+        "players": 1,
+        "free": False,
+    },
+    1808582759: {
+        "product_id": 1808582759,
         "slug": "jazz-jackrabbit",
         "title": "Jazz Jackrabbit Collection",
         "creator": "Epic MegaGames",
@@ -365,29 +412,12 @@ GOG_RECIPES = {
         "runtime": "couchmix-libretro",
         "adapter": "libretro-dosbox",
         "runtime_label": "DOS",
-        "cover_url": "https://images.gog-statics.com/jazz-jackrabbit.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/jazz_jackrabbit_collection",
         "players": 1,
         "free": False,
     },
-    1207658976: {
-        "product_id": 1207658976,
-        "slug": "simcity-2000",
-        "title": "SimCity 2000",
-        "creator": "Maxis",
-        "description": "Timeless isometric city-building simulation running natively via DOSBox-Pure.",
-        "recipe_kind": "dosbox",
-        "scummvm_id": None,
-        "target_port_slug": None,
-        "runtime": "couchmix-libretro",
-        "adapter": "libretro-dosbox",
-        "runtime_label": "DOS",
-        "cover_url": "https://images.gog-statics.com/simcity-2000.jpg",
-        "page_url": "https://www.gog.com/en/game/simcity_2000_special_edition",
-        "players": 1,
-        "free": False,
-    },
-    # ── PortMaster Native ARM64 Asset Bridge (4 recipes) ──
+    # ── PortMaster Native ARM64 Asset Bridge (3 live-verified recipes) ──
     1453375253: {
         "product_id": 1453375253,
         "slug": "stardew-valley",
@@ -405,56 +435,13 @@ GOG_RECIPES = {
         "runtime": "couchmix-portmaster",
         "adapter": "portmaster",
         "runtime_label": "PortMaster Bridge",
-        "cover_url": "https://images.gog-statics.com/stardew-valley.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/stardew_valley",
         "players": 1,
         "free": False,
     },
-    1349000904: {
-        "product_id": 1349000904,
-        "slug": "celeste",
-        "title": "Celeste",
-        "creator": "Maddy Makes Games",
-        "description": "Precision mountain-climbing platformer bridged to native ARM64 PortMaster runtime.",
-        "recipe_kind": "portmaster_bridge",
-        "scummvm_id": None,
-        "target_port_slug": "celeste",
-        "asset_dest_prefix": "gamedata",
-        "required_files": [
-            "gamedata/Celeste.exe",
-            "gamedata/Content/Graphics/Atlases/Gameplay.meta",
-        ],
-        "runtime": "couchmix-portmaster",
-        "adapter": "portmaster",
-        "runtime_label": "PortMaster Bridge",
-        "cover_url": "https://images.gog-statics.com/celeste.jpg",
-        "page_url": "https://www.gog.com/en/game/celeste",
-        "players": 1,
-        "free": False,
-    },
-    1427907200: {
-        "product_id": 1427907200,
-        "slug": "shovel-knight",
-        "title": "Shovel Knight: Treasure Trove",
-        "creator": "Yacht Club Games",
-        "description": "Sweeping 8-bit action-adventure platformer bridged to native ARM64 PortMaster runtime.",
-        "recipe_kind": "portmaster_bridge",
-        "scummvm_id": None,
-        "target_port_slug": "shovelknight",
-        "asset_dest_prefix": "gamedata",
-        "required_files": [
-            "gamedata/data/pak/global.pak",
-        ],
-        "runtime": "couchmix-portmaster",
-        "adapter": "portmaster",
-        "runtime_label": "PortMaster Bridge",
-        "cover_url": "https://images.gog-statics.com/shovel-knight.jpg",
-        "page_url": "https://www.gog.com/en/game/shovel_knight",
-        "players": 2,
-        "free": False,
-    },
-    1425144979: {
-        "product_id": 1425144979,
+    1456487183: {
+        "product_id": 1456487183,
         "slug": "undertale",
         "title": "Undertale",
         "creator": "Toby Fox",
@@ -469,9 +456,30 @@ GOG_RECIPES = {
         "runtime": "couchmix-portmaster",
         "adapter": "portmaster",
         "runtime_label": "PortMaster Bridge",
-        "cover_url": "https://images.gog-statics.com/undertale.jpg",
+        "cover_url": None,
         "page_url": "https://www.gog.com/en/game/undertale",
         "players": 1,
+        "free": False,
+    },
+    1207664823: {
+        "product_id": 1207664823,
+        "slug": "shovel-knight",
+        "title": "Shovel Knight: Treasure Trove",
+        "creator": "Yacht Club Games",
+        "description": "Sweeping 8-bit action-adventure platformer bridged to native ARM64 PortMaster runtime.",
+        "recipe_kind": "portmaster_bridge",
+        "scummvm_id": None,
+        "target_port_slug": "shovel.knight",
+        "asset_dest_prefix": "gamedata",
+        "required_files": [
+            "gamedata/data/pak/global.pak",
+        ],
+        "runtime": "couchmix-portmaster",
+        "adapter": "portmaster",
+        "runtime_label": "PortMaster Bridge",
+        "cover_url": None,
+        "page_url": "https://www.gog.com/en/game/shovel_knight",
+        "players": 2,
         "free": False,
     },
 }
@@ -495,7 +503,7 @@ def normalize_recipe(recipe, *, owned=False):
         "runtime": recipe["runtime"],
         "adapter": recipe["adapter"],
         "runtime_label": recipe["runtime_label"],
-        "cover_url": recipe["cover_url"],
+        "cover_url": recipe.get("cover_url"),
         "page_url": recipe["page_url"],
         "players": int(recipe.get("players") or 1),
         "required_files": list(recipe.get("required_files") or ()),
@@ -618,7 +626,11 @@ class GogClient:
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
         self.account_store = account_store if account_store is not None else GogAccountStore()
         self.client_id = client_id or os.environ.get("COUCHMIX_GOG_CLIENT_ID") or DEFAULT_CLIENT_ID
-        self.client_secret = client_secret if client_secret is not None else (os.environ.get("COUCHMIX_GOG_CLIENT_SECRET") or "")
+        if client_secret is not None:
+            self.client_secret = str(client_secret)
+        else:
+            env_secret = os.environ.get("COUCHMIX_GOG_CLIENT_SECRET")
+            self.client_secret = env_secret if env_secret is not None else DEFAULT_CLIENT_SECRET
         self.redirect_uri = redirect_uri or os.environ.get("COUCHMIX_GOG_REDIRECT_URI") or DEFAULT_REDIRECT_URI
         if allow_private is None:
             self.allow_private = _is_loopback_url(self.auth_base) or _is_loopback_url(self.api_base)
@@ -671,7 +683,7 @@ class GogClient:
         except ValueError as e:
             raise GogError("bad_response", redact(f"invalid JSON from GOG ({e})")) from None
 
-    # ── OAuth flow ──
+    # ── OAuth flow & token refresh ──
 
     def start_auth(self, profile_id, *, redirect_uri=None):
         """Start PKCE OAuth login for `profile_id`; returns QR-ready auth URL + state."""
@@ -710,21 +722,36 @@ class GogClient:
         }
 
     def complete_auth(self, profile_id, code, *, state=None):
-        """Exchange an OAuth authorization code for tokens and persist 0600 credentials."""
+        """Exchange an OAuth authorization code (or pasted GOG redirect URL) for tokens and persist 0600 creds."""
         pid = _validate_profile_id(profile_id)
-        auth_code = str(code or "").strip()
+        auth_code, url_state, is_gog_direct_redirect = extract_auth_code_and_state(code)
         if not auth_code:
             raise GogError("bad_code", "GOG authorization code is required")
 
+        effective_state = state if state is not None else url_state
+
         with self._lock:
             sess = self._pending_auth.get(pid)
-        if sess is not None:
+
+        if sess is None:
+            if not is_gog_direct_redirect:
+                raise GogError("no_pending_auth", "no pending GOG sign-in session; start sign-in first")
+        else:
             if time.time() > float(sess.get("expires_at") or 0):
                 with self._lock:
                     self._pending_auth.pop(pid, None)
                 raise GogError("auth_expired", "GOG sign-in session expired; start again")
-            if state is not None and state != sess.get("oauth_state"):
-                raise GogError("state_mismatch", "GOG OAuth state mismatch")
+            expected_state = sess.get("oauth_state")
+            if expected_state:
+                if effective_state is None:
+                    if not is_gog_direct_redirect:
+                        raise GogError("state_mismatch", "GOG OAuth state is required")
+                else:
+                    if not secrets.compare_digest(
+                        str(effective_state).encode("utf-8"),
+                        str(expected_state).encode("utf-8"),
+                    ):
+                        raise GogError("state_mismatch", "GOG OAuth state mismatch")
 
         form = {
             "client_id": self.client_id,
@@ -771,6 +798,76 @@ class GogClient:
             self._pending_auth.pop(pid, None)
             self._owned_cache.pop(pid, None)
         return self.account_store.public_status(pid)
+
+    def refresh_token_if_needed(self, profile_id, *, force=False):
+        """Refresh the stored GOG access token if within 60s of expiry (or forced) and persist at 0600."""
+        pid = _validate_profile_id(profile_id)
+        acct = self.account_store.load(pid)
+        if not acct:
+            return None
+
+        expires_at = acct.get("expires_at")
+        expiring = (
+            isinstance(expires_at, (int, float))
+            and (time.time() + TOKEN_REFRESH_MARGIN_S) >= float(expires_at)
+        )
+        if not force and not expiring:
+            return acct
+
+        refresh_tok = str(acct.get("refresh_token") or "").strip()
+        if not refresh_tok:
+            if force:
+                raise GogError(
+                    "auth_error",
+                    "GOG session expired and no refresh token is available; sign in again",
+                    status=401,
+                )
+            return acct
+
+        form = {
+            "client_id": self.client_id,
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_tok,
+        }
+        if self.client_secret:
+            form["client_secret"] = self.client_secret
+
+        body = self._request_json("POST", f"{self.auth_base}/token", form=form)
+        if not isinstance(body, dict) or not str(body.get("access_token") or "").strip():
+            raise GogError("auth_error", "GOG token refresh did not return an access token", status=401)
+
+        new_access = str(body["access_token"]).strip()
+        new_refresh = str(body.get("refresh_token") or "").strip() or refresh_tok
+        expires_in = body.get("expires_in")
+        new_expires_at = (
+            (time.time() + int(expires_in))
+            if isinstance(expires_in, (int, float))
+            else None
+        )
+
+        self.account_store.save(pid, {
+            "access_token": new_access,
+            "refresh_token": new_refresh,
+            "expires_at": new_expires_at,
+            "username": acct.get("username"),
+            "user_id": body.get("user_id") if body.get("user_id") is not None else acct.get("user_id"),
+            "linked_at": acct.get("linked_at"),
+        })
+        return self.account_store.load(pid)
+
+    def _authed_request_json(self, profile_id, method, url, *, params=None, form=None):
+        acct = self.refresh_token_if_needed(profile_id, force=False)
+        if not acct:
+            raise GogError("not_linked", "GOG account is not linked for this profile")
+        try:
+            return self._request_json(method, url, token=acct["access_token"], params=params, form=form)
+        except GogError as e:
+            if e.code == "auth_error" and e.status == 401 and acct.get("refresh_token"):
+                refreshed = self.refresh_token_if_needed(profile_id, force=True)
+                return self._request_json(
+                    method, url, token=refreshed["access_token"], params=params, form=form
+                )
+            raise
 
     def cancel_auth(self, profile_id=None):
         """Cancel pending GOG OAuth flow."""
@@ -855,10 +952,10 @@ class GogClient:
     def list_ready_games(self, profile_id, force=False, *, include_freeware=True):
         """Return native Couchmix-ready GOG games for `profile_id`.
 
-        When linked, queries `/user/data/games` (TTL-cached) and filters STRICTLY to owned
-        product IDs present in `GOG_RECIPES` (never surfacing non-native Windows-only games).
-        When unlinked (or offline with no cached owned list), returns curated freeware classics
-        when `include_freeware` is True.
+        When linked, queries `/user/data/games` (TTL-cached, with automatic token refresh) and
+        filters STRICTLY to owned product IDs present in `GOG_RECIPES` (never surfacing non-native
+        Windows-only games). When unlinked (or offline with no cached owned list), returns curated
+        freeware classics when `include_freeware` is True.
         """
         pid = _validate_profile_id(profile_id)
         acct = self.account_store.load(pid)
@@ -872,7 +969,7 @@ class GogClient:
 
         if owned_ids is None:
             try:
-                body = self._request_json("GET", f"{self.api_base}/user/data/games", token=acct["access_token"])
+                body = self._authed_request_json(pid, "GET", f"{self.api_base}/user/data/games")
                 if isinstance(body, dict):
                     raw_ids = body.get("owned") if isinstance(body.get("owned"), list) else body.get("games")
                 elif isinstance(body, list):
@@ -910,6 +1007,23 @@ class GogClient:
         ready.sort(key=lambda g: g["title"].casefold())
         return ready
 
+    @staticmethod
+    def _derive_download_filename(chosen, dl_url, recipe):
+        for key in ("filename", "name"):
+            raw = str(chosen.get(key) or "").strip()
+            if raw:
+                base = os.path.basename(raw.replace("\\", "/"))
+                ext = os.path.splitext(base)[1].lower()
+                if ext in _INSTALLER_EXTS and "/" not in base and ".." not in base:
+                    return base
+        try:
+            url_base = os.path.basename(urllib.parse.urlsplit(dl_url).path)
+        except ValueError:
+            url_base = ""
+        if url_base and os.path.splitext(url_base)[1].lower() in _INSTALLER_EXTS:
+            return url_base
+        return f"{recipe['slug']}.zip"
+
     def _pick_download_entry(self, details, recipe):
         """Extract `(download_url, filename, size)` from GOG gameDetails JSON."""
         if not isinstance(details, dict):
@@ -920,7 +1034,7 @@ class GogClient:
             url = details["download_url"].strip()
             if url.startswith("/"):
                 url = f"{self.api_base}{url}"
-            fname = str(details.get("filename") or f"{recipe['slug']}.zip")
+            fname = self._derive_download_filename(details, url, recipe)
             return url, fname, details.get("size")
 
         downloads = details.get("downloads")
@@ -944,20 +1058,32 @@ class GogClient:
         if not candidates:
             return None, f"{recipe['slug']}.zip", None
 
-        # Prefer Linux archives for PortMaster bridges; otherwise Linux/Windows equally
-        prefer = ("linux", "windows", "mac") if recipe["recipe_kind"] == "portmaster_bridge" else ("linux", "windows", "")
+        # Prefer Linux MojoSetup/ZIP archives (native extract), then Windows Inno Setup, avoid macOS .pkg
+        prefer = ("linux", "windows", "")
 
         def _rank(item):
-            plat, _node, _url = item
+            plat, _node, raw_url = item
             try:
-                return prefer.index(plat)
+                p_rank = prefer.index(plat)
             except ValueError:
-                return len(prefer)
+                p_rank = len(prefer)
+            url_path = urllib.parse.urlsplit(raw_url).path.lower()
+            if url_path.endswith(".zip"):
+                ext_rank = 0
+            elif url_path.endswith(".sh"):
+                ext_rank = 1
+            elif url_path.endswith(".exe"):
+                ext_rank = 2
+            elif url_path.endswith((".pkg", ".dmg")):
+                ext_rank = 9
+            else:
+                ext_rank = 3
+            return (p_rank, ext_rank)
 
         candidates.sort(key=_rank)
         _, chosen, raw_url = candidates[0]
         dl_url = f"{self.api_base}{raw_url}" if raw_url.startswith("/") else raw_url
-        fname = str(chosen.get("name") or chosen.get("filename") or f"{recipe['slug']}.zip")
+        fname = self._derive_download_filename(chosen, dl_url, recipe)
         return dl_url, fname, chosen.get("size")
 
     def get_download_info(self, profile_id, product_id):
@@ -985,10 +1111,10 @@ class GogClient:
                 "free": bool(recipe.get("free", False)),
             }
 
-        details = self._request_json(
+        details = self._authed_request_json(
+            pid,
             "GET",
             f"{self.api_base}/account/gameDetails/{prod_id}.json",
-            token=acct["access_token"],
         )
         dl_url, filename, size = self._pick_download_entry(details, recipe)
         return {
@@ -1004,7 +1130,7 @@ class GogClient:
         }
 
 
-# ─── safe archive extraction for native recipes ───────────────────────────
+# ─── safe archive & installer extraction for native recipes ───────────────
 
 def _is_zip_symlink(info):
     return stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK
@@ -1078,36 +1204,59 @@ def _open_write_nofollow(path, mode=0o644):
     return os.fdopen(fd, "wb")
 
 
-def _copy_file_nofollow(src_path, dest_path, max_bytes):
-    """Stream-copy a single regular file without following symlinks, enforcing max_bytes."""
-    written = 0
-    with _open_read_nofollow(src_path) as src, _open_write_nofollow(dest_path, 0o644) as dst:
-        while True:
-            chunk = src.read(EXTRACT_CHUNK)
-            if not chunk:
-                break
-            written += len(chunk)
-            if written > max_bytes:
-                dst.close()
-                try:
-                    os.unlink(dest_path)
-                except OSError:
-                    pass
-                raise GogError("archive_too_large", "payload file exceeds safety cap")
-            dst.write(chunk)
+def _detect_inno_setup_exe(archive_path):
+    """Return True if `archive_path` starts with Windows PE `MZ` and carries an Inno Setup signature."""
+    try:
+        with _open_read_nofollow(archive_path) as f:
+            head = f.read(4096)
+            if len(head) < 2 or head[:2] != b"MZ":
+                return False
+            if any(marker in head for marker in _INNO_MARKERS):
+                return True
+            # Scan first 512 KiB and last 64 KiB for Inno Setup markers
+            scan_first = head + f.read(512 * 1024 - len(head))
+            if any(marker in scan_first for marker in _INNO_MARKERS):
+                return True
+            f.seek(0, os.SEEK_END)
+            total = f.tell()
+            if total > 512 * 1024:
+                tail_start = max(0, total - 64 * 1024)
+                f.seek(tail_start)
+                tail = f.read(64 * 1024)
+                if any(marker in tail for marker in _INNO_MARKERS):
+                    return True
+            return False
+    except GogError:
+        raise
+    except OSError:
+        return False
+
+
+def _is_pe_executable(archive_path):
+    try:
+        with _open_read_nofollow(archive_path) as f:
+            return f.read(2) == b"MZ"
+    except GogError:
+        raise
+    except OSError:
+        return False
 
 
 def _check_zip_cd_safe(archive_path, *, max_files=None, max_dir_bytes=None):
-    """Bound ZIP central directory size & entry count before zipfile constructs ZipInfo objects."""
+    """Bound ZIP central directory size & entry count before zipfile constructs ZipInfo objects.
+
+    Supports both plain `.zip` archives and prefixed makeself/MojoSetup `.sh` installers with an
+    appended ZIP archive by validating EOCD offsets and verifying local file header signatures.
+    """
     if max_files is None:
         max_files = MAX_EXTRACT_FILES
     if max_dir_bytes is None:
         max_dir_bytes = MAX_ZIP_DIR_BYTES
     try:
         with _open_read_nofollow(archive_path) as f:
-            head = f.read(4)
-            if head not in (b"PK\x03\x04", b"PK\x05\x06"):
-                raise GogError("bad_archive", "damaged ZIP archive (bad magic)")
+            f.seek(0, os.SEEK_END)
+            file_size = f.tell()
+            f.seek(0)
             try:
                 end = zipfile._EndRecData(f)
             except OSError:
@@ -1115,27 +1264,44 @@ def _check_zip_cd_safe(archive_path, *, max_files=None, max_dir_bytes=None):
             if not end:
                 raise GogError("bad_archive", "damaged ZIP archive (no central directory)")
             size_cd = end[zipfile._ECD_SIZE]
+            offset_cd = end[zipfile._ECD_OFFSET]
+            location = end[zipfile._ECD_LOCATION]
             if size_cd > max_dir_bytes:
                 raise GogError("archive_too_large", "ZIP central directory exceeds safety limit")
+            concat = location - size_cd - offset_cd
             if end[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
-                start = end[zipfile._ECD_OFFSET]
-            else:
-                start = end[zipfile._ECD_LOCATION] - size_cd
-            if start < 0:
+                concat -= zipfile.sizeEndCentDir64 + zipfile.sizeEndCentDir64Locator
+            start = offset_cd + concat
+            if concat < 0 or start < 0 or start + size_cd > file_size:
                 raise GogError("bad_archive", "damaged ZIP archive (invalid central directory offset)")
+            if size_cd == 0:
+                f.seek(location)
+                if f.read(4) != b"PK\x05\x06":
+                    raise GogError("bad_archive", "damaged ZIP archive (bad EOCD magic)")
+                return
             f.seek(start)
             count = 0
             pos = 0
+            first_local_offset = None
             while pos < size_cd:
                 hdr = f.read(46)
                 if len(hdr) < 46 or hdr[:4] != b"PK\x01\x02":
                     raise GogError("bad_archive", "damaged ZIP archive (bad central directory header)")
+                if first_local_offset is None:
+                    first_local_offset = struct.unpack_from("<I", hdr, 42)[0]
                 name_len, extra_len, comment_len = struct.unpack_from("<HHH", hdr, 28)
                 f.seek(name_len + extra_len + comment_len, os.SEEK_CUR)
                 pos += 46 + name_len + extra_len + comment_len
                 count += 1
                 if count > max_files:
                     raise GogError("archive_too_large", f"ZIP archive exceeds {max_files} entries")
+            if first_local_offset is not None and first_local_offset != 0xFFFFFFFF:
+                local_pos = first_local_offset + concat
+                if local_pos < 0 or local_pos + 4 > file_size:
+                    raise GogError("bad_archive", "damaged ZIP archive (invalid local header offset)")
+                f.seek(local_pos)
+                if f.read(4) != b"PK\x03\x04":
+                    raise GogError("bad_archive", "damaged ZIP archive (bad local header magic)")
     except GogError:
         raise
     except OSError as e:
@@ -1193,24 +1359,43 @@ def _assert_no_symlink_ancestors(base_real, target_path):
             raise GogError("unsafe_archive", f"refused symlink in destination: {cur!r}")
 
 
-def _extract_validated_zip(z, validated, dest_dir, *, strip_prefix="", target_subdir="", max_bytes=None):
+def _detect_mojosetup_prefix(file_rels):
+    """Detect GOG Linux MojoSetup archive data prefix (`data/noarch/game/` or `data/noarch/data/`)."""
+    for prefix in ("data/noarch/game/", "data/noarch/data/"):
+        if any(r.lower().startswith(prefix) for r in file_rels):
+            return prefix
+    return ""
+
+
+def _filter_and_map_zip_entries(validated, *, strip_prefix="", only_with_prefix=False, target_subdir=""):
+    """Filter validated ZIP entries and return list of `(info, mapped_rel)` for regular files."""
+    out = []
+    pl = strip_prefix.lower()
+    for info, rel, is_dir in validated:
+        if not rel or is_dir:
+            continue
+        mapped = rel
+        if strip_prefix:
+            if mapped.lower().startswith(pl):
+                mapped = mapped[len(strip_prefix):]
+            elif only_with_prefix:
+                continue
+        if not mapped:
+            continue
+        if target_subdir:
+            mapped = f"{target_subdir}/{mapped}"
+        out.append((info, mapped))
+    return out
+
+
+def _extract_mapped_zip(z, mapped_entries, dest_dir, *, max_bytes=None):
     if max_bytes is None:
         max_bytes = MAX_EXTRACT_BYTES
     base_real = os.path.realpath(dest_dir)
     extracted = []
     written_total = 0
 
-    for info, rel, is_dir in validated:
-        if not rel or is_dir:
-            continue
-        mapped = rel
-        if strip_prefix and mapped.lower().startswith(strip_prefix.lower()):
-            mapped = mapped[len(strip_prefix):]
-        if not mapped:
-            continue
-        if target_subdir:
-            mapped = f"{target_subdir}/{mapped}"
-
+    for info, mapped in mapped_entries:
         dest_path = os.path.abspath(os.path.join(base_real, *mapped.split("/")))
         _assert_no_symlink_ancestors(base_real, dest_path)
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
@@ -1233,6 +1418,202 @@ def _extract_validated_zip(z, validated, dest_dir, *, strip_prefix="", target_su
         extracted.append(mapped)
 
     return extracted
+
+
+def _resolve_innoextract_bin(innoextract_bin=None):
+    if innoextract_bin is not None:
+        cand = str(innoextract_bin).strip()
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+        raise GogError(
+            "innoextract_missing",
+            "innoextract is required to extract Windows GOG Inno Setup installers",
+        )
+    env_bin = os.environ.get("COUCHMIX_INNOEXTRACT_BIN")
+    if env_bin:
+        cand = env_bin.strip()
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+        raise GogError(
+            "innoextract_missing",
+            "COUCHMIX_INNOEXTRACT_BIN does not point to an executable innoextract binary",
+        )
+    if os.path.isfile(INNOEXTRACT_DEFAULT_BIN) and os.access(INNOEXTRACT_DEFAULT_BIN, os.X_OK):
+        return INNOEXTRACT_DEFAULT_BIN
+    found = shutil.which("innoextract")
+    if found and os.access(found, os.X_OK):
+        return found
+    raise GogError(
+        "innoextract_missing",
+        "innoextract is not installed; install innoextract to extract Windows GOG installers",
+    )
+
+
+def _walk_staging_dir_safe(root_dir, *, max_files, max_bytes):
+    """Walk an extracted staging directory without following symlinks; enforce file count and byte caps."""
+    root_real = os.path.realpath(root_dir)
+    files = []  # list of (abs_path, rel_posix, size)
+    total_bytes = 0
+
+    def _scan(cur_dir, rel_prefix):
+        nonlocal total_bytes
+        with os.scandir(cur_dir) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            if entry.is_symlink():
+                raise GogError("unsafe_archive", f"symlink rejected in extracted installer: {entry.name!r}")
+            name = entry.name
+            if not name or name in (".", "..") or "/" in name or "\\" in name or "\0" in name:
+                raise GogError("unsafe_archive", f"unsafe extracted filename: {name!r}")
+            rel = f"{rel_prefix}/{name}" if rel_prefix else name
+            if entry.is_dir(follow_symlinks=False):
+                _scan(entry.path, rel)
+            elif entry.is_file(follow_symlinks=False):
+                st = entry.stat(follow_symlinks=False)
+                if len(files) + 1 > max_files:
+                    raise GogError("archive_too_large", f"extracted installer exceeds {max_files} files")
+                total_bytes += st.st_size
+                if total_bytes > max_bytes:
+                    raise GogError("archive_too_large", "extracted installer exceeds safety byte cap")
+                abs_p = os.path.realpath(entry.path)
+                if os.path.commonpath([root_real, abs_p]) != root_real:
+                    raise GogError("unsafe_archive", f"extracted file escaped staging directory: {rel!r}")
+                files.append((abs_p, rel, st.st_size))
+            else:
+                raise GogError("unsafe_archive", f"special file rejected in extracted installer: {rel!r}")
+
+    _scan(root_real, "")
+    return files
+
+
+def _run_innoextract(archive_path, staging_dir, *, innoextract_bin=None, max_files, max_bytes):
+    """Run `innoextract --silent --output-dir <staging_dir> <archive_path>` and return safe staged file list."""
+    bin_path = _resolve_innoextract_bin(innoextract_bin)
+    cmd = [bin_path, "--silent", "--output-dir", staging_dir, str(archive_path)]
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=INNOEXTRACT_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise GogError("extract_failed", "innoextract timed out extracting Windows GOG installer") from None
+    except OSError as e:
+        raise GogError("extract_failed", redact(f"failed to run innoextract ({e})")) from None
+
+    if proc.returncode != 0:
+        err_msg = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:300]
+        raise GogError("extract_failed", redact(f"innoextract failed: {err_msg}"))
+
+    # GOG Inno Setup installers normally place game content under `<staging>/app/`
+    app_subdir = os.path.join(staging_dir, "app")
+    if not os.path.islink(app_subdir) and os.path.isdir(app_subdir):
+        app_files = _walk_staging_dir_safe(app_subdir, max_files=max_files, max_bytes=max_bytes)
+        if app_files:
+            return app_files
+    all_files = _walk_staging_dir_safe(staging_dir, max_files=max_files, max_bytes=max_bytes)
+    if not all_files:
+        raise GogError("bad_archive", "innoextract produced no game files")
+    return all_files
+
+
+def _copy_staged_files_to_dest(staged_files, dest_dir, *, target_subdir="", max_bytes=None):
+    if max_bytes is None:
+        max_bytes = MAX_EXTRACT_BYTES
+    base_real = os.path.realpath(dest_dir)
+    extracted = []
+    written_total = 0
+
+    for abs_src, rel, _size in staged_files:
+        mapped = f"{target_subdir}/{rel}" if target_subdir else rel
+        dest_path = os.path.abspath(os.path.join(base_real, *mapped.split("/")))
+        _assert_no_symlink_ancestors(base_real, dest_path)
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        _assert_no_symlink_ancestors(base_real, dest_path)
+        with _open_read_nofollow(abs_src) as src, _open_write_nofollow(dest_path, 0o644) as dst:
+            while True:
+                chunk = src.read(EXTRACT_CHUNK)
+                if not chunk:
+                    break
+                written_total += len(chunk)
+                if written_total > max_bytes:
+                    dst.close()
+                    try:
+                        os.unlink(dest_path)
+                    except OSError:
+                        pass
+                    raise GogError("archive_too_large", "extracted bytes exceeded safety cap")
+                dst.write(chunk)
+        extracted.append(mapped)
+
+    return extracted
+
+
+def _pack_dosz_from_zip(z, mapped_entries, dosz_path, *, max_bytes):
+    tmp_dosz = f"{dosz_path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+    members = []
+    total_written = 0
+    try:
+        with _open_write_nofollow(tmp_dosz, 0o644) as tmp_f:
+            with zipfile.ZipFile(tmp_f, "w", compression=zipfile.ZIP_DEFLATED) as out_z:
+                for info, mapped in mapped_entries:
+                    use_zip64 = info.file_size >= (1 << 31) - 1
+                    with z.open(info, "r") as src, out_z.open(mapped, "w", force_zip64=use_zip64) as dst:
+                        while True:
+                            chunk = src.read(EXTRACT_CHUNK)
+                            if not chunk:
+                                break
+                            total_written += len(chunk)
+                            if total_written > max_bytes:
+                                raise GogError(
+                                    "archive_too_large",
+                                    "DOSBox archive uncompressed size exceeded safety cap",
+                                )
+                            dst.write(chunk)
+                    members.append(mapped)
+        os.replace(tmp_dosz, dosz_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_dosz)
+        except OSError:
+            pass
+        raise
+    return members
+
+
+def _pack_dosz_from_staged(staged_files, dosz_path, *, max_bytes):
+    tmp_dosz = f"{dosz_path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+    members = []
+    total_written = 0
+    try:
+        with _open_write_nofollow(tmp_dosz, 0o644) as tmp_f:
+            with zipfile.ZipFile(tmp_f, "w", compression=zipfile.ZIP_DEFLATED) as out_z:
+                for abs_src, rel, size in staged_files:
+                    use_zip64 = size >= (1 << 31) - 1
+                    with _open_read_nofollow(abs_src) as src, out_z.open(rel, "w", force_zip64=use_zip64) as dst:
+                        while True:
+                            chunk = src.read(EXTRACT_CHUNK)
+                            if not chunk:
+                                break
+                            total_written += len(chunk)
+                            if total_written > max_bytes:
+                                raise GogError(
+                                    "archive_too_large",
+                                    "DOSBox archive uncompressed size exceeded safety cap",
+                                )
+                            dst.write(chunk)
+                    members.append(rel)
+        os.replace(tmp_dosz, dosz_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_dosz)
+        except OSError:
+            pass
+        raise
+    return members
 
 
 def _resolve_recipe(recipe):
@@ -1259,12 +1640,20 @@ def extract_gog_recipe_payload(
     *,
     max_bytes=None,
     max_files=None,
+    innoextract_bin=None,
 ):
-    """Safely extract a GOG archive into `dest_payload_dir` according to its native ARM64 recipe.
+    """Safely extract a GOG archive/installer into `dest_payload_dir` according to its native ARM64 recipe.
 
-    - `scummvm`: unpacks data files and writes `<dest_payload_dir>/<slug>.scummvm` with `scummvm_id`.
-    - `dosbox`: validates and stages a clean `<dest_payload_dir>/<slug>.dosz` archive.
-    - `portmaster_bridge`: unpacks game assets and validates with `portmaster.check_byod_assets`.
+    Supported formats:
+      - Plain `.zip` archives (strips `data/noarch/game/` if present).
+      - Linux makeself / MojoSetup `.sh` installers (embedded ZIP, strips `data/noarch/game/`).
+      - Windows Inno Setup `.exe` installers (extracted via `innoextract --silent --output-dir`).
+      - Refuses raw `.exe` binaries without Inno Setup extraction and unrecognized formats.
+
+    Recipe kinds:
+      - `scummvm`: unpacks data files and writes `<dest_payload_dir>/<slug>.scummvm` with `scummvm_id`.
+      - `dosbox`: validates and streams into a clean `<dest_payload_dir>/<slug>.dosz` archive.
+      - `portmaster_bridge`: unpacks game assets and validates with `portmaster.check_byod_assets`.
     """
     if max_bytes is None:
         max_bytes = MAX_EXTRACT_BYTES
@@ -1286,7 +1675,19 @@ def extract_gog_recipe_payload(
 
     os.makedirs(dest_payload_dir, exist_ok=True)
     dest_real = os.path.realpath(dest_payload_dir)
-    is_zip = zipfile.is_zipfile(archive_path)
+
+    is_inno = _detect_inno_setup_exe(archive_path)
+    is_zip = False if is_inno else zipfile.is_zipfile(archive_path)
+    if not is_inno and not is_zip:
+        if _is_pe_executable(archive_path):
+            raise GogError(
+                "unsupported_installer",
+                "Windows executable is not a supported Inno Setup installer or ZIP archive",
+            )
+        raise GogError(
+            "bad_archive",
+            "unrecognized GOG archive/installer format (expected .zip, MojoSetup .sh, or Inno Setup .exe)",
+        )
 
     # ── ScummVM recipe ──
     if kind == "scummvm":
@@ -1295,23 +1696,32 @@ def extract_gog_recipe_payload(
         if not scummvm_id or not re.fullmatch(r"[A-Za-z0-9:_-]{1,64}", scummvm_id):
             raise GogError("bad_recipe", f"invalid scummvm_id: {scummvm_id!r}")
 
-        if is_zip:
+        if is_inno:
+            staging_dir = tempfile.mkdtemp(prefix="cm-gog-inno-")
+            try:
+                staged_files = _run_innoextract(
+                    archive_path,
+                    staging_dir,
+                    innoextract_bin=innoextract_bin,
+                    max_files=max_files,
+                    max_bytes=max_bytes,
+                )
+                files = _copy_staged_files_to_dest(staged_files, dest_payload_dir, max_bytes=max_bytes)
+            finally:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+        else:
             z, validated = _inspect_zip_safe(archive_path, max_bytes=max_bytes, max_files=max_files)
             try:
-                files = _extract_validated_zip(z, validated, dest_payload_dir, max_bytes=max_bytes)
+                file_rels = [rel for (_info, rel, is_dir) in validated if rel and not is_dir]
+                mojo_prefix = _detect_mojosetup_prefix(file_rels)
+                mapped = _filter_and_map_zip_entries(
+                    validated,
+                    strip_prefix=mojo_prefix,
+                    only_with_prefix=bool(mojo_prefix),
+                )
+                files = _extract_mapped_zip(z, mapped, dest_payload_dir, max_bytes=max_bytes)
             finally:
                 z.close()
-        else:
-            file_size = os.path.getsize(archive_path)
-            if file_size > max_bytes:
-                raise GogError("archive_too_large", "payload file exceeds safety cap")
-            base_name = os.path.basename(str(archive_path))
-            if not base_name or base_name in (".", "..") or "/" in base_name or "\\" in base_name:
-                raise GogError("unsafe_archive", f"unsafe source filename: {base_name!r}")
-            dest_path = os.path.abspath(os.path.join(dest_real, base_name))
-            _assert_no_symlink_ancestors(dest_real, dest_path)
-            _copy_file_nofollow(archive_path, dest_path, max_bytes)
-            files = [base_name]
 
         marker_name = f"{slug}.scummvm"
         marker_path = os.path.abspath(os.path.join(dest_real, marker_name))
@@ -1333,64 +1743,33 @@ def extract_gog_recipe_payload(
         dosz_name = f"{slug}.dosz"
         dosz_path = os.path.abspath(os.path.join(dest_real, dosz_name))
         _assert_no_symlink_ancestors(dest_real, dosz_path)
-        tmp_dosz = f"{dosz_path}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
 
-        members = []
-        total_written = 0
-        try:
-            if is_zip:
-                z, validated = _inspect_zip_safe(archive_path, max_bytes=max_bytes, max_files=max_files)
-                try:
-                    with _open_write_nofollow(tmp_dosz, 0o644) as tmp_f:
-                        with zipfile.ZipFile(tmp_f, "w", compression=zipfile.ZIP_DEFLATED) as out_z:
-                            for info, rel, is_dir in validated:
-                                if not rel or is_dir:
-                                    continue
-                                use_zip64 = info.file_size >= (1 << 31) - 1
-                                with z.open(info, "r") as src, out_z.open(rel, "w", force_zip64=use_zip64) as dst:
-                                    while True:
-                                        chunk = src.read(EXTRACT_CHUNK)
-                                        if not chunk:
-                                            break
-                                        total_written += len(chunk)
-                                        if total_written > max_bytes:
-                                            raise GogError(
-                                                "archive_too_large",
-                                                "DOSBox archive uncompressed size exceeded safety cap",
-                                            )
-                                        dst.write(chunk)
-                                members.append(rel)
-                finally:
-                    z.close()
-            else:
-                file_size = os.path.getsize(archive_path)
-                if file_size > max_bytes:
-                    raise GogError("archive_too_large", "DOSBox payload exceeds safety cap")
-                base_name = os.path.basename(str(archive_path))
-                if not base_name or base_name in (".", ".."):
-                    raise GogError("unsafe_archive", f"unsafe source filename: {base_name!r}")
-                use_zip64 = file_size >= (1 << 31) - 1
-                with _open_write_nofollow(tmp_dosz, 0o644) as tmp_f:
-                    with zipfile.ZipFile(tmp_f, "w", compression=zipfile.ZIP_DEFLATED) as out_z:
-                        with _open_read_nofollow(archive_path) as src, out_z.open(
-                            base_name, "w", force_zip64=use_zip64
-                        ) as dst:
-                            while True:
-                                chunk = src.read(EXTRACT_CHUNK)
-                                if not chunk:
-                                    break
-                                total_written += len(chunk)
-                                if total_written > max_bytes:
-                                    raise GogError("archive_too_large", "DOSBox payload exceeds safety cap")
-                                dst.write(chunk)
-                members.append(base_name)
-            os.replace(tmp_dosz, dosz_path)
-        except BaseException:
+        if is_inno:
+            staging_dir = tempfile.mkdtemp(prefix="cm-gog-inno-")
             try:
-                os.unlink(tmp_dosz)
-            except OSError:
-                pass
-            raise
+                staged_files = _run_innoextract(
+                    archive_path,
+                    staging_dir,
+                    innoextract_bin=innoextract_bin,
+                    max_files=max_files,
+                    max_bytes=max_bytes,
+                )
+                members = _pack_dosz_from_staged(staged_files, dosz_path, max_bytes=max_bytes)
+            finally:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+        else:
+            z, validated = _inspect_zip_safe(archive_path, max_bytes=max_bytes, max_files=max_files)
+            try:
+                file_rels = [rel for (_info, rel, is_dir) in validated if rel and not is_dir]
+                mojo_prefix = _detect_mojosetup_prefix(file_rels)
+                mapped = _filter_and_map_zip_entries(
+                    validated,
+                    strip_prefix=mojo_prefix,
+                    only_with_prefix=bool(mojo_prefix),
+                )
+                members = _pack_dosz_from_zip(z, mapped, dosz_path, max_bytes=max_bytes)
+            finally:
+                z.close()
 
         return {
             "ok": True,
@@ -1409,43 +1788,50 @@ def extract_gog_recipe_payload(
     if not asset_prefix and required_files and "/" in required_files[0]:
         asset_prefix = required_files[0].split("/", 1)[0]
 
-    if is_zip:
-        z, validated = _inspect_zip_safe(archive_path, max_bytes=max_bytes, max_files=max_files)
+    if is_inno:
+        staging_dir = tempfile.mkdtemp(prefix="cm-gog-inno-")
         try:
-            file_rels = [rel for (_info, rel, is_dir) in validated if rel and not is_dir]
-            strip_prefix = ""
+            staged_files = _run_innoextract(
+                archive_path,
+                staging_dir,
+                innoextract_bin=innoextract_bin,
+                max_files=max_files,
+                max_bytes=max_bytes,
+            )
+            file_rels = [rel for (_abs, rel, _sz) in staged_files]
             target_subdir = ""
-            if asset_prefix:
-                has_prefix = any(r.lower().startswith(f"{asset_prefix.lower()}/") for r in file_rels)
-                if not has_prefix:
-                    # Common GOG Linux installer archive wrapper: data/noarch/game/...
-                    if file_rels and all(r.lower().startswith("data/noarch/game/") for r in file_rels):
-                        strip_prefix = "data/noarch/game/"
-                    target_subdir = asset_prefix
-            bridged_files = _extract_validated_zip(
-                z,
-                validated,
+            if asset_prefix and not any(r.lower().startswith(f"{asset_prefix.lower()}/") for r in file_rels):
+                target_subdir = asset_prefix
+            bridged_files = _copy_staged_files_to_dest(
+                staged_files,
                 dest_payload_dir,
-                strip_prefix=strip_prefix,
                 target_subdir=target_subdir,
                 max_bytes=max_bytes,
             )
         finally:
-            z.close()
+            shutil.rmtree(staging_dir, ignore_errors=True)
     else:
-        file_size = os.path.getsize(archive_path)
-        if file_size > max_bytes:
-            raise GogError("archive_too_large", "asset file exceeds safety cap")
-        base_name = os.path.basename(str(archive_path))
-        if not base_name or base_name in (".", "..") or "/" in base_name or "\\" in base_name:
-            raise GogError("unsafe_archive", f"unsafe source filename: {base_name!r}")
-        rel_dest = f"{asset_prefix}/{base_name}" if asset_prefix else base_name
-        dest_path = os.path.abspath(os.path.join(dest_real, *rel_dest.split("/")))
-        _assert_no_symlink_ancestors(dest_real, dest_path)
-        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-        _assert_no_symlink_ancestors(dest_real, dest_path)
-        _copy_file_nofollow(archive_path, dest_path, max_bytes)
-        bridged_files = [rel_dest]
+        z, validated = _inspect_zip_safe(archive_path, max_bytes=max_bytes, max_files=max_files)
+        try:
+            file_rels = [rel for (_info, rel, is_dir) in validated if rel and not is_dir]
+            mojo_prefix = _detect_mojosetup_prefix(file_rels)
+            effective_rels = [
+                r[len(mojo_prefix):]
+                for r in file_rels
+                if not mojo_prefix or r.lower().startswith(mojo_prefix)
+            ]
+            target_subdir = ""
+            if asset_prefix and not any(r.lower().startswith(f"{asset_prefix.lower()}/") for r in effective_rels):
+                target_subdir = asset_prefix
+            mapped = _filter_and_map_zip_entries(
+                validated,
+                strip_prefix=mojo_prefix,
+                only_with_prefix=bool(mojo_prefix),
+                target_subdir=target_subdir,
+            )
+            bridged_files = _extract_mapped_zip(z, mapped, dest_payload_dir, max_bytes=max_bytes)
+        finally:
+            z.close()
 
     check = portmaster.check_byod_assets(dest_payload_dir, required_files)
     return {
