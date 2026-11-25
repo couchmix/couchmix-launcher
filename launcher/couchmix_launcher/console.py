@@ -2982,8 +2982,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def open_padtest(self, key):
         """From a pad's row in Settings' Controllers: its buttons, sticks
-        and triggers, live (couchmix-input's test_pad stream). B leaves,
-        and only B; A also rumbles it."""
+        and triggers, live (couchmix-input's test_pad stream). None of its
+        presses act: B leaves only when held (press_padtest), and its
+        triggers drive its motors in couchmix-input."""
         p = self.pad_by_key(key)
         if not p:
             return

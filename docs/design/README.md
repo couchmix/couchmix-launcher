@@ -27,10 +27,13 @@ for dark.
 `shots/` has the screenshot comparison references at 1920x1080 in both
 modes. The Home, Library, Suspended, Options, Settings and Pairing references use
 the current Qt UI with the design library, a fixed clock, and the Midday
-or Late night room (`shots/itch/` holds the eight 1920x1080 itch.io auth,
-browse, game-page and purchase captures from
-[MILESTONE_022.md](../MILESTONE_022.md), generated via
-`launcher/tests/test_itch_screens.py`). The HTML files preserve the original milestone 014 layouts.
+or Late night room. The HTML files preserve the original milestone 014 layouts.
+
+`shots/itch/` holds eight 1920x1080 captures of the itch.io auth, browse,
+game-page and purchase screens from [MILESTONE_022.md](../MILESTONE_022.md),
+saved by `launcher/tests/test_itch_screens.py` with `COUCHMIX_SCREENS` set.
+No test compares against them.
 
 `launcher/sim/compare.py` writes `compare/` (the launcher beside them, from
-the Docker sim). It is generated and not committed.
+the Docker sim, with a README of how much each differs). It is generated and
+not committed.

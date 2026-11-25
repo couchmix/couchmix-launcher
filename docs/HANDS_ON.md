@@ -55,9 +55,10 @@ with your own password), and the setup is undone at its step 3.
      nothing; on a pad with analogue triggers it follows the pull. Does
      ZL light ZL on screen (not ZR)?
    - No Rumble button any more.
-4. **Edit profile's hints.** Avatar > Edit profile, down to Delete
-   profile: the hints say "A Delete profile" (and "X Delete" for a
-   letter). B leaves.
+4. **Edit profile.** Up to the top bar, over to the avatar (Profile), A,
+   then Edit profile in the left column: Name, Avatar and Delete profile,
+   one under the other (Delete profile only with two profiles or more and
+   no game suspended). A on Delete profile asks first, on Cancel. B leaves.
 5. **The Network screen.** Settings > Network: Azule, Connected, its
    signal; under it Azule-guest and whatever else is around, strongest
    first, a lock on the secured ones.
@@ -113,25 +114,28 @@ From the sofa, with the 8BitDo. The console has one profile, Player 1
 or delete it, as you like.
 
 1. **One profile looks as before.** Home is as it was, but the avatar is the
-   illustration for Player 1. Up, then A on it: the menu has Player 1 (ticked), Add
-   profile and Edit profile. B closes it.
-2. **Make a second profile.** Add profile: type a name with the pad (Y is
-   Shift; a name starts with a capital by itself), go up to Choose avatar
-   and pick one, then Done (or + on the pad). It switches to the new
-   profile at once: home is in the library's order, nothing played.
+   illustration for Player 1. Up to the top bar, over to the avatar, A: the
+   Profile page has Player 1 (ticked) and a + for Add profile, and Edit
+   profile, Linked accounts and Change profile in the left column. B goes
+   back to the top bar.
+2. **Make a second profile.** The + on the Profile page opens Add
+   profile: type a name with the pad (Y is Shift; a name starts with a
+   capital by itself), go up to Choose avatar and pick one, then Done
+   (or + on the pad). It switches to the new profile at once: home is in
+   the library's order, nothing played.
 3. **Play the same game as both.** As the new profile, start Planetoid,
-   play a little, Home, Close game. Avatar, choose Player 1: Planetoid
-   carries on from your old save, and Game info's playtime is your old
-   one. Back as the new profile, it starts from its own save.
-4. **Switch with a game suspended.** Start a game, Home, then choose the
-   other profile in the menu: "Close Planetoid and switch to ...?" asks
-   first. Cancel keeps the game.
+   play a little, Home, Close game. On the Profile page, A on Player 1:
+   Planetoid carries on from your old save, and Game info's playtime is
+   your old one. Back as the new profile, it starts from its own save.
+4. **Switch with a game suspended.** Start a game, Home, then A on the
+   other profile on the Profile page: "Close Planetoid and switch to
+   ...?" asks first. Cancel keeps the game.
 5. **Who's playing.** Restart the console (Settings > Power): with two
    profiles, "Who's playing?" comes up, the last one focused, and one A
    carries on. It also comes up when the screen wakes from off.
-6. **Edit and delete.** Edit profile: change the name or avatar. Delete
-   profile is the row under Avatar and asks "Delete X and X's saves?",
-   starting on Cancel.
+6. **Edit and delete.** Edit profile in the left column: change the name
+   or avatar. Delete profile is the row under Avatar and asks "Delete X
+   and X's saves?", starting on Cancel.
 
 ## Milestone 016: dim and wake, and the test screen (about 10 minutes)
 
@@ -156,8 +160,9 @@ after 1 minute, dimming at 20 s) and put it back to 15 minutes after.
 5. **The test screen.** Settings > Controllers, A on the 8BitDo: Test and
    Forget; A on Test. Press every button, both sticks (and click them),
    both triggers: each lights where it is on the pad (Nintendo labels: A
-   is the right button). Home and + do nothing. A is also Rumble: does it
-   buzz? B leaves.
+   is the right button). Home and + do nothing. Tapping B lights it too;
+   holding it for 2 s leaves (milestone 018's item 3 has the B hold and
+   the triggers' rumble).
 6. **Cancel a slow start.** I put the bench's slow cart in the dev carts;
    A on it, then B on "Starting...": back on home, no message.
 
@@ -239,8 +244,9 @@ logs.
 9. **Typing a URL:** time how long it takes to type
    `https://raw.githubusercontent.com/example/couchmix-carts/v0.31.0/fixtures/savecart.cmx`
    (the length of a real one; it needn't be there)
-   on the on-screen keyboard with the pad, using the shortcut keys. This
-   decides whether the MVP needs a phone or QR-code way to add games.
+   on the on-screen keyboard with the pad, using the shortcut keys. LAN
+   Drop (milestone 024) adds games from a phone by QR code now, so this
+   only says how usable the keyboard is.
 
 If there's time:
 - **2. A second pad from Controllers:** Settings > Controllers > **Pair
@@ -252,6 +258,10 @@ If there's time:
 - **8 after a while:** pair the 8BitDo once the screen has been open more
   than 2 minutes with no pad (the slow bursts, 1.5 s once a minute), and
   tell me how long it took.
+- **16. Text from the sofa:** read Home, Library and Settings from where
+  you sit, including the library's status badges (21 px) and a pad's
+  battery line on Controllers (26 px). Tell me anything you have to lean
+  in for.
 
 ## Done already
 
