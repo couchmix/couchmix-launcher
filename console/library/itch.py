@@ -2,9 +2,8 @@
 
 Implements Milestone 022 (docs/MILESTONE_022.md):
   - Pure Python standard library only (no butlerd, no scraping).
-  - Supports OAuth 2.0 Device Authorization Grant (urn:itchio:poll for QR login),
-    Authorization Code + PKCE loopback (http://127.0.0.1:8765/callback), and
-    direct API key linking (developer/test mode).
+  - Supports OAuth 2.0 Device Authorization Grant (urn:itchio:poll for QR login)
+    and direct API key linking (developer/test mode).
   - Per-profile token storage at <accounts_root>/<profile_id>/itch.json with
     0600 permissions, strictly outside saves/ and never logged.
   - Strict ToS guardrails: own client_id, per-user tokens, API-only access,
@@ -16,7 +15,6 @@ import base64
 from collections import Counter
 import hashlib
 import http.client
-import http.server
 import io
 import json
 import os
@@ -36,7 +34,6 @@ from runner import manifest as mf
 API_BASE_DEFAULT = "https://api.itch.io"
 WEB_BASE_DEFAULT = "https://itch.io"
 USER_AGENT = "Couchmix-console/0.4 (+itch)"
-DEFAULT_REDIRECT_URI = "http://127.0.0.1:8765/callback"
 DEVICE_REDIRECT_URI = "urn:itchio:poll"
 DEFAULT_SCOPES = (
     "profile:me",
@@ -765,12 +762,11 @@ class MetadataCache:
 class ItchClient:
     """Standard-library itch.io API + OAuth client."""
 
-    def __init__(self, *, api_base=None, web_base=None, client_id=None, redirect_uri=None,
+    def __init__(self, *, api_base=None, web_base=None, client_id=None,
                  allow_private=False, cache_path=None, timeout=15.0):
         self.api_base = (api_base or os.environ.get("COUCHMIX_ITCH_API_BASE") or API_BASE_DEFAULT).rstrip("/")
         self.web_base = (web_base or os.environ.get("COUCHMIX_ITCH_WEB_BASE") or WEB_BASE_DEFAULT).rstrip("/")
         self.client_id = client_id or os.environ.get("COUCHMIX_ITCH_CLIENT_ID") or os.environ.get("ITCH_CLIENT_ID") or ""
-        self.redirect_uri = redirect_uri or os.environ.get("COUCHMIX_ITCH_REDIRECT_URI") or DEFAULT_REDIRECT_URI
         self.allow_private = bool(allow_private)
         self.timeout = float(timeout)
         self.cache = MetadataCache(cache_path)
@@ -904,31 +900,6 @@ class ItchClient:
         if not isinstance(body, dict) or not body.get("access_token"):
             raise ItchError("oauth_error", "itch.io didn't return an access token")
         return body
-
-    def pkce_authorize_url(self, *, client_id=None, redirect_uri=None, scopes=DEFAULT_SCOPES):
-        cid = client_id or self.client_id
-        ruri = redirect_uri or self.redirect_uri
-        if not cid:
-            raise ItchError("missing_client_id", "no itch.io OAuth client_id is configured")
-        verifier, challenge = make_pkce()
-        state = secrets.token_urlsafe(16)
-        qs = urllib.parse.urlencode({
-            "client_id": cid,
-            "scope": " ".join(scopes),
-            "response_type": "code",
-            "redirect_uri": ruri,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "state": state,
-        })
-        return {
-            "client_id": cid,
-            "redirect_uri": ruri,
-            "code_verifier": verifier,
-            "state": state,
-            "auth_url": f"{self.web_base}/user/oauth?{qs}",
-            "scopes": list(scopes),
-        }
 
     # ── Profile, collections, owned keys, uploads ──
     def get_profile(self, token):
@@ -1289,10 +1260,10 @@ def summarize_game(game, *, owned_key_id=None, best_upload=None, uploads=None, i
     }
 
 
-# ─── background OAuth controller (Device Grant + PKCE loopback) ──────────
+# ─── background OAuth controller (Device Grant) ───────────────────────────
 
 class AuthManager:
-    """Manages one active OAuth login session at a time (Device Grant or PKCE)."""
+    """Manages one active OAuth Device Grant login session at a time."""
 
     def __init__(self, client, store, on_event=None):
         self.client = client
@@ -1305,30 +1276,13 @@ class AuthManager:
         self._pending_profile = None
         self._invalidated_before = {}  # profile_id -> min valid gen
 
-    @staticmethod
-    def _shutdown_server_async(srv):
-        if srv is None:
-            return
-        def _close():
-            try:
-                srv.shutdown()
-            except OSError:
-                pass
-            try:
-                srv.server_close()
-            except OSError:
-                pass
-        threading.Thread(target=_close, daemon=True, name="itch-pkce-shutdown").start()
-
     def _reserve_start(self, profile_id):
         """Atomically cancel any previous login and reserve a generation BEFORE
         performing blocking network or socket bind calls."""
-        prev_srv = None
         prev_profile = None
         with self._lock:
             if self._active is not None:
                 self._active["stop"].set()
-                prev_srv = self._active.get("server")
                 prev_profile = self._active["profile"]
                 self._active["public"]["state"] = "cancelled"
                 self._active = None
@@ -1336,7 +1290,6 @@ class AuthManager:
             my_gen = self._gen
             self._pending_gen = my_gen
             self._pending_profile = profile_id
-        self._shutdown_server_async(prev_srv)
         if prev_profile is not None:
             self.on_event({"event": "itch_auth", "state": "cancelled", "profile": prev_profile})
         return my_gen
@@ -1344,7 +1297,6 @@ class AuthManager:
     def invalidate_profile(self, profile_id):
         """Invalidate any in-flight or active OAuth/API-key link for profile_id
         (used on sign-out and profile deletion)."""
-        srv = None
         was_active = False
         with self._lock:
             self._gen += 1
@@ -1355,11 +1307,9 @@ class AuthManager:
                 was_active = True
             if self._active is not None and self._active["profile"] == profile_id:
                 self._active["stop"].set()
-                srv = self._active.get("server")
                 self._active["public"]["state"] = "cancelled"
                 self._active = None
                 was_active = True
-        self._shutdown_server_async(srv)
         return was_active
 
     def _is_active(self, entry):
@@ -1410,7 +1360,6 @@ class AuthManager:
             return {"state": "idle"}
 
     def cancel(self):
-        srv = None
         prof = None
         with self._lock:
             a = self._active
@@ -1423,10 +1372,8 @@ class AuthManager:
             self._pending_profile = None
             if a is not None:
                 a["stop"].set()
-                srv = a.get("server")
                 a["public"]["state"] = "cancelled"
                 self._active = None
-        self._shutdown_server_async(srv)
         self.on_event({"event": "itch_auth", "state": "cancelled", "profile": prof})
         return {"ok": True, "cancelled": True}
 
@@ -1542,131 +1489,6 @@ class AuthManager:
                 return
         except Exception as e:  # noqa: BLE001
             self._finish(entry, "error", detail=f"Sign-in failed unexpectedly ({e}).")
-
-    def start_pkce(self, profile_id, *, client_id=None, redirect_uri=None, timeout=300):
-        my_gen = self._reserve_start(profile_id)
-        try:
-            sess = self.client.pkce_authorize_url(client_id=client_id, redirect_uri=redirect_uri)
-        except Exception:
-            with self._lock:
-                if self._pending_gen == my_gen:
-                    self._pending_gen = None
-                    self._pending_profile = None
-            raise
-        parsed = urllib.parse.urlsplit(sess["redirect_uri"])
-        host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or 8765
-        expected_path = parsed.path or "/callback"
-        stop = threading.Event()
-        got = {"code": None, "state": None, "error": None}
-        done = threading.Event()
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            timeout = 5.0
-
-            def setup(self):
-                self.request.settimeout(self.timeout)
-                super().setup()
-
-            def do_GET(self):
-                u = urllib.parse.urlsplit(self.path)
-                if u.path != expected_path:
-                    self.send_response(404)
-                    self.end_headers()
-                    return
-                qs = urllib.parse.parse_qs(u.query)
-                got["code"] = (qs.get("code") or [None])[0]
-                got["state"] = (qs.get("state") or [None])[0]
-                got["error"] = (qs.get("error") or [None])[0]
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.end_headers()
-                msg = "Couchmix linked! You can close this tab." if got["code"] else "Couchmix sign-in cancelled."
-                self.wfile.write(f"<h1>{msg}</h1>".encode("utf-8"))
-                done.set()
-
-            def log_message(self, fmt, *args):
-                pass
-
-        try:
-            server = http.server.HTTPServer((host, port), Handler)
-            server.timeout = 1.0
-        except OSError as e:
-            with self._lock:
-                if self._pending_gen == my_gen:
-                    self._pending_gen = None
-                    self._pending_profile = None
-            raise ItchError("pkce_bind_failed", f"couldn't listen on {host}:{port} ({e})") from None
-
-        expires_at = time.time() + timeout
-        pub = {
-            "state": "pending",
-            "method": "pkce",
-            "profile": profile_id,
-            "user_code": "",
-            "verification_uri": sess["auth_url"],
-            "verification_uri_complete": sess["auth_url"],
-            "redirect_uri": sess["redirect_uri"],
-            "expires_at": expires_at,
-        }
-        with self._lock:
-            if self._pending_gen != my_gen or my_gen <= self._invalidated_before.get(profile_id, 0):
-                cancelled = True
-            else:
-                cancelled = False
-                entry = {"gen": my_gen, "profile": profile_id, "stop": stop, "public": pub, "session": sess, "server": server}
-                self._active = entry
-        if cancelled:
-            try:
-                server.server_close()
-            except OSError:
-                pass
-            raise ItchError("cancelled", "Sign-in was cancelled.")
-        self.on_event({"event": "itch_auth", **pub})
-
-        def serve():
-            t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
-            t.start()
-            try:
-                try:
-                    while not stop.is_set() and not done.is_set():
-                        if time.time() >= expires_at:
-                            self._finish(entry, "expired", detail="Sign-in timed out.")
-                            return
-                        done.wait(0.2)
-                finally:
-                    try:
-                        server.shutdown()
-                    except OSError:
-                        pass
-                    try:
-                        server.server_close()
-                    except OSError:
-                        pass
-                if stop.is_set() or not self._is_active(entry):
-                    return
-                if got["error"] or not got["code"] or got["state"] != sess["state"]:
-                    self._finish(entry, "denied", detail=got["error"] or "Sign-in was cancelled.")
-                    return
-                try:
-                    tok = self.client.exchange_code(
-                        client_id=sess["client_id"],
-                        code=got["code"],
-                        redirect_uri=sess["redirect_uri"],
-                        code_verifier=sess["code_verifier"],
-                    )
-                    if not self._is_active(entry):
-                        return
-                    access_token = tok["access_token"]
-                    user = self.client.get_profile(access_token)
-                    self._save_and_authorize(entry, access_token, user, sess["scopes"], "pkce")
-                except ItchError as e:
-                    self._finish(entry, "error", detail=e.detail)
-            except Exception as e:  # noqa: BLE001
-                self._finish(entry, "error", detail=f"Sign-in failed unexpectedly ({e}).")
-
-        threading.Thread(target=serve, daemon=True, name="itch-pkce-wait").start()
-        return dict(pub)
 
     def _finish(self, entry, state, **extra):
         with self._lock:

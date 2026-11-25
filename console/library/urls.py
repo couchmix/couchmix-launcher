@@ -200,11 +200,6 @@ def is_itch_uri(value):
     return isinstance(value, str) and _ITCH_URI.fullmatch(value) is not None
 
 
-def itch_game_id(value):
-    m = _ITCH_URI.fullmatch(value) if isinstance(value, str) else None
-    return int(m.group(1)) if m else None
-
-
 _MOONLIGHT_UUID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _MOONLIGHT_URI = re.compile(r"^moonlight://([a-z0-9][a-z0-9._-]{0,127})/([1-9][0-9]*)$")
 

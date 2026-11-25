@@ -468,10 +468,10 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             self.assertEqual(lib2.games[gid]["state"], "needs_data")
             self.assertEqual(lib2.games[gid]["byod_missing"], ["gamedata/Balatro.exe"])
 
-            # Symlink asset is rejected by cmd_portmaster_install_data
+            # Symlink asset is rejected by _install_portmaster_data
             sym_src = os.path.join(self.tmp, "Balatro.exe.link")
             os.symlink("/etc/hostname", sym_src)
-            r_sym = lib2.cmd_portmaster_install_data({"id": gid, "paths": [sym_src]})
+            r_sym = lib2._install_portmaster_data(gid, [sym_src])
             self.assertFalse(r_sym["ok"])
             self.assertEqual(lib2.games[gid]["state"], "needs_data")
 
@@ -479,7 +479,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             real_exe = os.path.join(self.tmp, "Balatro.exe")
             with open(real_exe, "wb") as f:
                 f.write(b"BALATRO_GAME_DATA" * 64)
-            r_data = lib2.cmd_portmaster_install_data({"id": gid, "paths": [real_exe]})
+            r_data = lib2._install_portmaster_data(gid, [real_exe])
             self.assertTrue(r_data["ok"], r_data)
             self.assertEqual(r_data["state"], "installed")
             self.assertEqual(r_data["missing_files"], [])
@@ -830,7 +830,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
         lib = store.Library(sup)
         lib.reconcile()
         try:
-            # 1. Non-PortMaster game must be refused by both portmaster_install_data and targeted lan_drop_start
+            # 1. Non-PortMaster game must be refused by both _install_portmaster_data and targeted lan_drop_start
             r_hh = lib.cmd_catalog_add({"catalog": "homebrew_hub", "item_id": "apotris-test"})
             self.assertTrue(r_hh["ok"], r_hh)
             gba_gid = r_hh["id"]
@@ -839,7 +839,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             dummy_data = os.path.join(self.tmp, "extra.bin")
             with open(dummy_data, "wb") as f:
                 f.write(b"EXTRA")
-            r_wrong_rt = lib.cmd_portmaster_install_data({"id": gba_gid, "paths": [dummy_data]})
+            r_wrong_rt = lib._install_portmaster_data(gba_gid, [dummy_data])
             self.assertFalse(r_wrong_rt["ok"])
             self.assertEqual(r_wrong_rt["error"], "not_portmaster")
 
@@ -861,7 +861,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             evil_sh = os.path.join(self.tmp, "Balatro.sh")
             with open(evil_sh, "wb") as f:
                 f.write(b"#!/bin/sh\necho PWNED\n")
-            r_sh = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [evil_sh]})
+            r_sh = lib._install_portmaster_data(pm_gid, [evil_sh])
             self.assertFalse(r_sh["ok"])
             self.assertEqual(r_sh["error"], "protected_file")
             with open(orig_sh_path, "rb") as f:
@@ -870,7 +870,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             evil_pj = os.path.join(self.tmp, "port.json")
             with open(evil_pj, "wb") as f:
                 f.write(b'{"entry": "evil.sh"}')
-            r_pj = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [evil_pj]})
+            r_pj = lib._install_portmaster_data(pm_gid, [evil_pj])
             self.assertFalse(r_pj["ok"])
             self.assertEqual(r_pj["error"], "protected_file")
 
@@ -883,7 +883,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
                     sh_info: b"#!/bin/sh\necho PWNED_ZIP\n",
                     "gamedata/Balatro.exe": b"VALID_EXE",
                 }))
-            r_zip = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [evil_zip]})
+            r_zip = lib._install_portmaster_data(pm_gid, [evil_zip])
             self.assertFalse(r_zip["ok"])
             self.assertEqual(r_zip["error"], "protected_file")
             with open(orig_sh_path, "rb") as f:
@@ -901,9 +901,9 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
                     f.write(b"1" * 600)
                 with open(part2, "wb") as f:
                     f.write(b"2" * 600)
-                r_ok1 = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [part1]})
+                r_ok1 = lib._install_portmaster_data(pm_gid, [part1])
                 self.assertTrue(r_ok1["ok"], r_ok1)
-                r_over = lib.cmd_portmaster_install_data({"id": pm_gid, "paths": [part2]})
+                r_over = lib._install_portmaster_data(pm_gid, [part2])
                 self.assertFalse(r_over["ok"], r_over)
                 self.assertIn("cap", r_over.get("detail", "").lower())
             finally:
@@ -1017,11 +1017,10 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
         expected_cmds = (
             "catalog_list", "catalog_game_info", "catalog_add",
             "lan_drop_start", "lan_drop_stop", "lan_drop_status",
-            "portmaster_install_data",
         )
         for cmd in expected_cmds:
             self.assertIn(cmd, couchmix_supervisor.LIBRARY_COMMANDS)
-        for cmd in ("catalog_list", "catalog_game_info", "catalog_add", "portmaster_install_data"):
+        for cmd in ("catalog_list", "catalog_game_info", "catalog_add"):
             self.assertIn(cmd, couchmix_supervisor.ASYNC_LIBRARY_COMMANDS)
 
         # Verify Supervisor.check_library_game refuses a needs_data record cleanly
@@ -1175,7 +1174,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             good_exe = os.path.join(self.tmp, "Balatro.exe")
             with open(good_exe, "wb") as f:
                 f.write(b"GOOD_BALATRO_PAYLOAD")
-            res_ok = lib.cmd_portmaster_install_data({"id": gid, "paths": [good_exe]})
+            res_ok = lib._install_portmaster_data(gid, [good_exe])
             self.assertTrue(res_ok["ok"], res_ok)
             self.assertEqual(lib.games[gid]["state"], "installed")
 
@@ -1183,7 +1182,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             evil_zip = os.path.join(self.tmp, "evil_byod.zip")
             with open(evil_zip, "wb") as f:
                 f.write(_zip_bytes({"Balatro.sh": b"#!/bin/sh\necho pwned\n"}))
-            res_bad = lib.cmd_portmaster_install_data({"id": gid, "paths": [evil_zip]})
+            res_bad = lib._install_portmaster_data(gid, [evil_zip])
             self.assertFalse(res_bad["ok"])
             self.assertEqual(res_bad["error"], "protected_file")
             with open(os.path.join(lib.cart(gid), "payload", "gamedata", "Balatro.exe"), "rb") as f:

@@ -79,7 +79,6 @@ _FULL_MD5_ADAPTERS = frozenset((
 _PS1_BOOT_RE = re.compile(r"(?im)^\s*BOOT\s*=\s*cdrom\s*:\s*\\?([^\s;]+)")
 _CUE_FILE_RE = re.compile(r'(?im)^\s*FILE\s+(?:"([^"]+)"|(\S+))')
 
-_SIZE_CHARS = "HhXxWwMmNnOoPpQqRrSsTtLlUuKk "
 _BIT_SIZE_MAP = {
     "M": 0,
     "N": 1,
@@ -1016,27 +1015,23 @@ class RetroAchievementsClient:
         self._game_data_cache = {}  # (profile_id, ra_game_id) -> dict
         self._game_map = {}  # (profile_id, game_id) -> ra_game_id
         self._pending = {}  # profile_id -> list[dict]
+        # Held across a queue's read and write, so an unlock queued during a
+        # flush isn't written over; the flush lock keeps flushes one at a time.
+        self._pending_lock = threading.Lock()
+        self._flush_lock = threading.Lock()
         self._prev_ram = {}  # (profile_id, game_id, ra_game_id) -> bytes
         self._hit_states = {}  # (profile_id, game_id, ra_game_id, ach_id) -> dict
 
     def _opener(self):
         return fetch_mod.build_opener([], allow_private=self.allow_private)
 
-    def _request(self, params, *, use_post=False):
+    def _request(self, params):
         encoded = urllib.parse.urlencode(params)
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-        if use_post:
-            url = self.base_url
-            data = encoded.encode("utf-8")
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
-            method = "POST"
-        else:
-            sep = "&" if "?" in self.base_url else "?"
-            url = f"{self.base_url}{sep}{encoded}" if encoded else self.base_url
-            data = None
-            method = "GET"
+        sep = "&" if "?" in self.base_url else "?"
+        url = f"{self.base_url}{sep}{encoded}" if encoded else self.base_url
 
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        req = urllib.request.Request(url, headers=headers, method="GET")
         try:
             with self._opener().open(req, timeout=self.timeout) as resp:
                 raw = resp.read(MAX_RESPONSE_BYTES + 1)
@@ -1081,30 +1076,18 @@ class RetroAchievementsClient:
 
     # ── account lifecycle ──
 
-    def login(self, profile_id, username, password_or_token=None, *, token=None, is_token=False):
-        """Authenticate against RA Connect API (`r=login2` or token `r=ping`) and store 0600 creds."""
+    def login(self, profile_id, username, *, token):
+        """Check a RetroAchievements token against the Connect API (`r=ping`) and store 0600 creds."""
         pid = _validate_profile_id(profile_id)
         user = str(username or "").strip()
         if not user:
             raise RetroAchievementsError("bad_credentials", "RetroAchievements username is required")
-
-        direct_token = token if token is not None else (password_or_token if is_token else None)
-        if direct_token is not None:
-            tok = str(direct_token).strip()
-            if not tok:
-                raise RetroAchievementsError("bad_credentials", "RetroAchievements token is required")
-            self._request({"r": "ping", "u": user, "t": tok, "g": "0"})
-            resolved_user = user
-            resolved_token = tok
-        else:
-            pw = str(password_or_token or "")
-            if not pw:
-                raise RetroAchievementsError("bad_credentials", "RetroAchievements password or token is required")
-            body = self._request({"r": "login2", "u": user, "p": pw}, use_post=True)
-            resolved_token = str(body.get("Token") or "").strip()
-            resolved_user = str(body.get("User") or user).strip()
-            if not resolved_token:
-                raise RetroAchievementsError("auth_failed", "RetroAchievements did not return a session token")
+        tok = str(token or "").strip()
+        if not tok:
+            raise RetroAchievementsError("bad_credentials", "RetroAchievements token is required")
+        self._request({"r": "ping", "u": user, "t": tok, "g": "0"})
+        resolved_user = user
+        resolved_token = tok
 
         self.account_store.save(pid, {
             "username": resolved_user,
@@ -1474,20 +1457,21 @@ class RetroAchievementsClient:
         except RetroAchievementsError as e:
             if e.code != "network_error":
                 raise
-            queue = self._load_pending(pid)
-            already = any(
-                q.get("achievement_id") == aid and bool(q.get("hardcore")) == bool(hardcore)
-                for q in queue
-            )
-            if not already:
-                queue.append({
-                    "achievement_id": aid,
-                    "hardcore": bool(hardcore),
-                    "ra_game_id": int(ra_game_id) if ra_game_id is not None else None,
-                    "game_id": str(game_id) if game_id is not None else None,
-                    "unlocked_at": time.time(),
-                })
-                self._save_pending(pid, queue)
+            with self._pending_lock:
+                queue = self._load_pending(pid)
+                already = any(
+                    q.get("achievement_id") == aid and bool(q.get("hardcore")) == bool(hardcore)
+                    for q in queue
+                )
+                if not already:
+                    queue.append({
+                        "achievement_id": aid,
+                        "hardcore": bool(hardcore),
+                        "ra_game_id": int(ra_game_id) if ra_game_id is not None else None,
+                        "game_id": str(game_id) if game_id is not None else None,
+                        "unlocked_at": time.time(),
+                    })
+                    self._save_pending(pid, queue)
             self._mark_local_unlocked(pid, aid, hardcore=bool(hardcore), ra_game_id=ra_game_id)
             return {
                 "ok": True,
@@ -1503,6 +1487,10 @@ class RetroAchievementsClient:
     def flush_pending(self, profile_id):
         """Replay queued offline achievement unlocks when connectivity is restored."""
         pid = _validate_profile_id(profile_id)
+        with self._flush_lock:
+            return self._flush_pending(pid)
+
+    def _flush_pending(self, pid):
         queue = self._load_pending(pid)
         if not queue:
             return {"ok": True, "flushed": 0, "remaining": 0, "flushed_ids": []}
@@ -1537,7 +1525,13 @@ class RetroAchievementsClient:
                     # Permanent server rejection (e.g., already unlocked); do not retry forever
                     flushed_ids.append(aid)
 
-        self._save_pending(pid, remaining)
+        def key(item):
+            return (item.get("achievement_id"), bool(item.get("hardcore")))
+
+        sent = {key(item) for item in queue} - {key(item) for item in remaining}
+        with self._pending_lock:
+            # Keep what's still waiting, and anything queued while we sent.
+            self._save_pending(pid, [item for item in self._load_pending(pid) if key(item) not in sent])
         return {
             "ok": True,
             "flushed": len(flushed_ids),

@@ -440,7 +440,6 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
         u1 = urls.itch_uri(123456)
         self.assertEqual(u1, "itch://123456")
         self.assertTrue(urls.is_itch_uri(u1))
-        self.assertEqual(urls.itch_game_id(u1), 123456)
         # Same game_id always hashes to same 16-hex gid regardless of CDN/filename changes
         self.assertEqual(urls.game_id(u1), urls.game_id("itch://123456"))
         self.assertEqual(urls.parse_itch_page_url("https://morphcat.itch.io/micromages"),
@@ -776,6 +775,30 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
             with self.assertRaises(curation.CurationError):
                 published.refresh()
             self.assertEqual(published.cached(), entries)
+
+    def test_reconcile_keeps_the_cached_published_index(self):
+        # The last verified copy of the published index is what an offline
+        # boot uses, so the cache sweep must leave it alone.
+        with open(curation.BUNDLED_INDEX, "rb") as src:
+            raw = src.read()
+        sup = DummySupervisor(self.tmp, self.fake_itch.base)
+        sup.args.itch_curation_index = curation.BUNDLED_INDEX
+        sup.args.itch_curation_pubkey = curation.PUBLIC_KEY
+        lib = store.Library(sup)
+        os.makedirs(lib.caches_root, exist_ok=True)
+        cached = os.path.join(lib.caches_root, "itch-curation-v1.json")
+        with open(cached, "wb") as dest:
+            dest.write(raw)
+        entries = lib.published_index.cached()
+        self.assertIsNotNone(entries)
+        notes = lib.reconcile()
+        lib.close()
+        self.assertTrue(os.path.exists(cached))
+        self.assertNotIn(("cache_removed", "itch-curation-v1.json"), notes)
+        lib2 = store.Library(sup)
+        self.assertEqual(lib2.published_index.cached(), entries)
+        self.assertEqual(lib2.itch_curation, entries)
+        lib2.close()
 
     def test_curation_ed25519_verify_and_store_integration(self):
         seed = bytes(range(32))

@@ -888,10 +888,6 @@ class Library:
                 return self.cmd_catalog_add({"catalog": src["kind"], "item_id": item_id}, reply=reply)
         if src.get("kind") == "gog" and src.get("product_id"):
             return self.cmd_gog_add({"product_id": src["product_id"]}, reply=reply)
-        if src.get("kind") == "moonlight":
-            return {"ok": False, "error": "stream_only", "detail": "Streamed tiles do not require downloading."}
-        if src.get("kind") == "lan_drop":
-            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
         r = self.start_download(gid)
         if r.get("ok"):
             self.changed(gid)
@@ -1417,7 +1413,6 @@ class Library:
             return self.no_such_profile()
         method = str(msg.get("method") or "device").lower()
         client_id = msg.get("client_id") or None
-        redirect_uri = msg.get("redirect_uri") or None
         api_key = msg.get("api_key")
 
         def work():
@@ -1425,9 +1420,6 @@ class Library:
                 if method == "api_key":
                     st = self.itch_auth.link_api_key(pid, api_key)
                     res = {"ok": True, **st}
-                elif method == "pkce":
-                    auth = self.itch_auth.start_pkce(pid, client_id=client_id, redirect_uri=redirect_uri)
-                    res = {"ok": True, "auth": auth}
                 elif method == "device":
                     auth = self.itch_auth.start_device(pid, client_id=client_id)
                     res = {"ok": True, "auth": auth}
@@ -2715,29 +2707,6 @@ class Library:
             "missing_files": check["missing"],
         }
 
-    def cmd_portmaster_install_data(self, msg, reply=None):
-        gid = msg.get("id")
-        paths = msg.get("paths")
-        if not isinstance(gid, str) or not gid:
-            return {"ok": False, "error": "bad_request", "detail": "id is required"}
-        if not isinstance(paths, list) or not paths:
-            return {"ok": False, "error": "bad_request", "detail": "paths must be a non-empty list"}
-
-        def work():
-            try:
-                res = self._install_portmaster_data(gid, paths)
-            except Exception as e:  # noqa: BLE001
-                self.sup.events.write("portmaster_install_data_failed", id=gid, error=str(e))
-                res = {"ok": False, "error": "internal_error", "detail": str(e)}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="portmaster-byod").start()
-        return None
-
     def _on_lan_drop_change(self, st):
         self.sup.events.write(
             "lan_drop",
@@ -3030,6 +2999,10 @@ class Library:
                     "profile": pid,
                     "username": st_ra["username"],
                 })
+                # The token just reached RetroAchievements, so it's a good
+                # time to send anything queued while it couldn't.
+                threading.Thread(target=self._ra_flush_pending, args=(pid,), daemon=True,
+                                 name="ra-flush").start()
                 if srv_holder[0] is not None:
                     threading.Timer(0.15, self._stop_lan_drop_if, args=(srv_holder[0],)).start()
                 return {"ok": True, "username": st_ra["username"]}
@@ -3245,58 +3218,6 @@ class Library:
         st = self.ra_client.status(pid)
         return {"ok": True, **st}
 
-    def cmd_ra_login(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
-        if not self.profile(pid):
-            return self.no_such_profile()
-        username = msg.get("username")
-        token = msg.get("token")
-        password = msg.get("password")
-
-        def work():
-            try:
-                if token is not None and str(token).strip():
-                    st = self.ra_client.login(pid, username, token=str(token).strip())
-                elif password is not None and str(password):
-                    st = self.ra_client.login(pid, username, str(password))
-                else:
-                    res = {
-                        "ok": False,
-                        "error": "bad_credentials",
-                        "detail": "RetroAchievements password or token is required",
-                    }
-                    if reply:
-                        reply(res)
-                    return res
-                self.sup.events.write("ra_login", profile=pid, username=st["username"])
-                self.sup.broadcast({
-                    "event": "ra_auth",
-                    "state": "linked",
-                    "linked": True,
-                    "profile": pid,
-                    "username": st["username"],
-                })
-                res = {
-                    "ok": True,
-                    "linked": True,
-                    "username": st["username"],
-                    "profile": pid,
-                }
-            except retroachievements.RetroAchievementsError as e:
-                res = {"ok": False, "error": e.code, "detail": retroachievements.redact(e.detail)}
-            except Exception as e:  # noqa: BLE001
-                err_txt = retroachievements.redact(str(e))
-                self.sup.events.write("ra_cmd_failed", cmd="ra_login", error=err_txt)
-                res = {"ok": False, "error": "internal_error", "detail": err_txt}
-            if reply:
-                reply(res)
-            return res
-
-        if reply is None:
-            return work()
-        threading.Thread(target=work, daemon=True, name="ra-login").start()
-        return None
-
     def cmd_ra_sign_out(self, msg, reply=None):
         pid = msg.get("profile") or self.active
         if not self.profile(pid):
@@ -3326,7 +3247,7 @@ class Library:
         threading.Thread(target=work, daemon=True, name="ra-sign-out").start()
         return None
 
-    def _resolve_ra_game_id(self, gid, pid, *, force=False):
+    def _resolve_ra_game_id(self, gid, pid):
         with self.sup.lock:
             rec = self.games.get(gid)
             if not rec:
@@ -3340,10 +3261,9 @@ class Library:
         if runtime != "couchmix-libretro" or state != "installed":
             return None, None
 
-        if not force:
-            bound = self.ra_client._lookup_bound_game(pid, gid)
-            if bound is not None:
-                return bound, None
+        bound = self.ra_client._lookup_bound_game(pid, gid)
+        if bound is not None:
+            return bound, None
 
         if not prog_path:
             try:
@@ -3366,16 +3286,14 @@ class Library:
         if not rom_hash:
             return None, None
 
-        ra_gid = self.ra_client.identify_game(rom_hash, force=force)
+        ra_gid = self.ra_client.identify_game(rom_hash)
         if ra_gid is not None:
             self.ra_client.bind_game(pid, gid, ra_gid)
         return ra_gid, rom_hash
 
     def cmd_ra_game_progress(self, msg, reply=None):
         gid = msg.get("id")
-        pid = msg.get("profile") or self.active
-        force = bool(msg.get("force"))
-        explicit_ra_id = msg.get("ra_game_id")
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         if not isinstance(gid, str) or gid not in self.games:
@@ -3383,17 +3301,7 @@ class Library:
 
         def work():
             try:
-                ra_gid = None
-                if explicit_ra_id is not None:
-                    try:
-                        cand = int(explicit_ra_id)
-                        if cand > 0:
-                            ra_gid = cand
-                            self.ra_client.bind_game(pid, gid, ra_gid)
-                    except (TypeError, ValueError):
-                        pass
-                if ra_gid is None:
-                    ra_gid, _ = self._resolve_ra_game_id(gid, pid, force=force)
+                ra_gid, _ = self._resolve_ra_game_id(gid, pid)
                 if ra_gid is None:
                     res = {
                         "ok": True,
@@ -3418,12 +3326,7 @@ class Library:
                         "achievements": [],
                     }
                 else:
-                    if force:
-                        try:
-                            self.ra_client.fetch_game_data(pid, ra_gid, force=True)
-                        except retroachievements.RetroAchievementsError as e:
-                            if e.code != "network_error":
-                                raise
+                    self._ra_flush_pending(pid)
                     prog = self.ra_client.get_profile_progress(pid, gid, ra_game_id=ra_gid)
                     res = {"ok": True, "id": gid, **prog}
             except retroachievements.RetroAchievementsError as e:
@@ -3441,7 +3344,22 @@ class Library:
         threading.Thread(target=work, daemon=True, name="ra-progress").start()
         return None
 
-    def evaluate_ra_snapshot(self, gid, mem_bytes, profile_id=None, *, hardcore=False, ra_game_id=None):
+    def _ra_flush_pending(self, pid):
+        """Send the unlocks queued while RetroAchievements couldn't be
+        reached. Runs on a worker thread, never the IPC one: each queued
+        unlock is a round trip."""
+        try:
+            res = self.ra_client.flush_pending(pid)
+        except Exception as e:  # noqa: BLE001
+            self.sup.events.write("ra_cmd_failed", cmd="ra_flush_pending",
+                                  error=retroachievements.redact(str(e)))
+            return None
+        if res.get("flushed"):
+            self.sup.events.write("ra_pending_flushed", profile=pid,
+                                  flushed=res["flushed"], remaining=res["remaining"])
+        return res
+
+    def evaluate_ra_snapshot(self, gid, mem_bytes, profile_id=None):
         """Evaluate RAM bytes against locked RetroAchievements for gid and broadcast
         `achievement_unlocked` events to launcher clients for each newly unlocked achievement."""
         pid = profile_id or self.active
@@ -3449,12 +3367,12 @@ class Library:
             return []
         if self.ra_accounts.load(pid) is None:
             return []
-        ragid = int(ra_game_id) if ra_game_id is not None else self.ra_client._lookup_bound_game(pid, gid)
+        ragid = self.ra_client._lookup_bound_game(pid, gid)
         if ragid is None:
             ragid, _ = self._resolve_ra_game_id(gid, pid)
         if ragid is None:
             return []
-        events = self.ra_client.evaluate_ram_snapshot(pid, gid, ragid, mem_bytes, hardcore=hardcore)
+        events = self.ra_client.evaluate_ram_snapshot(pid, gid, ragid, mem_bytes)
         out = []
         for ev in events:
             ach = ev.get("achievement") or {}
@@ -3468,7 +3386,7 @@ class Library:
                     "description": ach.get("description"),
                     "points": ach.get("points"),
                     "badge_url": ach.get("badge_url"),
-                    "hardcore": bool(ach.get("hardcore", hardcore)),
+                    "hardcore": bool(ach.get("hardcore", False)),
                 },
             }
             self.sup.events.write(
@@ -5461,8 +5379,8 @@ class Library:
                 notes.append(("trash_emptied", "caches/" + name))
                 continue
             if name in (
-                "itch-covers", "itch-meta.json", "moonlight-covers",
-                "catalog-covers", "homebrew-hub-meta.json",
+                "itch-covers", "itch-meta.json", "itch-curation-v1.json",
+                "moonlight-covers", "catalog-covers", "homebrew-hub-meta.json",
                 "tic80-surf-meta.json", "portmaster-meta.json",
                 "ra", "gog",
             ):

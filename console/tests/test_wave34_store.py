@@ -4,6 +4,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import stat
 import struct
 import sys
@@ -84,7 +85,6 @@ class FakeWave34Server:
         self.gog_owned = [1207658695, 1207658901, 1456487183, 9999999999]
         self.gog_valid_token = "gog-access-secret-999"
         self.ra_valid_token = "ra-session-secret-xyz"
-        self.ra_valid_password = "ra-super-secret-password"
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -108,17 +108,6 @@ class FakeWave34Server:
                 u = urllib.parse.urlsplit(self.path)
                 path = u.path
                 form = self._read_form()
-
-                if path == "/ra/dorequest.php":
-                    if form.get("r") == "login2":
-                        if form.get("u") == "retroplayer" and form.get("p") == parent.ra_valid_password:
-                            return self._json(200, {
-                                "Success": True,
-                                "User": "retroplayer",
-                                "Token": parent.ra_valid_token,
-                            })
-                        return self._json(200, {"Success": False, "Error": "Invalid credentials"})
-                    return self._json(400, {"Success": False, "Error": "Unsupported POST"})
 
                 if path == "/gog/auth/token":
                     if form.get("code") == "valid-gog-code":
@@ -522,16 +511,14 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertFalse(st0["linked"])
             self.assertIsNone(st0["username"])
 
-            bad_login = lib.cmd_ra_login({"username": "retroplayer", "password": "wrong-password"})
-            self.assertFalse(bad_login["ok"])
-            self.assertEqual(bad_login["error"], "auth_failed")
+            with self.assertRaises(retroachievements.RetroAchievementsError) as bad_login:
+                lib.ra_client.login("default", "retroplayer", token="wrong-token")
+            self.assertEqual(bad_login.exception.code, "auth_failed")
 
-            ok_login = lib.cmd_ra_login({"username": "retroplayer", "password": self.srv.ra_valid_password})
-            self.assertTrue(ok_login["ok"], ok_login)
+            ok_login = lib.ra_client.login("default", "retroplayer", token=self.srv.ra_valid_token)
             self.assertTrue(ok_login["linked"])
             self.assertEqual(ok_login["username"], "retroplayer")
             self.assertNotIn("token", ok_login)
-            self.assertNotIn("password", ok_login)
 
             # Verify 0600 credential file strictly outside saves/
             cred_path = os.path.join(sup.args.accounts, "default", "retroachievements.json")
@@ -541,7 +528,6 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
 
             # Verify zero secret leakage in event log
             all_events = "\n".join(sup.events.lines)
-            self.assertNotIn(self.srv.ra_valid_password, all_events)
             self.assertNotIn(self.srv.ra_valid_token, all_events)
 
             # 2. Install an N64 ROM via LAN Drop callback so store owns a real installed libretro cart
@@ -609,6 +595,47 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertFalse(so["linked"])
             self.assertFalse(os.path.exists(cred_path))
             self.assertFalse(lib.cmd_ra_status({})["linked"])
+        finally:
+            lib.close()
+
+    def test_retroachievements_offline_unlock_is_sent_on_the_next_progress_request(self):
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            lib.ra_client.login("default", "retroplayer", token=self.srv.ra_valid_token)
+            rom_path = os.path.join(self.tmp, "star_quest.z64")
+            with open(rom_path, "wb") as f:
+                f.write(_make_n64_z64("STAR QUEST 64"))
+            self.srv.ra_hash_to_id[retroachievements.hash_rom_for_ra(rom_path, "libretro-n64")] = 4242
+            from library import identify
+            drop_res = lib._on_lan_drop_file(rom_path, identify.identify_file(rom_path, "star_quest.z64"))
+            self.assertTrue(drop_res["ok"], drop_res)
+            gid = drop_res["id"]
+            self.assertEqual(lib.cmd_ra_game_progress({"id": gid})["unlocked_count"], 0)
+
+            # RetroAchievements goes out of reach: the unlock is queued.
+            online = lib.ra_client.base_url
+            dead = socket.socket()
+            dead.bind(("127.0.0.1", 0))
+            lib.ra_client.base_url = f"http://127.0.0.1:{dead.getsockname()[1]}/ra/dorequest.php"
+            dead.close()
+            ram = bytearray(64)
+            ram[0x10] = 1
+            self.assertEqual([e["achievement"]["id"] for e in lib.evaluate_ra_snapshot(gid, bytes(ram))], [101])
+            self.assertEqual([q["achievement_id"] for q in lib.ra_client.pending_unlocks("default")], [101])
+            self.assertEqual(self.srv.ra_awarded_calls, [])
+
+            # Back online, the next progress request sends it.
+            lib.ra_client.base_url = online
+            prog = lib.cmd_ra_game_progress({"id": gid})
+            self.assertTrue(prog["ok"], prog)
+            self.assertEqual(prog["unlocked_count"], 1)
+            self.assertEqual(self.srv.ra_awarded_calls, [101])
+            self.assertEqual(lib.ra_client.pending_unlocks("default"), [])
+            self.assertTrue(any('"event": "ra_pending_flushed"' in line for line in sup.events.lines))
+            lib.cmd_ra_game_progress({"id": gid})
+            self.assertEqual(self.srv.ra_awarded_calls, [101])
         finally:
             lib.close()
 
@@ -783,7 +810,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
 
     def test_supervisor_wire_protocol_and_stream_only_saves(self):
         expected_all = (
-            "ra_status", "ra_login", "ra_sign_out", "ra_game_progress",
+            "ra_status", "ra_sign_out", "ra_game_progress",
             "gog_status", "gog_auth_start", "gog_auth_cancel", "gog_sign_out",
             "gog_library", "gog_add",
         )
@@ -792,7 +819,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertTrue(hasattr(store.Library, "cmd_" + cmd), f"missing store.Library.cmd_{cmd}")
 
         expected_async = (
-            "ra_login", "ra_sign_out", "ra_game_progress",
+            "ra_sign_out", "ra_game_progress",
             "gog_auth_start", "gog_sign_out", "gog_library", "gog_add",
         )
         for cmd in expected_async:
@@ -803,13 +830,13 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         fake_sup = types.SimpleNamespace(
             events=ev_log,
             library=types.SimpleNamespace(
-                cmd_ra_login=lambda msg: {"ok": True},
+                cmd_ra_status=lambda msg: {"ok": True},
             ),
         )
         couchmix_supervisor.Supervisor.handle(
             fake_sup,
             None,
-            {"cmd": "ra_login", "username": "u1", "password": "top-secret-ra-password", "token": "tok-secret"},
+            {"cmd": "ra_status", "username": "u1", "password": "top-secret-ra-password", "token": "tok-secret"},
         )
         logged = "\n".join(ev_log.lines)
         self.assertNotIn("top-secret-ra-password", logged)
@@ -919,7 +946,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             lib.apply_validation(rec, res_wrap)
             rec["state"] = "installed"
             lib.games[ra_gid] = rec
-            self.assertTrue(lib.cmd_ra_login({"username": "retroplayer", "token": self.srv.ra_valid_token})["ok"])
+            self.assertTrue(lib.ra_client.login("default", "retroplayer", token=self.srv.ra_valid_token)["linked"])
 
             ra_dir = tempfile.mkdtemp(prefix="cm-ra-test-", dir=self.tmp)
             os.chmod(ra_dir, 0o700)

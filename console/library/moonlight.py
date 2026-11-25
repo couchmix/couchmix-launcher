@@ -1446,7 +1446,7 @@ class SunshineClient:
         if not isinstance(pin, str) or not re.fullmatch(r"\d{4}", pin):
             raise MoonlightError("bad_pin", "PIN must be 4 digits.")
         cancel = cancel_event or threading.Event()
-        pem_path, key_path, cid = self.store.ensure_client_identity()
+        _, key_path, cid = self.store.ensure_client_identity()
         client_pem = self.store.client_cert_pem()
         client_cert_sig = extract_cert_signature(client_pem)
 

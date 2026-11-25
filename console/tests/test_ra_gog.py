@@ -192,7 +192,6 @@ class FakeRAServer:
 
     def __init__(self):
         self.valid_user = "retroplayer"
-        self.valid_password = "super_secret_ra_password"
         self.valid_token = "ra_tok_secret_98765"
         self.hash_to_game = {}
         self.games = {
@@ -254,18 +253,6 @@ class FakeRAServer:
                     return
                 action = (params.get("r") or [""])[0]
                 parent.requests.append((action, dict(params)))
-
-                if action == "login2":
-                    u = (params.get("u") or [""])[0]
-                    p = (params.get("p") or [""])[0]
-                    if u == parent.valid_user and p == parent.valid_password:
-                        return self._send_json(200, {
-                            "Success": True,
-                            "User": parent.valid_user,
-                            "Token": parent.valid_token,
-                            "Score": 1250,
-                        })
-                    return self._send_json(200, {"Success": False, "Error": "Invalid credentials"})
 
                 if action == "ping":
                     u = (params.get("u") or [""])[0]
@@ -726,8 +713,8 @@ class RetroAchievementsTests(unittest.TestCase):
             account_store=store,
         )
 
-        # 1. Login via password (`r=login2`) persists 0600 credentials
-        st = client.login("default", self.server.valid_user, self.server.valid_password)
+        # 1. Login with a token (`r=ping`) persists 0600 credentials
+        st = client.login("default", self.server.valid_user, token=self.server.valid_token)
         self.assertTrue(st["linked"])
         self.assertEqual(st["username"], self.server.valid_user)
         self.assertNotIn("token", st)
@@ -735,8 +722,9 @@ class RetroAchievementsTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(cred_path).st_mode), 0o600)
 
         with self.assertRaises(ra.RetroAchievementsError) as ctx:
-            client.login("player2", self.server.valid_user, "wrong_pw")
+            client.login("player2", self.server.valid_user, token="wrong_tok")
         self.assertEqual(ctx.exception.code, "auth_failed")
+        self.assertFalse(client.status("player2")["linked"])
 
         st_tok = client.login("player2", self.server.valid_user, token=self.server.valid_token)
         self.assertTrue(st_tok["linked"])

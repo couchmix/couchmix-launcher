@@ -3,7 +3,7 @@
 Pure logic (no Qt dependency) mixed into Console just like devmode.py,
 netsetup.py, and timezone.py. Covers:
   - Profile > Linked accounts > itch.io (per-profile linking & sign-out)
-  - ItchAuth.qml (QR Device Grant + PKCE sign-in screen)
+  - ItchAuth.qml (QR Device Grant sign-in screen)
   - ItchBrowse.qml (Couchmix Picks + Your itch.io Library tabs)
   - GamePage.qml itch.io preview, attribution, and update actions
   - ItchModal.qml (Get on itch.io QR purchase flow with 5s ownership poll,

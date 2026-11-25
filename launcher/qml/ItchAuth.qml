@@ -1,4 +1,4 @@
-// Connect your itch.io account via QR code (OAuth 2.0 Device Grant / PKCE).
+// Connect your itch.io account via QR code (OAuth 2.0 Device Grant).
 import QtQuick
 
 Fader {
@@ -80,7 +80,7 @@ Fader {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: (auth.info.method === "pkce" ? "Open on this device: " : "Or visit: ")
+            text: "Or visit: "
                   + (auth.info.url || auth.info.verification_uri || "")
             color: Theme.muted
             font.family: Theme.sans

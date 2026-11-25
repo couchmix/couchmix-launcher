@@ -93,7 +93,6 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import itch_archive, urls, validate  # noqa: E402
