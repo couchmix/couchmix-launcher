@@ -19,10 +19,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFOLD_BENCH_DIR = REPO_ROOT / "console" / "carts" / "defold_bench"
 BENCH_DIR = REPO_ROOT / "console" / "bench"
 PI_DIR = REPO_ROOT / "console" / "pi"
-for _p in (str(BENCH_DIR), str(PI_DIR)):
+TESTS_DIR = REPO_ROOT / "console" / "tests"
+for _p in (str(BENCH_DIR), str(PI_DIR), str(TESTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from png_rgba import read_rgba_png  # noqa: E402
 import sbc_bench  # noqa: E402
 
 
@@ -53,7 +55,7 @@ def _load_defold_modules() -> tuple[types.ModuleType, types.ModuleType, types.Mo
                 sys.modules[k] = prev
 
 
-defold_fetch, defold_gen_assets, defold_build = _load_defold_modules()
+_, defold_gen_assets, defold_build = _load_defold_modules()
 
 
 class TestDefoldGenAssets(unittest.TestCase):
@@ -127,15 +129,15 @@ class TestDefoldGenAssets(unittest.TestCase):
                 self.assertTrue(checked_in.is_file(), f"missing checked-in asset {checked_in}")
                 self.assertEqual((out_a / name).read_bytes(), checked_in.read_bytes(), name)
 
-            w_sp, h_sp, b_sp = defold_gen_assets.read_rgba_png(out_a / "sprite_white.png")
+            w_sp, h_sp, b_sp = read_rgba_png(out_a / "sprite_white.png")
             self.assertEqual((w_sp, h_sp), (32, 32))
             self.assertEqual(b_sp, defold_gen_assets.gen_checker_circle(32, (1.0, 1.0, 1.0)))
 
-            w_gl, h_gl, b_gl = defold_gen_assets.read_rgba_png(out_a / "glow_white.png")
+            w_gl, h_gl, b_gl = read_rgba_png(out_a / "glow_white.png")
             self.assertEqual((w_gl, h_gl), (256, 256))
             self.assertEqual(b_gl, defold_gen_assets.gen_radial_overdraw(256, (1.0, 1.0, 1.0)))
 
-            w_pl, h_pl, b_pl = defold_gen_assets.read_rgba_png(out_a / "pal_white.png")
+            w_pl, h_pl, b_pl = read_rgba_png(out_a / "pal_white.png")
             self.assertEqual((w_pl, h_pl), (4, 4))
             self.assertEqual(b_pl, defold_gen_assets.gen_solid_rgba(4, (1.0, 1.0, 1.0)))
 

@@ -1150,14 +1150,12 @@ class Soak:
     def qt_launcher(self):
         """Whether the launcher (python3 -m couchmix_launcher) is up: it has
         milestone 014's home and logs "painted". By its process, or, if it isn't
-        running, its last start in the log (which may have rotated away
+        running, a start in its log (which may have rotated away
         on a console that has been up for days)."""
-        cmds = [cmd for _, cmd in scan_procs().values() if "couchmix_launcher" in cmd]
-        if cmds:
-            return any(re.search(r"-m couchmix_launcher\b", c) for c in cmds)
+        if any(re.search(r"-m couchmix_launcher\b", cmd) for _, cmd in scan_procs().values()):
+            return True
         path = os.path.join(self.a.results, "launcher.jsonl")
-        starts = [e for e in read_jsonl(path + ".1") + read_jsonl(path) if e.get("kind") == "launcher_start"]
-        return bool(starts) and "platform" in starts[-1]
+        return any(e.get("kind") == "launcher_start" for e in read_jsonl(path + ".1") + read_jsonl(path))
 
     def write_run(self, **extra):
         a = self.a

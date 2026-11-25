@@ -18,7 +18,6 @@ for _p in (BENCH_DIR, PI_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import claim  # noqa: E402
 import sbc_bench  # noqa: E402
 
 _REAL_SUP = sbc_bench.Sup
@@ -728,9 +727,8 @@ class _FakeSupervisor:
         ]
         _write(log_path, "".join(f"ENGINE_BENCH {json.dumps(r)}\n" for r in eb))
         if self.post_done_hang_after_s is not None:
-            # Simulate slow Godot Wayland/Vulkan pipeline teardown: if harness doesn't send
-            # 'quit' before post_done_hang_after_s (2.0s supervisor heartbeat_deadline),
-            # supervisor kills with reason='hang'!
+            # Simulate slow Godot Wayland/Vulkan pipeline teardown: if the harness doesn't
+            # send 'quit' before post_done_hang_after_s, the run ends badly (reason='hang').
             if self._stop_run.wait(timeout=self.post_done_hang_after_s):
                 return
             self.state = "idle"
@@ -1034,7 +1032,7 @@ class TestRunnerCompareAndRemote(unittest.TestCase):
 
     def test_slow_post_done_teardown_sends_quit_before_supervisor_hang(self):
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="sbc-ut-td-") as tmp:
-            # Supervisor will fire reason='hang' at 1.2s after 'done' unless harness sends 'quit' first (~0.35s)
+            # The run ends with reason='hang' at 1.2s after 'done' unless the harness sends 'quit' first (~0.35s)
             sup = _FakeSupervisor(tmp, post_done_hang_after_s=1.2)
             try:
                 cart_cmx = _make_cmx(

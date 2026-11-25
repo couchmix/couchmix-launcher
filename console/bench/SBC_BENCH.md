@@ -73,7 +73,7 @@ Both `godot-bench` and `defold-bench` emit line-buffered JSON records prefixed w
 - `ready`: Engine/version, active renderer (`compatibility`, `mobile`, `forward_plus`, `opengl`, `vulkan`), GPU `adapter_name`, `window_size`, `vsync`, and startup `time_ms`.
 - `step`: Emitted at the start of each ramp entity step (`step`, `entities`, `time_ms`).
 - `step_summary`: Emitted at the end of each step after skipping the `0.25s` settle window (`duration_s`, `frames`, `fps`, `frame_ms_p50`, `frame_ms_p95`, `frame_ms_p99`, `frame_ms_max`, `over_16_8ms`, `over_20ms`, `time_ms`).
-- `done`: Emitted right before cart exit (`total_frames`, `time_ms`). Once `done` is observed, `sbc_bench.py` grants a `0.35s` self-exit grace (`POST_DONE_QUIT_GRACE_S`) before issuing supervisor `quit`—preserving `exited` status on fast teardowns while disarming `couchmix-supervisor`'s `2.0s` `no frame` heartbeat watchdog on slower Vulkan/Wayland pipeline-cache teardowns.
+- `done`: Emitted right before cart exit (`total_frames`, `time_ms`). Once `done` is observed, `sbc_bench.py` grants a `0.35s` self-exit grace (`POST_DONE_QUIT_GRACE_S`) before issuing supervisor `quit`—preserving `exited` status on fast teardowns while ending slower Vulkan/Wayland pipeline-cache teardowns promptly as `quit`.
 
 When launching carts through `couchmix-supervisor`, `inspect_cart()` inspects `manifest.json` (and optional `gamebox-build.json`):
 - If a Godot cart's `manifest.json` `exec` already ends with `"--"`, user flags are appended directly (`arg_prefix = []`); if `"--"` is absent on a Godot cart, `["--"]` is prepended automatically.

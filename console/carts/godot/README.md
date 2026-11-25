@@ -183,10 +183,10 @@ Cold-start diagnostics on the stock Pi driver passed with global vertex
 lighting (6.821 s to the first scene report), material-level vertex lighting
 (7.027 s), simplified Lambert materials (11.143 s), and a minimal lit
 ShaderMaterial (11.003 s). Reports arrive about once per second; these times
-start at the launch request. The ten-second warmup starts at the first
-presentation, which can be the splash, so it is not a ten-second total-launch
-limit. Each diagnostic used a fresh game/save/Mesa-cache directory, the
-normal watchdog, 64 tasks, 1 GiB memory, and no swap. All stayed at 18 tasks
+start at the launch request. Under the earlier runtime watchdog, its
+ten-second warmup started at the first presentation, which can be the
+splash, so it was not a ten-second total-launch limit. Each diagnostic used
+a fresh game/save/Mesa-cache directory, that earlier watchdog, 64 tasks, 1 GiB memory, and no swap. All stayed at 18 tasks
 and below 280 MiB with no resource-limit refusals. Vertex lighting had more
 startup margin than the per-pixel alternatives.
 
@@ -203,7 +203,8 @@ The harness verified the effective vertex-shading setting, V3D hardware,
 1920×1080 presentation, audio silence under Home, resume timing, controller
 buttons/hotplug, rumble and its stop on Home, durable saves, normal/paused
 clean quits, idle survival, and termination of a busy main-thread hang.
-No resource limit was hit; startup and watchdog policy were unchanged.
+No resource limit was hit; startup and the (then) runtime watchdog policy
+were unchanged.
 
 The driver symbols identify repeated liveness calculation during register
 spilling as the earlier Mobile stall. A fresh Forward+ capture confirms the
@@ -255,7 +256,7 @@ limit than the console's current default. Neither hit a resource limit.
 Both verified recorded audio silence under Home, resume timing, controller
 buttons and hotplug, delivered rumble and its stop on Home, durable saves,
 normal and paused clean quits, a still scene that remains alive, and a
-busy main thread that the watchdog kills. Controller checks use UHID
+busy main thread that the earlier runtime watchdog killed. Controller checks use UHID
 DS4/DS5 emulation through the actual input daemon and jail; physical
 Bluetooth radio behavior and analog axes were not tested. The full shim
 regressions and all three renderer suites also passed in the simulator.

@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import shlex
 import shutil
-import struct
 import subprocess
 import sys
 import uuid
@@ -55,28 +54,6 @@ def resolve_shader_baker(renderer: str, shader_baker: str | bool = "auto") -> bo
     if shader_baker == "off":
         return False
     raise ValueError(f"unsupported shader_baker mode: {shader_baker!r}")
-
-
-def list_pck_entries(pck_path: Path) -> list[tuple[str, int]]:
-    """Return (path, byte_size) entries from a Godot 4 GDPC pack file."""
-    data = pck_path.read_bytes()
-    if data[:4] != b"GDPC":
-        raise ValueError(f"invalid GDPC magic in {pck_path}")
-    pack_version = struct.unpack_from("<I", data, 4)[0]
-    _, dir_base = struct.unpack_from("<QQ", data, 24)
-    offset = dir_base if pack_version >= 3 else 88
-    count = struct.unpack_from("<I", data, offset)[0]
-    offset += 4
-    entries: list[tuple[str, int]] = []
-    for _ in range(count):
-        path_len = struct.unpack_from("<I", data, offset)[0]
-        offset += 4
-        entry_path = data[offset : offset + path_len].rstrip(b"\x00").decode("utf-8", "replace")
-        offset += path_len
-        _, file_size = struct.unpack_from("<QQ", data, offset)
-        offset += 36  # offset (8) + size (8) + md5 (16) + flags (4)
-        entries.append((entry_path, file_size))
-    return entries
 
 
 def stage_one(

@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import struct
 import sys
 import tempfile
 import unittest
@@ -23,48 +22,8 @@ for _p in (str(GODOT_BENCH_DIR), str(BENCH_DIR), str(TESTS_DIR)):
 
 import build as godot_bench_build  # noqa: E402
 import gen_assets  # noqa: E402
+from png_rgba import read_rgba_png  # noqa: E402
 import sbc_bench  # noqa: E402
-
-
-def _make_synthetic_pck(entries: list[tuple[str, bytes]], pack_version: int = 3) -> bytes:
-    """Construct a minimal Godot 4 GDPC v2 or v3 binary for testing list_pck_entries."""
-    blob = bytearray()
-    offsets: list[tuple[str, int, int, bytes]] = []
-    for rel_path, payload in entries:
-        offsets.append((rel_path, len(blob), len(payload), hashlib.md5(payload).digest()))
-        blob.extend(payload)
-
-    directory = bytearray(struct.pack("<I", len(entries)))
-    for rel_path, off, size, md5_raw in offsets:
-        raw_name = rel_path.encode("utf-8")
-        pad = (4 - (len(raw_name) % 4)) % 4
-        raw_name_padded = raw_name + (b"\x00" * pad)
-        directory.extend(struct.pack("<I", len(raw_name_padded)))
-        directory.extend(raw_name_padded)
-        directory.extend(struct.pack("<QQ", off, size))
-        directory.extend(md5_raw)
-        directory.extend(struct.pack("<I", 0))
-
-    if pack_version >= 3:
-        header_size = 4 + 20 + 16 + 64  # magic + 5 uint32 + file_base/dir_base + 16 reserved uint32
-        file_base = header_size
-        dir_base = header_size + len(blob)
-        header = (
-            b"GDPC"
-            + struct.pack("<IIIII", pack_version, 4, 7, 2, 0)
-            + struct.pack("<QQ", file_base, dir_base)
-            + (b"\x00" * 64)
-        )
-        return bytes(header) + bytes(blob) + bytes(directory)
-
-    header = (
-        b"GDPC"
-        + struct.pack("<IIIII", 2, 4, 7, 2, 0)
-        + struct.pack("<Q", 0)
-        + (b"\x00" * 56)
-    )
-    assert len(header) == 88
-    return bytes(header) + bytes(directory) + bytes(blob)
 
 
 class TestGenAssets(unittest.TestCase):
@@ -136,11 +95,11 @@ class TestGenAssets(unittest.TestCase):
                 self.assertTrue(checked_in.is_file(), f"missing checked-in asset {checked_in}")
                 self.assertEqual((out_a / name).read_bytes(), checked_in.read_bytes())
 
-            w1, h1, b1 = gen_assets.read_rgba_png(out_a / "sprite_checker.png")
+            w1, h1, b1 = read_rgba_png(out_a / "sprite_checker.png")
             self.assertEqual((w1, h1), (32, 32))
             self.assertEqual(b1, gen_assets.gen_checker_circle(32))
 
-            w2, h2, b2 = gen_assets.read_rgba_png(out_a / "overdraw_glow.png")
+            w2, h2, b2 = read_rgba_png(out_a / "overdraw_glow.png")
             self.assertEqual((w2, h2), (256, 256))
             self.assertEqual(b2, gen_assets.gen_radial_overdraw(256))
 
@@ -333,18 +292,6 @@ class TestBuildStagingAndPacking(unittest.TestCase):
                 cart_info = sbc_bench.inspect_cart(rec["cart"])
                 self.assertEqual(cart_info["engine"], "godot")
                 self.assertEqual(cart_info["arg_prefix"], [])
-
-    def test_list_pck_entries_v2_and_v3(self) -> None:
-        sample = [
-            ("assets/sprite_checker.png.import", b"abc"),
-            (".godot/shader_cache/CanvasShaderRD/h/v.vulkan.cache", b"x" * 128),
-        ]
-        with tempfile.TemporaryDirectory() as tmp:
-            for ver in (2, 3):
-                p = Path(tmp) / f"pack-v{ver}.pck"
-                p.write_bytes(_make_synthetic_pck(sample, pack_version=ver))
-                parsed = godot_bench_build.list_pck_entries(p)
-                self.assertEqual(parsed, [(k, len(v)) for k, v in sample])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,5 @@
 /* hang: renders normally for 15 seconds or 900 frames, whichever comes
- * first (so headless runs hang too), past the supervisor's 10 s warm-up
- * grace after the first frame, then spins forever on its main thread
+ * first (so headless runs hang too), then spins forever on its main thread
  * without presenting. The heartbeat stops while the process keeps burning
  * a core, and a SIGTERM then does nothing: SDL queues the quit, and
  * nothing reads it.

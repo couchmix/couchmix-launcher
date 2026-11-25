@@ -313,13 +313,11 @@ class Ctx:
         return self.launcher_log.read(since)
 
     def qt_launcher(self):
-        """Whether the running launcher is the Qt one: its start record has a
-        platform. It started before the bench, most likely, so this reads
-        the whole log, and takes the last start in file order (timestamps
-        restart at every boot)."""
-        starts = [e for e in read_jsonl(self.launcher_log.path)
-                  if e["kind"] == "launcher_start"]
-        return bool(starts) and "platform" in starts[-1]
+        """Whether the launcher has started: it logs launcher_start. It
+        started before the bench, most likely, so this reads the whole
+        log."""
+        return any(e["kind"] == "launcher_start"
+                   for e in read_jsonl(self.launcher_log.path))
 
     def launcher_ready(self, timeout=20.0):
         """Wait for the Qt launcher's first frame with its screens on it,
@@ -334,8 +332,6 @@ class Ctx:
             # In file order: timestamps start again at every boot.
             recs = read_jsonl(self.launcher_log.path)
             at = max((i for i, e in enumerate(recs) if e["kind"] == "launcher_start"), default=None)
-            if at is not None and "platform" not in recs[at]:
-                return None
             if at is not None:
                 hit = next((e for e in recs[at:] if e["kind"] == "first_content"), None)
                 if hit:
@@ -1829,43 +1825,6 @@ def library_check(ctx):
     return None
 
 
-def sc_network_none(ctx):
-    """No game gets the network in milestone 021 (the door that grants a
-    manifest's endpoints is the next milestone's): a game whose manifest
-    asks for an endpoint, added by URL. A on its tile starts it with no
-    question; its launch has no network, and its record no domains for the
-    launcher to ask about. The game is removed after."""
-    why = library_check(ctx)
-    if why:
-        return {"skipped": why}
-    ctx.ensure_idle()
-    host = CartHost(ctx, "Bench Network", "probe.cmx",
-                    net={"endpoints": [{"host": "peer.test", "port": 443, "proto": "tcp"}]})
-    gid, out, ok = None, {}, False
-    try:
-        gid, err = add_game(ctx, host)
-        if err:
-            return {"passed": False, "error": err}
-        at = to_tile(ctx, gid)
-        m = ctx.sup.mark()
-        t = ctx.pad.tap("a")
-        asked = ctx.wait_launcher("confirm_open", t, timeout=1.5, cmd="network")
-        running = ctx.sup.wait_state("running", m, 20)
-        launch = [e for e in ctx.sup_events(t) if e["kind"] == "launch"]
-        out = {"on_tile": bool(at and at["at"] == at["index"]), "asked": bool(asked), "running": bool(running),
-               "network": launch[-1].get("network") if launch else None,
-               "domains": game_rec(ctx, gid).get("domains")}
-        if running:
-            close_from_home(ctx)
-        ok = out["on_tile"] and not asked and running and out["network"] == "none" and not out["domains"]
-    finally:
-        ctx.ensure_idle()
-        if gid:
-            ctx.sup.call("remove", id=gid)
-        host.close()
-    return {"passed": bool(ok), "metrics": out}
-
-
 def sc_play_anyway(ctx):
     """The failure block and Play anyway (milestone 011, through milestone
     014's screens): a library game that crashes at start, added by URL. A
@@ -2987,7 +2946,6 @@ CHECKS = [
     ("paused_not_hung_coop", lambda c: sc_paused_not_hung(c, "coop")),
     ("quit", sc_quit),
     ("launch_progress", sc_launch_progress),
-    ("network_none", sc_network_none),
     ("restart_game", sc_restart_game),
     ("force_quit_paused", sc_force_quit_paused),
     ("hang", sc_hang),

@@ -60,11 +60,6 @@ WORKLOAD_RAMP_STEPS = {
     "overdraw": [25, 75, 150, 300, 500, 800, 1200],
     "lit3d": [50, 150, 300, 600, 1000, 1500, 2500],
 }
-WORKLOAD_FIXED_ENTITIES = {
-    "sprite2d": 5000,
-    "overdraw": 300,
-    "lit3d": 500,
-}
 
 KNEE_FPS_MIN = 58.0
 KNEE_P95_MAX_MS = 17.5
@@ -1659,7 +1654,7 @@ class BenchRunner:
         elif outcome and outcome.get("state") == "running":
             term = self.sup.wait_terminated(m, timeout=2.2)
             if term is None:
-                # Disarm supervisor 2.0s no-frame watchdog on slow engine teardown
+                # A slow engine teardown: quit, so the supervisor ends it
                 self.sup.call("quit")
                 term = self.sup.wait_terminated(m, timeout=10.0)
         self.ensure_idle()
@@ -1774,11 +1769,10 @@ class BenchRunner:
             term_ev = outcome
         else:
             # Game is running; poll stdout & status until cart exits after 'done' (or deadline).
-            # Note: couchmix-supervisor enforces a 2.0s no-frame heartbeat_deadline once past
-            # warmup, and Godot's Wayland/Vulkan pipeline-cache teardown after get_tree().quit(0)
+            # Note: Godot's Wayland/Vulkan pipeline-cache teardown after get_tree().quit(0)
             # can take 2–5s without presenting frames. Sending 'quit' at +POST_DONE_QUIT_GRACE_S
-            # (0.35s) lets fast exits (<0.35s) finish as 'exited' while disarming the supervisor
-            # hang watchdog (game.kill_reason = 'quit') for slower teardowns.
+            # (0.35s) lets fast exits (<0.35s) finish as 'exited', and ends slower teardowns
+            # promptly as 'quit' instead of waiting for them.
             run_deadline = time.monotonic() + exp_seconds + 35.0
             while time.monotonic() < run_deadline:
                 tail.poll()
