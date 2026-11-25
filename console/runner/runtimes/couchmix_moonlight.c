@@ -1089,7 +1089,6 @@ int main(int argc, char **argv)
     setenv("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1", 1);
     setenv("XDG_CONFIG_HOME", xdg_config, 1);
     setenv("XDG_DATA_HOME", xdg_data, 1);
-    setenv("COUCHMIX_MOONLIGHT_CREDS_DIR", launch.creds_dir, 1);
     setenv("HOME", tmp_base, 1);
 
     char bitrate_arg[32], fps_arg[16], res_arg[32], app_id_arg[32], host_arg[64];

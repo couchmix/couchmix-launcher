@@ -101,7 +101,6 @@
 
 #define VK_MAX_MEMORY_TYPES 32
 #define VK_MAX_MEMORY_HEAPS 16
-#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 1000059006
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT 1000237000
 
 struct vk_memory_type {
@@ -2781,9 +2780,7 @@ static _Atomic int shape_count;
 static pthread_mutex_t shape_mu = PTHREAD_MUTEX_INITIALIZER;
 
 #define WL_POINTER_SET_CURSOR 0
-#define WL_POINTER_RELEASE 1
 #define SHAPE_DEVICE_DESTROY 0
-#define SHAPE_DEVICE_SET_SHAPE 1
 
 static void shape_remember(void *device, void *pointer)
 {

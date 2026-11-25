@@ -1,5 +1,5 @@
 # The runner's one compiled piece: couchmix-shim.so, preloaded into games.
-# Built beside runner.py, which binds it into the jail.
+# Built beside jail.py, which binds it into the jail.
 #
 #   make -C console/runner          (needs gcc; no other libraries)
 #   make -C console/runner test     (the shim's own tests, against stub SDL2, SDL3, and the

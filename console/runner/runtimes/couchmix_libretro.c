@@ -1218,7 +1218,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
             adapter = argv[++i];
-        } else if (strcmp(argv[i], "--ra-ram-out") == 0 || strcmp(argv[i], "--ra-mem-out") == 0) {
+        } else if (strcmp(argv[i], "--ra-ram-out") == 0) {
             if (ra_ram_out || i + 1 >= argc) {
                 fprintf(stderr, "usage: couchmix-libretro --adapter <name> [--ra-ram-out <path>] /app/payload/<rom>\n");
                 return 2;
