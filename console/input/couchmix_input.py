@@ -91,7 +91,6 @@ Events (service -> every client), one JSON object per line:
       are let go and when the test ends.
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
-  {"cmd": "pads"}                        -> "pads": [...]
   {"cmd": "status"}                      -> "state", "supervisor", "slots", "pads", "game_slots"
                                          (during a game: {slot: {key, connected}}, its pads'
                                          slots, a dropped pad's kept)
@@ -102,10 +101,8 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                          With one suspended it's kept for when
                                          that game ends ("later": true), and the
                                          LEDs show it meanwhile
-  {"cmd": "set_leds", "key": key, "slot": n}
-                                         show slot n on that pad's LEDs
   {"cmd": "rumble", "key": key, "strength": 0.5, "ms": 250}
-                                         buzz one pad, e.g. to say which is which;
+                                         buzz one pad (tests/switch_rumble_pi_test.py);
                                          a Switch pad through its hidraw node
   {"cmd": "test_pad", "key": key}        stream that pad's state to this client
                                          (pad_state), in place of any it had;
@@ -1962,8 +1959,6 @@ class Service:
                 self.log("quiet", on=on)
             self.quiet = (c or True) if on else None
             return {"ok": True, "quiet": on}
-        if cmd == "pads":
-            return {"ok": True, "pads": self.pad_list()}
         if cmd == "status":
             return {"ok": True, "state": self.state, "supervisor": self.sup is not None,
                     "slots": self.slots.wire(), "pads": self.pad_list(),
@@ -1989,18 +1984,10 @@ class Service:
             self.push_slots()
             self.publish_pads()
             return {"ok": True, "slots": self.slots.wire()}
-        if cmd in ("set_leds", "rumble"):
+        if cmd == "rumble":
             p = next((p for p in self.pads.values() if p.key == msg.get("key")), None)
             if not p:
                 return {"ok": False, "error": "no such pad"}
-            if cmd == "set_leds":
-                slot = msg.get("slot")
-                if not isinstance(slot, int) or not 0 <= slot < MAX_SLOTS:
-                    return {"ok": False, "error": f"slot is 0 to {MAX_SLOTS - 1}"}
-                if not set_pad_leds(p.node, slot):
-                    return {"ok": False, "error": "no LEDs it can write"}
-                p.shown = slot
-                return {"ok": True}
             if self.state in GAME_OWNS_INPUT:
                 return {"ok": False, "error": "the game has the pads"}
             strength = msg.get("strength", 0.5)

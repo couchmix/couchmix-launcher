@@ -1360,13 +1360,9 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(len(self.calls(ADAPTER_PATH, "StopDiscovery")), 3)
 
     def test_no_discovery_without_a_session(self):
-        # The background watch is gone: idle, nothing scans, and its
-        # commands say they're gone.
+        # The background watch is gone: idle, nothing scans.
         self.start_manager()
         c = self.client
-        for cmd in ("auto_pair", "auto_pair_drop"):
-            r = c.cmd(cmd, on=True, address="E4:17:D8:00:00:01")
-            self.assertEqual((r["ok"], r["removed"]), (False, True), r)
         self.add_device(self.PAD_A, rssi=-50)  # a pad in pairing mode, nobody on the screen
         time.sleep(2.0)
         self.assertEqual(self.discovery_calls(), [])
@@ -2200,13 +2196,13 @@ print(json.dumps({"ok": True, "address": address, "adapter": sys.argv[2], "handl
         c.wait("session_done", session=sid)
 
 
-class InputDeviceOf(unittest.TestCase):
-    """Which input node is a Bluetooth pad's, read from sysfs."""
+class InputNodesOf(unittest.TestCase):
+    """Which input nodes are a Bluetooth pad's, read from sysfs."""
 
     def setUp(self):
         sys.path.insert(0, HERE)
         import couchmix_bt
-        self.of = couchmix_bt.input_device_of
+        self.of = couchmix_bt.input_nodes_of
         self.root = tempfile.mkdtemp(prefix="sysinput-")
 
     def tearDown(self):
@@ -2225,9 +2221,9 @@ class InputDeviceOf(unittest.TestCase):
         self.node("input29", "E4:17:D8:C5:97:08", "HID_UNIQ=e4:17:d8:c5:97:08\n")
         self.node("input31", "", "HID_ID=0005:0000054C:000005C4\nHID_UNIQ=1c:a0:b8:00:00:01\n")
         self.node("mice", "")
-        self.assertEqual(self.of("e4:17:d8:c5:97:08", self.root), "input29")
-        self.assertEqual(self.of("1C:A0:B8:00:00:01", self.root), "input31")
-        self.assertIsNone(self.of("E4:17:D8:00:00:01", self.root))
+        self.assertEqual([n["input"] for n in self.of("e4:17:d8:c5:97:08", self.root)], ["input29"])
+        self.assertEqual([n["input"] for n in self.of("1C:A0:B8:00:00:01", self.root)], ["input31"])
+        self.assertEqual(self.of("E4:17:D8:00:00:01", self.root), [])
 
     def test_no_sysfs_is_an_error_not_none(self):
         with self.assertRaises(OSError):

@@ -40,13 +40,9 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
 from fake_switch_pad import FakeSwitchPad, amp_codes  # noqa: E402
 
-HOLD_FROM, HOLD_TO = 30, 210  # frames: about 0.5 s to 3.5 s at 60 a second
 MAX_GAP = 0.100               # the pad holds a packet ~150 ms (MILESTONE_013)
 STOP_WITHIN = 0.200
 
-
-# ── The cart: rumbles pads 0-3 at (1.0, 1.0) for 100 ms every frame from
-#    frame HOLD_FROM to HOLD_TO, then stops asking.
 
 # ── couchmix-input's path ──
 

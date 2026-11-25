@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """A stand-in couchmix-bt for the launchers' tests: milestone 012's
 pairing protocol with nothing behind it, so a test says which pads turn
 up and when.
@@ -7,32 +6,21 @@ up and when.
       a session that pairs and connects every pad put in pairing mode
       (advertise), one after the other, until pair_cancel; then one
       session_done. Refused while a session runs (with that session).
-  {"cmd": "pair_start", ...} without multi: pairs the first pad, then
-      session_done, as before milestone 012.
   {"cmd": "pair_cancel"}, {"cmd": "status"}, {"cmd": "list"},
   {"cmd": "forget", "address": ...}, {"cmd": "answer", "id": ..., "accept": ...}
-  {"cmd": "auto_pair", ...}, {"cmd": "auto_pair_drop", ...}: refused, as
-      couchmix-bt refuses them now.
-  {"cmd": "fake", "op": "advertise", "address": ..., "name": ...}
-      a pad in pairing mode; also op "prompt" (a BlueZ yes/no) and
-      "unadvertise".
 
 Events as couchmix-bt sends them: pairing, paired, connected (per pad,
 with the session's id) and session_done, forgotten, prompt and
-prompt_closed. A test can also call advertise() and prompt() directly, and
-read cmds (every command, in order) and sessions.
-
-  python3 tests/fake_bt.py [--socket PATH]
+prompt_closed. A test puts a pad in pairing mode with advertise(), raises
+a BlueZ yes/no with prompt(), and reads cmds (every command, in order)
+and sessions.
 """
 
-import argparse
 import json
 import os
 import socket
 import threading
 import time
-
-REMOVED = "unknown command {!r}: removed in milestone 012; pads pair on the launcher's pairing screen"
 
 
 class FakeBt:
@@ -117,18 +105,14 @@ class FakeBt:
         with self.lock:
             s["busy"] = False
             s["found"].append(address)
-            done = not s["multi"] and self.session is s
-        if done:
-            self.end("paired", address)
-        else:
-            self.kick()
+        self.kick()
 
-    def end(self, result, address=None):
+    def end(self, result):
         with self.lock:
             s, self.session = self.session, None
         if s:
             self.emit({"event": "session_done", "session": s["id"], "mode": "pair", "result": result,
-                       "address": address, "found": []})
+                       "address": None, "found": []})
 
     # ── commands ──
     def handle(self, msg):
@@ -171,18 +155,6 @@ class FakeBt:
             self.emit({"event": "prompt_closed", "id": msg.get("id"),
                        "result": "accepted" if msg.get("accept") else "rejected"})
             return {"ok": True}
-        if cmd == "fake":
-            op = msg.get("op")
-            if op == "advertise":
-                self.advertise(msg.get("address", "E4:17:D8:00:00:01"), msg.get("name") or "Pro Controller")
-            elif op == "unadvertise":
-                with self.lock:
-                    self.waiting = []
-            elif op == "prompt":
-                return {"ok": True, "id": self.prompt(msg.get("address", "1C:A0:B8:00:00:01"))}
-            return {"ok": True}
-        if cmd in ("auto_pair", "auto_pair_drop"):
-            return {"ok": False, "error": REMOVED.format(cmd)}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
     # ── sockets ──
@@ -234,18 +206,3 @@ class FakeBt:
                     after, self.after = self.after, []
                 for fn in after:
                     fn()
-
-
-def main():
-    rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--socket", default=os.path.join(rt, "couchmix-bt.sock"))
-    a = p.parse_args()
-    FakeBt(a.socket)
-    print(f"fake-bt: listening on {a.socket}", flush=True)
-    while True:
-        time.sleep(3600)
-
-
-if __name__ == "__main__":
-    main()

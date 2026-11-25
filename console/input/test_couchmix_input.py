@@ -915,8 +915,8 @@ class ServiceTest(unittest.TestCase):
             self.until(lambda: len([m for m in self.ui.msgs if m.get("reply_to") == msg["cmd"]]) > n)
             return [m for m in self.ui.msgs if m.get("reply_to") == msg["cmd"]][-1]
 
-        self.assertEqual([p["key"] for p in ask(cmd="pads")["pads"]], ["pad-a", "pad-b"])
         st = ask(cmd="status")
+        self.assertEqual([p["key"] for p in st["pads"]], ["pad-a", "pad-b"])
         self.assertEqual((st["state"], st["supervisor"], st["slots"]), ("idle", True, {"0": "pad-a", "1": "pad-b"}))
         r = ask(cmd="set_slots", slots={"0": "pad-b", "2": "pad-a"})
         self.assertTrue(r["ok"], r)
@@ -926,8 +926,7 @@ class ServiceTest(unittest.TestCase):
         self.assertFalse(ask(cmd="set_slots", slots={"7": "pad-a"})["ok"])
         self.assertFalse(ask(cmd="set_slots", slots={"0": "pad-a", "1": "pad-a"})["ok"])
         self.assertFalse(ask(cmd="set_slots", slots=["pad-a"])["ok"])
-        self.assertEqual(ask(cmd="set_leds", key="pad-a", slot=1)["error"], "no LEDs it can write")
-        self.assertEqual(ask(cmd="set_leds", key="nope", slot=1)["error"], "no such pad")
+        self.assertEqual(ask(cmd="rumble", key="nope")["error"], "no such pad")
         self.assertFalse(ask(cmd="rumble", key="pad-a")["ok"])  # no SDL controller, no hidraw
         self.assertIn("unknown command", ask(cmd="frobnicate")["error"])
 

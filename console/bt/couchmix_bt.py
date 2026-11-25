@@ -93,9 +93,6 @@ Commands (client -> manager):
                                        it is in bt-events.jsonl (for the
                                        tests); not logged itself
 
-auto_pair and auto_pair_drop, the old background watch's, are gone; they get
-{"ok": false, "removed": true, "error": ...}.
-
 Events (manager -> every client):
   {"event": "discovering", "session": 1, "on": true, "transport": "bredr"}
   {"event": "found", "session": 1, "address": ..., "name": ..., "icon": ...,
@@ -445,16 +442,6 @@ def _read(path):
         return ""
 
 
-def input_device_of(address, root=SYS_INPUT):
-    """The name of an input node the kernel made for this Bluetooth device
-    ("input29"), or None. Matched by its uniq, which hid-nintendo sets to
-    the MAC the pad reports, in capitals, or by its HID device's HID_UNIQ,
-    which bluetoothd sets to the address for every HID pad. Raises OSError
-    if root can't be listed: not knowing isn't the same as none."""
-    nodes = input_nodes_of(address, root)
-    return nodes[0]["input"] if nodes else None
-
-
 def _is_pads(node, want):
     if _read(os.path.join(node, "uniq")).lower() == want:
         return True
@@ -478,8 +465,10 @@ def input_nodes_of(address, root=SYS_INPUT):
     """Every input node the kernel made for this Bluetooth device, in name
     order: [{"input": "input50", "event": "event5" or None, "sensor": True}].
     hid-nintendo makes two (the pad, and its motion sensor, "... (IMU)"),
-    hid-playstation three. Matched as input_device_of matches. Raises
-    OSError if root can't be listed."""
+    hid-playstation three. Matched by its uniq, which hid-nintendo sets to
+    the MAC the pad reports, in capitals, or by its HID device's HID_UNIQ,
+    which bluetoothd sets to the address for every HID pad. Raises OSError
+    if root can't be listed: not knowing isn't the same as none."""
     want = address.lower()
     out = []
     for name in sorted(os.listdir(root)):
@@ -2333,10 +2322,6 @@ class Manager:
                     "session": self.session.describe() if self.session else None,
                     "prompts": [{"id": p.id, "request": p.kind, "address": p.address}
                                 for p in self.prompts.values()]}
-        if cmd in ("auto_pair", "auto_pair_drop"):
-            return {"ok": False, "removed": True,
-                    "error": f"{cmd} was removed: pads pair only on the pairing screen "
-                             "(pair_start with multi)"}
         if cmd == "list":
             pads = [d.summary() for d in self.backend.devices.values() if d.paired or d.trusted]
             return {"ok": True, "pads": sorted(pads, key=lambda p: (p["name"] or "", p["address"]))}
