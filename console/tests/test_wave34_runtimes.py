@@ -1331,7 +1331,7 @@ class TestWave34ValidatorCapsAndStreamingRefusal(unittest.TestCase):
                 self.assertEqual(res["reason"], "runtime_unsupported", res)
                 self.assertIsNotNone(validate.runtime_refusal(man_obj))
                 self.assertEqual(validate.runtime_refusal(man_obj)[0], "runtime_unsupported")
-                self.assertIsNone(validate.runtime_refusal(man_obj, allow_streaming=True))
+                self.assertIsNone(validate.runtime_refusal(man_obj, allow_internal_runtime=True))
                 with self.assertRaises(validate.Refused) as ctx:
                     validate.extract(cmx_path, os.path.join(self.tmp, f"out-{ad}"))
                 self.assertEqual(ctx.exception.reason, "runtime_unsupported")
