@@ -84,7 +84,7 @@ Fader {
                     objectName: "allTile"
                     kind: model.kind
                     name: model.name
-                    badge: peeking ? "" : model.badge
+                    badge: peeking ? "" : (model.badge || "")
                     brief: model.brief
                     tone: model.tone
                     icon: model.icon
