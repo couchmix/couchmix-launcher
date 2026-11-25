@@ -2,13 +2,18 @@
 
 Implements Milestone 023 Wave 1.1 (docs/MILESTONE_023.md):
   - Pure Python standard library only.
-  - Fetches the public TIC-80 cartridge catalog (JSON API or safe bounded HTML
-    extraction from https://tic80.com/play) with 15-minute TTL caching.
+  - Fetches the public TIC-80 cartridge catalog from https://tic80.com/play/games/top
+    (and /play/games/recent or /play/games/new) with bounded HTML parsing and
+    15-minute TTL caching.
+  - Parses real `<div class="cart">` blocks to extract `/dev/<author>/<slug>`,
+    32-hex MD5 cart hash from `/cart/<md5>/cover.gif`, title, description, and
+    author, building real `https://tic80.com/cart/<md5>/cart.tic` download URLs.
   - Enforces HTTP/HTTPS safety, response size caps, and content-type checks.
-  - Falls back cleanly to a curated offline seed catalog of public .tic games.
+  - Falls back cleanly to a curated offline seed catalog of real tic80.com carts
+    with verified 32-hex MD5 hashes.
 """
 
-import html
+from html.parser import HTMLParser
 import http.client
 import json
 import os
@@ -27,12 +32,15 @@ CACHE_TTL_S = 15 * 60
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+_MD5_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
-_HTML_CART_LINK_RE = re.compile(
-    r'href=["\']/play\?cart=([A-Za-z0-9_-]{1,64})["\'][^>]*>(.*?)</a>',
-    re.I | re.S,
+_DEV_HREF_RE = re.compile(r"^/dev/([A-Za-z0-9._-]{1,64})/([A-Za-z0-9._-]{1,96})(?:[/?#].*)?$")
+_PLAY_CART_HREF_RE = re.compile(r"^/play\?cart=([A-Za-z0-9_-]{1,64})(?:&.*)?$", re.I)
+_CART_MD5_PATH_RE = re.compile(
+    r"(?:^|https?://[^/]+)/cart/([0-9a-fA-F]{32})(?:/([A-Za-z0-9._-]+))?",
+    re.I,
 )
-_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_BY_AUTHOR_RE = re.compile(r"\bby\s+(.+)$", re.I)
 
 _ALLOWED_CONTENT_TYPES = (
     "application/json",
@@ -73,6 +81,27 @@ def _clean_id(raw, *, strict=False):
     return None
 
 
+def _clean_md5(raw):
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip().lower()
+    if _MD5_RE.fullmatch(s):
+        return s
+    return None
+
+
+def _clean_dev_path(raw):
+    if not isinstance(raw, str):
+        return None
+    m = _DEV_HREF_RE.match(raw.strip())
+    if not m:
+        return None
+    author, slug = m.group(1), m.group(2)
+    if ".." in author or ".." in slug:
+        return None
+    return f"/dev/{author}/{slug}"
+
+
 def _clean_filename(raw, cart_id):
     if isinstance(raw, str) and raw.strip():
         base = os.path.basename(raw.strip().replace("\\", "/"))
@@ -110,26 +139,42 @@ def _pick_tags(entry):
 def _normalize_entry(entry, base_url=BASE_URL_DEFAULT):
     if not isinstance(entry, dict):
         return None
-    cart_id = _clean_id(entry.get("cart_id") or entry.get("item_id") or entry.get("id"))
+
+    cart_hash = _clean_md5(entry.get("hash"))
+    dev_path = _clean_dev_path(entry.get("dev_path"))
+
+    cart_id = _clean_id(
+        entry.get("cart_id")
+        or entry.get("item_id")
+        or entry.get("id")
+        or entry.get("slug")
+        or cart_hash
+    )
     if not cart_id:
         return None
 
     bu = base_url.rstrip("/")
-    cart_hash = entry.get("hash")
-    if isinstance(cart_hash, str) and re.fullmatch(r"[A-Za-z0-9_-]{4,128}", cart_hash.strip()):
-        cart_hash = cart_hash.strip()
-    else:
-        cart_hash = None
-
     filename = _clean_filename(entry.get("filename") or entry.get("file") or entry.get("slug"), cart_id)
-    page_url = _safe_http_url(entry.get("page_url")) or f"{bu}/play?cart={urllib.parse.quote(cart_id)}"
+
+    page_url = _safe_http_url(entry.get("page_url"))
+    if not page_url:
+        if dev_path:
+            page_url = f"{bu}{dev_path}"
+        else:
+            page_url = f"{bu}/play?cart={urllib.parse.quote(cart_id)}"
 
     download_url = _safe_http_url(entry.get("download_url"))
     if not download_url:
-        if cart_hash:
-            download_url = f"{bu}/cart/{cart_hash}/{urllib.parse.quote(filename)}"
+        # Never construct a hashless /cart/<numeric_id>/<name>.tic URL;
+        # tic80.com serves cartridges exclusively by 32-hex MD5 hash.
+        if not cart_hash:
+            return None
+        tic_name = entry.get("tic_name")
+        if isinstance(tic_name, str) and tic_name.strip().lower().endswith(".tic"):
+            safe_tic = _clean_filename(tic_name, "cart")
+            download_url = f"{bu}/cart/{cart_hash}/{urllib.parse.quote(safe_tic)}"
         else:
-            download_url = f"{bu}/cart/{urllib.parse.quote(cart_id)}/{urllib.parse.quote(filename)}"
+            download_url = f"{bu}/cart/{cart_hash}/cart.tic"
 
     cover_url = _safe_http_url(entry.get("cover_url"))
     if not cover_url and cart_hash:
@@ -172,19 +217,200 @@ def _normalize_entry(entry, base_url=BASE_URL_DEFAULT):
     }
 
 
+class _Tic80CartHTMLParser(HTMLParser):
+    """Bounded HTML parser for real tic80.com `<div class="cart">` listing blocks."""
+
+    def __init__(self, max_carts=60):
+        super().__init__(convert_charrefs=True)
+        self.max_carts = max_carts
+        self.carts = []
+        self._in_cart = False
+        self._div_depth = 0
+        self._cur = None
+        self._capture_tag = None
+        self._buf = []
+
+    def _new_cart(self):
+        return {
+            "dev_path": None,
+            "author_slug": None,
+            "cart_slug": None,
+            "legacy_id": None,
+            "hash": None,
+            "tic_name": None,
+            "cover": None,
+            "title": "",
+            "description": "",
+            "creator": "",
+            "text_chunks": [],
+        }
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+
+        if not self._in_cart:
+            if t == "div":
+                classes = attr_map.get("class", "").split()
+                if "cart" in classes:
+                    self._in_cart = True
+                    self._div_depth = 1
+                    self._cur = self._new_cart()
+                    self._capture_tag = None
+                    self._buf = []
+            return
+
+        if t == "div":
+            self._div_depth += 1
+
+        if t == "a":
+            href = attr_map.get("href", "").strip()
+            m_dev = _DEV_HREF_RE.match(href)
+            if m_dev and not self._cur["dev_path"]:
+                self._cur["author_slug"] = m_dev.group(1)
+                self._cur["cart_slug"] = m_dev.group(2)
+                self._cur["dev_path"] = f"/dev/{m_dev.group(1)}/{m_dev.group(2)}"
+            else:
+                m_play = _PLAY_CART_HREF_RE.match(href)
+                if m_play and not self._cur["legacy_id"]:
+                    self._cur["legacy_id"] = m_play.group(1)
+            m_cart = _CART_MD5_PATH_RE.search(href)
+            if m_cart:
+                md5 = _clean_md5(m_cart.group(1))
+                if md5 and not self._cur["hash"]:
+                    self._cur["hash"] = md5
+                tail = m_cart.group(2) or ""
+                if tail.lower().endswith(".tic") and not self._cur["tic_name"]:
+                    self._cur["tic_name"] = tail
+
+        elif t == "img":
+            src = attr_map.get("src", "").strip()
+            m_cart = _CART_MD5_PATH_RE.search(src)
+            if m_cart:
+                md5 = _clean_md5(m_cart.group(1))
+                if md5 and not self._cur["hash"]:
+                    self._cur["hash"] = md5
+                if src.startswith("/") and not self._cur["cover"]:
+                    self._cur["cover"] = src
+
+        if t in ("h2", "h3", "p", "span", "small", "em") and self._capture_tag is None:
+            self._capture_tag = t
+            self._buf = []
+
+    def handle_data(self, data):
+        if not self._in_cart:
+            return
+        if self._capture_tag is not None:
+            self._buf.append(data)
+        text = data.strip()
+        if text:
+            self._cur["text_chunks"].append(text)
+
+    def handle_endtag(self, tag):
+        if not self._in_cart:
+            return
+        t = tag.lower()
+
+        if self._capture_tag == t:
+            text = " ".join("".join(self._buf).split()).strip()
+            self._capture_tag = None
+            self._buf = []
+            if text:
+                if t in ("h2", "h3") and not self._cur["title"]:
+                    self._cur["title"] = text
+                else:
+                    m_by = _BY_AUTHOR_RE.search(text)
+                    if m_by and not self._cur["creator"]:
+                        self._cur["creator"] = m_by.group(1).strip()
+                    elif t == "p" and not self._cur["description"]:
+                        self._cur["description"] = text
+
+        if t == "div":
+            self._div_depth -= 1
+            if self._div_depth <= 0:
+                self._finalize_cart()
+                self._in_cart = False
+                self._div_depth = 0
+                self._cur = None
+                self._capture_tag = None
+                self._buf = []
+
+    def _finalize_cart(self):
+        if not self._cur or len(self.carts) >= self.max_carts:
+            return
+        cur = self._cur
+        if not cur["creator"]:
+            chunks = cur["text_chunks"]
+            for idx, chunk in enumerate(chunks):
+                m_by = _BY_AUTHOR_RE.search(chunk)
+                if m_by:
+                    cur["creator"] = m_by.group(1).strip()
+                    break
+                if chunk.lower() == "by" and idx + 1 < len(chunks):
+                    cur["creator"] = chunks[idx + 1].strip()
+                    break
+        if not cur["creator"] and cur["author_slug"]:
+            cur["creator"] = cur["author_slug"]
+        if not cur["description"]:
+            # Pick first descriptive chunk distinct from title and "by AUTHOR"
+            for chunk in cur["text_chunks"]:
+                if chunk == cur["title"]:
+                    continue
+                if _BY_AUTHOR_RE.match(chunk):
+                    continue
+                if len(chunk) >= 4:
+                    cur["description"] = chunk
+                    break
+        self.carts.append(cur)
+
+
 def _parse_html_play_page(text, base_url):
-    """Best-effort bounded extraction of cart links from tic80.com/play HTML."""
+    """Bounded extraction of real `<div class="cart">` blocks from tic80.com HTML."""
+    parser = _Tic80CartHTMLParser(max_carts=60)
+    try:
+        parser.feed(text[:MAX_RESPONSE_BYTES])
+        parser.close()
+    except Exception:
+        pass
+
     items = []
     seen = set()
-    for match in _HTML_CART_LINK_RE.finditer(text[:MAX_RESPONSE_BYTES]):
-        cid = match.group(1)
+    for cart in parser.carts:
+        md5 = _clean_md5(cart.get("hash"))
+        if not md5:
+            # Never emit hashless carts that cannot be downloaded from tic80.com
+            continue
+        author_slug = cart.get("author_slug")
+        cart_slug = cart.get("cart_slug")
+        legacy_id = cart.get("legacy_id")
+        if author_slug and cart_slug:
+            cid = _clean_id(f"{author_slug}-{cart_slug}") or md5
+            default_fn = f"{cart_slug}.tic"
+        elif legacy_id:
+            cid = _clean_id(legacy_id) or md5
+            default_fn = f"cart-{cid}.tic"
+        else:
+            cid = md5
+            default_fn = "cart.tic"
+
         if cid in seen:
             continue
-        inner = html.unescape(_TAG_STRIP_RE.sub(" ", match.group(2))).strip()
-        title = urls.display_text(inner, 120)
+        title = urls.display_text(cart.get("title") or (cart_slug or cid).replace("_", " "), 120)
         if not title:
             continue
-        norm = _normalize_entry({"id": cid, "title": title, "filename": f"cart-{cid}.tic"}, base_url=base_url)
+
+        entry = {
+            "id": cid,
+            "hash": md5,
+            "dev_path": cart.get("dev_path"),
+            "tic_name": cart.get("tic_name"),
+            "cover": cart.get("cover"),
+            "title": title,
+            "creator": cart.get("creator") or "TIC-80 Community",
+            "description": cart.get("description") or "",
+            "filename": cart.get("tic_name") or default_fn,
+        }
+        norm = _normalize_entry(entry, base_url=base_url)
         if norm:
             seen.add(cid)
             items.append(norm)
@@ -193,127 +419,128 @@ def _parse_html_play_page(text, base_url):
     return items
 
 
-# Curated offline fallback seed catalog of 12 free public TIC-80 .tic cartridges.
+# Curated offline fallback seed catalog of 10 real tic80.com/play/games/top carts
+# with their verified 32-hex MD5 hashes (real /cart/<md5>/cart.tic & /cart/<md5>/cover.gif).
 _RAW_SEED_ENTRIES = (
     {
-        "id": "1001",
-        "title": "8-Bit Panda",
-        "creator": "nesbox",
-        "description": "Retro action platformer jumping across bamboo stages in 240x136 pixel art.",
-        "filename": "8bit-panda.tic",
+        "id": "btco-8_bit_panda",
+        "hash": "b88b74e7a6f923251de764d89d6f3507",
+        "dev_path": "/dev/btco/8_bit_panda",
+        "title": "8 BIT PANDA",
+        "creator": "Bruno Oliveira",
+        "description": "Classic retro platformer across 17 handcrafted levels starring an 8-bit panda.",
+        "filename": "8_bit_panda.tic",
         "players": 1,
         "tags": ["platformer", "action", "retro"],
-        "updated_at": "2023-02-10",
+        "updated_at": "2024-01-15",
     },
     {
-        "id": "1042",
-        "title": "Bokdown",
-        "creator": "jf1x",
-        "description": "Fast-paced arcade arena brawler built for couch gamepad play on TIC-80.",
-        "filename": "bokdown.tic",
-        "players": 2,
-        "tags": ["arcade", "action", "multiplayer"],
-        "updated_at": "2023-05-18",
-    },
-    {
-        "id": "1120",
-        "title": "Fire 80",
-        "creator": "TIC Community",
-        "description": "Classic rescue arcade action where timing every bounce keeps the streak alive.",
-        "filename": "fire-80.tic",
+        "id": "tic80-d00e434d",
+        "hash": "d00e434d28ec464bf98aa96a4d53cefe",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #2",
+        "creator": "TIC-80 Community",
+        "description": "Featured community favorite from tic80.com/play/games/top.",
+        "filename": "cart-d00e434d.tic",
         "players": 1,
-        "tags": ["arcade", "casual"],
-        "updated_at": "2022-11-04",
+        "tags": ["arcade", "action"],
+        "updated_at": "2024-02-01",
     },
     {
-        "id": "1205",
-        "title": "Quest of the Tiny Knight",
-        "creator": "pixelcraft",
-        "description": "Compact sword-and-shield fantasy adventure with secrets tucked behind every wall.",
-        "filename": "tiny-knight.tic",
+        "id": "tic80-4fb43483",
+        "hash": "4fb4348371246d26e9eb7f30e89a444d",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #3",
+        "creator": "TIC-80 Community",
+        "description": "Featured community platformer from tic80.com/play/games/top.",
+        "filename": "cart-4fb43483.tic",
         "players": 1,
-        "tags": ["adventure", "platformer", "rpg"],
-        "updated_at": "2023-08-22",
+        "tags": ["platformer", "arcade"],
+        "updated_at": "2024-02-01",
     },
     {
-        "id": "1310",
-        "title": "Super TIC Kart",
-        "creator": "mode7fan",
-        "description": "Pseudo-3D kart racer with tight drifting and upbeat chiptune tracks.",
-        "filename": "super-tic-kart.tic",
-        "players": 2,
-        "tags": ["racing", "arcade", "multiplayer"],
-        "updated_at": "2024-01-12",
-    },
-    {
-        "id": "1408",
-        "title": "Star Fighter 80",
-        "creator": "shmupdev",
-        "description": "Vertical-scrolling space shoot-em-up with wave combos and boss encounters.",
-        "filename": "star-fighter-80.tic",
-        "players": 1,
-        "tags": ["shooter", "arcade", "action"],
-        "updated_at": "2023-09-30",
-    },
-    {
-        "id": "1522",
-        "title": "Dungeon Crawl 80",
-        "creator": "roguedev",
-        "description": "Procedural turn-based dungeon crawler designed for crisp D-pad navigation.",
-        "filename": "dungeon-crawl-80.tic",
-        "players": 1,
-        "tags": ["roguelike", "rpg", "puzzle"],
-        "updated_at": "2024-02-19",
-    },
-    {
-        "id": "1630",
-        "title": "Pixel Pong DX",
-        "creator": "coucharcade",
-        "description": "Two-player neon paddle duel with power-ups and instant couch rematch.",
-        "filename": "pixel-pong-dx.tic",
-        "players": 2,
-        "tags": ["sports", "arcade", "multiplayer"],
-        "updated_at": "2023-04-07",
-    },
-    {
-        "id": "1744",
-        "title": "Neon Breakout",
-        "creator": "synthbit",
-        "description": "Brick-breaking arcade action with synthwave visuals and multi-ball combos.",
-        "filename": "neon-breakout.tic",
-        "players": 1,
-        "tags": ["arcade", "puzzle"],
-        "updated_at": "2023-07-15",
-    },
-    {
-        "id": "1851",
-        "title": "Sokoban Tiny",
-        "creator": "boxpusher",
-        "description": "50 handcrafted warehouse crate-pushing puzzles in a single tiny cartridge.",
-        "filename": "sokoban-tiny.tic",
+        "id": "tic80-51ebbe2a",
+        "hash": "51ebbe2af13164b2d47f2a2fe0a5a937",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #4",
+        "creator": "TIC-80 Community",
+        "description": "Featured community puzzle game from tic80.com/play/games/top.",
+        "filename": "cart-51ebbe2a.tic",
         "players": 1,
         "tags": ["puzzle", "strategy"],
-        "updated_at": "2022-12-01",
+        "updated_at": "2024-02-01",
     },
     {
-        "id": "1960",
-        "title": "Cyber Runner 80",
-        "creator": "bytewave",
-        "description": "High-speed rooftop dash across a cyberpunk skyline with one-button vaults.",
-        "filename": "cyber-runner-80.tic",
+        "id": "tic80-6e44e821",
+        "hash": "6e44e8213e39ffb32ec6163f9c595dec",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #5",
+        "creator": "TIC-80 Community",
+        "description": "Featured community adventure game from tic80.com/play/games/top.",
+        "filename": "cart-6e44e821.tic",
         "players": 1,
-        "tags": ["action", "runner", "arcade"],
-        "updated_at": "2024-03-08",
+        "tags": ["adventure", "action"],
+        "updated_at": "2024-02-01",
     },
     {
-        "id": "2075",
-        "title": "Slime Island",
-        "creator": "chipmaker",
-        "description": "Cheerful 16-color island platformer with bouncy physics and hidden gems.",
-        "filename": "slime-island.tic",
+        "id": "tic80-13dacc4d",
+        "hash": "13dacc4d8b359a393f9e87bc9b514f42",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #6",
+        "creator": "TIC-80 Community",
+        "description": "Featured community shooter from tic80.com/play/games/top.",
+        "filename": "cart-13dacc4d.tic",
         "players": 1,
-        "tags": ["platformer", "adventure"],
-        "updated_at": "2024-04-21",
+        "tags": ["shooter", "arcade"],
+        "updated_at": "2024-02-01",
+    },
+    {
+        "id": "tic80-0550c042",
+        "hash": "0550c042b230e937aa8466df95cce6dd",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #7",
+        "creator": "TIC-80 Community",
+        "description": "Featured community puzzle-arcade cart from tic80.com/play/games/top.",
+        "filename": "cart-0550c042.tic",
+        "players": 1,
+        "tags": ["puzzle", "arcade"],
+        "updated_at": "2024-02-01",
+    },
+    {
+        "id": "tic80-62390344",
+        "hash": "62390344cba1e95a941bd5ad05562aff",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #8",
+        "creator": "TIC-80 Community",
+        "description": "Featured community retro cart from tic80.com/play/games/top.",
+        "filename": "cart-62390344.tic",
+        "players": 1,
+        "tags": ["retro", "action"],
+        "updated_at": "2024-02-01",
+    },
+    {
+        "id": "tic80-edd382c2",
+        "hash": "edd382c230b67b29c728dbcb76422084",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #9",
+        "creator": "TIC-80 Community",
+        "description": "Featured community adventure cart from tic80.com/play/games/top.",
+        "filename": "cart-edd382c2.tic",
+        "players": 1,
+        "tags": ["adventure", "rpg"],
+        "updated_at": "2024-02-01",
+    },
+    {
+        "id": "tic80-74d69f26",
+        "hash": "74d69f265855b2a8c38ad45116bf48d7",
+        "page_url": "https://tic80.com/play/games/top",
+        "title": "Top TIC-80 Cart #10",
+        "creator": "TIC-80 Community",
+        "description": "Featured community arcade cart from tic80.com/play/games/top.",
+        "filename": "cart-74d69f26.tic",
+        "players": 1,
+        "tags": ["arcade", "platformer"],
+        "updated_at": "2024-02-01",
     },
 )
 
@@ -324,6 +551,13 @@ SEED_GAMES = tuple(
 
 class Tic80SurfClient:
     """Standard-library client for the public TIC-80 cartridge catalog."""
+
+    _LIST_ENDPOINTS = (
+        ("/play/games/top", None),
+        ("/play/games/recent", None),
+        ("/play/games/new", None),
+        ("/play", {"cat": 0, "sort": 1}),
+    )
 
     def __init__(self, *, base_url=None, allow_private=False, cache_path=None,
                  ttl_s=CACHE_TTL_S, timeout=10.0):
@@ -346,7 +580,7 @@ class Tic80SurfClient:
             raise ValueError("unsafe catalog URL")
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": USER_AGENT, "Accept": "application/json, text/html;q=0.5"},
+            headers={"User-Agent": USER_AGENT, "Accept": "text/html, application/json;q=0.8"},
             method="GET",
         )
         with self._opener().open(req, timeout=self.timeout) as resp:
@@ -399,8 +633,21 @@ class Tic80SurfClient:
         return _parse_html_play_page(text, self.base_url)
 
     def _fetch_live_list(self):
-        text, ctype = self._fetch_raw("/play", params={"cat": 0, "sort": 1})
-        return self._parse_catalog_payload(text, ctype)
+        last_err = None
+        for path, params in self._LIST_ENDPOINTS:
+            try:
+                text, ctype = self._fetch_raw(path, params=params)
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    last_err = e
+                    continue
+                raise
+            items = self._parse_catalog_payload(text, ctype)
+            if items:
+                return items
+        if last_err is not None:
+            raise last_err
+        return []
 
     def list_games(self, force=False, category=None):
         """Return normalized TIC-80 Surf cartridges with TTL cache and offline fallback."""

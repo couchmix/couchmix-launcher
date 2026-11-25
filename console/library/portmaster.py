@@ -331,10 +331,10 @@ _RAW_SEED_ENTRIES = (
         "slug": "celeste",
         "title": "Celeste",
         "creator": "Maddy Makes Games / PortMaster",
-        "description": "Precision mountain-climbing platformer. Requires your own PC game files.",
+        "description": "Precision mountain-climbing platformer. Requires your own Steam/itch.io Linux PC game files.",
         "ready_to_run": False,
         "byod_instructions": (
-            "Copy your legally owned Linux or itch.io Celeste game files (Celeste.exe and Content/) "
+            "Copy your legally owned Steam or itch.io Linux Celeste game files (Celeste.exe and Content/) "
             "into gamedata/ using QR LAN Drop."
         ),
         "required_files": [
@@ -362,7 +362,7 @@ _RAW_SEED_ENTRIES = (
         "updated_at": "2026-02-10",
     },
     {
-        "slug": "shovelknight",
+        "slug": "shovel.knight",
         "title": "Shovel Knight",
         "creator": "Yacht Club Games / PortMaster",
         "description": "Sweeping 8-bit action-adventure platformer. Requires your own Linux PC files.",
@@ -427,6 +427,20 @@ _SEED_BYOD_INSTRUCTIONS = {
 }
 
 
+def _parse_bool(raw, default=False):
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("true", "1", "yes"):
+            return True
+        if low in ("false", "0", "no", ""):
+            return False
+    return default
+
+
 def _normalize_entry(entry, key_hint=None):
     if not isinstance(entry, dict):
         return None
@@ -445,10 +459,13 @@ def _normalize_entry(entry, key_hint=None):
     if not slug:
         return None
 
+    title = urls.display_text(str(attr.get("title") or entry.get("title") or slug), 120) or slug
+
+    # Dynamically derive ready_to_run and needs_data for ALL live ports.json entries
     if "rtr" in attr:
-        ready_to_run = bool(attr.get("rtr"))
+        ready_to_run = _parse_bool(attr.get("rtr"), default=False)
     elif "ready_to_run" in entry:
-        ready_to_run = bool(entry.get("ready_to_run"))
+        ready_to_run = _parse_bool(entry.get("ready_to_run"), default=False)
     else:
         ready_to_run = False
     needs_data = not ready_to_run
@@ -459,8 +476,18 @@ def _normalize_entry(entry, key_hint=None):
 
     byod_inst = ""
     if needs_data:
-        raw_inst = attr.get("inst") or entry.get("byod_instructions") or _SEED_BYOD_INSTRUCTIONS.get(slug, "")
-        byod_inst = urls.display_text(str(raw_inst), 400)
+        raw_inst = (
+            attr.get("inst")
+            or attr.get("instmd")
+            or entry.get("byod_instructions")
+            or _SEED_BYOD_INSTRUCTIONS.get(slug, "")
+        )
+        byod_inst = urls.display_text(str(raw_inst or ""), 400)
+        if not byod_inst:
+            byod_inst = (
+                f"Copy your legally owned {title} game files into this port's data folder "
+                f"using QR LAN Drop."
+            )
 
     filename = _clean_filename(entry.get("filename") or entry.get("name"), slug)
     download_url = _safe_http_url(src.get("url") or entry.get("download_url"))
@@ -480,7 +507,6 @@ def _normalize_entry(entry, key_hint=None):
                 cover_url = f"{COVER_BASE_DEFAULT}/{urllib.parse.quote(slug)}/{urllib.parse.quote(img_name.strip())}"
 
     canonical_id = f"portmaster://{slug}"
-    title = urls.display_text(str(attr.get("title") or entry.get("title") or slug), 120) or slug
     creator = urls.display_text(_pick_creator(entry, attr), 80)
     desc = urls.display_text(str(attr.get("desc") or entry.get("description") or ""), 240)
     players = entry.get("players")

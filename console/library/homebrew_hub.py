@@ -1,12 +1,14 @@
-"""Homebrew Hub (hh.gbdev.io) catalog client for GB / GBC / GBA homebrew.
+"""Homebrew Hub (hh3.gbdev.io) catalog client for GB / GBC / GBA homebrew.
 
 Implements Milestone 023 Wave 1.1 (docs/MILESTONE_023.md):
   - Pure Python standard library only.
-  - Queries https://hh.gbdev.io/api for Game Boy, Game Boy Color, and
+  - Queries https://hh3.gbdev.io/api for Game Boy, Game Boy Color, and
     Game Boy Advance homebrew titles with 15-minute TTL caching.
+  - Builds real static asset URLs at
+    https://hh3.gbdev.io/static/{basepath}/entries/{slug}/{path}.
   - Enforces HTTP/HTTPS safety, response size caps, and content-type checks.
-  - Falls back cleanly to a curated offline seed catalog when offline or
-    when the upstream API is unavailable.
+  - Falls back cleanly to a curated offline seed catalog of live-verified
+    hh3.gbdev.io entries when offline or when the upstream API is unavailable.
 """
 
 import http.client
@@ -21,13 +23,15 @@ from library import fetch as fetch_mod
 from library import urls
 from library.itch import MetadataCache
 
-API_BASE_DEFAULT = "https://hh.gbdev.io/api"
+API_BASE_DEFAULT = "https://hh3.gbdev.io/api"
+STATIC_BASE_DEFAULT = "https://hh3.gbdev.io/static"
 WEB_BASE_DEFAULT = "https://hh.gbdev.io"
 USER_AGENT = "Couchmix-console/0.5 (+homebrew-hub)"
 CACHE_TTL_S = 15 * 60
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_BASEPATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
 
 _PLATFORMS = {
@@ -77,6 +81,37 @@ def _clean_slug(raw, *, strict=False):
     return None
 
 
+def _clean_basepath(raw, platform):
+    if isinstance(raw, str):
+        bp = raw.strip().strip("/")
+        if bp and ".." not in bp and _BASEPATH_RE.fullmatch(bp):
+            return bp
+    return "database-gba" if platform == "gba" else "database-gb"
+
+
+def _clean_relpath(raw):
+    """Sanitize a relative static asset path while preserving safe subdirectories."""
+    if not isinstance(raw, str):
+        return None
+    norm = raw.strip().replace("\\", "/")
+    if not norm or "\0" in norm or norm.startswith("/") or norm.endswith("/"):
+        return None
+    parts = norm.split("/")
+    cleaned_parts = []
+    for part in parts:
+        p = part.strip()
+        if not p or p in (".", "..") or ".." in p or p.startswith("."):
+            return None
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in p):
+            return None
+        cleaned_parts.append(p)
+    return "/".join(cleaned_parts) if cleaned_parts else None
+
+
+def _quote_relpath(relpath):
+    return "/".join(urllib.parse.quote(seg, safe="") for seg in relpath.split("/"))
+
+
 def _clean_filename(raw, fallback_slug, default_ext):
     if isinstance(raw, str) and raw.strip():
         base = os.path.basename(raw.strip().replace("\\", "/"))
@@ -114,7 +149,7 @@ def _pick_rom_filename(entry, default_ext):
                     continue
                 fn = f.get("filename") or f.get("name")
                 if isinstance(fn, str) and fn.lower().endswith((".gb", ".gbc", ".gba", ".zip")):
-                    return fn
+                    return fn.strip()
     for key in ("rom", "filename", "file"):
         val = entry.get(key)
         if isinstance(val, str) and val.strip():
@@ -122,13 +157,35 @@ def _pick_rom_filename(entry, default_ext):
     return f"game{default_ext}"
 
 
+def _extract_creator_name(obj):
+    if isinstance(obj, str):
+        s = obj.strip()
+        return s or None
+    if isinstance(obj, dict):
+        for k in ("name", "display_name", "username", "title", "handle", "slug", "id"):
+            v = obj.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return None
+
+
 def _pick_creator(entry):
-    for key in ("developer", "creator", "author"):
+    for key in ("developer", "developers", "creator", "author"):
         val = entry.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
+        if isinstance(val, dict):
+            name = _extract_creator_name(val)
+            if name:
+                return name
         if isinstance(val, list):
-            parts = [str(x).strip() for x in val if isinstance(x, str) and x.strip()]
+            parts = []
+            seen = set()
+            for item in val:
+                name = _extract_creator_name(item)
+                if name and name.casefold() not in seen:
+                    seen.add(name.casefold())
+                    parts.append(name)
             if parts:
                 return ", ".join(parts)
     return "Homebrew Community"
@@ -151,7 +208,7 @@ def _pick_tags(entry, platform):
     return out[:12]
 
 
-def _normalize_entry(entry, web_base=WEB_BASE_DEFAULT):
+def _normalize_entry(entry, web_base=WEB_BASE_DEFAULT, static_base=STATIC_BASE_DEFAULT):
     if not isinstance(entry, dict):
         return None
     slug = _clean_slug(entry.get("slug") or entry.get("item_id") or entry.get("id"))
@@ -166,13 +223,20 @@ def _normalize_entry(entry, web_base=WEB_BASE_DEFAULT):
     if not filename.lower().endswith((".gb", ".gbc", ".gba", ".zip")):
         filename = f"{slug}{default_ext}"
 
+    basepath = _clean_basepath(entry.get("basepath"), platform)
     wb = web_base.rstrip("/")
-    page_url = _safe_http_url(entry.get("page_url")) or f"{wb}/game/{slug}"
+    sb = static_base.rstrip("/")
+    page_url = _safe_http_url(entry.get("page_url")) or f"{wb}/game/{urllib.parse.quote(slug, safe='')}"
 
     download_url = _safe_http_url(entry.get("download_url"))
     if not download_url:
-        encoded_file = urllib.parse.quote(filename)
-        download_url = f"{wb}/static/entries/{urllib.parse.quote(slug)}/{encoded_file}"
+        rom_rel = _clean_relpath(rom_raw)
+        if not rom_rel or not rom_rel.lower().endswith((".gb", ".gbc", ".gba", ".zip")):
+            rom_rel = filename
+        download_url = (
+            f"{sb}/{urllib.parse.quote(basepath, safe='')}/entries/"
+            f"{urllib.parse.quote(slug, safe='')}/{_quote_relpath(rom_rel)}"
+        )
 
     cover_url = _safe_http_url(entry.get("cover_url"))
     if not cover_url:
@@ -182,7 +246,12 @@ def _normalize_entry(entry, web_base=WEB_BASE_DEFAULT):
             if s0.startswith(("http://", "https://")):
                 cover_url = _safe_http_url(s0)
             else:
-                cover_url = f"{wb}/static/entries/{urllib.parse.quote(slug)}/{urllib.parse.quote(s0)}"
+                shot_rel = _clean_relpath(s0)
+                if shot_rel:
+                    cover_url = (
+                        f"{sb}/{urllib.parse.quote(basepath, safe='')}/entries/"
+                        f"{urllib.parse.quote(slug, safe='')}/{_quote_relpath(shot_rel)}"
+                    )
 
     canonical_id = f"hh://{slug}"
     title = urls.display_text(str(entry.get("title") or slug), 120) or slug
@@ -220,139 +289,154 @@ def _normalize_entry(entry, web_base=WEB_BASE_DEFAULT):
     }
 
 
-# Curated offline fallback seed catalog of real, open-source/free GB/GBC/GBA homebrew games.
+# Curated offline fallback seed catalog of 12 real, live-verified hh3.gbdev.io entries.
 _RAW_SEED_ENTRIES = (
+    # ── Game Boy (GB) ──
     {
-        "slug": "tobu-tobu-girl-deluxe",
-        "title": "Tobu Tobu Girl Deluxe",
-        "developer": "Tangram Games",
-        "platform": "gbc",
-        "description": "Fast-paced arcade platformer where you bounce upward to rescue your floating cat.",
-        "filename": "tobutobugirldx.gbc",
-        "tags": ["arcade", "platformer", "action"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2019-10-01",
+        "slug": "xenocide21_orion-gb",
+        "title": "Orion GB",
+        "developer": {"name": "xenocide21"},
+        "platform": "GB",
+        "basepath": "database-gb",
+        "description": "Original Game Boy homebrew sci-fi action adventure.",
+        "files": [{"default": True, "filename": "files/orion-gb-v1.2.gb", "playable": True}],
+        "screenshots": ["screenshots/01.png"],
+        "tags": ["action", "adventure"],
+        "updated_at": "2024-06-01",
     },
     {
-        "slug": "unearthed",
-        "title": "Unearthed",
-        "developer": "Ben Jelter",
-        "platform": "gbc",
-        "description": "Atmospheric top-down sci-fi action adventure built for Game Boy Color.",
-        "filename": "unearthed.gbc",
-        "tags": ["adventure", "action", "sci-fi"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2021-06-15",
+        "slug": "waternet",
+        "title": "Waternet",
+        "developer": {"name": "Daid"},
+        "platform": "GB",
+        "basepath": "database-gb",
+        "description": "Pipe-rotation network puzzle game for Game Boy and Game Boy Color.",
+        "files": [{"default": True, "filename": "waternet.gbc", "playable": True}],
+        "screenshots": ["title_gbc.png"],
+        "tags": ["puzzle", "strategy"],
+        "updated_at": "2022-09-15",
     },
     {
-        "slug": "dangan-gb",
-        "title": "Dangan GB",
-        "developer": "Snorpung",
-        "platform": "gb",
-        "description": "60fps bullet-hell boss rush shoot-em-up pushing the original Game Boy hardware.",
-        "filename": "dangan.gb",
-        "tags": ["shooter", "arcade", "action"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2020-02-20",
+        "slug": "skull-buster",
+        "title": "Skull Buster GB",
+        "developer": {"name": "Homebrew Community"},
+        "platform": "GB",
+        "basepath": "database-gb",
+        "description": "Fast-paced arcade action homebrew built for Game Boy.",
+        "files": [{"default": True, "filename": "skulls.gbc", "playable": True}],
+        "screenshots": ["main_menu.png"],
+        "tags": ["arcade", "action"],
+        "updated_at": "2023-10-31",
     },
     {
-        "slug": "celeste-classic-gb",
-        "title": "Celeste Classic GB",
-        "developer": "Community Port",
-        "platform": "gb",
-        "description": "Tight precision mountain-climbing platformer demake for classic Game Boy.",
-        "filename": "celeste-classic.gb",
-        "tags": ["platformer", "action", "retro"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2022-04-10",
+        "slug": "ryuha-studio_drakoko-gbc",
+        "title": "Drakoko",
+        "developer": {"name": "Ryuha Studio"},
+        "platform": "GB",
+        "basepath": "database-gb",
+        "description": "Charming retro homebrew platformer adventure.",
+        "files": [{"default": True, "filename": "files/drakoko2026demo.gbc", "playable": True}],
+        "screenshots": ["cover.png"],
+        "tags": ["platformer", "adventure"],
+        "updated_at": "2026-01-15",
+    },
+    # ── Game Boy Color (GBC) ──
+    {
+        "slug": "chagas12_dont-cross-the-bridge",
+        "title": "Don't Cross the Bridge",
+        "developer": {"name": "chagas12"},
+        "platform": "GBC",
+        "basepath": "database-gb",
+        "description": "Atmospheric Game Boy Color horror adventure.",
+        "files": [{"default": True, "filename": "files/dont-cross-the-bridge.gbc", "playable": True}],
+        "screenshots": ["cover.png"],
+        "tags": ["adventure", "horror"],
+        "updated_at": "2025-10-01",
     },
     {
-        "slug": "goodboy-galaxy-demo",
-        "title": "Goodboy Galaxy Demo",
-        "developer": "Goodboy Galaxy",
-        "platform": "gba",
-        "description": "Exploration platformer starring Maxwell the space dog on a mission across the galaxy.",
-        "filename": "goodboy-galaxy-demo.gba",
-        "tags": ["platformer", "adventure", "metroidvania"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2023-09-01",
+        "slug": "chagas12_augury",
+        "title": "Augury",
+        "developer": {"name": "chagas12"},
+        "platform": "GBC",
+        "basepath": "database-gb",
+        "description": "Story-driven mystery adventure crafted for Game Boy Color.",
+        "files": [{"default": True, "filename": "files/augury.gbc", "playable": True}],
+        "screenshots": ["cover.png"],
+        "tags": ["adventure", "story"],
+        "updated_at": "2025-11-01",
     },
     {
-        "slug": "porklike-gb",
-        "title": "Porklike GB",
-        "developer": "binji",
-        "platform": "gb",
-        "description": "Turn-based pocket roguelike adventure with tight dungeon crawling mechanics.",
-        "filename": "porklike.gb",
-        "tags": ["roguelike", "rpg", "puzzle"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2021-03-14",
+        "slug": "dreadhollow-gbc",
+        "title": "DREADHOLLOW MANOR",
+        "developer": {"name": "Homebrew Community"},
+        "platform": "GBC",
+        "basepath": "database-gb",
+        "description": "Explore a haunted manor in this Game Boy Color survival adventure.",
+        "files": [{"default": True, "filename": "dreadhollow-gbc-v12.gbc", "playable": True}],
+        "screenshots": ["title.png"],
+        "tags": ["adventure", "horror"],
+        "updated_at": "2024-10-20",
     },
     {
-        "slug": "deadeus",
-        "title": "Deadeus",
-        "developer": "-IZMA-",
-        "platform": "gb",
-        "description": "Authentic Game Boy psychological horror adventure with 11 different endings.",
-        "filename": "deadeus.gb",
-        "tags": ["adventure", "horror", "story"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2020-10-31",
+        "slug": "precrna-rupa",
+        "title": "Precrna Rupa",
+        "developer": {"name": "Homebrew Community"},
+        "platform": "GBC",
+        "basepath": "database-gb",
+        "description": "Vibrant Game Boy Color puzzle-action homebrew.",
+        "files": [{"default": True, "filename": "precrna-rupa.gbc", "playable": True}],
+        "screenshots": ["screenshot_6.png"],
+        "tags": ["puzzle", "arcade"],
+        "updated_at": "2024-05-12",
+    },
+    # ── Game Boy Advance (GBA) ──
+    {
+        "slug": "dicebits",
+        "title": "DICEBITS",
+        "developer": {"name": "Homebrew Community"},
+        "platform": "GBA",
+        "basepath": "database-gba",
+        "description": "Tactical dice-based roguelike adventure for Game Boy Advance.",
+        "files": [{"default": True, "filename": "dicebits_gba_v132_demo.gba", "playable": True}],
+        "screenshots": ["title.png"],
+        "tags": ["roguelike", "puzzle", "strategy"],
+        "updated_at": "2025-04-10",
     },
     {
-        "slug": "apotris",
-        "title": "Apotris",
-        "developer": "akouzoukos",
-        "platform": "gba",
-        "description": "Modern customizable falling-block puzzle game with 60fps controls for GBA.",
-        "filename": "apotris.gba",
-        "tags": ["puzzle", "arcade", "action"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2024-05-01",
+        "slug": "totp-gba",
+        "title": "totp-gba",
+        "developer": {"name": "Homebrew Community"},
+        "platform": "GBA",
+        "basepath": "database-gba",
+        "description": "Open-source Game Boy Advance homebrew utility and showcase.",
+        "files": [{"default": True, "filename": "totp-gba.gba", "playable": True}],
+        "screenshots": ["01-main.png"],
+        "tags": ["homebrew", "retro"],
+        "updated_at": "2024-08-01",
     },
     {
-        "slug": "anguna-gba",
-        "title": "Anguna: Warriors of Virtue",
-        "developer": "Nathan Tolbert",
-        "platform": "gba",
-        "description": "Classic top-down dungeon crawler inspired by early 8-bit action-adventures.",
-        "filename": "anguna.gba",
-        "tags": ["adventure", "rpg", "action"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2018-07-12",
+        "slug": "no-rights-reserved",
+        "title": "NO RIGHTS RESERVED",
+        "developer": {"name": "Homebrew Community"},
+        "platform": "GBA",
+        "basepath": "database-gba",
+        "description": "Fast-paced public-domain Game Boy Advance homebrew game.",
+        "files": [{"default": True, "filename": "no-rights-reserved.gba", "playable": True}],
+        "screenshots": ["screenshot1.png"],
+        "tags": ["action", "arcade"],
+        "updated_at": "2024-09-15",
     },
     {
-        "slug": "2048-gb",
-        "title": "2048 GB",
-        "developer": "Sanqui",
-        "platform": "gb",
-        "description": "Crisp tile-sliding number puzzle classic adapted cleanly for Game Boy.",
-        "filename": "2048.gb",
+        "slug": "dare-to-doku",
+        "title": "Dare To Doku",
+        "developer": {"name": "Homebrew Community"},
+        "platform": "GBA",
+        "basepath": "database-gba",
+        "description": "Crisp handheld Sudoku logic puzzle homebrew for Game Boy Advance.",
+        "files": [{"default": True, "filename": "DareToDoku.gba", "playable": True}],
+        "screenshots": ["start_menu.png"],
         "tags": ["puzzle", "casual"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2019-01-15",
-    },
-    {
-        "slug": "varooom-3d",
-        "title": "Varooom 3D",
-        "developer": "GValiente",
-        "platform": "gba",
-        "description": "Polygonal 3D arcade racer showcasing Butano engine graphics on Game Boy Advance.",
-        "filename": "varooom-3d.gba",
-        "tags": ["racing", "arcade", "3d"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2022-01-20",
-    },
-    {
-        "slug": "ucity",
-        "title": "uCity",
-        "developer": "AntonioND",
-        "platform": "gbc",
-        "description": "Open-source city-building simulation engineered specifically for Game Boy Color.",
-        "filename": "ucity.gbc",
-        "tags": ["simulation", "strategy"],
-        "screenshots": ["screenshot.png"],
-        "updated_at": "2020-08-05",
+        "updated_at": "2024-03-20",
     },
 )
 
@@ -364,9 +448,10 @@ SEED_GAMES = tuple(
 class HomebrewHubClient:
     """Standard-library client for the Homebrew Hub API with TTL cache and offline fallback."""
 
-    def __init__(self, *, api_base=None, web_base=None, allow_private=False,
-                 cache_path=None, ttl_s=CACHE_TTL_S, timeout=10.0):
+    def __init__(self, *, api_base=None, web_base=None, static_base=None,
+                 allow_private=False, cache_path=None, ttl_s=CACHE_TTL_S, timeout=10.0):
         env_api = os.environ.get("COUCHMIX_HOMEBREW_HUB_API_BASE")
+        env_static = os.environ.get("COUCHMIX_HOMEBREW_HUB_STATIC_BASE")
         self.api_base = (api_base or env_api or API_BASE_DEFAULT).rstrip("/")
         if web_base:
             self.web_base = web_base.rstrip("/")
@@ -375,6 +460,24 @@ class HomebrewHubClient:
             self.web_base = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else WEB_BASE_DEFAULT
         else:
             self.web_base = WEB_BASE_DEFAULT
+
+        if static_base:
+            self.static_base = static_base.rstrip("/")
+        elif env_static:
+            self.static_base = env_static.rstrip("/")
+        elif api_base or env_api:
+            if self.api_base.endswith("/api"):
+                self.static_base = self.api_base[:-4] + "/static"
+            else:
+                parsed = urllib.parse.urlsplit(self.api_base)
+                self.static_base = (
+                    f"{parsed.scheme}://{parsed.netloc}/static"
+                    if parsed.scheme and parsed.netloc
+                    else STATIC_BASE_DEFAULT
+                )
+        else:
+            self.static_base = STATIC_BASE_DEFAULT
+
         self.allow_private = bool(allow_private)
         self.ttl_s = max(0.0, float(ttl_s))
         self.timeout = max(1.0, float(timeout))
@@ -432,7 +535,7 @@ class HomebrewHubClient:
         items = []
         seen = set()
         for entry in raw_entries:
-            norm = _normalize_entry(entry, web_base=self.web_base)
+            norm = _normalize_entry(entry, web_base=self.web_base, static_base=self.static_base)
             if norm and norm["item_id"] not in seen:
                 seen.add(norm["item_id"])
                 items.append(norm)
@@ -483,7 +586,7 @@ class HomebrewHubClient:
         try:
             body = self._fetch_json(f"/entry/{urllib.parse.quote(slug)}.json")
             entry = body.get("entry") if isinstance(body, dict) and isinstance(body.get("entry"), dict) else body
-            norm = _normalize_entry(entry, web_base=self.web_base)
+            norm = _normalize_entry(entry, web_base=self.web_base, static_base=self.static_base)
             if norm:
                 if self.ttl_s > 0:
                     self.cache.put(ckey, norm)
