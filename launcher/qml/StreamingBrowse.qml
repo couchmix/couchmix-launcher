@@ -1,4 +1,5 @@
 // Streaming Hub: 3 TV-readable tabs (PlayStation Remote Play, Xbox Cloud, GeForce NOW).
+// Cloud tabs sign in directly inside the isolated Chromium WebRTC session on first launch.
 import QtQuick
 
 Fader {
@@ -14,9 +15,7 @@ Fader {
     readonly property bool tabsFocused: info.tabs_focused === true
     readonly property var psRows: info.ps_rows || []
     readonly property var games: info.games || []
-    readonly property var auth: info.auth || ({})
-    readonly property string authState: auth.state || "idle"
-    readonly property bool authActive: tab !== "playstation" && (authState === "starting" || authState === "pending" || authState === "error")
+    readonly property bool signedIn: info.signed_in === true || info.linked === true
     readonly property int sel: info.focus || 0
     readonly property int firstRow: info.row || 0
     readonly property int cols: info.cols || 5
@@ -32,11 +31,9 @@ Fader {
         id: surface
         contentBottom: stream.tab === "playstation"
                        ? psColumn.y + psColumn.height
-                       : stream.authActive
-                         ? cloudAuthPane.y + cloudAuthPane.height
-                         : cloudGrid.visible
-                           ? stream.gridTop + cloudGrid.restingHeight
-                           : cloudStatus.y + cloudStatus.height
+                       : cloudGrid.visible
+                         ? stream.gridTop + cloudGrid.restingHeight
+                         : cloudStatus.y + cloudStatus.height
     }
 
     PaneHeading {
@@ -177,100 +174,11 @@ Fader {
         }
     }
 
-    // ── Cloud Auth QR Panel (xCloud / GeForce NOW) ──
-    Item {
-        id: cloudAuthPane
-        objectName: "cloudAuthPane"
-        visible: stream.authActive
-        x: stream.edge
-        y: 308 * stream.u
-        width: stream.width - 2 * stream.edge
-        height: 440 * stream.u
-
-        QrCode {
-            id: cloudQr
-            objectName: "cloudAuthQr"
-            x: 0
-            y: 0
-            width: 400 * stream.u
-            height: 400 * stream.u
-            qrData: stream.auth.qr || ({})
-        }
-
-        Rectangle {
-            visible: !cloudQr.visible
-            x: cloudQr.x
-            y: cloudQr.y
-            width: cloudQr.width
-            height: cloudQr.height
-            radius: 18 * stream.u
-            color: Theme.raised
-            Text {
-                anchors.centerIn: parent
-                width: parent.width - 40 * stream.u
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: stream.authState === "starting" ? "Starting cloud sign-in..."
-                      : (stream.auth.detail || "Sign-in unavailable.")
-                color: stream.authState === "error" ? Theme.coral : Theme.muted
-                font.family: Theme.sans
-                font.weight: Theme.semibold
-                font.pixelSize: 28 * stream.u
-            }
-        }
-
-        Column {
-            x: 450 * stream.u
-            y: 24 * stream.u
-            width: cloudAuthPane.width - x
-            spacing: 20 * stream.u
-
-            Text {
-                width: parent.width
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: stream.authState === "pending"
-                      ? ("Scan with your phone to link " + (stream.info.provider_name || "Cloud Gaming") + ".")
-                      : stream.authState === "error"
-                        ? (stream.auth.detail || "Sign-in failed. Press A to try again.")
-                        : "Contacting cloud service..."
-                color: stream.authState === "error" ? Theme.coral : Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.semibold
-                font.pixelSize: 32 * stream.u
-            }
-
-            Text {
-                visible: (stream.auth.user_code || "") !== ""
-                textFormat: Text.PlainText
-                text: "Code: " + (stream.auth.user_code || "")
-                color: Theme.accent
-                font.family: Theme.sans
-                font.weight: Theme.bold
-                font.pixelSize: 42 * stream.u
-            }
-
-            Text {
-                visible: (stream.auth.url || "") !== ""
-                width: parent.width
-                wrapMode: Text.WrapAnywhere
-                maximumLineCount: 2
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: stream.auth.url || ""
-                color: Theme.muted
-                font.family: Theme.sans
-                font.weight: Theme.medium
-                font.pixelSize: 24 * stream.u
-            }
-        }
-    }
-
     // ── Cloud Gaming Status & Grid (xCloud / GeForce NOW) ──
     Column {
         id: cloudStatus
-        visible: stream.tab !== "playstation" && !stream.authActive
+        objectName: "cloudStatus"
+        visible: stream.tab !== "playstation"
         x: stream.edge
         y: 300 * stream.u
         width: stream.width - 2 * x
@@ -279,22 +187,53 @@ Fader {
         Row {
             spacing: 16 * stream.u
             Rectangle {
-                height: 38 * stream.u
-                width: cloudAcctLabel.implicitWidth + 28 * stream.u
-                radius: 19 * stream.u
-                color: stream.info.linked === true ? Theme.focusTint : Theme.raised
+                objectName: "cloudSessionPill"
+                height: 40 * stream.u
+                width: cloudAcctLabel.implicitWidth + 30 * stream.u
+                radius: 20 * stream.u
+                color: stream.signedIn ? Theme.focusTint : Theme.raised
                 Text {
                     id: cloudAcctLabel
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
-                    text: stream.info.linked === true
-                          ? ("Linked" + ((stream.info.username || "") !== "" ? (" · " + stream.info.username) : ""))
-                          : "Not linked — Press Y to connect via QR"
-                    color: stream.info.linked === true ? Theme.focusText : Theme.text
+                    text: stream.signedIn
+                          ? ("Signed in" + ((stream.info.username || "") !== "" ? (" · " + stream.info.username) : ""))
+                          : "Sign in on first launch"
+                    color: stream.signedIn ? Theme.focusText : Theme.text
                     font.family: Theme.sans
                     font.weight: Theme.semibold
                     font.pixelSize: 22 * stream.u
                 }
+            }
+
+            Rectangle {
+                objectName: "cloudClearPill"
+                visible: stream.signedIn
+                height: 40 * stream.u
+                width: clearLabel.implicitWidth + 28 * stream.u
+                radius: 20 * stream.u
+                color: Theme.raised
+                Text {
+                    id: clearLabel
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: "Y · Clear Cloud Session"
+                    color: Theme.muted
+                    font.family: Theme.sans
+                    font.weight: Theme.semibold
+                    font.pixelSize: 21 * stream.u
+                }
+            }
+
+            Text {
+                visible: !stream.signedIn
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "You'll sign in inside the browser when launching your first game."
+                color: Theme.muted
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 22 * stream.u
             }
         }
 
@@ -330,10 +269,8 @@ Fader {
                      && stream.games.length === 0
             anchors.horizontalCenter: parent.horizontalCenter
             textFormat: Text.PlainText
-            text: stream.info.linked === true
-                  ? "No gamepad-verified cloud games available right now."
-                  : ("Press A to connect " + (stream.info.provider_name || "your account") + " via QR.")
-            color: stream.info.linked === true ? Theme.muted : Theme.accent
+            text: "No gamepad-verified cloud games available right now."
+            color: Theme.muted
             font.family: Theme.sans
             font.weight: Theme.semibold
             font.pixelSize: 32 * stream.u
@@ -342,7 +279,8 @@ Fader {
 
     Item {
         id: cloudGrid
-        visible: stream.tab !== "playstation" && !stream.authActive && !stream.info.loading && stream.games.length > 0
+        objectName: "cloudGrid"
+        visible: stream.tab !== "playstation" && !stream.info.loading && stream.games.length > 0
         x: 0
         y: stream.gridTop - 20 * stream.u
         width: stream.width

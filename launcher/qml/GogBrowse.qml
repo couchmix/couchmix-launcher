@@ -1,4 +1,4 @@
-// Curated GOG.com native recipes: "From GOG.com — Ready to play" grid + inline QR linking.
+// Curated GOG.com native recipes: "From GOG.com — Ready to play" grid + LAN companion QR linking.
 import QtQuick
 
 Fader {
@@ -8,6 +8,9 @@ Fader {
     readonly property var auth: info.auth || ({})
     readonly property string authState: auth.state || "idle"
     readonly property bool authActive: authState === "starting" || authState === "pending" || authState === "error"
+    readonly property bool codeOsk: info.code_osk === true
+    readonly property var kb: info.kb || ({})
+    readonly property bool shift: kb.shift === true
     readonly property var games: info.games || []
     readonly property int sel: info.focus || 0
     readonly property int firstRow: info.row || 0
@@ -15,30 +18,41 @@ Fader {
     readonly property var focusedGame: (games.length > 0 && sel >= 0 && sel < games.length) ? games[sel] : null
     readonly property real edge: surface.contentInset
     readonly property real gap: 40 * u
+    readonly property real kbGap: 12 * u
+    readonly property real colW: (width - 2 * edge - 11 * kbGap) / 12
+    readonly property real keyH: 66 * u
     readonly property real gridTop: status.y + (status.height > 0 ? status.height + 20 * u : 0)
     readonly property real tile: Math.min((width - 2 * edge - (cols - 1) * gap) / cols,
                                           (height - 120 * u - surface.padding - gridTop - gap) / 2)
     readonly property real columnPitch: cols > 1 ? (width - 2 * edge - tile) / (cols - 1) : 0
     readonly property real pitch: tile + gap
 
+    function toneColor(t) {
+        return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
+    }
+
     WidePane {
         id: surface
-        contentBottom: authPane.visible ? authPane.y + authPane.height
+        contentBottom: gog.codeOsk ? codeKeys.y + codeKeys.height
+                       : authPane.visible ? authPane.y + authPane.height
                        : gridView.visible ? gog.gridTop + gridView.restingHeight
                        : status.y + status.height
     }
 
     PaneHeading {
         pane: surface
-        text: "From GOG.com — Ready to play"
+        objectName: "gogHeading"
+        text: gog.codeOsk ? "Enter GOG.com code" : "From GOG.com — Ready to play"
     }
 
     Row {
+        visible: !gog.codeOsk
         x: gog.edge
         y: 224 * gog.u
         spacing: 16 * gog.u
 
         Rectangle {
+            objectName: "gogAccountPill"
             height: 44 * gog.u
             width: acctLabel.implicitWidth + 32 * gog.u
             radius: 22 * gog.u
@@ -58,11 +72,11 @@ Fader {
         }
     }
 
-    // Inline QR auth panel when connecting GOG.com
+    // Inline LAN companion QR auth panel when connecting GOG.com
     Item {
         id: authPane
         objectName: "gogAuthPane"
-        visible: gog.authActive
+        visible: gog.authActive && !gog.codeOsk
         x: gog.edge
         y: 296 * gog.u
         width: gog.width - 2 * gog.edge
@@ -105,21 +119,21 @@ Fader {
             x: 450 * gog.u
             y: 24 * gog.u
             width: authPane.width - x
-            spacing: 20 * gog.u
+            spacing: 18 * gog.u
 
             Text {
                 width: parent.width
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: gog.authState === "pending"
-                      ? "Scan the QR code with your phone to connect your GOG.com library."
+                      ? "Scan the QR code with your phone to sign in to GOG.com and send the authorization code to your console."
                       : gog.authState === "error"
                         ? (gog.auth.detail || "GOG.com sign-in failed. Press A to try again.")
                         : "Contacting GOG.com..."
                 color: gog.authState === "error" ? Theme.coral : Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.semibold
-                font.pixelSize: 32 * gog.u
+                font.pixelSize: 30 * gog.u
             }
 
             Text {
@@ -129,7 +143,7 @@ Fader {
                 color: Theme.accent
                 font.family: Theme.sans
                 font.weight: Theme.bold
-                font.pixelSize: 42 * gog.u
+                font.pixelSize: 40 * gog.u
             }
 
             Text {
@@ -145,12 +159,152 @@ Fader {
                 font.weight: Theme.medium
                 font.pixelSize: 24 * gog.u
             }
+
+            Text {
+                visible: gog.authState === "pending"
+                width: parent.width
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: "Already have a redirect code? Press Y to enter it on this console."
+                color: Theme.muted
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 23 * gog.u
+            }
+        }
+    }
+
+    // On-console fallback OSK for entering a GOG authorization code / redirect URL
+    Text {
+        visible: gog.codeOsk
+        x: gog.edge
+        y: 222 * gog.u
+        width: gog.width - 2 * gog.edge
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+        text: "Type or paste the GOG.com redirect URL or authorization code."
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.medium
+        font.pixelSize: 28 * gog.u
+    }
+
+    Rectangle {
+        id: codeField
+        visible: gog.codeOsk
+        objectName: "gogCodeField"
+        readonly property bool selected: gog.codeOsk && gog.kb.row !== undefined && gog.kb.row < 0
+        transform: FocusLift { item: codeField; selected: codeField.selected }
+        x: gog.edge
+        y: 276 * gog.u
+        width: gog.width - 2 * gog.edge
+        height: 96 * gog.u
+        radius: 18 * gog.u
+        color: selected ? Theme.focusTint : Theme.raised
+
+        TextMetrics {
+            id: codeBefore
+            font: codeFieldText.font
+            text: gog.kb.before !== undefined ? gog.kb.before : (gog.kb.text || "").substring(0, gog.kb.cursor || 0)
+        }
+
+        Item {
+            id: codeInside
+            anchors.fill: parent
+            anchors.leftMargin: 31 * gog.u
+            anchors.rightMargin: 31 * gog.u
+            clip: true
+            readonly property real shiftX: Math.max(0, codeBefore.advanceWidth - width + 8 * gog.u)
+
+            Text {
+                id: codeFieldText
+                x: -codeInside.shiftX
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: gog.kb.text || ""
+                color: codeField.selected ? Theme.focusText : Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 34 * gog.u
+            }
+            Rectangle {
+                x: codeBefore.advanceWidth - codeInside.shiftX
+                anchors.verticalCenter: parent.verticalCenter
+                width: 3 * gog.u
+                height: 46 * gog.u
+                color: codeField.selected ? Theme.focusText : Theme.text
+            }
+        }
+    }
+
+    Item {
+        id: codeNote
+        objectName: "gogCodeNote"
+        readonly property bool bad: gog.kb.tone === "bad"
+        x: gog.edge
+        y: 388 * gog.u
+        width: gog.width - 2 * gog.edge
+        height: 34 * gog.u
+        visible: gog.codeOsk && (gog.kb.note || "") !== ""
+
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width
+            textFormat: Text.PlainText
+            text: gog.kb.note || ""
+            color: gog.toneColor(gog.kb.tone)
+            font.family: Theme.sans
+            font.weight: Theme.semibold
+            font.pixelSize: 26 * gog.u
+            elide: Text.ElideRight
+        }
+    }
+
+    Item {
+        id: codeKeys
+        objectName: "gogCodeKeys"
+        visible: gog.codeOsk
+        x: gog.edge
+        y: 446 * gog.u
+        width: gog.width - 2 * gog.edge
+        height: 6 * gog.keyH + 5 * gog.kbGap
+
+        Repeater {
+            model: backend.kbLayout
+            delegate: Rectangle {
+                id: key
+                required property var modelData
+                readonly property bool selected: modelData.row === gog.kb.row && modelData.col === gog.kb.col
+                transform: FocusLift { item: key; selected: key.selected }
+                readonly property bool done: modelData.action === "done"
+                readonly property bool lit: modelData.action === "shift" && gog.shift
+                readonly property bool word: modelData.label.length > 1
+                x: modelData.col * (gog.colW + gog.kbGap)
+                y: modelData.row * (gog.keyH + gog.kbGap)
+                width: modelData.span * gog.colW + (modelData.span - 1) * gog.kbGap
+                height: gog.keyH
+                radius: 14 * gog.u
+                color: selected ? Theme.focusTint : done ? Theme.accent : lit ? Theme.text : Theme.raised
+                Text {
+                    anchors.centerIn: parent
+                    width: parent.width - 16 * gog.u
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: parent.done ? "Connect" : (gog.shift ? parent.modelData.upper : parent.modelData.label)
+                    color: parent.selected ? Theme.focusText : parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
+                    font.family: Theme.sans
+                    font.weight: parent.done ? Theme.bold : Theme.semibold
+                    font.pixelSize: (parent.word ? 28 : 34) * gog.u
+                }
+            }
         }
     }
 
     Column {
         id: status
-        visible: !gog.authActive
+        objectName: "gogStatus"
+        visible: !gog.authActive && !gog.codeOsk
         x: gog.edge
         y: 292 * gog.u
         width: gog.width - 2 * x
@@ -259,7 +413,8 @@ Fader {
 
     Item {
         id: gridView
-        visible: !gog.authActive && !gog.info.loading && gog.games.length > 0
+        objectName: "gogGrid"
+        visible: !gog.authActive && !gog.codeOsk && !gog.info.loading && gog.games.length > 0
         x: 0
         y: gog.gridTop - 20 * gog.u
         width: gog.width

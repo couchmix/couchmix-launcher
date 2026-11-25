@@ -51,13 +51,16 @@ class FakeClock:
 
 class RuntimeBadgeTests(unittest.TestCase):
     def test_wave12_adapter_badges_and_runtime_fallbacks(self):
+        self.assertNotIn("godot-3", itch_ui.RUNTIME_LABELS)
         cases = [
             ({"adapter": "libretro-genesis", "runtime": "couchmix-libretro"}, "Genesis"),
             ({"adapter": "libretro-arcade", "runtime": "couchmix-libretro"}, "Arcade"),
-            ({"adapter": "godot-3", "runtime": "couchmix-godot"}, "Godot 3"),
+            ({"adapter": "godot-3", "runtime": "couchmix-godot"}, "Godot"),
             ({"adapter": "godot-4", "runtime": "couchmix-godot"}, "Godot 4"),
             ({"adapter": "ruffle-swf", "runtime": "couchmix-ruffle"}, "Flash"),
             ({"adapter": "portmaster", "runtime": "couchmix-portmaster"}, "PortMaster"),
+            ({"adapter": "moonlight", "runtime": "couchmix-moonlight"}, "Stream"),
+            ({"runtime": "couchmix-moonlight"}, "Stream"),
             ({"runtime": "couchmix-godot"}, "Godot"),
             ({"runtime": "couchmix-ruffle"}, "Flash"),
             ({"runtime": "couchmix-portmaster"}, "PortMaster"),
@@ -96,11 +99,30 @@ class ConsoleWave12Tests(unittest.TestCase):
         av = c.all_view()
         labels = [a["label"] for a in av["actions"]]
         self.assertEqual(labels, ["Discover Catalogs", "Drop from Phone / PC", "Browse itch.io"])
+        # Discover Catalogs uses PAD_LABELS["back"] (never bogus LT/L2/ZL)
+        cat_action = av["actions"][0]
+        self.assertIn(cat_action["glyph"], ("View", "Create", "−", "Select"))
+        self.assertNotIn(cat_action["glyph"], ("LT", "L2", "ZL"))
 
-        # X opens CatalogBrowse, B returns to AllGames
-        c.press("x", "pad")
+        # Select opens CatalogBrowse; X inside CatalogBrowse opens GOG.com; Y refreshes; B returns
+        c.press("select", "pad")
         self.assertEqual(c.screen, "catalog")
         self.assertEqual(sup.last("catalog_list")["catalog"], "portmaster")
+        c.press("x", "pad")
+        self.assertEqual(c.screen, "gog")
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "catalog")
+        sup.sent.clear()
+        c.press("y", "pad")
+        self.assertEqual(sup.last("catalog_list"), {
+            "cmd": "catalog_list", "catalog": "portmaster", "force": True, "category": None,
+        })
+        c.press("back", "pad")
+        self.assertEqual(c.screen, "all")
+
+        # X on AllGames preserves Moonlight streaming shortcut
+        c.press("x", "pad")
+        self.assertEqual(c.screen, "moonlight_pair")
         c.press("back", "pad")
         self.assertEqual(c.screen, "all")
 
@@ -502,6 +524,70 @@ class ConsoleWave12Tests(unittest.TestCase):
         self.assertIsNotNone(toast)
         self.assertIn(REASONS["needs_data"], toast)
         self.assertIn("Celeste.exe", toast)
+
+    def test_lan_drop_idle_timeout_restart_and_hints(self):
+        c, sup, _ = self.make_console()
+        c.open_lan_drop(back_to="all")
+        c.on_sup({
+            "reply_to": "lan_drop_start", "ok": True, "active": True,
+            "url": "http://192.168.1.42:49210/drop/tokidle", "port": 49210,
+            "target_game_id": None, "target_name": "", "required_files": [],
+            "byod_instructions": "", "drops": [],
+        })
+        self.assertTrue(c.landrop_view()["active"])
+
+        # Server stops after 15-minute idle timeout (active=False, no error)
+        c.on_sup({
+            "event": "lan_drop", "active": False, "url": "",
+            "target_game_id": None, "target_name": "", "required_files": [],
+            "drops": [],
+        })
+        lv = c.landrop_view()
+        self.assertFalse(lv["active"])
+        self.assertFalse(lv["starting"])
+        self.assertEqual(lv["error"], "")
+        self.assertIn(("A", "Restart"), c.hints())
+
+        # Pressing A restarts the LAN Drop receiver
+        sup.sent.clear()
+        c.press("confirm", "pad")
+        self.assertEqual(sup.last("lan_drop_start"), {"cmd": "lan_drop_start", "target_game_id": None})
+        self.assertTrue(c.landrop_view()["starting"])
+
+    def test_lan_drop_auth_mode_retroachievements_auto_closes(self):
+        c, sup, _ = self.make_console()
+        c.open_lan_drop(back_to="profile_menu", auth_mode="retroachievements")
+        self.assertEqual(c.screen, "landrop")
+        self.assertEqual(
+            sup.last("lan_drop_start"),
+            {"cmd": "lan_drop_start", "target_game_id": None, "auth_mode": "retroachievements"},
+        )
+        self.assertEqual(c.landrop_view()["auth_mode"], "retroachievements")
+
+        c.on_sup({
+            "reply_to": "lan_drop_start", "ok": True, "active": True,
+            "url": "http://192.168.1.42:49215/drop/raauth123", "port": 49215,
+            "auth_mode": "retroachievements", "drops": [],
+        })
+        lv = c.landrop_view()
+        self.assertTrue(lv["active"])
+        self.assertEqual(lv["auth_mode"], "retroachievements")
+        self.assertGreaterEqual(lv["qr"]["size"], 21)
+
+        # Phone submits RetroAchievements credentials -> ra_auth authorized auto-closes LanDrop to ProfileMenu
+        sup.sent.clear()
+        c.on_sup({
+            "event": "ra_auth", "state": "authorized",
+            "profile": "default", "username": "retrohero",
+        })
+        self.assertTrue(c.ra_acct["linked"])
+        self.assertEqual(c.ra_acct["username"], "retrohero")
+        self.assertEqual(c.screen, "home")
+        self.assertEqual(sup.last("lan_drop_stop"), {"cmd": "lan_drop_stop"})
+        pmv = c.pmenu_view()
+        self.assertEqual(pmv["section"], 1)
+        self.assertTrue(pmv["inside"])
+        self.assertEqual(pmv["linkedRow"], 1)
 
 
 if __name__ == "__main__":
