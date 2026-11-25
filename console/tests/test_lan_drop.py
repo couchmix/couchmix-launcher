@@ -1,6 +1,6 @@
-"""Unit and live loopback HTTP tests for QR LAN Drop & Auto-Identification.
+"""Unit and live loopback HTTP tests for QR LAN Drop, Companion Auth & Auto-Identification.
 
-Covers Milestone 023 Wave 1.2:
+Covers Milestone 023 Wave 1.2 + Waves 1-4 hardening:
   - `console/library/identify.py`: GB, GBC, GBA, NES, SNES (LoROM, HiROM,
     512-byte copier header), Genesis (`.md`/`.gen`/`.smd`, overseas/domestic
     titles, `README.md` rejection), Arcade (`.fba` & ROMset `.zip`), `.tic`,
@@ -8,25 +8,36 @@ Covers Milestone 023 Wave 1.2:
     Godot 4), Godot desktop `.zip`, HTML5 `.zip`, compound ROM/cart `.zip`,
     `.cmx`, unsupported `.exe`/`.dmg`/`.p8`, hashing, and `lookup_cover_url`.
   - `console/library/lan_drop.py`: `LanDropServer` start/stop lifecycle,
-    reserved port refusal, idle timeout auto-stop, 403 on bad/missing token
-    with zero token leakage, 413 on oversized upload, streaming multipart &
-    raw `X-Filename` uploads, path-traversal sanitization, general `on_drop`,
-    and targeted PortMaster BYOD `on_byod_drop`.
+    reserved port refusal, idle timeout auto-stop, 403 on bad/missing/non-ASCII
+    token with zero token leakage, 413 on oversized upload, 507 on low free-space
+    reserve (pre-staging and mid-stream), concurrent connection cap (503) &
+    pre-auth timeout + socket cleanup on `stop()`, concurrent same-filename
+    uploads without race, `stop()` aborting in-flight uploads without leaking
+    `staging_dir`, slow uploads refreshing idle timer, HTTP/1.1 chunked
+    transfer-encoding, corrupt archive exception handling (400), general
+    `on_drop`, targeted PortMaster BYOD `on_byod_drop`, and token-gated
+    companion auth mode for RetroAchievements and GOG.com.
 """
 
+import collections
 import hashlib
 import http.client
 import io
 import json
+import lzma
 import os
 import shutil
+import socket
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.parse
 import zipfile
 import zlib
+from unittest import mock
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 CONSOLE = os.path.dirname(TESTS_DIR)
@@ -62,8 +73,8 @@ def _make_gba_rom(title, game_code="BPEE"):
     return bytes(buf)
 
 
-def _make_nes_rom(size=256):
-    return b"NES\x1a" + b"\x02\x01\x00\x00" + b"\x00" * (size - 8)
+def _make_nes_rom(size=256, fill=b"\x00"):
+    return b"NES\x1a" + b"\x02\x01\x00\x00" + (fill * (size - 8))
 
 
 def _make_snes_rom(title, *, hirom=False, copier_header=False):
@@ -133,8 +144,22 @@ def _multipart_body(boundary, parts):
     return bytes(out)
 
 
-def _http_request(port, method, path, body=None, headers=None):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+def _encode_chunked(chunks, *, trailers=None, ext=""):
+    out = bytearray()
+    for idx, data in enumerate(chunks):
+        suffix = ext if idx == 0 and ext else ""
+        out += f"{len(data):x}{suffix}\r\n".encode("ascii")
+        out += data + b"\r\n"
+    out += b"0\r\n"
+    if trailers:
+        for k, v in trailers.items():
+            out += f"{k}: {v}\r\n".encode("ascii")
+    out += b"\r\n"
+    return bytes(out)
+
+
+def _http_request(port, method, path, body=None, headers=None, timeout=5.0):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         conn.request(method, path, body=body, headers=headers or {})
         resp = conn.getresponse()
@@ -142,6 +167,43 @@ def _http_request(port, method, path, body=None, headers=None):
         return resp.status, dict(resp.getheaders()), raw
     finally:
         conn.close()
+
+
+def _raw_http_exchange(port, raw_bytes, timeout=5.0):
+    """Send raw wire bytes over TCP and parse `(status_code, raw_response_bytes)`."""
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(raw_bytes)
+        chunks = []
+        while True:
+            try:
+                part = sock.recv(8192)
+            except OSError:
+                break
+            if not part:
+                break
+            chunks.append(part)
+    full = b"".join(chunks)
+    if not full:
+        return None, b""
+    first_line = full.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+    parts = first_line.split(" ", 2)
+    status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else None
+    body = full.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in full else b""
+    return status, body
+
+
+def _make_unsupported_method_zip(filename, payload):
+    """Build a valid ZIP whose entry uses unsupported compress_type 98 (triggers NotImplementedError)."""
+    raw = bytearray(_zip_bytes({filename: payload}))
+    # Patch local file header compression method (offset 8..10) and central directory (PK\x01\x02 + 10..12)
+    struct.pack_into("<H", raw, 8, 98)
+    cd_pos = raw.index(b"PK\x01\x02")
+    struct.pack_into("<H", raw, cd_pos + 10, 98)
+    return bytes(raw)
+
+
+_DiskUsage = collections.namedtuple("_DiskUsage", ("total", "used", "free"))
 
 
 # ─── identify.py tests ────────────────────────────────────────────────────
@@ -452,6 +514,7 @@ class LanDropServerTests(unittest.TestCase):
             advertised_host="127.0.0.1",
             port=0,
             idle_timeout_s=60.0,
+            reserve_bytes=0,
         )
         defaults.update(kwargs)
         srv = lan_drop.LanDropServer(**defaults)
@@ -480,6 +543,13 @@ class LanDropServerTests(unittest.TestCase):
         self.assertEqual(st["url"], f"http://127.0.0.1:{st['port']}/drop/{srv.token}")
         self.assertEqual(st["drops"], [])
 
+        # Handler starts with short pre-auth timeout (5s) and promotes to 30s post-auth
+        self.assertEqual(srv._make_handler().timeout, lan_drop.PRE_AUTH_TIMEOUT_S)
+        self.assertEqual(lan_drop.PRE_AUTH_TIMEOUT_S, 5.0)
+        self.assertEqual(lan_drop.DEFAULT_SOCKET_TIMEOUT_S, 30.0)
+        self.assertEqual(lan_drop.MAX_CONCURRENT_CONNECTIONS, 8)
+        self.assertEqual(lan_drop.DEFAULT_RESERVE_BYTES, 256 * 1024 * 1024)
+
         # Wait for idle watchdog to auto-stop
         deadline = time.monotonic() + 3.0
         while srv.active and time.monotonic() < deadline:
@@ -488,8 +558,6 @@ class LanDropServerTests(unittest.TestCase):
         self.assertIsNone(srv.status()["url"])
         # Staging dir is cleaned up on idle-watchdog stop
         self.assertFalse(os.path.exists(self.staging))
-        # Handler enforces socket timeout (30s)
-        self.assertEqual(srv._make_handler().timeout, 30)
         # stop() is idempotent
         self.assertFalse(srv.stop()["active"])
 
@@ -501,6 +569,7 @@ class LanDropServerTests(unittest.TestCase):
             ("GET", f"/drop/{bad_token}"),
             ("GET", f"/drop/{bad_token}/status"),
             ("POST", f"/drop/{bad_token}/upload"),
+            ("POST", f"/drop/{bad_token}/auth"),
             ("GET", "/drop/"),
         ):
             status, _hdrs, raw = _http_request(srv.port, method, path)
@@ -508,6 +577,94 @@ class LanDropServerTests(unittest.TestCase):
             text = raw.decode("utf-8")
             self.assertNotIn(srv.token, text)
             self.assertNotIn(bad_token, text)
+
+    def test_non_ascii_token_returns_clean_403(self):
+        srv = self._start_server()
+        # Direct unit check on _verify_token with non-ASCII & surrogate strings
+        self.assertFalse(srv._verify_token("bad-\u00e9-token"))
+        self.assertFalse(srv._verify_token("\ud800surrogate"))
+        self.assertFalse(srv._verify_token(None))
+
+        # Live wire request containing raw 0xe9 byte in path (decoded as latin-1 by stdlib)
+        for wire in (
+            b"GET /drop/\xe9/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            b"POST /drop/\xe9/upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+            b"POST /drop/\xff\xfe/auth HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+        ):
+            status, body = _raw_http_exchange(srv.port, wire)
+            self.assertEqual(status, 403, f"expected 403 for {wire!r}, got {status} {body!r}")
+            obj = json.loads(body)
+            self.assertFalse(obj["ok"])
+            self.assertEqual(obj["error"], "forbidden")
+            self.assertNotIn(srv.token, body.decode("utf-8", "replace"))
+
+    def test_concurrent_connection_cap_503_and_stop_closes_held_sockets(self):
+        srv = self._start_server()
+        held = []
+        try:
+            # Fill all MAX_CONCURRENT_CONNECTIONS (8) slots with unauthenticated idle sockets
+            for _ in range(lan_drop.MAX_CONCURRENT_CONNECTIONS):
+                s = socket.create_connection(("127.0.0.1", srv.port), timeout=2.0)
+                s.sendall(b"G")  # partial request line, never completes headers
+                held.append(s)
+
+            # Wait briefly until server has accepted and registered all 8 sockets
+            deadline = time.monotonic() + 2.0
+            while len(srv._active_sockets) < lan_drop.MAX_CONCURRENT_CONNECTIONS and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(srv._active_sockets), lan_drop.MAX_CONCURRENT_CONNECTIONS)
+
+            # 9th concurrent connection MUST be immediately rejected with HTTP 503
+            status, body = _raw_http_exchange(
+                srv.port,
+                f"GET /drop/{srv.token} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode("ascii"),
+                timeout=2.0,
+            )
+            self.assertEqual(status, 503, body)
+            obj = json.loads(body)
+            self.assertFalse(obj["ok"])
+            self.assertEqual(obj["error"], "server_busy")
+
+            # Calling stop() must immediately shut down & close all held client sockets
+            srv.stop()
+            self.assertEqual(len(srv._active_sockets), 0)
+            for s in held:
+                s.settimeout(1.0)
+                try:
+                    data = s.recv(1024)
+                    self.assertEqual(data, b"")
+                except (ConnectionResetError, BrokenPipeError, OSError):
+                    pass
+        finally:
+            for s in held:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    def test_pre_auth_slowloris_header_deadline_closes_connection(self):
+        srv = self._start_server(pre_auth_timeout_s=0.35)
+        with socket.create_connection(("127.0.0.1", srv.port), timeout=2.0) as sock:
+            sock.settimeout(1.5)
+            # Trickle 1 byte every 0.1s; total exceeds 0.35s pre-auth budget
+            start = time.monotonic()
+            closed = False
+            for ch in b"GET /drop/nope HTTP/1.1\r\nHost: x\r\n\r\n":
+                try:
+                    sock.sendall(bytes([ch]))
+                except OSError:
+                    closed = True
+                    break
+                time.sleep(0.1)
+                if time.monotonic() - start > 1.2:
+                    break
+            if not closed:
+                try:
+                    data = sock.recv(1024)
+                    closed = (data == b"")
+                except OSError:
+                    closed = True
+            self.assertTrue(closed, "Slowloris pre-auth socket should have been terminated")
 
     def test_oversized_upload_returns_413(self):
         srv = self._start_server(max_upload_bytes=1024)
@@ -576,6 +733,455 @@ class LanDropServerTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(raw)["error"], "bad_filename")
         self.assertEqual(os.listdir(self.staging), [])
+
+    def test_concurrent_same_filename_uploads_never_race_or_overwrite(self):
+        n_clients = 4
+        barrier = threading.Barrier(n_clients, timeout=5.0)
+        seen_lock = threading.Lock()
+        seen_payloads = []
+
+        def on_drop(staged_path, ident):
+            # Synchronize all 4 handlers while files are live on disk to catch any collision
+            barrier.wait()
+            with open(staged_path, "rb") as f:
+                data = f.read()
+            with seen_lock:
+                seen_payloads.append((staged_path, os.path.basename(staged_path), data, ident["sha256"]))
+            os.unlink(staged_path)
+            return {"status": "installed", "id": ident["sha256"][:16]}
+
+        srv = self._start_server(on_drop=on_drop)
+        roms = [_make_nes_rom(4096, fill=bytes([0x10 + i])) for i in range(n_clients)]
+        expected_shas = {hashlib.sha256(r).hexdigest() for r in roms}
+        results = [None] * n_clients
+        errors = []
+
+        def worker(idx):
+            try:
+                st, _h, raw = _http_request(
+                    srv.port,
+                    "POST",
+                    f"/drop/{srv.token}/upload",
+                    body=roms[idx],
+                    headers={"X-Filename": "game.nes", "Content-Type": "application/octet-stream"},
+                    timeout=8.0,
+                )
+                results[idx] = (st, json.loads(raw))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(n_clients)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(seen_payloads), n_clients)
+        # Every staged path was unique, preserved exact basename "game.nes", and matched its ROM bytes
+        staged_paths = {p for p, _, _, _ in seen_payloads}
+        self.assertEqual(len(staged_paths), n_clients)
+        for _p, base, data, sha in seen_payloads:
+            self.assertEqual(base, "game.nes")
+            self.assertEqual(hashlib.sha256(data).hexdigest(), sha)
+        self.assertEqual({sha for _, _, _, sha in seen_payloads}, expected_shas)
+
+        for idx, (st, obj) in enumerate(results):
+            self.assertEqual(st, 200, obj)
+            self.assertTrue(obj["ok"], obj)
+            self.assertEqual(obj["drop"]["sha256"], hashlib.sha256(roms[idx]).hexdigest())
+
+    def test_stop_aborts_inflight_upload_and_never_leaks_staging_dir(self):
+        drop_calls = []
+
+        def on_drop(staged_path, ident):
+            drop_calls.append((staged_path, ident))
+            return {"status": "installed"}
+
+        srv = self._start_server(on_drop=on_drop)
+        with socket.create_connection(("127.0.0.1", srv.port), timeout=2.0) as sock:
+            sock.settimeout(2.0)
+            hdr = (
+                f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
+                f"Host: 127.0.0.1\r\n"
+                f"X-Filename: slow.nes\r\n"
+                f"Content-Length: 200000\r\n"
+                f"\r\n"
+            ).encode("ascii")
+            sock.sendall(hdr + _make_nes_rom(1024))
+
+            # Wait until handler has entered the in-flight upload state
+            deadline = time.monotonic() + 2.0
+            while srv._inflight_uploads < 1 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertGreaterEqual(srv._inflight_uploads, 1)
+
+            # Stop the server mid-upload
+            srv.stop()
+
+            # Try writing more bytes — socket must be closed or aborted
+            try:
+                sock.sendall(b"\x00" * 4096)
+            except OSError:
+                pass
+            time.sleep(0.1)
+
+        self.assertFalse(srv.active)
+        self.assertEqual(srv._inflight_uploads, 0)
+        self.assertEqual(drop_calls, [], "on_drop must never run after stop() begins")
+        self.assertFalse(os.path.exists(self.staging), "staging_dir must not be recreated or leaked")
+
+    def test_slow_upload_refreshes_idle_timeout_activity(self):
+        received = []
+
+        def on_drop(staged_path, ident):
+            with open(staged_path, "rb") as f:
+                received.append((f.read(), ident["sha256"]))
+            return {"status": "installed"}
+
+        srv = self._start_server(idle_timeout_s=0.35, on_drop=on_drop)
+        rom = _make_nes_rom(6144, fill=b"\x42")
+        with socket.create_connection(("127.0.0.1", srv.port), timeout=5.0) as sock:
+            sock.settimeout(5.0)
+            hdr = (
+                f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
+                f"Host: 127.0.0.1\r\n"
+                f"X-Filename: slow_legit.nes\r\n"
+                f"Content-Length: {len(rom)}\r\n"
+                f"\r\n"
+            ).encode("ascii")
+            sock.sendall(hdr)
+            # Send 6 chunks spaced 0.12s apart (~0.72s total > 0.35s idle_timeout_s)
+            for off in range(0, len(rom), 1024):
+                sock.sendall(rom[off: off + 1024])
+                time.sleep(0.12)
+            chunks = []
+            while True:
+                part = sock.recv(4096)
+                if not part:
+                    break
+                chunks.append(part)
+        resp_raw = b"".join(chunks)
+        first_line = resp_raw.split(b"\r\n", 1)[0].decode("latin-1")
+        body = json.loads(resp_raw.split(b"\r\n\r\n", 1)[1])
+        self.assertIn(" 200 ", first_line, resp_raw)
+        self.assertTrue(body["ok"], body)
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0][0], rom)
+
+    def test_corrupt_archive_exceptions_return_clean_400(self):
+        srv = self._start_server()
+
+        # 1. ZIP entry with unsupported compression method 98 (raises NotImplementedError in zipfile)
+        evil_zip = _make_unsupported_method_zip("game.gba", _make_gba_rom("BADCOMP"))
+        status, _hdrs, raw = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/upload",
+            body=evil_zip,
+            headers={"X-Filename": "evil.zip", "Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(status, 400, raw)
+        obj = json.loads(raw)
+        self.assertFalse(obj["ok"])
+        self.assertEqual(obj["error"], "invalid_archive")
+        self.assertNotIn(self.staging, raw.decode("utf-8"))
+        self.assertEqual(os.listdir(self.staging), [])
+
+        # 2. lzma.LZMAError raised inside identify.identify_file
+        with mock.patch.object(identify, "identify_file", side_effect=lzma.LZMAError("corrupt lzma")):
+            status2, _h2, raw2 = _http_request(
+                srv.port,
+                "POST",
+                f"/drop/{srv.token}/upload",
+                body=_make_nes_rom(),
+                headers={"X-Filename": "corrupt.zip", "Content-Type": "application/octet-stream"},
+            )
+        self.assertEqual(status2, 400, raw2)
+        self.assertEqual(json.loads(raw2)["error"], "invalid_archive")
+        self.assertEqual(os.listdir(self.staging), [])
+
+    def test_chunked_transfer_encoding_raw_multipart_and_limits(self):
+        received = []
+
+        def on_drop(staged_path, ident):
+            with open(staged_path, "rb") as f:
+                received.append((os.path.basename(staged_path), f.read(), ident["sha256"]))
+            return {"status": "installed"}
+
+        srv = self._start_server(max_upload_bytes=128 * 1024, on_drop=on_drop)
+
+        # 1. Raw X-Filename chunked upload across multiple chunks + extension + trailer
+        rom = _make_gba_rom("CHUNKED GBA", game_code="CHNK") + (b"\x5A" * 70_000)
+        chunked_raw = _encode_chunked(
+            [rom[:512], rom[512:30_000], rom[30_000:]],
+            ext=";ext=1",
+            trailers={"X-Checksum": "ok"},
+        )
+        wire = (
+            f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
+            f"Host: 127.0.0.1\r\n"
+            f"X-Filename: chunked_game.gba\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"Content-Type: application/octet-stream\r\n"
+            f"\r\n"
+        ).encode("ascii") + chunked_raw
+        st, body = _raw_http_exchange(srv.port, wire)
+        self.assertEqual(st, 200, body)
+        res = json.loads(body)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["drop"]["adapter"], "libretro-gba")
+        self.assertEqual(res["drop"]["title"], "CHUNKED GBA")
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0][0], "chunked_game.gba")
+        self.assertEqual(received[0][1], rom)
+        self.assertEqual(received[0][2], hashlib.sha256(rom).hexdigest())
+
+        # 2. Multipart chunked upload
+        nes_rom = _make_nes_rom(4096, fill=b"\x33")
+        boundary = "----ChunkedMP"
+        mp = _multipart_body(boundary, [("file", "chunked_mp.nes", nes_rom, "application/octet-stream")])
+        chunked_mp = _encode_chunked([mp[:77], mp[77:512], mp[512:]])
+        wire_mp = (
+            f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
+            f"Host: 127.0.0.1\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"Content-Type: multipart/form-data; boundary={boundary}\r\n"
+            f"\r\n"
+        ).encode("ascii") + chunked_mp
+        st_mp, body_mp = _raw_http_exchange(srv.port, wire_mp)
+        self.assertEqual(st_mp, 200, body_mp)
+        res_mp = json.loads(body_mp)
+        self.assertTrue(res_mp["ok"], res_mp)
+        self.assertEqual(len(received), 2)
+        self.assertEqual(received[1][1], nes_rom)
+
+        # 3. Chunked exceeding max_upload_bytes -> 413
+        too_big = _encode_chunked([b"X" * (70 * 1024), b"Y" * (70 * 1024)])
+        wire_413 = (
+            f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
+            f"Host: 127.0.0.1\r\n"
+            f"X-Filename: huge.gba\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"\r\n"
+        ).encode("ascii") + too_big
+        st_413, body_413 = _raw_http_exchange(srv.port, wire_413)
+        self.assertEqual(st_413, 413, body_413)
+        self.assertEqual(json.loads(body_413)["error"], "payload_too_large")
+
+        # 4. Malformed hex chunk size -> 400
+        wire_bad = (
+            f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
+            f"Host: 127.0.0.1\r\n"
+            f"X-Filename: broken.gba\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"\r\n"
+            f"ZZZZ\r\nhello\r\n0\r\n\r\n"
+        ).encode("ascii")
+        st_bad, body_bad = _raw_http_exchange(srv.port, wire_bad)
+        self.assertEqual(st_bad, 400, body_bad)
+        self.assertEqual(json.loads(body_bad)["error"], "bad_chunked")
+
+    def test_low_disk_reserve_rejects_pre_staging_and_mid_stream_with_507(self):
+        reserve = 256 * 1024 * 1024
+        srv = self._start_server(reserve_bytes=reserve)
+
+        # 1. Pre-staging Content-Length check: free - content_length < reserve -> 507
+        with mock.patch.object(
+            shutil, "disk_usage", return_value=_DiskUsage(total=1 << 30, used=1 << 30, free=reserve + 100)
+        ):
+            st, _h, raw = _http_request(
+                srv.port,
+                "POST",
+                f"/drop/{srv.token}/upload",
+                body=_make_nes_rom(512),
+                headers={"X-Filename": "no_space.nes", "Content-Type": "application/octet-stream"},
+            )
+        self.assertEqual(st, 507, raw)
+        obj = json.loads(raw)
+        self.assertFalse(obj["ok"])
+        self.assertEqual(obj["error"], "insufficient_storage")
+        self.assertEqual(os.listdir(self.staging), [])
+
+        # 2. Mid-stream periodic check during chunked transfer -> aborts with 507 & deletes partial temp file
+        calls = {"n": 0}
+
+        def shrinking_disk(_path):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                return _DiskUsage(total=1 << 31, used=0, free=reserve + (64 << 20))
+            return _DiskUsage(total=1 << 31, used=1 << 31, free=reserve - 1)
+
+        # Patch check interval to 32 KiB so test runs fast without allocating 8 MiB
+        payload_chunks = [b"\xAA" * (24 * 1024) for _ in range(4)]
+        chunked_wire = (
+            f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
+            f"Host: 127.0.0.1\r\n"
+            f"X-Filename: mid_drop.gba\r\n"
+            f"Transfer-Encoding: chunked\r\n"
+            f"\r\n"
+        ).encode("ascii") + _encode_chunked(payload_chunks)
+
+        with mock.patch.object(shutil, "disk_usage", side_effect=shrinking_disk), \
+             mock.patch.object(lan_drop, "FREE_SPACE_CHECK_INTERVAL_BYTES", 32 * 1024):
+            st2, body2 = _raw_http_exchange(srv.port, chunked_wire)
+        self.assertEqual(st2, 507, body2)
+        self.assertGreaterEqual(calls["n"], 3)
+        self.assertEqual(json.loads(body2)["error"], "insufficient_storage")
+        self.assertEqual(os.listdir(self.staging), [])
+
+    def test_companion_auth_mode_retroachievements_and_redaction(self):
+        submissions = []
+
+        def on_auth(mode, payload):
+            submissions.append((mode, dict(payload)))
+            if payload.get("token") == "TRIGGER_ERR_SECRET_999":
+                raise RuntimeError(f"upstream rejected token={payload['token']}")
+            return {"ok": True, "username": payload["username"]}
+
+        srv = self._start_server(auth_mode="retroachievements", on_auth_submit=on_auth)
+        self.assertEqual(srv.status()["auth_mode"], "retroachievements")
+        self.assertFalse(srv.status()["auth_completed"])
+
+        # GET /drop/<token> serves mobile RA form with settings link
+        st_page, _h, raw_page = _http_request(srv.port, "GET", f"/drop/{srv.token}")
+        self.assertEqual(st_page, 200)
+        page = raw_page.decode("utf-8")
+        self.assertIn("Link RetroAchievements", page)
+        self.assertIn("https://retroachievements.org/settings", page)
+        self.assertIn('name="username"', page)
+        self.assertIn('name="token"', page)
+
+        # File uploads are disabled while in companion auth mode
+        st_up, _h, _raw_up = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/upload",
+            body=b"1234",
+            headers={"X-Filename": "nope.nes"},
+        )
+        self.assertEqual(st_up, 404)
+
+        # Missing credentials rejected with 400
+        st_bad, _h, raw_bad = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/auth",
+            body=json.dumps({"username": "Player1", "token": ""}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_bad, 400)
+        self.assertEqual(json.loads(raw_bad)["error"], "bad_credentials")
+
+        # Callback error redacts submitted secret token completely
+        st_err, _h, raw_err = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/auth",
+            body=json.dumps({"username": "Player1", "token": "TRIGGER_ERR_SECRET_999"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_err, 400)
+        self.assertNotIn("TRIGGER_ERR_SECRET_999", raw_err.decode("utf-8"))
+        self.assertIn("[REDACTED]", raw_err.decode("utf-8"))
+
+        # Valid submission succeeds, calls on_auth_submit, and never echoes secret
+        secret_key = "RA_WEB_API_SECRET_KEY_XYZ"
+        st_ok, _h, raw_ok = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/auth",
+            body=json.dumps({"username": "RetroHero", "token": secret_key}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_ok, 200, raw_ok)
+        res_ok = json.loads(raw_ok)
+        self.assertTrue(res_ok["ok"])
+        self.assertTrue(res_ok["linked"])
+        self.assertEqual(res_ok["username"], "RetroHero")
+        self.assertNotIn(secret_key, raw_ok.decode("utf-8"))
+        self.assertEqual(submissions[-1], ("retroachievements", {"username": "RetroHero", "token": secret_key}))
+
+        # status() reflects completion without leaking secrets
+        st_now = srv.status()
+        self.assertTrue(st_now["auth_completed"])
+        self.assertEqual(st_now["auth_username"], "RetroHero")
+        self.assertNotIn(secret_key, json.dumps(st_now))
+
+    def test_companion_auth_mode_gog_code_extraction_and_security(self):
+        submissions = []
+
+        def on_auth(mode, payload):
+            submissions.append((mode, dict(payload)))
+            return {"ok": True, "username": "GogPlayer"}
+
+        gog_auth_url = "https://auth.gog.com/auth?client_id=46899977096215655&response_type=code&state=ST99"
+        srv = self._start_server(
+            auth_mode="gog",
+            auth_url=gog_auth_url,
+            on_auth_submit=on_auth,
+        )
+
+        # GET /drop/<token> serves 1-tap GOG sign-in button + redirect paste form
+        st_page, _h, raw_page = _http_request(srv.port, "GET", f"/drop/{srv.token}")
+        self.assertEqual(st_page, 200)
+        page = raw_page.decode("utf-8")
+        self.assertIn("Sign in on GOG.com", page)
+        self.assertIn("https://auth.gog.com/auth?client_id=46899977096215655&amp;response_type=code&amp;state=ST99", page)
+
+        # Unsafe javascript: auth_url is never rendered as an href
+        unsafe_page = lan_drop._render_auth_page("gog", "javascript:alert(1)")
+        self.assertNotIn("javascript:alert", unsafe_page)
+
+        # 1. Full redirect URL pasted -> extracts ?code=... and ?state=... automatically
+        secret_code = "GOG_AUTH_CODE_SECRET_555"
+        redir = f"https://embed.gog.com/on_login_success?origin=client&code={secret_code}&state=ST99"
+        st_ok, _h, raw_ok = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/auth",
+            body=json.dumps({"redirect_url": redir}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_ok, 200, raw_ok)
+        res = json.loads(raw_ok)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["auth_mode"], "gog")
+        self.assertEqual(res["username"], "GogPlayer")
+        self.assertNotIn(secret_code, raw_ok.decode("utf-8"))
+        self.assertEqual(
+            submissions[0],
+            ("gog", {"code": secret_code, "redirect_url": redir, "state": "ST99"}),
+        )
+
+        # 2. Raw authorization code submitted via HTML form-urlencoded also works
+        raw_code = "DIRECT_GOG_CODE_888"
+        form_body = urllib.parse.urlencode({"redirect_url": raw_code}).encode("utf-8")
+        st_form, _h, raw_form = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/auth",
+            body=form_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(st_form, 200, raw_form)
+        self.assertEqual(submissions[1], ("gog", {"code": raw_code, "redirect_url": ""}))
+        self.assertNotIn(raw_code, raw_form.decode("utf-8"))
+
+        # 3. Redirect URL missing ?code= is cleanly rejected with 400
+        st_miss, _h, raw_miss = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/auth",
+            body=json.dumps({"redirect_url": "https://embed.gog.com/on_login_success?origin=client"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_miss, 400, raw_miss)
+        self.assertEqual(json.loads(raw_miss)["error"], "bad_code")
+
+        # 4. Invalid auth_mode raises ValueError
+        with self.assertRaises(ValueError):
+            lan_drop.LanDropServer(self.staging, auth_mode="invalid_provider")
 
     def test_general_mode_multipart_and_raw_upload_end_to_end(self):
         received = []

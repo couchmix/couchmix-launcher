@@ -1,21 +1,34 @@
-"""Session-scoped QR LAN Drop HTTP server for game and PortMaster BYOD uploads.
+"""Session-scoped QR LAN Drop HTTP server for game, PortMaster BYOD, and companion auth flows.
 
-Implements Milestone 023 Wave 1.2 (`docs/MILESTONE_023.md`, Section 4):
-  - Pure Python standard library only (no `cgi` module; streaming multipart parser).
+Implements Milestone 023 Wave 1.2 (`docs/MILESTONE_023.md`, Section 4) and
+hardened companion auth mode for GOG.com & RetroAchievements linking:
+  - Pure Python standard library only (no `cgi` module; streaming multipart &
+    HTTP/1.1 `Transfer-Encoding: chunked` parsers).
   - Never binds reserved host/dev ports (`22, 2222, 3773, 8188, 13305`).
-  - Random per-session URL-safe token (`secrets.token_urlsafe(16)`), verified in
-    constant time; wrong/missing tokens receive HTTP 403 with zero token leakage.
-  - Enforces strict `max_upload_bytes` cap (default 1 GiB -> HTTP 413) and strict
-    filename sanitization (rejects `..`, path separators, null bytes, controls).
-  - Idle timeout watchdog auto-stops the server cleanly (default 15 minutes).
-  - Supports general game drop (`identify.identify_file` + `on_drop`) and
-    targeted PortMaster BYOD asset drop (`on_byod_drop` + required-file checklist).
+  - Hard concurrent connection cap (`MAX_CONCURRENT_CONNECTIONS = 8`) with
+    immediate HTTP 503 overflow rejection, short pre-auth header deadline
+    (`PRE_AUTH_TIMEOUT_S = 5.0`), and tracked client sockets closed on `stop()`.
+  - Random per-session URL-safe token (`secrets.token_urlsafe(16)`), verified
+    in constant time on UTF-8 bytes; wrong/missing/non-ASCII tokens receive
+    opaque HTTP 403 with zero token leakage.
+  - Enforces strict `max_upload_bytes` cap (default 1 GiB -> HTTP 413),
+    free-space reserve check (`reserve_bytes`, default 256 MiB -> HTTP 507),
+    strict filename sanitization, and race-free per-upload staging subdirectories.
+  - Tracks in-flight uploads and refreshes activity on every chunk received so
+    slow uploads are never killed by idle timeout, while `stop()` aborts
+    in-flight transfers immediately without leaking or recreating `staging_dir`.
+  - Supports general game drop (`identify.identify_file` + `on_drop`),
+    targeted PortMaster BYOD asset drop (`on_byod_drop` + required-file checklist),
+    and token-gated companion auth (`auth_mode="gog" | "retroachievements"`).
 """
 
 import hashlib
+import hmac
 import html
+import io
 import ipaddress
 import json
+import lzma
 import os
 import re
 import secrets
@@ -25,31 +38,139 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import uuid
+import zipfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from library import identify
 
 RESERVED_PORTS = frozenset((22, 2222, 3773, 8188, 13305))
-DEFAULT_MAX_UPLOAD_BYTES = 1 << 30  # 1 GiB
-DEFAULT_IDLE_TIMEOUT_S = 900.0      # 15 minutes
-DEFAULT_SOCKET_TIMEOUT_S = 30
+DEFAULT_MAX_UPLOAD_BYTES = 1 << 30         # 1 GiB
+DEFAULT_RESERVE_BYTES = 256 * 1024 * 1024  # 256 MiB
+FREE_SPACE_CHECK_INTERVAL_BYTES = 4 * 1024 * 1024  # 4 MiB
+DEFAULT_IDLE_TIMEOUT_S = 900.0             # 15 minutes
+PRE_AUTH_TIMEOUT_S = 5.0
+DEFAULT_SOCKET_TIMEOUT_S = 30.0
+MAX_CONCURRENT_CONNECTIONS = 8
 STREAM_CHUNK = 64 * 1024
 MAX_PART_HEADER_BYTES = 16 * 1024
 MAX_FILENAME_BYTES = 200
+MAX_AUTH_BODY_BYTES = 16 * 1024
+VALID_AUTH_MODES = frozenset(("gog", "retroachievements"))
 
 _BOUNDARY_RE = re.compile(r'(?:^|;)\s*boundary=(?:"([^"]+)"|([^\s;]+))', re.I)
 _FILENAME_STAR_RE = re.compile(r"""(?:^|;)\s*filename\*\s*=\s*([^';\s]*)'[^']*'\s*([^;\r\n]+)""", re.I)
 _FILENAME_RE = re.compile(r'(?:^|;)\s*filename=(?:"([^"]*)"|([^\s;]+))', re.I)
+_SECRET_KV_RE = re.compile(
+    r"(?i)(\b(?:code|token|api_key|apikey|password|passwd|secret|access_token|refresh_token)\s*[=:]\s*)([^\s&;,\"']+)"
+)
+
+_OVERFLOW_503_BODY = json.dumps(
+    {"ok": False, "error": "server_busy", "detail": "Too many concurrent connections"}
+).encode("utf-8")
+_OVERFLOW_503_RESPONSE = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    + f"Content-Length: {len(_OVERFLOW_503_BODY)}\r\n".encode("ascii")
+    + b"Cache-Control: no-store\r\n"
+    b"X-Content-Type-Options: nosniff\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    + _OVERFLOW_503_BODY
+)
+
+_STOPPING_503_BODY = json.dumps(
+    {"ok": False, "error": "server_stopping", "detail": "LAN Drop session is stopping"}
+).encode("utf-8")
+_STOPPING_503_RESPONSE = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    + f"Content-Length: {len(_STOPPING_503_BODY)}\r\n".encode("ascii")
+    + b"Cache-Control: no-store\r\n"
+    b"X-Content-Type-Options: nosniff\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    + _STOPPING_503_BODY
+)
 
 
 class UploadError(Exception):
-    """Structured HTTP upload rejection."""
+    """Structured HTTP upload or companion-auth rejection."""
 
     def __init__(self, status, code, detail):
         super().__init__(detail)
         self.status = status
         self.code = code
         self.detail = detail
+
+
+def redact_auth_secrets(text, *secrets_to_scrub):
+    """Scrub submitted auth secrets, codes, tokens, and passwords from error strings."""
+    out = str(text or "")
+    for sec in secrets_to_scrub:
+        if isinstance(sec, str) and len(sec) >= 3:
+            out = out.replace(sec, "[REDACTED]")
+            quoted = urllib.parse.quote(sec, safe="")
+            if quoted and quoted != sec:
+                out = out.replace(quoted, "[REDACTED]")
+    out = _SECRET_KV_RE.sub(r"\1[REDACTED]", out)
+    return out
+
+
+def extract_gog_code(raw_input):
+    """Extract `(code, redirect_url, state)` from a GOG redirect URL or raw authorization code.
+
+    Accepts either:
+      - Full redirect URL (e.g. `https://embed.gog.com/on_login_success?origin=client&code=...`)
+      - Query snippet (e.g. `?code=...` or `origin=client&code=...`)
+      - Raw authorization code string
+    Returns `(code_or_None, redirect_url_str, state_or_None)`.
+    """
+    if not isinstance(raw_input, str):
+        return None, "", None
+    val = raw_input.strip()
+    if not val:
+        return None, "", None
+
+    looks_like_url = (
+        "://" in val
+        or val.startswith("?")
+        or val.lower().startswith("embed.gog.com")
+        or ("code=" in val and ("&" in val or "?" in val or val.startswith("code=")))
+    )
+    if looks_like_url:
+        candidate = val
+        if candidate.lower().startswith("embed.gog.com"):
+            candidate = "https://" + candidate
+        elif candidate.startswith("?") or ("code=" in candidate and "://" not in candidate):
+            qs = urllib.parse.parse_qs(candidate.lstrip("?"), keep_blank_values=False)
+            code_vals = qs.get("code") or []
+            state_vals = qs.get("state") or []
+            code = code_vals[0].strip() if code_vals else None
+            state = state_vals[0].strip() if state_vals else None
+            return (code or None), val, (state or None)
+
+        parsed = urllib.parse.urlsplit(candidate)
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+        if not qs.get("code") and parsed.fragment:
+            qs = urllib.parse.parse_qs(parsed.fragment.lstrip("?"), keep_blank_values=False)
+        code_vals = qs.get("code") or []
+        state_vals = qs.get("state") or []
+        code = code_vals[0].strip() if code_vals else None
+        state = state_vals[0].strip() if state_vals else None
+        return (code or None), val, (state or None)
+
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in val):
+        return None, "", None
+    return val, "", None
+
+
+def _is_safe_http_url(url):
+    if not isinstance(url, str):
+        return False
+    low = url.strip().lower()
+    return low.startswith("https://") or low.startswith("http://")
 
 
 def detect_lan_host():
@@ -154,66 +275,390 @@ def _parse_part_headers(raw_header_bytes):
     return headers
 
 
-def _stage_temp_file(staging_dir):
-    os.makedirs(staging_dir, exist_ok=True)
-    tmp_name = f".part-{os.getpid()}-{secrets.token_hex(8)}"
+def _cleanup_staged_path(path, staging_dir=None):
+    """Remove a staged file and its unique per-upload subdirectory if empty."""
+    if not path:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    if staging_dir:
+        try:
+            real_stage = os.path.realpath(staging_dir)
+            parent_dir = os.path.dirname(os.path.realpath(path))
+            if parent_dir != real_stage and os.path.dirname(parent_dir) == real_stage:
+                os.rmdir(parent_dir)
+        except OSError:
+            pass
+
+
+def _stage_temp_file(staging_dir, *, abort_event=None):
+    if abort_event is not None and abort_event.is_set():
+        raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped")
+    if abort_event is None and not os.path.isdir(staging_dir):
+        os.makedirs(staging_dir, exist_ok=True)
+    tmp_name = f".part-{os.getpid()}-{uuid.uuid4().hex}"
     tmp_path = os.path.join(staging_dir, tmp_name)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
-    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        fd = os.open(tmp_path, flags, 0o600)
+    except FileNotFoundError:
+        if abort_event is not None and abort_event.is_set():
+            raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped") from None
+        raise
     return tmp_path, os.fdopen(fd, "wb")
 
 
-def _finalize_staged_file(tmp_path, staging_dir, filename):
+def _finalize_staged_file(tmp_path, staging_dir, filename, *, abort_event=None):
+    """Move a temp upload file into its own unique `<staging_dir>/<uuid4_hex>/<name>` slot.
+
+    Using a per-upload subdirectory guarantees two concurrent uploads with the
+    same filename can never overwrite or race each other while preserving the
+    exact sanitized basename expected by downstream BYOD/library installers.
+    """
+    if abort_event is not None and abort_event.is_set():
+        raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped")
     clean = sanitize_filename(filename)
     real_stage = os.path.realpath(staging_dir)
-    dest = os.path.join(real_stage, clean)
-    if os.path.exists(dest):
-        stem, ext = os.path.splitext(clean)
-        dest = os.path.join(real_stage, f"{stem}-{secrets.token_hex(4)}{ext}")
-    if os.path.dirname(os.path.abspath(dest)) != real_stage:
+    slot_dir = None
+    for _ in range(8):
+        cand = os.path.join(real_stage, uuid.uuid4().hex)
+        try:
+            os.mkdir(cand, 0o700)
+            slot_dir = cand
+            break
+        except FileExistsError:
+            continue
+        except FileNotFoundError:
+            if abort_event is not None and abort_event.is_set():
+                raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped") from None
+            raise
+    if slot_dir is None:
+        raise OSError("Failed to allocate unique staging directory")
+
+    dest = os.path.join(slot_dir, clean)
+    if (
+        os.path.dirname(os.path.abspath(dest)) != slot_dir
+        or os.path.dirname(os.path.abspath(slot_dir)) != real_stage
+    ):
+        try:
+            os.rmdir(slot_dir)
+        except OSError:
+            pass
         raise UploadError(400, "bad_filename", "Filename escapes staging directory")
-    os.replace(tmp_path, dest)
+    try:
+        os.replace(tmp_path, dest)
+    except BaseException:
+        try:
+            os.rmdir(slot_dir)
+        except OSError:
+            pass
+        raise
     return dest
 
 
-class _LimitedReader:
-    """Reads up to `limit` bytes from a stream, raising HTTP 413 if exceeded."""
+class _SpaceChecker:
+    """Enforces free-space download reserve before staging and periodically while streaming."""
 
-    def __init__(self, rfile, content_length, max_bytes):
+    def __init__(
+        self,
+        staging_dir,
+        reserve_bytes,
+        *,
+        total_expected=None,
+        interval=None,
+        abort_event=None,
+    ):
+        self._staging_dir = staging_dir
+        self._reserve_bytes = max(0, int(reserve_bytes or 0))
+        self._total_expected = total_expected
+        self._interval = FREE_SPACE_CHECK_INTERVAL_BYTES if interval is None else max(1, int(interval))
+        self._abort_event = abort_event
+        self._bytes_total = 0
+        self._since_check = 0
+
+    def check_now(self):
+        if self._reserve_bytes <= 0:
+            return
+        if self._abort_event is not None and self._abort_event.is_set():
+            raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped")
+        try:
+            free = shutil.disk_usage(self._staging_dir).free
+        except OSError:
+            if self._abort_event is not None and self._abort_event.is_set():
+                raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped") from None
+            return
+        remaining = max(0, self._total_expected - self._bytes_total) if self._total_expected is not None else 0
+        if free - remaining < self._reserve_bytes:
+            raise UploadError(
+                507,
+                "insufficient_storage",
+                "Not enough free storage space to complete upload",
+            )
+
+    def on_bytes(self, count):
+        self._bytes_total += count
+        self._since_check += count
+        if self._since_check >= self._interval:
+            self._since_check = 0
+            self.check_now()
+
+
+class _LimitedReader:
+    """Reads up to `limit` bytes from a stream, enforcing abort, progress, and free space."""
+
+    def __init__(
+        self,
+        rfile,
+        content_length,
+        max_bytes,
+        *,
+        abort_event=None,
+        on_progress=None,
+        space_check=None,
+    ):
         self.rfile = rfile
         self.remaining = content_length  # int or None
         self.max_bytes = max_bytes
         self.read_total = 0
+        self._abort_event = abort_event
+        self._on_progress = on_progress
+        self._space_check = space_check
+
+    def _check_abort(self):
+        if self._abort_event is not None and self._abort_event.is_set():
+            raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped")
 
     def read(self, n=STREAM_CHUNK):
+        self._check_abort()
         if self.remaining is not None:
             if self.remaining <= 0:
                 return b""
             n = min(n, self.remaining)
-        data = self.rfile.read(n)
+        read_fn = getattr(self.rfile, "read1", self.rfile.read)
+        try:
+            data = read_fn(n)
+        except OSError:
+            self._check_abort()
+            raise
+        self._check_abort()
         if not data:
             return b""
         self.read_total += len(data)
         if self.remaining is not None:
             self.remaining -= len(data)
+        if self._on_progress is not None:
+            self._on_progress()
         if self.read_total > self.max_bytes:
             raise UploadError(
                 413,
                 "payload_too_large",
                 f"Upload exceeds maximum allowed size of {self.max_bytes} bytes",
             )
+        if self._space_check is not None:
+            self._space_check(len(data))
         return data
 
 
-def _stream_multipart(rfile, content_length, boundary, staging_dir, max_upload_bytes):
+class _ChunkedReader:
+    """Streaming HTTP/1.1 `Transfer-Encoding: chunked` decoder with strict bounds."""
+
+    _HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
+
+    def __init__(
+        self,
+        rfile,
+        max_bytes,
+        *,
+        abort_event=None,
+        on_progress=None,
+        space_check=None,
+    ):
+        self.rfile = rfile
+        self.max_bytes = max_bytes
+        self.read_total = 0
+        self.remaining = None
+        self._chunk_rem = 0
+        self._eof = False
+        self._abort_event = abort_event
+        self._on_progress = on_progress
+        self._space_check = space_check
+
+    def _check_abort(self):
+        if self._abort_event is not None and self._abort_event.is_set():
+            raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped")
+
+    def _readline_limited(self, max_len=4096):
+        self._check_abort()
+        try:
+            line = self.rfile.readline(max_len + 1)
+        except OSError:
+            self._check_abort()
+            raise
+        self._check_abort()
+        if not line:
+            raise UploadError(400, "bad_chunked", "Unexpected EOF in chunked request body")
+        if len(line) > max_len or not line.endswith(b"\n"):
+            raise UploadError(400, "bad_chunked", "Malformed or overly long chunked framing line")
+        if self._on_progress is not None:
+            self._on_progress()
+        return line
+
+    def _read_exact(self, count):
+        out = bytearray()
+        read_fn = getattr(self.rfile, "read1", self.rfile.read)
+        while len(out) < count:
+            self._check_abort()
+            try:
+                part = read_fn(count - len(out))
+            except OSError:
+                self._check_abort()
+                raise
+            self._check_abort()
+            if not part:
+                raise UploadError(400, "bad_chunked", "Unexpected EOF in chunked request body")
+            if self._on_progress is not None:
+                self._on_progress()
+            out.extend(part)
+        return bytes(out)
+
+    def read(self, n=STREAM_CHUNK):
+        if self._eof or n <= 0:
+            return b""
+        self._check_abort()
+
+        while self._chunk_rem == 0:
+            line = self._readline_limited(4096)
+            if not line.endswith(b"\r\n"):
+                raise UploadError(400, "bad_chunked", "Chunk size line must end with CRLF")
+            size_part = line[:-2].split(b";", 1)[0].strip()
+            if not size_part or len(size_part) > 16 or not all(b in self._HEX_BYTES for b in size_part):
+                raise UploadError(400, "bad_chunked", "Invalid hex chunk size")
+            chunk_size = int(size_part, 16)
+
+            if chunk_size == 0:
+                trailer_bytes = 0
+                while True:
+                    tline = self._readline_limited(8192)
+                    if tline == b"\r\n":
+                        break
+                    if not tline.endswith(b"\r\n"):
+                        raise UploadError(400, "bad_chunked", "Invalid chunked trailer header")
+                    trailer_bytes += len(tline)
+                    if trailer_bytes > MAX_PART_HEADER_BYTES:
+                        raise UploadError(400, "bad_chunked", "Chunked trailer headers too large")
+                self._eof = True
+                return b""
+
+            if self.read_total + chunk_size > self.max_bytes:
+                raise UploadError(
+                    413,
+                    "payload_too_large",
+                    f"Upload exceeds maximum allowed size of {self.max_bytes} bytes",
+                )
+            self._chunk_rem = chunk_size
+
+        to_read = min(n, self._chunk_rem)
+        read_fn = getattr(self.rfile, "read1", self.rfile.read)
+        try:
+            data = read_fn(to_read)
+        except OSError:
+            self._check_abort()
+            raise
+        self._check_abort()
+        if not data:
+            raise UploadError(400, "bad_chunked", "Unexpected EOF inside chunk payload")
+
+        self._chunk_rem -= len(data)
+        self.read_total += len(data)
+        if self._on_progress is not None:
+            self._on_progress()
+        if self.read_total > self.max_bytes:
+            raise UploadError(
+                413,
+                "payload_too_large",
+                f"Upload exceeds maximum allowed size of {self.max_bytes} bytes",
+            )
+        if self._space_check is not None:
+            self._space_check(len(data))
+
+        if self._chunk_rem == 0:
+            crlf = self._read_exact(2)
+            if crlf != b"\r\n":
+                raise UploadError(400, "bad_chunked", "Missing CRLF after chunk payload")
+
+        return data
+
+
+class _DeadlineRawIO(io.RawIOBase):
+    """RawIOBase wrapper that enforces a total wall-clock pre-auth header deadline."""
+
+    def __init__(self, raw_io, sock, deadline, auth_state):
+        self._raw = raw_io
+        self._sock = sock
+        self._deadline = deadline
+        self._auth_state = auth_state
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        if not self._auth_state["authenticated"]:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Pre-auth header timeout exceeded")
+            try:
+                self._sock.settimeout(remaining)
+            except OSError:
+                pass
+        return self._raw.readinto(b)
+
+    def close(self):
+        if not self.closed:
+            try:
+                self._raw.close()
+            finally:
+                super().close()
+
+
+def _stream_multipart(
+    rfile,
+    content_length,
+    boundary,
+    staging_dir,
+    max_upload_bytes,
+    *,
+    chunked=False,
+    abort_event=None,
+    on_progress=None,
+    space_checker=None,
+):
     """Stream-parse `multipart/form-data` directly to disk without `cgi`.
 
     Returns a list of `(filename, staged_path, byte_size, sha256_hex)` tuples.
-    Cleans up any partial temp files on error.
+    Cleans up any partial temp files and staging subdirs on error.
     """
-    reader = _LimitedReader(rfile, content_length, max_upload_bytes)
+    space_cb = space_checker.on_bytes if space_checker is not None else None
+    if chunked:
+        reader = _ChunkedReader(
+            rfile,
+            max_upload_bytes,
+            abort_event=abort_event,
+            on_progress=on_progress,
+            space_check=space_cb,
+        )
+    else:
+        reader = _LimitedReader(
+            rfile,
+            content_length,
+            max_upload_bytes,
+            abort_event=abort_event,
+            on_progress=on_progress,
+            space_check=space_cb,
+        )
     first_delim = b"--" + boundary
     next_delim = b"\r\n--" + boundary
     keep_tail = len(next_delim) + 4
@@ -276,7 +721,9 @@ def _stream_multipart(rfile, content_length, boundary, staging_dir, max_upload_b
             h_sha = hashlib.sha256()
             part_size = 0
             if is_file:
-                open_tmp_path, open_fp = _stage_temp_file(staging_dir)
+                if space_checker is not None:
+                    space_checker.check_now()
+                open_tmp_path, open_fp = _stage_temp_file(staging_dir, abort_event=abort_event)
 
             # Stream part body until next_delim
             found = False
@@ -314,9 +761,14 @@ def _stream_multipart(rfile, content_length, boundary, staging_dir, max_upload_b
                 os.fsync(open_fp.fileno())
                 open_fp.close()
                 open_fp = None
-                dest = _finalize_staged_file(open_tmp_path, staging_dir, clean_fn)
+                dest = _finalize_staged_file(open_tmp_path, staging_dir, clean_fn, abort_event=abort_event)
                 open_tmp_path = None
                 staged.append((clean_fn, dest, part_size, h_sha.hexdigest()))
+
+        # Drain any trailing CRLF / closing bytes for chunked transfers cleanly
+        if chunked and not eof:
+            while reader.read(STREAM_CHUNK):
+                pass
 
         if not staged:
             raise UploadError(400, "no_file", "No file part found in multipart upload")
@@ -333,14 +785,22 @@ def _stream_multipart(rfile, content_length, boundary, staging_dir, max_upload_b
             except OSError:
                 pass
         for _, path, _, _ in staged:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+            _cleanup_staged_path(path, staging_dir)
         raise
 
 
-def _stream_raw_upload(rfile, content_length, raw_filename, staging_dir, max_upload_bytes):
+def _stream_raw_upload(
+    rfile,
+    content_length,
+    raw_filename,
+    staging_dir,
+    max_upload_bytes,
+    *,
+    chunked=False,
+    abort_event=None,
+    on_progress=None,
+    space_checker=None,
+):
     """Stream-write a raw request body with X-Filename header atomically."""
     if not isinstance(raw_filename, str) or not raw_filename.strip():
         raise UploadError(400, "bad_filename", "Missing X-Filename header")
@@ -348,8 +808,28 @@ def _stream_raw_upload(rfile, content_length, raw_filename, staging_dir, max_upl
     decoded_name = urllib.parse.unquote(raw_filename)
     clean_fn = sanitize_filename(decoded_name)
 
-    reader = _LimitedReader(rfile, content_length, max_upload_bytes)
-    tmp_path, fp = _stage_temp_file(staging_dir)
+    if space_checker is not None:
+        space_checker.check_now()
+
+    space_cb = space_checker.on_bytes if space_checker is not None else None
+    if chunked:
+        reader = _ChunkedReader(
+            rfile,
+            max_upload_bytes,
+            abort_event=abort_event,
+            on_progress=on_progress,
+            space_check=space_cb,
+        )
+    else:
+        reader = _LimitedReader(
+            rfile,
+            content_length,
+            max_upload_bytes,
+            abort_event=abort_event,
+            on_progress=on_progress,
+            space_check=space_cb,
+        )
+    tmp_path, fp = _stage_temp_file(staging_dir, abort_event=abort_event)
     h_sha = hashlib.sha256()
     total = 0
     try:
@@ -360,11 +840,13 @@ def _stream_raw_upload(rfile, content_length, raw_filename, staging_dir, max_upl
             fp.write(chunk)
             h_sha.update(chunk)
             total += len(chunk)
+        if not chunked and reader.remaining is not None and reader.remaining > 0:
+            raise UploadError(400, "incomplete_upload", "Upload ended before full body was received")
         fp.flush()
         os.fsync(fp.fileno())
         fp.close()
         fp = None
-        dest = _finalize_staged_file(tmp_path, staging_dir, clean_fn)
+        dest = _finalize_staged_file(tmp_path, staging_dir, clean_fn, abort_event=abort_event)
         tmp_path = None
         return [(clean_fn, dest, total, h_sha.hexdigest())]
     except BaseException:
@@ -399,7 +881,7 @@ def _collect_byod_names(staged_paths):
                         found.add(os.path.basename(norm))
                 finally:
                     z.close()
-            except ValueError:
+            except (NotImplementedError, lzma.LZMAError, zlib.error, zipfile.BadZipFile, OSError, ValueError):
                 pass
     return found
 
@@ -438,7 +920,92 @@ def _public_drop(drop):
     return {k: v for k, v in drop.items() if k != "staged_path"}
 
 
-# ─── mobile-first HTML5 drop page (Graphite + Signal Orange) ──────────────
+# ─── mobile-first HTML5 pages (Graphite + Signal Orange) ──────────────────
+
+_SHARED_CSS = """
+  :root {
+    --ground: #121316;
+    --raised: #1B1D22;
+    --raised2: #252830;
+    --border: #313540;
+    --text: #F5F6F8;
+    --muted: #9FA4B0;
+    --accent: #FF6B2C;
+    --accent-hover: #FF7F47;
+    --on-accent: #121316;
+    --ok: #3AD28B;
+    --bad: #FF6E6E;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--ground);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    padding: 20px 16px 40px;
+  }
+  .wrap { max-width: 620px; margin: 0 auto; }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .mark {
+    width: 12px; height: 28px; border-radius: 6px;
+    background: var(--accent);
+  }
+  h1 { font-size: 1.35rem; margin: 0; letter-spacing: -0.01em; }
+  .pill {
+    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em;
+    padding: 5px 10px; border-radius: 999px;
+    background: rgba(255,107,44,0.16); color: var(--accent);
+    border: 1px solid rgba(255,107,44,0.4);
+    white-space: nowrap;
+  }
+  .card {
+    background: var(--raised);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .card-label {
+    font-size: 0.78rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--muted); margin-bottom: 10px;
+  }
+  .btn {
+    display: inline-block;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 700;
+    font-size: 0.95rem;
+    padding: 12px 22px;
+    border: 0;
+    border-radius: 12px;
+    cursor: pointer;
+    text-decoration: none;
+    text-align: center;
+  }
+  .btn:hover { background: var(--accent-hover); }
+  .btn-secondary {
+    display: inline-block;
+    background: var(--raised2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    font-weight: 600;
+    font-size: 0.9rem;
+    padding: 10px 16px;
+    border-radius: 12px;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .btn-block { display: block; width: 100%; }
+"""
+
 
 def _render_drop_page(target_game_id, target_name, required_files, byod_instructions, max_upload_bytes):
     is_byod = bool(target_game_id)
@@ -487,60 +1054,7 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{html.escape(title_text)}</title>
 <style>
-  :root {{
-    --ground: #121316;
-    --raised: #1B1D22;
-    --raised2: #252830;
-    --border: #313540;
-    --text: #F5F6F8;
-    --muted: #9FA4B0;
-    --accent: #FF6B2C;
-    --accent-hover: #FF7F47;
-    --on-accent: #121316;
-    --ok: #3AD28B;
-    --bad: #FF6E6E;
-  }}
-  * {{ box-sizing: border-box; }}
-  body {{
-    margin: 0;
-    min-height: 100vh;
-    background: var(--ground);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    padding: 20px 16px 40px;
-  }}
-  .wrap {{ max-width: 620px; margin: 0 auto; }}
-  header {{
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 18px;
-  }}
-  .brand {{ display: flex; align-items: center; gap: 10px; }}
-  .mark {{
-    width: 12px; height: 28px; border-radius: 6px;
-    background: var(--accent);
-  }}
-  h1 {{ font-size: 1.35rem; margin: 0; letter-spacing: -0.01em; }}
-  .pill {{
-    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em;
-    padding: 5px 10px; border-radius: 999px;
-    background: rgba(255,107,44,0.16); color: var(--accent);
-    border: 1px solid rgba(255,107,44,0.4);
-    white-space: nowrap;
-  }}
-  .card {{
-    background: var(--raised);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 16px;
-    margin-bottom: 14px;
-  }}
-  .card-label {{
-    font-size: 0.78rem; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.08em; color: var(--muted); margin-bottom: 10px;
-  }}
+{_SHARED_CSS}
   .dropzone {{
     border: 2px dashed var(--border);
     border-radius: 16px;
@@ -557,18 +1071,6 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
   }}
   .drop-title {{ font-size: 1.05rem; font-weight: 600; margin: 0 0 6px; }}
   .drop-sub {{ font-size: 0.86rem; color: var(--muted); margin: 0 0 18px; }}
-  .btn {{
-    display: inline-block;
-    background: var(--accent);
-    color: var(--on-accent);
-    font-weight: 700;
-    font-size: 0.95rem;
-    padding: 12px 22px;
-    border: 0;
-    border-radius: 12px;
-    cursor: pointer;
-  }}
-  .btn:hover {{ background: var(--accent-hover); }}
   input[type=file] {{ display: none; }}
   .progress-wrap {{ display: none; margin-top: 14px; text-align: left; }}
   .progress-wrap.show {{ display: block; }}
@@ -734,10 +1236,12 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
         if (res.ok) {{
           pLbl.textContent = "Sent to Couchmix!";
         }} else {{
-          pLbl.textContent = res.error || res.detail || "Upload rejected";
+          pLbl.textContent = res.detail || res.error || "Upload rejected";
         }}
       }} catch (e) {{
-        pLbl.textContent = xhr.status === 413 ? "File too large" : "Upload finished (" + xhr.status + ")";
+        if (xhr.status === 413) pLbl.textContent = "File too large";
+        else if (xhr.status === 507) pLbl.textContent = "Not enough free storage on console";
+        else pLbl.textContent = "Upload finished (" + xhr.status + ")";
       }}
       refreshStatus();
     }};
@@ -769,15 +1273,327 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
 """
 
 
+def _render_auth_page(auth_mode, auth_url=""):
+    """Render mobile-first LAN companion authentication page for GOG or RetroAchievements."""
+    auth_css = f"""{_SHARED_CSS}
+  .field {{ margin-bottom: 14px; }}
+  .field label {{
+    display: block; font-size: 0.85rem; font-weight: 600;
+    color: var(--muted); margin-bottom: 6px;
+  }}
+  .field input {{
+    width: 100%; padding: 12px 14px; border-radius: 12px;
+    border: 1px solid var(--border); background: var(--raised2);
+    color: var(--text); font-size: 1rem; outline: none;
+  }}
+  .field input:focus {{ border-color: var(--accent); }}
+  .help {{ font-size: 0.88rem; line-height: 1.45; color: var(--muted); margin: 0 0 14px; }}
+  .status-box {{
+    display: none; margin-top: 14px; padding: 12px 14px;
+    border-radius: 12px; font-size: 0.9rem; font-weight: 600;
+  }}
+  .status-box.ok {{
+    display: block; background: rgba(58,210,139,0.16); color: var(--ok);
+    border: 1px solid rgba(58,210,139,0.35);
+  }}
+  .status-box.bad {{
+    display: block; background: rgba(255,110,110,0.16); color: var(--bad);
+    border: 1px solid rgba(255,110,110,0.35);
+  }}
+  .step-num {{
+    display: inline-block; width: 22px; height: 22px; line-height: 22px;
+    text-align: center; border-radius: 999px; margin-right: 6px;
+    background: rgba(255,107,44,0.2); color: var(--accent); font-size: 0.78rem;
+  }}
+"""
+    if auth_mode == "retroachievements":
+        return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Link RetroAchievements — Couchmix</title>
+<style>{auth_css}</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="mark"></div>
+      <h1>Link RetroAchievements</h1>
+    </div>
+    <span class="pill">RETROACHIEVEMENTS</span>
+  </header>
+
+  <section class="card">
+    <div class="card-label"><span class="step-num">1</span>Get Your Web API Key</div>
+    <p class="help">Open your RetroAchievements settings page and copy your <strong>Web API Key</strong> (under the Keys section).</p>
+    <a class="btn-secondary btn-block" href="https://retroachievements.org/settings" target="_blank" rel="noopener noreferrer">Open retroachievements.org/settings</a>
+  </section>
+
+  <section class="card">
+    <div class="card-label"><span class="step-num">2</span>Connect to Couchmix</div>
+    <form id="auth-form" method="post" autocomplete="off">
+      <div class="field">
+        <label for="ra-user">RetroAchievements Username</label>
+        <input id="ra-user" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder="Your RA username">
+      </div>
+      <div class="field">
+        <label for="ra-token">Web API Key / Token</label>
+        <input id="ra-token" name="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="Paste your Web API Key">
+      </div>
+      <button id="submit-btn" class="btn btn-block" type="submit">Link RetroAchievements</button>
+    </form>
+    <div id="status-box" class="status-box" role="status"></div>
+  </section>
+</div>
+<script>
+(function() {{
+  var base = window.location.pathname.replace(/\\/+$/, "");
+  var form = document.getElementById("auth-form");
+  var btn = document.getElementById("submit-btn");
+  var box = document.getElementById("status-box");
+  form.action = base + "/auth";
+
+  function showStatus(ok, msg) {{
+    box.className = "status-box " + (ok ? "ok" : "bad");
+    box.textContent = msg;
+  }}
+
+  form.addEventListener("submit", function(e) {{
+    e.preventDefault();
+    var username = document.getElementById("ra-user").value.trim();
+    var token = document.getElementById("ra-token").value.trim();
+    if (!username || !token) {{
+      showStatus(false, "Please enter both your username and Web API Key.");
+      return;
+    }}
+    btn.disabled = true;
+    btn.textContent = "Linking...";
+    fetch(base + "/auth", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify({{ username: username, token: token }})
+    }})
+      .then(function(r) {{ return r.json().then(function(d) {{ return {{ status: r.status, data: d }}; }}); }})
+      .then(function(res) {{
+        if (res.data && res.data.ok) {{
+          document.getElementById("ra-token").value = "";
+          showStatus(true, "RetroAchievements linked! You can return to your TV.");
+          btn.textContent = "Linked";
+        }} else {{
+          showStatus(false, (res.data && (res.data.detail || res.data.error)) || "Could not link account.");
+          btn.disabled = false;
+          btn.textContent = "Link RetroAchievements";
+        }}
+      }})
+      .catch(function() {{
+        showStatus(false, "Connection lost — check Wi-Fi and try again.");
+        btn.disabled = false;
+        btn.textContent = "Link RetroAchievements";
+      }});
+  }});
+}})();
+</script>
+</body>
+</html>
+"""
+
+    # auth_mode == "gog"
+    safe_auth_url = auth_url.strip() if _is_safe_http_url(auth_url) else ""
+    if safe_auth_url:
+        gog_btn_html = (
+            f'<a class="btn btn-block" href="{html.escape(safe_auth_url, quote=True)}" '
+            f'target="_blank" rel="noopener noreferrer">Sign in on GOG.com</a>'
+        )
+    else:
+        gog_btn_html = '<p class="help">Open the GOG.com sign-in link on your device to retrieve your authorization code.</p>'
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Link GOG.com — Couchmix</title>
+<style>{auth_css}</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="mark"></div>
+      <h1>Link GOG.com</h1>
+    </div>
+    <span class="pill">GOG.COM</span>
+  </header>
+
+  <section class="card">
+    <div class="card-label"><span class="step-num">1</span>Sign In on GOG.com</div>
+    <p class="help">Tap below to sign in on GOG.com. After signing in, GOG will show a blank <code>on_login_success</code> page &mdash; copy the full URL from your browser's address bar.</p>
+    {gog_btn_html}
+  </section>
+
+  <section class="card">
+    <div class="card-label"><span class="step-num">2</span>Paste Redirect URL or Code</div>
+    <form id="auth-form" method="post" autocomplete="off">
+      <div class="field">
+        <label for="gog-input">GOG Redirect URL or Authorization Code</label>
+        <input id="gog-input" name="redirect_url" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="https://embed.gog.com/on_login_success?origin=client&amp;code=...">
+      </div>
+      <button id="submit-btn" class="btn btn-block" type="submit">Complete GOG Sign-In</button>
+    </form>
+    <div id="status-box" class="status-box" role="status"></div>
+  </section>
+</div>
+<script>
+(function() {{
+  var base = window.location.pathname.replace(/\\/+$/, "");
+  var form = document.getElementById("auth-form");
+  var inp = document.getElementById("gog-input");
+  var btn = document.getElementById("submit-btn");
+  var box = document.getElementById("status-box");
+  form.action = base + "/auth";
+
+  function showStatus(ok, msg) {{
+    box.className = "status-box " + (ok ? "ok" : "bad");
+    box.textContent = msg;
+  }}
+
+  function extractCode(raw) {{
+    var s = (raw || "").trim();
+    if (!s) return {{ code: "", redirect_url: "" }};
+    try {{
+      if (s.indexOf("://") !== -1) {{
+        var u = new URL(s);
+        return {{ code: (u.searchParams.get("code") || "").trim(), redirect_url: s }};
+      }}
+    }} catch (e) {{}}
+    return {{ code: s, redirect_url: "" }};
+  }}
+
+  form.addEventListener("submit", function(e) {{
+    e.preventDefault();
+    var parsed = extractCode(inp.value);
+    if (!parsed.code) {{
+      showStatus(false, "Could not find a ?code= parameter. Copy the full address bar URL after signing in on GOG.com.");
+      return;
+    }}
+    btn.disabled = true;
+    btn.textContent = "Completing Sign-In...";
+    fetch(base + "/auth", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify(parsed)
+    }})
+      .then(function(r) {{ return r.json().then(function(d) {{ return {{ status: r.status, data: d }}; }}); }})
+      .then(function(res) {{
+        if (res.data && res.data.ok) {{
+          inp.value = "";
+          showStatus(true, "GOG.com linked! You can return to your TV.");
+          btn.textContent = "Linked";
+        }} else {{
+          showStatus(false, (res.data && (res.data.detail || res.data.error)) || "Could not complete GOG sign-in.");
+          btn.disabled = false;
+          btn.textContent = "Complete GOG Sign-In";
+        }}
+      }})
+      .catch(function() {{
+        showStatus(false, "Connection lost — check Wi-Fi and try again.");
+        btn.disabled = false;
+        btn.textContent = "Complete GOG Sign-In";
+      }});
+  }});
+}})();
+</script>
+</body>
+</html>
+"""
+
+
 # ─── server ───────────────────────────────────────────────────────────────
 
 class _LanDropHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self, server_address, RequestHandlerClass, *, parent, max_connections=MAX_CONCURRENT_CONNECTIONS):
+        self._parent = parent
+        self._conn_sem = threading.BoundedSemaphore(max(1, int(max_connections)))
+        super().__init__(server_address, RequestHandlerClass)
+
+    def _reject_503(self, request, payload=_OVERFLOW_503_RESPONSE):
+        try:
+            # Drain any already-buffered request bytes non-blockingly so Linux
+            # sends a clean FIN instead of RST before the client reads 503.
+            request.setblocking(False)
+            try:
+                request.recv(4096)
+            except (BlockingIOError, OSError):
+                pass
+            request.settimeout(0.5)
+            request.sendall(payload)
+            try:
+                request.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            request.setblocking(False)
+            try:
+                request.recv(4096)
+            except (BlockingIOError, OSError):
+                pass
+        except OSError:
+            pass
+        finally:
+            self.close_request(request)
+
+    def process_request(self, request, client_address):
+        if self._parent._abort_event.is_set():
+            self._reject_503(request, _STOPPING_503_RESPONSE)
+            return
+        if not self._conn_sem.acquire(blocking=False):
+            self._reject_503(request, _OVERFLOW_503_RESPONSE)
+            return
+        if not self._parent._register_socket(request):
+            self._conn_sem.release()
+            self._reject_503(request, _STOPPING_503_RESPONSE)
+            return
+        self._parent._handler_enter()
+        t = threading.Thread(
+            target=self._run_request_thread,
+            args=(request, client_address),
+            name="couchmix-landrop-req",
+            daemon=True,
+        )
+        try:
+            t.start()
+        except BaseException:
+            self._parent._handler_exit(None)
+            self._parent._unregister_socket(request)
+            self._conn_sem.release()
+            self.shutdown_request(request)
+            raise
+
+    def _run_request_thread(self, request, client_address):
+        tid = threading.get_ident()
+        self._parent._handler_register_tid(tid)
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self._parent._unregister_socket(request)
+            self.shutdown_request(request)
+            self._conn_sem.release()
+            self._parent._handler_exit(tid)
+
+    def handle_error(self, request, client_address):
+        # Never print tracebacks containing request paths, tokens, or secrets.
+        return
 
 
 class LanDropServer:
-    """Session-scoped local HTTP upload server for Couchmix QR LAN Drop."""
+    """Session-scoped local HTTP upload & companion-auth server for Couchmix."""
 
     def __init__(
         self,
@@ -787,7 +1603,10 @@ class LanDropServer:
         advertised_host=None,
         port=0,
         max_upload_bytes=DEFAULT_MAX_UPLOAD_BYTES,
+        reserve_bytes=DEFAULT_RESERVE_BYTES,
         idle_timeout_s=DEFAULT_IDLE_TIMEOUT_S,
+        pre_auth_timeout_s=PRE_AUTH_TIMEOUT_S,
+        max_connections=MAX_CONCURRENT_CONNECTIONS,
         on_drop=None,
         on_byod_drop=None,
         on_change=None,
@@ -798,14 +1617,28 @@ class LanDropServer:
         present_files=None,
         missing_files=None,
         byod_instructions="",
+        auth_mode=None,
+        auth_url="",
+        on_auth_submit=None,
     ):
+        norm_auth_mode = None
+        if auth_mode is not None:
+            cand_mode = str(auth_mode).strip().lower()
+            if cand_mode:
+                if cand_mode not in VALID_AUTH_MODES:
+                    raise ValueError(f"Unsupported auth_mode: {auth_mode!r}")
+                norm_auth_mode = cand_mode
+
         self.staging_dir = staging_dir
         self._owns_staging = staging_dir is None
         self.bind_host = bind_host
         self.advertised_host = advertised_host
         self.requested_port = port
         self.max_upload_bytes = int(max_upload_bytes)
+        self.reserve_bytes = max(0, int(reserve_bytes)) if reserve_bytes is not None else 0
         self.idle_timeout_s = float(idle_timeout_s) if idle_timeout_s is not None else 0.0
+        self.pre_auth_timeout_s = max(0.05, float(pre_auth_timeout_s))
+        self.max_connections = max(1, int(max_connections))
         self.on_drop = on_drop
         self.on_byod_drop = on_byod_drop
         self.on_change = on_change
@@ -813,8 +1646,20 @@ class LanDropServer:
         self.target_name = target_name or port_title
         self.required_files = list(required_files) if required_files else []
         self.byod_instructions = str(byod_instructions or "")
+        self.auth_mode = norm_auth_mode
+        self.auth_url = str(auth_url or "").strip()
+        self.on_auth_submit = on_auth_submit
 
         self._lock = threading.RLock()
+        self._handlers_cond = threading.Condition(self._lock)
+        self._sockets_lock = threading.Lock()
+        self._active_sockets = set()
+        self._active_handlers = 0
+        self._handler_thread_ids = set()
+        self._inflight_uploads = 0
+        self._upload_thread_ids = set()
+        self._abort_event = threading.Event()
+
         self._active = False
         self._stopping = False
         self._httpd = None
@@ -831,6 +1676,9 @@ class LanDropServer:
         self._byod_staged = []
         self._byod_present = list(present_files) if present_files is not None else []
         self._byod_missing = list(missing_files) if missing_files is not None else list(self.required_files)
+        self._auth_completed = False
+        self._auth_username = None
+        self._auth_error = None
 
     @property
     def active(self):
@@ -851,6 +1699,52 @@ class LanDropServer:
     def token(self):
         with self._lock:
             return self._token
+
+    def _register_socket(self, sock):
+        with self._sockets_lock:
+            if self._abort_event.is_set():
+                return False
+            self._active_sockets.add(sock)
+            return True
+
+    def _unregister_socket(self, sock):
+        with self._sockets_lock:
+            self._active_sockets.discard(sock)
+
+    def _handler_enter(self):
+        with self._lock:
+            self._active_handlers += 1
+
+    def _handler_register_tid(self, tid):
+        with self._lock:
+            self._handler_thread_ids.add(tid)
+
+    def _handler_exit(self, tid):
+        with self._lock:
+            self._active_handlers = max(0, self._active_handlers - 1)
+            if tid is not None:
+                self._handler_thread_ids.discard(tid)
+            self._handlers_cond.notify_all()
+
+    def _begin_upload(self):
+        tid = threading.get_ident()
+        with self._lock:
+            if not self._active or self._stopping or self._abort_event.is_set():
+                return False
+            self._inflight_uploads += 1
+            self._upload_thread_ids.add(tid)
+            return True
+
+    def _end_upload(self):
+        tid = threading.get_ident()
+        with self._lock:
+            self._inflight_uploads = max(0, self._inflight_uploads - 1)
+            self._upload_thread_ids.discard(tid)
+            self._handlers_cond.notify_all()
+
+    def _is_aborting(self):
+        with self._lock:
+            return self._stopping or self._abort_event.is_set() or not self._active
 
     def start(self):
         """Bind and start the HTTP server. Raises ValueError on reserved/invalid port."""
@@ -873,14 +1767,27 @@ class LanDropServer:
 
             self._token = secrets.token_urlsafe(16)
             self._stopping = False
+            self._abort_event.clear()
             self._stop_event.clear()
             self._stopped_event.clear()
+            self._active_handlers = 0
+            self._handler_thread_ids.clear()
+            self._inflight_uploads = 0
+            self._upload_thread_ids.clear()
+            with self._sockets_lock:
+                self._active_sockets.clear()
+
             handler_cls = self._make_handler()
 
             httpd = None
             attempts = 10 if self.requested_port == 0 else 1
             for _ in range(attempts):
-                cand = _LanDropHTTPServer((self.bind_host, self.requested_port), handler_cls)
+                cand = _LanDropHTTPServer(
+                    (self.bind_host, self.requested_port),
+                    handler_cls,
+                    parent=self,
+                    max_connections=self.max_connections,
+                )
                 bound_port = cand.server_address[1]
                 if bound_port in RESERVED_PORTS:
                     cand.server_close()
@@ -935,7 +1842,7 @@ class LanDropServer:
             if remaining <= 0:
                 self.stop()
                 return
-            self._stop_event.wait(min(remaining, 0.5))
+            self._stop_event.wait(min(remaining, 0.25))
 
     def _touch(self):
         with self._lock:
@@ -951,6 +1858,7 @@ class LanDropServer:
                 wait_ev = self._stopped_event
             else:
                 self._stopping = True
+                self._abort_event.set()
                 self._stop_event.set()
                 httpd = self._httpd
                 srv_thread = self._server_thread
@@ -963,6 +1871,21 @@ class LanDropServer:
             return self.status()
 
         try:
+            # Close all tracked active client sockets immediately so idle/slow
+            # connections wake and unwind instead of outlasting stop().
+            with self._sockets_lock:
+                active_socks = list(self._active_sockets)
+                self._active_sockets.clear()
+            for sock in active_socks:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
             if httpd is not None:
                 try:
                     httpd.shutdown()
@@ -974,6 +1897,22 @@ class LanDropServer:
                     pass
             if srv_thread is not None and srv_thread is not threading.current_thread():
                 srv_thread.join(timeout=2.0)
+
+            # Wait briefly for in-flight handlers & uploads to unwind BEFORE
+            # deleting staging_dir so nothing recreates or leaks it.
+            cur_tid = threading.get_ident()
+            deadline = time.monotonic() + 3.0
+            with self._lock:
+                while True:
+                    other_handlers = self._active_handlers - (1 if cur_tid in self._handler_thread_ids else 0)
+                    other_uploads = self._inflight_uploads - (1 if cur_tid in self._upload_thread_ids else 0)
+                    if other_handlers <= 0 and other_uploads <= 0:
+                        break
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._handlers_cond.wait(timeout=rem)
+
             if staging_to_clean:
                 shutil.rmtree(staging_to_clean, ignore_errors=True)
         finally:
@@ -1001,6 +1940,9 @@ class LanDropServer:
                 "present_files": list(self._byod_present),
                 "missing_files": list(self._byod_missing),
                 "byod_instructions": self.byod_instructions,
+                "auth_mode": self.auth_mode,
+                "auth_completed": self._auth_completed,
+                "auth_username": self._auth_username,
                 "drops": [_public_drop(d) for d in self._drops],
             }
 
@@ -1017,25 +1959,51 @@ class LanDropServer:
             active = self._active and not self._stopping
         if not active or not expected or not isinstance(provided, str):
             return False
-        return secrets.compare_digest(provided, expected)
+        try:
+            provided_b = provided.encode("utf-8")
+            expected_b = expected.encode("utf-8")
+            return hmac.compare_digest(provided_b, expected_b)
+        except (TypeError, UnicodeEncodeError):
+            return False
+
+    def _sanitize_error_text(self, text):
+        msg = str(text or "")
+        if self.staging_dir and self.staging_dir in msg:
+            msg = msg.replace(self.staging_dir, "<staging>")
+        return msg
 
     def _handle_staged_files(self, staged_items):
         """Process staged uploads in either general mode or BYOD mode."""
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
+        if self._is_aborting():
+            for _, dest, _, _ in staged_items:
+                _cleanup_staged_path(dest, self.staging_dir)
+            raise UploadError(503, "server_stopping", "LAN Drop session stopped before processing upload")
+
         if self.target_game_id is not None:
             staged_paths = [dest for _, dest, _, _ in staged_items]
             with self._lock:
+                if self._stopping or self._abort_event.is_set() or not self._active:
+                    for p in staged_paths:
+                        _cleanup_staged_path(p, self.staging_dir)
+                    raise UploadError(503, "server_stopping", "LAN Drop session stopped before install")
                 candidate_staged = list(self._byod_staged) + staged_paths
             check = _check_byod_required(candidate_staged, self.required_files, self.staging_dir)
             cb_error = None
             cb_res = None
             if self.on_byod_drop is not None:
+                if self._is_aborting():
+                    for p in staged_paths:
+                        _cleanup_staged_path(p, self.staging_dir)
+                    raise UploadError(503, "server_stopping", "LAN Drop session stopped before install")
                 try:
                     cb_res = self.on_byod_drop(self.target_game_id, staged_paths)
                     if isinstance(cb_res, dict):
                         if cb_res.get("ok") is False:
-                            cb_error = str(cb_res.get("detail") or cb_res.get("error") or "Failed to install PortMaster data")
+                            cb_error = self._sanitize_error_text(
+                                cb_res.get("detail") or cb_res.get("error") or "Failed to install PortMaster data"
+                            )
                         elif "missing" in cb_res or "missing_files" in cb_res:
                             cb_missing = cb_res["missing"] if "missing" in cb_res else cb_res["missing_files"]
                             cb_present = (
@@ -1048,7 +2016,7 @@ class LanDropServer:
                                 "missing": list(cb_missing),
                             }
                 except Exception as e:  # noqa: BLE001
-                    cb_error = str(e)
+                    cb_error = self._sanitize_error_text(e)
 
             if cb_error is not None:
                 with self._lock:
@@ -1060,6 +2028,8 @@ class LanDropServer:
 
             batch = []
             for filename, dest, size, sha256 in staged_items:
+                if not os.path.exists(dest):
+                    _cleanup_staged_path(dest, self.staging_dir)
                 drop = {
                     "filename": filename,
                     "staged_path": dest,
@@ -1102,8 +2072,23 @@ class LanDropServer:
         # General game drop mode
         batch = []
         any_ok = False
-        for filename, dest, _size, _sha256 in staged_items:
-            ident = identify.identify_file(dest, original_name=filename)
+        for idx, (filename, dest, _size, _sha256) in enumerate(staged_items):
+            if self._is_aborting():
+                for _, rem_dest, _, _ in staged_items[idx:]:
+                    _cleanup_staged_path(rem_dest, self.staging_dir)
+                raise UploadError(503, "server_stopping", "LAN Drop session stopped before install")
+
+            try:
+                ident = identify.identify_file(dest, original_name=filename)
+            except (NotImplementedError, lzma.LZMAError, zlib.error, zipfile.BadZipFile, OSError, ValueError):
+                for _, rem_dest, _, _ in staged_items[idx:]:
+                    _cleanup_staged_path(rem_dest, self.staging_dir)
+                raise UploadError(
+                    400,
+                    "invalid_archive",
+                    "Uploaded file could not be read or uses an unsupported archive compression method",
+                ) from None
+
             drop = {
                 "filename": filename,
                 "staged_path": dest,
@@ -1128,6 +2113,10 @@ class LanDropServer:
             if ident["supported"]:
                 any_ok = True
                 if self.on_drop is not None:
+                    if self._is_aborting():
+                        for _, rem_dest, _, _ in staged_items[idx:]:
+                            _cleanup_staged_path(rem_dest, self.staging_dir)
+                        raise UploadError(503, "server_stopping", "LAN Drop session stopped before install")
                     try:
                         cb_res = self.on_drop(dest, ident)
                         if isinstance(cb_res, dict):
@@ -1136,12 +2125,18 @@ class LanDropServer:
                                     drop[k] = cb_res[k]
                             if cb_res.get("ok") is False:
                                 drop["status"] = "error"
-                                drop["reason"] = str(cb_res.get("error") or cb_res.get("detail") or "Install failed")
+                                drop["reason"] = self._sanitize_error_text(
+                                    cb_res.get("error") or cb_res.get("detail") or "Install failed"
+                                )
                                 any_ok = False
                     except Exception as e:  # noqa: BLE001
                         drop["status"] = "error"
-                        drop["reason"] = str(e)
+                        drop["reason"] = self._sanitize_error_text(e)
                         any_ok = False
+                if not os.path.exists(dest):
+                    _cleanup_staged_path(dest, self.staging_dir)
+            else:
+                _cleanup_staged_path(dest, self.staging_dir)
             batch.append(drop)
 
         with self._lock:
@@ -1155,44 +2150,183 @@ class LanDropServer:
             out["error"] = last.get("reason") or "Unsupported file"
         return out
 
+    def _handle_auth_submit(self, data):
+        """Validate companion auth payload and dispatch to `on_auth_submit` safely."""
+        if self._is_aborting():
+            raise UploadError(503, "server_stopping", "Companion auth session is stopping")
+        if not isinstance(data, dict):
+            raise UploadError(400, "bad_request", "Auth submission must be a JSON object or form")
+
+        secrets_to_scrub = []
+        default_username = None
+
+        if self.auth_mode == "retroachievements":
+            username = str(data.get("username") or "").strip()
+            api_token = str(data.get("token") or data.get("api_key") or "").strip()
+            secrets_to_scrub.append(api_token)
+            if (
+                not username
+                or len(username) > 80
+                or any(ord(c) < 0x20 or ord(c) == 0x7F for c in username)
+            ):
+                raise UploadError(400, "bad_credentials", "RetroAchievements username is required")
+            if (
+                not api_token
+                or len(api_token) > 256
+                or any(ord(c) < 0x20 or ord(c) == 0x7F for c in api_token)
+            ):
+                raise UploadError(400, "bad_credentials", "RetroAchievements Web API Key / Token is required")
+            payload = {"username": username, "token": api_token}
+            default_username = username
+        elif self.auth_mode == "gog":
+            raw_redirect = str(data.get("redirect_url") or data.get("url") or "").strip()
+            raw_code = str(data.get("code") or "").strip()
+            explicit_state = str(data.get("state") or "").strip() or None
+
+            code = None
+            redirect_url = ""
+            extracted_state = None
+            if raw_redirect:
+                code, redirect_url, extracted_state = extract_gog_code(raw_redirect)
+            if not code and raw_code:
+                code2, redir2, state2 = extract_gog_code(raw_code)
+                code = code2
+                if redir2 and not redirect_url:
+                    redirect_url = redir2
+                if state2 and not extracted_state:
+                    extracted_state = state2
+
+            secrets_to_scrub.extend([code or "", raw_code, raw_redirect, redirect_url])
+            if (
+                not code
+                or len(code) > 512
+                or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in code)
+            ):
+                raise UploadError(
+                    400,
+                    "bad_code",
+                    "Please paste the GOG redirect URL (containing ?code=...) or authorization code",
+                )
+            payload = {"code": code, "redirect_url": redirect_url}
+            final_state = explicit_state or extracted_state
+            if final_state:
+                payload["state"] = final_state
+        else:
+            raise UploadError(404, "not_found", "Companion auth mode is not active")
+
+        if self._is_aborting():
+            raise UploadError(503, "server_stopping", "Companion auth session is stopping")
+
+        cb_res = None
+        if self.on_auth_submit is not None:
+            try:
+                cb_res = self.on_auth_submit(self.auth_mode, payload)
+            except Exception as e:  # noqa: BLE001
+                safe_detail = redact_auth_secrets(str(e), *secrets_to_scrub) or "Authentication failed"
+                with self._lock:
+                    self._auth_error = safe_detail
+                raise UploadError(400, "auth_failed", safe_detail) from None
+
+        if isinstance(cb_res, dict) and cb_res.get("ok") is False:
+            safe_code = str(cb_res.get("error") or "auth_failed")
+            safe_detail = redact_auth_secrets(
+                cb_res.get("detail") or cb_res.get("error") or "Authentication failed",
+                *secrets_to_scrub,
+            )
+            with self._lock:
+                self._auth_error = safe_detail
+            raise UploadError(400, safe_code, safe_detail)
+
+        linked_username = default_username
+        if isinstance(cb_res, dict) and isinstance(cb_res.get("username"), str) and cb_res["username"].strip():
+            linked_username = redact_auth_secrets(cb_res["username"].strip(), *secrets_to_scrub)
+
+        with self._lock:
+            self._auth_completed = True
+            self._auth_username = linked_username
+            self._auth_error = None
+            st = self.status()
+        self._notify_change(st)
+        return {
+            "ok": True,
+            "auth_mode": self.auth_mode,
+            "linked": True,
+            "username": linked_username,
+        }
+
     def _make_handler(self):
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
-            timeout = DEFAULT_SOCKET_TIMEOUT_S
+            timeout = parent.pre_auth_timeout_s
 
             def setup(self):
-                self.request.settimeout(self.timeout)
+                self._auth_state = {"authenticated": False}
+                self._pre_auth_deadline = time.monotonic() + parent.pre_auth_timeout_s
                 super().setup()
+                # Wrap rfile with a total wall-clock pre-auth deadline so slowloris
+                # trickling cannot reset the header timeout indefinitely.
+                old_rfile = self.rfile
+                raw_sock_io = self.connection.makefile("rb", 0)
+                try:
+                    old_rfile.close()
+                except OSError:
+                    pass
+                self.rfile = io.BufferedReader(
+                    _DeadlineRawIO(raw_sock_io, self.connection, self._pre_auth_deadline, self._auth_state),
+                    buffer_size=STREAM_CHUNK,
+                )
+
+            def finish(self):
+                if hasattr(self, "wfile") and self.wfile is not None and not self.wfile.closed:
+                    try:
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+                    try:
+                        self.wfile.close()
+                    except OSError:
+                        pass
+                if hasattr(self, "rfile") and self.rfile is not None and not self.rfile.closed:
+                    try:
+                        self.rfile.close()
+                    except OSError:
+                        pass
 
             def log_message(self, fmt, *args):
-                # Never log paths or tokens to stderr/stdout.
+                # Never log paths, tokens, or credentials to stderr/stdout.
                 return
 
             def _send_json(self, status, payload):
                 raw = json.dumps(payload).encode("utf-8")
                 self.close_connection = True
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except OSError:
+                    pass
 
             def _send_html(self, status, body_str):
                 raw = body_str.encode("utf-8")
                 self.close_connection = True
-                self.send_response(status)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except OSError:
+                    pass
 
             def _send_forbidden(self):
                 # Deliberately opaque response; never echoes requested path or token.
@@ -1206,22 +2340,102 @@ class LanDropServer:
                 token = parts[1]
                 if not parent._verify_token(token):
                     return None, None
+                # Valid token verified: promote socket timeout from short pre-auth budget
+                # to the normal transfer timeout.
+                self._auth_state["authenticated"] = True
+                try:
+                    self.request.settimeout(DEFAULT_SOCKET_TIMEOUT_S)
+                except OSError:
+                    pass
                 sub = "/".join(parts[2:])
                 return token, sub
+
+            def _parse_transfer_framing(self, max_bytes):
+                """Inspect Transfer-Encoding / Content-Length headers.
+
+                Returns `(chunked: bool, content_length: int | None)`.
+                Raises `UploadError` on invalid/oversized framing headers.
+                """
+                raw_te = self.headers.get_all("Transfer-Encoding") or []
+                te_tokens = [
+                    tok.strip().lower()
+                    for hdr in raw_te
+                    for tok in hdr.split(",")
+                    if tok.strip()
+                ]
+                if te_tokens:
+                    if te_tokens == ["chunked"]:
+                        return True, None
+                    raise UploadError(
+                        400,
+                        "unsupported_transfer_encoding",
+                        "Only chunked Transfer-Encoding is supported",
+                    )
+
+                raw_cl = self.headers.get("Content-Length")
+                if raw_cl is None:
+                    raise UploadError(
+                        411,
+                        "length_required",
+                        "Content-Length or Transfer-Encoding: chunked is required",
+                    )
+                try:
+                    content_length = int(raw_cl)
+                except ValueError:
+                    raise UploadError(400, "bad_content_length", "Invalid Content-Length header") from None
+                if content_length < 0:
+                    raise UploadError(400, "bad_content_length", "Negative Content-Length header")
+                if content_length > max_bytes:
+                    raise UploadError(
+                        413,
+                        "payload_too_large",
+                        f"Upload exceeds {max_bytes} bytes limit",
+                    )
+                return False, content_length
+
+            def _read_small_body(self, max_bytes):
+                chunked, content_length = self._parse_transfer_framing(max_bytes)
+                if chunked:
+                    reader = _ChunkedReader(
+                        self.rfile,
+                        max_bytes,
+                        abort_event=parent._abort_event,
+                        on_progress=parent._touch,
+                    )
+                else:
+                    reader = _LimitedReader(
+                        self.rfile,
+                        content_length,
+                        max_bytes,
+                        abort_event=parent._abort_event,
+                        on_progress=parent._touch,
+                    )
+                chunks = []
+                while True:
+                    part = reader.read(min(STREAM_CHUNK, max_bytes))
+                    if not part:
+                        break
+                    chunks.append(part)
+                if not chunked and reader.remaining is not None and reader.remaining > 0:
+                    raise UploadError(400, "incomplete_upload", "Request body ended early")
+                return b"".join(chunks)
 
             def do_GET(self):
                 token, sub = self._parse_route()
                 if token is None:
                     return self._send_forbidden()
-                parent._touch()
                 if sub == "":
-                    page = _render_drop_page(
-                        parent.target_game_id,
-                        parent.target_name,
-                        parent.required_files,
-                        parent.byod_instructions,
-                        parent.max_upload_bytes,
-                    )
+                    parent._touch()
+                    if parent.auth_mode is not None:
+                        page = _render_auth_page(parent.auth_mode, parent.auth_url)
+                    else:
+                        page = _render_drop_page(
+                            parent.target_game_id,
+                            parent.target_name,
+                            parent.required_files,
+                            parent.byod_instructions,
+                            parent.max_upload_bytes,
+                        )
                     return self._send_html(200, page)
                 if sub == "status":
                     with parent._lock:
@@ -1234,40 +2448,87 @@ class LanDropServer:
                             "byod_instructions": parent.byod_instructions,
                             "present_files": list(parent._byod_present),
                             "missing_files": list(parent._byod_missing),
+                            "auth_mode": parent.auth_mode,
+                            "auth_completed": parent._auth_completed,
+                            "auth_username": parent._auth_username,
                             "drops": [_public_drop(d) for d in parent._drops],
                         }
                     return self._send_json(200, payload)
                 return self._send_json(404, {"ok": False, "error": "not_found"})
 
+            def _do_post_auth(self):
+                if parent.auth_mode is None:
+                    return self._send_json(404, {"ok": False, "error": "not_found"})
+                parent._touch()
+                try:
+                    raw_body = self._read_small_body(MAX_AUTH_BODY_BYTES)
+                    text = raw_body.decode("utf-8")
+                    ctype = (self.headers.get("Content-Type") or "").lower()
+                    if ctype.startswith("application/json"):
+                        parsed = json.loads(text) if text.strip() else {}
+                    elif ctype.startswith("application/x-www-form-urlencoded"):
+                        qs = urllib.parse.parse_qs(text, keep_blank_values=True)
+                        parsed = {k: (v[0] if v else "") for k, v in qs.items()}
+                    else:
+                        try:
+                            parsed = json.loads(text) if text.strip() else {}
+                        except ValueError:
+                            qs = urllib.parse.parse_qs(text, keep_blank_values=True)
+                            parsed = {k: (v[0] if v else "") for k, v in qs.items()}
+                    result = parent._handle_auth_submit(parsed)
+                except UploadError as e:
+                    return self._send_json(e.status, {"ok": False, "error": e.code, "detail": e.detail})
+                except (UnicodeDecodeError, ValueError):
+                    return self._send_json(
+                        400,
+                        {"ok": False, "error": "bad_request", "detail": "Invalid auth submission payload"},
+                    )
+                except (socket.timeout, TimeoutError):
+                    return self._send_json(408, {"ok": False, "error": "timeout", "detail": "Request timed out"})
+                except OSError:
+                    if parent._abort_event.is_set():
+                        return self._send_json(
+                            503,
+                            {"ok": False, "error": "server_stopping", "detail": "LAN Drop session stopped"},
+                        )
+                    return self._send_json(
+                        500,
+                        {"ok": False, "error": "io_error", "detail": "Network error while reading auth submission"},
+                    )
+                return self._send_json(200, result)
+
             def do_POST(self):
                 token, sub = self._parse_route()
                 if token is None:
                     return self._send_forbidden()
-                parent._touch()
-                if sub != "upload":
+                if sub == "auth":
+                    return self._do_post_auth()
+                if sub != "upload" or parent.auth_mode is not None:
                     return self._send_json(404, {"ok": False, "error": "not_found"})
 
-                raw_cl = self.headers.get("Content-Length")
-                content_length = None
-                if raw_cl is not None:
-                    try:
-                        content_length = int(raw_cl)
-                    except ValueError:
-                        return self._send_json(400, {"ok": False, "error": "bad_content_length"})
-                    if content_length < 0:
-                        return self._send_json(400, {"ok": False, "error": "bad_content_length"})
-                    if content_length > parent.max_upload_bytes:
-                        return self._send_json(
-                            413,
-                            {
-                                "ok": False,
-                                "error": "payload_too_large",
-                                "detail": f"Upload exceeds {parent.max_upload_bytes} bytes limit",
-                            },
-                        )
+                parent._touch()
+                try:
+                    chunked, content_length = self._parse_transfer_framing(parent.max_upload_bytes)
+                except UploadError as e:
+                    return self._send_json(e.status, {"ok": False, "error": e.code, "detail": e.detail})
+
+                if not parent._begin_upload():
+                    return self._send_json(
+                        503,
+                        {"ok": False, "error": "server_stopping", "detail": "LAN Drop session is stopping"},
+                    )
 
                 ctype = self.headers.get("Content-Type", "")
+                space_checker = _SpaceChecker(
+                    parent.staging_dir,
+                    parent.reserve_bytes,
+                    total_expected=content_length,
+                    abort_event=parent._abort_event,
+                )
                 try:
+                    # Pre-staging free-space reserve check before allocating any temp file
+                    space_checker.check_now()
+
                     if ctype.lower().startswith("multipart/form-data"):
                         boundary = _extract_boundary(ctype)
                         if not boundary:
@@ -1278,6 +2539,10 @@ class LanDropServer:
                             boundary,
                             parent.staging_dir,
                             parent.max_upload_bytes,
+                            chunked=chunked,
+                            abort_event=parent._abort_event,
+                            on_progress=parent._touch,
+                            space_checker=space_checker,
                         )
                     else:
                         x_filename = self.headers.get("X-Filename")
@@ -1287,18 +2552,30 @@ class LanDropServer:
                             x_filename,
                             parent.staging_dir,
                             parent.max_upload_bytes,
+                            chunked=chunked,
+                            abort_event=parent._abort_event,
+                            on_progress=parent._touch,
+                            space_checker=space_checker,
                         )
+
+                    result = parent._handle_staged_files(staged)
                 except UploadError as e:
                     return self._send_json(e.status, {"ok": False, "error": e.code, "detail": e.detail})
                 except (socket.timeout, TimeoutError):
-                    try:
-                        return self._send_json(408, {"ok": False, "error": "timeout", "detail": "Upload timed out"})
-                    except OSError:
-                        return
-                except OSError as e:
-                    return self._send_json(500, {"ok": False, "error": "io_error", "detail": str(e)})
+                    return self._send_json(408, {"ok": False, "error": "timeout", "detail": "Upload timed out"})
+                except OSError:
+                    if parent._abort_event.is_set():
+                        return self._send_json(
+                            503,
+                            {"ok": False, "error": "server_stopping", "detail": "LAN Drop session stopped"},
+                        )
+                    return self._send_json(
+                        500,
+                        {"ok": False, "error": "io_error", "detail": "Upload failed due to an I/O error"},
+                    )
+                finally:
+                    parent._end_upload()
 
-                result = parent._handle_staged_files(staged)
                 return self._send_json(200, result)
 
         return Handler
