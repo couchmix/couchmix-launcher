@@ -97,12 +97,19 @@ _SENSITIVE_KEYS = frozenset((
 
 _GAMEPAD_TAG_RE = re.compile(r"\b(gamepad|controller|joystick|xbox|playstation|switch|d-pad)\b", re.I)
 _MD_DOC_NAME_RE = re.compile(
-    r"(^|[^a-z0-9])(readme|changelog|changes|license|licence|manual|credits|notes|guide|faq|todo|contributing|history|notice)([^a-z0-9]|$)",
+    r"(^|[^a-z0-9])(readme|changelog|changes|license|licence|manual|credits|notes|guide|"
+    r"walkthrough|faq|todo|contributing|history|notice|story|lore|devlog|controls|"
+    r"about|install|instructions|help)([^a-z0-9]|$)",
     re.I,
 )
-_GENESIS_GAME_HINT_RE = re.compile(r"(^|[^a-z0-9])(mega[\s_-]?drive|megadrive|sega[\s_-]?genesis|genesis)([^a-z0-9]|$)", re.I)
-_GODOT_HINT_RE = re.compile(r"(^|[^a-z0-9])godot([\s._-]?([34]))?([^a-z0-9]|$)", re.I)
-_MD_ROM_MIN_BYTES = 64 * 1024
+_GENESIS_GAME_HINT_RE = re.compile(
+    r"(^|[^a-z0-9])(mega[\s_-]?drive|megadrive|sega[\s_-]?genesis|genesis|sega)([^a-z0-9]|$)",
+    re.I,
+)
+_GODOT_PCK_ZIP_RE = re.compile(
+    r"(?:\.pck(?:[^a-z0-9]|$)|(^|[^a-z0-9])godot[._-]?pck([^a-z0-9]|$))",
+    re.I,
+)
 
 _ADAPTER_LABEL_FALLBACKS = {
     "libretro-genesis": "Genesis",
@@ -336,44 +343,29 @@ def _has_gamepad_hint(game):
     return any(_GAMEPAD_TAG_RE.search(s) for s in _game_hint_strings(game))
 
 
-def _has_genesis_hint(game):
-    return any(_GENESIS_GAME_HINT_RE.search(s) for s in _game_hint_strings(game))
+def _has_genesis_hint(game, upload=None):
+    parts = list(_game_hint_strings(game))
+    if isinstance(upload, dict):
+        disp = upload.get("display_name")
+        if disp:
+            parts.append(str(disp))
+        for t in (upload.get("traits") or []):
+            if t:
+                parts.append(str(t))
+    return any(_GENESIS_GAME_HINT_RE.search(s) for s in parts)
 
 
-def _godot_hint_adapter(upload, game):
-    """Return 'godot-4' or 'godot-3' if upload/game indicates a Godot build, else None."""
-    parts = [
-        str(upload.get("filename") or ""),
-        str(upload.get("display_name") or ""),
-        *(str(t) for t in (upload.get("traits") or [])),
-        *_game_hint_strings(game),
-    ]
-    found_any = False
-    found_v3 = False
-    found_v4 = False
-    for text in parts:
-        for m in _GODOT_HINT_RE.finditer(text):
-            found_any = True
-            ver = m.group(3)
-            if ver == "3":
-                found_v3 = True
-            elif ver == "4":
-                found_v4 = True
-    if not found_any:
-        return None
-    if found_v3 and not found_v4:
-        return "godot-3"
-    return "godot-4"
+def _is_explicit_godot_pck_zip(filename):
+    """Return True only when a zip upload filename explicitly names a Godot .pck archive."""
+    return bool(_GODOT_PCK_ZIP_RE.search(str(filename or "")))
 
 
-def _is_md_genesis_rom(low, utype, size, game):
+def _is_md_genesis_rom(low, utype, game, upload=None):
     if _MD_DOC_NAME_RE.search(low) or utype in ("book", "other", "documentation"):
         return False, "Documentation file, not a playable game."
-    if isinstance(size, (int, float)) and not isinstance(size, bool) and size >= _MD_ROM_MIN_BYTES:
+    if _has_genesis_hint(game, upload):
         return True, None
-    if _has_genesis_hint(game):
-        return True, None
-    return False, "Markdown documentation or ambiguous .md file (use .gen/.smd or provide ROM metadata)."
+    return False, "Markdown documentation or ambiguous .md file (use .gen/.smd or provide Genesis/Mega Drive metadata)."
 
 
 def classify_upload(upload, game=None, *, allow_web=False):
@@ -428,14 +420,12 @@ def classify_upload(upload, game=None, *, allow_web=False):
     # 1. Direct native .cmx or single-file built-in runtime formats
     for ext, (rt, ad, prio) in DIRECT_EXTENSIONS.items():
         if low.endswith(ext):
-            # Guard against README.md / Markdown docs being mistaken for a Sega Genesis ROM
+            # Guard against README.md / walkthrough.md / Markdown docs being mistaken for a Sega Genesis ROM
             if ext == ".md":
-                ok_md, md_reason = _is_md_genesis_rom(low, utype, size, game)
+                ok_md, md_reason = _is_md_genesis_rom(low, utype, game, upload)
                 if not ok_md:
                     base["reason"] = md_reason
                     return base
-            if rt == "couchmix-godot":
-                ad = _godot_hint_adapter(upload, game) or ad
             base.update(
                 playable=True,
                 runtime=rt,
@@ -459,11 +449,11 @@ def classify_upload(upload, game=None, *, allow_web=False):
             return base
         for ext, (rt, ad, prio) in DIRECT_EXTENSIONS.items():
             if stem.endswith(ext):
-                if ext == ".md" and (_MD_DOC_NAME_RE.search(stem) or utype in ("book", "other", "documentation")):
-                    base["reason"] = "Documentation file, not a playable game."
-                    return base
-                if rt == "couchmix-godot":
-                    ad = _godot_hint_adapter(upload, game) or ad
+                if ext == ".md":
+                    ok_md, md_reason = _is_md_genesis_rom(stem, utype, game, upload)
+                    if not ok_md:
+                        base["reason"] = md_reason
+                        return base
                 base.update(
                     playable=True,
                     runtime=rt,
@@ -497,24 +487,25 @@ def classify_upload(upload, game=None, *, allow_web=False):
         # Check Windows / macOS / Linux / Android desktop platform flags BEFORE filename hints
         # so desktop archives like Spiderweb_win64.zip or I-Love-You-linux.zip aren't misclassified.
         is_android = bool(upload.get("p_android") or ("p_android" in traits))
+        explicit_pck_zip = _is_explicit_godot_pck_zip(low)
+        if explicit_pck_zip and not is_android:
+            base.update(
+                playable=True,
+                runtime="couchmix-godot",
+                adapter="godot-4",
+                label=_adapter_label("couchmix-godot", "godot-4"),
+                wrapped_zip=True,
+                godot_extract=True,
+                priority=71,
+            )
+            return base
+
         desktop_tagged = bool(
             upload.get("p_windows") or upload.get("p_osx") or upload.get("p_linux") or is_android
             or ("p_windows" in traits) or ("p_osx" in traits) or ("p_linux" in traits)
             or re.search(r"(^|[^a-z0-9])(win32|win64|windows|macos|osx|darwin|linux|x86_64|amd64|i386|x64)([^a-z0-9]|$)", low)
         )
-        godot_ad = _godot_hint_adapter(upload, game)
         if desktop_tagged:
-            if godot_ad and not is_android:
-                base.update(
-                    playable=True,
-                    runtime="couchmix-godot",
-                    adapter=godot_ad,
-                    label=_adapter_label("couchmix-godot", godot_ad),
-                    wrapped_zip=True,
-                    godot_extract=True,
-                    priority=55,
-                )
-                return base
             base["reason"] = "Built for Windows, macOS, Linux desktop, or Android, not Couchmix."
             return base
 
@@ -533,19 +524,6 @@ def classify_upload(upload, game=None, *, allow_web=False):
                 )
                 return base
             base["reason"] = "HTML5 web game (requires Phase 2 web runtime)."
-            return base
-
-        # Untagged Godot zip (extracts embedded .pck at install time)
-        if godot_ad:
-            base.update(
-                playable=True,
-                runtime="couchmix-godot",
-                adapter=godot_ad,
-                label=_adapter_label("couchmix-godot", godot_ad),
-                wrapped_zip=True,
-                godot_extract=True,
-                priority=63,
-            )
             return base
 
         # Hints for untagged zipped homebrew ROMs or TIC-80/LÖVE/Flash builds (common on itch.io!)
