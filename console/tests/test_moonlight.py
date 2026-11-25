@@ -31,7 +31,7 @@ for _p in (CONSOLE, TESTS_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from library import moonlight, store, urls, validate  # noqa: E402
+from library import moonlight, urls, validate  # noqa: E402
 from supervisor import couchmix_supervisor as supmod  # noqa: E402
 
 PNG_TINY = (

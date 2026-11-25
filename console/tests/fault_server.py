@@ -2,7 +2,7 @@
 """A cart server that breaks on purpose, for the download tests.
 
 Python's http.server has no Range or ETag support, so this is its own small
-server. It serves carts from memory (or a directory) with strong ETags,
+server. It serves carts from memory with strong ETags,
 Last-Modified, Range and If-Range, and applies faults:
 
   delay        wait `seconds` before answering
@@ -22,32 +22,27 @@ Last-Modified, Range and If-Range, and applies faults:
 and modifiers that combine with any of them: `rate` (bytes/s), `no_range`
 (ignore Range), `ignore_if_range` (honor Range even when the validator
 changed, as a broken server would), `etag` (override; null for none),
-`no_last_modified`, `content_type`, `extra` (that many junk bytes after
-the body, which only a chunked answer can carry).
+`content_type`, `extra` (that many junk bytes after the body, which only a
+chunked answer can carry).
 
 Faults come from a script, one per request, per path:
 
   srv.script("/game.cmx", {"kind": "short", "after": 1000}, {"kind": "status", "code": 500})
   srv.always("/loop.cmx", {"kind": "redirect_loop"})
 
-or, out of process, POST /_script {"path": ..., "faults": [...]}, or a
-query string on a single request: /game.cmx?kind=stall&after=1000.
-GET /_log returns every request seen (path, Range, If-Range, fault).
+srv.requests(path) returns every request seen (path, Range, If-Range, fault).
 
 It also carries a tiny DNS server for the tests, since getaddrinfo can't be
 pointed anywhere else: names under .invalid get NXDOMAIN, names starting
 with "stall." get no answer at all, names under .test resolve to 127.0.0.1,
 and everything else gets SERVFAIL (what an offline resolver says).
 
-  fault_server.py serve --dir CARTS [--port 8000] [--cert C --key K]
   fault_server.py dns [--port 53]                     (root, in a container)
 """
 
 import argparse
 import hashlib
 import http.server
-import json
-import os
 import socket
 import ssl
 import struct
@@ -113,13 +108,6 @@ class FaultServer:
             self.files[path] = {"data": data, "etag": etag_of(data) if etag is ... else etag,
                                 "last_modified": last_modified}
 
-    def load_dir(self, d):
-        for name in sorted(os.listdir(d)):
-            p = os.path.join(d, name)
-            if os.path.isfile(p):
-                with open(p, "rb") as f:
-                    self.put("/" + name, f.read())
-
     def script(self, path, *faults):
         with self.lock:
             self.scripts.setdefault(path, []).extend(faults)
@@ -138,22 +126,13 @@ class FaultServer:
             self.standing.clear()
             self.log.clear()
 
-    def take(self, path, query):
+    def take(self, path):
         with self.lock:
             queue = self.scripts.get(path)
             if queue:
                 return dict(queue.pop(0))
             if path in self.standing:
                 return dict(self.standing[path])
-        if query:
-            f = {}
-            for k, v in query.items():
-                v = v[-1]
-                try:
-                    f[k] = json.loads(v)
-                except ValueError:
-                    f[k] = v
-            return f
         return {}
 
     def requests(self, path=None):
@@ -177,15 +156,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def fs(self):
         return self.server.fault
 
-    def do_POST(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(n)
-        if urllib.parse.urlsplit(self.path).path == "/_script":
-            msg = json.loads(body)
-            self.fs.script(msg["path"], *msg.get("faults", []))
-            return self.simple(200, b"ok\n")
-        return self.simple(404, b"no\n")
-
     def do_HEAD(self):
         self.serve(head=True)
 
@@ -208,10 +178,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def serve(self, head):
-        u = urllib.parse.urlsplit(self.path)
-        path, query = u.path, urllib.parse.parse_qs(u.query)
-        if path == "/_log":
-            return self.simple(200, json.dumps(self.fs.requests()).encode(), "application/json")
+        path = urllib.parse.urlsplit(self.path).path
 
         # /_hop/<k>/<path>: what redirect_chain sends the client through.
         if path.startswith("/_hop/"):
@@ -221,7 +188,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self.redirect(f"/_hop/{int(k) - 1}{rest}")
             path, fault = rest, {}
         else:
-            fault = self.fs.take(path, query)
+            fault = self.fs.take(path)
 
         rec = {"path": path, "t": time.monotonic(), "range": self.headers.get("Range"),
                "if_range": self.headers.get("If-Range"), "fault": fault}
@@ -277,7 +244,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def send_content(self, content, fault, head):
         data = content["data"]
         etag = fault.get("etag", content["etag"])
-        lm = None if fault.get("no_last_modified") else content["last_modified"]
+        lm = content["last_modified"]
         size = len(data)
         start, end, status = 0, size - 1, 200
 
@@ -405,28 +372,13 @@ class FakeDNS:
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="what", required=True)
-    s = sub.add_parser("serve")
-    s.add_argument("--dir", required=True)
-    s.add_argument("--host", default="0.0.0.0")
-    s.add_argument("--port", type=int, default=8000)
-    s.add_argument("--cert")
-    s.add_argument("--key")
     d = sub.add_parser("dns")
     d.add_argument("--host", default="127.0.0.1")
     d.add_argument("--port", type=int, default=53)
     a = p.parse_args()
-    if a.what == "dns":
-        dns = FakeDNS(a.host, a.port)
-        print(f"fake dns on {a.host}:{a.port}", flush=True)
-        dns.serve_forever()
-        return
-    srv = FaultServer(a.host, a.port, a.cert, a.key)
-    srv.load_dir(a.dir)
-    print(f"serving {len(srv.files)} files from {a.dir} on {srv.url('/')}", flush=True)
-    try:
-        srv.httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    dns = FakeDNS(a.host, a.port)
+    print(f"fake dns on {a.host}:{a.port}", flush=True)
+    dns.serve_forever()
 
 
 if __name__ == "__main__":

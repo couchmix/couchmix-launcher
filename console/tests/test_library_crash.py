@@ -45,7 +45,6 @@ from fault_server import FaultServer
 from library import urls
 
 WORKER = os.path.join(CONSOLE, "library", "fetch.py")
-VERBOSE = os.environ.get("COUCHMIX_TEST_VERBOSE")
 
 
 def loops(name, default):

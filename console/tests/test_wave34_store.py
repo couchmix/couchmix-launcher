@@ -57,12 +57,6 @@ def _make_chd_stub(size=2048):
     return bytes(buf)
 
 
-def _make_pbp_stub(size=2048):
-    buf = bytearray(size)
-    buf[0:4] = b"\x00PBP"
-    return bytes(buf)
-
-
 def _make_portmaster_zip(slug, sh_name, extra_files=None):
     files = {
         sh_name: f"#!/bin/sh\necho running {slug}\n".encode("utf-8"),
@@ -824,7 +818,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         for cmd in expected_async:
             self.assertIn(cmd, couchmix_supervisor.ASYNC_LIBRARY_COMMANDS, cmd)
 
-        # 3. Verify Supervisor.handle() redacts Milestone 025 secrets from command event logs
+        # Supervisor.handle() redacts Milestone 025 secrets from command event logs
         ev_log = DummyEvents()
         fake_sup = types.SimpleNamespace(
             events=ev_log,

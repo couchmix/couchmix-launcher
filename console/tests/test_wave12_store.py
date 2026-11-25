@@ -1195,7 +1195,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             self.assertFalse(os.path.exists(orphan_part))
             self.assertEqual(lib2.games[gid]["state"], "installed")
 
-            # 4. cmd_download refuses lan_drop & stream_only cleanly (#99)
+            # 4. cmd_download refuses lan_drop cleanly (#99)
             fake_lan_gid = urls.game_id("landrop://abcdef0123456789")
             lib2.games[fake_lan_gid] = {
                 **lib2.new_record("landrop://abcdef0123456789", "landrop://abcdef0123456789", fake_lan_gid),
