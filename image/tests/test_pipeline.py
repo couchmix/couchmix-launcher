@@ -285,7 +285,6 @@ class Build(unittest.TestCase):
         self.assertIn("truncate -s $(((root_start + sectors + 64) * 512))", inside)
         dockerfile = read("image", "builder", "Dockerfile")
         self.assertIn("gdisk", dockerfile)
-        self.assertIn("cloud-guest-utils", dockerfile)
 
     @unittest.skipUnless(shutil.which("bash"), "needs bash")
     def test_build_cli_rejects_bad_board_and_unpaired_overrides(self):

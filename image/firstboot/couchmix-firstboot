@@ -7,8 +7,9 @@
 # systemd initializes /etc/machine-id. On Raspberry Pi OS, rpi-resize and
 # regenerate_ssh_host_keys grow the root filesystem and make SSH host keys;
 # on ROCK 5C / Armbian (where rpi-resize is absent and armbian-firstrun is
-# disabled), this script ensures SSH host keys exist and expands a shrunk
-# GPT/MBR root partition across mmcblk1, mmcblk0 or nvme0n1.
+# disabled), this script ensures SSH host keys exist, expands a shrunk
+# GPT/MBR root partition across mmcblk1, mmcblk0 or nvme0n1, and on 4 GB+
+# boards raises armbianEnv.txt's cma=256M to cma=512M.
 set -eu
 user=${1:?usage: couchmix-firstboot USER}
 log=${LOG:-/var/log/couchmix-firstboot.log}

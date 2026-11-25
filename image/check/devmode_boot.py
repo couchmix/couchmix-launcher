@@ -4,7 +4,7 @@ runs this once the image's root filesystem has booted twice in its
 container, with nothing of the repo's code in the console but what the
 image has. Standard library only; it drives Docker.
 
-  devmode_boot.py --container C --network NET --image TAG --keys VOLUME --repo REPO
+  devmode_boot.py --container C --network NET --image TAG --keys VOLUME --repo REPO [--boot-dir DIR]
 
 Checked, in order:
   - recovery: a public key in couchmix-dev.pub on the boot partition and a

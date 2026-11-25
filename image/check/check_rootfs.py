@@ -4,6 +4,7 @@ mounts them in Docker and runs this there). Standard library only.
 
   check_rootfs.py --root R --boot B --repo REPO [--records DIR]
                   [--devpi-packages F] [--devpi-files F] [--git-files F]
+  check_rootfs.py --paths    # the Couchmix files to look for on the dev Pi
 
 Each check prints PASS, FAIL or WARN with what it saw; any FAIL exits 1.
 The dev Pi's lists (from check-rootfs.sh, over ssh, read-only) add a

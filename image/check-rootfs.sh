@@ -2,10 +2,11 @@
 # Check a built image (milestone 020): its filesystems mounted read-only in
 # Docker against what image/customize.sh and console/pi/steps make (units,
 # the first-time setup's marker, no seed files, no Wi-Fi connections, no
-# SSH, no sudo for the user, the runner at the pin, no caches, no
-# per-device state), and against the dev Pi: its package list and which of
-# Couchmix's files it has, read over ssh. Nothing on the Pi changes, and
-# the image file isn't written.
+# SSH, no sudo for the user, the runner's shim and the built-in runtimes
+# built and linked, no wasmcart runner, no caches, no per-device state),
+# and against the dev Pi: its package list and which of Couchmix's files
+# it has, read over ssh. Nothing on the Pi changes, and the image file
+# isn't written.
 #
 #   image/check-rootfs.sh [--devpi USER@HOST | --no-devpi] IMAGE.img.xz
 #
@@ -41,7 +42,7 @@ cd "$(dirname "$0")/.."
 REPO=$(pwd)
 
 rm -f "$DIR/$NAME.devpi-packages.txt" "$DIR/$NAME.devpi-files.txt" "$DIR/$NAME.git-files.txt"
-# git's files at the image's revision (couchmix-launcher-<date>-<rev>), for the code
+# git's files at the image's revision (couchmix-launcher-<board>-<date>-<rev>), for the code
 # in it: when that revision is a commit here and the image wasn't -dirty.
 rev=${NAME##*-}
 if [[ $rev =~ ^[0-9a-f]{12}$ ]] && git cat-file -e "$rev^{commit}" 2> /dev/null; then

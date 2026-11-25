@@ -31,7 +31,7 @@ if [ "$me" = sudo ]; then
     python3)
       say "sudo python3 ${*:2:1} <$(printf '%s' "$3" | sha256sum | cut -c1-12)> ${*:4}"
       exit 0 ;;
-    systemctl|apt-get|udevadm|loginctl|nmcli|iw|usermod|sed|touch|mkdir|rm|modprobe|systemd-tmpfiles)
+    systemctl|apt-get|udevadm|loginctl|nmcli|iw|usermod|touch|mkdir|rm|modprobe|systemd-tmpfiles)
       say "sudo $*"
       exit 0 ;;
     *)
