@@ -73,16 +73,6 @@ Item {
         }
     }
 
-    // Its hints, where every screen has them (Main.qml's say nothing over
-    // the menu).
-    Hints {
-        objectName: "powerHints"
-        visible: pwr.menu
-        anchors.right: parent.right
-        anchors.rightMargin: 120 * pwr.u
-        y: parent.height - (48 + 56) * pwr.u
-        hints: pwr.info.hints || []
-    }
 
     Rectangle {
         objectName: "powerGoing"

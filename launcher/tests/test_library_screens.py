@@ -73,17 +73,15 @@ class Base(Driver):
         s.recv(65536)
         s.close()
 
-    def clear_of_hints(self, name, size=(1920, 1080)):
+    def on_screen(self, name, size=(1920, 1080)):
         """What item name draws is on the screen and not under the hints."""
         self.draw()
-        hints = self.box(self.item("hints"))
+
         drawn = self.drawn(self.item(name))
         self.assertTrue(drawn, name)
         for it, (left, top, right, bottom) in drawn:
             where = f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
             self.assertTrue(left >= 0 and top >= 0 and right <= size[0] and bottom <= size[1], where)
-            self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
-                             f"{where} is under the hints at {hints}")
         return drawn
 
     def under(self, name, kind):
@@ -123,7 +121,7 @@ class Design(Base, unittest.TestCase):
                 reference = os.path.join(os.path.dirname(CONSOLE), "docs/design/menu-prototype/shots/library.png")
                 self.assertLess(self.differs(frame, reference), 0.05)
             self.assertTrue(self.item("mainPaneGlass").isVisible())
-            self.assertFalse(self.item("hints").isVisible())
+            self.assert_item_absent("hints")
             self.shot(f"design-all-{mode}")
 
 
@@ -329,7 +327,7 @@ class GameInfo(Base, unittest.TestCase):
             self.assertIn("Delete", v["actions"], name)
             self.assertFalse({"Uninstall", "Remove from library"} & set(v["actions"]), name)
             for part in ("about", "buttons", "details"):
-                self.clear_of_hints(part)
+                self.on_screen(part)
             drawn = [it.property("text") for it, _ in self.drawn(self.item("buttons")) if it.property("text")]
             self.assertEqual(drawn, v["actions"], name)
             self.both("game-info-" + name.split()[0].lower())
@@ -358,7 +356,7 @@ class GameInfo(Base, unittest.TestCase):
         self.open("Lantern Keep")
         self.tap("a")  # Download
         self.assertTrue(self.pump(lambda: (la.downloads.get(la.page) or {}).get("state") == "downloading"))
-        self.assertEqual(la.page_actions()[la.page_index()][0], "Cancel download")
+        self.assertEqual(la.page_actions()[la.page_index()][0], "Pause download")
         self.assertEqual(self.backend.views["pageStatus"]["icon"], "busy")
         self.both("game-info-downloading")
         self.assertTrue(self.pump(lambda: la.page_rec.get("state") == "installed", timeout=15))
@@ -390,8 +388,8 @@ class AddGame(Base, unittest.TestCase):
     def test_in_both_modes(self):
         la = self.start()
         la.open_all()
-        la.open_add()
-        self.clear_of_hints("keys")
+        la.open_add_link()
+        self.on_screen("keys")
         keys = self.under("keys", "key")
         self.assertEqual(len(keys), sum(len(r) for r in osk.LAYOUT))
         self.both("add")
@@ -420,12 +418,12 @@ class AddGame(Base, unittest.TestCase):
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.add_error))
         self.assertEqual(self.backend.views["kb"]["note"], lib.ADD_ERRORS["bad_scheme"])
-        self.clear_of_hints("addNote")
+        self.on_screen("addNote")
         self.both("add-refused")
 
     def test_a_long_address_scrolls_with_the_caret(self):
         la = self.start()
-        la.open_add()
+        la.open_add_link()
         la.type_text("x.example/" + "long/" * 80 + "game.cmx", paste=True)
         self.draw()
         field = self.box(self.item("addField"))
@@ -447,17 +445,17 @@ class At720p(Base, unittest.TestCase):
         la = self.start()
         self.view.resize(1280, 720)
         la.open_all()
-        self.clear_of_hints("allView", (1280, 720))
+        self.on_screen("allView", (1280, 720))
         self.shot("all-games-1280x720")
         la.open_game(next(g["id"] for g in la.games if g.get("name") == "Blocks Party"))
         self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))
         for part in ("about", "buttons", "details"):
-            self.clear_of_hints(part, (1280, 720))
+            self.on_screen(part, (1280, 720))
         self.shot("game-info-1280x720")
         la.close_game()
-        la.open_add()
+        la.open_add_link()
         for part in ("addField", "keys"):
-            self.clear_of_hints(part, (1280, 720))
+            self.on_screen(part, (1280, 720))
         self.shot("add-1280x720")
 
 

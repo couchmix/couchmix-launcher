@@ -493,7 +493,7 @@ class ConsoleItchUiTests(unittest.TestCase):
             {"upload_id": 10, "adapter": "libretro-nes", "filename": "game.nes", "label": "NES"},
             {"upload_id": 11, "adapter": "libretro-gb", "filename": "game.gb", "label": "GB"},
         ]
-        c.open_add()
+        c.open_add_link()
         c.type_text("dev.itch.io/multi")
         c.submit_add()
         self.assertIsNotNone(c.add_pending)
@@ -528,7 +528,7 @@ class ConsoleItchUiTests(unittest.TestCase):
         self.assertEqual(c.page, gid)
 
         # Timeout on versioned add sets add_error and clears add_pending (uses its own timer, not initial submit's)
-        c.open_add()
+        c.open_add_link()
         c.type_text("dev.itch.io/slow")
         c.submit_add()
         c.on_sup({

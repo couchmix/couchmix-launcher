@@ -755,7 +755,7 @@ class ConsoleAuditFixesTest(Base):
 
     def test_utf16_caret_slicing_for_non_bmp_characters(self):
         c = self.connect()
-        c.open_add()
+        c.open_add_link()
         c.type_text("a🎮b")
         c.kb.caret(-1)  # cursor between 🎮 and b: Python cursor=2, UTF-16 offset=3
         kv = c.kb_view()

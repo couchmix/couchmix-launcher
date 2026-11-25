@@ -26,6 +26,23 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         self.tap("start")
         self.assertEqual([card["name"] for card in la.home_view()["browse"]["cards"]], ["Planetoid"])
 
+    def test_game_options_keep_only_the_selected_cover_bright(self):
+        self.start(seed="design")
+        self.view.rootObject().setProperty("focusPulseAmount", 0.0)
+        tiles = self.continue_playing_tiles()
+        for column in (0, 5):
+            self.tap("right", column)
+            before = self.draw()
+            sample = []
+            for tile in (tiles[column], tiles[5-column]):
+                left, top, right, bottom = self.box(tile)
+                sample.append((round((left + right) / 2), round((top + bottom) / 2)))
+            self.tap("start")
+            after = self.draw()
+            self.assertEqual(before.pixelColor(*sample[0]), after.pixelColor(*sample[0]))
+            self.assertNotEqual(before.pixelColor(*sample[1]), after.pixelColor(*sample[1]))
+            self.tap("b")
+
     def test_last_row_stops_at_the_bottom_padding(self):
         self.start(seed="design")
         feed = self.item("homeShelfFeed")
@@ -72,7 +89,7 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         glass = self.item("mainPaneGlass")
         top = feed.y()
         self.assertAlmostEqual(self.box(feed)[1] - self.box(glass)[1], glass.property("padding"))
-        self.assertFalse(self.item("hints").isVisible())
+        self.assert_item_absent("hints")
         self.assertFalse(self.item("homeTopFade").isVisible())
         self.assertTrue(self.item("homeBottomFade").isVisible())
         self.tap("down")
@@ -84,7 +101,7 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         self.pump(timeout=.3)
         middle = feed.y()
         self.assertAlmostEqual(middle + viewport.property("pitch"), viewport.property("edgeFadeHeight"))
-        self.assertFalse(self.item("hints").isVisible())
+        self.assert_item_absent("hints")
         self.assertTrue(self.item("homeTopFade").isVisible())
         self.assertTrue(self.item("homeBottomFade").isVisible())
         self.tap("up")

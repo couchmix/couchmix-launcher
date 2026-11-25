@@ -118,13 +118,6 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
         return la
 
-    def continue_playing_tiles(self):
-        feed = self.item("homeShelfFeed")
-        strip = next(child for row in feed.childItems() for child in row.childItems()
-                     if child.objectName() == "continuePlaying")
-        return [tile for card in strip.childItems() if card.property("jacket") for tile in card.childItems()
-                if tile.objectName() == "shelfTile"]
-
     def test_generated_cover_stays_inside_the_rounded_corners(self):
         carts = os.path.join(self.tmp, "carts")
         os.mkdir(carts)
@@ -190,6 +183,8 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.all_items()[la.all_index()][0], ("add",))
         self.tap("a")
         self.assertEqual(la.screen, "add")
+        self.tap("down", 2)
+        self.tap("a")
         self.assertEqual(la.kb.text, "https://")
         self.tap("down", 4)  # the shortcut row
         self.tap("a")
@@ -276,7 +271,7 @@ class Headless(Driver, unittest.TestCase):
     def test_failed_download_explains_and_retries(self):
         la = self.ready()
         la.open_all()
-        la.open_add()
+        la.open_add_link()
         la.type_text("x.example/fail-offline/g.cmx", paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game" and la.page_rec.get("state") == "failed"))
@@ -293,7 +288,7 @@ class Headless(Driver, unittest.TestCase):
     def test_refused_url_stays_on_the_keyboard(self):
         la = self.ready()
         la.open_all()
-        la.open_add()
+        la.open_add_link()
         la.type_text("ftp://example.com/x.cmx", paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.add_error))
@@ -303,12 +298,14 @@ class Headless(Driver, unittest.TestCase):
         self.tap("start")  # nothing typed yet
         self.assertEqual(la.add_error, "Type the game's address first.")
         self.tap("b")
+        self.assertEqual(la.screen, "add")
+        self.tap("b")
         self.assertEqual(la.screen, "all")
         self.assertEqual(la.all_key, ("add",), "focus comes back to Add a game")
 
     def test_ctrl_v_pastes(self):
         la = self.ready()
-        la.open_add()
+        la.open_add_link()
         QGuiApplication.clipboard().setText("https://x.example/pasted.cmx\n")
         self.key(Qt.Key_V, "v", Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(la.kb.text, "https://x.example/pasted.cmx")
@@ -342,7 +339,7 @@ class Headless(Driver, unittest.TestCase):
     def test_duplicate_opens_the_existing_game(self):
         la = self.ready()
         probe = next(g for g in la.games if g["name"] == "Probe")
-        la.open_add()
+        la.open_add_link()
         la.type_text(probe["url"], paste=True)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game"))
@@ -1066,22 +1063,20 @@ class Headless(Driver, unittest.TestCase):
         la = self.ready()
         long = "Super Ultra Mega Extreme Championship Edition Wireless Controller XL"
 
-        def clear_of_hints(name):
+        def on_screen(name):
             self.draw()
-            hints = self.box(self.item("hints"))
+
             drawn = self.drawn(self.item(name))
             self.assertTrue(drawn, name)
             for it, (left, top, right, bottom) in drawn:
                 where = f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
                 self.assertTrue(left >= 0 and top >= 0 and right <= 1920 and bottom <= 1080, where)
-                self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
-                                 f"{where} is under the hints at {hints}")
             return drawn
 
         self.input({"event": "pads", "pads": [
             {"key": f"k{i}", "slot": i, "name": long, "battery": "80%", "silent": i == 2} for i in range(4)]})
         la.games[0]["name"] = long + " " + long
-        clear_of_hints("topBar")  # home: the row runs off the right edge by design
+        on_screen("topBar")  # home: the row runs off the right edge by design
         la.open_game(la.games[0]["id"])
         self.assertTrue(self.pump(lambda: "save" in la.page_rec))
         la.page_rec = dict(
@@ -1093,8 +1088,8 @@ class Headless(Driver, unittest.TestCase):
             notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
             stubbed_gl=["glBlitFramebuffer", "glTexStorage3D", "glDrawBuffers", "glReadBuffer", "glFenceSync"],
             has_save=True, save={"state": "saved", "last_saved": time.time()})
-        clear_of_hints("about")
-        details = clear_of_hints("details")
+        on_screen("about")
+        details = on_screen("details")
         self.assertIn("Connection", [it.property("text") for it, _ in details], "the facts are still there")
 
         # The most buttons Game info has: Play anyway (blocked), Allow and
@@ -1104,7 +1099,7 @@ class Headless(Driver, unittest.TestCase):
         la.blocked.add(la.page)
         self.assertEqual(len(la.page_actions()), 5)
         la.page_idx, la.page_sel = 4, None
-        buttons = clear_of_hints("buttons")
+        buttons = on_screen("buttons")
         labels = [it.property("text") for it, _ in buttons if it.property("text")]
         self.assertEqual(labels, [a[0] for a in la.page_actions()])
         boxes = sorted((self.box(it) for it in self.item("buttons").childItems()
@@ -1119,7 +1114,7 @@ class Headless(Driver, unittest.TestCase):
                       for i in range(9)]
         self.tap("a")  # among them
         self.tap("down", 13)  # to the last pad: the list scrolls to it
-        drawn = clear_of_hints("setPane")
+        drawn = on_screen("setPane")
         rows = {}
         for it, b in drawn:
             if it.objectName() in ("setRowLabel", "setRowDetail"):
@@ -1137,7 +1132,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(la.open_pairing("menu"))
         for i in range(4):
             la.pair_pads[f"AA:00:00:00:00:{i:02X}"] = {"n": i, "name": long, "state": "failed", "reason": ""}
-        drawn = clear_of_hints("pairPage")
+        drawn = on_screen("pairPage")
         self.assertEqual(len([it for it in self.item("pairRows").childItems() if it.objectName() == "pairRow"]),
                          console.PAIR_ROWS)
         self.assertGreaterEqual(self.box(self.item("pairTitle"))[1], 160, "clear of a two-line notification")

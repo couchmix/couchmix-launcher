@@ -63,7 +63,7 @@ Fader {
 
         Rectangle {
             width: parent.width
-            height: 146 * pair.u
+            height: 118 * pair.u
             radius: 18 * pair.u
             color: Theme.raised
 
@@ -125,16 +125,6 @@ Fader {
                     font.pixelSize: 26 * pair.u
                 }
 
-                Text {
-                    width: parent.width
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: "Y: Toggle PS5 / PS4 · LB/RB: Switch console / Manual IP · Select: Re-discover"
-                    color: Theme.muted
-                    font.family: Theme.sans
-                    font.weight: Theme.medium
-                    font.pixelSize: 20 * pair.u
-                }
             }
         }
 

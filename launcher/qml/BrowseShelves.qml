@@ -9,6 +9,7 @@ Item {
     readonly property alias surfaceItem: pane
     readonly property real cardsY: (search ? 400 : 310) * u
     readonly property real cardSide: 246 * u
+    readonly property real cardGap: 40 * u
     readonly property bool home: root.shelfHome || root.screen === "shelves"
     readonly property bool optionsOpen: home && backend.options.on === "home"
     WidePane {
@@ -63,7 +64,7 @@ Item {
         property bool current: false
         property int selectedIndex: browse.info.index ?? 0
         property real detailOpacity: 1
-        spacing: 40 * browse.u
+        spacing: browse.cardGap
         Repeater {
             model: strip.cards.length
             delegate: Item {
@@ -76,11 +77,12 @@ Item {
                 height: width
                 Tile {
                     objectName: "shelfTile"
+                    parent: browse.optionsOpen && entry.selected ? menuTileSlot : entry
                     visible: entry.jacket
                     anchors.centerIn: parent
                     target: entry.selected ? 258 * browse.u : browse.cardSide
                     kind: entry.modelData.kind
-                    ring: entry.selected
+                    ring: entry.selected && !browse.optionsOpen
                     compact: true
                     detailOpacity: strip.detailOpacity
                     badge: entry.modelData.badge || ""
@@ -220,12 +222,20 @@ Item {
         }
     }
     ModalBackdrop { visible: browse.optionsOpen }
-    OptionsMenu {
+    // Lift the actual game tile above the veil while its shelf slot stays in place.
+    Item {
+        id: menuTileSlot
         visible: browse.optionsOpen
         readonly property int col: (backend.options.index || 0) % 6
-        readonly property real tileLeft: pane.contentInset + col * 286 * browse.u
-        x: col < 4 ? tileLeft + 280 * browse.u : tileLeft - width - 36 * browse.u
-        y: Math.min(viewport.y + feed.y + viewport.cardTop, browse.height - height - 120 * browse.u)
+        x: pane.contentInset + col * (browse.cardSide + browse.cardGap)
+        y: viewport.y + feed.y + viewport.cardTop
+        width: browse.cardSide
+        height: width
+    }
+    OptionsMenu {
+        visible: browse.optionsOpen
+        x: menuTileSlot.col < 4 ? menuTileSlot.x + 280 * browse.u : menuTileSlot.x - width - 36 * browse.u
+        y: Math.min(menuTileSlot.y, browse.height - height - 120 * browse.u)
         items: backend.options.items || []
         current: backend.options.focus || 0
     }

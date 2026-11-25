@@ -428,6 +428,8 @@ def screens(ctx):
     ctx.check("add_opens", ctx.wait_log("screen", t, timeout=2, screen="add"))
     ctx.shot("17-add")
     url = "https://github.com/example/rocket/releases/download/v1.0/rocket.cmx"
+    for action in ("down", "down", "confirm"):
+        pad.press(action, 0.1)
     for act in osk.plan(url)[:-1]:
         pad.press(act, 0.025)
     ctx.shot("18-add-typed")
@@ -439,11 +441,14 @@ def screens(ctx):
     ctx.check("b_goes_back_to_all_games", ctx.wait_log("screen", t, timeout=2, screen="all"))
     all_to(len(library()) + len(carts))
     pad.press("confirm", 0.4)
+    for action in ("down", "down", "confirm"):
+        pad.press(action, 0.1)
     for act in osk.plan("ftp://example.com/x.cmx")[:-1]:
         pad.press(act, 0.025)
     t = pad.press("start", 0.1)
     ctx.check("refused_address_says_why", ctx.wait_log("add_refused", t, timeout=5))
     ctx.shot("20-add-refused")
+    pad.press("back", 0.3)  # back to the source list
     pad.press("back", 0.3)
     pad.press("back", 0.3)
     time.sleep(3)  # the last toast goes

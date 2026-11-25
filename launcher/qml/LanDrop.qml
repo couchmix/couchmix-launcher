@@ -48,7 +48,7 @@ Fader {
         text: drop.authMode === "retroachievements" ? "Link RetroAchievements"
               : drop.authMode === "gog" ? "Link GOG.com"
               : drop.targeted ? "Drop game files"
-              : "Drop from Phone / PC"
+              : "Send a game file"
     }
 
     Text {
@@ -63,7 +63,7 @@ Fader {
                 ? "Sign in on your phone to connect your GOG.com library and install native classics."
                 : drop.targeted
                   ? ("For: " + (drop.info.target_name || drop.info.target_game_id))
-                  : "Send ROMs, .cmx cartridges, .tic, .love, .pck, .swf, or HTML5 .zip files over local Wi-Fi."
+                  : "Connect your phone or PC to the same network as your console."
         color: Theme.muted
         font.family: Theme.sans
         font.weight: Theme.medium

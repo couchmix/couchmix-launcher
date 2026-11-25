@@ -352,8 +352,8 @@ class Options(Base):
                        game("u7", "Ypsilon", state="unplayable")]
         for gid, items in (("a1", ["Game info", "Delete"]),
                            ("b2", ["Game info", "Download", "Delete"]),
-                           ("c3", ["Game info", "Cancel download", "Delete"]),
-                           ("d4", ["Game info", "Download", "Delete"]),
+                           ("c3", ["Game info", "Pause download", "Delete"]),
+                           ("d4", ["Game info", "Retry", "Delete"]),
                            ("u6", ["Game info", "Delete"]),
                            ("u7", ["Game info", "Delete"])):
             with self.subTest(gid=gid):
@@ -364,7 +364,7 @@ class Options(Base):
     def test_beside_its_tile_on_the_ring_s_place(self):
         c = self.open("c3")
         self.assertEqual(c.options_view(), {"on": "home", "index": 1, "focus": 0,
-                                            "items": ["Game info", "Cancel download", "Delete"]})
+                                            "items": ["Game info", "Pause download", "Delete"]})
         self.assertEqual(c.home_view()["ring"], False, "no ring on the tile while its menu is open")
         self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.assertEqual(self.kinds("options_open")[-1]["key"], ["game", "c3"])
@@ -415,7 +415,7 @@ class Options(Base):
         cancelled or cut off offers Discard download, which asks first."""
         rel = GAMES + [game("p5", "Pi", state="not_installed", partial={"got": 2_400_000_000, "total": None})]
         c = self.open("p5", games=rel)
-        self.assertEqual(self.menu(), ["Game info", "Download", "Discard download", "Delete"])
+        self.assertEqual(self.menu(), ["Game info", "Resume download", "Discard download", "Delete"])
         self.press("down", "down", "confirm")
         d = c.dialog_view()
         self.assertEqual((d["title"], d["focus"]), ("Discard the download of Pi?", "no"))
@@ -437,7 +437,7 @@ class Options(Base):
         self.press("down", "confirm")  # Download
         self.assertEqual(self.sup.last("download"), {"cmd": "download", "id": "b2"})
         c.on_sup({"event": "download", "id": "b2", "state": "downloading", "got": 1, "total": 10})
-        self.press("start", "down", "confirm")  # Cancel download
+        self.press("start", "down", "confirm")  # Pause download
         self.assertEqual(self.sup.last("cancel_download"), {"cmd": "cancel_download", "id": "b2"})
 
     def test_game_info_and_back(self):
@@ -630,7 +630,7 @@ class GameInfo(Base):
         self.press("confirm")
         self.assertEqual(self.sup.last("download"), {"cmd": "download", "id": "b2"})
         c.on_sup({"event": "download", "id": "b2", "state": "connecting"})
-        self.assertEqual((self.labels(), self.focused()), (["Cancel download", "Delete"], "Cancel download"))
+        self.assertEqual((self.labels(), self.focused()), (["Pause download", "Delete"], "Pause download"))
         self.assertEqual((c.page_status_view()["icon"], c.page_status_view()["progress"]), ("busy", -1.0))
         self.press("confirm")
         self.assertEqual(self.sup.last("cancel_download"), {"cmd": "cancel_download", "id": "b2"})
@@ -676,13 +676,13 @@ class GameInfo(Base):
         self.assertEqual(self.focused(), "Delete", "the focus stays where it was")
 
     def test_cancel_keeps_it_and_discard_asks_first(self):
-        """Cancel download is a pause: two presses of A on a downloading
+        """Pausing keeps the partial file: two presses of A on a downloading
         tile land on it, and used to throw away hours of a big game's
         download. Now the part is kept, Resume download picks it up, and
         Discard download asks, saying how much goes, focus on Cancel."""
         c = self.open("c3")
         c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 9, "total": 16})
-        self.assertEqual(self.focused(), "Cancel download")
+        self.assertEqual(self.focused(), "Pause download")
         self.press("confirm")
         self.assertEqual(self.sup.last("cancel_download"), {"cmd": "cancel_download", "id": "c3"})
         self.assertEqual(c.dialog_view(), {}, "nothing to ask: it's kept")
@@ -1580,7 +1580,7 @@ class Suspend(Base):
         self.assertEqual((c.screen, c.pane), ("settings", True))
         self.press("back")
         self.assertEqual((c.screen, c.pane), ("settings", False))
-        c.open_add()
+        c.open_add_link()
         self.assertEqual(c.screen, "add")
         self.assertTrue(c.typing())
 
@@ -1622,10 +1622,10 @@ class HomeButton(Base):
         self.press("start", "down", "down", "confirm")  # Remove asks
         self.press("home")
         self.assertEqual((c.confirm, c.screen), (None, "home"))
-        c.open_add()
+        c.open_add_link()
         c.type_text("x.example/a.cmx")
         self.press("home")
-        c.open_add()
+        c.open_add_link()
         self.assertEqual(c.kb.text, "https://x.example/a.cmx")
 
     def test_not_over_the_systems_questions(self):
@@ -1641,6 +1641,7 @@ class AddGame(Base):
         c.open_all()
         c.all_key = ("add",)
         self.press("confirm")
+        self.press("down", "down", "confirm")
         self.assertEqual((c.screen, c.kb.text), ("add", "https://"))
         return c
 
@@ -1681,9 +1682,12 @@ class AddGame(Base):
         c = self.open()
         c.type_text("x.example/long/way.cmx")
         self.press("back")
+        self.assertEqual(c.screen, "add")
+        self.assertIsNone(c.kb)
+        self.press("back")
         self.assertEqual(c.screen, "all")
         self.assertEqual(c.all_items()[c.all_index()][0], ("add",))
-        self.press("confirm")
+        self.press("confirm", "down", "down", "confirm")
         self.assertEqual(c.kb.text, "https://x.example/long/way.cmx")
         self.assertEqual(c.kb_view()["note"], "This is what you typed last time. Clear starts over.")
 
@@ -2764,11 +2768,12 @@ class ButtonNames(Base):
         c.open_all()
         c.all_key = ("add",)
         self.pad("ns", "confirm")
-        self.assertEqual(dict((w, b) for b, w in c.hints())["Move cursor"], "L/R")
-        self.pad("ps", "back")
-        self.assertEqual(c.hints(), [("○", "Back"), ("×", "Select")])
+        self.assertEqual(c.hints(), [])
+        self.pad("ns", "down")
+        self.pad("ns", "down")
         self.pad("ps", "confirm")
-        self.assertEqual([b for b, _ in c.hints()], ["○", "L1/R1", "□", "△", "≡", "×"])
+        self.assertTrue(c.typing())
+        self.assertEqual(c.hints(), [])
         self.pad("xb", "back")
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
         self.assertEqual(c.hints(), [("≡", "Options"), ("A", "Resume")])

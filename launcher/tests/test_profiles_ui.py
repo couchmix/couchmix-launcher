@@ -86,12 +86,6 @@ class Profiles(Driver, unittest.TestCase):
             self.assertTrue(left >= 0 and top >= 0 and right <= w and bottom <= h,
                             f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}")
 
-    def clear_of_hints(self, name):
-        self.on_screen(name)
-        hints = self.box(self.item("hints"))
-        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
-            self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
-                             f"{name}: {it.objectName() or type(it).__name__} is under the hints")
 
     def readable(self, name, fill_of):
         """Every word in item name holds 4.5:1 against what's under it
@@ -289,7 +283,7 @@ class Profiles(Driver, unittest.TestCase):
                 bounds = self.box(self.item("avatarGrid" if area == "avatars" else "profileKeys"))
                 for inset in (min(xs) - left, min(ys) - top, bounds[0] - left, right - bounds[2], bottom - bounds[3]):
                     self.assertAlmostEqual(inset, gap, delta=2)
-                self.assertLess(bottom, self.box(self.item("hints"))[1])
+                self.assertLess(bottom, self.view.height())
             self.tap("b")  # return from the chooser to the form
         self.assertNotIn("paneResize", self.backend.anims)
 
@@ -319,7 +313,7 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("a")  # Add profile
         self.assertEqual(la.screen, "profile")
         self.assertEqual(self.backend.views["pform"]["title"], "Add profile")
-        self.both("profile-add", lambda m: self.clear_of_hints("profileKeys"))
+        self.both("profile-add", lambda m: self.on_screen("profileKeys"))
         original_art = self.item("headerAvatar").property("art")
         self.type_name("Sam")
         while la.pform.area != "avatar":
@@ -330,7 +324,7 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("up", 3)
         self.tap("down", 2)
         self.tap("right", 3)
-        self.both("avatar-picker", lambda _: self.clear_of_hints("avatarGrid"))
+        self.both("avatar-picker", lambda _: self.on_screen("avatarGrid"))
         self.assertFalse(any(it.inherits("QQuickText") for it, _ in self.drawn(self.item("avatarGrid"))))
         self.tap("a")
         self.assertEqual(self.item("profilePreview").property("art"), "Robot")
@@ -338,7 +332,7 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("right")
         self.tap("b")
         self.assertEqual(self.item("profilePreview").property("art"), "Robot")
-        self.both("profile-add-typed", lambda m: (self.clear_of_hints("profileKeys"),
+        self.both("profile-add-typed", lambda m: (self.on_screen("profileKeys"),
                                                   self.on_screen("profileActions")))
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.profile and la.profile != "default" and la.screen == "home"))
@@ -358,7 +352,7 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.pmenu_view()["editor"], "avatar")
         grid = self.item("profileAvatarGrid")
-        self.both("profile-avatar-grid", lambda _: self.clear_of_hints("profileAvatarGrid"))
+        self.both("profile-avatar-grid", lambda _: self.on_screen("profileAvatarGrid"))
         panel = self.item("profileMenu")
         self.assertAlmostEqual(self.box(grid)[1] - self.box(panel)[1], panel.property("padding"), delta=1)
         portraits = [it for it, _ in self.drawn(grid) if it.objectName() == "avatarArt"]
@@ -402,7 +396,7 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(([p["name"] for p in v["profiles"]], v["focus"]), (["Player 1", "Sam", "Kim"], 1))
         self.assertEqual(self.backend.views["hints"], [["A", "Select"]])
         self.assertFalse(self.item("avatar").isVisible(), "no avatar in the top bar: nobody's playing yet")
-        self.both("whos-playing", lambda m: (self.clear_of_hints("whosRow"),
+        self.both("whos-playing", lambda m: (self.on_screen("whosRow"),
                                              self.readable("whosRow", lambda it, fill: fill)))
         self.tap("b")
         self.assertEqual(la.screen, "whos")
@@ -457,8 +451,8 @@ class Profiles(Driver, unittest.TestCase):
         for label in labels:
             if len(label.property("text")) <= 8:
                 self.assertFalse(label.property("truncated"), label.property("text"))
-        self.assertLess(self.box(menu)[3], self.box(self.item("hints"))[1])
-        self.clear_of_hints("profileMenu")
+        self.assertLess(self.box(menu)[3], self.view.height())
+        self.on_screen("profileMenu")
 
     def test_a_switch_with_a_game_suspended_asks(self):
         la = self.ready(ONE + [SAM])

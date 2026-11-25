@@ -45,6 +45,7 @@ Fader {
         }
 
         Column {
+            id: metrics
             y: 185 * test.u
             width: 470 * test.u
             spacing: 25 * test.u
@@ -84,7 +85,9 @@ Fader {
             objectName: "testHold"
             readonly property var info: test.info.hold || ({})
             readonly property bool held: info.held === true
-            anchors.bottom: parent.bottom
+            anchors.top: metrics.bottom
+            anchors.topMargin: 25 * test.u
+            visible: held
             height: 84 * test.u
             spacing: 16 * test.u
 

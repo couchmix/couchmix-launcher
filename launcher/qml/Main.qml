@@ -165,16 +165,6 @@ Item {
         StreamingBrowse { anchors.fill: parent; active: root.screen === "streaming" }
         ConsolePair { anchors.fill: parent; active: root.screen === "consolepair" }
 
-        // Over the scrim: the Options menu's hints are its own.
-        Hints {
-            objectName: "hints"
-            anchors.right: parent.right
-            anchors.rightMargin: 120 * root.u
-            y: parent.height - (48 + 56) * root.u
-            // A dialog, the TV mode picker and the itch modal draw their own, over their scrim.
-            visible: hints.length > 0 && backend.dialog.kind === undefined && backend.picker.rows === undefined && !itchModal.shown
-            hints: backend.hints
-        }
     }
 
     Launching {

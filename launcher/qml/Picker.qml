@@ -118,13 +118,4 @@ Item {
         }
     }
 
-    // Its hints, where every screen has them (Main.qml's are under the
-    // scrim).
-    Hints {
-        objectName: "pickerHints"
-        anchors.right: parent.right
-        anchors.rightMargin: 120 * pick.u
-        y: parent.height - (48 + 56) * pick.u
-        hints: backend.hints
-    }
 }

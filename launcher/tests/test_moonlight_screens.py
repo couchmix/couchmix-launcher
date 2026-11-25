@@ -130,7 +130,7 @@ class MoonlightScreens(Base, unittest.TestCase):
             # 3. Settings > PC Streaming
             la.open_settings("moonlight")
             self.pump(timeout=0.2)
-            self.clear_of_hints("setPane")
+            self.on_screen("setPane")
             self.both("settings-pc-streaming")
 
             # 4. Streamed GamePage

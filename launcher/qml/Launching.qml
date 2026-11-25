@@ -116,12 +116,4 @@ Item {
         }
     }
 
-    // B cancels (milestone 016), where every screen has its hints.
-    Hints {
-        objectName: "launchHints"
-        anchors.right: parent.right
-        anchors.rightMargin: 120 * launching.u
-        y: parent.height - (48 + 56) * launching.u
-        hints: backend.hints
-    }
 }

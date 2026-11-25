@@ -23,6 +23,7 @@ answer has a matching network_grant_hash.
 """
 
 import datetime
+import math
 import time
 import urllib.parse
 
@@ -594,12 +595,32 @@ def progress(dl):
             return 1.0, "Checking the cartridge..."
         return pct / 100, f"Checking the cartridge... {pct}%"
     if st == "downloading":
-        rate = (dl or {}).get("rate")
-        tail = f"  ·  {fmt_size(rate)}/s" if fmt_size(rate) and rate else ""
         if total:
-            return max(0.0, min(1.0, got / total)), f"Downloading {fmt_size(got)} of {fmt_size(total)}{tail}"
-        return None, f"Downloading {fmt_size(got)}{tail}"
+            return max(0.0, min(1.0, got / total)), f"Downloading {fmt_size(got)} of {fmt_size(total)}"
+        return None, f"Downloading {fmt_size(got)}"
     return None, "Starting the download..."
+
+
+def transfer_detail(dl):
+    rate = dl.get("rate")
+    speed = fmt_size(rate)
+    if speed is None:
+        return "Measuring download speed…"
+    if not rate:
+        return "0 bytes/s  ·  Waiting for data"
+    detail = f"{speed}/s"
+    total = dl.get("total")
+    if not total or not fmt_size(total):
+        return detail
+    seconds = math.ceil(max(0, total - (dl.get("got") or 0)) / rate)
+    if seconds >= 3600:
+        hours, minutes = divmod(math.ceil(seconds / 60), 60)
+        eta = f"{hours} hr {minutes} min" if minutes else f"{hours} hr"
+    elif seconds >= 60:
+        eta = f"{math.ceil(seconds / 60)} min"
+    else:
+        eta = f"{seconds} sec"
+    return f"{detail}  ·  About {eta} left"
 
 
 def row_status(rec, dl=None):
@@ -635,7 +656,8 @@ def status(rec, dl=None, now=None):
     st = state_of(rec, dl)
     if st == "downloading":
         frac, text = progress(dl)
-        return "busy", text, None, frac if frac is not None else -1.0
+        detail = transfer_detail(dl) if dl and dl.get("state") == "downloading" else None
+        return "busy", text, detail, frac if frac is not None else -1.0
     if st == "installed":
         return "ok", "Ready to play.", None, None
     if st == "needs_data":
@@ -646,13 +668,18 @@ def status(rec, dl=None, now=None):
     if st == "unplayable":
         e = error_of(rec, dl) or {}
         return "bad", unplayable_sentence(e), e.get("detail"), None
-    if dl and dl.get("state") == "cancelled":
-        return "dim", "Download cancelled.", None, None
     e = error_of(rec, dl)
     if e and e.get("kind"):
         # Not installed, with a reason: the store files a game added while
         # offline here rather than under failed.
         return "bad", error_sentence(e), error_detail(e), None
+    if resumable(rec):
+        partial = rec["partial"]
+        saved = fmt_size(partial["got"])
+        total = fmt_size(partial.get("total"))
+        return "dim", "Download paused", f"{saved} of {total} saved" if total else f"{saved} saved", None
+    if dl and dl.get("state") == "cancelled":
+        return "dim", "Download paused", None, None
     if has_save(rec):
         return "dim", "Not installed. Its save data is kept for when you download it again.", None, None
     return "dim", "Not installed. Download it to play.", None, None
@@ -697,7 +724,7 @@ def actions(rec, dl=None):
     if st == "installed":
         out.append(("Play", "play"))
     elif st == "downloading":
-        out.append(("Cancel download", "cancel_download"))
+        out.append(("Pause download", "cancel_download"))
     elif st == "failed" and can_download:
         e = error_of(rec, dl) or {}
         out.append(("Resume download" if e.get("kind") == "interrupted" else "Retry", "download"))

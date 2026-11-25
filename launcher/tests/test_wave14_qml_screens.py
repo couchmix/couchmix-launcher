@@ -28,19 +28,15 @@ class Wave14QmlScreens(Base, unittest.TestCase):
         walk(self.view.rootObject())
         return out
 
-    def assert_boxes_clear_of_hints(self, items, label, size=(1920, 1080)):
+    def assert_boxes_on_screen(self, items, label, size=(1920, 1080)):
         self.draw()
-        hints = self.box(self.item("hints"))
+
         visible_items = [it for it in items if it.isVisible() and it.opacity() > 0]
         self.assertTrue(visible_items, label)
         for it in visible_items:
             left, top, right, bottom = self.box(it)
             where = f"{label}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
             self.assertTrue(left >= 0 and top >= 0 and right <= size[0] and bottom <= size[1], where)
-            self.assertFalse(
-                left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
-                f"{where} is under the hints at {hints}",
-            )
 
     def test_catalog_browse_tabs_tiles_and_gog_shortcut(self):
         from fake_library_supervisor import Fake
@@ -86,14 +82,14 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             # Select opens CatalogBrowse
             self.tap("select")
             self.assertTrue(self.pump(lambda: la.screen == "catalog" and not la.catalog_view().get("loading")))
-            self.clear_of_hints("catalogTabs")
-            self.assert_boxes_clear_of_hints(self.find_all("catalogTile"), "catalogTile")
+            self.on_screen("catalogTabs")
+            self.assert_boxes_on_screen(self.find_all("catalogTile"), "catalogTile")
 
             # RB switches to Homebrew Hub
             self.tap("rb")
             self.assertTrue(self.pump(lambda: la.catalog_view().get("tab") == "homebrew_hub"
                                       and not la.catalog_view().get("loading")))
-            self.clear_of_hints("catalogTabs")
+            self.on_screen("catalogTabs")
 
             # X inside CatalogBrowse opens GOG.com, B returns to CatalogBrowse
             self.tap("x")
@@ -149,8 +145,8 @@ class Wave14QmlScreens(Base, unittest.TestCase):
                 "drops": twelve_drops,
             })
             self.assertTrue(self.pump(lambda: len(la.landrop_view().get("drops") or []) == 12))
-            self.clear_of_hints("lanDropQr")
-            self.clear_of_hints("lanDropDetails")
+            self.on_screen("lanDropQr")
+            self.on_screen("lanDropDetails")
             more = self.item("lanDropMoreDrops")
             self.assertTrue(more.isVisible())
             self.assertEqual(more.property("text"), "+8 more")
@@ -183,8 +179,8 @@ class Wave14QmlScreens(Base, unittest.TestCase):
                 "drops": six_drops,
             })
             self.assertTrue(self.pump(lambda: len(la.landrop_view().get("drops") or []) == 6))
-            self.clear_of_hints("lanDropQr")
-            self.clear_of_hints("lanDropDetails")
+            self.on_screen("lanDropQr")
+            self.on_screen("lanDropDetails")
             self.assertTrue(self.item("lanDropMoreRequired").isVisible())
             self.assertTrue(self.item("lanDropMoreDrops").isVisible())
             la.close_lan_drop()
@@ -198,8 +194,8 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             self.tap("a")
             self.assertTrue(self.pump(lambda: la.screen == "landrop" and la.landrop_view().get("active")))
             self.assertEqual(starts[-1].get("auth_mode"), "retroachievements")
-            self.clear_of_hints("lanDropQr")
-            self.clear_of_hints("lanDropDetails")
+            self.on_screen("lanDropQr")
+            self.on_screen("lanDropDetails")
             self.assertEqual(self.item("lanDropHeading").property("text"), "Link RetroAchievements")
             self.assertTrue(self.item("lanDropAuthHint").isVisible())
 
@@ -248,19 +244,19 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             la = self.start()
             la.open_gog_browse(back_to="all")
             self.assertTrue(self.pump(lambda: not la.gog_loading))
-            self.clear_of_hints("gogStatus")
+            self.on_screen("gogStatus")
 
             # Confirm starts LAN companion QR auth
             self.tap("a")
             self.assertTrue(self.pump(lambda: la.gog_view().get("auth", {}).get("state") == "pending"))
-            self.clear_of_hints("gogAuthPane")
+            self.on_screen("gogAuthPane")
             self.assertTrue(self.item("gogAuthQr").isVisible())
 
             # Y opens on-console OSK fallback cleanly above Hints
             self.tap("y")
             self.assertTrue(self.pump(lambda: la.gog_view().get("code_osk") is True))
-            self.clear_of_hints("gogCodeField")
-            self.clear_of_hints("gogCodeKeys")
+            self.on_screen("gogCodeField")
+            self.on_screen("gogCodeKeys")
             self.tap("b")
             self.assertTrue(self.pump(lambda: la.gog_view().get("code_osk") is False))
 
@@ -271,8 +267,8 @@ class Wave14QmlScreens(Base, unittest.TestCase):
                 "profile": la.current()["id"], "username": "drmfreefan",
             })
             self.assertTrue(self.pump(lambda: len(la.gog_view().get("games") or []) == 6))
-            self.clear_of_hints("gogStatus")
-            self.clear_of_hints("gogGrid")
+            self.on_screen("gogStatus")
+            self.on_screen("gogGrid")
 
     def test_streaming_browse_playstation_and_honest_cloud_tabs(self):
         from PySide6.QtQuick import QQuickItem
@@ -318,8 +314,8 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             la.open_streaming_browse(back_to="all")
             self.assertTrue(self.pump(lambda: any(r["kind"] == "console"
                                                   for r in la.streaming_view().get("ps_rows") or [])))
-            self.clear_of_hints("streamingTabs")
-            self.clear_of_hints("psStreamingTab")
+            self.on_screen("streamingTabs")
+            self.on_screen("psStreamingTab")
 
             # Switch to Xbox Cloud tab -> honest status, NO fake QR pane in QML
             self.tap("rb")
@@ -327,8 +323,8 @@ class Wave14QmlScreens(Base, unittest.TestCase):
                                       and len(la.streaming_view().get("games") or []) == 5))
             self.assertIsNone(self.view.rootObject().findChild(QQuickItem, "cloudAuthPane"))
             self.assertIsNone(self.view.rootObject().findChild(QQuickItem, "cloudAuthQr"))
-            self.clear_of_hints("cloudStatus")
-            self.clear_of_hints("cloudGrid")
+            self.on_screen("cloudStatus")
+            self.on_screen("cloudGrid")
             self.assertTrue(self.item("cloudSessionPill").isVisible())
             self.assertFalse(self.item("cloudClearPill").isVisible())
 
@@ -341,7 +337,7 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             self.assertTrue(self.pump(lambda: la.streaming_view().get("signed_in") is True))
             self.draw()
             self.assertTrue(self.item("cloudClearPill").isVisible())
-            self.clear_of_hints("cloudStatus")
+            self.on_screen("cloudStatus")
 
             signed_in = False
             self.tap("y")
@@ -369,8 +365,8 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             ]
             la.open_console_pair(la.ps_discovered[0])
             self.assertTrue(self.pump(lambda: la.screen == "consolepair"))
-            self.clear_of_hints("pairLeftCol")
-            self.clear_of_hints("pairRightCol")
+            self.on_screen("pairLeftCol")
+            self.on_screen("pairRightCol")
             self.assertTrue(self.item("pairHostTypeBadge").isVisible())
             self.assertTrue(self.item("pairHostIpField").isVisible())
             self.assertTrue(self.item("pairPsnField").isVisible())
@@ -386,15 +382,15 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             self.assertEqual(la.consolepair_view()["edit_field"], "psn_account_id")
             self.tap("a")
             self.assertTrue(self.pump(lambda: la.consolepair_view().get("osk_field") == "psn_account_id"))
-            self.clear_of_hints("pairOskField")
-            self.clear_of_hints("pairOskKeys")
+            self.on_screen("pairOskField")
+            self.on_screen("pairOskKeys")
 
             # Enter Base64 PSN ID using controller taps only and submit
             for step in osk.plan("Ab12=="):
                 self.tap(step)
             self.assertTrue(self.pump(lambda: la.consolepair_view().get("osk_field") == ""))
             self.assertEqual(la.consolepair_view()["psn_account_id"], "Ab12==")
-            self.clear_of_hints("pairRightCol")
+            self.on_screen("pairRightCol")
 
     def test_achievement_toast_loads_defers_while_running_and_renders_on_return(self):
         la = self.start()
@@ -422,7 +418,7 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             self.tap("home")
             self.assertTrue(self.pump(lambda: la.state == "paused"
                                       and la.achievement_toast_view().get("visible") is True))
-            self.clear_of_hints("achievementToast")
+            self.on_screen("achievementToast")
             self.assertEqual(self.item("achievementTitle").property("text"), "First Trophy")
             self.assertTrue(self.item("achievementDescription").isVisible())
         finally:

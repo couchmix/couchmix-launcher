@@ -139,12 +139,6 @@ class Network(Driver, unittest.TestCase):
             self.assertTrue(left >= 0 and top >= 0 and right <= w and bottom <= h,
                             f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}")
 
-    def clear_of_hints(self, name):
-        self.on_screen(name)
-        hints = self.box(self.item("hints"))
-        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
-            self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
-                             f"{name}: {it.objectName() or type(it).__name__} is under the hints")
 
     def readable(self, name, fill_of=None):
         """Every word in item name holds 4.5:1 against what's under it."""
@@ -207,7 +201,7 @@ class Network(Driver, unittest.TestCase):
                          ["Upstairs", "Neighbours 5G", "Cafe Guest", "Printer-7F3A", "Garage"])
         locks = [it for it, _ in self.drawn(self.item("setPane")) if it.objectName() == "setRowLock"]
         self.assertEqual(len(locks), 5, "a lock on each secured network")
-        self.both("settings-network", lambda m: (self.clear_of_hints("setPane"),
+        self.both("settings-network", lambda m: (self.on_screen("setPane"),
                                                  self.readable("setPane", self.panel_fill)))
         self.tap("a")
         self.both("settings-network-in", lambda m: self.readable("setPane", self.panel_fill))
@@ -217,7 +211,7 @@ class Network(Driver, unittest.TestCase):
         self.backend.wrap(lambda: la.system.send(cmd="network"))()
         self.assertTrue(self.pump(lambda: la.net.get("ethernet")))
         self.assertEqual([x["label"] for x in la.settings_view()["groups"]], ["Ethernet", "Wi-Fi", "Nearby networks"])
-        self.both("settings-network-ethernet", lambda m: self.clear_of_hints("setPane"))
+        self.both("settings-network-ethernet", lambda m: self.on_screen("setPane"))
 
     def test_joining_with_a_password_then_a_wrong_one(self):
         la = self.ready()
@@ -226,11 +220,11 @@ class Network(Driver, unittest.TestCase):
         self.on_row("Upstairs")
         self.tap("a")
         self.assertEqual(la.screen, "wifipass")
-        self.both("wifi-password", lambda m: self.clear_of_hints("passKeys"))
+        self.both("wifi-password", lambda m: self.on_screen("passKeys"))
         for a in osk.plan_password("up the stairs")[:-1]:
             self.tap(a)
         self.assertEqual(self.backend.views["wifipass"]["text"], "•" * 13)
-        self.both("wifi-password-typed", lambda m: self.clear_of_hints("passKeys"))
+        self.both("wifi-password-typed", lambda m: self.on_screen("passKeys"))
         la.wifi["kb"].hidden = False
         self.backend.refresh()
         self.both("wifi-password-shown")
@@ -348,7 +342,7 @@ class Network(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: len(self.backend.views["setupwifi"]["rows"]) > 1))
         rows = self.backend.views["setupwifi"]["rows"]
         self.assertEqual((len(rows), rows[-1]["label"]), (5, "Set up Wi-Fi later"), "later always in view")
-        self.both("setup-2-wifi", lambda m: (self.clear_of_hints("setupWifiPage"),
+        self.both("setup-2-wifi", lambda m: (self.on_screen("setupWifiPage"),
                                              self.readable("setupWifiPage", self.panel_fill)))
         time.sleep(netsetup.SETTLE_S)  # no A taken just as the step opens
         self.tap("a")  # Couchmix Home: saved, joined straight away
@@ -363,7 +357,7 @@ class Network(Driver, unittest.TestCase):
                 if it.inherits("QQuickText")]
         self.assertIn("Next", keys, "the Done key reads Next, as the hints do")
         self.assertNotIn("Done", keys)
-        self.both("setup-3-profile", lambda m: self.clear_of_hints("profileKeys"))
+        self.both("setup-3-profile", lambda m: self.on_screen("profileKeys"))
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "setuptv"))
         self.both("setup-4-tv", lambda m: (self.on_screen("setupTvPage"),
@@ -401,7 +395,7 @@ class Network(Driver, unittest.TestCase):
         v = self.backend.views["setupwifi"]
         self.assertEqual((v["status"], v["mode"], self.rows()), ("Finding Wi-Fi...", "finding", ["Set up Wi-Fi later"]))
         self.assertEqual(self.item("setupWifiStatus").property("text"), "Finding Wi-Fi...")
-        self.both("setup-2-finding", lambda m: (self.clear_of_hints("setupWifiPage"),
+        self.both("setup-2-finding", lambda m: (self.on_screen("setupWifiPage"),
                                                 self.readable("setupWifiPage", self.panel_fill)))
         self.netsys.go_on()
         self.assertTrue(self.pump(lambda: la.wcountry.get("state") == "set", timeout=10))
@@ -432,7 +426,7 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual(self.item("setupWifiTitle").property("text"), "Choose your country")
         hints = [h[1] for h in self.backend.views["hints"]]
         self.assertIn("Letters", hints)
-        self.both("setup-2-country", lambda m: (self.clear_of_hints("setupWifiPage"),
+        self.both("setup-2-country", lambda m: (self.on_screen("setupWifiPage"),
                                                 self.readable("setupWifiPage", self.panel_fill)))
         # Round to the United States, RB to the Cs, then down to Canada.
         self.tap("down")

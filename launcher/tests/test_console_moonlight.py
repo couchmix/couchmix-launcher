@@ -754,44 +754,21 @@ class ConsoleMoonlightTests(unittest.TestCase):
         self.assertNotIn("Quit PC Game", [a[0] for a in c.page_actions()])
         self.assertIsNotNone(sup.last("moonlight_hosts"))
 
-    # ── 13. AddGame shortcut bar activates Browse itch.io & Stream from PC ──
-    def test_add_game_shortcut_bar_reaches_itch_and_moonlight(self):
-        c, sup, _ = self.make_console(hosts=[HOST_1])
+    def test_add_game_sources_and_return_focus(self):
+        c, _, _ = self.make_console(hosts=[HOST_1])
         c.open_all()
         c.open_add()
-        self.assertEqual(c.kb_view()["row"], 0)
-        self.assertEqual(c.kb_view()["shortcut"], -1)
-
-        # Up to field, then Up again to shortcut bar (Browse itch.io)
-        c.press("up", "pad0")
-        self.assertEqual(c.kb_view()["row"], -1)
-        self.assertEqual(c.kb_view()["shortcut"], -1)
-        c.press("up", "pad0")
-        self.assertEqual(c.kb_view()["row"], -2)
-        self.assertEqual(c.kb_view()["shortcut"], 0)
-        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
-
-        # Confirm on Browse itch.io opens itch screen and B returns to AddGame
-        c.press("confirm", "pad0")
-        self.assertEqual(c.screen, "itch")
+        for index, screen in enumerate(("landrop", "itch", "add")):
+            self.assertEqual(c.kb_view()["sourceIndex"], index)
+            c.press("confirm", "pad0")
+            self.assertEqual(c.screen, screen)
+            self.assertEqual(c.typing(), screen == "add")
+            c.press("back", "pad0")
+            self.assertEqual(c.screen, "add")
+            self.assertEqual(c.kb_view()["sourceIndex"], index)
+            c.press("down", "pad0")
         c.press("back", "pad0")
-        self.assertEqual(c.screen, "add")
-        self.assertEqual(c.kb_view()["shortcut"], 0)
-
-        # Right moves to Stream from PC -> Confirm opens MoonlightBrowse, B returns to AddGame
-        c.press("right", "pad0")
-        self.assertEqual(c.kb_view()["shortcut"], 1)
-        c.press("confirm", "pad0")
-        self.assertEqual(c.screen, "moonlight_browse")
-        c.press("back", "pad0")
-        self.assertEqual(c.screen, "add")
-
-        # Down returns to field, Down again returns to OSK row 0
-        c.press("down", "pad0")
-        self.assertEqual(c.kb_view()["row"], -1)
-        self.assertEqual(c.kb_view()["shortcut"], -1)
-        c.press("down", "pad0")
-        self.assertEqual(c.kb_view()["row"], 0)
+        self.assertEqual(c.screen, "all")
 
 
 class _SupervisorAdapterSock:
@@ -1001,17 +978,6 @@ class ConsoleMoonlightEndToEndTests(unittest.TestCase):
         self.assertEqual(self.sunshine.current_game, 0)
         self.assertNotIn("Quit PC Game", [a[0] for a in c.page_actions()])
 
-        # 5. Add Game shortcut bar -> Stream from PC reaches Moonlight Browse!
-        c.open_all()
-        c.open_add()
-        c.press("up", "pad0")       # Address field
-        c.press("up", "pad0")       # Shortcut bar: Browse itch.io
-        c.press("right", "pad0")    # Shortcut bar: Stream from PC
-        c.press("confirm", "pad0")
-        sup_sock.drain(c)
-        self.assertEqual(c.screen, "moonlight_browse")
-        c.press("back", "pad0")
-        self.assertEqual(c.screen, "add")
 
 
 if __name__ == "__main__":

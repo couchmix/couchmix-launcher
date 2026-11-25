@@ -123,7 +123,7 @@ class Base(Driver):
         games, and it opens in Game info."""
         la = self.la
         la.open_all()
-        la.open_add()
+        la.open_add_link()
         la.kb = osk.Keyboard("")
         la.type_text(self.srv.url(path), paste=True)
         self.tap("start")
@@ -210,7 +210,7 @@ class Errors(Base, unittest.TestCase):
         failed or not_installed."""
         la = self.la
         la.open_all()
-        la.open_add()
+        la.open_add_link()
         la.type_text("nowhere.invalid/game.cmx")
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)
@@ -221,7 +221,7 @@ class Errors(Base, unittest.TestCase):
 
     def test_a_refused_address_stays_on_the_keyboard(self):
         la = self.la
-        la.open_add()
+        la.open_add_link()
         la.kb = osk.Keyboard("")
         la.type_text("ftp://example.com/x.cmx", paste=True)
         self.tap("start")
@@ -274,7 +274,7 @@ class Errors(Base, unittest.TestCase):
         # and Discard download is there for the space.
         self.on_tile(big)
         self.tap("start")
-        self.assertEqual(self.backend.views["options"]["items"][1], "Cancel download")
+        self.assertEqual(self.backend.views["options"]["items"][1], "Pause download")
         self.tap("down")
         self.tap("a")
         la.open_game(big)
@@ -353,6 +353,8 @@ class Play(Base, unittest.TestCase):
         self.assertEqual([k for k, _ in la.row_items()], [("all",)])
         self.tap("a")
         self.assertEqual([k for k, _ in la.all_items()], [("add",)])
+        self.tap("a")
+        self.tap("down", 2)
         self.tap("a")
         self.type_with_pad(url)
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)

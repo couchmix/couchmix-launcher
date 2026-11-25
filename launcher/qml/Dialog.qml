@@ -7,7 +7,7 @@
 //
 // Every one has buttons you select (milestone 015): the action at the
 // left, Cancel (or what stands for it) at the right; the focused one grows (info.focus "yes" or "no"), left and right move it, A presses
-// it and B cancels, as the hints say where they always are. The focus
+// it and B cancels. The focus
 // starts on the action, or on Cancel where the action can't be taken back.
 import QtQuick
 
@@ -101,15 +101,6 @@ Item {
         }
     }
 
-    // A presses the focused button: the hints say so, where every screen
-    // has them (Main.qml's are hidden under a dialog).
-    Hints {
-        objectName: "dialogHints"
-        anchors.right: parent.right
-        anchors.rightMargin: 120 * dlg.u
-        y: parent.height - (48 + 56) * dlg.u
-        hints: backend.hints
-    }
 
     // The buttons share the menu rows’ focus motion.
     component Answer: Ringed {

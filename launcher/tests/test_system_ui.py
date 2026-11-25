@@ -123,14 +123,6 @@ class Screens(Driver, unittest.TestCase):
             where = f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
             self.assertTrue(left >= 0 and top >= 0 and right <= w and bottom <= h, where)
 
-    def clear_of_hints(self, name):
-        """item name is on the window and clear of the hints."""
-        self.on_screen(name)
-        hints = self.box(self.item("hints"))
-        for it, (left, top, right, bottom) in self.drawn(self.item(name)):
-            where = f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
-            self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
-                             f"{where} is under the hints at {hints}")
 
     def to_section(self, name):
         la = self.la
@@ -211,7 +203,7 @@ class Screens(Driver, unittest.TestCase):
         self.assertEqual(la.pane_key, ("modes",))
         self.assertTrue([it for it, _ in self.drawn(self.item("setPane")) if it.objectName() == "setChevron"],
                         "A opens a list")
-        self.both("settings-display-in", lambda m: (self.clear_of_hints("setPane"), self.readable("setPane")))
+        self.both("settings-display-in", lambda m: (self.on_screen("setPane"), self.readable("setPane")))
         self.tap("down")
         self.assertEqual(la.pane_key, ("screen_off",))
         self.tap("down")
@@ -241,18 +233,18 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.tap("down", 2)
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]], "Test and Forget")
-        self.both("settings-controllers-in", lambda m: (self.clear_of_hints("setPane"), self.readable("setPane")))
+        self.both("settings-controllers-in", lambda m: (self.on_screen("setPane"), self.readable("setPane")))
         self.tap("b")
         self.to_section("storage")
         self.assertEqual(self.backend.views["hints"], [["B", "Back"]], "nothing to choose")
-        self.both("settings-storage", lambda m: self.clear_of_hints("setPane"))
+        self.both("settings-storage", lambda m: self.on_screen("setPane"))
         self.tap("a")
         self.assertFalse(la.pane)
         self.to_section("about")
         self.assertTrue(self.pump(lambda: la.sys_info))
         facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][0]["rows"]}
         self.assertEqual((facts["labwc"], facts["Throttled"]), ("0.8.4", "No"))
-        self.both("settings-about", lambda m: self.clear_of_hints("setPane"))
+        self.both("settings-about", lambda m: self.on_screen("setPane"))
         self.to_section("power")
         self.tap("a")
         self.both("settings-power-in")
@@ -289,9 +281,8 @@ class Screens(Driver, unittest.TestCase):
         v = self.backend.views["picker"]
         self.assertEqual((len(v["rows"]), v["more"]), (7, f"1–7 of {len(la.output()['modes'])}"))
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
-        self.assertFalse(self.item("hints").isVisible(), "the picker's own, over its scrim")
-        self.both("settings-display-picker", lambda m: (self.inside("picker"), self.readable("picker"),
-                                                        self.above("picker", "pickerHints")))
+        self.assert_item_absent("hints")
+        self.both("settings-display-picker", lambda m: (self.inside("picker"), self.readable("picker")))
         self.tap("down", 9)
         v = self.backend.views["picker"]
         self.assertEqual([r["focused"] for r in v["rows"]], [False] * 6 + [True])
@@ -349,7 +340,7 @@ class Screens(Driver, unittest.TestCase):
         self.assertEqual(la.screen, "order")
         self.assertEqual(self.backend.views["hints"], [["B", "Back"]])
         self.assertFalse(self.item("orderDone").isVisible(), "no Done until every pad has pressed (milestone 018)")
-        self.both("order", lambda m: (self.above_the_hints("orderPage"), self.readable("orderPage"),
+        self.both("order", lambda m: (self.on_screen("orderPage"), self.readable("orderPage"),
                                       self.fits_under_the_bar("orderPage")))
         self.input({"event": "press", "action": "confirm", "slot": 1, "key": xbox["key"], "repeat": False})
         self.assertEqual([(r["label"], r["player"], r["status"]) for r in self.backend.views["order"]["pads"]],
@@ -384,7 +375,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("down")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
-        self.assertTrue(self.item("dialogHints").isVisible(), "every dialog's hints: A selects, B cancels")
+        self.assert_item_absent("dialogHints")
         self.assertEqual(self.backend.views["hints"], [["B", "Cancel"], ["A", "Select"]])
         self.assertEqual(self.backend.views["dialog"]["focus"], "no")
         self.both("dialog-forget", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928),
@@ -396,7 +387,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["focus"], "no")
-        self.assertTrue(self.item("dialogHints").isVisible())
+        self.assert_item_absent("dialogHints")
         self.both("dialog-restart", lambda m: self.balanced("dialogBody", 928))
         self.tap("left")
         self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
@@ -483,7 +474,7 @@ class Screens(Driver, unittest.TestCase):
             "launch": {"cmd": "launch", "game": la.games[0]["id"]}}))()
         for page in range(self.backend.views["dialog"]["pages"]):
             self.both(f"dialog-network-page-{page}", lambda m: (
-                self.inside("dialogBox"), self.on_screen("dialogHints"),
+                self.inside("dialogBox"),
                 self.assertFalse(self.item("dialogBody").property("truncated"))))
             self.tap("down")
         self.assertIsNone(la.launch_cmd)
@@ -513,13 +504,6 @@ class Screens(Driver, unittest.TestCase):
         for it, (left, top, right, bottom) in self.drawn(self.item(name)):
             self.assertGreaterEqual(top, bar[3], f"{it.objectName() or type(it).__name__} is up in the top bar")
 
-    def above_the_hints(self, name):
-        """Nothing item name draws reaches down into the hints' band, which
-        runs the width of the screen (milestone 014's review: Done sat
-        level with "B Done")."""
-        top = self.box(self.item("hints"))[1]
-        for it, (left, t, right, bottom) in self.drawn(self.item(name)):
-            self.assertLessEqual(bottom, top, f"{it.objectName() or type(it).__name__} reaches the hints at {top}")
 
     def above(self, name, other):
         """What item name draws ends above where item other starts."""
@@ -554,7 +538,7 @@ class Screens(Driver, unittest.TestCase):
         self.backend.wrap(la.power_pressed)()
         self.assertTrue(self.item("powerMenu").isVisible())
         self.assertEqual(self.backend.views["powerScreen"]["focus"], 2, "on Cancel")
-        self.assertTrue(self.item("powerHints").isVisible())
+        self.assert_item_absent("powerHints")
         self.both("power-menu", lambda m: self.inside("powerMenu"))
         self.tap("up")
         self.tap("a")
@@ -586,11 +570,11 @@ class Screens(Driver, unittest.TestCase):
         self.input({"event": "pads", "pads": [self.pro(), {"key": "1c:a0:b8:00:00:02", "slot": 1,
                                                            "name": "Wireless Controller", "silent": True}]})
         self.assertTrue(self.pump(lambda: len(self.backend.views["pairing"]["pads"]) == 3))
-        self.both("pairing-three", lambda m: (self.above_the_hints("pairPage"), self.readable("pairPage")))
+        self.both("pairing-three", lambda m: (self.on_screen("pairPage"), self.readable("pairPage")))
         many = [self.pro()] + [{"key": f"p{i}", "slot": i, "name": f"Controller {i + 1}"} for i in range(1, 5)]
         self.input({"event": "pads", "pads": many})
         self.assertTrue(self.pump(lambda: len(self.backend.views["pairing"]["pads"]) == 5))
-        self.both("pairing-five", lambda m: (self.fits_under_the_bar("pairPage"), self.above_the_hints("pairPage")))
+        self.both("pairing-five", lambda m: (self.fits_under_the_bar("pairPage"), self.on_screen("pairPage")))
         os.remove(self.bt.path)  # gone, and not coming back
         self.bt.close()
         self.assertTrue(self.pump(lambda: self.backend.views["pairing"]["tone"] == "bad", timeout=5))
@@ -648,7 +632,7 @@ class Screens(Driver, unittest.TestCase):
             backdrop = self.item("gameBackdrop")
             self.assertTrue(backdrop.isVisible())
             self.assertTrue(backdrop.property("source").toString().endswith(f"/covers/{mode}/breakout.jpg"))
-            self.on_screen("launchHints")
+            self.assert_item_absent("launchHints")
         self.both("starting", check_launch)
         self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_, timeout=6))
         self.fake_quit()
@@ -698,14 +682,13 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.tap("down")  # past the TV mode
         self.assertEqual(la.pane_key, ("screen_off",))
-        self.both("settings-display-screen-off", lambda m: (self.clear_of_hints("setPane"),
+        self.both("settings-display-screen-off", lambda m: (self.on_screen("setPane"),
                                                             self.readable("setPane")))
         self.tap("a")
         v = self.backend.views["picker"]
         self.assertEqual((v["title"], [r["label"] for r in v["rows"] if r["check"]]),
                          ("Screen off after", ["15 minutes"]))
-        self.both("settings-screen-off-picker", lambda m: (self.inside("picker"), self.readable("picker"),
-                                                           self.above("picker", "pickerHints")))
+        self.both("settings-screen-off-picker", lambda m: (self.inside("picker"), self.readable("picker")))
         self.tap("up")
         self.tap("a")  # 5 minutes
         self.assertTrue(self.pump(lambda: la.screen_setting()[0] == 300))
@@ -727,8 +710,8 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.screen, "padtest")
         self.assertEqual(self.backend.views["hints"], [], "its own hint: Hold B to leave (milestone 018)")
-        self.assertTrue(self.item("testHold").isVisible())
-        self.both("padtest", lambda m: (self.above_the_hints("testPage"), self.readable("testPage"),
+        self.assertFalse(self.item("testHold").isVisible())
+        self.both("padtest", lambda m: (self.on_screen("testPage"), self.readable("testPage"),
                                         self.fits_under_the_bar("testPage")))
         model = self.item("controllerModel")
 

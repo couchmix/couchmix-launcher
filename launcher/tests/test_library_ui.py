@@ -110,11 +110,14 @@ class States(unittest.TestCase):
         self.assertEqual(lib.status({"state": "installed"})[:2], ("ok", "Ready to play."))
         tone, text, detail, frac = lib.status({"state": "failed", "error": {"kind": "not_found", "detail": "HTTP 404"}})
         self.assertEqual((tone, text, detail, frac), ("bad", lib.ERRORS["not_found"], "HTTP 404", None))
-        tone, text, _, frac = lib.status({"state": "downloading"},
-                                         {"state": "downloading", "got": 1_500_000, "total": 6_000_000,
-                                          "rate": 2_000_000})
+        tone, text, detail, frac = lib.status({"state": "downloading"},
+                                             {"state": "downloading", "got": 1_500_000, "total": 6_000_000,
+                                              "rate": 2_000_000})
         self.assertEqual((tone, frac), ("busy", 0.25))
-        self.assertEqual(text, "Downloading 1.5 MB of 6.0 MB  ·  2.0 MB/s")
+        self.assertEqual(text, "Downloading 1.5 MB of 6.0 MB")
+        self.assertEqual(detail, "2.0 MB/s  ·  About 3 sec left")
+        self.assertEqual(lib.transfer_detail({"rate": 0, "total": 100}), "0 bytes/s  ·  Waiting for data")
+        self.assertEqual(lib.transfer_detail({"rate": 2_000_000}), "2.0 MB/s")
         self.assertEqual(lib.status({"state": "downloading"}, {"state": "connecting"})[3], -1.0)
         # Checking a big cart is minutes on the Pi: how far it's got.
         tone, text, _, frac = lib.status({"state": "downloading"},
@@ -158,7 +161,7 @@ class Actions(unittest.TestCase):
         self.assertEqual(self.labels({"state": "installed"}), ["Play", "Delete", "Back"])
         self.assertEqual(self.labels({"state": "installed", "has_save": True}),
                          ["Play", "Delete", "Clear save data", "Back"])
-        self.assertEqual(self.labels({"state": "downloading"}), ["Cancel download", "Delete", "Back"])
+        self.assertEqual(self.labels({"state": "downloading"}), ["Pause download", "Delete", "Back"])
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "offline"}}), ["Retry", "Delete", "Back"])
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "interrupted"}}),
                          ["Resume download", "Delete", "Back"])
@@ -191,7 +194,7 @@ class Actions(unittest.TestCase):
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "no_space"}, "partial": part}),
                          ["Retry", "Discard download", "Delete", "Back"])
         self.assertEqual(self.labels({"state": "downloading", "partial": part}),
-                         ["Cancel download", "Delete", "Back"], "not while it downloads")
+                         ["Pause download", "Delete", "Back"], "not while it downloads")
         self.assertEqual(self.labels({"state": "not_installed", "partial": {"got": 0, "total": 9}}),
                          ["Download", "Delete", "Back"])
         self.assertEqual(dict(lib.actions({"state": "not_installed", "partial": part}))["Discard download"],

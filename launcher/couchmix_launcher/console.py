@@ -123,6 +123,11 @@ TOAST_QUEUE = 4  # toasts waiting beyond this drop the oldest
 TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
 # Home's row: this many games, then All games (a Switch shows twelve).
 HOME_MAX = 12
+ADD_SOURCES = (
+    ("file", "Send a file from phone or PC", "Scan a QR code to upload a game over Wi-Fi."),
+    ("itch", "Browse itch.io", "Explore featured games and your itch.io library."),
+    ("link", "Enter a game link", "Use a cartridge link or an itch.io game page."),
+)
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
 BAR = ("library", "avatar", "gear")  # the top bar's buttons, left to right
 # The avatar the mockups draw, for a supervisor from before profiles.
@@ -621,7 +626,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # pad's Test and Forget, with its "address" and "key").
         self.picker = None
         self.kb = None  # the on-screen keyboard, on the add screen
-        self.add_shortcut = None  # None (field/OSK) | 0 (Browse itch.io) | 1 (Stream from PC)
+        self.add_source = 0
         self.add_draft = None  # what was typed when B left the keyboard
         self.add_restored = False
         self.add_error = None
@@ -1493,7 +1498,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def option_items(self, key):
         """[(label, command)] for a tile's Options menu: Close game on the
         suspended game; Game info; Download when it isn't installed
-        (Cancel download while it downloads); Delete, which takes the game
+        (Pause download while it downloads); Delete, which takes the game
         and its cart and keeps its save (milestone 015: one Delete for
         Uninstall and Remove from library). A dev cart has only Close game,
         when it's suspended. Which apply is library_ui.actions' say.
@@ -1517,15 +1522,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             rec = self.game_rec(gid) or {"id": gid}
             if lib.is_moonlight(rec):
                 return [("Game info", "info"), ("Unpin from Library", "ml_unpin")]
-            cmds = [c for _, c in lib.actions(rec, self.downloads.get(gid))]
+            download_actions = {cmd: label for label, cmd in lib.actions(rec, self.downloads.get(gid))}
             items.append(("Game info", "info"))
             if lib.state_of(rec, self.downloads.get(gid)) == "needs_data":
                 items.append(("Drop game files", "lan_drop_data"))
-            if "cancel_download" in cmds:
-                items.append(("Cancel download", "cancel_download"))
-            elif "download" in cmds:
-                items.append(("Download", "download"))  # Retry and Resume download too
-            if "discard_download" in cmds:
+            if "cancel_download" in download_actions:
+                items.append(("Pause download", "cancel_download"))
+            elif "download" in download_actions:
+                items.append((download_actions["download"], "download"))
+            if "discard_download" in download_actions:
                 items.append(("Discard download", "discard_download"))
             items.append(("Delete", "remove"))
         return items
@@ -1741,7 +1746,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         (library_ui.actions): first what A on its tile does, when there's
         something to do (Resume on the suspended game, Play, or Play anyway
         once the supervisor has blocked it for failing again and again;
-        Download, Retry or Resume download; Cancel download); then the
+        Download, Retry or Resume download; Pause download); then the
         network permission (the answer that changes it, both until there
         is one), Delete and Clear save data.
 
@@ -2081,64 +2086,58 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # ── add a game ──
     def open_add(self):
+        self.add_source = 0
+        self.kb = None
+        self.all_key = ("add",)
+        self.set_screen("add")
+
+    def open_add_link(self):
         # A URL can take a couple of hundred presses, so one press of B
         # mustn't throw it away: what was typed comes back, and Clear
         # starts over.
         self.kb = osk.Keyboard(self.add_draft) if self.add_draft else osk.Keyboard()
-        self.add_shortcut = None
         self.add_restored = bool(self.add_draft)
         self.add_error = None
-        self.add_pending = None
         self.add_opened = self.clock()
         self.all_key = ("add",)
         self.set_screen("add")
         self.log("add_open", draft=bool(self.add_draft))
 
     def close_add(self):
-        """Back to All games, where Add a game is."""
+        self.leave_add_link()
+        self.set_screen("all")
+
+    def leave_add_link(self):
         if self.kb:
             self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
-        self.kb = None
-        self.add_shortcut = None
-        self.set_screen("all")
+            self.kb = None
 
     def press_add(self, action):
         kb = self.kb
+        if kb is None:
+            if action == "back":
+                self.close_add()
+            elif action in ("up", "down"):
+                step = 1 if action == "down" else -1
+                self.add_source = max(0, min(self.add_source + step, len(ADD_SOURCES) - 1))
+            elif action == "confirm":
+                source = ADD_SOURCES[self.add_source][0]
+                if source == "file":
+                    self.open_lan_drop(back_to="add")
+                elif source == "itch":
+                    self.open_itch_browse(back_to="add")
+                else:
+                    self.open_add_link()
+            return
         if action == "back":
             self.log("add_cancel", took_s=round(self.clock() - self.add_opened, 2),
                      kept=kb.text != osk.PREFILL)
-            self.close_add()
+            self.leave_add_link()
             return
         if self.add_pending:
-            return  # waiting for the supervisor's answer
-        if self.add_shortcut is not None:
-            if action in ("left", "right"):
-                nxt = 0 if action == "left" else 1
-                if nxt != self.add_shortcut:
-                    old = self.add_shortcut
-                    self.add_shortcut = nxt
-                    self.log("focus_moved", screen="add", **{"from": ["shortcut", old], "to": ["shortcut", nxt]})
-            elif action == "down":
-                self.add_shortcut = None
-                kb.focus_field()
-                self.log("focus_moved", screen="add", **{"from": "shortcut", "to": [kb.row, kb.goal]})
-            elif action == "up":
-                self.add_shortcut = None
-                kb.row = len(kb.layout) - 1
-                self.log("focus_moved", screen="add", **{"from": "shortcut", "to": [kb.row, kb.goal]})
-            elif action == "confirm":
-                choice = self.add_shortcut
-                if choice == 0:
-                    self.open_itch_browse(back_to="add")
-                else:
-                    self.open_moonlight(back_to="add")
             return
         before = kb.text
         moves = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
-        if action == "up" and kb.row == osk.FIELD and kb.text in ("", osk.PREFILL):
-            self.add_shortcut = 0
-            self.log("focus_moved", screen="add", **{"from": [kb.row, kb.goal], "to": ["shortcut", 0]})
-            return
         if action in moves:
             focus = (kb.row, kb.goal)
             kb.move(*moves[action])
@@ -2214,7 +2213,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.add_error = "There's nothing to paste."
         if n:
             # Typing on a real keyboard: the field takes focus, so Enter adds.
-            self.add_shortcut = None
             self.kb.focus_field()
             self.add_error = None
 
@@ -3676,7 +3674,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  took_s=round(self.clock() - pending, 3) if pending else None)
         if self.add_draft and self.add_draft.strip() == self.add_url:
             self.add_draft = None  # it's in the library now
-        if self.screen != "add" or not gid:
+        if self.screen != "add" or self.kb is None or not gid:
             return  # the player left the keyboard meanwhile; the library shows it
         if pending is None and self.kb and self.kb.value() != self.add_url:
             # A late answer, after "didn't answer", and the player has typed
@@ -3724,6 +3722,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 rec.update(has_save=False, save={"state": "cleared"})
             self.say("Save data cleared.")
         elif cmd == "discard_download":
+            self.downloads.pop(gid, None)
             for r in (self.game_rec(gid), self.page_rec if self.page == gid else None):
                 if r:
                     r["partial"] = None
@@ -4166,8 +4165,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def kb_view(self):
         kb = self.kb
-        if self.screen != "add" or not kb:
+        if self.screen != "add":
             return {}
+        if kb is None:
+            return {"sources": [{"label": label, "detail": detail} for _, label, detail in ADD_SOURCES],
+                    "sourceIndex": self.add_source}
         k = kb.focused()
         if self.add_pending:
             note, tone = "Adding...", "busy"
@@ -4179,13 +4181,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = "This is what you typed last time. Clear starts over.", "dim"
         else:
             note, tone = "", "dim"
-        shortcut = -1 if self.add_shortcut is None else self.add_shortcut
-        row = -2 if self.add_shortcut is not None else (-1 if k is None else kb.row)
         return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
                 "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift,
-                "row": row, "col": 0 if k is None else k.col,
-                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone,
-                "shortcut": shortcut}
+                "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
+                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone}
 
     @staticmethod
     def player(slot):
@@ -4506,8 +4505,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "all":
             items = self.all_items()
             return self.tile_hints(items[self.all_index()][0], [("B", "Back")]) if items else [("B", "Back")]
-        if self.screen == "add" and self.add_shortcut is not None:
-            return [("B", "Cancel"), ("A", "Select")]
+        if self.screen == "add":
+            return []
         if self.screen == "game":
             return HINTS["game"] if self.page_actions() else HINTS["game_none"]
         if self.screen == "order" and self.order and self.order_all_pressed():

@@ -141,11 +141,10 @@ class DevModeScreens(Driver, unittest.TestCase):
             self.draw()
             w, h = self.view.width(), self.view.height()
             bar = self.box(self.item("topBar"))
-            hints = self.box(self.item("hints"))
+
             for it, (left, top, right, bottom) in self.drawn(self.item("devPage")):
                 where = f"{name} ({mode}): {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
                 self.assertTrue(left >= 0 and top >= bar[3] and right <= w and bottom <= h, where)
-                self.assertLessEqual(bottom, hints[1], f"{where} reaches the hints at {hints[1]}")
             self.readable("devPage")
         self.both(name, check)
 

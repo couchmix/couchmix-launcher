@@ -134,18 +134,16 @@ class Headless(Driver, unittest.TestCase):
             self.tap("down" if step > 0 else "up", abs(step))
         self.assertEqual(la.section(), section)
 
-    def clear_of_hints(self, name):
+    def on_screen(self, name):
         """Everything item name draws is on the screen and off the hints."""
         self.draw()
-        hints = self.box(self.item("hints"))
+
         drawn = self.drawn(self.item(name))
         self.assertTrue(drawn, name)
         w, h = self.view.width(), self.view.height()
         for it, (left, top, right, bottom) in drawn:
             where = f"{name}: {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
             self.assertTrue(left >= 0 and top >= 0 and right <= w and bottom <= h, where)
-            self.assertFalse(left < hints[2] and right > hints[0] and top < hints[3] and bottom > hints[1],
-                             f"{where} is under the hints at {hints}")
 
     def test_every_settings_screen(self):
         la = self.ready()
@@ -157,13 +155,13 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual((auto["label"], auto["detail"]), ("Automatic", "1920 × 1080 at 60 Hz"),
                          "couchmix-system put the 4K30 TV in 1080p60")
         self.shot("settings-display")
-        self.clear_of_hints("setPane")
+        self.on_screen("setPane")
         for section in ("sound", "controllers", "storage", "about", "power"):
             self.to(section)
             self.pump(timeout=0.1)
             self.shot("settings-" + section)
-            self.clear_of_hints("setPane")
-            self.clear_of_hints("setSections")
+            self.on_screen("setPane")
+            self.on_screen("setSections")
         self.to("about")
         facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][0]["rows"]}
         self.assertEqual((facts["labwc"], facts["Throttled"]), ("0.8.4", "No"))
@@ -220,7 +218,7 @@ class Headless(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Restart the console?")
         self.assertEqual(self.backend.views["dialog"]["focus"], "no", "on Cancel")
-        self.assertTrue(self.item("dialogHints").isVisible())
+        self.assert_item_absent("dialogHints")
         self.shot("settings-restart-confirm")
         self.tap("left")
         self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
@@ -347,13 +345,12 @@ class Headless(Driver, unittest.TestCase):
             la.set_screen("home")
             self.pump(timeout=0.2)
             self.shot(f"home-{w}x{h}")
-            for name in ("hints", "topBar"):
-                left, top, right, bottom = self.box(self.item(name))
-                self.assertTrue(left >= 0 and right <= w and bottom <= h, (w, h, name))
+            left, top, right, bottom = self.box(self.item("topBar"))
+            self.assertTrue(left >= 0 and right <= w and bottom <= h, (w, h))
             la.open_settings()
             self.pump(timeout=0.2)
             self.shot(f"settings-{w}x{h}")
-            self.clear_of_hints("setPane")
+            self.on_screen("setPane")
             self.tap("b")
         self.view.resize(1920, 1080)
 

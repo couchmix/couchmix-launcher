@@ -204,6 +204,17 @@ class Driver:
             os.makedirs(self.shots, exist_ok=True)
             img.save(os.path.join(self.shots, name + ".png"))
 
+    def continue_playing_tiles(self):
+        feed = self.item("homeShelfFeed")
+        strip = next(child for row in feed.childItems() for child in row.childItems()
+                     if child.objectName() == "continuePlaying")
+        return [tile for card in strip.childItems() if card.property("jacket") for tile in card.childItems()
+                if tile.objectName() == "shelfTile"]
+
+    def assert_item_absent(self, name):
+        from PySide6.QtQuick import QQuickItem
+        self.assertIsNone(self.view.rootObject().findChild(QQuickItem, name), name)
+
     def item(self, name):
         """The QML item with this objectName."""
         from PySide6.QtQuick import QQuickItem

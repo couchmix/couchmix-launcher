@@ -334,7 +334,7 @@ screens come back as they were.
 All games is the whole library, six across, then Add a game, two whole
 rows in view and the top quarter of the next, so it's plain there's more.
 Game info, laid out as Settings, has the game's buttons down the left
-(what A on its tile does: Play, Download or Cancel download; then the
+(what A on its tile does: Play, Download or Pause download; then the
 network permission, Delete, Clear save data; for the suspended game,
 Resume and, when allowed, Deny network) and only the facts its record has, first how long it's been
 played ("3 h 20 min", the supervisor's count of time in front) and when.

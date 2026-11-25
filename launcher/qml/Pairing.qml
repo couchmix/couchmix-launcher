@@ -7,8 +7,7 @@
 // B, or Done (its one button, so it always has the focus).
 //
 // Centred, 960 px wide: the title, what to do, the pads and the line that's
-// looking (104 px rows, 80 px from three on, and 68 px for five), then Done. It moves up to fit, but Done stays 32 px clear of the hints'
-// band (milestone 014's review).
+// looking (104 px rows, 80 px from three on, and 68 px for five), then Done.
 import QtQuick
 
 Fader {

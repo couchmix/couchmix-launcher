@@ -1,6 +1,6 @@
 import QtQuick
 
-// A compact vertical flow with room for the footer even as the list grows.
+// A compact vertical flow.
 RoomGlass {
     id: pane
     default property alias content: stack.data

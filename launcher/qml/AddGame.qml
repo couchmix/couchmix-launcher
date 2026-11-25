@@ -1,8 +1,4 @@
-// Add a game, in milestone 014's design: the heading and a line on what to
-// type, the address field, one line under it (what went wrong, what's
-// happening), and the on-screen keyboard. The keyboard's logic is
-// couchmix_launcher/osk.py, run by the backend; this draws its layout as
-// raised keys, with Add game in the accent and the focused control enlarged.
+// Add a game from another device, itch.io, or a game link.
 import QtQuick
 
 Fader {
@@ -16,68 +12,57 @@ Fader {
     readonly property var kb: backend.kb
     readonly property bool shift: kb.shift === true
 
+    readonly property bool choosing: kb.sources !== undefined
+
     function toneColor(t) {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
     }
 
     WidePane {
         id: surface
-        contentBottom: keys.y + keys.height
+        contentBottom: kbs.choosing ? sources.y + sources.height : keys.y + keys.height
     }
 
     PaneHeading {
         pane: surface
-        text: "Add a game"
+        text: kbs.choosing ? "Add a game" : "Enter a game link"
     }
-    Row {
-        id: shortcutBar
-        objectName: "addShortcuts"
-        anchors.right: parent.right
-        anchors.rightMargin: kbs.edge
-        y: surface.contentTop
-        spacing: 16 * kbs.u
-
-        Rectangle {
-            id: itchShortcut
-            objectName: "addShortcutItch"
-            readonly property bool selected: (kbs.kb.shortcut ?? -1) === 0
-            transform: FocusLift { item: itchShortcut; selected: itchShortcut.selected }
-            height: 54 * kbs.u
-            width: itchShortcutText.implicitWidth + 40 * kbs.u
-            radius: 27 * kbs.u
-            color: selected ? Theme.focusTint : Theme.glassRow
-
-            Text {
-                id: itchShortcutText
-                anchors.centerIn: parent
-                textFormat: Text.PlainText
-                text: "Browse itch.io"
-                color: itchShortcut.selected ? Theme.focusText : Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.semibold
-                font.pixelSize: 24 * kbs.u
-            }
-        }
-
-        Rectangle {
-            id: mlShortcut
-            objectName: "addShortcutMoonlight"
-            readonly property bool selected: (kbs.kb.shortcut ?? -1) === 1
-            transform: FocusLift { item: mlShortcut; selected: mlShortcut.selected }
-            height: 54 * kbs.u
-            width: mlShortcutText.implicitWidth + 40 * kbs.u
-            radius: 27 * kbs.u
-            color: selected ? Theme.focusTint : Theme.glassRow
-
-            Text {
-                id: mlShortcutText
-                anchors.centerIn: parent
-                textFormat: Text.PlainText
-                text: "Stream from PC"
-                color: mlShortcut.selected ? Theme.focusText : Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.semibold
-                font.pixelSize: 24 * kbs.u
+    Column {
+        id: sources
+        x: kbs.edge
+        y: 238 * kbs.u
+        width: kbs.width - 2 * kbs.edge
+        spacing: 14 * kbs.u
+        visible: kbs.choosing
+        Repeater {
+            model: kbs.kb.sources || []
+            delegate: Ringed {
+                id: sourceRow
+                required property int index
+                required property var modelData
+                width: sources.width
+                height: 112 * kbs.u
+                focused: index === kbs.kb.sourceIndex
+                fill: focused ? Theme.focusTint : Theme.glassRow
+                Column {
+                    x: 30 * kbs.u
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 5 * kbs.u
+                    Text {
+                        text: modelData.label
+                        font.family: Theme.sans
+                        font.weight: Theme.semibold
+                        font.pixelSize: 33 * kbs.u
+                        color: sourceRow.labelColor
+                    }
+                    Text {
+                        text: modelData.detail
+                        font.family: Theme.sans
+                        font.weight: Theme.medium
+                        font.pixelSize: 25 * kbs.u
+                        color: sourceRow.focused ? Theme.focusDetail : Theme.muted
+                    }
+                }
             }
         }
     }
@@ -87,7 +72,8 @@ Fader {
         width: kbs.width - 2 * kbs.edge
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: "Type the address of a .cmx file or itch.io game page, or use Drop from Phone / PC in All games. Ctrl+V pastes."
+        visible: !kbs.choosing
+        text: "Enter a link to a .cmx cartridge or an itch.io game page."
         color: Theme.text
         font.family: Theme.sans
         font.weight: Theme.medium
@@ -96,7 +82,8 @@ Fader {
 
     Rectangle {
         id: field
-        readonly property bool selected: (kbs.kb.row ?? -1) === -1 && (kbs.kb.shortcut ?? -1) < 0
+        visible: !kbs.choosing
+        readonly property bool selected: (kbs.kb.row ?? -1) === -1
         transform: FocusLift { item: field; selected: field.selected }
         objectName: "addField"
         x: kbs.edge
@@ -200,6 +187,7 @@ Fader {
 
     Item {
         id: keys
+        visible: !kbs.choosing
         objectName: "keys"
         x: kbs.edge
         y: 446 * kbs.u
@@ -207,7 +195,7 @@ Fader {
         height: 6 * kbs.keyH + 5 * kbs.gap
 
         Repeater {
-            model: backend.kbLayout
+            model: kbs.active && !kbs.choosing ? backend.kbLayout : []
             delegate: Rectangle {
                 id: key
                 required property var modelData
@@ -222,7 +210,7 @@ Fader {
                 width: modelData.span * kbs.colW + (modelData.span - 1) * kbs.gap
                 height: kbs.keyH
                 radius: 14 * kbs.u
-                color: selected ? Theme.focusTint : done ? Theme.accent : lit ? Theme.text : Theme.raised
+                color: selected ? Theme.focusTint : done ? Theme.glassRow : lit ? Theme.text : Theme.raised
                 Text {
                     anchors.centerIn: parent
                     width: parent.width - 16 * kbs.u
@@ -230,7 +218,7 @@ Fader {
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     text: kbs.shift ? parent.modelData.upper : parent.modelData.label
-                    color: parent.selected ? Theme.focusText : parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
+                    color: parent.selected ? Theme.focusText : parent.lit ? Theme.ground : Theme.text
                     font.family: Theme.sans
                     font.weight: parent.done ? Theme.bold : Theme.semibold
                     font.pixelSize: (parent.word ? 28 : 34) * kbs.u
