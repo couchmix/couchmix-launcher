@@ -9,20 +9,22 @@ image in this repository. See the [repository overview](../README.md).
 | Path | What |
 |---|---|
 | `couchmix_launcher/console.py` | The logic, without Qt: every screen's state, what each press does, what goes to the supervisor, couchmix-input and couchmix-bt. |
-| `couchmix_launcher/backend.py` | Feeds the Console socket messages, presses and keys, and hands QML whatever changed. |
+| `couchmix_launcher/navigation.py` | `LauncherMenus`: Home shelves (`BrowseShelves.qml`), Library filters/sorting, header tab navigation, and cross-catalog Search. |
+| `couchmix_launcher/backend.py` | Feeds `LauncherMenus` socket messages, presses and keys, and hands QML whatever changed. |
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records the bench reads. |
-| `couchmix_launcher/app.py` | The window: native Wayland, app_id `couchmix-launcher`, fullscreen from the first frame. |
-| `couchmix_launcher/osk.py`, `library_ui.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password) and every sentence the UI says. |
+| `couchmix_launcher/app.py`, `sockets.py`, `power.py`, `log.py` | The native Wayland fullscreen window (`couchmix-launcher`), reconnecting JSON-line Unix sockets, physical power-button watcher (`pwr_button` / `rk805 pwrkey`), and non-blocking rotating JSONL log. |
+| `couchmix_launcher/osk.py`, `library_ui.py`, `profiles.py`, `qr.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password), every sentence/badge the library UI says, profile avatars (`GRID_COLUMNS = 4`), and pure-Python ISO/IEC 18004 QR encoding. |
+| `couchmix_launcher/itch_ui.py`, `catalog_ui.py`, `moonlight_ui.py`, `wave34_ui.py` | Mixins into `Console` for itch.io browse/QR auth/purchase polling (milestone 022), Sunshine/Moonlight PC streaming (milestone 023), PortMaster/Homebrew Hub/TIC-80 Surf catalogs and QR LAN Drop (milestone 024), and RetroAchievements toasts + curated GOG native recipes (milestone 025). |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup (milestone 018), with its Wi-Fi country ("Finding Wi-Fi...", and the country list when no network says it: milestone 020), mixed into the Console. |
 | `couchmix_launcher/devmode.py` | Developer mode (milestone 020): the version line's presses, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | The time zone (decided 2026-10-08): Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), the zone under the setup's last step, mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
 | `assets/covers/` | Illustrated jackets for the design and demo game libraries. The light and dark subfolders hold pre-rendered soft-focus backdrops. The glass subfolder holds blurred art that receives the current pane tint at draw time. Regenerate them with `python3 sim/build_backdrops.py` (Pillow). Other titles use their generated cover. |
-| `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
+| `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game, itch.io, Catalogs, LAN Drop, GOG, Moonlight PC pairing/browse, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, achievement toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
 | `systemd/couchmix-launcher.service` | The user unit, which `couchmix.target` and the bench use. |
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
-| `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
+| `tests/` | Unit tests for `Console`/`LauncherMenus`, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
 
 The room behind setup, Home shelves, Library and Search follows the console’s local clock. Game details and the launch screen use the game’s backdrop when available. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
 
@@ -31,9 +33,15 @@ The room behind setup, Home shelves, Library and Search follows the console’s 
 The unit tests need only Python:
 
 ```sh
-cd launcher && python3 -m unittest tests.test_console tests.test_console_settings tests.test_console_living \
-  tests.test_console_profiles tests.test_console_network tests.test_console_devmode tests.test_console_timezone \
-  tests.test_osk tests.test_library_ui tests.test_theme
+PYTHONPATH=launcher:console python3 -m unittest \
+  launcher/tests/test_console.py launcher/tests/test_console_settings.py \
+  launcher/tests/test_console_living.py launcher/tests/test_console_profiles.py \
+  launcher/tests/test_console_network.py launcher/tests/test_console_devmode.py \
+  launcher/tests/test_console_timezone.py launcher/tests/test_console_itch.py \
+  launcher/tests/test_console_moonlight.py launcher/tests/test_console_wave12.py \
+  launcher/tests/test_console_wave34.py launcher/tests/test_home_shelf_navigation.py \
+  launcher/tests/test_audit_fixes.py launcher/tests/test_osk.py \
+  launcher/tests/test_library_ui.py launcher/tests/test_theme.py
 ```
 
 `test_console_devmode` is milestone 020's (developer mode), and
@@ -187,7 +195,7 @@ where it can't be taken back (Delete, Clear save data, Forget, Restart,
 Shut down), which start on Cancel.
 
 Settings has its sections at the left (Display, Sound, Controllers,
-Network, Storage, Time zone, About, Power) and the focused one's settings
+Network, PC Streaming, Storage, Time zone, About, Power) and the focused one's settings
 at the right; A or
 right goes in among them, B or left comes back out. Display has the TV
 mode, one row saying what's in use ("Automatic  1920 × 1080 at 60 Hz"),
@@ -293,7 +301,7 @@ Each player gets an illustrated avatar and can pick from 32 designs in
 The console assigns an unused avatar at random to new and existing profiles
 that need one. Players can edit their name (up to 16 characters) and avatar. The supervisor remembers the active player and up to
 eight profiles. Each profile has its own saves, playtime and recent games.
-The library, settings and player order are shared. The Profile tab shows five avatars per row with player names underneath. A check marks the active player. Press A on a player to select or edit that account. The final + opens Add profile while there are fewer than eight players.
+The library, settings and player order are shared. The Profile tab shows four avatars per row with player names underneath. A check marks the active player. Press A on a player to switch to that profile, or choose Edit profile in the left column to rename, change avatar, or delete. The final + opens Add profile while there are fewer than eight players.
 Choosing another player switches to their profile;
 with a game suspended it asks "Close X and switch to Y?" first, as the save
 is its profile's. Add and Edit are one screen: the name on a keyboard of

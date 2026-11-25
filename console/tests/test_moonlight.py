@@ -1525,7 +1525,6 @@ class MoonlightCoreTests(unittest.TestCase):
             self.skipTest("C compiler (cc/gcc) not available")
 
         from runner import jail as cartjail
-        from runner import manifest as cartmanifest
 
         # Compile couchmix-moonlight and couchmix-shim.so FRESH into self.tmp (never into source tree!)
         runner_dir = os.path.join(CONSOLE, "runner")

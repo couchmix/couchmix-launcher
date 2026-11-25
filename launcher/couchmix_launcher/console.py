@@ -2223,8 +2223,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             tile = old_tiles[min(self.pmenu["idx"], len(old_tiles) - 1)]
             tiles = self.pmenu_items()
             self.pmenu["idx"] = tiles.index(tile) if tile in tiles else min(self.pmenu["idx"], len(tiles) - 1)
-        if self.picker and self.picker["kind"] == "profile" and self.picker["pid"] not in ids:
-            self.picker = None
         for pid in list(self.places):
             if pid not in ids:
                 del self.places[pid]  # deleted, and its place with it
@@ -3267,10 +3265,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.ml_pending_play = None
         self.ml_hosts_requested = False
         self.ml_auto_route_browse = False
-        self.ml_pending_unpin = None
         self.ml_pending_unpins.clear()
         self.ml_pending_settings.clear()
-        self.ml_pending_game_preset = None
         self.ml_pending_quit_remote = None
         self.launch_failed()
 
@@ -3714,10 +3710,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1]))
         elif key[0] == "all":
             t.update(name="All games")
-        elif key[0] == "catalog":
-            t.update(name="Discover Catalogs")
-        elif key[0] == "landrop":
-            t.update(name="Drop from Phone / PC")
         else:
             t.update(name="Add a game")
         if key == self.paused_key():
@@ -4822,8 +4814,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         first, saying what it would pick (and that mode not listed again
         unless it's the player's own), then every mode the TV offers."""
         kind = kind or (self.picker or {}).get("kind", "modes")
-        if kind == "profile":
-            return [("select", "Select", ""), ("edit", "Edit", "")]
         if kind == "background":
             return [(key, label, "Local time" if key == "auto" else "") for key, label in ROOM_BACKGROUNDS.items()]
         if kind == "screen_off":
@@ -4856,7 +4846,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.background
         if kind == "screen_off":
             return self.screen_setting()[0]
-        if kind in ("pad", "net", "profile", "ml_host"):
+        if kind in ("pad", "net", "ml_host"):
             return None
         if kind in ("tzregion", "tzcity"):
             return self.tz_chosen(kind)
@@ -4903,13 +4893,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             p, self.picker = self.picker, None
             chosen = items[i][0]
             self.log("picker_close", why="chosen", list=p["kind"], chosen=chosen)
-            if p["kind"] == "profile":
-                if chosen == "select":
-                    self.choose_profile(p["pid"], "menu")
-                else:
-                    self.pmenu = None
-                    self.open_pform(p["pid"])
-            elif p["kind"] == "background":
+            if p["kind"] == "background":
                 self.set_background(chosen)
             elif p["kind"] == "screen_off":
                 self.send_system("set_screen_off", seconds=chosen)
@@ -4935,8 +4919,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def picker_title(self):
         p = self.picker or {}
-        if p.get("kind") == "profile":
-            return self.profile_name(p["pid"])
         if p.get("kind") == "background":
             return "Room background"
         if p.get("kind") == "screen_off":
@@ -4955,8 +4937,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return "TV mode"
 
     def picker_on_screen(self):
-        if self.picker["kind"] == "profile":
-            return self.screen == "home" and self.pmenu is not None
         if self.picker["kind"] == "ml_game_preset":
             return self.screen == "game"
         return self.screen in ("settings", "setuptv")

@@ -47,28 +47,40 @@ SHOTS = os.environ.get("COUCHMIX_DEV_SHOTS")
 PROBE_BG = (16, 16, 32)
 PROBE_BAR = (80, 220, 120)
 PROBE_LIT = (255, 200, 40)
-# The launcher's colors in light, its first appearance
-# (couchmix_launcher/theme.py): the ground, the text and the focus ring.
-GROUND = (244, 244, 241)
-TEXT = (25, 25, 21)
-RING = (233, 87, 11)
+# The launcher's room palettes across day and night scenes
+# (couchmix_launcher/theme.py): light and dark grounds, text inks and
+# focused row/card fills.
+GROUNDS = ((244, 244, 241), (18, 19, 22))
+TEXT_LIGHT = (25, 25, 21)
+TEXT_DARK = (245, 245, 244)
+FOCUS_TINTS = ((255, 210, 168), (159, 222, 255), (96, 49, 33), (56, 242, 222))
 
 
 def near(ref, tol=3):
     return lambda c: all(abs(a - b) <= tol for a, b in zip(c, ref))
 
 
+def is_text(c):
+    return near(TEXT_LIGHT, 8)(c) or near(TEXT_DARK, 12)(c)
+
+
+def is_ground(c):
+    return any(near(g, 3)(c) for g in GROUNDS)
+
+
+def is_focus_tint(c):
+    return any(near(t, 4)(c) for t in FOCUS_TINTS)
+
+
 def is_home(f):
-    """Home (launcher/qml/Home.qml), laid out for 1080p and scaled: the
-    wordmark at the top left, the first tile of the row focused (the
-    ring's bottom edge) and the ground below the row. All games has its
-    smaller tiles' ring higher up; a menu over home dims the wordmark."""
-    sx, sy = f.width / 1920, f.height / 1080
-    mark = f.crop(int(120 * sx), int(65 * sy), int(225 * sx), int(45 * sy))
-    ring = f.crop(int(160 * sx), int(812 * sy), int(440 * sx), int(16 * sy))
-    below = f.crop(int(100 * sx), int(850 * sy), int(1500 * sx), int(100 * sy))
-    return (mark.share(near(TEXT, 8), 1) > 0.05 and ring.share(near(RING), 1) > 0.1
-            and below.share(near(GROUND, 2), 2) > 0.99)
+    """Home (launcher/qml/BrowseShelves.qml and TopBar.qml), laid out for
+    1080p and scaled: TopBar's "Home" heading at the top left and the
+    "Continue Playing" shelf heading inside the glass pane. All games has no
+    shelf heading at the top of the pane; a modal over home dims TopBar."""
+    u = min(f.height / 1080, f.width / 1920)
+    mark = f.crop(int(120 * u), int(45 * u), int(115 * u), int(42 * u))
+    shelf = f.crop(int(120 * u), int(162 * u), int(280 * u), int(34 * u))
+    return mark.share(is_text, 1) > 0.05 and shelf.share(is_text, 1) > 0.04 and not is_options(f)
 
 
 def is_library(f):
@@ -77,10 +89,11 @@ def is_library(f):
 
 
 def suspended(f):
-    """The Suspended badge, a light pill at the first tile's top left."""
-    sx, sy = f.width / 1920, f.height / 1080
-    pill = f.crop(int(145 * sx), int(312 * sy), int(195 * sx), int(40 * sy))
-    return pill.share(lambda c: min(c) > 225, 1) > 0.5
+    """The Suspended badge (Tile.qml), a ground-coloured pill at the first
+    shelf tile's top left."""
+    u = min(f.height / 1080, f.width / 1920)
+    pill = f.crop(int(140 * u), int(240 * u), int(175 * u), int(32 * u))
+    return pill.share(is_ground, 1) > 0.45
 
 
 def is_menu(f):
@@ -90,12 +103,13 @@ def is_menu(f):
 
 
 def is_options(f):
-    """The Options menu beside the first tile: its focused row ringed,
-    home dimmed behind it."""
-    sx, sy = f.width / 1920, f.height / 1080
-    row = f.crop(int(700 * sx), int(298 * sy), int(520 * sx), int(8 * sy))
-    mark = f.crop(int(120 * sx), int(65 * sy), int(225 * sx), int(45 * sy))
-    return row.share(near(RING), 1) > 0.5 and mark.share(near(TEXT, 8), 1) < 0.01
+    """The Options menu beside the first shelf tile (BrowseShelves.qml +
+    OptionsMenu.qml): its focused row filled with focusTint, TopBar dimmed
+    behind ModalBackdrop."""
+    u = min(f.height / 1080, f.width / 1920)
+    row = f.crop(int(470 * u), int(276 * u), int(420 * u), int(12 * u))
+    mark = f.crop(int(120 * u), int(45 * u), int(115 * u), int(42 * u))
+    return row.share(is_focus_tint, 1) > 0.8 and mark.share(is_text, 1) < 0.01
 
 
 def is_probe(f):
@@ -302,10 +316,15 @@ class Clipboard(Base):
     def test_paste_a_url_into_add_a_game(self):
         self.see(is_library, "library", timeout=30)
         since = self.con.clock()
-        self.vnc.tap("Return")  # no games: home's one tile is All games
+        self.vnc.tap("Return")  # no games: Continue Playing's one card is All games
         self.assertTrue(self.wait_log("launcher.jsonl", lambda e: e.get("kind") == "screen"
                                       and e.get("screen") == "all", since))
-        self.vnc.tap("Return")  # and its one tile Add a game
+        self.vnc.tap("Return")  # and All games' one tile opens Add a game's source chooser
+        self.assertTrue(self.wait_log("launcher.jsonl", lambda e: e.get("kind") == "screen"
+                                      and e.get("screen") == "add", since))
+        self.vnc.tap("Down")
+        self.vnc.tap("Down")  # Enter a game link (ADD_SOURCES[2])
+        self.vnc.tap("Return")
         self.assertTrue(self.wait_log("launcher.jsonl", lambda e: e.get("kind") == "add_open", since))
         url = "https://example.com/games/from-the-mac.cmx"
         self.vnc.cut(url)

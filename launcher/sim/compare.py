@@ -40,7 +40,7 @@ MOCKED = [("home", "home", "Home"), ("all-games", "all", "AllGames"), ("suspende
 # (name, the screens run's shot, what it is): light beside dark.
 SCREENS = [
     ("home-end", "02-home-end", "Home: the row's end, All games"),
-    ("home-gear", "03-home-gear", "Home: the top bar's gear focused, the tile back to its size"),
+    ("home-gear", "03-settings-tab", "Home: the top bar's gear focused, the tile back to its size"),
     ("all-games-end", "05-all-games-end", "All games: scrolled to Add a game"),
     ("options-game", "06-options", "The Options menu on a game that isn't suspended"),
     ("game-info", "07-game-info", "Game info: an installed game with a save"),

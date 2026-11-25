@@ -55,7 +55,8 @@ try:
 except ImportError:
     QUrl = Qt = QColor = QFontDatabase = QGuiApplication = QQuickView = None
 
-from .backend import Backend, default_socket, runtime_dir  # noqa: E402
+from .backend import Backend  # noqa: E402
+from .console import runtime_dir  # noqa: E402
 from .log import Log  # noqa: E402
 from .render import Frames, Gate  # noqa: E402
 

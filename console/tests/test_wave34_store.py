@@ -815,21 +815,10 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         self.assertNotIn("top-secret-ra-password", logged)
         self.assertNotIn("tok-secret", logged)
 
-        # 4. Verify Supervisor.sync_saves() skips save-sync errors for stream_only games with save_max == 0
+        # 4. Verify Supervisor.sync_saves() is a no-op for streamed games with no local save watcher
         sync_events = DummyEvents()
         fake_sync_sup = types.SimpleNamespace(events=sync_events)
-
-        class ExplodingSaves:
-            def sync(self, observer=None):
-                raise FileNotFoundError("no save dir")
-
-            def sync_progress(self):
-                return {}
-
         g_stream = couchmix_supervisor.Game("moonlight-tile", "/tmp/l.log", "/tmp/l.frames", game_id="abcd1234abcd1234", man=types.SimpleNamespace(save_max=0))
-        g_stream.stream_only = True
-        g_stream.save_dir = os.path.join(self.tmp, "nonexistent-save-dir")
-        g_stream.saves = ExplodingSaves()
         couchmix_supervisor.Supervisor.sync_saves(fake_sync_sup, g_stream)
         self.assertEqual(sync_events.lines, [])
 

@@ -27,7 +27,7 @@ It checks, in order:
   - the bench's extras installed (iperf3, evtest, the uhid rule, hid-tools
     in ~/couchmix/venv, the user in systemd-journal), from the network;
   - off: no SSH (refused), no keys (authorized_keys2 too), no sudo, no
-    extras, /dev/uinput root's alone;
+    extras, /dev/uhid root's alone;
   - recovery: a key on the boot partition, and a restart, turns it on with
     that key, and the file is renamed;
   - a console set up by setup.sh (install.sh --setup-sh): off is refused by
@@ -323,8 +323,8 @@ def run(keys):
     check("off: no keys", dx("test -e /home/couchmix/.ssh/authorized_keys", check=False).returncode != 0
           and dx("test -e /home/couchmix/.ssh/authorized_keys2", check=False).returncode != 0)
     check("off: not in systemd-journal", "systemd-journal" not in dx("id -nG couchmix").stdout.split())
-    node = dx("stat -c '%u %g %a' /dev/uinput 2>/dev/null", check=False).stdout.strip()
-    check("off: /dev/uinput root's alone", node in ("", "0 0 600"), node)
+    node = dx("stat -c '%u %g %a' /dev/uhid 2>/dev/null", check=False).stdout.strip()
+    check("off: /dev/uhid root's alone", node in ("", "0 0 600"), node)
     check("off: no sudo", not can_sudo())
     check("off: no rule, no drop-in", dx("ls /etc/sudoers.d/couchmix-dev /etc/ssh/sshd_config.d/00-couchmix-dev.conf "
                                          "2>/dev/null | wc -l").stdout.strip() == "0")

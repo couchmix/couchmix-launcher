@@ -1,5 +1,5 @@
-// The header holds the clock, avatar, library shortcut and settings.
-// Up from Home focuses Library. The avatar is the
+// The header holds Home, Library, Search, the clock, avatar and settings.
+// Up from Continue Playing focuses Home. The avatar is the
 // active profile's (milestone 017): its illustration. Who's playing
 // hides the buttons: nobody's playing yet. In the first-time setup
 // (milestone 018) "Step 2 of 4" stands where the time and buttons are.
@@ -7,7 +7,7 @@ import QtQuick
 
 Item {
     id: bar
-    property string focused: ""  // "avatar", "library", "gear" or ""
+    property string focused: ""  // "home", "library", "search", "avatar", "gear" or ""
     required property string heading
     property bool buttons: true
     readonly property string step: backend.header.step || ""

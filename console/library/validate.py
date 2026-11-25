@@ -200,9 +200,6 @@ _INTERNAL_ONLY_RUNTIMES = frozenset((
     "couchmix-moonlight",
     "couchmix-portmaster",
 ))
-_STREAMING_INTERNAL_RUNTIMES = frozenset((
-    "couchmix-moonlight",
-))
 _INTERNAL_RUNTIME_SOURCE_KIND = {
     "couchmix-moonlight": "moonlight",
     "couchmix-portmaster": "portmaster",
@@ -219,13 +216,13 @@ def _check_untrusted_runtime(obj):
                       f"{rt} is a console-only internal runtime and cannot be used by untrusted cartridges")
 
 
-def runtime_refusal(obj, allow_streaming=False, *, allow_internal_runtime=False, source_kind=None):
+def runtime_refusal(obj, *, allow_internal_runtime=False, source_kind=None):
     """(reason, detail) when a manifest (as parsed) names a cart format or
     runtime this console doesn't have, else None.
 
-    Console-only internal runtimes (`couchmix-moonlight`, `couchmix-portmaster`) are refused unless explicitly permitted
-    via `allow_internal_runtime=True` or a matching console-owned `source_kind`
-    (or `allow_streaming=True` for streaming runtimes only)."""
+    Console-only internal runtimes (`couchmix-moonlight`, `couchmix-portmaster`)
+    are refused unless explicitly permitted via `allow_internal_runtime=True` or
+    a matching console-owned `source_kind`."""
     if not isinstance(obj, dict):
         return None
     rt = obj.get("runtime")
@@ -243,8 +240,6 @@ def runtime_refusal(obj, allow_streaming=False, *, allow_internal_runtime=False,
         else:
             allow_internal = False
     elif allow_internal_runtime:
-        allow_internal = True
-    elif allow_streaming and isinstance(rt, str) and rt in _STREAMING_INTERNAL_RUNTIMES:
         allow_internal = True
     else:
         allow_internal = False

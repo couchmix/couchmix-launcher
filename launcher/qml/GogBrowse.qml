@@ -240,7 +240,6 @@ Fader {
     Item {
         id: codeNote
         objectName: "gogCodeNote"
-        readonly property bool bad: gog.kb.tone === "bad"
         x: gog.edge
         y: 388 * gog.u
         width: gog.width - 2 * gog.edge

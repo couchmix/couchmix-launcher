@@ -1,4 +1,4 @@
-"""Wave 3 & Wave 4 launcher UI state, navigation, and views (Milestone 024).
+"""RetroAchievements and GOG native recipes launcher UI (Milestone 025).
 
 Pure logic (no Qt dependency) mixed into Console alongside itch_ui.ItchMixin
 and catalog_ui.CatalogMixin. Covers:
@@ -15,7 +15,6 @@ from . import osk
 
 ACHIEVEMENT_TOAST_S = 5.0
 ACH_QUEUE_MAX = 8
-ACH_SEEN_MAX = 50
 
 GOG_COLS = 5
 GOG_RECIPE_LABELS = {
@@ -114,7 +113,6 @@ class Wave34Mixin:
         self.ach_toast = None
         self.ach_toast_queue = []
         self.ach_toast_seq = 0
-        self.ach_toasts_seen = []
 
         # GOG curated native recipes
         self.gog_acct = {"linked": False, "username": ""}
@@ -191,8 +189,6 @@ class Wave34Mixin:
         }
 
     def enqueue_achievement_toast(self, item):
-        self.ach_toasts_seen.append(dict(item))
-        del self.ach_toasts_seen[:-ACH_SEEN_MAX]
         # Defer displaying and starting dismiss timers while a game is in front
         # so unlocks are never missed behind a covered launcher window.
         if self.look() != "content":

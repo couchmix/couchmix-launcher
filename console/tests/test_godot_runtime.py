@@ -201,7 +201,7 @@ class GodotRuntime(unittest.TestCase):
         self.startup_by_launch = {}
         (self.root / "fixture.json").write_text(json.dumps(self.cart_build, indent=2) + "\n")
         self.sup = Supervisor(str(self.root), extra=(
-            "--focus", "wlrctl", "--video-driver", "wayland", "--warmup", str(WARMUP),
+            "--focus", "wlrctl", "--video-driver", "wayland",
             "--heartbeat-deadline", str(HEARTBEAT_DEADLINE), "--launch-deadline", str(LAUNCH_DEADLINE),
             "--quit-grace", "5", "--tasks-max", "64", "--memory-max", "1G"))
         self.addCleanup(self.cleanup)

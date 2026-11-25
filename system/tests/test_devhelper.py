@@ -4,7 +4,7 @@
 added to authorized_keys and nothing lost, the sudo rule visudo checks, and
 on, off, extras and boot over a pretend root filesystem with every command
 recorded, a console setup.sh set up (or whose user can sudo) left as it is.
-The real thing, root and all, is system/sim/devmode/run.sh's, in Docker.
+The real thing, root and all, is system/sim/devmode/run.py's, in Docker.
 
 Standard library only (ssh-keygen and visudo where there are some):
 

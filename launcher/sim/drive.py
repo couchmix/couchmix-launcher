@@ -361,7 +361,8 @@ def screens(ctx):
     to(("all",))
     ctx.shot("02-home-end")
     pad.press("up", 0.2)
-    pad.press("right", 0.2)
+    for _ in range(3):
+        pad.press("right", 0.2)
     t = pad.press("right", 0.3)
     ctx.check("up_reaches_the_gear", ctx.wait_log("focus_moved", t, timeout=1, screen="home", to="gear"))
     ctx.shot("03-settings-tab")
@@ -458,8 +459,8 @@ def screens(ctx):
     first = system_state(lambda m: True, 0, 10)
     ctx.check("4k30_tv_put_in_1080p60", first and mode_of(first) == "1920x1080@60000", first and mode_of(first))
     t = pad.press("up", 0.2)
-    pad.press("right", 0.2)
-    pad.press("right", 0.2)
+    for _ in range(4):
+        pad.press("right", 0.2)
     pad.press("confirm", 0.5)
     ctx.check("gear_opens_settings", ctx.wait_log("screen", t, timeout=2, screen="settings"))
     ctx.shot("21-settings-display")
@@ -581,15 +582,16 @@ def screens(ctx):
     pad.press("back", 0.2)
     pad.press("down", 0.1)  # Controllers
     pad.press("down", 0.1)  # Network (milestone 018: network_part has its shots)
+    pad.press("down", 0.1)  # PC Streaming
     pad.press("down", 0.5)  # Storage
     ctx.shot("31-settings-storage")
     t = pad.press("down", 0.5)  # Time zone (decided 2026-10-08)
-    ctx.check("time_zone_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=5))
+    ctx.check("time_zone_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=6))
     ctx.shot("31-settings-timezone")
     pad.press("down", 0.5)  # About
     ctx.shot("32-settings-about")
     t = pad.press("down", 0.3)  # Power
-    ctx.check("power_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=7))
+    ctx.check("power_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=8))
     ctx.shot("33-settings-power")
     pad.press("confirm", 0.2)  # in, on Restart
     t = pad.press("confirm", 0.4)
@@ -765,8 +767,8 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
 
     # Screen off after: Settings > Display, its row and its choices.
     t = pad.press("up", 0.2)
-    pad.press("right", 0.2)
-    pad.press("right", 0.2)
+    for _ in range(4):
+        pad.press("right", 0.2)
     pad.press("confirm", 0.5)  # the gear
     ctx.wait_log("screen", t, timeout=2, screen="settings")
     pad.press("confirm", 0.1)
@@ -859,7 +861,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     from off earlier asked nothing."""
     ctx.check("one_profile_asks_nothing", not [e for e in ctx.events() if e["kind"] == "whos_open"])
     t = pad.press("up", 0.1)
-    pad.press("right", 0.2)
+    for _ in range(3):
+        pad.press("right", 0.2)
     pad.press("confirm", 0.3)
     ctx.check("avatar_opens_the_profile_menu", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=1))
     ctx.shot("57-profile-menu")
@@ -883,7 +886,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
 
     # Edit profile, Delete, and its question (Cancel).
     t = pad.press("up", 0.1)
-    pad.press("right", 0.2)
+    for _ in range(3):
+        pad.press("right", 0.2)
     pad.press("confirm", 0.3)
     ctx.check("menu_with_two", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=2))
     ctx.shot("61-profile-menu-two")
@@ -914,7 +918,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     sup.wait_state("paused", m, 3)
     time.sleep(0.8)
     pad.press("up", 0.1)
-    pad.press("right", 0.2)
+    for _ in range(3):
+        pad.press("right", 0.2)
     t = pad.press("confirm", 0.2)
     pad.press("right", 0.1)
     pad.press("left", 0.1)
@@ -965,7 +970,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     # Sam deleted, from Edit profile: Player 1 alone again.
     time.sleep(0.5)
     pad.press("up", 0.1)
-    pad.press("right", 0.2)
+    for _ in range(3):
+        pad.press("right", 0.2)
     pad.press("confirm", 0.2)
     pad.press("up", 0.1)
     pad.press("up", 0.1)
@@ -985,8 +991,8 @@ def profiles_part(ctx, pad, sup, system, to, probe):
 def settings_from_home(ctx, pad):
     """Settings, from home's row: up to the top bar, the gear, A."""
     t = pad.press("up", 0.2)
-    pad.press("right", 0.2)
-    pad.press("right", 0.2)
+    for _ in range(4):
+        pad.press("right", 0.2)
     pad.press("confirm", 0.5)
     return ctx.wait_log("screen", t, timeout=2, screen="settings")
 

@@ -34,7 +34,7 @@ def main():
                                       cover_path=str(ROOT / "launcher/assets/covers" / (gid + ".jpg"))))
                 return dict(ok=True, catalog=msg["catalog"], games=games)
             if cmd == "gog_library":
-                return dict(ok=True, provider=msg.get("provider"), linked=False, games=[])
+                return dict(ok=True, profile="default", linked=False, games=[])
             if cmd == "moonlight_discover":
                 return dict(ok=True, hosts=[], discovered=[])
             return super().handle(msg)

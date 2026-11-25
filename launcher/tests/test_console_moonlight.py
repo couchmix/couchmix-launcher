@@ -17,7 +17,6 @@ if LAUNCHER not in sys.path:
 
 from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from couchmix_launcher import library_ui as lib  # noqa: E402
-from couchmix_launcher import moonlight_ui  # noqa: E402
 from couchmix_launcher.console import SECTIONS  # noqa: E402
 
 

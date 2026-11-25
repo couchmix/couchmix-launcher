@@ -20,7 +20,7 @@ LAUNCHER_DIR = os.path.dirname(HERE)
 sys.path.insert(0, LAUNCHER_DIR)
 sys.path.insert(0, HERE)
 
-from couchmix_launcher import app, backend, console, osk, power, render, sockets  # noqa: E402
+from couchmix_launcher import app, backend, console, power, render, sockets  # noqa: E402
 from couchmix_launcher.console import Console, default_socket, runtime_dir, write_boot_mark  # noqa: E402
 from test_console import Base, Sock, game  # noqa: E402
 

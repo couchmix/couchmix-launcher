@@ -113,7 +113,6 @@ class SupervisorDisplayLossBase(unittest.TestCase):
             "--drm", self.drm_dir,
             "--heartbeat-deadline", "2.0",
             "--launch-deadline", "15.0",
-            "--warmup", "10.0",
             "--load-deadline", "30.0",
             "--display-loss-pause", "5.0",
         ]
@@ -569,7 +568,6 @@ class WatchdogDisplayLossTests(SupervisorDisplayLossBase):
         write_connector(self.drm_dir, "card0-HDMI-A-1", "disconnected")
         sup = self.make_supervisor([
             "--heartbeat-deadline", "0.5",
-            "--warmup", "0.0",
             "--display-loss-pause", "0.35",
         ])
         proc = subprocess.Popen(

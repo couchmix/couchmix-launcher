@@ -1,7 +1,7 @@
 # The launcher's design
 
 The approved mockups for milestone 014: the "Final" row of the design
-canvas linked from `docs/MILESTONE_014.md`. Each screen is drawn at
+canvas linked from [MILESTONE_014.md](../MILESTONE_014.md). Each screen is drawn at
 1920x1080, in light (the default) and dark.
 
 - `G-Home.dc.html`: home, one row of recently played games, then All games.
@@ -27,7 +27,10 @@ for dark.
 `shots/` has the screenshot comparison references at 1920x1080 in both
 modes. The Home, Library, Suspended, Options, Settings and Pairing references use
 the current Qt UI with the design library, a fixed clock, and the Midday
-or Late night room. The HTML files preserve the original milestone 014 layouts.
+or Late night room (`shots/itch/` holds the eight 1920x1080 itch.io auth,
+browse, game-page and purchase captures from
+[MILESTONE_022.md](../MILESTONE_022.md), generated via
+`launcher/tests/test_itch_screens.py`). The HTML files preserve the original milestone 014 layouts.
 
 `launcher/sim/compare.py` writes `compare/` (the launcher beside them, from
 the Docker sim) and `pi/` (the Pi's grim shots, light beside dark). Both are

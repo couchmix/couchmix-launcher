@@ -97,7 +97,9 @@ Commands (client -> supervisor):
   {"cmd": "mark", "name": "...", ...}  write a marker into the event log
   {"cmd": "set_pause_mode", "mode": "sigstop|coop"}  for the bench
 
-Library commands (milestone 003; see library/store.py):
+Library commands (milestone 003+; see library/store.py and LIBRARY_COMMANDS,
+including Home shelves, itch.io, GOG, Homebrew Hub, TIC-80 Surf, PortMaster
+BYOD, QR LAN Drop, Moonlight PC streaming, and RetroAchievements):
   {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the download
   {"cmd": "library"}                   every game: id, name, state, size,
                                        has_save, last_played, playtime_s,
@@ -170,8 +172,14 @@ Events (supervisor -> every client):
   {"event": "profiles", "profiles": [...], "active": ...}
       after add_profile, edit_profile, set_profile and delete_profile
   {"event": "carts_changed"}           the dev carts may be different: "list" again
+  {"event": "dev_install", "cart": ..., "launch_id": ..., ...}
+                                       dev-cart validation/unpacking progress
+  {"event": "display_loss_pause", "cart": ..., "game": ..., "disconnected_s": ...}
+                                       running game auto-paused on DRM display loss
   {"event": "saved", "game": ..., "cart": ..., "frame": null}   a change in the
       game's save directory has settled
+  (plus integration events: moonlight_pair, moonlight_waking, lan_drop,
+   itch_auth, gog_auth, ra; see library/store.py)
 
 "cart" in game events is the dev cart's file name, or the game's id.
 terminated's reason is "cancelled" for a launch cancelled by quit.
@@ -278,9 +286,9 @@ the longest a launch or quit waits without a frame while loads move, counted
 from its last frame (or other line from between frames, or its start). Past it
 a launch is a launch_timeout and a quit is a quit_timeout. 30 s is about
 1.9 GiB at the Pi's cold rate, twice a game's memory. Time stopped under a
-SIGSTOP pause doesn't count. A launch whose loads move (the runner reports
-wc_init's too) may go past --launch-deadline up to --load-deadline from its
-start. The run's log is cut (--run-log-max) during loads as during frames.
+SIGSTOP pause doesn't count. A launch whose loads move (including startup
+asset loads before the first frame) may go past --launch-deadline up to
+--load-deadline from its start. The run's log is cut (--run-log-max) during loads as during frames.
 
 Display loss: when --drm has non-Writeback card*-*/status files and none read
 "connected" (a TV turned off, an HDMI input switch, or an AVR ALLM resync),
@@ -930,7 +938,6 @@ class Game:
         self.game_start_ticks = None
         self.jail_start_ticks = None
         self.save_dir = None
-        self.stream_only = False
         self.saves = None  # SaveWatch
         self.save_thread = None  # watch_saves'; joined before terminated
         self.sync_thread = None  # sync_loop's, which syncs the saves; joined before terminated too
@@ -1295,57 +1302,6 @@ class Supervisor:
                 os.close(dfd)
 
         walk_dir(lib_fd, "lib")
-
-    @staticmethod
-    def _rmtree_nofollow(path):
-        dir_flags = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0))
-
-        def clear_dir(dfd):
-            try:
-                for name in os.listdir(dfd):
-                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                    if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
-                        sub_fd = os.open(name, dir_flags, dir_fd=dfd)
-                        clear_dir(sub_fd)
-                        os.rmdir(name, dir_fd=dfd)
-                    else:
-                        os.unlink(name, dir_fd=dfd)
-            finally:
-                os.close(dfd)
-
-        top_fd = os.open(path, dir_flags)
-        clear_dir(top_fd)
-        os.rmdir(path)
-
-    def delete_dev_cart(self, cart):
-        path = self.dev_cart_path(cart)
-        if not path:
-            return {"ok": False, "error": "bad_cart", "detail": f"invalid dev cart: {cart!r}"}
-        with self.lock:
-            if self.game and self.game.cart == cart:
-                return {"ok": False, "error": "game_running", "detail": "close the game first"}
-            try:
-                st = os.lstat(path)
-            except FileNotFoundError:
-                return {"ok": False, "error": f"no such cart: {cart}"}
-            except OSError as e:
-                return {"ok": False, "error": "disk_error", "detail": str(e)}
-            if stat.S_ISLNK(st.st_mode):
-                return {"ok": False, "error": "bad_cart", "detail": f"refusing symlinked dev cart: {cart!r}"}
-            try:
-                if stat.S_ISDIR(st.st_mode):
-                    self._rmtree_nofollow(path)
-                else:
-                    os.unlink(path)
-            except OSError as e:
-                return {"ok": False, "error": "disk_error", "detail": str(e)}
-            self.dev_checks.pop(path, None)
-            self.dev_builds.pop(cart, None)
-            if self.failures.pop(cart, None) is not None:
-                self.save_failures(cart)
-            self.broadcast({"event": "carts_changed"})
-            return {"ok": True}
 
     def check_dev_cart(self, cart, path=None):
         """A dev cart: a .cmx in --carts, installed below --dev-trees
@@ -1864,9 +1820,6 @@ class Supervisor:
                                 tv_mode = "4k"
                         except (TypeError, ValueError):
                             pass
-            elif isinstance(data.get("tv_mode"), str):
-                if data["tv_mode"].strip().lower() in ("4k", "2160p", "3840x2160"):
-                    tv_mode = "4k"
 
             net = data.get("network")
             if isinstance(net, dict):
@@ -1876,12 +1829,6 @@ class Supervisor:
                     link_type = "ethernet"
                 elif isinstance(wifi, dict) and wifi.get("connected") is True:
                     link_type = "wifi"
-            elif isinstance(data.get("link_type"), str):
-                lt = data["link_type"].strip().lower()
-                if lt in ("wifi", "wireless"):
-                    link_type = "wifi"
-                elif lt in ("ethernet", "eth", "wired"):
-                    link_type = "ethernet"
 
         if link_type is None:
             link_type = self._detect_link_type_sysfs() or "ethernet"
@@ -2385,10 +2332,6 @@ class Supervisor:
                     return {"ok": False, "error": "bad_args",
                             "detail": "built-in runtime games do not accept extra arguments"}
                 man.exec = man.exec + list(extra_args)
-            is_stream_only = bool(
-                is_moonlight
-                or (gid and isinstance(rec.get("source"), dict) and rec["source"].get("stream_only"))
-            )
 
             if is_moonlight:
                 global_settings = self.library.moonlight_store.load_settings()
@@ -2490,7 +2433,6 @@ class Supervisor:
                     "profile": profile, "network_grant": network_grant}
             g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, spec, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
-            g.stream_only = is_stream_only
             g.network_endpoints = list(endpoints)
             if is_moonlight:
                 g.network_mode = "lan_stream"
@@ -2749,8 +2691,7 @@ class Supervisor:
         g.start(proc, r, unit, oom_base=oom_base, tasks_where=tasks_where, tasks_base=tasks_base)
         g.jail, g.ctl_w, g.save_dir = j, ctl_w, save_dir
         self.thread_sampler.watch(g)
-        no_local_save = bool(getattr(g, "stream_only", False) and getattr(man, "save_max", 0) == 0)
-        g.saves = None if (no_local_save or save_dir is None) else SaveWatch(save_dir, man.save_max)
+        g.saves = None if save_dir is None else SaveWatch(save_dir, man.save_max)
         self.write_pidfile()
         self.save_failures(key)  # the launch is pending
         self.events.write(
@@ -2763,7 +2704,7 @@ class Supervisor:
             video_driver=env.get("SDL_VIDEODRIVER"),
             log=g.log_path,
             frames=g.frames_path,
-            save=None if no_local_save else save_dir,
+            save=save_dir,
             cache=g.cache_path,
             profile=profile,
             network="lan_stream" if uses_lan_stream else ("starting" if g.network_endpoints else "none"),
@@ -3234,13 +3175,6 @@ class Supervisor:
         else's writes."""
         if game.saves is None:
             return
-        is_stream_only = bool(getattr(game, "stream_only", False))
-        if is_stream_only and (
-            (game.man and getattr(game.man, "save_max", None) == 0)
-            or not game.save_dir
-            or not os.path.isdir(game.save_dir)
-        ):
-            return
         t0 = time.monotonic()
 
         def progress(record):
@@ -3250,8 +3184,6 @@ class Supervisor:
         try:
             files, dirs = game.saves.sync(observer=progress)
         except OSError as e:
-            if is_stream_only:
-                return
             self.events.write("save_sync_failed", cart=game.cart, game=game.game_id, error=str(e),
                               errno=e.errno, progress=game.saves.sync_progress())
             return
@@ -4724,8 +4656,8 @@ class Supervisor:
             resumed_at = getattr(self, "display_resumed_at", None)
             effective_started = max(game.started, resumed_at) if resumed_at is not None else game.started
             if self.state == "launching":
-                # Loads whose bytes move (wc_init's, or the first
-                # frame's) hold it off, up to --load-deadline.
+                # Loads whose bytes move before the first frame hold it off,
+                # up to --load-deadline.
                 moving_load = (game.in_load and game.last_beat is not None
                                and now - game.last_beat <= a.heartbeat_deadline)
                 limit = max(a.launch_deadline, a.load_deadline) if moving_load else a.launch_deadline
@@ -4934,8 +4866,6 @@ class Supervisor:
                     if not os.path.islink(mp) and os.path.isfile(mp):
                         carts.append(c)
             return {"ok": True, "carts": carts, "failures": self.failures}
-        if cmd == "delete_dev_cart":
-            return self.delete_dev_cart(msg.get("cart"))
         if cmd == "carts_changed":
             # The launcher lists dev carts when it connects and after each
             # game; a cart copied in meanwhile would wait for one of those.
@@ -4973,7 +4903,7 @@ class Supervisor:
             return self.home(msg.get("t"))
         if cmd == "resume":
             return self.resume(msg.get("t"))
-        if cmd in ("quit", "stop", "cancel_launch"):
+        if cmd == "quit":
             return self.quit(force=False)
         if cmd == "force_quit":
             return self.quit(force=True)
@@ -5264,8 +5194,6 @@ def arg_parser():
     p.add_argument("--game-cpu-weight", type=int, default=50)
     p.add_argument("--heartbeat-deadline", type=heartbeat_deadline, default=2.0)
     p.add_argument("--launch-deadline", type=float, default=15.0)
-    p.add_argument("--warmup", type=float, default=10.0,
-                   help="seconds after the first frame during which the launch deadline still applies")
     p.add_argument("--quit-grace", type=float, default=3.0)
     p.add_argument("--save-sync-wait", type=float, default=5.0,
                    help="the longest a game's end waits for its last save to be synced before terminated")

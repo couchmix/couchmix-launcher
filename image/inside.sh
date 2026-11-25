@@ -12,7 +12,7 @@
 set -euo pipefail
 : "${BASE_XZ:?}" "${BASE_SHA256:?}" "${OUT_NAME:?}" "${CM_REVISION:?}"
 BOARD=${BOARD:-pi5}
-GROW_MIB=${GROW_MIB:-6144}   # room for the build: packages, the runner's source, libnode
+GROW_MIB=${GROW_MIB:-6144}   # room for the build: packages and compiled runtime adapters
 SLACK_MIB=${SLACK_MIB:-256}  # free space left in the image's root filesystem
 IMG=/work/$OUT_NAME.img
 MNT=/mnt/image

@@ -1295,8 +1295,8 @@ class ServiceTest(unittest.TestCase):
 
     def test_a_game_ends_a_pad_test_and_its_motors(self):
         """couchmix-input doesn't wait for the launcher: a game taking the
-        pads ends the test, silences the motors (the runner writes the same
-        hidraw node), and test_pad and rumble are refused while it runs."""
+        pads ends the test, silences the motors before the game drives them
+        through its virtual pad, and test_pad and rumble are refused while it runs."""
         S = ci.SDL
         sdl = self.switch_pad()
         self.ask(cmd="test_pad", key="sdl-10")

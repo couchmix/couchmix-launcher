@@ -297,9 +297,19 @@ RUNTIME_LABELS = {
     "libretro-gba": "GBA",
     "libretro-nes": "NES",
     "libretro-snes": "SNES",
+    "libretro-genesis": "Genesis",
+    "libretro-arcade": "Arcade",
+    "libretro-ps1": "PS1",
+    "libretro-n64": "N64",
+    "libretro-dreamcast": "Dreamcast",
+    "libretro-scummvm": "ScummVM",
+    "libretro-dosbox": "DOS",
     "tic80": "TIC-80",
     "love": "LÖVE",
     "web-html5": "HTML5",
+    "godot-4": "Godot 4",
+    "ruffle-swf": "Flash",
+    "portmaster": "PortMaster",
     "moonlight": "Stream",
 }
 
@@ -319,14 +329,20 @@ def runtime_badge(rec, include_host=True):
     if isinstance(rt, str):
         if rt == "couchmix-1":
             return "Cartridge"
-        return {
+        label = {
             "couchmix-libretro": "Homebrew",
             "couchmix-tic80": "TIC-80",
             "couchmix-love": "LÖVE",
             "couchmix-web": "HTML5",
+            "couchmix-godot": "Godot",
+            "couchmix-ruffle": "Flash",
+            "couchmix-portmaster": "PortMaster",
             "couchmix-moonlight": "Stream",
         }.get(rt)
-    return rec.get("runtime_label") or None
+        if label:
+            return label
+    rl = rec.get("runtime_label")
+    return rl if isinstance(rl, str) and rl else None
 
 
 def size_text(rec, dl=None):
@@ -703,11 +719,8 @@ def is_downloadable(rec):
     if not isinstance(rec, dict):
         return True
     src = rec.get("source")
-    if isinstance(src, dict):
-        if src.get("stream_only") is True:
-            return False
-        if src.get("kind") in ("moonlight", "lan_drop"):
-            return False
+    if isinstance(src, dict) and src.get("kind") in ("moonlight", "lan_drop"):
+        return False
     return True
 
 

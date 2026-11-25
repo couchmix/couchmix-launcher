@@ -2,7 +2,6 @@
 """Unit tests for supervisor and library security & reliability hardening."""
 
 import argparse
-import hashlib
 import io
 import json
 import os
@@ -22,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_library_kit  # noqa: F401 -- puts console/ on sys.path
-from test_library_kit import CONSOLE, DEFAULT_MANIFEST, cart, elf, x86_program
+from test_library_kit import DEFAULT_MANIFEST, cart, elf, x86_program
 from test_library_supervisor import load_supervisor
 
 from library import dev_install, dev_retirement, fetch, store, urls, validate
@@ -611,8 +610,6 @@ class SupervisorHardeningTests(unittest.TestCase):
                 _, tree, problem = self.sup.check_dev_cart(bad)
                 self.assertIsNone(tree)
                 self.assertIsNotNone(problem)
-                del_res = self.sup.delete_dev_cart(bad)
-                self.assertFalse(del_res["ok"])
                 launch_res = self.sup.launch(cart=bad)
                 self.assertFalse(launch_res["ok"])
 
@@ -650,15 +647,11 @@ class SupervisorHardeningTests(unittest.TestCase):
         self.assertEqual(problem[0], "bad_elf")
         os.unlink(os.path.join(tree, "lib", "libbad.so"))
 
-        # Symlink inside lib/ is rejected!
+        # Symlink inside lib/ is rejected and outside target remains untouched!
         os.symlink(outside_cmx, os.path.join(tree, "lib", "liblink.so"))
         _, bad_tree, problem = self.sup.check_dev_cart("goodtree", tree)
         self.assertIsNone(bad_tree)
         self.assertEqual(problem[0], "bad_tree")
-
-        # delete_dev_cart removes directory dev cart without following the symlink inside lib/!
-        self.assertTrue(self.sup.delete_dev_cart("goodtree")["ok"])
-        self.assertFalse(os.path.exists(tree))
         self.assertTrue(os.path.isfile(outside_cmx))
 
     def test_launch_extra_args_set_pads_and_pad_lost_validation(self):

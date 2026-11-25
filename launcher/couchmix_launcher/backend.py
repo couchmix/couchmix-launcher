@@ -15,7 +15,6 @@ keyboard and clipboard, and asking the supervisor to hand the focus back
 to a game after a restart.
 """
 
-import os
 import time
 import traceback
 import types
@@ -151,7 +150,7 @@ except ImportError:
 
 from . import osk
 from .navigation import LauncherMenus
-from .console import GAME_FRONT, SCREENS, default_socket, runtime_dir
+from .console import GAME_FRONT, SCREENS, default_socket
 from .power import PowerButton
 from .sockets import LineSocket, SUPERVISOR_LINE_MAX
 

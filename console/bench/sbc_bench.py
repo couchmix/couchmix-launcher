@@ -1012,10 +1012,6 @@ def read_meminfo_bytes(root="/"):
     return fields
 
 
-def read_ram_total_bytes(root="/"):
-    return read_meminfo_bytes(root=root).get("MemTotal")
-
-
 def detect_mesa_version():
     for pkg in ("libegl-mesa0", "mesa-vulkan-drivers", "libgl1-mesa-dri"):
         if shutil.which("dpkg-query"):

@@ -226,12 +226,11 @@ XBOX_TYPES = (1, 2)  # Xbox 360, Xbox One
 VENDORS = {0x057E: "nintendo", 0x054C: "playstation", 0x045E: "xbox"}
 
 # Rumble (milestone 018). A Switch pad hid-nintendo drives is written
-# report 0x10 on its hidraw node, the runner's way (the fork's
-# src/switch_rumble.h): on a change, then every SWITCH_REFRESH_S while it
-# lasts (the pad keeps its motors going ~150 ms past a packet), never
-# closer than SWITCH_GAP_S (SDL's floor; faster can drop the link), and a
-# silent one to stop. Any other pad goes through SDL, which runs an effect
-# for as long as it's asked: SDL_RUMBLE_S at a time, renewed every
+# report 0x10 on its hidraw node: on a change, then every SWITCH_REFRESH_S
+# while it lasts (the pad keeps its motors going ~150 ms past a packet),
+# never closer than SWITCH_GAP_S (SDL's floor; faster can drop the link),
+# and a silent one to stop. Any other pad goes through SDL, which runs an
+# effect for as long as it's asked: SDL_RUMBLE_S at a time, renewed every
 # SDL_REFRESH_S while it lasts.
 SWITCH_REFRESH_S = 0.04
 SWITCH_GAP_S = 0.03
@@ -274,7 +273,7 @@ def syn_reports(data):
 
 
 def clean_key(key):
-    """Match pad_key_clean() in the runner (src/pad_slots.h)."""
+    """Sanitize a pad key (lowercase, control/delimiter chars to '_', max 63 chars)."""
     out = []
     for ch in key:
         if ch <= " " or ch in ",=" or ch == "\x7f":
@@ -907,7 +906,7 @@ class Conn:
             pass
 
 
-# ── a Switch pad's rumble through hidraw (the fork's src/switch_rumble.h) ──
+# ── a Switch pad's rumble through hidraw ──
 
 _AMPS = [0] + [int((2 ** (e / 4) / 120 if e < 16 else 2 ** (e / 16) / 17 if e < 32 else 2 ** (e / 32) / 8.7)
                    * 1000 + 0.5) for e in range(1, 101)]
@@ -961,10 +960,9 @@ def switch_hidraw(node, sys_root="/sys", dev_root="/dev"):
 class SwitchRumble:
     """Report 0x10 (rumble only) written to a Switch pad's hidraw node: on
     each change, then every SWITCH_REFRESH_S while either motor is on,
-    never closer than SWITCH_GAP_S, and one silent report to stop. The
-    runner's switch_rumble.h, in Python. hid-nintendo keeps everything else
-    (setup, input, LEDs); a rumble-only report gets no reply, so its
-    subcommand handling isn't confused."""
+    never closer than SWITCH_GAP_S, and one silent report to stop.
+    hid-nintendo keeps everything else (setup, input, LEDs); a rumble-only
+    report gets no reply, so its subcommand handling isn't confused."""
 
     def __init__(self, fd):
         self.fd = fd
@@ -1630,8 +1628,8 @@ class Service:
 
     def game_took_pads(self):
         """A game has the pads: every pad test ends and every motor stops
-        here, whatever the launcher does about it; the runner writes the
-        same hidraw node."""
+        here, whatever the launcher does about it, so test rumble never
+        carries into the game."""
         now = time.monotonic()
         for c, key in list(self.testing.items()):
             del self.testing[c]

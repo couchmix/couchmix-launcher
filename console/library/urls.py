@@ -228,20 +228,8 @@ def moonlight_url(host_uuid, app_id):
     return f"moonlight://{uid}/{aid}"
 
 
-moonlight_uri = moonlight_url
-
-
 def is_moonlight_url(value):
     return isinstance(value, str) and _MOONLIGHT_URI.fullmatch(value) is not None
-
-
-is_moonlight_uri = is_moonlight_url
-
-
-def parse_moonlight_url(value):
-    """Return (host_uuid, app_id) if value is a canonical moonlight:// URI, else None."""
-    m = _MOONLIGHT_URI.fullmatch(value) if isinstance(value, str) else None
-    return (m.group(1), int(m.group(2))) if m else None
 
 
 def parse_itch_page_url(raw):

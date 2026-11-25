@@ -4,7 +4,7 @@ developer mode code over mDNS, and sending it a public key with the code,
 against the console's real enrolling listener (system/couchmix_system/
 devmode.py's Enroller) on this machine. The mDNS answers come from a
 pretend responder that answers one-shot queries the way avahi does; the
-real avahi is system/sim/devmode/run.sh's, in Docker.
+real avahi is system/sim/devmode/run.py's, in Docker.
 
   python3 -m unittest discover -s dev/tests -p test_enroll.py -v
 """

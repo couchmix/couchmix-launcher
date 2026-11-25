@@ -45,11 +45,8 @@ QtObject {
         gear: "M19.11 9.94L21.48 10.5L21.48 13.5L19.11 14.06L18.48 15.56L19.77 17.64L17.64 19.77L15.56 18.48L14.06 19.11L13.5 21.48L10.5 21.48L9.94 19.11L8.44 18.48L6.36 19.77L4.23 17.64L5.52 15.56L4.89 14.06L2.52 13.5L2.52 10.5L4.89 9.94L5.52 8.44L4.23 6.36L6.36 4.23L8.44 5.52L9.94 4.89L10.5 2.52L13.5 2.52L14.06 4.89L15.56 5.52L17.64 4.23L19.77 6.36L18.48 8.44ZM15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z",
         pad: "M7.5 7h9A4.5 4.5 0 0 1 21 11.5v1.8a3.7 3.7 0 0 1-6.7 2.2L13.3 14h-2.6l-1 1.5A3.7 3.7 0 0 1 3 13.3v-1.8A4.5 4.5 0 0 1 7.5 7zM8 9.8v3.4M6.3 11.5h3.4M15.5 10.5h.01M17.5 12.5h.01",
         check: "M5 12.5l4.5 4.5L19 7.5",
-        sort: "M4 7h16M7 12h10M10 17h4",
         all: "M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z",
         add: "M12 5v14M5 12h14",
-        // Edit profile: a pencil.
-        edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
         busy: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14",
         pause: "M9 6v12M15 6v12",
         bad: "M12 7v6M12 17h.01M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z",
@@ -57,8 +54,6 @@ QtObject {
         order: "M4 7h10M4 12h10M4 17h10M19 5v13M16 15l3 3 3-3",
         // A row that opens a list to choose from (the TV mode).
         chevron: "M9 5.5l6.5 6.5-6.5 6.5",
-        // A d-pad key on the controller test (turned for each direction).
-        arrow: "M6 14.5 12 8.5l6 6",
         // The buttons that aren't letters: the Menu/Options button's lines
         // and a PlayStation pad's symbols.
         home: "M3 10.5L12 3l9 7.5M5.5 9v11h5v-6h3v6h5V9",

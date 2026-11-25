@@ -32,8 +32,6 @@ if CONSOLE not in sys.path:
 from runner.network_linux import (  # noqa: E402
     DEFAULT_LAN_STREAM_HTTP_PORT,
     DEFAULT_LAN_STREAM_HTTPS_PORT,
-    LAN_STREAM_TCP_PORTS,
-    LAN_STREAM_UDP_PORTS,
     lan_stream_ports,
     validate_lan_stream_host,
 )

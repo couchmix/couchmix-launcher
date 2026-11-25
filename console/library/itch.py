@@ -22,7 +22,6 @@ import json
 import os
 import re
 import secrets
-import ssl
 import threading
 import time
 import urllib.error
@@ -32,7 +31,6 @@ import zipfile
 
 from library import fetch as fetch_mod
 from library import curation, itch_archive, urls, validate
-from library.itch_archive import DIRECT_EXTENSIONS
 from runner import manifest as mf
 
 API_BASE_DEFAULT = "https://api.itch.io"
@@ -56,7 +54,6 @@ COLLECTION_TTL_S = 15 * 60
 UPLOADS_TTL_S = 5 * 60
 OWNED_TTL_S = 2 * 60
 COVER_MAX_BYTES = 8 * 1024 * 1024
-_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
 COVER_FORMATS = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".gif": (b"GIF87a", b"GIF89a")}
 
 # Extension -> (runtime, adapter, priority)
@@ -78,11 +75,6 @@ DIRECT_EXTENSIONS = {
     ".swf": ("couchmix-ruffle", "ruffle-swf", 72),
 }
 
-UNSUPPORTED_EXTENSIONS = (
-    ".exe", ".msi", ".dmg", ".pkg", ".apk", ".ipa", ".deb", ".rpm",
-    ".appimage", ".flatpak", ".snap", ".bat", ".cmd",
-    ".pdf", ".epub", ".mp3", ".ogg", ".wav", ".flac", ".txt",
-)
 # Note: .md is Mega Drive ROM only when upload is not documentation and carries ROM signal.
 _DESKTOP_ONLY_EXTS = (
     ".exe", ".msi", ".dmg", ".pkg", ".apk", ".ipa", ".deb", ".rpm",
@@ -765,14 +757,6 @@ class MetadataCache:
             e = self._entries.get(key)
             if isinstance(e, dict):
                 e["at"] = time.time()
-                self._save()
-
-    def invalidate_prefix(self, prefix):
-        with self._lock:
-            gone = [k for k in self._entries if k.startswith(prefix)]
-            for k in gone:
-                del self._entries[k]
-            if gone:
                 self._save()
 
 

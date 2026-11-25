@@ -1,4 +1,4 @@
-"""Catalog Browser & QR LAN Drop launcher UI state, navigation, and views (Milestone 023).
+"""Catalog Browser & QR LAN Drop launcher UI state, navigation, and views (Milestone 024).
 
 Pure logic (no Qt dependency) mixed into Console alongside itch_ui.ItchMixin. Covers:
   - CatalogBrowse.qml (PortMaster, Homebrew Hub, TIC-80 Surf tabs)

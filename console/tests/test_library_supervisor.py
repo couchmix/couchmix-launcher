@@ -1646,7 +1646,7 @@ class TasksMax(Base):
     holds the fake bwrap and its jail's first process too: the game has two
     tasks fewer than the scope."""
     scope = True
-    extra = ("--tasks-max", "12", "--quit-grace", "1.5", "--heartbeat-deadline", "2", "--warmup", "0",
+    extra = ("--tasks-max", "12", "--quit-grace", "1.5", "--heartbeat-deadline", "2",
              "--launch-deadline", "10")
 
     def ended(self, mode, gid=None):
@@ -2229,7 +2229,7 @@ class SaveSync(Base):
     that has gone is left alone while it waits. COUCHMIX_TEST_FSYNC_LOG
     says what was synced, and COUCHMIX_TEST_FSYNC_GATE holds every fsync,
     as a card behind a big writeback does."""
-    extra = ("--save-sync-wait", "3", "--quit-grace", "1.0", "--heartbeat-deadline", "1.0", "--warmup", "0")
+    extra = ("--save-sync-wait", "3", "--quit-grace", "1.0", "--heartbeat-deadline", "1.0")
 
     def sup_env(self):
         self.gate = os.path.join(self.root, "fsync-gate")
@@ -2421,7 +2421,7 @@ class Pause(Base):
     """Home and Resume (milestone 021): coop writes S and R to the shim's
     control pipe, and the paused game shows life with P lines; sigstop
     stops bwrap's whole process group, the jail in it."""
-    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0")
+    extra = ("--heartbeat-deadline", "1.0")
 
     def running(self):
         gid = self.install("/game.cmx")
@@ -2646,7 +2646,7 @@ class CloseFirst(Base):
     --quit-grace (the console's 3 s here), and SIGKILL after is still a
     quit. A game that handles SIGTERM, as SDL's does, gets it as before,
     and so does one with no window yet, or whose close wlrctl can't send."""
-    extra = ("--focus", "wlrctl", "--quit-grace", "3", "--heartbeat-deadline", "1.0", "--warmup", "0")
+    extra = ("--focus", "wlrctl", "--quit-grace", "3", "--heartbeat-deadline", "1.0")
 
     def sup_env(self):
         return {"PATH": fake_wlrctl(self.root) + os.pathsep + os.environ.get("PATH", "")}
@@ -3195,7 +3195,7 @@ class HangThreads(Base):
     (milestone 010) stopped drawing in the soak with nothing logged; once the
     player closes a spinning game, the kill evidence shows its main thread
     spinning in the cart, every other thread asleep."""
-    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0", "--quit-grace", "1.0")
+    extra = ("--heartbeat-deadline", "1.0", "--quit-grace", "1.0")
 
     def test_a_game_spinning_on_the_main_thread(self):
         gid = self.install("/game.cmx")
@@ -3223,7 +3223,7 @@ class LongLoad(Base):
     fd instead of frames. Running games are never auto-killed for silence or
     long loads; moving loads extend Close game's grace up to --load-deadline
     (6 s here), while Home falls back to SIGSTOP after --coop-pause-fallback."""
-    extra = ("--heartbeat-deadline", "1.0", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "6")
+    extra = ("--heartbeat-deadline", "1.0", "--quit-grace", "1.5", "--load-deadline", "6")
 
     def start(self, mode):
         gid = self.install("/game.cmx")
@@ -6076,7 +6076,7 @@ class LoadLoopJail(Base):
     here), and Close game meanwhile caps its wait at --load-deadline as a
     quit_timeout."""
     runner = "bwrap"
-    extra = ("--heartbeat-deadline", "2", "--warmup", "0", "--quit-grace", "1.5", "--load-deadline", "5")
+    extra = ("--heartbeat-deadline", "2", "--quit-grace", "1.5", "--load-deadline", "5")
 
     def launch_loop(self):
         with zipfile.ZipFile(BENCHCART) as z:

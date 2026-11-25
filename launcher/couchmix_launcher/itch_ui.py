@@ -17,54 +17,11 @@ from . import qr
 PURCHASE_POLL_S = 5.0
 ITCH_COLS = 5
 
-RUNTIME_LABELS = {
-    "couchmix-1": "Cartridge",
-    "libretro-gb": "GB",
-    "libretro-gbc": "GBC",
-    "libretro-gba": "GBA",
-    "libretro-nes": "NES",
-    "libretro-snes": "SNES",
-    "libretro-genesis": "Genesis",
-    "libretro-arcade": "Arcade",
-    "libretro-ps1": "PS1",
-    "libretro-n64": "N64",
-    "libretro-dreamcast": "Dreamcast",
-    "libretro-scummvm": "ScummVM",
-    "libretro-dosbox": "DOS",
-    "tic80": "TIC-80",
-    "love": "LÖVE",
-    "web-html5": "HTML5",
-    "godot-4": "Godot 4",
-    "ruffle-swf": "Flash",
-    "portmaster": "PortMaster",
-    "moonlight": "Stream",
-}
+RUNTIME_LABELS = lib.RUNTIME_LABELS
 
 
 def runtime_badge(rec):
-    if not isinstance(rec, dict):
-        return None
-    ad = rec.get("adapter")
-    if isinstance(ad, str) and ad in RUNTIME_LABELS:
-        return RUNTIME_LABELS[ad]
-    rt = rec.get("runtime")
-    if isinstance(rt, str):
-        if rt == "couchmix-1":
-            return "Cartridge"
-        label = {
-            "couchmix-libretro": "Homebrew",
-            "couchmix-tic80": "TIC-80",
-            "couchmix-love": "LÖVE",
-            "couchmix-web": "HTML5",
-            "couchmix-godot": "Godot",
-            "couchmix-ruffle": "Flash",
-            "couchmix-portmaster": "PortMaster",
-            "couchmix-moonlight": "Stream",
-        }.get(rt)
-        if label:
-            return label
-    rl = rec.get("runtime_label")
-    return rl if isinstance(rl, str) and rl else None
+    return lib.runtime_badge(rec, include_host=False)
 
 
 def safe_qr(url):
@@ -433,7 +390,6 @@ class ItchMixin:
             "qr": safe_qr(url),
             "checking": bool(m.get("checking")),
             "status": m.get("status") or "",
-            "primary": "Check now" if m["kind"] == "purchase" else "",
         }
 
     # ── Supervisor reply/event handlers ──

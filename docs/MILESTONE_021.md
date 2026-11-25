@@ -1,7 +1,8 @@
 # Milestone 021: a runner of our own
 
-Networking follow-up, 2026-10-17: the repository now implements opt-in
-IPv4 TCP/UDP access through namespace-local nftables and slirp4netns.
+Networking follow-up, 2026-10-17 (updated 2026-11-24): the repository now
+implements opt-in IPv4 TCP/UDP access through namespace-local nftables and
+`pasta` (`passt`, replacing the initial `slirp4netns` transport).
 [Game networking](NETWORK.md) describes the current code, permission
 model and remaining validation. The results below record the original
 native-runner milestone; they do not establish networking test results.

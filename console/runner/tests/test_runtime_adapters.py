@@ -15,7 +15,6 @@ Verifies:
 import json
 import os
 import shutil
-import stat
 import sys
 import tempfile
 import unittest
@@ -201,7 +200,7 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         j = jail.Jail(self.root, self.save, man, shim=self.shim, runtimes_dir=self.runtimes, dri=[])
         argv = j.argv(10, 11, 12, 13)
         # Must ro-bind runtimes dir and exec fixed adapter binary
-        idx = argv.index("--ro-bind", argv.index("/usr") + 1)
+        argv.index("--ro-bind", argv.index("/usr") + 1)
         pairs = [(argv[i + 1], argv[i + 2]) for i in range(len(argv) - 2) if argv[i] == "--ro-bind"]
         self.assertIn((self.runtimes, manifest.RUNTIMES_DIR), pairs)
         sep = argv.index("--")

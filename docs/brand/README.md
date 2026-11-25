@@ -8,8 +8,8 @@ The wordmark uses custom lettering from the approved soft-serif image concept. I
 
 - `couchmix-wordmark.svg`: dark lettering on a transparent background.
 - `couchmix-wordmark-white.svg`: white lettering on a transparent background.
-- `couchmix-wordmark-preview.png`: large specimen and 190 px console-header examples.
+- `couchmix-wordmark-preview.png`: specimen sheet showing display and 190 px header examples.
 
-Use the white version on dark console surfaces and the dark version on light surfaces. Keep the aspect ratio intact. Start at 190 px wide for the console header, with clear space of at least half the lettering's height on every side. Pair it with the interface's sans-serif text.
+Use the white version on dark surfaces and the dark version on light surfaces. Keep the aspect ratio intact, with clear space of at least half the lettering's height on every side, and pair it with sans-serif text. (The current console launcher renders text headings in `TopBar.qml` rather than embedding the wordmark SVG.)
 
-Source: the user-approved image `1-Pasted-Image-1.jpg`, supplied in this design conversation. The outlines were traced from that image and optimized into smooth curves; they were not regenerated or substituted with a similar font.
+The outlines were traced from the approved soft-serif reference artwork and optimized into smooth curves; they were not regenerated or substituted with a similar font.

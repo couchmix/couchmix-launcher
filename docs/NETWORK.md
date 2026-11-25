@@ -1,12 +1,15 @@
 # Game networking
 
 Implemented in the repository on 2026-10-17 (migrated from `slirp4netns` to
-`pasta` from `passt` on 2026-11-24). Games use ordinary IPv4 TCP,
-UDP and DNS through a private network namespace, nftables and `pasta`.
-The manifest declares the endpoints; the player grants that exact set;
+`pasta` from `passt` on 2026-11-24). `.cmx` cartridges use ordinary IPv4 TCP,
+UDP and DNS through a private network namespace, nftables and `pasta`:
+the manifest declares the endpoints, the player grants that exact set, and
 the firewall admits the public addresses resolved for those endpoints.
 Games need no proxy settings or Couchmix networking SDK. An unapproved
-game retains the offline jail.
+cartridge, and every built-in runtime adapter other than Moonlight, retains
+the offline jail. Console-owned Moonlight PC streaming
+([MILESTONE_023.md](MILESTONE_023.md)) uses a separate single-host
+`lan_stream` firewall mode described below.
 
 This replaces the network proposal in [milestone 021](MILESTONE_021.md).
 The implementation and remaining validation work are described
@@ -293,15 +296,43 @@ queries, resolution failures, current address grants and pending lookups.
 state and error detail. Byte counts, per-flow diagnostics, sampled packet
 denials and bandwidth shaping are not implemented.
 
+## Moonlight PC streaming (`lan_stream`)
+
+Console-owned Moonlight PC streaming ([MILESTONE_023.md](MILESTONE_023.md))
+runs `moonlight-qt` inside bubblewrap `--unshare-net` using `LanStreamNetwork`
+and `LanStreamBackend` (`python3 -m runner.network --lan-worker` and
+`python3 -m runner.network_linux --lan-helper`), rather than `--share-net` or
+the cartridge DNS/endpoint worker:
+
+- **Moonlight-only eligibility:** `manifest.py` rejects `lan_stream` in `.cmx`
+  manifests, and `jail.py` / `store.py` reserve `mode="lan_stream"` exclusively
+  for `couchmix-moonlight` (`source.kind == "moonlight"`). Every other built-in
+  runtime adapter remains offline.
+- **Single-host IPv4 validation:** `validate_lan_stream_host` accepts only a
+  single canonical unicast IPv4 literal for the paired Sunshine PC and rejects
+  loopback (`127.0.0.0/8`), `0.0.0.0/8`, link-local (`169.254.0.0/16`),
+  multicast, broadcast, reserved (`240.0.0.0/4`), the `pasta` gateway
+  (`10.0.2.2`), and the TAP address (`10.0.2.100`).
+- **Default-deny firewall without DNS or loopback:** `lan_stream_rules` loads an
+  in-namespace `libnftables` `ip couchmix` table with policy `drop` on `input`,
+  `output` and `forward`. Only `cmx0` traffic to and from that single Sunshine
+  IPv4 on `lan_stream_ports(https_port, http_port)` is admitted — default TCP
+  `{47984, 47989, 48010}` (`{https_port, http_port, http_port + 21}`) and UDP
+  `{47998, 47999, 48000, 48010}` (`{http_port + 9, http_port + 10,
+  http_port + 11, http_port + 21}`), capped at 64 concurrent flows. No DNS
+  proxy sockets (`127.0.0.53:53`), `/etc/resolv.conf`, loopback rules, other
+  LAN hosts or public internet addresses are exposed. Host IPv4 route changes on
+  netlink revoke the ruleset and tear down the stream.
+
 ## Code and deployment
 
 | File or area | Responsibility |
 |---|---|
 | `console/runner/network_policy.py` | Shared endpoint validation, canonicalization and grant identity |
 | `console/runner/network_grant.py` | Explicit developer endpoint grants and exact-set matching |
-| `console/runner/network.py` | Session process, managed DNS, address leases, route monitoring and resource limits |
-| `console/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules, DNS descriptor handoff and `pasta` transport lifecycle |
-| `console/runner/jail.py`, `run.py` | Launch barrier, resolver file and standalone-runner lifecycle |
+| `console/runner/network.py` | `public-internet` session worker (managed DNS, address leases) and Moonlight `lan_stream` worker, route monitoring and resource limits |
+| `console/runner/network_linux.py` | Python namespace helper, ctypes/libnftables rules (`public-internet` and `lan_stream`), DNS descriptor handoff and `pasta` transport lifecycle |
+| `console/runner/jail.py`, `run.py` | Launch barrier, resolver file, `lan_stream` enforcement and standalone-runner lifecycle |
 | Supervisor and library | Committed permissions, launch snapshots, revocation and recovery |
 | Launcher | Endpoint display, paged consent and durable permission acknowledgement |
 | Pi setup, image and Docker | Packages, kernel prerequisites and TUN availability |
@@ -389,8 +420,10 @@ The release checks still need to cover:
 - Expose network counters to the launcher and developer tools. Add byte
   accounting before choosing a bandwidth cap.
 
-IPv6 requires equivalent address policy and tests. LAN/P2P access needs a
-separate permission contract. `pasta` (from `passt`) replaced `slirp4netns` as
+IPv6 requires equivalent address policy and tests. LAN/P2P access for
+cartridges needs a separate permission contract; console-owned Moonlight PC
+streaming uses the single-host `lan_stream` mode above. `pasta` (from `passt`)
+replaced `slirp4netns` as
 the unprivileged transport with automatic forwarding, host-loopback/gateway
 mapping and local-traffic splicing disabled; live hardware load and latency
 checks on Pi 5 and ROCK 5C remain to be recorded. A veth/NAT implementation would

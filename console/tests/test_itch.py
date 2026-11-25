@@ -33,7 +33,6 @@ for _p in (CONSOLE, TESTS_DIR):
 
 from test_library_kit import cart as make_cmx  # noqa: E402
 from library import curation, fetch, itch, store, urls, validate  # noqa: E402
-from runner import manifest as mf  # noqa: E402
 
 PNG_TINY = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"

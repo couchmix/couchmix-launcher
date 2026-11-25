@@ -1045,29 +1045,6 @@ class Fetch:
         if ahead > 0:
             time.sleep(min(ahead, 1.0))
 
-    @staticmethod
-    def _safe_payload_name(filename, fallback):
-        base = os.path.basename(str(filename or "").replace("\\", "/")).strip()
-        cleaned = "".join(c if (c.isascii() and (c.isalnum() or c in "._-")) else "_" for c in base)
-        cleaned = cleaned.lstrip(".")
-        return cleaned[:120] if cleaned else fallback
-
-    def _validate_love_archive(self, path):
-        """Validate a .love archive (direct or extracted from a zip) for zip
-        safety, symlink rules, zip-bomb caps, and a top-level main.lua."""
-        src = validate._File(path)
-        try:
-            z, _, _total = validate._check_zip(src, self.caps)
-            try:
-                zfiles, _ = validate._check_tree(z.infolist())
-                if not any(k.lower() == "main.lua" for k in zfiles):
-                    raise validate.Refused("invalid_cart", "this .love archive has no main.lua")
-                validate._inflate_all(z)
-            finally:
-                z.close()
-        except validate.Refused as r:
-            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
-
     def _commit_root(self, res, size, sha):
         """Atomically publish root.part -> root (supporting crash-safe in-place
         updates) and write installed.json, then clean up downloads/<id>.part."""
@@ -1184,9 +1161,6 @@ class Fetch:
         self.check_progress(to_check, to_check, force=True)
         self._commit_root(res, size, sha)
         return res
-
-    # Backward-compatible alias for Milestone 022 callers/tests.
-    _wrap_itch_payload = _wrap_payload
 
     def verify(self, sha):
         """sha is None when the download didn't hash it as it came (a

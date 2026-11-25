@@ -1,4 +1,4 @@
-// A controller button's name in a badge, as the hints show it: a 44 px
+// A controller button's name in a badge (used by PadTest's hold prompt): a 44 px
 // disc for one letter or symbol (A, B, +), a pill for longer names (LB/RB,
 // Start). The Menu/Options button's lines (≡) and a PlayStation pad's
 // symbols are drawn, not typed: Figtree has no glyphs for them.

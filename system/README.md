@@ -178,8 +178,8 @@ pressed 7 times on the version line (the first row), then Turn on.
   is rolled back. Then, in the background, the bench's extras: the reboot
   fallback's dry run (`~/.config/couchmix/reboot-dry-run`), the user in
   `systemd-journal` (the bench reads the journal), iperf3, evtest and
-  python3-venv from apt with what apt brings for them, the uhid and uinput
-  rules, and hid-tools in `~/couchmix/venv` (made as the user): only what
+  python3-venv from apt with what apt brings for them, the uhid rule, and
+  hid-tools in `~/couchmix/venv` (made as the user): only what
   wasn't there, each written down before it's made, so an install stopped
   part way leaves nothing off doesn't take.
 - **Enrolling:** the launcher asks for a code. couchmix-system listens on
@@ -201,7 +201,7 @@ pressed 7 times on the version line (the first row), then Turn on.
   `authorized_keys2` too, though the drop-in has sshd read
   `authorized_keys` only), then the helper: the sudo rule, SSH stopped and
   disabled with its sessions ended, the drop-in, and the extras it
-  installed, with `/dev/uinput` and `/dev/uhid` given back to root alone
+  installed, with `/dev/uhid` given back to root alone
   (a udev reload leaves a node's group and mode as they were).
 - **Recovery:** a public key in `couchmix-dev.pub` on the card's boot
   partition (`/boot/firmware/couchmix-dev.pub` on Pi 5 or

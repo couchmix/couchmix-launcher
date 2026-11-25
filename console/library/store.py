@@ -79,7 +79,6 @@ from library import (
     fetch,
     gog,
     homebrew_hub,
-    identify,
     itch,
     lan_drop,
     moonlight,
@@ -889,7 +888,7 @@ class Library:
                 return self.cmd_catalog_add({"catalog": src["kind"], "item_id": item_id}, reply=reply)
         if src.get("kind") == "gog" and src.get("product_id"):
             return self.cmd_gog_add({"product_id": src["product_id"]}, reply=reply)
-        if src.get("kind") == "moonlight" or src.get("stream_only"):
+        if src.get("kind") == "moonlight":
             return {"ok": False, "error": "stream_only", "detail": "Streamed tiles do not require downloading."}
         if src.get("kind") == "lan_drop":
             return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
@@ -3650,34 +3649,6 @@ class Library:
         threading.Thread(target=work, daemon=True, name="gog-library").start()
         return None
 
-    def _download_gog_bridge_archive(self, dl_url, dest_path, *, token=None, max_bytes=None):
-        norm_url = urls.normalize(dl_url)
-        headers = {"User-Agent": gog.USER_AGENT, "Accept": "*/*"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(norm_url, headers=headers, method="GET")
-        opener = fetch.build_opener([], allow_private=self.gog_client.allow_private)
-        cap = max_bytes or mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"]
-        written = 0
-        try:
-            with opener.open(req, timeout=self.gog_client.timeout) as resp, open(dest_path, "wb") as out:
-                while True:
-                    chunk = resp.read(fetch.CHUNK)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > cap:
-                        raise gog.GogError("archive_too_large", "GOG bridge download exceeds size cap")
-                    out.write(chunk)
-                out.flush()
-                os.fsync(out.fileno())
-        except gog.GogError:
-            unlink(dest_path)
-            raise
-        except (urllib.error.URLError, OSError, http.client.HTTPException, fetch.Fail) as e:
-            unlink(dest_path)
-            raise gog.GogError("download_failed", gog.redact(f"GOG download failed ({e})")) from None
-
     def _bridge_gog_to_portmaster(self, pm_gid, prod_id, recipe, archive_path):
         with self.sup.lock:
             pm_rec = self.games.get(pm_gid)
@@ -4667,7 +4638,7 @@ class Library:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         if job is None:
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-            if src.get("kind") == "moonlight" or src.get("stream_only"):
+            if src.get("kind") == "moonlight":
                 return {"ok": False, "error": "stream_only", "detail": "Streamed tiles do not require downloading."}
             if src.get("kind") == "lan_drop":
                 return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
@@ -5544,8 +5515,6 @@ class Library:
         if self.clear_half_install(gid):
             notes.append(("half_install_removed", gid))
         u = rec.get("unplayable") or {}
-        src_kind = (rec.get("source") or {}).get("kind") if isinstance(rec.get("source"), dict) else None
-        is_moonlight = src_kind == "moonlight"
         inst = self.installed_info(gid)
         if inst is not None:
             same = inst["sha256"] == rec.get("sha256")

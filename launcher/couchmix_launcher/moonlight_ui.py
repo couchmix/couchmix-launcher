@@ -20,9 +20,9 @@ devmode.py, netsetup.py, and timezone.py. Covers:
 import os
 
 from . import covers
+from .itch_ui import safe_qr
 from . import library_ui as lib
 from . import osk
-from . import qr
 
 SUNSHINE_SETUP_URL = "https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html"
 MOONLIGHT_COLS = 5
@@ -79,15 +79,6 @@ def _safe_int(v, default=0):
     if isinstance(v, float) and v == v and abs(v) != float("inf"):
         return int(v)
     return default
-
-
-def safe_qr(url):
-    if not isinstance(url, str) or not url:
-        return {"size": 0, "modules": []}
-    try:
-        return qr.encode(url)
-    except ValueError:
-        return {"size": 0, "modules": []}
 
 
 def spaced_pin(pin):
@@ -169,10 +160,8 @@ class MoonlightMixin:
         }
         self.ml_effective = {}
         self.ml_game_overrides = {}  # game_id -> override dict or None
-        self.ml_pending_unpin = None  # {"host_uuid", "app_id", "game_id"}
-        self.ml_pending_unpins = []
+        self.ml_pending_unpins = []  # FIFO of {"host_uuid", "app_id", "game_id"}
         self.ml_pending_settings = []  # FIFO of {"kind", "game_id", "prev", ...}
-        self.ml_pending_game_preset = None  # {"game_id", "prev", "new"}
         self.ml_pending_quit_remote = None  # host_uuid
         # Pairing screen (MoonlightPair.qml)
         self.ml_pair_from = "all"
@@ -656,7 +645,6 @@ class MoonlightMixin:
                     req["game_id"] = gid
                 pending_unpin = {"host_uuid": huuid, "app_id": app["app_id"], "game_id": gid}
                 if self.sup.send(**req):
-                    self.ml_pending_unpin = pending_unpin
                     self.ml_pending_unpins.append(pending_unpin)
                 else:
                     self.say("The console isn't answering. Try again in a moment.")
@@ -919,7 +907,6 @@ class MoonlightMixin:
                 self.ml_game_overrides[gid] = patch
                 payload = patch
             if self.sup.send(cmd="moonlight_settings_set", game_id=gid, settings=payload):
-                self.ml_pending_game_preset = {"game_id": gid, "prev": prev_ov, "new": payload}
                 self.ml_pending_settings.append({
                     "kind": "game", "game_id": gid, "had_prev": had_prev, "prev": prev_ov, "new": payload,
                 })
@@ -1239,8 +1226,7 @@ class MoonlightMixin:
             return True
 
         if rt == "moonlight_unpin_app":
-            pending = self.ml_pending_unpins.pop(0) if self.ml_pending_unpins else self.ml_pending_unpin
-            self.ml_pending_unpin = self.ml_pending_unpins[0] if self.ml_pending_unpins else None
+            pending = self.ml_pending_unpins.pop(0) if self.ml_pending_unpins else None
             if msg.get("ok"):
                 gid = msg.get("game_id") or msg.get("id") or (pending or {}).get("game_id")
                 huuid = msg.get("host_uuid") or (pending or {}).get("host_uuid")
@@ -1302,12 +1288,6 @@ class MoonlightMixin:
 
         if rt == "moonlight_settings_set":
             pending = self.ml_pending_settings.pop(0) if self.ml_pending_settings else None
-            if pending and pending.get("kind") == "game":
-                self.ml_pending_game_preset = next(
-                    ({"game_id": x["game_id"], "prev": x["prev"], "new": x["new"]}
-                     for x in self.ml_pending_settings if x.get("kind") == "game"),
-                    None,
-                )
             gid = msg.get("game_id") or (pending.get("game_id") if pending and pending.get("kind") == "game" else None)
             if msg.get("ok"):
                 if gid:
