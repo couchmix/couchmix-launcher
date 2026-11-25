@@ -144,7 +144,7 @@ class Screens(Driver, unittest.TestCase):
     def open_settings(self):
         la = self.la
         self.tap("up")
-        self.tap("right", 2)
+        self.tap("right", 4)
         self.tap("a")
         self.assertEqual(la.screen, "settings")
         self.assertTrue(self.pump(lambda: la.storage and la.storage.get("total") and la.sys_info))

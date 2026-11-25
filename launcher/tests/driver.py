@@ -54,7 +54,6 @@ class Driver:
         the window is shown (so before its first expose). power: watch the
         power button as the real launcher does (patch backend.PowerButton)."""
         args = types.SimpleNamespace(
-            menu_prototype=getattr(self, "menu_prototype", False),
             socket=self.sock, input_socket=os.path.join(self.tmp, "no-input.sock"),
             bt_socket=bt_socket or os.path.join(self.tmp, "no-bt.sock"), results=self.tmp,
             system_socket=system_socket or os.path.join(self.tmp, "no-system.sock"), state=state)

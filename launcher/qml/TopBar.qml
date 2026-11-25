@@ -94,7 +94,8 @@ Item {
 
     HeaderButton {
         id: homeButton
-        visible: root.menuPrototype && bar.buttons && !bar.step
+        objectName: "homeTab"
+        visible: bar.buttons && !bar.step
         x: divider.visible ? divider.x + divider.width + bar.dividerGap : 0
         title: "Home"
         path: Theme.icons.home

@@ -152,11 +152,11 @@ class ConsoleMoonlightTests(unittest.TestCase):
         c.press("back", "pad0")
         self.assertEqual(c.screen, "all")
 
-        # Settings > PC Streaming section exists and reports paired PC count
-        self.assertIn(("moonlight", "PC Streaming"), SECTIONS)
+        # Settings > Console Streaming section exists and reports paired PC count
+        self.assertIn(("moonlight", "Console Streaming"), SECTIONS)
         c.open_settings("moonlight")
         sv = c.settings_view()
-        sec = next(s for s in sv["sections"] if s["label"] == "PC Streaming")
+        sec = next(s for s in sv["sections"] if s["label"] == "Console Streaming")
         self.assertEqual(sec["detail"], "1 PC")
         self.assertIsNotNone(sup.last("moonlight_hosts"))
         self.assertIsNotNone(sup.last("moonlight_settings_get"))
@@ -543,7 +543,7 @@ class ConsoleMoonlightTests(unittest.TestCase):
         self.assertEqual(c.dialog_view(), {})
         self.assertEqual(c.toasts_said, [])
 
-    # ── 8. Settings > PC Streaming presets, WoL, telemetry, Unpair confirmation ──
+    # ── 8. Settings > Console Streaming presets, WoL, telemetry, Unpair confirmation ──
     def test_settings_pc_streaming_presets_toggles_and_unpair_confirm(self):
         c, sup, _ = self.make_console(hosts=[HOST_1])
         c.open_settings("moonlight")
@@ -554,7 +554,7 @@ class ConsoleMoonlightTests(unittest.TestCase):
                          "wol_enabled": True, "stats_overlay": False},
             "effective": {"resolution": "3840x2160", "fps": 60, "codec": "hevc", "bitrate_kbps": 45000},
         })
-        # Enter PC Streaming pane
+        # Enter Console Streaming pane
         c.press("confirm", "pad0")
         # Row 0: Pair a PC, Row 1: Living Room PC, Row 2: Quality preset, Row 3: Video codec,
         # Row 4: Bitrate, Row 5: Wake-on-LAN, Row 6: Stream telemetry overlay
@@ -961,10 +961,10 @@ class ConsoleMoonlightEndToEndTests(unittest.TestCase):
         self.assertTrue(c.moonlight_browse_view()["apps"][0]["pinned"])
         self.assertIsNotNone(c.game_rec(steam_gid))
 
-        # 3. Settings > PC Streaming -> select 720p60 and 4k60 + verify rollback on rejected setting
+        # 3. Settings > Console Streaming -> select 720p60 and 4k60 + verify rollback on rejected setting
         c.open_settings("moonlight")
         sup_sock.drain(c)
-        c.press("confirm", "pad0")  # Enter PC Streaming pane
+        c.press("confirm", "pad0")  # Enter Console Streaming pane
         c.press("down", "pad0")     # Living Room PC
         c.press("down", "pad0")     # Quality preset
         c.press("confirm", "pad0")  # Open Quality preset picker (focused on Auto)

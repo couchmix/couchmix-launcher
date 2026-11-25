@@ -118,6 +118,13 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
         return la
 
+    def continue_playing_tiles(self):
+        feed = self.item("homeShelfFeed")
+        strip = next(child for row in feed.childItems() for child in row.childItems()
+                     if child.objectName() == "continuePlaying")
+        return [tile for card in strip.childItems() if card.property("jacket") for tile in card.childItems()
+                if tile.objectName() == "shelfTile"]
+
     def test_generated_cover_stays_inside_the_rounded_corners(self):
         carts = os.path.join(self.tmp, "carts")
         os.mkdir(carts)
@@ -126,8 +133,7 @@ class Headless(Driver, unittest.TestCase):
         self.start_fake(seed="empty", carts=carts)
         la = self.launcher()
         self.assertTrue(self.pump(lambda: la.carts and la.look() == "content"))
-        row = self.item("homeRow")
-        tile = next(item for item in row.parentItem().childItems() if item.property("name") == "Base Profile")
+        tile = next(item for item in self.continue_playing_tiles() if item.property("name") == "Base Profile")
         self.view.rootObject().setProperty("focusPulseAmount", 0.0)
         for width, height in ((1920, 1080), (1280, 720)):
             with self.subTest(width=width):
@@ -148,8 +154,7 @@ class Headless(Driver, unittest.TestCase):
     def test_held_game_pulses_while_its_neighbor_stays_still(self):
         self.ready()
         self.draw()
-        tiles = sorted((t for t in self.item("homeRow").parentItem().childItems()
-                        if t.objectName() == "homeTile"), key=lambda t: t.property("index"))
+        tiles = self.continue_playing_tiles()
 
         def width(tile):
             left, _, right, _ = self.box(tile)
@@ -157,14 +162,14 @@ class Headless(Driver, unittest.TestCase):
 
         # Observe two crests and the trough between them without another press.
         neighbor = width(tiles[1])
-        for reached in (lambda: width(tiles[0]) > 540, lambda: width(tiles[0]) < 523,
-                        lambda: width(tiles[0]) > 540):
+        for reached in (lambda: width(tiles[0]) > 267, lambda: width(tiles[0]) < 260,
+                        lambda: width(tiles[0]) > 267):
             self.assertTrue(self.pump(reached, timeout=3))
             self.assertAlmostEqual(width(tiles[1]), neighbor)
             left, _, right, _ = self.box(tiles[0])
-            self.assertAlmostEqual((left + right) / 2, tiles[0].x() + tiles[0].width() / 2, delta=0.01)
+            self.assertAlmostEqual((left + right) / 2, sum(self.box(tiles[0].parentItem())[::2]) / 2, delta=0.01)
         self.tap("right")
-        self.assertTrue(self.pump(lambda: width(tiles[1]) > 540, timeout=3))
+        self.assertTrue(self.pump(lambda: width(tiles[1]) > 267, timeout=3))
         self.assertAlmostEqual(width(tiles[0]), neighbor)
 
     def test_add_a_game_with_the_pad_then_play_and_remove_it(self):
@@ -667,23 +672,15 @@ class Headless(Driver, unittest.TestCase):
         b.row_.modelReset.connect(lambda: changes.append("reset"))
         b.row_.rowsInserted.connect(lambda *a: changes.append("insert"))
         b.row_.rowsRemoved.connect(lambda *a: changes.append("remove"))
-        home = self.item("homeRow").parentItem()
-
-        def tiles():
-            """Home's tiles, left to right (the Repeater's items are its
-            parent's children)."""
-            found = [t for t in home.childItems() if t.objectName() == "homeTile"]
-            return sorted(found, key=lambda t: t.property("x"))
-        before = tiles()
+        before = self.continue_playing_tiles()
         self.fake_call({"cmd": "home"})
         self.assertTrue(self.pump(lambda: la.state == "paused" and b.look_ == "content" and not b.frozen_))
         self.assertEqual(sorted(changes), ["insert", "remove"])
         self.assertEqual([r["key"] for r in b.row_.rows], [":".join(k) for k, _ in la.row_items()])
         self.assertEqual((b.row_.rows[0]["key"], b.row_.rows[0]["badge"]), (":".join(off), "Suspended"))
-        after = tiles()
-        self.assertEqual([t.property("name") for t in after], [r["name"] for r in b.row_.rows])
-        self.assertEqual(len([t for t in after if t not in before]), 1, "one new tile")
-        self.assertEqual(len([t for t in before if t not in after]), 1, "one tile gone, the rest kept")
+        after = self.continue_playing_tiles()
+        self.assertEqual(after[0].property("name"), b.row_.rows[0]["name"])
+        self.assertEqual(before, after, "the visible shelf slots keep their delegates")
         self.shot("home-suspended-off-the-row")
         changes.clear()
         self.fake_call({"cmd": "force_quit"})
@@ -733,43 +730,23 @@ class Headless(Driver, unittest.TestCase):
         others' size and has no ring: only what A presses is highlighted.
         Down again, it grows back (milestone 015)."""
         la = self.ready()
-        home = self.item("homeRow").parentItem()
-
         def first():
-            tiles = sorted((t for t in home.childItems() if t.objectName() == "homeTile"),
-                           key=lambda t: t.property("x"))
-            return next(t for t in tiles if t.property("x") >= 119)
+            return self.continue_playing_tiles()[0]
 
         self.draw()
-        self.assertEqual((round(first().property("size")), first().property("ring")), (520, True))
+        self.assertEqual((round(first().width()), first().property("ring")), (258, True))
         self.tap("up")
-        self.assertEqual(la.bar, "library")
-        self.assertTrue(self.item("library").property("on"))
-        self.tap("right")
-        self.assertEqual(la.bar, "avatar")
+        self.assertEqual(la.bar, "home")
         self.draw()
-        t = first()
-        self.assertEqual((round(t.property("size")), t.property("ring")), (368, False))
-        second = sorted((x for x in home.childItems() if x.objectName() == "homeTile"),
-                        key=lambda x: x.property("x"))
-        xs = [round(x.property("x")) for x in second if x.property("x") >= 119][:2]
-        self.assertEqual(xs, [120, 120 + 368 + 40], "the row closes up behind it")
-        self.shot("home-avatar")
-        self.tap("left")
-        self.assertEqual(la.bar, "library")
-        self.assertTrue(self.item("library").property("on"))
-        self.tap("right", 2)
+        self.assertEqual((round(first().width()), first().property("ring")), (246, False))
+        self.tap("right", 4)
         self.assertEqual(la.bar, "gear")
-        self.assertEqual(round(first().property("size")), 368)
-        self.assertEqual(self.item("pageHeading").property("text"), "Library")
-        self.assertEqual(la.screen, "home")
+        self.assertEqual(self.item("pageHeading").property("text"), "Home")
         self.tap("a")
         self.assertEqual(self.item("pageHeading").property("text"), "Settings")
-        self.tap("b")
-        self.shot("settings-tab")
-        self.tap("b")
+        self.tap("b", 2)
         self.draw()
-        self.assertEqual((round(first().property("size")), first().property("ring")), (520, True))
+        self.assertEqual((round(first().width()), first().property("ring")), (258, True))
 
     def test_repeats_and_the_players_line(self):
         la = self.ready()

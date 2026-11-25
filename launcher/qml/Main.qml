@@ -36,8 +36,7 @@ Item {
     // go only over it.
     readonly property bool screens: look === "content"
     readonly property bool modalOpen: picker.visible || dialog.visible || power.visible || itchModal.visible
-    readonly property bool menuPrototype: backend.home.prototype === true
-    readonly property bool shelfHome: menuPrototype && screen === "home" && !profilePage
+    readonly property bool shelfHome: screen === "home" && !profilePage
     readonly property bool browsePage: shelfHome || ["shelves", "search", "connections"].includes(root.screen)
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
     readonly property string tabFocus: backend.header.tabFocus || ""
@@ -50,7 +49,7 @@ Item {
 
     readonly property string gameArt: look === "launching" ? ((backend.launch.cover || {}).backdrop || "")
                                       : screen === "game" ? ((backend.page.cover || {}).backdrop || "")
-                                      : screen === "home" && !profilePage && !menuPrototype ? (backend.home.backdrop || "") : ""
+                                      : ""
     readonly property url glassTexture: Qt.resolvedUrl(gameArt ? "../assets/covers/glass/" + gameArt
                                                                : "../assets/room/glass/" + Theme.roomScene + ".jpg")
 
@@ -73,16 +72,13 @@ Item {
             anchors.bottom: parent.bottom
             width: parent.width * root.roomZoom
             height: parent.height * root.roomZoom
-            readonly property bool onHome: root.screens && root.screen === "home" && !root.profilePage && !root.menuPrototype
             visible: !root.gameArt
-            source: visible ? "../assets/room/" + (onHome ? "home/" : "menu/") + Theme.roomScene + ".jpg" : ""
+            source: visible ? "../assets/room/menu/" + Theme.roomScene + ".jpg" : ""
             fillMode: Image.PreserveAspectCrop
             // Give every pane the same surrounding exposure as the main tabs.
-            opacity: onHome ? (Theme.light ? 0.61 : 0.57) : (Theme.light ? 0.46 : 0.36)
+            opacity: Theme.light ? 0.46 : 0.36
         }
 
-        // Home animates between covers. Launch and Game info show the cover
-        // belonging to their own record, even when opened from All games.
         Image {
             objectName: "gameBackdrop"
             anchors.fill: parent
@@ -98,73 +94,6 @@ Item {
         anchors.fill: parent
         visible: root.screens
 
-        Item {
-            id: backdrop
-            anchors.fill: parent
-            visible: home.visible
-            clip: true
-            opacity: home.opacity
-
-            Repeater {
-                model: backend.rowTiles
-
-                Image {
-                    required property int index
-                    required property var model
-                    readonly property bool selected: index === home.sel
-                    readonly property bool moving: home.animate && (selected || opacity > 0)
-                    // Park each jacket on the side it will enter from. A reversal
-                    // retargets the same animation from its current position.
-                    property real offset: Math.sign(index - home.sel)
-                    width: backdrop.width
-                    height: backdrop.height
-                    opacity: selected ? 1 : 0
-                    visible: opacity > 0
-                    source: (selected || visible) && model.cover && model.cover.backdrop
-                            ? root.coverTexture(model.cover.backdrop)
-                            : ""
-                    fillMode: Image.PreserveAspectCrop
-                    x: width * 0.028 * offset
-                    scale: 1 + 0.07 * Math.abs(offset)
-
-                    Behavior on opacity {
-                        enabled: home.animate
-                        NumberAnimation {
-                            id: fadeArt
-                            duration: 370
-                            easing.type: Easing.InOutSine
-                            onRunningChanged: backend.anim("backdrop", running)
-                        }
-                    }
-                    Behavior on offset {
-                        enabled: moving
-                        NumberAnimation {
-                            id: drift
-                            duration: 460
-                            easing.type: Easing.OutCubic
-                            onRunningChanged: backend.anim("backdrop", running)
-                        }
-                    }
-                    Component.onDestruction: {
-                        if (fadeArt.running)
-                            backend.anim("backdrop", false)
-                        if (drift.running)
-                            backend.anim("backdrop", false)
-                    }
-                    Connections {
-                        target: home
-                        function onAnimateChanged() {
-                            if (!home.animate) {
-                                fadeArt.complete()
-                                drift.complete()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Under home's scrim when its Options menu is open.
         TopBar {
             id: bar
             objectName: "topBar"
@@ -180,8 +109,8 @@ Item {
                      || root.screen === "landrop" || root.screen === "gog"
                      || root.screen === "streaming" || root.screen === "consolepair"
                      || root.screen === "moonlight_pair" || root.screen === "moonlight_browse"
-            heading: root.screen === "search" ? "Search" : root.menuPrototype && !root.profilePage && (root.screen === "home" || root.screen === "shelves" || root.screen === "connections") ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
-                     : root.screen === "home" || root.screen === "all" ? "Library" : ""
+            heading: root.screen === "search" ? "Search" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
+                     : root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
             buttons: root.screen !== "whos"
         }
@@ -192,7 +121,6 @@ Item {
             pane: browseLoader.item ? browseLoader.item.surfaceItem : root.profilePage ? profiles.surfaceItem : root.screen === "all" ? library.surfaceItem
                   : root.screen === "settings" ? settings.surfaceItem : null
         }
-        Home { id: home; anchors.fill: parent; active: root.screen === "home" && !root.profilePage && !root.menuPrototype }
 
         // Reveal the incoming content at its final size as the glass grows.
         Item {

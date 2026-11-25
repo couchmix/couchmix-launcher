@@ -150,7 +150,8 @@ except ImportError:
     )
 
 from . import osk
-from .console import GAME_FRONT, SCREENS, Console, default_socket, runtime_dir
+from .navigation import LauncherMenus
+from .console import GAME_FRONT, SCREENS, default_socket, runtime_dir
 from .power import PowerButton
 from .sockets import LineSocket
 
@@ -314,47 +315,47 @@ class Backend(QObject):
 
     VIEWS = {
         # First: everything else is drawn in its colours.
-        "theme": Console.theme_view,
+        "theme": LauncherMenus.theme_view,
         "screen": lambda c: c.screen,
-        "home": Console.home_view,
-        "allGames": Console.all_view,
-        "options": Console.options_view,
-        "header": Console.header_view,
-        "pmenu": Console.pmenu_view,
-        "whos": Console.whos_view,
-        "pform": Console.pform_view,
-        "page": Console.page_view,
-        "pageStatus": Console.page_status_view,
-        "kb": Console.kb_view,
-        "pairing": Console.pairing_view,
-        "order": Console.order_view,
-        "padtest": Console.padtest_view,
-        "wifipass": Console.wifipass_view,
-        "wifijoin": Console.wifijoin_view,
-        "setupwifi": Console.setupwifi_view,
-        "setuptv": Console.setuptv_view,
-        "devmode": Console.devmode_view,
-        "itch": Console.itch_view,
-        "itchAuth": Console.itchauth_view,
-        "itchModal": Console.itch_modal_view,
-        "catalog": Console.catalog_view,
-        "landrop": Console.landrop_view,
-        "gog": Console.gog_view,
-        "streaming": Console.streaming_view,
-        "consolePair": Console.consolepair_view,
-        "achievementToast": Console.achievement_toast_view,
-        "moonlightPair": Console.moonlight_pair_view,
-        "moonlightBrowse": Console.moonlight_browse_view,
-        "sleep": Console.sleep_view,
-        "picker": Console.picker_view,
-        "dialog": Console.dialog_view,
-        "launch": Console.launch_view,
+        "home": LauncherMenus.home_view,
+        "allGames": LauncherMenus.all_view,
+        "options": LauncherMenus.options_view,
+        "header": LauncherMenus.header_view,
+        "pmenu": LauncherMenus.pmenu_view,
+        "whos": LauncherMenus.whos_view,
+        "pform": LauncherMenus.pform_view,
+        "page": LauncherMenus.page_view,
+        "pageStatus": LauncherMenus.page_status_view,
+        "kb": LauncherMenus.kb_view,
+        "pairing": LauncherMenus.pairing_view,
+        "order": LauncherMenus.order_view,
+        "padtest": LauncherMenus.padtest_view,
+        "wifipass": LauncherMenus.wifipass_view,
+        "wifijoin": LauncherMenus.wifijoin_view,
+        "setupwifi": LauncherMenus.setupwifi_view,
+        "setuptv": LauncherMenus.setuptv_view,
+        "devmode": LauncherMenus.devmode_view,
+        "itch": LauncherMenus.itch_view,
+        "itchAuth": LauncherMenus.itchauth_view,
+        "itchModal": LauncherMenus.itch_modal_view,
+        "catalog": LauncherMenus.catalog_view,
+        "landrop": LauncherMenus.landrop_view,
+        "gog": LauncherMenus.gog_view,
+        "streaming": LauncherMenus.streaming_view,
+        "consolePair": LauncherMenus.consolepair_view,
+        "achievementToast": LauncherMenus.achievement_toast_view,
+        "moonlightPair": LauncherMenus.moonlight_pair_view,
+        "moonlightBrowse": LauncherMenus.moonlight_browse_view,
+        "sleep": LauncherMenus.sleep_view,
+        "picker": LauncherMenus.picker_view,
+        "dialog": LauncherMenus.dialog_view,
+        "launch": LauncherMenus.launch_view,
         "hints": lambda c: [list(h) for h in c.hints()],
         # Before toast: Toast.qml reads it when the text changes.
         "toastQuiet": lambda c: c.toast in c.quiet,
         "toast": lambda c: c.toast or "",
-        "settings": Console.settings_view,
-        "powerScreen": Console.power_view,
+        "settings": LauncherMenus.settings_view,
+        "powerScreen": LauncherMenus.power_view,
     }
 
     def __init__(self, args, log, started=None, power=True):
@@ -427,13 +428,7 @@ class Backend(QObject):
                                  self.wrap(lambda m: self.console.on_system(m)),
                                  self.wrap(lambda: self.console.on_system_up()),
                                  self.wrap(lambda: self.console.on_system_down()), parent=self)
-        controller = Console
-        if getattr(args, "menu_prototype", False):
-            from .menu_prototype import MenuPrototype
-            controller = MenuPrototype
-            self.VIEWS = {**self.VIEWS, "home": controller.home_view, "pmenu": controller.pmenu_view,
-                          "settings": controller.settings_view}
-        self.console = controller(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
+        self.console = LauncherMenus(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
                                place_path=getattr(args, "state", None), boot_path=getattr(args, "boot_mark", None))
         # The power button is watched from the first frame on (on_first_frame):
         # its scan, systemd-inhibit and python3-evdev's import are 0.15 s of a

@@ -1,4 +1,4 @@
-"""Controller navigation within and across the Home viewport in the native prototype."""
+"""Controller navigation within and across the Home viewport in the launcher."""
 import unittest
 
 from .test_library_screens import Base, qt
@@ -6,7 +6,25 @@ from .test_library_screens import Base, qt
 
 @unittest.skipIf(qt is None, "requires PySide6")
 class HomeShelfNavigation(Base, unittest.TestCase):
-    menu_prototype = True
+
+    def test_library_and_search_from_the_home_header(self):
+        la = self.start(seed="design")
+        self.tap("up")
+        self.tap("right")
+        self.tap("a")
+        self.assertEqual(la.screen, "all")
+        self.tap("x")
+        self.assertEqual(la.library_filter, "Installed")
+        self.tap("home")
+        self.tap("up")
+        self.tap("right", 2)
+        self.tap("a")
+        self.assertEqual(la.screen, "search")
+        self.tap("a")
+        self.assertTrue(la.editing_search)
+        self.backend.wrap(la.type_text)("plan")
+        self.tap("start")
+        self.assertEqual([card["name"] for card in la.home_view()["browse"]["cards"]], ["Planetoid"])
 
     def test_last_row_stops_at_the_bottom_padding(self):
         self.start(seed="design")

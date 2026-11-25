@@ -65,16 +65,17 @@ Item {
         property real detailOpacity: 1
         spacing: 40 * browse.u
         Repeater {
-            model: strip.cards
+            model: strip.cards.length
             delegate: Item {
                 id: entry
-                required property var modelData
+                readonly property var modelData: strip.cards[index] || ({})
                 required property int index
                 readonly property bool selected: strip.current && index === strip.selectedIndex && root.tabFocus === "" && !(browse.search && browse.info.field)
                 readonly property bool jacket: ["game", "cart"].includes(modelData.kind)
                 width: browse.cardSide
                 height: width
                 Tile {
+                    objectName: "shelfTile"
                     visible: entry.jacket
                     anchors.centerIn: parent
                     target: entry.selected ? 258 * browse.u : browse.cardSide
@@ -176,6 +177,7 @@ Item {
                         font.weight: Theme.medium
                     }
                     Cards {
+                        objectName: shelfRow.index === 0 ? "continuePlaying" : ""
                         y: viewport.cardTop
                         // Leave only artwork in the upper peek. Restore titles as
                         // the row moves back into view, including mid-scroll reversals.

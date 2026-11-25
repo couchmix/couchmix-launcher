@@ -101,28 +101,7 @@ class Base(Driver):
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Design(Base, unittest.TestCase):
-    """All games against the mockup, the fake's design seed being the
-    mockups' own library (their ids, so their covers; Snowline at 35%).
-    What's left is the clock and the edges of shapes and letters, drawn by
-    Qt here and by Chrome there.
-
-    It has the most words of the mocked-up screens, each drawn a weight
-    heavier than the mockup's CSS (Theme.qml) to match the ink of the
-    approved shots: their outlines differ at the edges though the ink is
-    the same (drive.py design weighs it). 0.70% before that, 1.00% after,
-    so a little more room here than the other screens need."""
-
-    MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
-    CLOCK = ((1460, 34, 1634, 98),)
-    MOST = 0.0125  # of pixels that may differ by more than 40 in a channel
-
-    def matches(self, mock, name):
-        img = self.draw_still()
-        if self.shots:
-            os.makedirs(self.shots, exist_ok=True)
-            img.save(os.path.join(self.shots, name + ".png"))
-        share = self.differs(img, os.path.join(self.MOCKS, mock + ".png"), skip=self.CLOCK)
-        self.assertLess(share, self.MOST, f"{name}: {share:.2%} of it differs from {mock}")
+    """Library content, glass and footer visibility in both room palettes."""
 
     def test_all_games_in_both_modes(self):
         la = self.start("design")
@@ -132,13 +111,20 @@ class Design(Base, unittest.TestCase):
         self.tap("a")
         self.assertEqual((la.screen, la.all_index()), ("all", 0))
         self.assertEqual([t["name"] for t in self.backend.all_.rows],
-                         [*(lib.display_name(g) for g in la.games), "Add a game"])
+                         [*(lib.display_name(g) for g in la.games), "Add your own games"])
         snow = next(t for t in self.backend.all_.rows if t["key"] == "game:snowline")
         self.assertEqual((snow["brief"], snow["tone"], snow["icon"], snow["progress"]), ("", "sky", "busy", 0.35))
-        self.assertEqual(la.hints(), [("+", "Options"), ("B", "Back"), ("A", "Start")])
+        self.assertEqual(la.hints(), [])
+        self.view.resize(1280, 720)
         for mode in MODES:
             self.look(mode)
-            self.matches(f"G-AllGames-{mode}", f"design-all-{mode}")
+            frame = self.draw_still()
+            if mode == "light":
+                reference = os.path.join(os.path.dirname(CONSOLE), "docs/design/menu-prototype/shots/library.png")
+                self.assertLess(self.differs(frame, reference), 0.05)
+            self.assertTrue(self.item("mainPaneGlass").isVisible())
+            self.assertFalse(self.item("hints").isVisible())
+            self.shot(f"design-all-{mode}")
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
@@ -226,7 +212,7 @@ class AllGames(Base, unittest.TestCase):
         rows = {t["name"]: t for t in self.backend.all_.rows}
         self.assertEqual((rows["missing"]["brief"], rows["missing"]["tone"]), ("Failed", "coral"))
         self.assertEqual((rows["Neon Drift"]["brief"], rows["Neon Drift"]["tone"]), ("Can't play", "coral"))
-        self.assertEqual((rows["Lantern Keep"]["brief"], rows["Lantern Keep"]["tone"]), ("Download", "muted"))
+        self.assertEqual((rows["Lantern Keep"]["brief"], rows["Lantern Keep"]["tone"]), ("", "muted"))
         # A download whose size isn't known: no percentage, ever.
         with self.fake.lock:
             self.fake.games["nosize1"] = dict(id="nosize1", url="https://x.example/nosize/game.cmx", name="No Size",

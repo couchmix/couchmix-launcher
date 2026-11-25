@@ -158,12 +158,11 @@ Reuse these layouts for new screens. Add a standard layout when an interaction n
 | `SplitPane` | A leading column for navigation or identity and a wider detail column. Supply a Column in each slot. | Settings |
 | `TaskPane` | A centered stack for one task. Add its title, instructions, and controls in reading order. The panel sizes to its contents and reserves footer space. | Pair a controller, Wi-Fi setup, TV setup |
 
-The top-level pages share one header row. The pane title aligns with the leading content below. A vertical hairline separates the title from the Library button. The clock, profile avatar, and Settings button sit together on the right. Focus scales around the center and can extend past that margin. The glass extends past the content columns to leave room at full focus pulse. The home carousel uses the same heading with edge-to-edge artwork. Selecting a main pane resizes the shared glass with a bounce on all four edges while the content holds its size.
+The top-level pages share one header row. The pane title aligns with the leading content below. A vertical hairline separates the title from the navigation buttons. The clock, profile avatar, and Settings button sit together on the right. Focus scales around the center and can extend past that margin. The glass extends past the content columns to leave room at full focus pulse. Home shows its shelves inside the shared glass pane. Selecting a main pane resizes the shared glass with a bounce on all four edges while the content holds its size.
 
 ## Home and the buttons
 
-Home is one row: the suspended game, then recently played games, then All
-games (twelve games at most, as a Switch shows). A on a game starts it (or
+Home opens on Continue Playing, with a suspended game first. Down moves through Featured Picks, Couch Co-op and the other shelves. Focus moves between fully visible shelves before the pane scrolls. A on a game starts it (or
 downloads it, or opens Game info when it can't be played). Options (+ on a
 Nintendo pad, Menu on Xbox, Options on PlayStation, Start on any other)
 opens its menu: Game info, Download when it isn't installed, and Delete,
@@ -175,8 +174,7 @@ suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone.
 
-Up from the carousel or the first grid row focuses the Library icon. Left and Right move focus between
-Library, Profile, and Settings. The focused icon expands into a labeled pill in the room’s accent color. The page heading identifies the open section. Press A
+Up from Continue Playing focuses Home. Up from the first Library row focuses Library. Left and Right move between Home, Library, Search, Profile, and Settings. The focused icon expands into a labeled pill in the room’s accent color. The page heading identifies the open section. Press A
 to open the focused tab, Down to return to the visible page, or B to return
 to the home row. A focused game tile grows and gently pulses. When focus
 moves to the top bar, the game tile returns to its normal size.

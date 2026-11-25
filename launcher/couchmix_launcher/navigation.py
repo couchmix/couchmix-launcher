@@ -1,6 +1,6 @@
-"""Opt-in menu exploration. Uses the current player's records and the existing service screens."""
+"""Home shelves, Library filters and Search navigation for the launcher."""
 from . import library_ui as lib, osk
-from .console import Console, SECTIONS
+from .console import Console
 from .wave34_ui import is_stream_only
 
 TABS = ("home", "library", "search", "avatar", "gear")
@@ -17,7 +17,7 @@ GENRES = {
 SERVICES = {"pc": "PC", "playstation": "PlayStation", "xcloud": "Xbox Cloud Gaming", "gfn": "GeForce NOW"}
 
 
-class MenuPrototype(Console):
+class LauncherMenus(Console):
     def __init__(self, *args, **kwargs):
         self.first_shelf = 0
         self.shelf_positions = {}
@@ -190,7 +190,6 @@ class MenuPrototype(Console):
 
     def home_view(self):
         view = super().home_view()
-        view["prototype"] = True
         if self.screen in ("home", "shelves") and not self.pmenu:
             current = 0 if self.screen == "home" else self.shelf
             self.first_shelf = max(current - 1, min(self.first_shelf, current))
@@ -370,12 +369,6 @@ class MenuPrototype(Console):
         rows = [r for r in devices["rows"] if r.get("kind") != "info"]
         rows.append(self.setting_row("action", "PlayStation Remote Play", "Pair or manage", ("ps_devices",)))
         return [self.setting_group("Devices", rows, window=3), quality]
-
-    def settings_view(self):
-        view = super().settings_view()
-        if view:
-            view["sections"][next(i for i, sec in enumerate(SECTIONS) if sec[0] == "moonlight")]["label"] = "Console Streaming"
-        return view
 
     def setting_do(self, act):
         if act[0] == "ps_devices":

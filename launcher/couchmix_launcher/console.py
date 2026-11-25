@@ -12,7 +12,7 @@ applies, so nothing ever needs cancelling.
 
 Screens (while no game is in front, or one is suspended): home, all
 (All games), game (Game info), add, pairing, settings (milestone 014).
-Home is one row: the suspended game first, then the library's games,
+Home starts with Continue Playing: the suspended game first, then the library's games,
 recently played first, and dev carts, up to HOME_MAX; then All games. Up from the row is the top bar, the profile's avatar, library shortcut,
 and Settings gear. A on a game plays it (or resumes it, or downloads it,
 or opens Game info when it can't be played); Options (Start on the pad:
@@ -231,7 +231,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # Settings, as the milestone 014 mockup draws it: these sections at the
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
-            ("moonlight", "PC Streaming"), ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
+            ("moonlight", "Console Streaming"), ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
             ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)

@@ -1,4 +1,4 @@
-"""Open the native menu prototype with the simulator's design library.
+"""Open the launcher menus with the simulator's design library.
 
 Run with the launcher's Python environment on a desktop. Arrow keys move,
 Enter selects, Escape goes back, and F1 returns Home.
@@ -47,14 +47,13 @@ def main():
             return super().handle(msg)
 
     preview = Screens()
-    preview.menu_prototype = True
     preview.setUp()
     try:
         with patch("fake_library_supervisor.Fake", PreviewLibrary):
             preview.ready()
         preview.look("light")
         preview.view.resize(1280, 720)
-        preview.view.setTitle("Couchmix · Menu prototype")
+        preview.view.setTitle("Couchmix")
         return app.exec()
     finally:
         preview.doCleanups()
