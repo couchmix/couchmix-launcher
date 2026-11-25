@@ -3,8 +3,8 @@ for Milestone 023 (couchmix-moonlight).
 
 Verifies:
   1. Manifest & tree walls:
-     - Untrusted .cmx, Manifest(obj), manifest.check_tree(), run.read_manifest(),
-       run.unpack(), and validate.validate() refuse "runtime": "couchmix-moonlight"
+     - Untrusted .cmx, Manifest(obj), run.read_manifest(), run.unpack(), and
+       validate.validate() refuse "runtime": "couchmix-moonlight"
        by default (Refused("runtime_unsupported")).
      - Accepted ONLY when allow_internal_runtime=True is explicitly passed.
      - COUCHMIX_LIVE_STREAM is refused in cart manifest env.
@@ -74,7 +74,6 @@ class MoonlightManifestSecurityTests(unittest.TestCase):
     def test_runtime_spec_registered_as_console_only(self):
         self.assertIn("couchmix-moonlight", manifest.RUNTIME_ADAPTERS)
         self.assertIn("couchmix-moonlight", manifest.INTERNAL_RUNTIMES)
-        self.assertNotIn("couchmix-moonlight", manifest.CART_RUNTIMES)
         spec = manifest.RUNTIME_ADAPTERS["couchmix-moonlight"]
         self.assertEqual(spec["binary"], "couchmix-moonlight")
         self.assertEqual(spec["max_payload_bytes"], 16 * 1024)
@@ -85,7 +84,7 @@ class MoonlightManifestSecurityTests(unittest.TestCase):
         self.assertEqual(spec["adapters"]["moonlight"]["label"], "Stream")
         self.assertEqual(manifest.adapter_label("couchmix-moonlight", "moonlight"), "Stream")
 
-    def test_untrusted_manifest_and_check_tree_refuse_couchmix_moonlight_by_default(self):
+    def test_untrusted_manifest_refuses_couchmix_moonlight_by_default(self):
         with self.assertRaises(manifest.Refused) as ctx:
             manifest.Manifest(_moonlight_manifest())
         self.assertEqual(ctx.exception.reason, "runtime_unsupported")
@@ -96,10 +95,6 @@ class MoonlightManifestSecurityTests(unittest.TestCase):
                 json.dump(_moonlight_manifest(), f)
             with open(os.path.join(tmp, "payload", "stream.json"), "w") as f:
                 json.dump({"host_uuid": "host-1", "app_id": 881448767}, f)
-
-            with self.assertRaises(manifest.Refused) as ctx:
-                manifest.check_tree(tmp, check_program=False)
-            self.assertEqual(ctx.exception.reason, "runtime_unsupported")
 
             with self.assertRaises(manifest.Refused) as ctx:
                 run.read_manifest(tmp)
@@ -125,7 +120,6 @@ class MoonlightManifestSecurityTests(unittest.TestCase):
         m = manifest.Manifest(_moonlight_manifest(), allow_internal_runtime=True)
         self.assertEqual(m.runtime, "couchmix-moonlight")
         self.assertTrue(m.is_builtin_runtime)
-        self.assertTrue(m.is_internal_runtime)
         self.assertEqual(m.adapter, "moonlight")
         self.assertEqual(m.payload, "payload/stream.json")
         self.assertEqual(m.save_max, 0)
@@ -149,12 +143,10 @@ class MoonlightManifestSecurityTests(unittest.TestCase):
                 json.dump(_moonlight_manifest(), f)
             with open(os.path.join(tree, "payload", "stream.json"), "w") as f:
                 json.dump({"host_uuid": "host-1", "app_id": 881448767}, f)
-            checked = manifest.check_tree(tree, allow_internal_runtime=True, runtimes_dir=rt_dir)
-            self.assertEqual(checked.runtime, "couchmix-moonlight")
+            jail.check_program(tree, m, runtimes_dir=rt_dir)
 
     def test_live_stream_env_forbidden_in_cart_manifests(self):
         self.assertFalse(manifest.env_key_allowed("COUCHMIX_LIVE_STREAM"))
-        self.assertIn("COUCHMIX_LIVE_STREAM", manifest.ENV_KEYS)
         with self.assertRaises(manifest.Refused) as ctx:
             manifest.Manifest({
                 "couchmix": 1,
@@ -302,8 +294,6 @@ class MoonlightJailWallsTests(unittest.TestCase):
             native_scale=False, video_decoders=[],
         )
         self.assertEqual(j1080.env()["COUCHMIX_HIDE_SCALE"], "1")
-        self.assertEqual(j1080.lan_stream_https_port, 48984)
-        self.assertEqual(j1080.lan_stream_http_port, 48989)
         self.assertFalse(j1080.has_writable_save)
         self.assertNotIn(f"--bind {self.save} /save", " ".join(j1080.argv(10, 11, 12, 13)))
 
@@ -417,12 +407,6 @@ class LanStreamNetworkPolicyTests(unittest.TestCase):
                 network_linux.lan_stream_ports(**bad_kwargs)
 
     def test_lan_stream_session_validation(self):
-        s = network.LanStreamNetwork(12345, "192.168.1.50", https_port=48984, http_port=48989)
-        self.assertEqual(s.mode, "lan_stream")
-        self.assertEqual(s.host, "192.168.1.50")
-        self.assertEqual(s.https_port, 48984)
-        self.assertEqual(s.http_port, 48989)
-
         s2 = network.NetworkSession(
             12345, mode="lan_stream", lan_stream_host="10.0.1.9",
             lan_stream_https_port=48984, lan_stream_http_port=48989,
@@ -433,11 +417,12 @@ class LanStreamNetworkPolicyTests(unittest.TestCase):
         self.assertEqual(s2.lan_stream_http_port, 48989)
 
         with self.assertRaises(network_linux.NetworkError):
-            network.LanStreamNetwork(12345, "127.0.0.1")
+            network.NetworkSession(12345, mode="lan_stream", lan_stream_host="127.0.0.1")
         with self.assertRaises(network_linux.NetworkError):
-            network.LanStreamNetwork(12345, "10.0.2.2")
+            network.NetworkSession(12345, mode="lan_stream", lan_stream_host="10.0.2.2")
         with self.assertRaises(network_linux.NetworkError):
-            network.LanStreamNetwork(12345, "192.168.1.50", http_port=65530)
+            network.NetworkSession(12345, mode="lan_stream", lan_stream_host="192.168.1.50",
+                                   lan_stream_http_port=65530)
         with self.assertRaises(ValueError):
             network.NetworkSession(12345, [{"host": "example.com", "port": 443, "proto": "tcp"}],
                                    mode="lan_stream", lan_stream_host="192.168.1.50")
@@ -514,7 +499,7 @@ class MoonlightCWrapperAndShimTests(unittest.TestCase):
                     "  k: os.environ.get(k) for k in (\n"
                     "    'QT_QPA_PLATFORM', 'SDL_VIDEODRIVER', 'SDL_JOYSTICK_HIDAPI',\n"
                     "    'SDL_JOYSTICK_DISABLE_UDEV', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',\n"
-                    "    'COUCHMIX_MOONLIGHT_CREDS_DIR', 'LD_PRELOAD', 'HOME'\n"
+                    "    'LD_PRELOAD', 'HOME'\n"
                     "  )}}))\n"
                 )
             os.chmod(fake_ml, 0o755)
@@ -584,7 +569,6 @@ class MoonlightCWrapperAndShimTests(unittest.TestCase):
             self.assertEqual(out["env"]["SDL_JOYSTICK_DISABLE_UDEV"], "1")
             self.assertEqual(out["env"]["XDG_CONFIG_HOME"], os.path.join(stage_tmp, "moonlight-config"))
             self.assertEqual(out["env"]["XDG_DATA_HOME"], os.path.join(stage_tmp, "moonlight-data"))
-            self.assertEqual(out["env"]["COUCHMIX_MOONLIGHT_CREDS_DIR"], creds_dir)
             self.assertEqual(out["env"]["LD_PRELOAD"], shim_so)
             self.assertEqual(out["conf_text"], sample_conf)
             self.assertEqual(out["conf_mode"], 0o600)

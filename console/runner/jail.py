@@ -67,7 +67,6 @@ SHIM_PLACES = (
 # Where console-owned built-in runtime adapters live, first found wins.
 RUNTIMES_PLACES = (
     "/usr/lib/couchmix/runtimes",
-    os.path.expanduser("~/couchmix/runtimes"),
     os.path.join(HERE, "runtimes"),
 )
 
@@ -439,7 +438,7 @@ class Jail:
             getattr(man, "is_builtin_runtime", False)
             and not self.is_moonlight
         )
-        if network_mode not in (None, "public-internet", "lan_stream"):
+        if network_mode not in (None, "lan_stream"):
             raise ValueError(f"unsupported network_mode: {network_mode!r}")
         if network_mode == "lan_stream":
             if not self.is_moonlight:
@@ -452,7 +451,7 @@ class Jail:
             http_port = (network_linux.DEFAULT_LAN_STREAM_HTTP_PORT
                          if lan_stream_http_port is None else lan_stream_http_port)
             try:
-                lan_stream_host = network_linux.validate_lan_stream_host(lan_stream_host)
+                network_linux.validate_lan_stream_host(lan_stream_host)
                 network_linux.lan_stream_ports(https_port=https_port, http_port=http_port)
             except network_linux.NetworkError as e:
                 raise ValueError(str(e)) from e
@@ -468,18 +467,9 @@ class Jail:
                     raise manifest.Refused("runtime_unsupported",
                                            f"runtime {man.runtime} may not set lan_stream ports")
                 raise ValueError("lan_stream ports require network_mode='lan_stream'")
-            if network_mode == "public-internet":
-                if self.is_moonlight:
-                    raise manifest.Refused("runtime_unsupported",
-                                           f"{man.runtime} may not use network_mode='public-internet'")
-                if self.is_builtin_offline:
-                    raise manifest.Refused("runtime_unsupported",
-                                           f"runtime {man.runtime} is offline only")
             if self.is_builtin_offline or self.is_moonlight:
                 # Offline built-in runtimes can never enable networking.
                 network = False
-            https_port = None
-            http_port = None
         if moonlight_launch is not None and not self.is_moonlight:
             raise manifest.Refused("runtime_unsupported",
                                    f"runtime {man.runtime} may not mount moonlight_launch")
@@ -493,9 +483,6 @@ class Jail:
             raise manifest.Refused("runtime_unsupported",
                                    f"runtime {man.runtime} may not mount hardware video decoder devices")
         self.network_mode = network_mode if network else None
-        self.lan_stream_host = lan_stream_host
-        self.lan_stream_https_port = https_port
-        self.lan_stream_http_port = http_port
         self.moonlight_launch = os.path.abspath(moonlight_launch) if moonlight_launch else None
         self.moonlight_creds_dir = os.path.abspath(moonlight_creds_dir) if moonlight_creds_dir else None
         self.ra_ram_dir = os.path.abspath(ra_ram_dir) if ra_ram_dir else None

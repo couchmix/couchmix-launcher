@@ -50,22 +50,12 @@ class TestWave12Manifest(unittest.TestCase):
     def test_libretro_genesis_and_arcade_specs_and_manifests(self):
         rt, ad_gen = mf.adapter_spec("couchmix-libretro", "libretro-genesis")
         self.assertIsNotNone(rt)
-        self.assertEqual(ad_gen["core"], "blastem_libretro.so")
-        self.assertEqual(ad_gen["fallback_cores"], ("clownmdemu_libretro.so",))
         self.assertEqual(ad_gen["extensions"], (".md", ".gen", ".bin", ".smd"))
         self.assertEqual(mf.adapter_label("couchmix-libretro", "libretro-genesis"), "Genesis")
 
         _, ad_arc = mf.adapter_spec("couchmix-libretro", "libretro-arcade")
-        self.assertEqual(ad_arc["core"], "mame_libretro.so")
-        self.assertEqual(ad_arc["fallback_cores"], ())
         self.assertEqual(ad_arc["extensions"], (".zip", ".fba"))
         self.assertEqual(mf.adapter_label("couchmix-libretro", "libretro-arcade"), "Arcade")
-
-        # Verify no non-commercial cores remain in manifest adapter definitions.
-        for ad_name, ad_spec in mf.RUNTIME_ADAPTERS["couchmix-libretro"]["adapters"].items():
-            cores = (ad_spec["core"], *ad_spec.get("fallback_cores", ()))
-            for bad in ("genesis_plus_gx_libretro.so", "picodrive_libretro.so", "fbneo_libretro.so"):
-                self.assertNotIn(bad, cores, ad_name)
 
         for ext in (".md", ".gen", ".bin", ".smd", ".MD"):
             m = mf.Manifest(_make_manifest("couchmix-libretro", "libretro-genesis", f"payload/sonic{ext}"))
@@ -172,7 +162,6 @@ class TestWave12Manifest(unittest.TestCase):
     def test_portmaster_is_internal_runtime_and_host_exec(self):
         self.assertIn("couchmix-portmaster", mf.ALL_RUNTIMES)
         self.assertIn("couchmix-portmaster", mf.INTERNAL_RUNTIMES)
-        self.assertNotIn("couchmix-portmaster", mf.CART_RUNTIMES)
         rt = mf.RUNTIME_ADAPTERS["couchmix-portmaster"]
         self.assertTrue(rt.get("console_only"))
         self.assertEqual(rt["max_payload_bytes"], 2048 * mf.MiB)

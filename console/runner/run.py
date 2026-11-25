@@ -92,7 +92,7 @@ def _check_central_directory(cmx, archive_size, *, max_entries, max_directory_by
                 raise manifest.Refused("too_large", f"the cartridge has more than {max_entries} files")
 
 
-def read_manifest(root, *, allow_internal_runtime=False):
+def read_manifest(root):
     """Read and parse root/manifest.json with MANIFEST_MAX enforced before full read."""
     mpath = os.path.join(root, "manifest.json")
     try:
@@ -111,7 +111,7 @@ def read_manifest(root, *, allow_internal_runtime=False):
     finally:
         if fd >= 0:
             os.close(fd)
-    return manifest.Manifest(manifest.loads(raw), allow_internal_runtime=allow_internal_runtime)
+    return manifest.Manifest(manifest.loads(raw))
 
 
 def check_bundled_libs(root, man):
@@ -429,7 +429,8 @@ def main(argv=None):
 
 def exit_like(rc):
     """End the way the game did: with its exit code, or killed by its signal,
-    so the supervisor sees a crash or a kill as the game's own."""
+    so whatever ran couchmix-run (a shell, a test, a tool) sees a crash or a
+    kill as the game's own."""
     sig, code = jail.exit_reason(rc)
     if sig:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

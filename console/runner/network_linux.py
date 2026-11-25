@@ -58,8 +58,6 @@ FORBIDDEN4 = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
 # remains completely unchanged.
 DEFAULT_LAN_STREAM_HTTPS_PORT = 47984
 DEFAULT_LAN_STREAM_HTTP_PORT = 47989
-LAN_STREAM_TCP_PORTS = (47984, 47989, 48010)
-LAN_STREAM_UDP_PORTS = (47998, 47999, 48000, 48010)
 LAN_STREAM_FORBIDDEN4 = (
     "0.0.0.0/8",
     "127.0.0.0/8",
@@ -530,9 +528,9 @@ def _replace_rules(values, published_at=None, now=None):
     return "\n".join(commands) + "\n"
 
 
-def _lan_stream_rules(host, generation, *,
-                      https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
-                      http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
+def lan_stream_rules(host, generation, *,
+                     https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
+                     http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
     """Strict default-drop nftables ruleset for couchmix-moonlight lan_stream.
 
     Allows ONLY established/related return traffic + outbound TCP to <host> on
@@ -573,9 +571,6 @@ add rule inet {TABLE} output ct mark 0 ct state new ct direction original ip dad
 """
 
 
-lan_stream_rules = _lan_stream_rules
-
-
 class LanStreamBackend:
     """Dedicated pasta + nftables backend pinned to one paired Sunshine IP.
 
@@ -592,7 +587,7 @@ class LanStreamBackend:
             raise ValueError("invalid network generation")
         self.target_pid = target_pid
         self.host = validate_lan_stream_host(host)
-        self.tcp_ports, self.udp_ports = lan_stream_ports(https_port=https_port, http_port=http_port)
+        lan_stream_ports(https_port=https_port, http_port=http_port)
         self.https_port = https_port
         self.http_port = http_port
         self.namespace_ids = namespace_ids
@@ -915,7 +910,7 @@ def _lan_helper(control_fd, ownerfd, netfd, pidfd, generation, host,
         os.close(ownerfd)
         os.close(netfd)
         nft = _Nft()
-        nft.run(_lan_stream_rules(target, generation, https_port=https_port, http_port=http_port))
+        nft.run(lan_stream_rules(target, generation, https_port=https_port, http_port=http_port))
         configured = True
         _configure_sysctls()
         _restrict_helper()

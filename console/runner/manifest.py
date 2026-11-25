@@ -15,7 +15,6 @@ a dev cart is copied by hand. Standard library only.
 
 import json
 import os
-import stat
 import struct
 
 from runner import network_policy
@@ -35,7 +34,9 @@ MANIFEST_MAX = 64 * 1024
 # Console-owned built-in runtime adapters (docs/MILESTONE_022.md).
 # An untrusted cartridge declaring one of these runtimes can only supply
 # data under payload/ — never native executables, host paths, custom flags,
-# custom environment variables, or outbound network endpoints.
+# custom environment variables, or outbound network endpoints. Each
+# libretro adapter's cores are chosen by couchmix-libretro itself (the
+# ADAPTERS table in runtimes/couchmix_libretro.c).
 WEB_KEYMAP_PRESETS = frozenset(("none", "arrows-zx", "arrows-space", "wasd-space", "wasd-jk"))
 
 RUNTIME_ADAPTERS = {
@@ -43,85 +44,58 @@ RUNTIME_ADAPTERS = {
         "binary": "couchmix-libretro",
         "adapters": {
             "libretro-gb": {
-                "core": "sameboy_libretro.so",
-                "fallback_cores": ("gambatte_libretro.so", "mgba_libretro.so"),
                 "extensions": (".gb",),
                 "label": "GB",
             },
             "libretro-gbc": {
-                "core": "sameboy_libretro.so",
-                "fallback_cores": ("gambatte_libretro.so", "mgba_libretro.so"),
                 "extensions": (".gbc",),
                 "label": "GBC",
             },
             "libretro-gba": {
-                "core": "mgba_libretro.so",
-                "fallback_cores": (),
                 "extensions": (".gba",),
                 "label": "GBA",
             },
             "libretro-nes": {
-                "core": "nestopia_libretro.so",
-                "fallback_cores": (),
                 "extensions": (".nes",),
                 "label": "NES",
             },
             "libretro-snes": {
-                "core": "bsnes_mercury_performance_libretro.so",
-                "fallback_cores": ("bsnes_mercury_balanced_libretro.so",),
                 "extensions": (".sfc", ".smc"),
                 "label": "SNES",
             },
             "libretro-genesis": {
-                "core": "blastem_libretro.so",
-                "fallback_cores": ("clownmdemu_libretro.so",),
                 "extensions": (".md", ".gen", ".bin", ".smd"),
                 "label": "Genesis",
             },
             "libretro-arcade": {
-                "core": "mame_libretro.so",
-                "fallback_cores": (),
                 "extensions": (".zip", ".fba"),
                 "label": "Arcade",
             },
             "libretro-ps1": {
-                "core": "pcsx_rearmed_libretro.so",
-                "fallback_cores": ("swanstation_libretro.so",),
                 "extensions": (".chd", ".cue", ".pbp", ".m3u", ".iso"),
                 "label": "PS1",
-                "hw_render": True,
                 "max_payload_bytes": 2048 * MiB,
                 "default_save_bytes": 32 * MiB,
             },
             "libretro-n64": {
-                "core": "mupen64plus_next_libretro.so",
-                "fallback_cores": ("parallel_n64_libretro.so",),
                 "extensions": (".z64", ".n64", ".v64"),
                 "label": "N64",
-                "hw_render": True,
                 "max_payload_bytes": 256 * MiB,
                 "default_save_bytes": 32 * MiB,
             },
             "libretro-dreamcast": {
-                "core": "flycast_libretro.so",
-                "fallback_cores": (),
                 "extensions": (".chd", ".cdi", ".gdi", ".cue", ".m3u"),
                 "label": "Dreamcast",
-                "hw_render": True,
                 "max_payload_bytes": 2048 * MiB,
                 "default_save_bytes": 64 * MiB,
             },
             "libretro-scummvm": {
-                "core": "scummvm_libretro.so",
-                "fallback_cores": (),
                 "extensions": (".scummvm",),
                 "label": "ScummVM",
                 "max_payload_bytes": 4096 * MiB,
                 "default_save_bytes": 64 * MiB,
             },
             "libretro-dosbox": {
-                "core": "dosbox_pure_libretro.so",
-                "fallback_cores": (),
                 "extensions": (".dosz", ".zip", ".conf"),
                 "label": "DOS",
                 "max_payload_bytes": 2048 * MiB,
@@ -225,7 +199,6 @@ INTERNAL_RUNTIMES = frozenset((
     "couchmix-portmaster",
 ))
 ALL_RUNTIMES = frozenset((RUNTIME, *RUNTIME_ADAPTERS.keys()))
-CART_RUNTIMES = frozenset(r for r in ALL_RUNTIMES if r not in INTERNAL_RUNTIMES)
 
 
 def adapter_spec(runtime, adapter):
@@ -294,7 +267,6 @@ ENV_PREFIXES = ("LD_", "COUCHMIX_", "XDG_", "WAYLAND_", "PULSE_", "PIPEWIRE_", "
                 "MESA_DISK_CACHE_", "MESA_GLSL_CACHE_")
 ENV_KEYS = frozenset((
     "HOME", "PATH", "USER", "LOGNAME", "SHELL", "DISPLAY", "TMPDIR",
-    "COUCHMIX_LIVE_STREAM",
     "SDL_VIDEODRIVER", "SDL_VIDEO_WAYLAND_WMCLASS", "SDL_VIDEO_X11_WMCLASS", "SDL_APP_ID",
     "SDL_APP_NAME", "SDL_AUDIO_DEVICE_APP_NAME", "SDL_JOYSTICK_HIDAPI",
     "SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS",
@@ -387,28 +359,23 @@ class Manifest:
                           f"runtime {runtime[:64]} is reserved for console-managed runtimes")
         self.runtime = runtime
         self.is_builtin_runtime = runtime in RUNTIME_ADAPTERS
-        self.network_mode = "offline"
-        self.hw_render = False
-        self.is_internal_runtime = runtime in INTERNAL_RUNTIMES
         self.adapter = None
         self.payload = None
         self.keymap = None
 
         if self.is_builtin_runtime:
             rt_spec = RUNTIME_ADAPTERS[runtime]
-            self.network_mode = rt_spec.get("network_mode", "offline")
             if "exec" in obj:
                 raise Refused("bad_exec", f"built-in runtime {runtime} may not specify \"exec\"")
             if "env" in obj and obj["env"] != {}:
                 raise Refused("bad_env", f"built-in runtime {runtime} may not set \"env\"")
-            if self.endpoints and self.network_mode == "offline":
+            if self.endpoints:
                 raise Refused("manifest_damaged", f"built-in runtime {runtime} cartridges are offline only")
             adapter = obj.get("adapter")
             if not isinstance(adapter, str) or adapter not in rt_spec["adapters"]:
                 raise Refused("runtime_unsupported",
                               f"adapter {str(adapter)[:64]!r} isn't supported by runtime {runtime}")
             ad_spec = rt_spec["adapters"][adapter]
-            self.hw_render = bool(ad_spec.get("hw_render", False))
             payload = obj.get("payload")
             if not isinstance(payload, str) or not path_inside(payload) or not payload.startswith("payload/"):
                 raise Refused("bad_exec", f"\"payload\" {str(payload)[:200]!r} must be a path under payload/")
@@ -472,9 +439,6 @@ class Manifest:
             raise Refused("save_too_large",
                           f"wants {mb / MiB:.0f} MiB of saves; this console allows {SAVE_CAP // MiB} MiB")
         self.save_max = int(mb)
-
-        players = obj.get("players", 1)
-        self.players = int(players) if _whole(players) and 1 <= players <= 8 else 1
 
         # A 4K TV is a 1920x1080 screen to a game: the shim hides its
         # scale (COUCHMIX_HIDE_SCALE, jail.py). With this, nothing is
@@ -608,34 +572,3 @@ def check_interp(info, what="the program"):
     if info["interp"] != INTERP:
         raise Refused("bad_elf", f"{what} asks for the loader {info['interp'][:100]}; this console's is {INTERP}")
 
-
-def check_tree(root, *, allow_internal_runtime=False, runtimes_dir=None, check_program=True):
-    """Validate an unpacked cart tree's manifest.json (and optionally its
-    program/payload). Internal console-only runtimes such as couchmix-moonlight
-    are refused unless allow_internal_runtime=True is passed explicitly."""
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        tfd = os.open(root, flags | getattr(os, "O_DIRECTORY", 0))
-    except OSError as e:
-        raise Refused("bad_tree", f"can't open cart directory ({e.strerror})") from None
-    try:
-        try:
-            mfd = os.open("manifest.json", flags, dir_fd=tfd)
-        except OSError as e:
-            raise Refused("manifest_damaged", f"can't read manifest.json ({e.strerror})") from None
-    finally:
-        os.close(tfd)
-    try:
-        st = os.fstat(mfd)
-        if not stat.S_ISREG(st.st_mode):
-            raise Refused("manifest_damaged", "manifest.json isn't a regular file")
-        if st.st_size > MANIFEST_MAX:
-            raise Refused("manifest_damaged", f"manifest.json is over {MANIFEST_MAX >> 10} KiB")
-        raw = os.pread(mfd, MANIFEST_MAX + 1, 0)
-    finally:
-        os.close(mfd)
-    man = Manifest(loads(raw), allow_internal_runtime=allow_internal_runtime)
-    if check_program:
-        from runner import jail
-        jail.check_program(root, man, runtimes_dir=runtimes_dir)
-    return man

@@ -88,8 +88,8 @@ class Manifest(unittest.TestCase):
 
     def test_defaults(self):
         m = self.ok()
-        self.assertEqual((m.exec, m.env, m.runtime, m.save_max, m.players),
-                         (["bin/game"], {}, "couchmix-1", 64 << 20, 1))
+        self.assertEqual((m.exec, m.env, m.runtime, m.save_max),
+                         (["bin/game"], {}, "couchmix-1", 64 << 20))
 
     def test_format(self):
         self.refused("manifest_damaged", {"exec": ["bin/game"]})

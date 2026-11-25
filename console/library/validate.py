@@ -124,7 +124,6 @@ INTERP = mf.INTERP
 # A name the kernel takes: each part at most 255 bytes, the whole under PATH_MAX.
 NAME_PART_MAX = 255
 NAME_MAX = 4000
-MAX_ENDPOINTS = network_policy.MAX_ENDPOINTS
 COVER_MAX = 8 * MiB
 _IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
 ZIP_MAGIC = b"PK\x03\x04"
@@ -180,7 +179,7 @@ def page_meta(obj, url):
     if whole and 1 <= players <= 8:
         players = int(players)
     else:
-        # The runner (runner/manifest.py) takes anything else as 1.
+        # The console takes anything else as 1.
         notes.append(f"players is {players!r:.40} in the manifest; the console treats it as 1")
         players = None
     return {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
@@ -194,10 +193,6 @@ def page_meta(obj, url):
 # (runner/manifest.py). The store judges these again at every start, so a
 # console that gains a runtime takes its carts.
 RUNTIME_REASONS = ("format_unsupported", "runtime_unsupported")
-_INTERNAL_ONLY_RUNTIMES = frozenset((
-    "couchmix-moonlight",
-    "couchmix-portmaster",
-))
 _INTERNAL_RUNTIME_SOURCE_KIND = {
     "couchmix-moonlight": "moonlight",
     "couchmix-portmaster": "portmaster",
@@ -208,8 +203,7 @@ def _check_untrusted_runtime(obj):
     if not isinstance(obj, dict):
         return
     rt = obj.get("runtime")
-    internal = getattr(mf, "INTERNAL_RUNTIMES", _INTERNAL_ONLY_RUNTIMES)
-    if isinstance(rt, str) and (rt in internal or rt in _INTERNAL_ONLY_RUNTIMES):
+    if isinstance(rt, str) and rt in mf.INTERNAL_RUNTIMES:
         raise Refused("runtime_unsupported",
                       f"{rt} is a console-only internal runtime and cannot be used by untrusted cartridges")
 
@@ -224,8 +218,7 @@ def runtime_refusal(obj, *, allow_internal_runtime=False, source_kind=None):
     if not isinstance(obj, dict):
         return None
     rt = obj.get("runtime")
-    internal = getattr(mf, "INTERNAL_RUNTIMES", _INTERNAL_ONLY_RUNTIMES) | _INTERNAL_ONLY_RUNTIMES
-    is_internal = isinstance(rt, str) and rt in internal
+    is_internal = isinstance(rt, str) and rt in mf.INTERNAL_RUNTIMES
     if source_kind is not None:
         if is_internal:
             expected_kind = _INTERNAL_RUNTIME_SOURCE_KIND.get(rt)
@@ -245,16 +238,10 @@ def runtime_refusal(obj, *, allow_internal_runtime=False, source_kind=None):
     try:
         if not allow_internal:
             _check_untrusted_runtime(obj)
-        m = mf.Manifest(obj, allow_internal_runtime=allow_internal)
+        mf.Manifest(obj, allow_internal_runtime=allow_internal)
     except Refused as r:
         if r.reason in RUNTIME_REASONS:
             return r.reason, r.detail
-    else:
-        if m.is_builtin_runtime and m.network_mode != "offline" and not allow_internal:
-            return (
-                "runtime_unsupported",
-                f"streaming runtime {m.runtime} cannot be installed from an untrusted cartridge archive",
-            )
     return None
 
 
@@ -603,11 +590,6 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         meta["network_policy_hash"] = m.network_policy_hash
 
         if m.is_builtin_runtime:
-            if m.network_mode != "offline":
-                raise Refused(
-                    "runtime_unsupported",
-                    f"streaming runtime {m.runtime} cannot be installed from an untrusted cartridge archive",
-                )
             max_payload = mf.max_payload_bytes(m.runtime, m.adapter)
             payload = m.payload
             cover_rel = obj.get("cover") if isinstance(obj.get("cover"), str) and mf.path_inside(obj.get("cover")) else None
@@ -806,11 +788,6 @@ def extract(path, dest, progress=None, metrics=None):
             raw_man = _read_manifest(z, files, CAPS)
             _check_untrusted_runtime(raw_man)
             man = mf.Manifest(raw_man)
-            if man.is_builtin_runtime and man.network_mode != "offline":
-                raise Refused(
-                    "runtime_unsupported",
-                    f"streaming runtime {man.runtime} cannot be installed from an untrusted cartridge archive",
-                )
             exe = None if man.is_builtin_runtime else man.exec[0]
             total = sum(i.file_size for i in files.values())
             os.mkdir(dest, 0o755)

@@ -290,82 +290,62 @@ size_t retro_get_memory_size(unsigned id) {
 
 
 class TestWave34Manifest(unittest.TestCase):
-    def test_libretro_wave3_adapters_specs_caps_hw_render_and_labels(self):
+    def test_libretro_wave3_adapters_specs_caps_and_labels(self):
         expected = [
             (
                 "libretro-ps1",
-                "pcsx_rearmed_libretro.so",
-                ("swanstation_libretro.so",),
                 (".chd", ".cue", ".pbp", ".m3u", ".iso"),
                 "PS1",
-                True,
                 2048 * mf.MiB,
                 32 * mf.MiB,
                 "payload/crash.chd",
             ),
             (
                 "libretro-n64",
-                "mupen64plus_next_libretro.so",
-                ("parallel_n64_libretro.so",),
                 (".z64", ".n64", ".v64"),
                 "N64",
-                True,
                 256 * mf.MiB,
                 32 * mf.MiB,
                 "payload/mario64.z64",
             ),
             (
                 "libretro-dreamcast",
-                "flycast_libretro.so",
-                (),
                 (".chd", ".cdi", ".gdi", ".cue", ".m3u"),
                 "Dreamcast",
-                True,
                 2048 * mf.MiB,
                 64 * mf.MiB,
                 "payload/crazytaxi.gdi",
             ),
             (
                 "libretro-scummvm",
-                "scummvm_libretro.so",
-                (),
                 (".scummvm",),
                 "ScummVM",
-                False,
                 4096 * mf.MiB,
                 64 * mf.MiB,
                 "payload/sky.scummvm",
             ),
             (
                 "libretro-dosbox",
-                "dosbox_pure_libretro.so",
-                (),
                 (".dosz", ".zip", ".conf"),
                 "DOS",
-                False,
                 2048 * mf.MiB,
                 64 * mf.MiB,
                 "payload/tyrian.dosz",
             ),
         ]
-        for adapter, core, fallback, exts, label, hw_render, max_p, def_s, sample in expected:
+        for adapter, exts, label, max_p, def_s, sample in expected:
             with self.subTest(adapter=adapter):
                 rt, ad = mf.adapter_spec("couchmix-libretro", adapter)
                 self.assertIsNotNone(rt)
                 self.assertIsNotNone(ad)
-                self.assertEqual(ad["core"], core)
-                self.assertEqual(ad["fallback_cores"], fallback)
                 self.assertEqual(ad["extensions"], exts)
                 self.assertEqual(ad["label"], label)
-                self.assertEqual(bool(ad.get("hw_render", False)), hw_render)
                 self.assertEqual(ad["max_payload_bytes"], max_p)
                 self.assertEqual(mf.max_payload_bytes("couchmix-libretro", adapter), max_p)
                 self.assertEqual(mf.adapter_label("couchmix-libretro", adapter), label)
 
                 m = mf.Manifest(_make_manifest("couchmix-libretro", adapter, sample))
                 self.assertTrue(m.is_builtin_runtime)
-                self.assertEqual(m.network_mode, "offline")
-                self.assertEqual(m.hw_render, hw_render)
                 self.assertEqual(m.save_max, def_s)
                 self.assertEqual(
                     m.host_exec("/usr/lib/couchmix/runtimes"),
@@ -386,8 +366,6 @@ class TestWave34Manifest(unittest.TestCase):
         self.assertEqual(mf.max_payload_bytes("couchmix-libretro", "libretro-nes"), 128 * mf.MiB)
         m_nes = mf.Manifest(_make_manifest("couchmix-libretro", "libretro-nes", "payload/game.nes"))
         self.assertEqual(m_nes.save_max, 16 * mf.MiB)
-        self.assertFalse(m_nes.hw_render)
-        self.assertEqual(m_nes.network_mode, "offline")
 
 
 class TestWave34JailAndFirewall(unittest.TestCase):
@@ -470,8 +448,9 @@ class TestWave34JailAndFirewall(unittest.TestCase):
         self.assertNotIn("/etc/resolv.conf", argv_ps1)
         self.assertNotIn("/etc/ssl/certs", argv_ps1)
         with self.assertRaises(mf.Refused):
-            jail.Jail(root_ps1, self.save_dir, man_ps1, network=True, network_mode="public-internet",
-                      input_dir="", dri=[], shim=self.shim_path, runtimes_dir=self.runtimes_dir)
+            jail.Jail(root_ps1, self.save_dir, man_ps1, network=True, network_mode="lan_stream",
+                      lan_stream_host="192.168.1.50", input_dir="", dri=[], shim=self.shim_path,
+                      runtimes_dir=self.runtimes_dir)
 
 
 class TestWave34CompiledRuntimes(unittest.TestCase):

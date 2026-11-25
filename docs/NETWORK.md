@@ -299,15 +299,17 @@ denials and bandwidth shaping are not implemented.
 ## Moonlight PC streaming (`lan_stream`)
 
 Console-owned Moonlight PC streaming ([MILESTONE_023.md](MILESTONE_023.md))
-runs `moonlight-qt` inside bubblewrap `--unshare-net` using `LanStreamNetwork`
-and `LanStreamBackend` (`python3 -m runner.network --lan-worker` and
+runs `moonlight-qt` inside bubblewrap `--unshare-net` using
+`NetworkSession(mode="lan_stream")` and `LanStreamBackend`
+(`python3 -m runner.network --lan-worker` and
 `python3 -m runner.network_linux --lan-helper`), rather than `--share-net` or
 the cartridge DNS/endpoint worker:
 
-- **Moonlight-only eligibility:** `manifest.py` rejects `lan_stream` in `.cmx`
-  manifests, and `jail.py` / `store.py` reserve `mode="lan_stream"` exclusively
-  for `couchmix-moonlight` (`source.kind == "moonlight"`). Every other built-in
-  runtime adapter remains offline.
+- **Moonlight-only eligibility:** `manifest.py` refuses the console-only
+  `couchmix-moonlight` runtime in `.cmx` manifests, and `jail.py` / `store.py`
+  reserve `mode="lan_stream"` exclusively for `couchmix-moonlight`
+  (`source.kind == "moonlight"`). Every other built-in runtime adapter remains
+  offline.
 - **Single-host IPv4 validation:** `validate_lan_stream_host` accepts only a
   single canonical unicast IPv4 literal for the paired Sunshine PC and rejects
   loopback (`127.0.0.0/8`), `0.0.0.0/8`, link-local (`169.254.0.0/16`),

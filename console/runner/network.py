@@ -36,7 +36,6 @@ from runner.network_linux import (  # noqa: E402
     validate_lan_stream_host,
 )
 
-DNS_ADDRESS = "127.0.0.53"
 MAX_TTL = 60
 MAX_ADDRESSES = 64
 MAX_DNS_CLIENTS = 16
@@ -286,9 +285,6 @@ class NetworkSession:
             worker_flag = "--lan-worker" if self.mode == "lan_stream" else "--worker"
             command = [sys.executable, os.path.abspath(__file__), worker_flag,
                        str(child.fileno()), str(os.getpid())]
-            if self.mode == "lan_stream":
-                command += ["--lan-https-port", str(self.lan_stream_https_port),
-                            "--lan-http-port", str(self.lan_stream_http_port)]
             if self.unit:
                 command = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={self.unit}",
                            "-pMemoryMax=128M", "-pMemorySwapMax=0", "-pTasksMax=16",
@@ -423,8 +419,6 @@ class NetworkSession:
                     raise RuntimeError("network worker exited before confirming teardown")
             self._reaped = True
 
-    revoke = close
-
 
 class _Worker:
     def __init__(self, channel, config):
@@ -489,7 +483,7 @@ class _Worker:
         return True
 
     def _finish_resolution(self, host, success=True):
-        proc, deadline, output = self.resolving.pop(host)
+        proc, _, output = self.resolving.pop(host)
         self.selector.unregister(proc.stdout)
         proc.stdout.close()
         if proc.poll() is None:
@@ -718,36 +712,6 @@ class _Worker:
                 self.route_monitor.close()
 
 
-class LanStreamNetwork(NetworkSession):
-    """Dedicated disposable LAN stream worker for couchmix-moonlight only.
-
-    Pins the jail's network namespace to one paired Sunshine host IPv4 address
-    on Sunshine's streaming ports with no DNS, no loopback, no gateway, no
-    other LAN hosts, and no public internet.
-    """
-
-    def __init__(self, target_pid, host, *, namespace_ids=None, launch_id=None, scope=False,
-                 https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
-                 http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
-        super().__init__(
-            target_pid,
-            (),
-            namespace_ids=namespace_ids,
-            launch_id=launch_id,
-            scope=scope,
-            mode="lan_stream",
-            lan_stream_host=host,
-            lan_stream_https_port=https_port,
-            lan_stream_http_port=http_port,
-        )
-        self.host = self.lan_stream_host
-        self.https_port = self.lan_stream_https_port
-        self.http_port = self.lan_stream_http_port
-
-
-LanStreamSession = LanStreamNetwork
-
-
 class _LanWorker:
     def __init__(self, channel, config):
         from runner.network_linux import LanStreamBackend
@@ -826,30 +790,6 @@ class _LanWorker:
             self.route_monitor.close()
 
 
-def _parse_lan_worker_ports(args):
-    https_port = None
-    http_port = None
-    i = 0
-    while i < len(args):
-        flag = args[i]
-        if i + 1 >= len(args):
-            return None, None, False
-        if flag == "--lan-https-port":
-            try:
-                https_port = int(args[i + 1])
-            except ValueError:
-                return None, None, False
-        elif flag == "--lan-http-port":
-            try:
-                http_port = int(args[i + 1])
-            except ValueError:
-                return None, None, False
-        else:
-            return None, None, False
-        i += 2
-    return https_port, http_port, True
-
-
 def _main():
     if len(sys.argv) < 4:
         return 2
@@ -858,15 +798,7 @@ def _main():
             return 2
         _resolver(sys.argv[2], int(sys.argv[3]))
         return 0
-    if sys.argv[1] == "--worker":
-        if len(sys.argv) != 4:
-            return 2
-        cli_https_port = cli_http_port = None
-    elif sys.argv[1] == "--lan-worker":
-        cli_https_port, cli_http_port, ok = _parse_lan_worker_ports(sys.argv[4:])
-        if not ok:
-            return 2
-    else:
+    if sys.argv[1] not in ("--worker", "--lan-worker") or len(sys.argv) != 4:
         return 2
     # start() is normally called from a short-lived supervisor launch thread.
     # PR_SET_PDEATHSIG observes that thread's lifetime, not the whole supervisor,
@@ -878,11 +810,6 @@ def _main():
     worker = None
     try:
         config = _receive(channel)
-        if sys.argv[1] == "--lan-worker":
-            if cli_https_port is not None:
-                config.setdefault("https_port", cli_https_port)
-            if cli_http_port is not None:
-                config.setdefault("http_port", cli_http_port)
         worker_cls = _LanWorker if sys.argv[1] == "--lan-worker" else _Worker
         worker = worker_cls(channel, config)
         worker.start()
