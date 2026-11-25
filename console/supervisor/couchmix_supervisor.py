@@ -181,7 +181,7 @@ Events (supervisor -> every client):
                                        the game's pids, once it has started
   {"event": "kill", "cart": ..., "reason": ..., "detail": ..., "sig": ...}
                                        a game was sent a signal to end it
-  {"event": "scope_cleanup_failed", "cart": ..., "unit": ...}
+  {"event": "scope_cleanup_failed", "cart": ..., "unit": ..., "detail": ...}
   {"event": "moonlight_waking", "game_id": ..., "host_uuid": ..., "state": ...}
                                        a Moonlight host's wake: waking,
                                        online, cancelled or timeout
