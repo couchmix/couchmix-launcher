@@ -1,12 +1,16 @@
 /*
  * couchmix-cloud: console adapter for Xbox Cloud Gaming (xCloud) and
- * GeForce NOW hardware WebRTC streams (docs/MILESTONE_024.md).
+ * GeForce NOW WebRTC streams (docs/MILESTONE_024.md).
  *
  * Validates --adapter cloud-xcloud|cloud-gfn and /app/payload/<file>.json
- * component-by-component with O_NOFOLLOW + S_ISREG, parses a bounded 16 KiB
- * JSON descriptor, enforces a strict HTTPS origin allowlist per adapter,
- * sets HOME/XDG_DATA_HOME/XDG_CONFIG_HOME to /save/cloud while preserving
- * LD_PRELOAD, and execv()s an allowlisted kiosk browser binary (no shell).
+ * component-by-component with O_NOFOLLOW + S_ISREG (rejecting '.' and '..'
+ * path segments), parses a bounded 16 KiB JSON descriptor, enforces a strict
+ * HTTPS origin allowlist per adapter, stores browser state strictly under
+ * /run/cloud-profile (never /save, so cloud_sign_out revokes cookies cleanly),
+ * prefers Debian Trixie's real /usr/bin/chromium with full WebRTC + Gamepad
+ * API (--ozone-platform=wayland --kiosk --no-sandbox --disable-dev-shm-usage
+ * --autoplay-policy=no-user-gesture-required --user-data-dir=/run/cloud-profile),
+ * and sets WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 when falling back to cog.
  */
 
 #define _GNU_SOURCE
@@ -24,6 +28,10 @@
 
 #ifndef COUCHMIX_PAYLOAD_ROOT
 #define COUCHMIX_PAYLOAD_ROOT "/app/payload"
+#endif
+
+#ifndef COUCHMIX_CLOUD_PROFILE_DIR
+#define COUCHMIX_CLOUD_PROFILE_DIR "/run/cloud-profile"
 #endif
 
 #define PAYLOAD_PREFIX COUCHMIX_PAYLOAD_ROOT "/"
@@ -46,13 +54,15 @@ static bool has_suffix_ci(const char *s, const char *suf) {
 }
 
 static bool valid_rel_inside(const char *rel) {
-    if (!rel || !*rel || rel[0] == '/' || strlen(rel) >= PATH_MAX - PAYLOAD_PREFIX_LEN) return false;
+    if (!rel || !*rel || rel[0] == '/') return false;
+    size_t rlen = strlen(rel);
+    if (rlen >= PATH_MAX - PAYLOAD_PREFIX_LEN || rel[rlen - 1] == '/') return false;
     if (strchr(rel, '\\') != NULL) return false;
     const char *p = rel;
     while (*p) {
         const char *slash = strchr(p, '/');
         size_t len = slash ? (size_t)(slash - p) : strlen(p);
-        if (len == 0) return false;
+        if (len == 0 || len > 255) return false;
         if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) return false;
         for (size_t i = 0; i < len; i++) {
             unsigned char ch = (unsigned char)p[i];
@@ -66,7 +76,6 @@ static bool valid_rel_inside(const char *rel) {
 
 static bool valid_payload(const char *p) {
     if (!p || strncmp(p, PAYLOAD_PREFIX, PAYLOAD_PREFIX_LEN) != 0) return false;
-    if (strstr(p, "..") != NULL || strchr(p, '\\') != NULL) return false;
     if (!valid_rel_inside(p + PAYLOAD_PREFIX_LEN)) return false;
     return has_suffix_ci(p, ".json");
 }
@@ -336,16 +345,22 @@ static bool valid_cloud_url(const char *adapter, const char *url) {
 }
 
 static const char *find_browser(void) {
+#ifdef COUCHMIX_CLOUD_BROWSER
+    if (access(COUCHMIX_CLOUD_BROWSER, X_OK) == 0) return COUCHMIX_CLOUD_BROWSER;
+    return NULL;
+#else
     static const char *CANDIDATES[] = {
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
         "/usr/lib/couchmix/runtimes/bin/couchmix-cloud-browser",
         "/usr/bin/cog",
-        "/usr/bin/chromium",
         NULL
     };
     for (int i = 0; CANDIDATES[i]; i++) {
         if (access(CANDIDATES[i], X_OK) == 0) return CANDIDATES[i];
     }
     return NULL;
+#endif
 }
 
 int main(int argc, char **argv) {
@@ -428,27 +443,38 @@ int main(int argc, char **argv) {
         return 127;
     }
 
-    setenv("HOME", "/save/cloud", 1);
-    setenv("XDG_DATA_HOME", "/save/cloud", 1);
-    setenv("XDG_CONFIG_HOME", "/save/cloud", 1);
-    setenv("COUCHMIX_CLOUD_ADAPTER", adapter, 1);
-    setenv("COUCHMIX_CLOUD_PRESET", preset, 1);
-    (void)mkdir("/save/cloud", 0755);
+    setenv("HOME", COUCHMIX_CLOUD_PROFILE_DIR, 1);
+    setenv("XDG_DATA_HOME", COUCHMIX_CLOUD_PROFILE_DIR, 1);
+    setenv("XDG_CONFIG_HOME", COUCHMIX_CLOUD_PROFILE_DIR, 1);
+    (void)mkdir(COUCHMIX_CLOUD_PROFILE_DIR, 0700);
 
-    if (strcmp(bin, "/usr/bin/chromium") == 0) {
+    const char *base = strrchr(bin, '/');
+    base = base ? base + 1 : bin;
+
+    if (strstr(base, "chromium") != NULL) {
+        char user_data_arg[PATH_MAX + 32];
+        if (snprintf(user_data_arg, sizeof(user_data_arg),
+                     "--user-data-dir=%s", COUCHMIX_CLOUD_PROFILE_DIR) >= (int)sizeof(user_data_arg)) {
+            return 2;
+        }
         char *exec_argv[] = {
             (char *)bin,
+            "--ozone-platform=wayland",
             "--kiosk",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--autoplay-policy=no-user-gesture-required",
             "--no-first-run",
             "--disable-translate",
-            "--ozone-platform=wayland",
-            "--user-data-dir=/save/cloud",
-            "--",
+            user_data_arg,
             cfg.url,
             NULL
         };
         execv(bin, exec_argv);
-    } else if (strcmp(bin, "/usr/bin/cog") == 0) {
+    } else if (strcmp(base, "cog") == 0) {
+        /* Couchmix's outer bwrap + seccomp + --unshare-net is the sandbox
+         * (with --disable-userns), so disable WPE WebKit's nested inner bwrap. */
+        setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 1);
         char *exec_argv[] = {
             (char *)bin,
             "--platform=wl",

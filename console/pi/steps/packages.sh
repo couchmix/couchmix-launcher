@@ -39,18 +39,17 @@ PKGS_RUNTIMES=(
   libwpewebkit-2.0-1 libwpebackend-fdo-1.0-1
   "${PKGS_MOONLIGHT[@]}"
 )
-# Optional Wave 1.1, Wave 3, and Wave 4 libretro cores & streaming engines
-# (docs/MILESTONE_023.md, docs/MILESTONE_024.md): installed when available
-# in the configured apt repositories.
+# Optional Wave 1-4 open-source engines & tools packaged in Debian trixie arm64
+# main (docs/MILESTONE_023.md, docs/MILESTONE_024.md). Strictly DFSG/GPL/permissive
+# packages only — never non-free / non-commercial cores (e.g. genesisplusgx).
+# Checked with apt-cache show before install so builds work across mirrors.
 PKGS_RUNTIMES_OPTIONAL=(
-  libretro-genesisplusgx
-  libretro-fbneo
-  libretro-pcsx-rearmed
-  libretro-mupen64plus-next
-  libretro-flycast
-  libretro-scummvm
-  libretro-dosbox-pure
-  chiaki-ng
+  scummvm
+  dosbox
+  innoextract
+  unzip
+  chiaki
+  chromium
   cog
 )
 # The host-side transport, firewall and DNS worker for a game's private

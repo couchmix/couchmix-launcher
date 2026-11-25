@@ -30,6 +30,8 @@ if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
 from runner.network_linux import (  # noqa: E402
+    CHIAKI_TCP_PORTS,
+    CHIAKI_UDP_PORTS,
     DEFAULT_LAN_STREAM_HTTP_PORT,
     DEFAULT_LAN_STREAM_HTTPS_PORT,
     LAN_STREAM_TCP_PORTS,
@@ -37,6 +39,36 @@ from runner.network_linux import (  # noqa: E402
     lan_stream_ports,
     validate_lan_stream_host,
 )
+from runner import network_policy  # noqa: E402
+
+# Strictly allowlisted public-internet endpoints for console-owned cloud
+# streaming adapters (couchmix-cloud). RFC1918/LAN/loopback are unconditionally
+# blocked by DENIED_V4 and FORBIDDEN4 inside the isolated --unshare-net netns.
+CLOUD_STREAM_ENDPOINTS = {
+    "cloud-xcloud": tuple(network_policy.canonical_endpoints({"net": {"endpoints": [
+        {"host": "www.xbox.com", "port": 443, "proto": "tcp"},
+        {"host": "xbox.com", "port": 443, "proto": "tcp"},
+        {"host": "login.live.com", "port": 443, "proto": "tcp"},
+        {"host": "login.microsoftonline.com", "port": 443, "proto": "tcp"},
+        {"host": "xhome.gssv-play-prod.xboxlive.com", "port": 443, "proto": "tcp"},
+        {"host": "gssv-play-prod.xboxlive.com", "port": 443, "proto": "tcp"},
+        {"host": "turn.xboxlive.com", "port": 3478, "proto": "udp"},
+    ]}})),
+    "cloud-gfn": tuple(network_policy.canonical_endpoints({"net": {"endpoints": [
+        {"host": "play.geforcenow.com", "port": 443, "proto": "tcp"},
+        {"host": "login.nvgs.nvidia.com", "port": 443, "proto": "tcp"},
+        {"host": "accounts.nvgs.nvidia.com", "port": 443, "proto": "tcp"},
+        {"host": "prod.cloudmatchbeta.nvidiagrid.net", "port": 443, "proto": "tcp"},
+    ]}})),
+}
+
+
+def cloud_stream_endpoints(adapter):
+    """Return the canonical allowlisted public endpoints for a couchmix-cloud adapter."""
+    eps = CLOUD_STREAM_ENDPOINTS.get(adapter)
+    if eps is None:
+        raise ValueError(f"unsupported cloud stream adapter: {adapter!r}")
+    return [dict(e) for e in eps]
 
 DNS_ADDRESS = "127.0.0.53"
 MAX_TTL = 60
@@ -243,7 +275,9 @@ class NetworkSession:
 
     def __init__(self, target_pid, endpoints=(), *, namespace_ids=None, launch_id=None, scope=False,
                  mode="public-internet", lan_stream_host=None,
-                 lan_stream_https_port=None, lan_stream_http_port=None):
+                 lan_stream_https_port=None, lan_stream_http_port=None,
+                 lan_stream_profile="moonlight",
+                 lan_stream_tcp_ports=None, lan_stream_udp_ports=None):
         if mode not in ("public-internet", "lan_stream"):
             raise ValueError(f"unsupported network mode: {mode!r}")
         if mode == "lan_stream":
@@ -252,20 +286,38 @@ class NetworkSession:
             lan_stream_host = validate_lan_stream_host(lan_stream_host)
             https_port = DEFAULT_LAN_STREAM_HTTPS_PORT if lan_stream_https_port is None else lan_stream_https_port
             http_port = DEFAULT_LAN_STREAM_HTTP_PORT if lan_stream_http_port is None else lan_stream_http_port
-            lan_stream_ports(https_port=https_port, http_port=http_port)
+            tcp_ports, udp_ports = lan_stream_ports(
+                https_port=https_port,
+                http_port=http_port,
+                profile=lan_stream_profile,
+                tcp_ports=lan_stream_tcp_ports,
+                udp_ports=lan_stream_udp_ports,
+            )
+            explicit_ports = lan_stream_tcp_ports is not None or lan_stream_udp_ports is not None
         else:
             if lan_stream_host is not None:
                 raise ValueError("lan_stream_host requires mode='lan_stream'")
             if lan_stream_https_port is not None or lan_stream_http_port is not None:
                 raise ValueError("lan_stream ports require mode='lan_stream'")
+            if lan_stream_tcp_ports is not None or lan_stream_udp_ports is not None:
+                raise ValueError("lan_stream ports require mode='lan_stream'")
+            if lan_stream_profile != "moonlight":
+                raise ValueError("lan_stream_profile requires mode='lan_stream'")
             https_port = None
             http_port = None
+            tcp_ports = None
+            udp_ports = None
+            explicit_ports = False
         self.target_pid = target_pid
         self.endpoints = endpoints
         self.mode = mode
         self.lan_stream_host = lan_stream_host
         self.lan_stream_https_port = https_port
         self.lan_stream_http_port = http_port
+        self.lan_stream_profile = lan_stream_profile
+        self.lan_stream_tcp_ports = tcp_ports
+        self.lan_stream_udp_ports = udp_ports
+        self._lan_explicit_ports = explicit_ports
         self.namespace_ids = namespace_ids
         self.launch_id = launch_id
         suffix = re.sub(r"[^a-zA-Z0-9_-]", "-", str(launch_id or "run"))[:40]
@@ -289,8 +341,16 @@ class NetworkSession:
             command = [sys.executable, os.path.abspath(__file__), worker_flag,
                        str(child.fileno()), str(os.getpid())]
             if self.mode == "lan_stream":
-                command += ["--lan-https-port", str(self.lan_stream_https_port),
-                            "--lan-http-port", str(self.lan_stream_http_port)]
+                if self._lan_explicit_ports:
+                    command += [
+                        "--lan-tcp-ports", ",".join(str(p) for p in self.lan_stream_tcp_ports),
+                        "--lan-udp-ports", ",".join(str(p) for p in self.lan_stream_udp_ports),
+                    ]
+                elif self.lan_stream_profile != "moonlight":
+                    command += ["--lan-profile", self.lan_stream_profile]
+                else:
+                    command += ["--lan-https-port", str(self.lan_stream_https_port),
+                                "--lan-http-port", str(self.lan_stream_http_port)]
             if self.unit:
                 command = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={self.unit}",
                            "-pMemoryMax=128M", "-pMemorySwapMax=0", "-pTasksMax=16",
@@ -312,6 +372,9 @@ class NetworkSession:
                 payload = {"pid": self.target_pid, "host": self.lan_stream_host,
                            "https_port": self.lan_stream_https_port,
                            "http_port": self.lan_stream_http_port,
+                           "profile": self.lan_stream_profile,
+                           "tcp_ports": list(self.lan_stream_tcp_ports) if self._lan_explicit_ports else None,
+                           "udp_ports": list(self.lan_stream_udp_ports) if self._lan_explicit_ports else None,
                            "namespace_ids": self.namespace_ids, "launch_id": self.launch_id,
                            "timeout": timeout}
             else:
@@ -721,16 +784,20 @@ class _Worker:
 
 
 class LanStreamNetwork(NetworkSession):
-    """Dedicated disposable LAN stream worker for couchmix-moonlight only.
+    """Dedicated disposable LAN stream worker for console-owned LAN streaming
+    runtimes (couchmix-moonlight and couchmix-chiaki).
 
-    Pins the jail's network namespace to one paired Sunshine host IPv4 address
-    on Sunshine's streaming ports with no DNS, no loopback, no gateway, no
-    other LAN hosts, and no public internet.
+    Pins the jail's network namespace to one paired host IPv4 address on the
+    profile's streaming ports with no DNS, no loopback, no gateway, no other
+    LAN hosts, and no public internet.
     """
 
     def __init__(self, target_pid, host, *, namespace_ids=None, launch_id=None, scope=False,
                  https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
-                 http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
+                 http_port=DEFAULT_LAN_STREAM_HTTP_PORT,
+                 profile="moonlight",
+                 tcp_ports=None,
+                 udp_ports=None):
         super().__init__(
             target_pid,
             (),
@@ -741,10 +808,16 @@ class LanStreamNetwork(NetworkSession):
             lan_stream_host=host,
             lan_stream_https_port=https_port,
             lan_stream_http_port=http_port,
+            lan_stream_profile=profile,
+            lan_stream_tcp_ports=tcp_ports,
+            lan_stream_udp_ports=udp_ports,
         )
         self.host = self.lan_stream_host
         self.https_port = self.lan_stream_https_port
         self.http_port = self.lan_stream_http_port
+        self.profile = self.lan_stream_profile
+        self.tcp_ports = self.lan_stream_tcp_ports
+        self.udp_ports = self.lan_stream_udp_ports
 
 
 LanStreamSession = LanStreamNetwork
@@ -758,8 +831,15 @@ class _LanWorker:
         self.host = validate_lan_stream_host(config.get("host"))
         self.https_port = config.get("https_port", DEFAULT_LAN_STREAM_HTTPS_PORT)
         self.http_port = config.get("http_port", DEFAULT_LAN_STREAM_HTTP_PORT)
+        self.profile = config.get("profile", "moonlight")
+        cfg_tcp = config.get("tcp_ports")
+        cfg_udp = config.get("udp_ports")
         self.tcp_ports, self.udp_ports = lan_stream_ports(
-            https_port=self.https_port, http_port=self.http_port
+            https_port=self.https_port,
+            http_port=self.http_port,
+            profile=self.profile,
+            tcp_ports=cfg_tcp,
+            udp_ports=cfg_udp,
         )
         self.route_monitor = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
         self.route_monitor.bind((0, 0x51))
@@ -769,7 +849,10 @@ class _LanWorker:
                                         namespace_ids=config.get("namespace_ids"),
                                         generation=1, setup_timeout=3,
                                         https_port=self.https_port,
-                                        http_port=self.http_port)
+                                        http_port=self.http_port,
+                                        profile=self.profile,
+                                        tcp_ports=cfg_tcp,
+                                        udp_ports=cfg_udp)
         self.selector = selectors.DefaultSelector()
         self.selector.register(self.route_monitor, selectors.EVENT_READ, ("route", None))
         self.closed = False
@@ -831,25 +914,40 @@ class _LanWorker:
 def _parse_lan_worker_ports(args):
     https_port = None
     http_port = None
+    profile = None
+    tcp_ports = None
+    udp_ports = None
     i = 0
     while i < len(args):
         flag = args[i]
         if i + 1 >= len(args):
-            return None, None, False
+            return None, None, None, None, None, False
         if flag == "--lan-https-port":
             try:
                 https_port = int(args[i + 1])
             except ValueError:
-                return None, None, False
+                return None, None, None, None, None, False
         elif flag == "--lan-http-port":
             try:
                 http_port = int(args[i + 1])
             except ValueError:
-                return None, None, False
+                return None, None, None, None, None, False
+        elif flag == "--lan-profile":
+            profile = args[i + 1]
+        elif flag == "--lan-tcp-ports":
+            try:
+                tcp_ports = [int(p) for p in args[i + 1].split(",") if p]
+            except ValueError:
+                return None, None, None, None, None, False
+        elif flag == "--lan-udp-ports":
+            try:
+                udp_ports = [int(p) for p in args[i + 1].split(",") if p]
+            except ValueError:
+                return None, None, None, None, None, False
         else:
-            return None, None, False
+            return None, None, None, None, None, False
         i += 2
-    return https_port, http_port, True
+    return https_port, http_port, profile, tcp_ports, udp_ports, True
 
 
 def _main():
@@ -863,9 +961,9 @@ def _main():
     if sys.argv[1] == "--worker":
         if len(sys.argv) != 4:
             return 2
-        cli_https_port = cli_http_port = None
+        cli_https_port = cli_http_port = cli_profile = cli_tcp_ports = cli_udp_ports = None
     elif sys.argv[1] == "--lan-worker":
-        cli_https_port, cli_http_port, ok = _parse_lan_worker_ports(sys.argv[4:])
+        cli_https_port, cli_http_port, cli_profile, cli_tcp_ports, cli_udp_ports, ok = _parse_lan_worker_ports(sys.argv[4:])
         if not ok:
             return 2
     else:
@@ -885,6 +983,12 @@ def _main():
                 config.setdefault("https_port", cli_https_port)
             if cli_http_port is not None:
                 config.setdefault("http_port", cli_http_port)
+            if cli_profile is not None:
+                config.setdefault("profile", cli_profile)
+            if cli_tcp_ports is not None:
+                config.setdefault("tcp_ports", cli_tcp_ports)
+            if cli_udp_ports is not None:
+                config.setdefault("udp_ports", cli_udp_ports)
         worker_cls = _LanWorker if sys.argv[1] == "--lan-worker" else _Worker
         worker = worker_cls(channel, config)
         worker.start()

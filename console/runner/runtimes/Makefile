@@ -61,6 +61,7 @@ couchmix-cloud: couchmix_cloud.c
 
 install: all
 	install -d $(DESTDIR)/usr/lib/couchmix/runtimes
+	install -d $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster
 	install -m 755 couchmix-tic80 $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-tic80
 	install -m 755 couchmix-love $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-love
 	install -m 755 couchmix-web $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-web
@@ -72,6 +73,12 @@ install: all
 	install -m 755 couchmix-cloud $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-cloud
 	if [ -f couchmix-libretro ]; then \
 	  install -m 755 couchmix-libretro $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-libretro; \
+	fi
+	if [ -d portmaster ]; then \
+	  install -m 644 portmaster/control.txt $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/control.txt; \
+	  install -m 644 portmaster/mod_couchmix.txt $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/mod_couchmix.txt; \
+	  install -m 755 portmaster/pm_platform_helper $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/pm_platform_helper; \
+	  install -m 755 portmaster/gptokeyb $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/gptokeyb; \
 	fi
 
 clean:

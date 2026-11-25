@@ -3,9 +3,11 @@
  * desktop (MIT/Apache-2.0, docs/MILESTONE_023.md).
  *
  * Validates optional --keymap <allowlisted> and that the .swf path is strictly
- * inside /app/payload/ without traversal, redirects HOME/XDG_DATA_HOME/
- * XDG_CONFIG_HOME into /save, and execs the console-owned Ruffle binary with
- * --fullscreen --no-gui <payload> while preserving LD_PRELOAD.
+ * inside /app/payload/ without traversal (rejecting '.' and '..' segments),
+ * translates the keymap preset into Ruffle's real --gamepad-button CLI flags
+ * (no silent no-op env exports), redirects HOME/XDG_DATA_HOME/XDG_CONFIG_HOME
+ * into /save, and execs Ruffle with --fullscreen --no-gui while preserving
+ * LD_PRELOAD.
  */
 
 #define _GNU_SOURCE
@@ -20,9 +22,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define PAYLOAD_ROOT "/app/payload"
-#define PAYLOAD_PREFIX "/app/payload/"
-#define PAYLOAD_PREFIX_LEN 13
+#ifndef COUCHMIX_PAYLOAD_ROOT
+#define COUCHMIX_PAYLOAD_ROOT "/app/payload"
+#endif
+
+#define PAYLOAD_PREFIX COUCHMIX_PAYLOAD_ROOT "/"
+#define PAYLOAD_PREFIX_LEN (sizeof(PAYLOAD_PREFIX) - 1)
 
 static bool has_suffix_ci(const char *s, const char *suf) {
     size_t sl = strlen(s), fl = strlen(suf);
@@ -42,13 +47,15 @@ static bool valid_keymap(const char *km) {
 }
 
 static bool valid_rel_inside(const char *rel) {
-    if (!rel || !*rel || rel[0] == '/' || strlen(rel) >= PATH_MAX - PAYLOAD_PREFIX_LEN) return false;
+    if (!rel || !*rel || rel[0] == '/') return false;
+    size_t rlen = strlen(rel);
+    if (rlen >= PATH_MAX - PAYLOAD_PREFIX_LEN || rel[rlen - 1] == '/') return false;
     if (strchr(rel, '\\') != NULL) return false;
     const char *p = rel;
     while (*p) {
         const char *slash = strchr(p, '/');
         size_t len = slash ? (size_t)(slash - p) : strlen(p);
-        if (len == 0) return false;
+        if (len == 0 || len > 255) return false;
         if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) return false;
         for (size_t i = 0; i < len; i++) {
             unsigned char ch = (unsigned char)p[i];
@@ -62,14 +69,13 @@ static bool valid_rel_inside(const char *rel) {
 
 static bool valid_payload(const char *p) {
     if (!p || strncmp(p, PAYLOAD_PREFIX, PAYLOAD_PREFIX_LEN) != 0) return false;
-    if (strstr(p, "..") != NULL || strchr(p, '\\') != NULL) return false;
     if (!valid_rel_inside(p + PAYLOAD_PREFIX_LEN)) return false;
     return has_suffix_ci(p, ".swf");
 }
 
-/* Open a relative path strictly under /app/payload component-by-component with O_NOFOLLOW. */
+/* Open a relative path strictly under COUCHMIX_PAYLOAD_ROOT component-by-component with O_NOFOLLOW. */
 static int open_payload_rel(const char *rel, int *out_err) {
-    int dirfd = open(PAYLOAD_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int dirfd = open(COUCHMIX_PAYLOAD_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dirfd < 0) {
         *out_err = errno;
         return -1;
@@ -123,6 +129,10 @@ static int open_payload_rel(const char *rel, int *out_err) {
 }
 
 static const char *find_ruffle(void) {
+#ifdef COUCHMIX_RUFFLE_BIN
+    if (access(COUCHMIX_RUFFLE_BIN, X_OK) == 0) return COUCHMIX_RUFFLE_BIN;
+    return NULL;
+#else
     static const char *CANDIDATES[] = {
         "/usr/lib/couchmix/runtimes/bin/ruffle",
         "/usr/bin/ruffle",
@@ -133,6 +143,47 @@ static const char *find_ruffle(void) {
         if (access(CANDIDATES[i], X_OK) == 0) return CANDIDATES[i];
     }
     return NULL;
+#endif
+}
+
+static void append_keymap_flags(const char *keymap, char **argv, int *argc, int cap) {
+    static const char *ARROWS_ZX[] = {
+        "dpad-up=arrow-up", "dpad-down=arrow-down",
+        "dpad-left=arrow-left", "dpad-right=arrow-right",
+        "south=z", "east=x", "start=return", NULL
+    };
+    static const char *ARROWS_SPACE[] = {
+        "dpad-up=arrow-up", "dpad-down=arrow-down",
+        "dpad-left=arrow-left", "dpad-right=arrow-right",
+        "south=space", "east=return", "start=return", NULL
+    };
+    static const char *WASD_SPACE[] = {
+        "dpad-up=w", "dpad-down=s",
+        "dpad-left=a", "dpad-right=d",
+        "south=space", "east=return", "start=return", NULL
+    };
+    static const char *WASD_JK[] = {
+        "dpad-up=w", "dpad-down=s",
+        "dpad-left=a", "dpad-right=d",
+        "south=j", "east=k", "start=return", NULL
+    };
+
+    const char **pairs = NULL;
+    if (strcmp(keymap, "arrows-zx") == 0) {
+        pairs = ARROWS_ZX;
+    } else if (strcmp(keymap, "arrows-space") == 0) {
+        pairs = ARROWS_SPACE;
+    } else if (strcmp(keymap, "wasd-space") == 0) {
+        pairs = WASD_SPACE;
+    } else if (strcmp(keymap, "wasd-jk") == 0) {
+        pairs = WASD_JK;
+    } else {
+        return;
+    }
+    for (int i = 0; pairs[i] && (*argc + 2 < cap); i++) {
+        argv[(*argc)++] = "--gamepad-button";
+        argv[(*argc)++] = (char *)pairs[i];
+    }
 }
 
 int main(int argc, char **argv) {
@@ -189,17 +240,17 @@ int main(int argc, char **argv) {
     setenv("HOME", "/save", 1);
     setenv("XDG_DATA_HOME", "/save", 1);
     setenv("XDG_CONFIG_HOME", "/save", 1);
-    if (strcmp(keymap, "none") != 0) {
-        setenv("COUCHMIX_KEYMAP", keymap, 1);
-    }
+    unsetenv("COUCHMIX_KEYMAP");
 
-    char *exec_argv[] = {
-        (char *)bin,
-        "--fullscreen",
-        "--no-gui",
-        (char *)payload,
-        NULL
-    };
+    char *exec_argv[32];
+    int n = 0;
+    exec_argv[n++] = (char *)bin;
+    exec_argv[n++] = "--fullscreen";
+    exec_argv[n++] = "--no-gui";
+    append_keymap_flags(keymap, exec_argv, &n, 30);
+    exec_argv[n++] = (char *)payload;
+    exec_argv[n] = NULL;
+
     execv(bin, exec_argv);
     perror("couchmix-ruffle: execv");
     return 126;
