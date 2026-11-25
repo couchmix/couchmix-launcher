@@ -15,3 +15,5 @@ tests/shim_shader_cache_direct_test
 tests/shadercache/
 tests/toplevel/
 tests/density/
+runtimes/couchmix-moonlight
+

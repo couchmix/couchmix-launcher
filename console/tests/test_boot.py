@@ -84,7 +84,7 @@ class SetupBoot(unittest.TestCase):
         with open(self.path(rel)) as f:
             return f.read()
 
-    def run_section(self, live=True, steps=("step_boot_time",), board=None):
+    def run_section(self, live=True, steps=("step_boot_time",), board=None, env_extra=None):
         """Run the requested step(s) with absolute paths under the fake root,
         sudo running the command itself (with portable install -D handling for
         macOS BSD install) and systemctl doing nothing; live=False as the
@@ -116,7 +116,10 @@ class SetupBoot(unittest.TestCase):
             "need_reboot=0\n"
             + body + f"\n{calls}\necho need_reboot=$need_reboot\n"
         )
-        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        run_env = dict(os.environ)
+        if env_extra:
+            run_env.update(env_extra)
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=run_env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = r.stdout
         return out, out.rstrip().endswith("need_reboot=1")
@@ -203,6 +206,7 @@ class SetupBoot(unittest.TestCase):
         self.assertEqual(words.count("quiet"), 1)
         self.assertIn("video=HDMI-A-1:1280x720@60", words)
         self.assertNotIn("video=HDMI-A-1:1920x1080@60", words)
+        self.assertFalse(any(w.startswith("cma=") for w in words), f"pi5 must not add cma=: {words}")
         # Once memory cgroup is active after reboot, a second live run changes nothing.
         self.write("sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory pids\n")
         time.sleep(0.01)
@@ -242,7 +246,7 @@ class SetupBootRock5c(SetupBoot):
         self.assertEqual(env_lines["overlays"].split(), ["rk3588-uart7-m2", "panthor-gpu"])
         self.assertEqual(
             env_lines["extraargs"].split(),
-            ["swiotlb=65536", "cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet"],
+            ["swiotlb=65536", "cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "cma=256M", "quiet"],
         )
         self.assertEqual(env_lines["verbosity"], "1")
         self.assertEqual(env_lines["console"], "serial")
@@ -292,6 +296,49 @@ class SetupBootRock5c(SetupBoot):
         self.assertEqual(env_lines["overlay_prefix"], "rockchip-rk3588")
         self.assertEqual(env_lines["overlays"], "panthor-gpu")
 
+    def test_rock5c_cma_sizing_and_idempotency(self):
+        # 2 GB SKU -> cma=256M
+        mem_2g = self.path("meminfo-2g")
+        self.write("meminfo-2g", "MemTotal:        2048000 kB\n")
+        self.write("boot/armbianEnv.txt", "overlay_prefix=rockchip-rk3588\noverlays=panthor-gpu\nextraargs=swiotlb=65536\n")
+        out, reboot = self.run_section(live=True, steps=("step_console_mode",), env_extra={"CM_MEMINFO": mem_2g})
+        self.assertTrue(reboot, out)
+        extra = dict(l.split("=", 1) for l in self.read("boot/armbianEnv.txt").splitlines() if "=" in l)["extraargs"].split()
+        self.assertEqual([w for w in extra if w.startswith("cma=")], ["cma=256M"])
+
+        # Re-run on 4 GB+ meminfo with cma= already set -> strictly idempotent, no duplicate cma=.
+        mem_4g = self.path("meminfo-4g")
+        self.write("meminfo-4g", "MemTotal:        4096000 kB\n")
+        before = self.read("boot/armbianEnv.txt")
+        out, reboot = self.run_section(live=True, steps=("step_console_mode",), env_extra={"CM_MEMINFO": mem_4g})
+        self.assertFalse(reboot, out)
+        self.assertEqual(self.read("boot/armbianEnv.txt"), before)
+
+        # Fresh 4 GB+ SKU -> cma=512M
+        self.write("boot/armbianEnv.txt", "overlay_prefix=rockchip-rk3588\noverlays=panthor-gpu\nextraargs=swiotlb=65536\n")
+        out, reboot = self.run_section(live=True, steps=("step_console_mode",), env_extra={"CM_MEMINFO": mem_4g})
+        self.assertTrue(reboot, out)
+        extra = dict(l.split("=", 1) for l in self.read("boot/armbianEnv.txt").splitlines() if "=" in l)["extraargs"].split()
+        self.assertEqual([w for w in extra if w.startswith("cma=")], ["cma=512M"])
+
+        # Image mode defaults to 256M regardless of build host RAM, and honors CM_ROCK5C_CMA override.
+        self.write("boot/armbianEnv.txt", "overlay_prefix=rockchip-rk3588\noverlays=panthor-gpu\n")
+        self.run_section(live=False, steps=("step_console_mode",), env_extra={"CM_MEMINFO": mem_4g})
+        extra = dict(l.split("=", 1) for l in self.read("boot/armbianEnv.txt").splitlines() if "=" in l)["extraargs"].split()
+        self.assertEqual([w for w in extra if w.startswith("cma=")], ["cma=256M"])
+
+        self.write("boot/armbianEnv.txt", "overlay_prefix=rockchip-rk3588\noverlays=panthor-gpu\n")
+        self.run_section(live=False, steps=("step_console_mode",), env_extra={"CM_ROCK5C_CMA": "512M"})
+        extra = dict(l.split("=", 1) for l in self.read("boot/armbianEnv.txt").splitlines() if "=" in l)["extraargs"].split()
+        self.assertEqual([w for w in extra if w.startswith("cma=")], ["cma=512M"])
+
+        # Custom pre-existing cma=384M is preserved without duplicating.
+        self.write("boot/armbianEnv.txt", "overlay_prefix=rockchip-rk3588\noverlays=panthor-gpu\nextraargs=video=HDMI-A-1:1920x1080@60 cma=384M\n")
+        out, reboot = self.run_section(live=True, steps=("step_console_mode",), env_extra={"CM_MEMINFO": mem_4g})
+        self.assertFalse(reboot, out)
+        extra = dict(l.split("=", 1) for l in self.read("boot/armbianEnv.txt").splitlines() if "=" in l)["extraargs"].split()
+        self.assertEqual([w for w in extra if w.startswith("cma=")], ["cma=384M"])
+
 
 @unittest.skipUnless(bool(shutil.which("bash")), "needs bash")
 class SetupBootExtlinux(SetupBoot):
@@ -314,6 +361,7 @@ class SetupBootExtlinux(SetupBoot):
         append = [l.strip() for l in conf.splitlines() if l.strip().startswith("append ")][0].split()
         self.assertEqual(append.count("cgroup_enable=memory"), 1)
         self.assertEqual(append.count("video=HDMI-A-1:1920x1080@60"), 1)
+        self.assertEqual(append.count("cma=256M"), 1)
         self.assertEqual(append.count("quiet"), 1)
         before = os.stat(self.path("boot/extlinux/extlinux.conf")).st_mtime_ns
         out, reboot = self.run_section(live=True, steps=steps)

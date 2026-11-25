@@ -10,10 +10,13 @@ import os
 import shutil
 import stat
 import tempfile
+import threading
 import time
 import zipfile
 
 from library import dev_retirement, validate
+
+_publish_lock = threading.Lock()
 
 Borrower = dev_retirement.Borrower
 set_retirement = dev_retirement.set_retirement
@@ -34,15 +37,22 @@ def receipt_limit(path):
             else RECEIPT_LIMIT)
 
 
-def stale_preparations(base):
+STAGED_PREFIX = ".push-"
+STAGED_SUFFIX = ".tmp"
+
+
+def stale_preparations(base, carts_dir=None):
     """Snapshot abandoned paths before the supervisor accepts new requests."""
-    if not os.path.isdir(base):
-        return []
-    paths = [os.path.join(base, name) for name in os.listdir(base) if name.startswith(".prepare-")]
-    sources = os.path.join(base, ".installed-v1", "sources")
-    if os.path.isdir(sources):
-        paths.extend(os.path.join(sources, name) for name in os.listdir(sources)
-                     if name.startswith(".receipt-"))
+    paths = []
+    if os.path.isdir(base):
+        paths.extend(os.path.join(base, name) for name in os.listdir(base) if name.startswith(".prepare-"))
+        sources = os.path.join(base, ".installed-v1", "sources")
+        if os.path.isdir(sources):
+            paths.extend(os.path.join(sources, name) for name in os.listdir(sources)
+                         if name.startswith(".receipt-"))
+    if carts_dir and os.path.isdir(carts_dir):
+        paths.extend(os.path.join(carts_dir, name) for name in os.listdir(carts_dir)
+                     if name.startswith(STAGED_PREFIX) and name.endswith(STAGED_SUFFIX))
     return paths
 
 
@@ -207,6 +217,21 @@ def cache_valid(files):
         return False
 
 
+def locator_record(base, path):
+    """Return the validated source locator dict for path, or None."""
+    try:
+        record = read_json(locator(base, path))
+        if (record["version"] != VERSION
+                or not isinstance(record.get("source"), list)
+                or not isinstance(record.get("sha256"), str)
+                or len(record["sha256"]) != 64
+                or any(c not in "0123456789abcdef" for c in record["sha256"])):
+            return None
+        return record
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def reuse(base, path, key, borrower=None):
     try:
         record = read_json(locator(base, path))
@@ -240,7 +265,25 @@ def receipt_storage_bound(path, validation):
     return size
 
 
-def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=None):
+def _target_identity(target):
+    """Return (dir_dev_ino, published_dev_ino) for target, or None elements if absent."""
+    try:
+        st = os.stat(target, follow_symlinks=False)
+        if not stat.S_ISDIR(st.st_mode):
+            return None, None
+        dir_id = (st.st_dev, st.st_ino)
+    except OSError:
+        return None, None
+    try:
+        pst = os.stat(os.path.join(target, "published.json"), follow_symlinks=False)
+        pub_id = (pst.st_dev, pst.st_ino) if stat.S_ISREG(pst.st_mode) else None
+    except OSError:
+        pub_id = None
+    return dir_id, pub_id
+
+
+def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=None,
+            target_path=None, promote=None, rollback=None, can_replace=None, expected_sha256=None):
     dev_retirement.ensure_retirement(base)
     owned = borrower is None
     borrower = borrower or Borrower(base)
@@ -250,25 +293,38 @@ def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=
         # Recover only intents that predate this request. A later cancellation
         # keeps this request's previous installation until the next recovery.
         dev_retirement.retire_pending(base, recover=True, recovery_paths=recoveries)
-        return prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, borrower)
+        return prepare_borrowed(
+            base, path, key, caps, reserve, progress, publish, report, borrower,
+            target_path=target_path, promote=promote, rollback=rollback,
+            can_replace=can_replace, expected_sha256=expected_sha256)
     finally:
         if owned:
             borrower.close()
 
 
-def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, borrower):
+def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, borrower,
+                     target_path=None, promote=None, rollback=None, can_replace=None,
+                     expected_sha256=None):
     """Prepare off the control loop. publish guards each visible rename.
 
     A stale worker may leave a complete, unreferenced immutable installation.
     It cannot change the source locator or launch a game after cancellation.
+    When promote is given, path is a staged archive that is validated and
+    extracted before promote() atomically replaces target_path and returns its
+    post-promotion source_key. Any prior target_path is hard-linked aside and
+    restored if commit fails or is cancelled before durable locator publication.
     """
     started = time.monotonic()
+    locator_path = target_path or path
     progress()
-    cached = reuse(base, path, key, borrower)
-    if cached:
-        report(phase="reuse", reused=True, took_s=time.monotonic() - started,
-               asset_install_bytes=0)
-        return cached
+    if promote is None:
+        cached = reuse(base, locator_path, key, borrower)
+        if cached:
+            cached_sha = os.path.basename(os.path.dirname(cached[1]))
+            if expected_sha256 is None or cached_sha == expected_sha256:
+                report(phase="reuse", reused=True, sha256=cached_sha,
+                       took_s=time.monotonic() - started, asset_install_bytes=0)
+                return cached
     validation = validate.validate(path, caps=caps, full=False)
     progress()
     if not validation["ok"]:
@@ -284,7 +340,13 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
     digest = validate.sha256_file(path, progress=progress)
     hash_seconds = time.monotonic() - hashed
     progress()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise OSError("the developer cart digest did not match what was uploaded")
     borrower.hold(digest)
+    target = os.path.join(home, digest)
+    # Capture target and published.json identity BEFORE checked_install so a
+    # peer publishing after our check cannot be mistaken for a broken prior tree.
+    prior_identity = _target_identity(target)
     try:
         existing = checked_install(base, digest)
     except (OSError, ValueError, KeyError, TypeError):
@@ -300,7 +362,6 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
     staging = tempfile.mkdtemp(prefix=".prepare-", dir=base)
     owned_directory = None
     try:
-        target = os.path.join(home, digest)
         if existing:
             validation, root = existing
             extraction = {}
@@ -325,45 +386,124 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
             progress()
             dev_retirement.candidate(base, digest)
             progress()
+            adopted_peer = False
+
             def install():
-                if os.path.lexists(target):
-                    # No current game can start this repair while preparation owns
-                    # the supervisor reservation. Preserve the prior tree for rollback.
-                    os.replace(target, os.path.join(staging, "previous"))
-                try:
-                    os.replace(staging, target)
-                except BaseException:
-                    old = os.path.join(staging, "previous")
-                    if os.path.lexists(old):
-                        os.replace(old, target)
-                    raise
+                nonlocal adopted_peer
+                with _publish_lock:
+                    if os.path.lexists(target):
+                        cur_identity = _target_identity(target)
+                        # If a peer published this digest after our pre-check
+                        # (new directory or newly committed published.json),
+                        # or if an active game is using it, adopt instead of
+                        # moving the live directory aside.
+                        if (cur_identity[1] is not None and cur_identity != prior_identity) or (
+                                can_replace is not None and not can_replace(target)):
+                            adopted_peer = True
+                            return
+                        # Preserve the prior tree for rollback during repair.
+                        os.replace(target, os.path.join(staging, "previous"))
+                    try:
+                        os.replace(staging, target)
+                    except BaseException:
+                        old = os.path.join(staging, "previous")
+                        if os.path.lexists(old):
+                            os.replace(old, target)
+                        raise
             publish(install)
-            staging = None
-            sync_dir(home)
-            sync_dir(base)
-            # Commit only this request's directory after both parent syncs.
-            # A cancelled worker cannot mark or clean a newer SHA candidate.
-            publish(lambda: os.replace("publication.pending", "published.json",
-                                       src_dir_fd=owned_directory, dst_dir_fd=owned_directory))
-            os.fsync(owned_directory)
-            root = os.path.join(target, "root")
-            dev_retirement.clean_previous_fd(owned_directory)
+            if adopted_peer:
+                os.close(owned_directory)
+                owned_directory = None
+                validation, root = checked_install(base, digest)
+                existing = (validation, root)
+            else:
+                staging = None
+                sync_dir(home)
+                sync_dir(base)
+                # Commit only this request's directory after both parent syncs.
+                # A cancelled worker cannot mark or clean a newer SHA candidate.
+                def commit_marker():
+                    with _publish_lock:
+                        os.replace("publication.pending", "published.json",
+                                   src_dir_fd=owned_directory, dst_dir_fd=owned_directory)
+                publish(commit_marker)
+                os.fsync(owned_directory)
+                root = os.path.join(target, "root")
+                dev_retirement.clean_previous_fd(owned_directory)
         progress()
-        # A unique temporary receipt belongs only to this preparation.
-        fd, pending = tempfile.mkstemp(prefix=".receipt-", dir=sources)
-        os.close(fd)
-        os.unlink(pending)
+        loc = locator(base, locator_path)
+        retirement = dev_retirement.ticket(base, loc, digest)
+        backup = None
+        promoted_here = False
+        existed_before = False
+        promoted_key = None
+        target_dir = os.path.dirname(os.path.abspath(locator_path))
         try:
-            write_json(pending, {"version": VERSION, "source": list(key), "sha256": digest})
-            retirement = dev_retirement.ticket(base, locator(base, path), digest)
-            publish(lambda: dev_retirement.note_locator(
-                base, lambda: os.replace(pending, locator(base, path))))
-            sync_dir(sources)
-            progress()
-            dev_retirement.ready(retirement)
+            if promote is not None:
+                def do_promote():
+                    nonlocal promoted_key, backup, promoted_here, existed_before
+                    if os.path.lexists(locator_path):
+                        existed_before = True
+                        fd_b, backup = tempfile.mkstemp(
+                            prefix=STAGED_PREFIX + "prev-", suffix=STAGED_SUFFIX, dir=target_dir)
+                        os.close(fd_b)
+                        os.unlink(backup)
+                        os.link(locator_path, backup)
+                    promoted_key = promote()
+                    promoted_here = True
+
+                publish(do_promote)
+                sync_dir(target_dir)
+                source_record_key = promoted_key
+            else:
+                source_record_key = key
+            # A unique temporary receipt belongs only to this preparation.
+            fd, pending = tempfile.mkstemp(prefix=".receipt-", dir=sources)
+            os.close(fd)
+            os.unlink(pending)
+            try:
+                write_json(pending, {"version": VERSION, "source": list(source_record_key), "sha256": digest})
+                publish(lambda: dev_retirement.note_locator(
+                    base, lambda: os.replace(pending, loc)))
+                sync_dir(sources)
+                progress()
+                dev_retirement.ready(retirement)
+            finally:
+                if os.path.exists(pending):
+                    os.unlink(pending)
+        except BaseException:
+            if promoted_here:
+                def do_rollback():
+                    try:
+                        if source_key(locator_path) != promoted_key:
+                            return
+                    except OSError:
+                        return
+                    if backup is not None and os.path.lexists(backup):
+                        os.replace(backup, locator_path)
+                    elif not existed_before:
+                        try:
+                            os.unlink(locator_path)
+                        except FileNotFoundError:
+                            pass
+                try:
+                    if rollback is not None:
+                        rollback(do_rollback)
+                    else:
+                        do_rollback()
+                except BaseException:
+                    pass
+                try:
+                    sync_dir(target_dir)
+                except OSError:
+                    pass
+            raise
         finally:
-            if os.path.exists(pending):
-                os.unlink(pending)
+            if backup is not None:
+                try:
+                    os.unlink(backup)
+                except OSError:
+                    pass
         progress()
         report(phase="installed", reused=bool(existing), sha256=digest,
                took_s=time.monotonic() - started, validation_s=validation["took_s"],

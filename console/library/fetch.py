@@ -94,7 +94,7 @@ import urllib.request
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import urls, validate  # noqa: E402
+from library import itch_archive, urls, validate  # noqa: E402
 
 _CANONICAL_URI_RE = re.compile(
     r"^(?:(?:hh|tic80|portmaster|landrop|gog)://[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
@@ -809,6 +809,9 @@ class Fetch:
             if have and not (sc and sc.get("url") == expected_side_url and (sc.get("etag") or sc.get("last_modified"))):
                 self.discard()  # can't resume safely without a validator
                 have, sc = 0, None
+            if have and self.is_itch and sc.get("upload_id") != self.source.get("upload_id"):
+                self.discard()  # a different upload of the same game has a different byte stream
+                have, sc = 0, None
             if have and sc.get("total") is not None and have > sc["total"]:
                 self.discard()
                 have, sc = 0, None
@@ -842,6 +845,7 @@ class Fetch:
     def write_sidecar(self, started=None):
         write_json_atomic(self.side, {
             "url": self.identity_url if self.is_wrapped_job else self.url,
+            **({"upload_id": self.source.get("upload_id")} if self.is_itch else {}),
             "etag": self.etag,
             "last_modified": self.last_modified,
             "total": self.total,
@@ -1188,13 +1192,9 @@ class Fetch:
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
-        # Bind itch.io and catalog installation to the selected upload's adapter:
-        # only an explicit direct couchmix-1 (.cmx) upload enters native cartridge
-        # validation directly; wrapped .cmx.zip and other formats enter _wrap_payload()
-        # so bounded ZIP caps always run before ZipFile inspection.
         is_direct_cmx = (
             self.source.get("adapter") in ("couchmix-1", "cmx")
-            and not str(self.source.get("filename") or "").lower().endswith(".zip")
+            and str(self.source.get("filename") or "").lower().endswith(".cmx")
         )
         if self.is_wrapped_job and not is_direct_cmx:
             res = self._wrap_payload(size, sha, hashed + size, to_check)

@@ -27,7 +27,7 @@ $(error REQUIRE_FULL=1: missing pkg-config wpe-webkit-2.0 wpebackend-fdo-1.0 egl
 endif
 endif
 
-all: couchmix-tic80 couchmix-love couchmix-web couchmix-godot couchmix-ruffle couchmix-portmaster couchmix-chiaki couchmix-cloud $(if $(SDL2_LIBS),couchmix-libretro,)
+all: couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster couchmix-chiaki couchmix-cloud $(if $(SDL2_LIBS),couchmix-libretro,)
 
 couchmix-libretro: couchmix_libretro.c libretro_abi.h
 	$(CC) $(CFLAGS) $(SDL2_CFLAGS) $(if $(GLES2_LIBS),-DHAVE_GLES2 $(GLES2_CFLAGS),) $(LDFLAGS_ALIGN) -o $@ $< $(SDL2_LIBS) $(if $(GLES2_LIBS),$(GLES2_LIBS),) -ldl -lm
@@ -40,6 +40,9 @@ couchmix-love: couchmix_love.c
 
 couchmix-web: couchmix_web.c
 	$(CC) $(CFLAGS) $(if $(and $(SDL2_LIBS),$(WPE_LIBS)),-DHAVE_WPE_WEBKIT $(SDL2_CFLAGS) $(WPE_CFLAGS),) $(LDFLAGS_ALIGN) -o $@ $< $(if $(and $(SDL2_LIBS),$(WPE_LIBS)),$(SDL2_LIBS) $(WPE_LIBS),) -lpthread
+
+couchmix-moonlight: couchmix_moonlight.c
+	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
 
 couchmix-godot: couchmix_godot.c
 	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
@@ -61,6 +64,7 @@ install: all
 	install -m 755 couchmix-tic80 $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-tic80
 	install -m 755 couchmix-love $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-love
 	install -m 755 couchmix-web $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-web
+	install -m 755 couchmix-moonlight $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-moonlight
 	install -m 755 couchmix-godot $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-godot
 	install -m 755 couchmix-ruffle $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-ruffle
 	install -m 755 couchmix-portmaster $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-portmaster
@@ -71,6 +75,6 @@ install: all
 	fi
 
 clean:
-	rm -f couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-godot couchmix-ruffle couchmix-portmaster couchmix-chiaki couchmix-cloud
+	rm -f couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster couchmix-chiaki couchmix-cloud
 
 .PHONY: all install clean

@@ -29,6 +29,58 @@ Fader {
         pane: surface
         text: "Add a game"
     }
+    Row {
+        id: shortcutBar
+        objectName: "addShortcuts"
+        anchors.right: parent.right
+        anchors.rightMargin: kbs.edge
+        y: surface.contentTop
+        spacing: 16 * kbs.u
+
+        Rectangle {
+            id: itchShortcut
+            objectName: "addShortcutItch"
+            readonly property bool selected: (kbs.kb.shortcut ?? -1) === 0
+            transform: FocusLift { item: itchShortcut; selected: itchShortcut.selected }
+            height: 54 * kbs.u
+            width: itchShortcutText.implicitWidth + 40 * kbs.u
+            radius: 27 * kbs.u
+            color: selected ? Theme.focusTint : Theme.glassRow
+
+            Text {
+                id: itchShortcutText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: "Browse itch.io"
+                color: itchShortcut.selected ? Theme.focusText : Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 24 * kbs.u
+            }
+        }
+
+        Rectangle {
+            id: mlShortcut
+            objectName: "addShortcutMoonlight"
+            readonly property bool selected: (kbs.kb.shortcut ?? -1) === 1
+            transform: FocusLift { item: mlShortcut; selected: mlShortcut.selected }
+            height: 54 * kbs.u
+            width: mlShortcutText.implicitWidth + 40 * kbs.u
+            radius: 27 * kbs.u
+            color: selected ? Theme.focusTint : Theme.glassRow
+
+            Text {
+                id: mlShortcutText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: "Stream from PC"
+                color: mlShortcut.selected ? Theme.focusText : Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 24 * kbs.u
+            }
+        }
+    }
     Text {
         x: kbs.edge
         y: 222 * kbs.u
@@ -44,7 +96,7 @@ Fader {
 
     Rectangle {
         id: field
-        readonly property bool selected: (kbs.kb.row ?? -1) < 0
+        readonly property bool selected: (kbs.kb.row ?? -1) === -1 && (kbs.kb.shortcut ?? -1) < 0
         transform: FocusLift { item: field; selected: field.selected }
         objectName: "addField"
         x: kbs.edge

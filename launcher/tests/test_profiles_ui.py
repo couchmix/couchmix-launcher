@@ -145,6 +145,27 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Start"]])
 
     # ── the menu, Add, Edit, Delete ──
+    def test_avatar_has_equal_visible_gaps_to_clock_and_gear(self):
+        self.ready([{"id": "default", "name": "Sam", "avatar": 22}])
+        self.look("dark")
+        self.item("clock").setProperty("text", "11:00 AM")
+        for height in (720, 1080):
+            with self.subTest(height=height):
+                self.view.resize(height * 16 // 9, height)
+                frame = self.draw()
+
+                def visible_edges(name):
+                    left, top, right, bottom = map(round, self.box(self.item(name)))
+                    columns = [x for x in range(left, right) if any(
+                        frame.pixelColor(x, y).lightness() > 165 for y in range(top, bottom))]
+                    self.assertTrue(columns, name)
+                    return columns[0], columns[-1] + 1
+
+                _, clock_end = visible_edges("clock")
+                badge_start, badge_end = visible_edges("headerAvatar")
+                gear_start, _ = visible_edges("gear")
+                self.assertAlmostEqual(badge_start - clock_end, gear_start - badge_end, delta=2)
+
     def test_focused_nav_pill_alignment(self):
         self.ready(ONE)
         self.look("light")
@@ -338,7 +359,22 @@ class Profiles(Driver, unittest.TestCase):
         self.both("profile-avatar-grid", lambda _: self.clear_of_hints("profileAvatarGrid"))
         panel = self.item("profileMenu")
         self.assertAlmostEqual(self.box(grid)[1] - self.box(panel)[1], panel.property("padding"), delta=1)
-        self.assertEqual(sum(it.objectName() == "avatarArt" for it, _ in self.drawn(grid)), len(prof.AVATARS))
+        portraits = [it for it, _ in self.drawn(grid) if it.objectName() == "avatarArt"]
+        self.assertEqual(len(portraits), len(prof.AVATARS))
+        current = la.pmenu_view()["cursor"]
+
+        def diameter(index):
+            left, _, right, _ = self.box(portraits[index])
+            return right - left
+
+        resting = diameter(current + 1)
+        self.assertGreater(diameter(current), resting)
+        self.tap("right")
+        self.assertTrue(self.pump(lambda: abs(diameter(current) - resting) < 0.1
+                                  and "focus" not in self.backend.anims))
+        focused = diameter(current + 1)
+        self.assertGreater(focused, resting)
+        self.assertTrue(self.pump(lambda: abs(diameter(current + 1) - focused) > 1))
         self.assertFalse(any(it.inherits("QQuickText") for it, _ in self.drawn(grid)))
         self.assertFalse(any(it.inherits("QQuickText") and it.property("text") == "Choose avatar"
                              for it, _ in self.drawn(self.item("profileMenu"))))

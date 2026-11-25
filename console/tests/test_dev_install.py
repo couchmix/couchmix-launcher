@@ -291,6 +291,139 @@ class Install(unittest.TestCase):
             self.assertEqual(archive.read("assets/world.cmxbundle"), b"chunks" * 1000)
             self.assertTrue(validate.validate(output)["ok"])
 
+    def test_concurrent_uncancelled_peer_adopts_newly_published_same_digest(self):
+        # Worker A extracts and publishes digest D; worker B started extracting
+        # before A published and must adopt A's published tree instead of moving it.
+        digest = validate.sha256_file(self.source)
+        target = self.trees / ".installed-v1" / digest
+        b_extracted, release_b = threading.Event(), threading.Event()
+        real_extract = validate.extract
+        errors, results = {}, {}
+
+        def gated_extract(path, dest, *args, **kwargs):
+            out = real_extract(path, dest, *args, **kwargs)
+            if threading.current_thread().name == "peer-b":
+                b_extracted.set()
+                if not release_b.wait(10):
+                    raise TimeoutError("test did not release peer-b")
+            return out
+
+        def run_b():
+            try:
+                results["b"] = self.prepare()
+            except BaseException as e:
+                errors["b"] = e
+
+        with mock.patch.object(validate, "extract", side_effect=gated_extract):
+            t = threading.Thread(target=run_b, name="peer-b", daemon=True)
+            t.start()
+            self.assertTrue(b_extracted.wait(5))
+            # Worker A publishes the exact same digest while B is paused before publish.
+            _, root_a = self.prepare()
+            a_ino = target.stat().st_ino
+            release_b.set()
+            t.join(5)
+        self.assertNotIn("b", errors, errors)
+        self.assertEqual(results["b"][1], root_a)
+        self.assertEqual(target.stat().st_ino, a_ino, "peer-b must not replace peer-a's published directory")
+        self.assertEqual(list(self.trees.glob(".prepare-*")), [])
+
+    def test_peer_publishing_after_checked_install_miss_is_not_replaced(self):
+        # Reproduce the TOCTOU window where worker B misses checked_install,
+        # pauses before extracting, and peer A finishes publishing in between.
+        entered, release = threading.Event(), threading.Event()
+        real_checked = dev_install.checked_install
+        errors, results = {}, {}
+
+        def gated_checked(base, digest):
+            try:
+                return real_checked(base, digest)
+            except FileNotFoundError:
+                if threading.current_thread().name == "peer-b":
+                    entered.set()
+                    if not release.wait(10):
+                        raise TimeoutError("test did not release peer-b")
+                raise
+
+        def run_b():
+            try:
+                results["b"] = self.prepare()
+            except BaseException as e:
+                errors["b"] = e
+
+        with mock.patch.object(dev_install, "checked_install", side_effect=gated_checked):
+            t = threading.Thread(target=run_b, name="peer-b", daemon=True)
+            t.start()
+            self.assertTrue(entered.wait(5))
+            _, root_a = self.prepare()
+            a_root_ino = Path(root_a).stat().st_ino
+            release.set()
+            t.join(5)
+        self.assertNotIn("b", errors, errors)
+        self.assertEqual(results["b"][1], root_a)
+        self.assertEqual(Path(root_a).stat().st_ino, a_root_ino,
+                         "peer-b must not replace peer-a's published root inode")
+        self.assertEqual(list(self.trees.glob(".prepare-*")), [])
+
+    def test_failed_post_promote_dir_sync_rolls_back_previous_cart_and_keeps_it_playable(self):
+        v1 = self.source.read_bytes()
+        _, root_v1 = self.prepare()
+        stage = self.base / ".push-123.cmx.tmp"
+        v2 = cart(files=[("assets/world.cmxbundle", b"new v2 chunks")])
+        stage.write_bytes(v2)
+
+        def promote():
+            dev_install.os.replace(stage, self.source)
+            return dev_install.source_key(self.source)
+
+        real_sync = dev_install.sync_dir
+
+        def fail_after_rename(path):
+            if Path(path) == self.base and not stage.exists():
+                raise OSError("simulated carts directory sync failure")
+            real_sync(path)
+
+        with mock.patch.object(dev_install, "sync_dir", side_effect=fail_after_rename):
+            with self.assertRaisesRegex(OSError, "simulated carts directory sync failure"):
+                dev_install.prepare(
+                    str(self.trees), str(stage), dev_install.source_key(stage),
+                    validate.CAPS, 0, lambda *_: None, lambda op: op(), lambda **_: None,
+                    target_path=str(self.source), promote=promote)
+
+        self.assertEqual(self.source.read_bytes(), v1, "live cart must roll back to v1 on post-rename failure")
+        self.assertEqual(list(self.base.glob(".push-*.tmp")), [], "backup hard link must be cleaned up")
+        # Previous version remains immediately playable without re-extracting.
+        with mock.patch.object(validate, "extract", side_effect=AssertionError("unexpected extract")):
+            _, recovered = self.prepare()
+        self.assertEqual(recovered, root_v1)
+        self.assertEqual((Path(recovered) / "assets/world.cmxbundle").read_bytes(), b"chunk data")
+
+    def test_failed_post_promote_for_new_cart_removes_uncommitted_target(self):
+        brand_new = self.base / "brand-new.cmx"
+        stage = self.base / ".push-new.cmx.tmp"
+        stage.write_bytes(cart(files=[("assets/world.cmxbundle", b"fresh")]))
+
+        def promote():
+            dev_install.os.replace(stage, brand_new)
+            return dev_install.source_key(brand_new)
+
+        real_sync = dev_install.sync_dir
+
+        def fail_after_rename(path):
+            if Path(path) == self.base and not stage.exists():
+                raise OSError("simulated carts directory sync failure")
+            real_sync(path)
+
+        with mock.patch.object(dev_install, "sync_dir", side_effect=fail_after_rename):
+            with self.assertRaisesRegex(OSError, "simulated carts directory sync failure"):
+                dev_install.prepare(
+                    str(self.trees), str(stage), dev_install.source_key(stage),
+                    validate.CAPS, 0, lambda *_: None, lambda op: op(), lambda **_: None,
+                    target_path=str(brand_new), promote=promote)
+
+        self.assertFalse(brand_new.exists(), "uncommitted new cart must be removed on post-rename failure")
+        self.assertEqual(list(self.base.glob(".push-*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ a dev cart is copied by hand. Standard library only.
 
 import json
 import os
+import stat
 import struct
 
 from runner import network_policy
@@ -170,10 +171,6 @@ RUNTIME_ADAPTERS = {
     "couchmix-godot": {
         "binary": "couchmix-godot",
         "adapters": {
-            "godot-3": {
-                "extensions": (".pck",),
-                "label": "Godot 3",
-            },
             "godot-4": {
                 "extensions": (".pck",),
                 "label": "Godot 4",
@@ -206,6 +203,7 @@ RUNTIME_ADAPTERS = {
         "max_payload_bytes": 2048 * MiB,
         "default_save_bytes": 128 * MiB,
         "env": {"XDG_DATA_HOME": "/save", "XDG_CONFIG_HOME": "/save"},
+        "console_only": True,
     },
     "couchmix-chiaki": {
         "binary": "couchmix-chiaki",
@@ -219,6 +217,7 @@ RUNTIME_ADAPTERS = {
         "default_save_bytes": 0,
         "network_mode": "lan_stream",
         "env": {"QT_QPA_PLATFORM": "wayland", "SDL_VIDEODRIVER": "wayland"},
+        "console_only": True,
     },
     "couchmix-cloud": {
         "binary": "couchmix-cloud",
@@ -236,10 +235,26 @@ RUNTIME_ADAPTERS = {
         "default_save_bytes": 64 * MiB,
         "network_mode": "cloud_stream",
         "env": {"XDG_DATA_HOME": "/save/cloud", "XDG_CONFIG_HOME": "/save/cloud"},
+        "console_only": True,
+    },
+    "couchmix-moonlight": {
+        "binary": "couchmix-moonlight",
+        "adapters": {
+            "moonlight": {
+                "extensions": (".json",),
+                "label": "Stream",
+            },
+        },
+        "max_payload_bytes": 16 * 1024,
+        "default_save_bytes": 0,
+        "env": {},
+        "console_only": True,
     },
 }
 
+INTERNAL_RUNTIMES = frozenset(("couchmix-moonlight",))
 ALL_RUNTIMES = frozenset((RUNTIME, *RUNTIME_ADAPTERS.keys()))
+CART_RUNTIMES = frozenset(r for r in ALL_RUNTIMES if r not in INTERNAL_RUNTIMES)
 
 
 def adapter_spec(runtime, adapter):
@@ -278,6 +293,7 @@ def adapter_label(runtime, adapter=None):
         "couchmix-portmaster": "PortMaster",
         "couchmix-chiaki": "PS Remote",
         "couchmix-cloud": "Cloud",
+        "couchmix-moonlight": "Stream",
     }.get(runtime, "Game")
 
 
@@ -310,6 +326,7 @@ ENV_PREFIXES = ("LD_", "COUCHMIX_", "XDG_", "WAYLAND_", "PULSE_", "PIPEWIRE_", "
                 "MESA_DISK_CACHE_", "MESA_GLSL_CACHE_")
 ENV_KEYS = frozenset((
     "HOME", "PATH", "USER", "LOGNAME", "SHELL", "DISPLAY", "TMPDIR",
+    "COUCHMIX_LIVE_STREAM",
     "SDL_VIDEODRIVER", "SDL_VIDEO_WAYLAND_WMCLASS", "SDL_VIDEO_X11_WMCLASS", "SDL_APP_ID",
     "SDL_APP_NAME", "SDL_AUDIO_DEVICE_APP_NAME", "SDL_JOYSTICK_HIDAPI",
     "SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS",
@@ -376,7 +393,7 @@ def _whole(v):
 class Manifest:
     """What the runner needs from a manifest, checked."""
 
-    def __init__(self, obj):
+    def __init__(self, obj, *, allow_internal_runtime=False):
         fmt = obj.get("couchmix")
         if isinstance(fmt, bool) or not isinstance(fmt, (int, float)):
             raise Refused("manifest_damaged", "manifest.json has no \"couchmix\" format number")
@@ -396,10 +413,15 @@ class Manifest:
             raise Refused("manifest_damaged", "\"runtime\" isn't a string")
         if runtime != RUNTIME and runtime not in RUNTIME_ADAPTERS:
             raise Refused("runtime_unsupported", f"built for runtime {runtime[:64]}; this console has {RUNTIME}")
+        rt_entry = RUNTIME_ADAPTERS.get(runtime)
+        if rt_entry and (rt_entry.get("console_only") or runtime in INTERNAL_RUNTIMES) and not allow_internal_runtime:
+            raise Refused("runtime_unsupported",
+                          f"runtime {runtime[:64]} is reserved for console-managed streams")
         self.runtime = runtime
         self.is_builtin_runtime = runtime in RUNTIME_ADAPTERS
         self.network_mode = "offline"
         self.hw_render = False
+        self.is_internal_runtime = runtime in INTERNAL_RUNTIMES
         self.adapter = None
         self.payload = None
         self.keymap = None
@@ -617,3 +639,35 @@ def check_interp(info, what="the program"):
     """Refused unless the program asks for the runtime's loader."""
     if info["interp"] != INTERP:
         raise Refused("bad_elf", f"{what} asks for the loader {info['interp'][:100]}; this console's is {INTERP}")
+
+
+def check_tree(root, *, allow_internal_runtime=False, runtimes_dir=None, check_program=True):
+    """Validate an unpacked cart tree's manifest.json (and optionally its
+    program/payload). Internal console-only runtimes such as couchmix-moonlight
+    are refused unless allow_internal_runtime=True is passed explicitly."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        tfd = os.open(root, flags | getattr(os, "O_DIRECTORY", 0))
+    except OSError as e:
+        raise Refused("bad_tree", f"can't open cart directory ({e.strerror})") from None
+    try:
+        try:
+            mfd = os.open("manifest.json", flags, dir_fd=tfd)
+        except OSError as e:
+            raise Refused("manifest_damaged", f"can't read manifest.json ({e.strerror})") from None
+    finally:
+        os.close(tfd)
+    try:
+        st = os.fstat(mfd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("manifest_damaged", "manifest.json isn't a regular file")
+        if st.st_size > MANIFEST_MAX:
+            raise Refused("manifest_damaged", f"manifest.json is over {MANIFEST_MAX >> 10} KiB")
+        raw = os.pread(mfd, MANIFEST_MAX + 1, 0)
+    finally:
+        os.close(mfd)
+    man = Manifest(loads(raw), allow_internal_runtime=allow_internal_runtime)
+    if check_program:
+        from runner import jail
+        jail.check_program(root, man, runtimes_dir=runtimes_dir)
+    return man

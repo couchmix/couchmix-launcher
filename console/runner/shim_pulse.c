@@ -53,6 +53,7 @@ static pthread_mutex_t pulse_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pulse_cv = PTHREAD_COND_INITIALIZER;
 static enum mode pulse_mode;
 static int pulse_enabled;
+static int pulse_live_stream;
 
 static int enabled(void)
 {
@@ -206,6 +207,14 @@ void cm_pulse_pause(int pause, int quit)
     pthread_mutex_unlock(&pulse_mu);
 }
 
+void cm_pulse_set_live_stream(int live)
+{
+    pthread_mutex_lock(&pulse_mu);
+    pulse_live_stream = !!live;
+    pthread_cond_broadcast(&pulse_cv);
+    pthread_mutex_unlock(&pulse_mu);
+}
+
 void cm_pulse_enable(int active)
 {
     pthread_mutex_lock(&pulse_mu);
@@ -244,6 +253,10 @@ static void copied_free(void *data)
 static void ramp(struct envelope *env, unsigned char *out, const unsigned char *in,
                  size_t frames, unsigned channels)
 {
+    if (!env->left && env->gain == 0.0f) {
+        memset(out, 0, frames * (size_t)channels * 2u);
+        return;
+    }
     for (size_t f = 0; f < frames; f++) {
         if (env->left) {
             env->gain += (env->target - env->gain) / env->left;
@@ -306,8 +319,10 @@ EXPORT int pa_stream_write(void *ptr, const void *data, size_t bytes, free_fn fr
     }
     /* Stop before accepting the next buffer, after the fade was queued.
      * Godot holds its own audio mutex here; resume/quit must wake this
-     * producer before allowing the main thread to tear audio down. */
-    while (!s->dead && pulse_mode == PAUSED && s->env.gain == 0.0f)
+     * producer before allowing the main thread to tear audio down.
+     * In live-stream mode, never block the audio/decode producer: keep
+     * forwarding silent buffers while paused. */
+    while (!s->dead && !pulse_live_stream && pulse_mode == PAUSED && s->env.gain == 0.0f)
         pthread_cond_wait(&pulse_cv, &pulse_mu);
     if (s->dead) {
         release_stream(s);

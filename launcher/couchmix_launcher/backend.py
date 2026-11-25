@@ -291,10 +291,13 @@ class Backend(QObject):
     itchChanged, itch = view_property("itch", "QVariantMap")
     itchAuthChanged, itchAuth = view_property("itchAuth", "QVariantMap")
     itchModalChanged, itchModal = view_property("itchModal", "QVariantMap")
-    # Milestone 023: catalog browser and QR LAN Drop.
+    # Milestone 023: Moonlight PC streaming pairing and browse screens.
+    moonlightPairChanged, moonlightPair = view_property("moonlightPair", "QVariantMap")
+    moonlightBrowseChanged, moonlightBrowse = view_property("moonlightBrowse", "QVariantMap")
+    # Milestone 024: catalog browser and QR LAN Drop.
     catalogChanged, catalog = view_property("catalog", "QVariantMap")
     landropChanged, landrop = view_property("landrop", "QVariantMap")
-    # Milestone 024: GOG recipes, Streaming Hub, PlayStation pairing, and RetroAchievements toast.
+    # Milestone 025: GOG recipes, Streaming Hub, PlayStation pairing, and RetroAchievements toast.
     gogChanged, gog = view_property("gog", "QVariantMap")
     streamingChanged, streaming = view_property("streaming", "QVariantMap")
     consolePairChanged, consolePair = view_property("consolePair", "QVariantMap")
@@ -340,6 +343,8 @@ class Backend(QObject):
         "streaming": Console.streaming_view,
         "consolePair": Console.consolepair_view,
         "achievementToast": Console.achievement_toast_view,
+        "moonlightPair": Console.moonlight_pair_view,
+        "moonlightBrowse": Console.moonlight_browse_view,
         "sleep": Console.sleep_view,
         "picker": Console.picker_view,
         "dialog": Console.dialog_view,

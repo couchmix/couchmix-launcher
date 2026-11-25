@@ -47,12 +47,33 @@ for d in console:couchmix-console launcher:couchmix-launcher system:couchmix-sys
 done
 find "$H" -name __pycache__ -prune -exec rm -rf {} +
 rm -rf "$H/couchmix-console/results" "$H/couchmix-launcher/results" "$H/couchmix-console/carts/thirdparty"
-# What's there already: the shim built from this source, cloud-init off, and
-# the board's boot configuration with what setup.sh adds.
-mkdir -p "$H/couchmix/lib"
+# What's there already: the shim and built-in runtimes built from this source,
+# cloud-init off, and the board's boot configuration with what setup.sh adds.
+mkdir -p "$H/couchmix/lib" /usr/lib/couchmix/runtimes/bin /usr/lib/couchmix/runtimes/lib
 touch "$H/couchmix/lib/couchmix-shim.so"
 cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/shim_pulse.c" "$H/couchmix-console/runner/shim_pulse.h" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
   > "$H/couchmix/lib/couchmix-shim.stamp"
+(cat "$H/couchmix-console/runner/runtimes/Makefile" "$H/couchmix-console/runner/runtimes/"*.c "$H/couchmix-console/runner/runtimes/"*.h 2>/dev/null; printf '\n') | sha256sum | cut -d' ' -f1 \
+  > "$H/couchmix/lib/couchmix-runtimes.stamp"
+touch /usr/lib/couchmix/runtimes/bin/tic80 /usr/lib/couchmix/runtimes/bin/moonlight-qt
+chmod 755 /usr/lib/couchmix/runtimes/bin/tic80 /usr/lib/couchmix/runtimes/bin/moonlight-qt
+echo "v1.4.1:b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9:sdl2-sys-16k-v1" > "$H/couchmix/lib/couchmix-tic80.stamp"
+if [ "$AS" = rock5c ]; then
+  touch /usr/lib/couchmix/runtimes/lib/librockchip_mpp.so \
+    /usr/lib/couchmix/runtimes/lib/librga.so \
+    /usr/lib/couchmix/runtimes/lib/libavcodec.so \
+    /usr/lib/couchmix/runtimes/lib/libavutil.so \
+    /usr/lib/couchmix/runtimes/lib/libswscale.so
+  mpp_stamp="jellyfin-mpp:848b885f95587994a53216e435f650041a894e31:rkmpp-16k-v2"
+  rga_stamp="jellyfin-rga:1d330cc28551943bed3380261a5a9c6fbd58ff53:librga-16k-v1"
+  ff_stamp="7.1:0dc90ed512267173074e96ba0a129c3219fd355f:${mpp_stamp}:${rga_stamp}:rkmpp-dec-v2"
+  echo "$mpp_stamp" > "$H/couchmix/lib/couchmix-mpp.stamp"
+  echo "$rga_stamp" > "$H/couchmix/lib/couchmix-librga.stamp"
+  echo "$ff_stamp" > "$H/couchmix/lib/couchmix-ffmpeg-rockchip.stamp"
+  echo "v6.1.0:f786e94c7b2f943e24e65d7d74deb539b827fc84:qt6-wayland-16k-rock5c:${ff_stamp}:v2" > "$H/couchmix/lib/couchmix-moonlight-qt.stamp"
+else
+  echo "v6.1.0:f786e94c7b2f943e24e65d7d74deb539b827fc84:qt6-wayland-16k-pi5:none:v2" > "$H/couchmix/lib/couchmix-moonlight-qt.stamp"
+fi
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud
 touch /etc/cloud/cloud-init.disabled
@@ -66,7 +87,7 @@ overlay_prefix=rockchip-rk3588
 overlays=panthor-gpu
 rootdev=UUID=00000000-0000-0000-0000-000000000001
 rootfstype=ext4
-extraargs=cgroup_enable=memory video=HDMI-A-1:1920x1080@60 quiet
+extraargs=cgroup_enable=memory video=HDMI-A-1:1920x1080@60 cma=256M quiet
 EOF
 else
   mkdir -p /boot/firmware

@@ -205,6 +205,45 @@ def itch_game_id(value):
     return int(m.group(1)) if m else None
 
 
+_MOONLIGHT_UUID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+_MOONLIGHT_URI = re.compile(r"^moonlight://([a-z0-9][a-z0-9._-]{0,127})/([1-9][0-9]*)$")
+
+
+def moonlight_url(host_uuid, app_id):
+    """Canonical stable identity URI for a Moonlight streamed app:
+    moonlight://<host_uuid>/<app_id>."""
+    if not isinstance(host_uuid, str):
+        raise BadURL("bad_moonlight_id", "invalid Moonlight host UUID")
+    uid = host_uuid.strip().lower()
+    if not _MOONLIGHT_UUID.fullmatch(uid):
+        raise BadURL("bad_moonlight_id", f"invalid Moonlight host UUID: {host_uuid!r}")
+    if isinstance(app_id, bool):
+        raise BadURL("bad_moonlight_id", "invalid Moonlight app id")
+    try:
+        aid = int(app_id)
+    except (TypeError, ValueError):
+        raise BadURL("bad_moonlight_id", "invalid Moonlight app id") from None
+    if aid <= 0:
+        raise BadURL("bad_moonlight_id", "Moonlight app id must be positive")
+    return f"moonlight://{uid}/{aid}"
+
+
+moonlight_uri = moonlight_url
+
+
+def is_moonlight_url(value):
+    return isinstance(value, str) and _MOONLIGHT_URI.fullmatch(value) is not None
+
+
+is_moonlight_uri = is_moonlight_url
+
+
+def parse_moonlight_url(value):
+    """Return (host_uuid, app_id) if value is a canonical moonlight:// URI, else None."""
+    m = _MOONLIGHT_URI.fullmatch(value) if isinstance(value, str) else None
+    return (m.group(1), int(m.group(2))) if m else None
+
+
 def parse_itch_page_url(raw):
     """If raw is an itch.io game page URL (https://<creator>.itch.io/<slug>),
     return (creator, slug, canonical_page_url); else None."""

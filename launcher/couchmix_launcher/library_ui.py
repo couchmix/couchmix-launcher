@@ -281,7 +281,56 @@ def players_text(rec):
     return "1 player" if p == 1 else f"Up to {p} players"
 
 
+def is_moonlight(rec):
+    return isinstance(rec, dict) and isinstance(rec.get("source"), dict) and rec["source"].get("kind") == "moonlight"
+
+
+def moonlight_source(rec):
+    return rec["source"] if is_moonlight(rec) else {}
+
+
+RUNTIME_LABELS = {
+    "couchmix-1": "Cartridge",
+    "libretro-gb": "GB",
+    "libretro-gbc": "GBC",
+    "libretro-gba": "GBA",
+    "libretro-nes": "NES",
+    "libretro-snes": "SNES",
+    "tic80": "TIC-80",
+    "love": "LÖVE",
+    "web-html5": "HTML5",
+    "moonlight": "Stream",
+}
+
+
+def runtime_badge(rec, include_host=True):
+    if not isinstance(rec, dict):
+        return None
+    if is_moonlight(rec):
+        host = moonlight_source(rec).get("host_name")
+        if include_host and isinstance(host, str) and host.strip():
+            return f"Stream · {host.strip()}"
+        return "Stream"
+    ad = rec.get("adapter")
+    if isinstance(ad, str) and ad in RUNTIME_LABELS:
+        return RUNTIME_LABELS[ad]
+    rt = rec.get("runtime")
+    if isinstance(rt, str):
+        if rt == "couchmix-1":
+            return "Cartridge"
+        return {
+            "couchmix-libretro": "Homebrew",
+            "couchmix-tic80": "TIC-80",
+            "couchmix-love": "LÖVE",
+            "couchmix-web": "HTML5",
+            "couchmix-moonlight": "Stream",
+        }.get(rt)
+    return rec.get("runtime_label") or None
+
+
 def size_text(rec, dl=None):
+    if is_moonlight(rec):
+        return NOT_PROVIDED
     s = fmt_size(rec.get("size"))
     if s:
         return s
@@ -367,7 +416,9 @@ def save_state(rec):
 
 def save_fact(rec, now=None):
     """Game info's Save data: when it was last written, or Cleared; None
-    when there's none, and the fact is left out."""
+    when there's none, and the fact is left out. Streamed games live on the PC."""
+    if isinstance(rec, dict) and (rec.get("no_local_saves") or is_moonlight(rec)):
+        return "Saves live on your PC"
     state, when = save_state(rec)
     if state == "saved":
         return f"Last written {fmt_ago(when, now)}" if when else "On this console"
@@ -375,6 +426,8 @@ def save_fact(rec, now=None):
 
 
 def has_save(rec):
+    if isinstance(rec, dict) and (rec.get("no_local_saves") or is_moonlight(rec)):
+        return False
     return save_state(rec)[0] == "saved"
 
 

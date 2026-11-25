@@ -176,6 +176,7 @@ Item {
                      || root.screen === "itchauth" || root.screen === "catalog"
                      || root.screen === "landrop" || root.screen === "gog"
                      || root.screen === "streaming" || root.screen === "consolepair"
+                     || root.screen === "moonlight_pair" || root.screen === "moonlight_browse"
             heading: root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "home" || root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
@@ -216,10 +217,13 @@ Item {
         // Milestone 022: itch.io browse and QR account linking.
         ItchBrowse { anchors.fill: parent; active: root.screen === "itch" }
         ItchAuth { anchors.fill: parent; active: root.screen === "itchauth" }
-        // Milestone 023: catalog browser and QR LAN Drop.
+        // Milestone 023: Moonlight PC streaming pair & browse screens.
+        MoonlightPair { anchors.fill: parent; active: root.screen === "moonlight_pair" }
+        MoonlightBrowse { anchors.fill: parent; active: root.screen === "moonlight_browse" }
+        // Milestone 024: catalog browser and QR LAN Drop.
         CatalogBrowse { anchors.fill: parent; active: root.screen === "catalog" }
         LanDrop { anchors.fill: parent; active: root.screen === "landrop" }
-        // Milestone 024: GOG native recipes, Streaming Hub, and PlayStation pairing.
+        // Milestone 025: GOG native recipes, Streaming Hub, and PlayStation pairing.
         GogBrowse { anchors.fill: parent; active: root.screen === "gog" }
         StreamingBrowse { anchors.fill: parent; active: root.screen === "streaming" }
         ConsolePair { anchors.fill: parent; active: root.screen === "consolepair" }
@@ -230,8 +234,8 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 120 * root.u
             y: parent.height - (48 + 56) * root.u
-            // A dialog and the TV mode picker draw their own, over their scrim.
-            visible: backend.dialog.kind === undefined && backend.picker.rows === undefined
+            // A dialog, the TV mode picker and the itch modal draw their own, over their scrim.
+            visible: backend.dialog.kind === undefined && backend.picker.rows === undefined && !itchModal.shown
             hints: backend.hints
         }
     }

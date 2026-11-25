@@ -69,6 +69,28 @@ Fader {
             TextMetrics { id: nameMetrics; font: gameName.font; text: gameName.text }
         }
 
+        Rectangle {
+            objectName: "streamBadge"
+            visible: (page.info.badge || "") !== ""
+            height: 40 * page.u
+            width: Math.min(parent.width, streamBadgeText.implicitWidth + 32 * page.u)
+            radius: 20 * page.u
+            color: Theme.glassRow
+
+            Text {
+                id: streamBadgeText
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 24 * page.u)
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: page.info.badge || ""
+                color: Theme.accent
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 24 * page.u
+            }
+        }
+
         Item {
             id: stateLine
             readonly property bool marked: (page.status.icon || "") !== ""

@@ -2,7 +2,7 @@
 
 The public NetworkSession owns a separate process. Its synchronous start()
 belongs on the launch thread, never on the supervisor's lock/watchdog loop.
-The child owns network_linux's namespace helper and slirp process. DNS uses
+The child owns network_linux's namespace helper and pasta transport. DNS uses
 dnspython, with at most two disposable resolver processes and no recursive
 resolver exposed to the game.
 """
@@ -29,6 +29,15 @@ CONSOLE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
+from runner.network_linux import (  # noqa: E402
+    DEFAULT_LAN_STREAM_HTTP_PORT,
+    DEFAULT_LAN_STREAM_HTTPS_PORT,
+    LAN_STREAM_TCP_PORTS,
+    LAN_STREAM_UDP_PORTS,
+    lan_stream_ports,
+    validate_lan_stream_host,
+)
+
 DNS_ADDRESS = "127.0.0.53"
 MAX_TTL = 60
 MAX_ADDRESSES = 64
@@ -39,6 +48,8 @@ RESOLVE_TIMEOUT = 3.0
 DNS_CLIENT_TIMEOUT = 5.0
 MAX_MESSAGE = 65536
 CLEAN_ERROR_EXIT = 2  # a handled worker error, followed by successful teardown
+TRANSPORT_RLIMIT_NOFILE = 1024
+TRANSPORT_RLIMIT_AS = 512 << 20
 
 # Conservative public IPv4 policy. In particular, CGNAT and documentation
 # ranges are not covered by RFC1918. Denying all of 192.0.0/24 is intentional,
@@ -176,13 +187,21 @@ def _parent_death(expected_parent):
         os.kill(os.getpid(), signal.SIGKILL)
 
 
-def _limits():
-    for kind, desired in ((resource.RLIMIT_NOFILE, 256),
-                          (resource.RLIMIT_AS, 128 << 20),
-                          (resource.RLIMIT_CORE, 0)):
-        soft, hard = resource.getrlimit(kind)
-        value = desired if hard == resource.RLIM_INFINITY else min(desired, hard)
-        resource.setrlimit(kind, (value, value))
+def _limits(*, preserve_transport_hard=False):
+    # The worker keeps its own soft limits at 256 fds / 128 MiB while preserving
+    # hard-limit headroom so its pasta transport child can raise soft limits to
+    # fit pasta's ~196 MiB static .bss and 1024 fds. Disposable resolvers and
+    # the namespace helper clamp both soft and hard down to 256 / 128 MiB.
+    for kind, desired_soft, desired_hard in (
+        (resource.RLIMIT_NOFILE, 256, TRANSPORT_RLIMIT_NOFILE),
+        (resource.RLIMIT_AS, 128 << 20, TRANSPORT_RLIMIT_AS),
+        (resource.RLIMIT_CORE, 0, 0),
+    ):
+        _, current_hard = resource.getrlimit(kind)
+        cap = desired_hard if preserve_transport_hard else desired_soft
+        hard = cap if current_hard == resource.RLIM_INFINITY else min(cap, current_hard)
+        soft = min(desired_soft, hard)
+        resource.setrlimit(kind, (soft, hard))
 
 
 def _send(channel, message):
@@ -222,9 +241,31 @@ def _resolver(host, parent):
 class NetworkSession:
     """A disposable network worker, started after the game reaches its barrier."""
 
-    def __init__(self, target_pid, endpoints, *, namespace_ids=None, launch_id=None, scope=False):
+    def __init__(self, target_pid, endpoints=(), *, namespace_ids=None, launch_id=None, scope=False,
+                 mode="public-internet", lan_stream_host=None,
+                 lan_stream_https_port=None, lan_stream_http_port=None):
+        if mode not in ("public-internet", "lan_stream"):
+            raise ValueError(f"unsupported network mode: {mode!r}")
+        if mode == "lan_stream":
+            if endpoints:
+                raise ValueError("lan_stream mode does not accept public-internet endpoints")
+            lan_stream_host = validate_lan_stream_host(lan_stream_host)
+            https_port = DEFAULT_LAN_STREAM_HTTPS_PORT if lan_stream_https_port is None else lan_stream_https_port
+            http_port = DEFAULT_LAN_STREAM_HTTP_PORT if lan_stream_http_port is None else lan_stream_http_port
+            lan_stream_ports(https_port=https_port, http_port=http_port)
+        else:
+            if lan_stream_host is not None:
+                raise ValueError("lan_stream_host requires mode='lan_stream'")
+            if lan_stream_https_port is not None or lan_stream_http_port is not None:
+                raise ValueError("lan_stream ports require mode='lan_stream'")
+            https_port = None
+            http_port = None
         self.target_pid = target_pid
         self.endpoints = endpoints
+        self.mode = mode
+        self.lan_stream_host = lan_stream_host
+        self.lan_stream_https_port = https_port
+        self.lan_stream_http_port = http_port
         self.namespace_ids = namespace_ids
         self.launch_id = launch_id
         suffix = re.sub(r"[^a-zA-Z0-9_-]", "-", str(launch_id or "run"))[:40]
@@ -244,8 +285,12 @@ class NetworkSession:
                 raise RuntimeError("network session already started or closed")
             parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
             self.channel = parent
-            command = [sys.executable, os.path.abspath(__file__), "--worker",
+            worker_flag = "--lan-worker" if self.mode == "lan_stream" else "--worker"
+            command = [sys.executable, os.path.abspath(__file__), worker_flag,
                        str(child.fileno()), str(os.getpid())]
+            if self.mode == "lan_stream":
+                command += ["--lan-https-port", str(self.lan_stream_https_port),
+                            "--lan-http-port", str(self.lan_stream_http_port)]
             if self.unit:
                 command = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={self.unit}",
                            "-pMemoryMax=128M", "-pMemorySwapMax=0", "-pTasksMax=16",
@@ -263,9 +308,17 @@ class NetworkSession:
                 child.close()
             parent.settimeout(timeout)
         try:
-            _send(parent, {"pid": self.target_pid, "endpoints": self.endpoints,
+            if self.mode == "lan_stream":
+                payload = {"pid": self.target_pid, "host": self.lan_stream_host,
+                           "https_port": self.lan_stream_https_port,
+                           "http_port": self.lan_stream_http_port,
                            "namespace_ids": self.namespace_ids, "launch_id": self.launch_id,
-                           "timeout": timeout})
+                           "timeout": timeout}
+            else:
+                payload = {"pid": self.target_pid, "endpoints": self.endpoints,
+                           "namespace_ids": self.namespace_ids, "launch_id": self.launch_id,
+                           "timeout": timeout}
+            _send(parent, payload)
             result = _receive(parent)
             if result.get("event") != "ready":
                 raise RuntimeError(result.get("error", "network setup failed"))
@@ -667,25 +720,173 @@ class _Worker:
                 self.route_monitor.close()
 
 
+class LanStreamNetwork(NetworkSession):
+    """Dedicated disposable LAN stream worker for couchmix-moonlight only.
+
+    Pins the jail's network namespace to one paired Sunshine host IPv4 address
+    on Sunshine's streaming ports with no DNS, no loopback, no gateway, no
+    other LAN hosts, and no public internet.
+    """
+
+    def __init__(self, target_pid, host, *, namespace_ids=None, launch_id=None, scope=False,
+                 https_port=DEFAULT_LAN_STREAM_HTTPS_PORT,
+                 http_port=DEFAULT_LAN_STREAM_HTTP_PORT):
+        super().__init__(
+            target_pid,
+            (),
+            namespace_ids=namespace_ids,
+            launch_id=launch_id,
+            scope=scope,
+            mode="lan_stream",
+            lan_stream_host=host,
+            lan_stream_https_port=https_port,
+            lan_stream_http_port=http_port,
+        )
+        self.host = self.lan_stream_host
+        self.https_port = self.lan_stream_https_port
+        self.http_port = self.lan_stream_http_port
+
+
+LanStreamSession = LanStreamNetwork
+
+
+class _LanWorker:
+    def __init__(self, channel, config):
+        from runner.network_linux import LanStreamBackend
+        self.channel = channel
+        self.config = config
+        self.host = validate_lan_stream_host(config.get("host"))
+        self.https_port = config.get("https_port", DEFAULT_LAN_STREAM_HTTPS_PORT)
+        self.http_port = config.get("http_port", DEFAULT_LAN_STREAM_HTTP_PORT)
+        self.tcp_ports, self.udp_ports = lan_stream_ports(
+            https_port=self.https_port, http_port=self.http_port
+        )
+        self.route_monitor = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+        self.route_monitor.bind((0, 0x51))
+        self.route_monitor.setblocking(False)
+        self.snapshot = HostSnapshot.read()
+        self.backend = LanStreamBackend(config["pid"], self.host,
+                                        namespace_ids=config.get("namespace_ids"),
+                                        generation=1, setup_timeout=3,
+                                        https_port=self.https_port,
+                                        http_port=self.http_port)
+        self.selector = selectors.DefaultSelector()
+        self.selector.register(self.route_monitor, selectors.EVENT_READ, ("route", None))
+        self.closed = False
+        self.last_snapshot = time.monotonic()
+        self.last_stats = time.monotonic()
+
+    def start(self):
+        self.backend.start()
+        self.channel.setblocking(False)
+        self.selector.register(self.channel, selectors.EVENT_READ, ("control", None))
+        _send(self.channel, {"event": "ready"})
+
+    def _step(self, timeout=.2):
+        for key, _mask in self.selector.select(timeout):
+            kind, _ = key.data
+            if kind == "control":
+                message = _receive(self.channel)
+                if message.get("cmd") == "close":
+                    raise EOFError("lan_stream session revoked")
+            elif kind == "route":
+                self.route_monitor.recv(65536)
+                if HostSnapshot.read().signature != self.snapshot.signature:
+                    raise RuntimeError("host_network_changed")
+
+    def run(self):
+        while True:
+            self._step()
+            error = self.backend.poll()
+            if error or not self.backend.alive():
+                raise RuntimeError(error or "lan_stream backend exited")
+            now = time.monotonic()
+            if now - self.last_snapshot >= 5:
+                if HostSnapshot.read().signature != self.snapshot.signature:
+                    raise RuntimeError("host_network_changed")
+                self.last_snapshot = now
+            if now - self.last_stats >= 1:
+                try:
+                    _send(self.channel, {"event": "stats", "stats": {
+                        "mode": "lan_stream",
+                        "host": self.host,
+                        "tcp_ports": list(self.tcp_ports),
+                        "udp_ports": list(self.udp_ports),
+                    }})
+                except BlockingIOError:
+                    pass
+                self.last_stats = now
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.backend.close()
+        finally:
+            self.selector.close()
+            self.route_monitor.close()
+
+
+def _parse_lan_worker_ports(args):
+    https_port = None
+    http_port = None
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if i + 1 >= len(args):
+            return None, None, False
+        if flag == "--lan-https-port":
+            try:
+                https_port = int(args[i + 1])
+            except ValueError:
+                return None, None, False
+        elif flag == "--lan-http-port":
+            try:
+                http_port = int(args[i + 1])
+            except ValueError:
+                return None, None, False
+        else:
+            return None, None, False
+        i += 2
+    return https_port, http_port, True
+
+
 def _main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) < 4:
         return 2
     if sys.argv[1] == "--resolve":
+        if len(sys.argv) != 4:
+            return 2
         _resolver(sys.argv[2], int(sys.argv[3]))
         return 0
-    if sys.argv[1] != "--worker":
+    if sys.argv[1] == "--worker":
+        if len(sys.argv) != 4:
+            return 2
+        cli_https_port = cli_http_port = None
+    elif sys.argv[1] == "--lan-worker":
+        cli_https_port, cli_http_port, ok = _parse_lan_worker_ports(sys.argv[4:])
+        if not ok:
+            return 2
+    else:
         return 2
     # start() is normally called from a short-lived supervisor launch thread.
     # PR_SET_PDEATHSIG observes that thread's lifetime, not the whole supervisor,
     # so the private control socket's EOF is the top worker's lifetime signal.
     # Our resolver/helper children are created by this persistent main thread.
-    _limits()
+    _limits(preserve_transport_hard=True)
     channel = socket.socket(fileno=int(sys.argv[2]))
     channel.settimeout(5)
     worker = None
     try:
         config = _receive(channel)
-        worker = _Worker(channel, config)
+        if sys.argv[1] == "--lan-worker":
+            if cli_https_port is not None:
+                config.setdefault("https_port", cli_https_port)
+            if cli_http_port is not None:
+                config.setdefault("http_port", cli_http_port)
+        worker_cls = _LanWorker if sys.argv[1] == "--lan-worker" else _Worker
+        worker = worker_cls(channel, config)
         worker.start()
         worker.run()
     except EOFError:

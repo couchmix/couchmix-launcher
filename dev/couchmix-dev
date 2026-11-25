@@ -130,11 +130,39 @@ def stamp():
 # supervisor message is passed on as {"sup": ...}, and every op is
 # answered with {"r": id, "ok": ...}.
 AGENT = r'''
-import hashlib, json, os, re, shutil, socket, sys, threading, time
+import ctypes, errno, hashlib, json, os, re, shutil, socket, sys, threading, time
 
 CM = os.path.expanduser("~/couchmix")
 RUN = re.compile(r"^(\d+)-(.+)\.(log|frames)$")
 lock = threading.Lock()
+
+
+def _load_sync_file_range():
+    if sys.platform != "linux":
+        return None
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.sync_file_range
+        fn.argtypes = [ctypes.c_int, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        return fn
+    except (OSError, AttributeError):
+        return None
+
+
+_sync_file_range_raw = _load_sync_file_range()
+
+
+def _writeback_fd(fd, offset=0, nbytes=0, wait=False):
+    fn = _sync_file_range_raw
+    if fn is None:
+        return False
+    if fn(fd, offset, nbytes, 1 if wait else 2) == 0:
+        return True
+    err = ctypes.get_errno()
+    if err in (errno.ENOSYS, errno.EINVAL, errno.ESPIPE, errno.EOPNOTSUPP):
+        return False
+    raise OSError(err, os.strerror(err))
 
 
 def emit(msg):
@@ -359,10 +387,12 @@ def op_put(m, inp):
     left = int(m["size"])
     reserve = int(m.get("reserve") or 0)
     h = hashlib.sha256()
-    # Pushed to the disk every 4 MiB, as the console's downloads are: on
-    # the Pi's SD card a save's fsync waits for every dirty page.
+    # Stream dirty pages to disk every 4 MiB with a 16 MiB writeback window
+    # (no mid-stream journal barriers on Linux; fdatasync fallback elsewhere)
+    # so a running game's save fsync never stalls behind hundreds of MiB.
     sync = getattr(os, "fdatasync", os.fsync)
-    since = 0
+    use_writeback = _sync_file_range_raw is not None
+    written = kicked = waited = since = 0
     try:
         with open(tmp, "wb") as f:
             while left:
@@ -371,11 +401,25 @@ def op_put(m, inp):
                     raise Desync("the cart was cut short")
                 f.write(chunk)
                 h.update(chunk)
-                left -= len(chunk)
-                since += len(chunk)
+                n = len(chunk)
+                left -= n
+                written += n
+                since += n
                 if since >= 4 << 20:
                     f.flush()
-                    sync(f.fileno())
+                    if use_writeback:
+                        if _writeback_fd(f.fileno(), kicked, written - kicked, False):
+                            kicked = written
+                            if kicked - waited >= 16 << 20:
+                                span = kicked - (4 << 20) - waited
+                                if span > 0:
+                                    _writeback_fd(f.fileno(), waited, span, True)
+                                    waited += span
+                        else:
+                            use_writeback = False
+                            sync(f.fileno())
+                    else:
+                        sync(f.fileno())
                     since = 0
                     free = free_at(os.path.dirname(path))
                     if free < reserve:
@@ -1332,6 +1376,68 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
             shutil.rmtree(tmp, True)
 
 
+def _prepare_unsupported(reply):
+    return reply.get("error") == "unknown command 'prepare_dev_cart'"
+
+
+def install_cart(agent, name, src, digest=None):
+    """Ensure name is durably installed on the console from src before returning.
+
+    Checks first whether the console already has this exact SHA-256 installed
+    (skipping upload on identical repeat pushes). Otherwise uploads to a staged
+    temp file and asks the supervisor to validate, extract, and atomically
+    promote it so a failed update leaves any prior version playable and any
+    running game undisturbed. Falls back to direct put on older supervisors.
+    """
+    try:
+        size = os.path.getsize(src)
+    except OSError as e:
+        raise Fail(str(e))
+    digest = digest or file_digest(src)
+    wait = PREPARE_WAIT + 15.0
+    r = agent.sup("prepare_dev_cart", timeout=wait,
+                  cart=name, expected_sha256=digest, expected_size=size)
+    if r.get("ok") and r.get("ready"):
+        return {
+            "sha256": r.get("sha256") or digest,
+            "reused": bool(r.get("reused")),
+            "uploaded": False,
+            "prepared": True,
+            "took_s": r.get("took_s"),
+        }
+    if not r.get("ok"):
+        if _prepare_unsupported(r):
+            sent = agent.put("carts/" + name, src=src).get("sha256") or digest
+            return {"sha256": sent, "reused": False, "uploaded": True, "prepared": False, "took_s": None}
+        raise Fail(f"{name} was refused: {refusal(r)}")
+    if not r.get("need_upload"):
+        raise Fail(f"{name} couldn't be prepared: {refusal(r)}")
+
+    staged = f".push-{secrets.token_hex(8)}.cmx.tmp"
+    uploaded = False
+    try:
+        sent = agent.put("carts/" + staged, src=src).get("sha256") or digest
+        uploaded = True
+        r = agent.sup("prepare_dev_cart", timeout=wait,
+                      cart=name, staged=staged, expected_sha256=sent)
+        if r.get("ok") and r.get("ready"):
+            uploaded = False
+            return {
+                "sha256": r.get("sha256") or sent,
+                "reused": bool(r.get("reused")),
+                "uploaded": True,
+                "prepared": True,
+                "took_s": r.get("took_s"),
+            }
+        raise Fail(f"{name} was refused: {refusal(r)}")
+    finally:
+        if uploaded and not agent.closed:
+            try:
+                agent.op("rm", path="carts/" + staged)
+            except Fail:
+                pass
+
+
 def send(agent, project, src, last, reset_save, built, keeps, t_change, network_grant=None):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
@@ -1347,13 +1453,16 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, network_
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
                 say(f"{stamp()} {built}the same cart, so the game carries on")
                 return True, last, False
-        # What went over, which a cart rewritten meanwhile makes different
-        # from what was read for the comparison above.
-        digest = agent.put("carts/" + project.console_cart, src=src).get("sha256") or digest
+        installed = install_cart(agent, project.console_cart, src, digest=digest)
+        digest = installed["sha256"]
         try:
             agent.sup("carts_changed")
         except Fail:
             pass  # a supervisor from before it: the launcher catches up later
+    except Fail as e:
+        say(f"{stamp()} {e}{keeps}")
+        return False, last, reset_save
+    try:
         if reset_save:
             save_aside(agent, project.save)
             reset_save = False
@@ -1459,12 +1568,22 @@ def push(args, target, src):
     name = os.path.basename(src)
     agent = Agent(target)
     try:
-        agent.put("carts/" + name, src=src)
+        installed = install_cart(agent, name, src)
         try:
             agent.sup("carts_changed")
         except Fail:
             pass
-        say(f"pushed {name} ({size} bytes) to {target}")
+        if not installed["prepared"]:
+            note = " (console supervisor didn't prepare; will install on first launch)"
+        elif not installed["uploaded"] and installed["reused"]:
+            note = " (already installed)"
+        elif installed["reused"]:
+            note = " (reused existing install)"
+        elif installed["took_s"] is not None:
+            note = f" (installed in {installed['took_s']:.2f} s)"
+        else:
+            note = " (installed)"
+        say(f"pushed {name} ({size} bytes) to {target}{note}")
         if args.launch:
             how, took = play(agent, name, getattr(args, "allow_network", []))
             say(f"{name} {how}: first frame {took:.2f} s later")

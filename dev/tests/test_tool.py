@@ -582,6 +582,9 @@ class FakeSupervisor:
         self.saves = os.path.join(home, "couchmix", "saves", "default")
         self.state, self.cart, self.runs = "idle", None, 0
         self.cmds, self.played, self.clients = [], [], []
+        self.prepared = []
+        self.fail_prepare = None       # (reason, detail) to refuse staged prepare_dev_cart
+        self.support_prepare = True    # False to simulate an older supervisor
         self.lock = threading.RLock()
         self.lsock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         # A relative path, bound from home: a temp dir's full path can be
@@ -666,12 +669,49 @@ class FakeSupervisor:
                 after = self.restart
             elif cmd == "carts_changed":
                 after = self.carts_changed
+            elif cmd == "prepare_dev_cart":
+                if not self.support_prepare:
+                    r = {"ok": False, "error": "unknown command 'prepare_dev_cart'"}
+                else:
+                    r, after = self._prepare_dev_cart(msg)
             elif cmd != "reset_failures":
                 r = {"ok": False, "error": f"can't {cmd} now"}
             r["reply_to"] = cmd
             self.send(c, r)
             if after:
                 after()
+
+    def _prepare_dev_cart(self, msg):
+        cart = msg.get("cart", "")
+        staged = msg.get("staged")
+        expected_sha = msg.get("expected_sha256")
+        target = os.path.join(self.carts, cart)
+        if staged is None:
+            if not os.path.isfile(target):
+                if expected_sha is not None:
+                    return {"ok": True, "ready": False, "need_upload": True}, None
+                return {"ok": False, "error": "no_such_cart"}, None
+            with open(target, "rb") as f:
+                actual = hashlib.sha256(f.read()).hexdigest()
+            if expected_sha is not None and actual != expected_sha:
+                return {"ok": True, "ready": False, "need_upload": True}, None
+            self.prepared.append((cart, actual, True))
+            return {"ok": True, "ready": True, "reused": True, "sha256": actual, "took_s": 0.001}, None
+        staged_path = os.path.join(self.carts, staged)
+        if not os.path.isfile(staged_path):
+            return {"ok": False, "error": "no_such_staged"}, None
+        if self.fail_prepare:
+            try:
+                os.unlink(staged_path)
+            except OSError:
+                pass
+            reason, detail = self.fail_prepare
+            return {"ok": False, "reason": reason, "detail": detail}, None
+        with open(staged_path, "rb") as f:
+            actual = hashlib.sha256(f.read()).hexdigest()
+        os.replace(staged_path, target)
+        self.prepared.append((cart, actual, False))
+        return {"ok": True, "ready": True, "reused": False, "sha256": actual, "took_s": 0.01}, self.carts_changed
 
     def quit(self):
         self.end(False)
@@ -856,6 +896,78 @@ class Cycle(unittest.TestCase):
         with self.assertRaisesRegex(cmdev.Fail, r"old\.zip isn't a \.cmx: push takes a cart, or a directory"):
             cmdev.cmd_push(argparse.Namespace(cart=os.path.join(self.dir, "old.zip"), launch=False),
                            HereWithSup(self.home), None)
+
+    def test_push_prepares_without_launch_and_identical_repeat_skips_upload(self):
+        tree = make_tree(os.path.join(self.dir, "Reef"))
+        cart_path = os.path.join(self.dir, "reef.cmx")
+        src, tmp = cmdev.pack_tree(tree, "reef.cmx")
+        try:
+            shutil.copyfile(src, cart_path)
+        finally:
+            shutil.rmtree(tmp, True)
+        cmdev.cmd_push(argparse.Namespace(cart=cart_path, launch=False), HereWithSup(self.home), None)
+        self.assertEqual(self.sup.state, "idle")
+        self.assertEqual(self.sup.played, [])
+        self.assertEqual(len(self.sup.prepared), 1)
+        self.assertFalse(self.sup.prepared[-1][2])
+        self.assertIn("installed in", self.lines[-1])
+        self.assertEqual(os.listdir(self.sup.carts), ["reef.cmx"])
+
+        # Identical repeat push must skip upload and report already installed.
+        with mock.patch.object(cmdev.Agent, "put", side_effect=AssertionError("should not re-upload")):
+            cmdev.cmd_push(argparse.Namespace(cart=cart_path, launch=False), HereWithSup(self.home), None)
+        self.assertEqual(self.sup.state, "idle")
+        self.assertIn("(already installed)", self.lines[-1])
+        self.assertTrue(self.sup.prepared[-1][2])
+
+    def test_failed_push_and_run_preserve_previous_cart_and_running_game(self):
+        p = self.project("cp src/x g.cmx", "good 1")
+        a = self.agent()
+        ok, last, _ = cmdev.cycle(a, p, None)
+        self.assertTrue(ok)
+        self.assertEqual(self.sup.state, "running")
+        self.assertEqual(self.sup.played, [b"good 1"])
+
+        # A refused update during run leaves the running game and cart untouched.
+        self.sup.fail_prepare = ("malformed", "bad cart")
+        self.write("src/x", "broken 2")
+        n = len(self.sup.cmds)
+        ok2, last2, _ = cmdev.cycle(a, p, last)
+        self.assertEqual((ok2, last2), (False, last))
+        self.assertIn("the game keeps running", self.lines[-1])
+        self.assertEqual(self.sup.state, "running")
+        self.assertNotIn("quit", self.sup.cmds[n:])
+        with open(os.path.join(self.sup.carts, "g.cmx"), "rb") as f:
+            self.assertEqual(f.read(), b"good 1")
+        self.assertEqual(os.listdir(self.sup.carts), ["g.cmx"])
+
+        # A refused push also leaves the previous cart untouched and cleans up staged file.
+        bad = os.path.join(self.dir, "g.cmx")
+        with self.assertRaisesRegex(cmdev.Fail, r"g\.cmx was refused: malformed \(bad cart\)"):
+            cmdev.cmd_push(argparse.Namespace(cart=bad, launch=False), HereWithSup(self.home), None)
+        with open(os.path.join(self.sup.carts, "g.cmx"), "rb") as f:
+            self.assertEqual(f.read(), b"good 1")
+        self.assertEqual(os.listdir(self.sup.carts), ["g.cmx"])
+
+        # A successful update during run prepares BEFORE quitting the old game.
+        self.sup.fail_prepare = None
+        self.write("src/x", "good 3")
+        n = len(self.sup.cmds)
+        ok3, _, _ = cmdev.cycle(a, p, last)
+        self.assertTrue(ok3)
+        cmds = self.sup.cmds[n:]
+        self.assertLess(cmds.index("prepare_dev_cart"), cmds.index("quit"))
+        self.assertEqual(self.sup.played[-1], b"good 3")
+
+    def test_push_falls_back_on_older_supervisor_without_prepare_dev_cart(self):
+        self.sup.support_prepare = False
+        cart_path = os.path.join(self.dir, "legacy.cmx")
+        with open(cart_path, "wb") as f:
+            f.write(b"legacy bytes")
+        cmdev.cmd_push(argparse.Namespace(cart=cart_path, launch=False), HereWithSup(self.home), None)
+        self.assertIn("didn't prepare", self.lines[-1])
+        with open(os.path.join(self.sup.carts, "legacy.cmx"), "rb") as f:
+            self.assertEqual(f.read(), b"legacy bytes")
 
     def watch(self, p):
         """couchmix-dev run --watch in a thread, until the test ends (as

@@ -167,10 +167,10 @@ class Screens(Driver, unittest.TestCase):
         self.assertIn({"label": "Storage", "detail": "41.2 GB free"}, v["sections"])
         self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
         pane = (700, 250, 1920, 960)
-        # Network comes after Controllers (milestone 018), and Time zone
-        # after Storage (2026-10-08): the sections below Controllers move
-        # down, and are left out too.
-        below = (100, 540, 700, 1010)
+        # Network comes after Controllers (milestone 018), PC Streaming after
+        # Network (milestone 023), and Time zone after Storage (2026-10-08):
+        # the sections below Controllers move down, and are left out too.
+        below = (100, 540, 700, 1080)
         for mode in ("light", "dark"):
             self.look(mode)
             self.matches(f"G-Settings-{mode}", f"design-settings-{mode}", skip=(pane, below))

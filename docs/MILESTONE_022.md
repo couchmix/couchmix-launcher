@@ -57,7 +57,7 @@ with itch.io:
    `game:view:uploads` (confirming upload download URLs do not return `403` and
    verifying behavior on free vs. pay-what-you-want vs. paid uploads).
    - **Live Gate 0 findings (verified with `dev/itch-oauth-smoke.py` and OAuth PKCE):**
-     - `collection:view` is rejected by `https://itch.io/user/oauth` as `invalid scope`, and `GET /collections/:id/collection-games` returns `403 api key does not permit collection:view` on third-party OAuth tokens. `cmd_itch_picks` therefore tries `GET /collections/:id/collection-games` when permitted and falls back to a metadata-only curated seed list (backed by `console/library/curation.py`; zero download URLs, all uploads/downloads fetched live per-user via `game:view:uploads`).
+     - `collection:view` is rejected by `https://itch.io/user/oauth` as `invalid scope`, and `GET /collections/:id/collection-games` returns `403 api key does not permit collection:view` on third-party OAuth tokens. `cmd_itch_picks` therefore combines live collection results with the bundled picks, preferring live metadata for matching game IDs. When collection access is denied, it serves the metadata-only curated seed list (backed by `console/library/curation.py`; zero download URLs, all uploads/downloads fetched live per-user via `game:view:uploads`).
      - OpenResty/Lua `cjson` serializes empty arrays (such as `owned_keys` for accounts with 0 purchases) as `{}` instead of `[]`; `itch.py` normalizes `{}` to `[]`.
      - `profile:me`, `profile:owned`, `profile:collections`, `game:view:uploads`, and cross-host Cloudflare R2 `GET Range` downloads (`206 Partial Content`, `Authorization` stripped) all passed live.
    - Seed test collection created and verified:
@@ -426,7 +426,7 @@ console illusion intact.
 
 - The controller-driven launcher test checks the two rendered QR matrices, navigates the game page, and observes the automatic install request after a simulated purchase. Run `python3 -m unittest tests.test_itch_screens` from `launcher/` with PySide6 installed. The eight 1920×1080 captures are in `docs/design/shots/itch/`.
 - Run `python3 console/runner/tests/acceptance/run.py libretro` for the virtual pad, frame pacing, and two-launch SRAM fixture. Run the same command with `web` under a Wayland compositor with EGL for the two-launch localStorage, key release, and web process termination checks. Both fixtures passed on the ROCK 5C using temporary saves. The web fixture used a headless labwc output.
-- The built-in Picks fallback contains 34 games. The first signed index matches 25 creator-listed Game Boy uploads by filename and adapter. Each entry records whether the individual upload has passed console testing. Unknown player counts are null and untested boards are omitted. [Published curation index](https://gist.github.com/criccomini/9579a90c77a4da0af97e6184f4d859ee)
+- The built-in Picks catalog contains 34 games and supplements the live itch.io collection. The first signed index matches 25 creator-listed Game Boy uploads by filename and adapter. Each entry records whether the individual upload has passed console testing. Unknown player counts are null and untested boards are omitted. [Published curation index](https://gist.github.com/criccomini/9579a90c77a4da0af97e6184f4d859ee)
 - The console verifies the bundled index at startup and refreshes it over HTTPS when Picks opens. A failed refresh preserves the last verified copy. The release signing seed is kept outside the repository. A custom index path and public key continue to select a local index.
 
 ---
