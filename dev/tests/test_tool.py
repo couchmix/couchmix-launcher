@@ -68,7 +68,7 @@ import zipfile
 from unittest import mock
 
 import scratch
-from devconsole import REPO, have_image, free_port, rfb, docker
+from devconsole import JAIL_OPTS, REPO, have_image, free_port, rfb, docker
 from test_console import is_library, is_probe
 
 TOOL = os.path.join(REPO, "dev", "couchmix-dev")
@@ -156,6 +156,11 @@ class Offline(unittest.TestCase):
 
     def tool(self, *args, cwd=None):
         return subprocess.run([sys.executable, TOOL, *args], cwd=cwd or self.dir, capture_output=True, text=True)
+
+    def test_the_test_consoles_get_the_jails_options(self):
+        # devconsole's containers start games too, so they need what
+        # couchmix-dev up gives its container for bwrap's jail.
+        self.assertEqual(JAIL_OPTS, cmdev.JAIL_OPTS)
 
     def test_init_writes_the_project(self):
         d = os.path.join(self.dir, "My Game")
@@ -568,9 +573,9 @@ class Offline(unittest.TestCase):
 
 class FakeSupervisor:
     """Just enough of the supervisor's socket for couchmix-dev's cycle:
-    status, launch and restart of dev carts (in front at once), quit,
-    reset_failures and carts_changed. A game's quit or restart writes its
-    save, as a game does on SIGTERM: the file counter in its directory,
+    status, launch of dev carts (in front at once), quit, reset_failures,
+    prepare_dev_cart and carts_changed. A game's quit writes its save, as
+    a game does on SIGTERM: the file counter in its directory,
     dev-<name>, in .saves. .cmds is what it was
     asked, and .played the bytes of each cart it started. .profile is the
     active one's id in status, or None for a supervisor from before
@@ -633,12 +638,12 @@ class FakeSupervisor:
         self.set_state("launching")
         self.set_state("running")
 
-    def end(self, restart):
+    def end(self):
         d = os.path.join(self.saves, f"dev-{os.path.splitext(self.cart)[0]}")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "counter"), "wb") as f:
             f.write(b"saved by run %d" % self.runs)
-        self.broadcast({"event": "terminated", "cart": self.cart, "reason": "quit", "restart": restart})
+        self.broadcast({"event": "terminated", "cart": self.cart, "reason": "quit", "restart": False})
 
     def serve(self, c):
         try:
@@ -665,8 +670,6 @@ class FakeSupervisor:
                     self.cart, after = msg["cart"], self.start
             elif cmd == "quit" and self.state in ("running", "paused"):
                 after = self.quit
-            elif cmd == "restart" and self.state in ("running", "paused"):
-                after = self.restart
             elif cmd == "carts_changed":
                 after = self.carts_changed
             elif cmd == "prepare_dev_cart":
@@ -714,13 +717,9 @@ class FakeSupervisor:
         return {"ok": True, "ready": True, "reused": False, "sha256": actual, "took_s": 0.01}, self.carts_changed
 
     def quit(self):
-        self.end(False)
+        self.end()
         self.cart = None
         self.set_state("idle")
-
-    def restart(self):
-        self.end(True)
-        self.start()
 
     def carts_changed(self):
         self.broadcast({"event": "carts_changed"})
@@ -864,7 +863,8 @@ class Cycle(unittest.TestCase):
         n = len(self.sup.cmds)
         self.assertEqual(cmdev.cycle(a, p, last), (True, last, False))
         self.assertIn("the same cart, so the game carries on", self.lines[-1])
-        self.assertNotIn("restart", self.sup.cmds[n:])
+        self.assertNotIn("quit", self.sup.cmds[n:])
+        self.assertNotIn("launch", self.sup.cmds[n:])
         # An asset changed: packed, sent and restarted.
         self.write("cart/assets/level.txt", "level 2")
         ok, last2, _ = cmdev.cycle(a, p, last)

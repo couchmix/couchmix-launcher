@@ -2,7 +2,9 @@
 stop, docker exec, the supervisor's socket, and the state volume's files.
 Standard library only; the Mac needs Docker and nothing else.
 
-The image is couchmix-dev (dev/Dockerfile), or COUCHMIX_DEV_IMAGE.
+The image is couchmix-dev (dev/Dockerfile), or COUCHMIX_DEV_IMAGE. The
+container runs with couchmix-dev's JAIL_OPTS, so the runner can build the
+games' bwrap jails.
 """
 
 import json
@@ -22,6 +24,10 @@ STATE = HOME + "/couchmix"
 RESULTS = STATE + "/results"
 CONSOLE_CARTS = HOME + "/couchmix-console/carts/out"
 REPO = os.path.dirname(os.path.dirname(HERE))
+# couchmix-dev's JAIL_OPTS (test_tool checks they're the same): user
+# namespaces and a /proc bwrap may mount again, and TUN for a game's network.
+JAIL_OPTS = ("--security-opt", "seccomp=unconfined", "--security-opt", "systempaths=unconfined",
+             "--security-opt", "apparmor=unconfined", "--device", "/dev/net/tun")
 
 # Run inside the container: one command to the supervisor, its reply.
 SUP = r"""
@@ -78,8 +84,8 @@ class Console:
                    f"{CONSOLE_CARTS}/{c}", f"{STATE}/carts/")
 
     def up(self, timeout=30):
-        args = ["run", "-d", "--rm", "--name", self.name, "-p", f"127.0.0.1:{self.port}:5900",
-                "-v", f"{self.volume}:{STATE}"]
+        args = ["run", "-d", "--rm", "--name", self.name, *JAIL_OPTS,
+                "-p", f"127.0.0.1:{self.port}:5900", "-v", f"{self.volume}:{STATE}"]
         if self.mode:
             args += ["-e", f"COUCHMIX_DEV_MODE={self.mode}"]
         docker(*args, self.image)

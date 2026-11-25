@@ -79,7 +79,6 @@ IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
 CONTAINER = os.environ.get("COUCHMIX_DEV_CONTAINER", "couchmix-dev")
 VOLUME = os.environ.get("COUCHMIX_DEV_VOLUME", "couchmix-dev-state")
 PORT = int(os.environ.get("COUCHMIX_DEV_PORT", "5901"))
-# What dev/Dockerfile builds on (its ARG BASE), and what that builds on.
 # What the dev image is built on: (name, Dockerfile, context, the name it's
 # built FROM). COUCHMIX_SIM_IMAGE and COUCHMIX_DEV_BASE name them otherwise.
 SIM_IMAGE = os.environ.get("COUCHMIX_SIM_IMAGE", "couchmix-sim")
@@ -975,16 +974,15 @@ def canonical_grant(endpoints):
 
 def play(agent, cart, network_grant=None):
     """Puts cart (already in the console's carts) in front, and returns
-    (how, seconds from the command to its first frame). If it's the game
-    running, a restart: the supervisor quits it with a save and launches
-    it again. Anything else running is quit first. Raises Fail with the
-    supervisor's reason if it doesn't start."""
+    (how, seconds from the launch command to its first frame). Whatever is
+    running is quit first, as Quit does (it saves); if that was this cart,
+    how is "restarted". It's then launched fresh with this invocation's
+    grant. Raises Fail with the supervisor's reason if it doesn't start."""
     grant = canonical_grant(network_grant)
     # A developer's cart fails a lot; the supervisor's three-in-a-row
     # block is for players.
     agent.sup("reset_failures", cart=cart)
     st = agent.sup("status")
-    t0, mark = time.monotonic(), agent.mark()
     restarted = st.get("state") in ("running", "paused") and st.get("cart") == cart
     if st.get("state") != "idle":
         stop_game(agent)
