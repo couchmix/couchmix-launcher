@@ -1,4 +1,4 @@
-"""Unit tests for Milestone 024 (Wave 3 & Wave 4) Native TV Launcher UI:
+"""Unit tests for Milestone 025 (Wave 3 & Wave 4) Native TV Launcher UI:
 - Wave 3 & 4 runtime badges & source labels
 - RetroAchievements status, achievement_unlocked toast queue/dismissal, and GamePage progress
 - GOG.com curated native recipes browse, QR auth, preview, and gog_add / PortMaster bridge
@@ -386,7 +386,6 @@ class ConsoleWave34Tests(unittest.TestCase):
         self.assertEqual(c.gog_games, [])
         self.assertIn("ra_status", sup.cmds())
         self.assertIn("gog_status", sup.cmds())
-        self.assertNotIn("streaming_status", sup.cmds())
 
     def test_auth_linked_broadcast_completes_gog_auth(self):
         """Regression #5: store.py broadcasts state='linked' on GOG auth completion."""

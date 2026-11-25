@@ -1,4 +1,4 @@
-"""Unit tests for Milestone 023 (Wave 1 + Wave 2) launcher UI:
+"""Unit tests for Milestone 024 (Wave 1 + Wave 2) launcher UI:
 Catalog Browser, QR LAN Drop, PortMaster BYOD needs_data flow, and new runtime badges.
 """
 

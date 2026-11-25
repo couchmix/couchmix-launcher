@@ -11,11 +11,10 @@ save. Also: what Game info says for a 404, a cart for a newer format, a
 static program the console can't run, an address that doesn't resolve,
 and a second download while one is going.
 
-Needs the library side (console/library, tests/fault_server.py,
-tests/test_library_kit.py) and PySide6. The play parts also need the real
-jail (the kit's jail_works(): bwrap able to make its namespaces,
-python3-seccomp, the shim, cc with SDL2) and a Wayland compositor for the
-games' windows. It skips what it can't run. In the sim, from the repo root:
+Needs PySide6. The play parts also need the real jail (the kit's
+jail_works(): bwrap able to make its namespaces, python3-seccomp, the
+shim, cc with SDL2) and a Wayland compositor for the games' windows. It
+skips what it can't run. In the sim, from the repo root:
 
   docker run --rm --network none --security-opt seccomp=unconfined \\
     --security-opt apparmor=unconfined --security-opt systempaths=unconfined \\
@@ -52,14 +51,11 @@ sys.path.insert(0, CONSOLE)
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
 
-try:
-    from fault_server import FaultServer
-    from test_library_kit import (BENCHCART, Supervisor, cart, fake_runner, fixture, jail_works, set_fake_mode,
-                                  console_cart)
-except ImportError:  # the library isn't on this branch
-    FaultServer = None
+from fault_server import FaultServer  # noqa: E402
+from test_library_kit import (BENCHCART, Supervisor, cart, fake_runner, fixture, jail_works, set_fake_mode,  # noqa: E402
+                              console_cart)
 
-JAIL = FaultServer is not None and jail_works()
+JAIL = jail_works()
 SAVECART_MAGIC = 0x5A5EDA7A
 
 
@@ -83,7 +79,6 @@ def slow_cart(seconds, name):
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
-@unittest.skipIf(FaultServer is None, "needs the library (console/library, console/tests/test_library_kit.py)")
 class Base(Driver):
     runner = None  # the fake runner, unless a class says otherwise
     sup_args = ()  # more of the supervisor's arguments
@@ -259,7 +254,7 @@ class Errors(Base, unittest.TestCase):
         self.assertEqual(self.settle()[1], "Ready to play.")
 
     def test_refused_carts_say_why(self):
-        gid = self.add_by_pasting("/newer.cmx")
+        self.add_by_pasting("/newer.cmx")
         self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["format_unsupported"]))
         self.shot("real-newer")
         self.la.close_game()

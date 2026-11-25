@@ -491,7 +491,7 @@ class ConsoleMoonlightTests(unittest.TestCase):
     # ── 7. Mid-stream network loss -> friendly reconnect dialog ──
     def test_mid_stream_network_loss_shows_friendly_reconnect_dialog(self):
         rec = make_ml_game("ml_steam", "Steam Big Picture", HOST_1, 881448767)
-        c, sup, _ = self.make_console(games=[rec], hosts=[HOST_1])
+        c, _, _ = self.make_console(games=[rec], hosts=[HOST_1])
         c.on_sup({"event": "state", "state": "running", "game": "ml_steam"})
         c.on_sup({
             "event": "terminated", "game": "ml_steam", "game_id": "ml_steam",
@@ -663,7 +663,7 @@ class ConsoleMoonlightTests(unittest.TestCase):
     # ── 10. Friendly rejection & unreachable reconnect dialog ──
     def test_friendly_rejection_and_unreachable_reconnect_dialog(self):
         rec = make_ml_game("ml_steam", "Steam Big Picture", HOST_1, 881448767)
-        c, sup, _ = self.make_console(games=[rec], hosts=[HOST_1])
+        c, _, _ = self.make_console(games=[rec], hosts=[HOST_1])
         c.press("confirm", "pad0")
         c.send_launch("frame")
         c.on_sup({"event": "rejected", "game": "ml_steam", "reason": "host_unreachable"})

@@ -329,7 +329,7 @@ class ConsoleItchUiTests(unittest.TestCase):
         self.assertEqual(sup.last("itch_add")["game_id"], 415749)
 
     def test_tab_switching_unlinked_library_prompts_link(self):
-        c, sup, _ = self.make_console()
+        c, _sup, _ = self.make_console()
         c.open_itch_browse(back_to="all")
         c.press("rb", "pad")
         self.assertEqual(c.itch_view()["tab"], "library")
@@ -556,7 +556,7 @@ class ConsoleItchUiTests(unittest.TestCase):
         self.assertIn("isn't answering", c.add_error)
 
     def test_choose_version_download_guards_and_itch_add_page_url(self):
-        c, sup, _ = self.make_console()
+        c, _sup, _ = self.make_console()
         gid = "1111222233334444"
         other_gid = "5555666677778888"
         preview_gid = "9999888877776666"

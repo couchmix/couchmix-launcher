@@ -202,7 +202,7 @@ class Words(unittest.TestCase):
 
 class NetworkSection(NetBase):
     def test_the_network_in_use_then_whats_nearby(self):
-        c = self.to_network()
+        self.to_network()
         g = self.groups()
         self.assertEqual(list(g), ["Wi-Fi", "Nearby networks"])
         cur = g["Wi-Fi"]["rows"][0]

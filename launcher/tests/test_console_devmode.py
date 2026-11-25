@@ -145,7 +145,7 @@ class Screen(DevBase):
         self.assertEqual((c.screen, c.section()), ("settings", "about"))
 
     def test_turn_on_then_the_code_then_a_key(self):
-        c = self.to_screen()
+        self.to_screen()
         self.press("left", "confirm")
         self.assertEqual(self.sent("devmode")[-1], {"cmd": "devmode", "on": True})
         self.state(busy="on")
@@ -182,7 +182,7 @@ class Screen(DevBase):
     def test_a_key_on_the_tv_is_added_only_with_add_key(self):
         """The right code isn't enough: the TV shows the key's fingerprint,
         and only Add key, chosen there, adds it."""
-        c = self.to_screen(on=True)
+        self.to_screen(on=True)
         self.press("confirm")  # Add a key
         self.state(on=True, enroll=code())
         self.state(on=True, enroll=code(pending={"fingerprint": FP, "comment": "me@mac", "peer": "192.168.86.20"}))

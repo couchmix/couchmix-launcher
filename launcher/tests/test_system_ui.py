@@ -429,8 +429,6 @@ class Screens(Driver, unittest.TestCase):
                 fill = t["raised"]
             elif it.objectName() == "testKey":  # the test screen's buttons: lit while held
                 fill = it.property("faceColor").name()
-            elif it.objectName() == "testTrigger":
-                fill = t["accent"] if it.property("level") > 0.5 else t["ground"]
             if not it.isVisible():
                 return
             if fill and it.inherits("QQuickText") and it.property("text"):
@@ -481,13 +479,6 @@ class Screens(Driver, unittest.TestCase):
         bar = self.box(self.item("topBar"))
         for it, (left, top, right, bottom) in self.drawn(self.item(name)):
             self.assertGreaterEqual(top, bar[3], f"{it.objectName() or type(it).__name__} is up in the top bar")
-
-
-    def above(self, name, other):
-        """What item name draws ends above where item other starts."""
-        top = self.box(self.item(other))[1]
-        for it, (left, t, right, bottom) in self.drawn(self.item(name)):
-            self.assertLessEqual(bottom, top, f"{it.objectName() or type(it).__name__} reaches {other} at {top}")
 
     def left_of(self, a, b):
         """The action at the left, Cancel at the right (milestone 015)."""

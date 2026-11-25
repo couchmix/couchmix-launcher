@@ -20,7 +20,7 @@ LAUNCHER_DIR = os.path.dirname(HERE)
 sys.path.insert(0, LAUNCHER_DIR)
 sys.path.insert(0, HERE)
 
-from couchmix_launcher import app, backend, console, power, render, sockets  # noqa: E402
+from couchmix_launcher import app, backend, power, render, sockets  # noqa: E402
 from couchmix_launcher.console import Console, default_socket, runtime_dir, write_boot_mark  # noqa: E402
 from test_console import Base, Sock, game  # noqa: E402
 
@@ -353,7 +353,7 @@ class ShellScriptsHardeningTest(unittest.TestCase):
         marker = os.path.join(self.tmp, "never-created")
         tricky_arg = f"space 'quote' $(touch {marker})"
         res = subprocess.run(
-            ["bash", os.path.join(repo, "launcher", "deploy.sh"), "--no-wait", "user@example", "--windowed", tricky_arg],
+            ["bash", os.path.join(repo, "launcher", "deploy.sh"), "--no-wait", "user@example", "--units-only", tricky_arg],
             env=env, capture_output=True, text=True,
         )
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout!r} stderr={res.stderr!r}")
@@ -372,7 +372,7 @@ class ShellScriptsHardeningTest(unittest.TestCase):
         remote_cmd = ssh_argv[3].replace("bash couchmix-launcher/install-pi.sh", f"sh {stub_install}")
         eval_res = subprocess.run(["bash", "-c", remote_cmd], capture_output=True, text=True, check=True)
         self.assertFalse(os.path.exists(marker))
-        self.assertEqual(eval_res.stdout.splitlines(), ["--windowed", tricky_arg])
+        self.assertEqual(eval_res.stdout.splitlines(), ["--units-only", tricky_arg])
 
     def test_install_pi_sh_handles_empty_debs_dir_under_pipefail(self):
         syntax = subprocess.run(["bash", "-n", os.path.join(LAUNCHER_DIR, "install-pi.sh")], capture_output=True, text=True)
@@ -382,9 +382,7 @@ class ShellScriptsHardeningTest(unittest.TestCase):
         os.mkdir(empty_debs)
         fake_root = os.path.join(self.tmp, "root")
         os.makedirs(os.path.join(fake_root, "cache"))
-        bindir = os.path.join(self.tmp, "ibin")
-        os.mkdir(bindir)
-        # Stub dpkg/apt-get/fc-cache/python3 and verify install-pi.sh's deb-copy block directly under set -euo pipefail.
+        # Run install-pi.sh's deb-copy block directly under set -euo pipefail with an empty DEBS dir.
         script = f"""
 set -euo pipefail
 DEBS={empty_debs!r}
