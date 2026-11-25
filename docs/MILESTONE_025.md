@@ -1,6 +1,6 @@
-# Milestone 024: Wave 3 & Wave 4 Game Integrations
+# Milestone 025: Wave 3 & Wave 4 Game Integrations
 
-Extends Couchmix beyond Wave 1 & Wave 2 (Milestone 023) with commercially clean 3D emulation, live RetroAchievements runtime polling, curated DRM-free GOG native recipes, and unified PlayStation Remote Play + Cloud Gaming—while preserving Couchmix's core invariants (`bwrap --unshare-net` + seccomp + Wayland security-context + `couchmix-shim.so`, real `NetworkSession` firewalling, strict isolation of untrusted `.cmx` carts, `0600` per-profile/household credential stores outside `saves/`, full secret redaction, and controller-only Milestone 014 TV UI).
+Extends Couchmix beyond Wave 1 & Wave 2 (Milestone 024) with commercially clean 3D emulation, live RetroAchievements runtime polling, curated DRM-free GOG native recipes, and unified PlayStation Remote Play + Cloud Gaming—while preserving Couchmix's core invariants (`bwrap --unshare-net` + seccomp + Wayland security-context + `couchmix-shim.so`, real `NetworkSession` firewalling, strict isolation of untrusted `.cmx` carts, `0600` per-profile/household credential stores outside `saves/`, full secret redaction, and controller-only Milestone 014 TV UI).
 
 ---
 

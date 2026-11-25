@@ -40,7 +40,7 @@ PKGS_RUNTIMES=(
   "${PKGS_MOONLIGHT[@]}"
 )
 # Optional Wave 1-4 open-source engines & tools packaged in Debian trixie arm64
-# main (docs/MILESTONE_023.md, docs/MILESTONE_024.md). Strictly DFSG/GPL/permissive
+# main (docs/MILESTONE_024.md, docs/MILESTONE_025.md). Strictly DFSG/GPL/permissive
 # packages only — never non-free / non-commercial cores (e.g. genesisplusgx).
 # Checked with apt-cache show before install so builds work across mirrors.
 PKGS_RUNTIMES_OPTIONAL=(

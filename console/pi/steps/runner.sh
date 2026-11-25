@@ -157,7 +157,7 @@ step_runner() {
     fi
   fi
   # Optional pinned ARM64 download hooks for Godot 4 export template and Ruffle
-  # desktop binary (docs/MILESTONE_023.md). Set both *_URL and *_SHA256 to
+  # desktop binary (docs/MILESTONE_024.md). Set both *_URL and *_SHA256 to
   # provision checksum-verified ARM64 binaries into /usr/lib/couchmix/runtimes/bin/.
   runner_install_pinned_bin() {
     local name=$1 url=$2 sha=$3

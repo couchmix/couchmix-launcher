@@ -13,7 +13,12 @@ items) was updated in milestone 008, for the dev console and
 native programs in a bubblewrap jail (branch
 `claude/remove-wasmcart-couchmix-aeb552`): every row a game touches says
 what the console does now, and every suite and the Pi's bench ran again
-on it. A status is one of:
+on it. Post-MVP milestones 022–025 added itch.io and built-in ARM64
+runtimes ([MILESTONE_022.md](MILESTONE_022.md)), Moonlight PC streaming
+([MILESTONE_023.md](MILESTONE_023.md)), Wave 1–2 catalogs/LAN Drop/runtimes
+([MILESTONE_024.md](MILESTONE_024.md)), and Wave 3–4 3D cores/RetroAchievements/GOG/Chiaki/Cloud
+([MILESTONE_025.md](MILESTONE_025.md)); their offline test suites are
+recorded below while the 90 rows track the core MVP. A status is one of:
 
 - **done:** code, plus a test, bench check or measurement that shows it;
 - **partial:** what's missing is said;
@@ -25,6 +30,24 @@ Measurements from the milestone docs are cited only next to the code or
 check that produced them.
 
 ## What ran
+
+On Milestones 023–025 (2026-11-24, after migrating game networking from
+`slirp4netns` to `pasta` / `passt` and merging Moonlight PC streaming plus
+Wave 1–4 integrations), offline unit, supervisor, image-pipeline, and
+headless PySide6 QML suites passed in the dev container (264 tests across
+17 suites). On-device Pi 5 and ROCK 5C hardware verification (Moonlight
+Gate 0 4K60 V4L2/RKMPP, GLES `HW_RENDER` 3D cores, and Cloud WebRTC under
+2 GB `MemoryMax`) is still pending.
+
+| Suite | Milestone | Result |
+|---|---|---|
+| `console/tests/test_moonlight.py`; `console/runner/tests/test_moonlight_runner.py`; `test_network_linux.py` | 023 | 21; 15; 13 |
+| `launcher/tests/test_console_moonlight.py`; `image/tests/test_pipeline.py` | 023 | 14; 41 |
+| `console/tests/test_catalogs.py`; `test_lan_drop.py`; `test_wave12_runtimes.py`; `test_wave12_store.py` | 024 | 19; 33; 13; 13 |
+| `launcher/tests/test_console_wave12.py` | 024 | 13 |
+| `console/tests/test_ra_gog.py`; `test_streaming.py`; `test_wave34_runtimes.py`; `test_wave34_store.py` | 025 | 13; 14; 14; 8 |
+| `launcher/tests/test_console_wave34.py` | 025 | 17 |
+| Headless PySide6 QML screens (`test_moonlight_screens.py`, `test_wave14_qml_screens.py`, `QT_QPA_PLATFORM=offscreen`) | 023–025 | 7 |
 
 On the native runner (milestone 021), in the sim and on the Pi: the
 Pi's bench checks passed (39, 2 skipped for want of couchmix-bt's fake
