@@ -24,10 +24,11 @@ Item {
         font.pixelSize: 32 * browse.u
     }
     Ringed {
+        id: searchField
         visible: browse.search
         x: pane.contentInset
         y: pane.contentTop
-        width: 1000 * browse.u
+        width: pane.width - 2 * pane.padding
         height: 80 * browse.u
         focused: browse.info.field === true && root.tabFocus === "" && (!browse.info.editing || browse.info.keyRow === -1)
         fill: focused ? Theme.focusTint : Theme.glassRow
@@ -41,8 +42,10 @@ Item {
         }
         Label {
             x: 86 * browse.u
+            width: parent.width - x - 27 * browse.u
             anchors.verticalCenter: parent.verticalCenter
             text: browse.info.query || "Search games"
+            elide: Text.ElideLeft
             color: parent.labelColor
         }
     }
@@ -225,16 +228,20 @@ Item {
         current: backend.options.focus || 0
     }
     Item {
+        id: keyboard
+        readonly property real keyGap: 10 * browse.u
+        readonly property real columnPitch: (width + keyGap) / 12
         visible: browse.search && browse.info.editing === true
-        x: pane.contentInset
+        anchors.left: searchField.left
+        anchors.right: searchField.right
         y: 329 * browse.u
         Repeater {
             model: parent.visible ? backend.nameLayout : []
             delegate: Ringed {
                 required property var modelData
-                x: modelData.col * 116 * browse.u
+                x: modelData.col * keyboard.columnPitch
                 y: modelData.row * 80 * browse.u
-                width: (modelData.span * 116 - 10) * browse.u
+                width: modelData.span * keyboard.columnPitch - keyboard.keyGap
                 height: 70 * browse.u
                 focused: browse.info.keyRow === modelData.row && browse.info.keyCol === modelData.col
                 fill: focused ? Theme.focusTint : Theme.glassRow

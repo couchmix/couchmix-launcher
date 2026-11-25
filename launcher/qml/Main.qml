@@ -244,8 +244,7 @@ Item {
             anchors.rightMargin: 120 * root.u
             y: parent.height - (48 + 56) * root.u
             // A dialog, the TV mode picker and the itch modal draw their own, over their scrim.
-            visible: !root.shelfHome && root.screen !== "shelves"
-                     && backend.dialog.kind === undefined && backend.picker.rows === undefined && !itchModal.shown
+            visible: hints.length > 0 && backend.dialog.kind === undefined && backend.picker.rows === undefined && !itchModal.shown
             hints: backend.hints
         }
     }

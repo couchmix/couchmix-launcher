@@ -88,8 +88,7 @@ class MenuPrototype(Console):
         return games + ([(("add",), None)] if self.has_library else [])
 
     def all_actions(self):
-        return [{"id": "filter", "label": self.library_filter, "glyph": self.glyph("X")},
-                {"id": "sort", "label": self.library_sort, "glyph": self.glyph("Y")}]
+        return []
 
     def all_extra_actions(self):
         return []
@@ -384,8 +383,8 @@ class MenuPrototype(Console):
         return super().setting_do(act)
 
     def hints_for(self):
-        if self.screen in ("shelves", "search", "connections") and not (self.browsing_tabs or self.dialog_key() or self.power_menu):
-            if self.screen == "search" and self.editing_search:
-                return [("B", "Back"), ("X", "Delete"), ("Start", "Search"), ("A", "Type")]
+        if self.look() == "content" and self.screen in ("home", "shelves", "all", "search", "settings", "profile"):
+            return []
+        if self.screen == "connections" and not (self.browsing_tabs or self.dialog_key() or self.power_menu):
             return [("B", "Back"), ("A", "Select")]
         return super().hints_for()
