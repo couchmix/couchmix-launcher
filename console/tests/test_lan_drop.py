@@ -382,11 +382,9 @@ class IdentifyTests(unittest.TestCase):
         self.assertEqual(g4["godot_version"], [4, 3, 1])
 
         g3 = identify.identify_file(self._write("demo3.pck", _make_godot_pck(3, 5, 3, fmt_ver=1)))
-        self.assertTrue(g3["supported"])
-        self.assertEqual(g3["runtime"], "couchmix-godot")
-        self.assertEqual(g3["adapter"], "godot-3")
-        self.assertEqual(g3["label"], "Godot 3")
+        self.assertFalse(g3["supported"])
         self.assertEqual(g3["godot_version"], [3, 5, 3])
+        self.assertIn("Godot 4", g3["reason"])
 
         g2 = identify.identify_file(self._write("old2.pck", _make_godot_pck(2, 1, 6, fmt_ver=0)))
         self.assertFalse(g2["supported"])

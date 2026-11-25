@@ -2288,6 +2288,8 @@ class Library:
             return {"ready": True, "present": [], "missing": []}
         req_files = list(src.get("required_files") or [])
         if not req_files:
+            if src.get("ready_to_run") is False and not src.get("byod_supplied"):
+                return {"ready": False, "present": [], "missing": ["(game data files)"]}
             return {"ready": True, "present": [], "missing": []}
         payload_dir = os.path.join(self.cart(gid), "payload")
         return portmaster.check_byod_assets(payload_dir, req_files)
@@ -2500,6 +2502,14 @@ class Library:
 
         def write_stream(rf, dest, mode=0o644):
             nonlocal written_total
+            prev_size = 0
+            try:
+                st_prev = os.lstat(dest)
+                if stat.S_ISREG(st_prev.st_mode):
+                    prev_size = st_prev.st_size
+            except OSError:
+                prev_size = 0
+            written_total = max(0, written_total - prev_size)
             if written_total > max_bytes:
                 raise ValueError("supplied game data exceeds PortMaster size cap")
             flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC
@@ -2537,10 +2547,9 @@ class Library:
                         return fail_stage({"ok": False, "error": r.reason, "detail": r.detail})
                     try:
                         zfiles, _ = validate._check_tree(z.infolist())
-                        if written_total + unpacked_total > max_bytes:
-                            return fail_stage({"ok": False, "error": "too_large", "detail": "archive exceeds PortMaster size cap"})
-                        validate._inflate_all(z)
                         planned = []
+                        overwrite_bytes = 0
+                        seen_overwrite = set()
                         for p in sorted(zfiles):
                             if p.lower().startswith("__macosx/") or os.path.basename(p) == ".DS_Store":
                                 continue
@@ -2549,7 +2558,19 @@ class Library:
                                 return fail_stage({"ok": False, "error": "bad_tree", "detail": f"disallowed path {p!r}"})
                             if is_protected_rel(dest_rel):
                                 return fail_stage({"ok": False, "error": "protected_file", "detail": f"refused overwriting protected port file: {dest_rel!r}"})
+                            dest_preview, _ = self._safe_byod_dest(stage_dir, stage_real, dest_rel)
+                            if dest_preview not in seen_overwrite:
+                                seen_overwrite.add(dest_preview)
+                                try:
+                                    st_cur = os.lstat(dest_preview)
+                                    if stat.S_ISREG(st_cur.st_mode):
+                                        overwrite_bytes += st_cur.st_size
+                                except OSError:
+                                    pass
                             planned.append((p, dest_rel))
+                        if max(0, written_total - overwrite_bytes) + unpacked_total > max_bytes:
+                            return fail_stage({"ok": False, "error": "too_large", "detail": "archive exceeds PortMaster size cap"})
+                        validate._inflate_all(z)
                         for p, dest_rel in planned:
                             dest, _parent = self._safe_byod_dest(stage_dir, stage_real, dest_rel)
                             info = zfiles[p]
@@ -2576,6 +2597,9 @@ class Library:
             return fail_stage({"ok": False, "error": "install_data_failed", "detail": str(e)})
 
         def _apply_byod_record(rec_inner, check_inner):
+            src_inner = rec_inner.get("source")
+            if isinstance(src_inner, dict):
+                src_inner["byod_supplied"] = True
             if check_inner["ready"]:
                 rec_inner["state"] = "installed"
                 rec_inner["byod_missing"] = []
@@ -5065,7 +5089,10 @@ class Library:
                 prov = streaming._validate_provider(provider)
                 raw_games = self.cloud.list_games(prov, force=force)
                 cloud_st = self.cloud.status(pid)
-                linked = bool((cloud_st.get(prov) or {}).get("linked"))
+                prov_st = cloud_st.get(prov) or {}
+                linked = bool(prov_st.get("linked"))
+                has_browser_session = bool(prov_st.get("has_browser_session"))
+                signed_in = bool(linked or has_browser_session or prov_st.get("signed_in"))
                 with self.sup.lock:
                     snap = {gid: dict(r) for gid, r in self.games.items()}
                 games_out = []
@@ -5083,7 +5110,14 @@ class Library:
                         out["state"] = None
                         out["library_id"] = None
                     games_out.append(out)
-                res = {"ok": True, "provider": prov, "linked": linked, "games": games_out}
+                res = {
+                    "ok": True,
+                    "provider": prov,
+                    "linked": linked,
+                    "signed_in": signed_in,
+                    "has_browser_session": has_browser_session,
+                    "games": games_out,
+                }
             except streaming.StreamingError as e:
                 res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
             except Exception as e:  # noqa: BLE001
@@ -5520,7 +5554,9 @@ class Library:
             if getattr(dl, "pending_meta", None):
                 self._apply_catalog_meta(rec, dl.pending_meta)
             src_now = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-            if src_now.get("kind") == "portmaster" and src_now.get("required_files"):
+            if src_now.get("kind") == "portmaster" and (
+                src_now.get("required_files") or src_now.get("ready_to_run") is False
+            ):
                 byod_check = self._check_portmaster_byod(dl.gid, rec)
                 byod_missing = list(byod_check["missing"])
             else:
@@ -6152,7 +6188,9 @@ class Library:
                 rec["source"] = inst_src
                 rec["update_available"] = None
             src_now = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-            if src_now.get("kind") == "portmaster" and src_now.get("required_files"):
+            if src_now.get("kind") == "portmaster" and (
+                src_now.get("required_files") or src_now.get("ready_to_run") is False
+            ):
                 byod = self._check_portmaster_byod(gid, rec)
                 byod_missing = list(byod["missing"])
             else:

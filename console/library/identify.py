@@ -219,8 +219,9 @@ def detect_godot_pck_version(head_bytes):
 
     Format: 4-byte magic `GDPC`, followed by little-endian uint32:
       (format_version, ver_major, ver_minor, ver_patch).
-    Returns `("godot-4" | "godot-3", (ver_major, ver_minor, ver_patch))`
-    or `(None, None)`.
+    Returns `("godot-4", (4, ver_minor, ver_patch))` for Godot 4,
+    `(None, (ver_major, ver_minor, ver_patch))` for unsupported versions
+    (including Godot 3 — Couchmix's jail is Wayland-only), or `(None, None)`.
     """
     if not isinstance(head_bytes, (bytes, bytearray, memoryview)) or len(head_bytes) < 20:
         return None, None
@@ -229,8 +230,6 @@ def detect_godot_pck_version(head_bytes):
     _fmt_ver, major, minor, patch = struct.unpack_from("<IIII", head_bytes, 4)
     if major == 4:
         return "godot-4", (major, minor, patch)
-    if major == 3:
-        return "godot-3", (major, minor, patch)
     return None, (major, minor, patch)
 
 
@@ -474,15 +473,14 @@ def _parse_pck(head, fallback_title):
     if adapter is None:
         return {
             "supported": False,
-            "reason": f"Unsupported Godot version {ver[0]}.{ver[1]}.{ver[2]} (only Godot 3 and 4 are supported)",
+            "reason": f"Unsupported Godot version {ver[0]}.{ver[1]}.{ver[2]} (only Godot 4 is supported on Couchmix's Wayland runtime)",
             "godot_version": list(ver),
         }
-    label = "Godot 4" if adapter == "godot-4" else "Godot 3"
     return {
         "supported": True,
         "runtime": "couchmix-godot",
-        "adapter": adapter,
-        "label": label,
+        "adapter": "godot-4",
+        "label": "Godot 4",
         "title": fallback_title,
         "godot_version": list(ver),
     }

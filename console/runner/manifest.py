@@ -105,7 +105,7 @@ RUNTIME_ADAPTERS = {
             "libretro-dreamcast": {
                 "core": "flycast_libretro.so",
                 "fallback_cores": (),
-                "extensions": (".chd", ".cdi", ".gdi"),
+                "extensions": (".chd", ".cdi", ".gdi", ".cue", ".m3u"),
                 "label": "Dreamcast",
                 "hw_render": True,
                 "max_payload_bytes": 2048 * MiB,

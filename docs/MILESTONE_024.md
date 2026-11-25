@@ -1,4 +1,4 @@
-# Milestone 023: Wave 1 & Wave 2 Game Integrations
+# Milestone 024: Wave 1 & Wave 2 Game Integrations
 
 Extends Couchmix's Milestone 022 pluggable-source and console-owned runtime architecture across four cohesive integrations while keeping the exact same living-room console contract (`bwrap` + seccomp + Wayland security-context + `couchmix-shim.so` heartbeat/pause/audio-fade + per-profile `/save` + controller-only TV UI):
 
@@ -17,7 +17,7 @@ All new runtimes follow the Milestone 022 built-in runtime rules: untrusted cart
 
 | Runtime | Binary | Adapter(s) | Core / Engine | Extensions | Badge Label | Max Payload | Default Save |
 |---|---|---|---|---|---|---|---|
-| `couchmix-libretro` | `couchmix-libretro` | `libretro-genesis` | `blastem_libretro.so` (commercially clean; optional fallback `picodrive_libretro.so`) | `.md`, `.gen`, `.bin`, `.smd` | `Genesis` | 128 MiB | 16 MiB |
+| `couchmix-libretro` | `couchmix-libretro` | `libretro-genesis` | `blastem_libretro.so` (commercially clean; optional fallback `clownmdemu_libretro.so`) | `.md`, `.gen`, `.bin`, `.smd` | `Genesis` | 128 MiB | 16 MiB |
 | `couchmix-libretro` | `couchmix-libretro` | `libretro-arcade` | `mame_libretro.so` (commercially clean) | `.zip`, `.fba` | `Arcade` | 128 MiB | 16 MiB |
 | `couchmix-godot` | `couchmix-godot` | `godot-4` | Optional ARM64 `godot4-template` binary installed via verified URL in `runner.sh` (`--main-pack`) | `.pck` | `Godot 4` | 1024 MiB | 64 MiB |
 | `couchmix-ruffle` | `couchmix-ruffle` | `ruffle-swf` | Optional ARM64 `ruffle` binary installed via verified URL in `runner.sh` (`--fullscreen --no-gui`) | `.swf` | `Flash` | 256 MiB | 64 MiB |

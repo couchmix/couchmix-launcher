@@ -1394,16 +1394,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("launch_press", cart=key[1])
             return self.play({"cmd": "launch", "cart": key[1]})
         gid = key[1]
-        st = lib.state_of(self.game_rec(gid) or {}, self.downloads.get(gid))
+        rec = self.game_rec(gid) or {}
+        st = lib.state_of(rec, self.downloads.get(gid))
         self.log("tile_press", id=gid, state=st, blocked=gid in self.blocked)
         if st == "installed" and gid not in self.blocked:
             if self.paused_key():
                 return self.ask_switch(key, self.name_of(gid))
             return self.start_play(gid)
-        if st in ("not_installed", "failed"):
+        if st in ("not_installed", "failed") and lib.is_downloadable(rec):
             return self.download(gid)
-        # Can't be played, downloading, or blocked after failing again and
-        # again: Game info says why (and has Play anyway).
+        # Can't be played, downloading, non-downloadable stream/LAN tile, or
+        # blocked after failing again and again: Game info says why.
         self.open_game(gid)
 
     def a_does(self, key):
@@ -1414,10 +1415,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return "Resume"
         if key[0] == "cart":
             return "Start"
-        st = lib.state_of(self.game_rec(key[1]) or {}, self.downloads.get(key[1]))
+        rec = self.game_rec(key[1]) or {}
+        st = lib.state_of(rec, self.downloads.get(key[1]))
         if st == "installed" and key[1] not in self.blocked:
             return "Start"
-        return "Download" if st in ("not_installed", "failed") else "Game info"
+        return "Download" if (st in ("not_installed", "failed") and lib.is_downloadable(rec)) else "Game info"
 
     def resume(self, source):
         self.log("resume_press", source=source)

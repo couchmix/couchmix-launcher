@@ -639,7 +639,7 @@ class PortMasterTests(unittest.TestCase, _SchemaMixin):
         self.assertGreaterEqual(len(games), 12)
         by_slug = {g["item_id"]: g for g in games}
 
-        for rtr_slug in ("hydracastlelabyrinth", "spelunky", "cavestory", "supertuxkart",
+        for rtr_slug in ("hydra.castle.labyrinth", "spelunky", "cave.story", "supertuxkart",
                          "opentyrian", "mindustry", "wesnoth"):
             self.assertIn(rtr_slug, by_slug)
             g = by_slug[rtr_slug]

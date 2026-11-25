@@ -239,7 +239,7 @@ def _pick_tags(entry, attr, ready_to_run):
 _RAW_SEED_ENTRIES = (
     # ── Ready-to-Run freeware / open-source ports ──
     {
-        "slug": "hydracastlelabyrinth",
+        "slug": "hydra.castle.labyrinth",
         "title": "Hydra Castle Labyrinth",
         "creator": "E. Hashimoto / PortMaster",
         "description": "Freeware action-adventure Metroidvania exploring a sprawling monster-filled castle.",
@@ -259,7 +259,7 @@ _RAW_SEED_ENTRIES = (
         "updated_at": "2025-12-01",
     },
     {
-        "slug": "cavestory",
+        "slug": "cave.story",
         "title": "Cave Story (NXEngine)",
         "creator": "Studio Pixel / NXEngine",
         "description": "Beloved freeware run-and-gun platform adventure powered by open-source NXEngine.",

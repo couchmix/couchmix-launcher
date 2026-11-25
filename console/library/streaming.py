@@ -809,6 +809,7 @@ class CloudAccountStore:
                 if rec:
                     out[prov] = {
                         "linked": True,
+                        "signed_in": True,
                         "username": rec.get("username") or "",
                         "linked_at": rec.get("linked_at"),
                         "profile_dir": pdir,
@@ -817,6 +818,7 @@ class CloudAccountStore:
                 else:
                     out[prov] = {
                         "linked": False,
+                        "signed_in": bool(has_sess),
                         "username": None,
                         "linked_at": None,
                         "profile_dir": pdir,

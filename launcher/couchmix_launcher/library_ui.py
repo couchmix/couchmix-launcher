@@ -672,6 +672,18 @@ def kept_size(rec):
     return fmt_size(rec["partial"]["got"]) if resumable(rec) else None
 
 
+def is_downloadable(rec):
+    if not isinstance(rec, dict):
+        return True
+    src = rec.get("source")
+    if isinstance(src, dict):
+        if src.get("stream_only") is True:
+            return False
+        if src.get("kind") in ("chiaki", "cloud", "moonlight", "lan_drop"):
+            return False
+    return True
+
+
 def actions(rec, dl=None):
     """The old game page's buttons, in order: [(label, command)]. Since
     milestone 014 they're spread over A on a tile, its Options menu and Game
@@ -680,15 +692,16 @@ def actions(rec, dl=None):
     of Uninstall and Remove from library in milestone 015. Discard download
     deletes what a stopped download kept: a Cancel keeps it, to resume."""
     st = state_of(rec, dl)
+    can_download = is_downloadable(rec)
     out = []
     if st == "installed":
         out.append(("Play", "play"))
     elif st == "downloading":
         out.append(("Cancel download", "cancel_download"))
-    elif st == "failed":
+    elif st == "failed" and can_download:
         e = error_of(rec, dl) or {}
         out.append(("Resume download" if e.get("kind") == "interrupted" else "Retry", "download"))
-    elif st == "not_installed":
+    elif st == "not_installed" and can_download:
         e = error_of(rec, dl)
         if e and e.get("kind"):
             out.append(("Retry", "download"))

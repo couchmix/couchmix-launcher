@@ -120,6 +120,7 @@ def _cloud_is_signed_in(info):
         return False
     return bool(
         info.get("signed_in")
+        or info.get("has_browser_session")
         or info.get("has_session")
         or info.get("profile_exists")
         or info.get("linked")

@@ -2004,7 +2004,7 @@ def wrap_local_payload(
                     z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
                     progress=progress, done_base=unpacked_total, total_bytes=total_work,
                 )
-                target_exts = (".gdi",) if disc_adapter == "libretro-dreamcast" else (".m3u", ".cue")
+                target_exts = (".m3u", ".gdi", ".cue") if disc_adapter == "libretro-dreamcast" else (".m3u", ".cue")
                 sheets = [r for r in extracted_rels if r.lower().endswith(target_exts)]
                 if not sheets:
                     raise Fail("invalid_cart", f"disc archive has no {'/'.join(target_exts)} entry", reason="bad_exec")

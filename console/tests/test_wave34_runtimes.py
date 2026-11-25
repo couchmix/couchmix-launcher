@@ -330,7 +330,7 @@ class TestWave34Manifest(unittest.TestCase):
                 "libretro-dreamcast",
                 "flycast_libretro.so",
                 (),
-                (".chd", ".cdi", ".gdi"),
+                (".chd", ".cdi", ".gdi", ".cue", ".m3u"),
                 "Dreamcast",
                 True,
                 2048 * mf.MiB,
