@@ -473,9 +473,4 @@ step_runner() {
     echo "$ml_stamp" > "$CM/lib/couchmix-moonlight-qt.stamp"
     echo "moonlight-qt installed: /usr/lib/couchmix/runtimes/bin/moonlight-qt ($ml_tag)"
   fi
-  # What the wasmcart runner left on a console set up before (its binary,
-  # its source and libnode's cache).
-  rm -rf "$CM/bin/wasmcart-run" "$CM/bin/wasmcart-run.stamp" "$CM/bin/wasmcart-run.new" \
-    "$CM/src/wasmcart-native" "$CM/cache"
-  rmdir "$CM/bin" "$CM/src" 2>/dev/null || true
 }

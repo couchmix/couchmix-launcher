@@ -57,8 +57,6 @@ step_user_units() {
   local units="$CM_HOME/.config/systemd/user"
   mkdir -p "$units" "$CM_HOME/.config/couchmix"
   cp "$CONSOLE"/pi/systemd/* "$units/"
-  # Replaced by the couchmix-reboot@ template in milestone 007.
-  rm -f "$units/couchmix-reboot.service"
   # couchmix-system (the repo's system/, which pi/deploy.sh copies to
   # ~/couchmix-system): the display mode, HDMI sound, restart and shutdown.
   local system="$CM_HOME/couchmix-system"

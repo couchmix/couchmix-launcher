@@ -144,13 +144,14 @@ the three runs out beside the mockups in `docs/design/compare/` (not
 committed).
 
 Screenshots (grim, 1920x1080) and logs land in `launcher/results/`. The
-bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see
-`console/sim/run-checks.sh`, and `sim/init.sh` for the systemd sim. In
-that container, after `systemd-run-checks.sh`, `drive.py systemd` (the
-command is in `init.sh`'s header) kills and restarts the launcher's unit
-(back in under 2 s, Home's place kept), restarts it under a running game
-(nothing drawn over it, the game kept focused) and under a suspended one,
-and presses Home the moment a restarted launcher draws its first frame.
+console's sim checks need this launcher: `console/sim/run-checks.sh` won't
+run unless `COUCHMIX_LAUNCHER` points at it, mounted; see `sim/init.sh` for
+the systemd sim. In that container, after `systemd-run-checks.sh`,
+`drive.py systemd` (the command is in `init.sh`'s header) kills and restarts
+the launcher's unit (back in under 2 s, Home's place kept), restarts it under
+a running game (nothing drawn over it, the game kept focused) and under a
+suspended one, and presses Home the moment a restarted launcher draws its
+first frame.
 
 On a desktop with PySide6, `python3 launcher/sim/menu_preview.py` opens
 the menus in a 1280x720 window against the fake supervisor's design

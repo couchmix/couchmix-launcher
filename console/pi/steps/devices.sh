@@ -124,7 +124,7 @@ step_virtual_pads() {
 
 step_pad_leds() {
   say "pad LEDs show the player number"
-  # The launcher writes each pad's player LEDs (and a DualShock 4's lightbar)
+  # couchmix-input writes each pad's player LEDs (and a DualShock 4's lightbar)
   # from its slot. The kernel creates the LED files root-only.
   cat <<'RULES' | sudo tee /etc/udev/rules.d/62-couchmix-pad-leds.rules > /dev/null
 SUBSYSTEM=="leds", KERNEL=="*:player-*", RUN+="/bin/chgrp -- input '/sys%p/brightness'", RUN+="/bin/chmod -- g+w '/sys%p/brightness'"
@@ -137,10 +137,11 @@ step_switch_hidraw() {
   say "Switch pads' rumble through hidraw"
   # hid-nintendo holds each rumble packet back until three input reports have
   # come 8-17 ms apart. The 8BitDo's come four at a time every 40 ms, so every
-  # packet waits ~5 s (MILESTONE_013). The runner writes these pads' rumble
-  # report to their hidraw node itself, and hidraw nodes are root-only. With the
-  # same access SDL would drive such a pad with its own HIDAPI driver, which is
-  # one more reason the supervisor and couchmix-input set SDL_JOYSTICK_HIDAPI=0.
+  # packet waits ~5 s (MILESTONE_013). couchmix-input writes these pads' rumble
+  # report to their hidraw node itself (a game's rumble reaches it through the
+  # pad's uinput clone), and hidraw nodes are root-only. With the same access
+  # SDL would drive such a pad with its own HIDAPI driver, which is one more
+  # reason couchmix-input and the runner's jail set SDL_JOYSTICK_HIDAPI=0.
   echo 'SUBSYSTEM=="hidraw", KERNELS=="0005:057E:*|0003:057E:*", GROUP="input", MODE="0660"' \
     | sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules > /dev/null
   udev_reload

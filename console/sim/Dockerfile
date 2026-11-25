@@ -6,7 +6,9 @@
 #
 #   docker build -t couchmix-sim -f sim/Dockerfile .     (from console/)
 #
-# Milestone 021's branch tags it couchmix-sim:m021; the scripts take the
+# Tag it couchmix-sim:m021 too (docker tag couchmix-sim couchmix-sim:m021):
+# the cart, bench cart, ports and Godot builders and Godot.Dockerfile default
+# to that tag, while tests/run-library-tests.sh and dev/couchmix-dev take the
 # image from COUCHMIX_SIM_IMAGE (default couchmix-sim).
 
 FROM debian:trixie

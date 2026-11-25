@@ -188,6 +188,7 @@ The checks need the launcher, so they run in the launcher's images
 
 ```sh
 docker build -t couchmix-sim -f sim/Dockerfile .
+docker tag couchmix-sim couchmix-sim:m021
 docker build -t m5-sim -f ../launcher/sim/Dockerfile ../launcher
 docker run --rm -u root --privileged -v /dev:/dev --memory=1536m --memory-swap=1536m \
   -v "$PWD":/console -v "$PWD/../launcher":/launcher -e COUCHMIX_LAUNCHER=/launcher \
@@ -200,6 +201,9 @@ docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
   -v "$PWD":/console -v "$PWD/../launcher":/launcher m5-sim-systemd
 docker exec -e COUCHMIX_LAUNCHER=/launcher cm-sd /console/sim/systemd-run-checks.sh
 ```
+
+The cart, bench cart, ports and Godot builders default to the
+`couchmix-sim:m021` tag, hence the `docker tag`.
 
 From `console/`, run `tests/run-library-tests.sh` for the offline library and integration
 suites. It uses the `couchmix-sim` image and includes the catalog, storefront, LAN Drop,
@@ -249,7 +253,8 @@ games' jail needs only the security options instead of `--privileged`:
 ```sh
 docker run --rm -u root --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined --memory=1536m --memory-swap=1536m \
-  -v "$PWD":/console couchmix-sim sh /console/sim/run-checks.sh sweep --pad none
+  -v "$PWD":/console -v "$PWD/../launcher":/launcher -e COUCHMIX_LAUNCHER=/launcher \
+  m5-sim sh /console/sim/run-checks.sh sweep --pad none
 ```
 
 `run-checks.sh sweep` runs the supervisor with SDL's disk audio driver
@@ -365,9 +370,11 @@ docker exec -e COUCHMIX_LAUNCHER=/launcher -e COUCHMIX_SYSTEM=/system cm-sd \
 
 `bt/couchmix_bt.py` keeps a NoInputNoOutput agent registered as BlueZ's
 default and the adapter pairable, and takes commands on
-`$XDG_RUNTIME_DIR/couchmix-bt.sock`: `list`, `pair_start`, `scan`,
-`pair_cancel`, `forget` and `answer` (for prompts). Its docstring has the
-full protocol. Everything it sees, including every RSSI reading during a
+`$XDG_RUNTIME_DIR/couchmix-bt.sock`: `status`, `list`, `pair_start`,
+`scan`, `pair_cancel`, `pair_liven` (the pairing screen sends it when
+someone wakes the console or plugs in a display: it brings a multi session
+back to fast bursts and lets pads that failed try again), `forget` and
+`answer` (for prompts). Its docstring has the full protocol. Everything it sees, including every RSSI reading during a
 pairing or scan session, goes to `bt-events.jsonl` in the results directory.
 
 Nothing scans unless someone asks. The launcher's pairing screen sends
@@ -439,7 +446,8 @@ The test carts are native programs in C, `carts/src/`, each with its
 manifest in `carts/manifests/`. `carts/Makefile` builds each into a tree
 and packs it with `dev/couchmix-pack` into `carts/out/<name>.cmx`, which is
 committed. It runs in the sim image, which has the compiler and the
-libraries; from the repo:
+libraries, under its `couchmix-sim:m021` tag (see "In Docker (no Pi)");
+from the repo:
 
 ```sh
 docker run --rm -v "$PWD":/repo -w /repo/console/carts couchmix-sim:m021 make

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Inside the couchmix-sim-systemd container (as root): lay out the console tree the
+# Inside the m5-sim-systemd container (as root): lay out the console tree the
 # way pi/setup.sh does, start headless labwc and the user units as "couch",
 # then run the checks. Usage, with COUCHMIX_LAUNCHER=<dir> (docker exec -e)
 # the repo's launcher/, mounted there, in the m5-sim-systemd image
