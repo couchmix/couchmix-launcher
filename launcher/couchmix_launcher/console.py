@@ -130,7 +130,7 @@ ADD_SOURCES = (
     ("link", "Enter a game link", "Use a cartridge link or an itch.io game page."),
 )
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
-# The avatar the mockups draw, for a supervisor from before profiles.
+# The avatar the mockups draw, shown until the profiles arrive.
 PROFILE_INITIAL = "C"
 WHOS_TITLE = "Who's playing?"
 # What the supervisor's refusals of a profile change mean (milestone 017).
