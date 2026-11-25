@@ -65,10 +65,6 @@ fi
 
 say "systemd user unit"
 mkdir -p "$UNITS"
-# Milestone 004's slice B ran as a drop-in on this unit; it would override
-# ExecStart.
-rm -f "$UNITS/couchmix-launcher.service.d/slice-b.conf"
-rmdir "$UNITS/couchmix-launcher.service.d" 2>/dev/null || true
 cp "$HERE/systemd/couchmix-launcher.service" "$UNITS/"
 if [ $IMAGE = 1 ]; then
   say "done (the image: the launcher starts with the console session)"

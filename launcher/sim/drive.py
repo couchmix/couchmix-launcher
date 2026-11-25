@@ -13,9 +13,9 @@ checks it. Screenshots are grim's, of the whole 1920x1080 output.
            nothing is drawn while the game is in front; Close game from
            its Options.
   systemd  under the user manager, with the unit from launcher/systemd
-           (after console/sim/systemd-run-checks.sh; see init.sh): kill and
-           restart, a restart while a game is in front, and Home the
-           moment one has drawn its first frame.
+           (after console/sim/systemd-run-checks.sh; init.sh's header has
+           the command): kill and restart, a restart while a game is in
+           front, and Home the moment one has drawn its first frame.
   design   against the fake's design seed: the screens the milestone 014
            mockups draw, in light and dark, each beside its mockup.
 

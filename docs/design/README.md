@@ -33,5 +33,4 @@ browse, game-page and purchase captures from
 `launcher/tests/test_itch_screens.py`). The HTML files preserve the original milestone 014 layouts.
 
 `launcher/sim/compare.py` writes `compare/` (the launcher beside them, from
-the Docker sim) and `pi/` (the Pi's grim shots, light beside dark). Both are
-generated and not committed.
+the Docker sim). It is generated and not committed.

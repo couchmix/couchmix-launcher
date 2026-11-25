@@ -222,11 +222,8 @@ def readme(rows):
         lines.append(f"| [{name}]({name}.jpg) | {look} | {'' if share is None else f'{share:.2%}'} "
                      f"| {'' if ink is None else f'{ink:.0%}'} |")
     lines += ["", "A pixel differs when a channel is off by more than 40 of 255, every",
-              "second pixel each way, the clock left out (`drive.py`'s `differs`).",
-              "Milestone 015 changed two of them on purpose, and those parts are left",
-              "out too: Settings' Display pane (the TV mode is one row now, its",
-              "modes in a picker) and the pairing screen's",
-              "looking row, as tall as a pad's, which moves Done down.",
+              "second pixel each way, the clock and the avatar left out (`drive.py`'s",
+              "`differs`).",
               "That can't see a whole weight's change, so the ink of the words on the",
               "ground is weighed too (`drive.py`'s `ink`): 100% is the mockup's.", "",
               "| Image | Screen |", "|---|---|"]

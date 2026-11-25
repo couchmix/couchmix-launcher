@@ -23,7 +23,7 @@ image in this repository. See the [repository overview](../README.md).
 | `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game, itch.io, Catalogs, LAN Drop, GOG, Moonlight PC pairing/browse, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, achievement toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
 | `systemd/couchmix-launcher.service` | The user unit, which `couchmix.target` and the bench use. |
-| `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
+| `sim/` | The Docker image (`m5-sim`), a headless run under labwc that screenshots every screen, and `menu_preview.py`, the menus in a desktop window against the fake supervisor's design library. |
 | `tests/` | Unit tests for `Console`/`LauncherMenus`, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
 
 The room behind setup, Home shelves, Library and Search follows the console’s local clock. Game details and the launch screen use the game’s backdrop when available. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
@@ -39,9 +39,9 @@ PYTHONPATH=launcher:console python3 -m unittest \
   launcher/tests/test_console_network.py launcher/tests/test_console_devmode.py \
   launcher/tests/test_console_timezone.py launcher/tests/test_console_itch.py \
   launcher/tests/test_console_moonlight.py launcher/tests/test_console_wave12.py \
-  launcher/tests/test_console_wave34.py launcher/tests/test_home_shelf_navigation.py \
-  launcher/tests/test_audit_fixes.py launcher/tests/test_osk.py \
-  launcher/tests/test_library_ui.py launcher/tests/test_theme.py
+  launcher/tests/test_console_wave34.py launcher/tests/test_audit_fixes.py \
+  launcher/tests/test_osk.py launcher/tests/test_library_ui.py \
+  launcher/tests/test_theme.py
 ```
 
 `test_console_devmode` is milestone 020's (developer mode), and
@@ -75,7 +75,12 @@ All games, and draws Game info and Add a game (no mockups of their own)
 in both, checking their content and screen bounds.
 `test_system_ui` does the same for Settings and the pairing screen, and
 draws every Settings section, every dialog, the power menu, toasts and the
-starting screen in both.
+starting screen in both. `test_home_shelf_navigation` drives the controller
+through Home's shelves and the Home, Library and Search header.
+`test_itch_screens`, `test_moonlight_screens` and `test_wave14_qml_screens`
+draw the itch.io, Moonlight, Catalogs, LAN Drop and GOG screens and the
+achievement toasts. `test_power` checks the power button's scan, and
+`test_sockets` checks `LineSocket` against a real Unix socket.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`console/README.md`):
@@ -87,6 +92,10 @@ docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tes
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_system_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_devmode_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_timezone_ui
+docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest \
+  tests.test_library_screens tests.test_home_shelf_navigation tests.test_profiles_ui \
+  tests.test_network_ui tests.test_itch_screens tests.test_moonlight_screens \
+  tests.test_wave14_qml_screens tests.test_power tests.test_sockets
 docker run --rm --network none --security-opt seccomp=unconfined \
   --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
   -e CONSOLE=/repo/console -v "$PWD":/repo -w /repo/launcher m5-sim sh -c \
@@ -96,6 +105,13 @@ docker run --rm --network none --security-opt seccomp=unconfined \
 `test_launcher_library` plays its games in the real jail (milestone 021),
 which bwrap can build in Docker only with those security options, under
 labwc; without them its play tests skip.
+
+Outside Docker, a Python with PySide6 (a virtualenv will do) runs the same
+suites from `launcher/` on Qt's offscreen platform, for example:
+
+```sh
+QT_QPA_PLATFORM=offscreen PYTHONPATH=.:../console python3 -m unittest tests.test_launcher_ui tests.test_system_ui
+```
 
 `COUCHMIX_SCREENS=<dir>` saves what those tests render.
 
@@ -129,7 +145,17 @@ committed).
 
 Screenshots (grim, 1920x1080) and logs land in `launcher/results/`. The
 bench runs against this launcher when `COUCHMIX_LAUNCHER` is set; see
-`console/sim/run-checks.sh`, and `sim/init.sh` for the systemd sim.
+`console/sim/run-checks.sh`, and `sim/init.sh` for the systemd sim. In
+that container, after `systemd-run-checks.sh`, `drive.py systemd` (the
+command is in `init.sh`'s header) kills and restarts the launcher's unit
+(back in under 2 s, Home's place kept), restarts it under a running game
+(nothing drawn over it, the game kept focused) and under a suspended one,
+and presses Home the moment a restarted launcher draws its first frame.
+
+On a desktop with PySide6, `python3 launcher/sim/menu_preview.py` opens
+the menus in a 1280x720 window against the fake supervisor's design
+library: arrow keys move, Enter selects, Escape goes back and F1 returns
+Home.
 
 ## On the Pi or ROCK 5C
 
@@ -161,9 +187,9 @@ Reuse these layouts for new screens. Add a standard layout when an interaction n
 
 | Layout | Use it for | Examples |
 | --- | --- | --- |
-| `WidePane` | A single workspace that needs the whole width, such as a grid or keyboard. Supply its content bounds in page coordinates. | Library, Profile, Add a game, profile editor |
-| `SplitPane` | A leading column for navigation or identity and a wider detail column. Supply a Column in each slot. | Settings |
-| `TaskPane` | A centered stack for one task. Add its title, instructions, and controls in reading order. The panel sizes to its contents and reserves footer space. | Pair a controller, Wi-Fi setup, TV setup |
+| `WidePane` | A single workspace that needs the whole width, such as a grid or keyboard. Supply its content bounds in page coordinates. | Library, Add a game, profile editor, store browsers |
+| `SplitPane` | A leading column for navigation or identity and a wider detail column. Supply a Column in each slot. | Settings, Profile |
+| `TaskPane` | A centered stack for one task. Add its title, instructions, and controls in reading order. The panel sizes to its contents. | Pair a controller, Wi-Fi setup, TV setup |
 
 The top-level pages share one header row. The pane title aligns with the leading content below. A vertical hairline separates the title from the navigation buttons. The clock, profile avatar, and Settings button sit together on the right. Focus scales around the center and can extend past that margin. The glass extends past the content columns to leave room at full focus pulse. Home shows its shelves inside the shared glass pane. Selecting a main pane resizes the shared glass with a bounce on all four edges while the content holds its size.
 
