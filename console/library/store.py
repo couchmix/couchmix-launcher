@@ -3259,6 +3259,7 @@ class Library:
             return {"ok": False, "error": "no_such_game", "detail": "No such game"}
 
         def work():
+            flush = False
             try:
                 ra_gid, _ = self._resolve_ra_game_id(gid, pid)
                 if ra_gid is None:
@@ -3285,9 +3286,9 @@ class Library:
                         "achievements": [],
                     }
                 else:
-                    self._ra_flush_pending(pid)
                     prog = self.ra_client.get_profile_progress(pid, gid, ra_game_id=ra_gid)
                     res = {"ok": True, "id": gid, **prog}
+                    flush = True
             except retroachievements.RetroAchievementsError as e:
                 res = {"ok": False, "error": e.code, "detail": retroachievements.redact(e.detail)}
             except Exception as e:  # noqa: BLE001
@@ -3296,6 +3297,10 @@ class Library:
                 res = {"ok": False, "error": "internal_error", "detail": err_txt}
             if reply:
                 reply(res)
+            if flush:
+                # After the reply, so the game page doesn't wait on the
+                # queue's round trips; progress already counts queued unlocks.
+                self._ra_flush_pending(pid)
             return res
 
         if reply is None:

@@ -1498,7 +1498,7 @@ class RetroAchievementsClient:
 
         remaining = []
         flushed_ids = []
-        for item in queue:
+        for i, item in enumerate(queue):
             aid = item.get("achievement_id")
             hc = bool(item.get("hardcore"))
             if not isinstance(aid, int) or aid <= 0:
@@ -1517,7 +1517,9 @@ class RetroAchievementsClient:
                 flushed_ids.append(aid)
             except RetroAchievementsError as e:
                 if e.code == "network_error":
-                    remaining.append(item)
+                    # Still out of reach: keep this one and the rest for next time.
+                    remaining.extend(queue[i:])
+                    break
                 else:
                     # Permanent server rejection (e.g., already unlocked); do not retry forever
                     flushed_ids.append(aid)

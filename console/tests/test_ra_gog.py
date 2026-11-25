@@ -784,6 +784,11 @@ class RetroAchievementsTests(unittest.TestCase):
         self.assertEqual(prog2["unlocked_count"], 3)
         self.assertEqual(prog2["unlocked_points"], 50)
 
+        # A flush while still offline keeps the queue
+        still_offline = client.flush_pending("default")
+        self.assertEqual((still_offline["flushed"], still_offline["remaining"]), (0, 1))
+        self.assertEqual([q["achievement_id"] for q in client.pending_unlocks("default")], [102])
+
         # 6. Reconnect -> flush_pending replays queued unlock #102
         self.server.offline = False
         flush_res = client.flush_pending("default")
