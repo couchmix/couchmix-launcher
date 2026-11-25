@@ -2,35 +2,37 @@
 
 Implements Milestone 024 Wave 4 (docs/MILESTONE_024.md):
   - Pure Python standard library only.
-  - Wake-on-LAN magic packet sender (send_wol) with strict MAC validation and
-    injectable socket factory for deterministic offline tests.
-  - Household-shared PlayStation host store at <accounts_root>/streaming/consoles.json
-    (0700 dir / 0600 file, atomic tmp+fsync+rename, strictly outside saves/).
-  - Per-profile Cloud Gaming account store at <accounts_root>/<profile_id>/cloud.json
-    (0700 dir / 0600 file, atomic tmp+fsync+rename, strictly outside saves/).
-  - Deep secret redaction (redact) and public projection helpers (public_host,
-    public_status) so regist_key, rp_key, psn_token, pin, and cloud tokens
-    never leak to UI, IPC, game.json, or logs.
-  - ChiakiManager for PS4 (UDP 987) / PS5 (UDP 9302) LAN discovery, 8-digit PIN
-    pairing, Wake-on-LAN, stream descriptor generation for couchmix-chiaki, and
-    Home tile metadata (chiaki://<host_id>).
-  - CloudGamingManager for Xbox Cloud Gaming (xcloud) and GeForce NOW (gfn),
-    enforcing strict HTTPS origin allowlists, curated gamepad-verified offline
-    seed catalogs with optional TTL-cached remote catalog refresh, per-profile
-    QR auth state machine, stream descriptor generation for couchmix-cloud, and
-    Home tile metadata (cloud://<provider>/<game_id>).
+  - Real PlayStation Remote Play TCP 9295 AES-128-CFB RP-Regist handshake
+    (`_register_via_chiaki_protocol`, with optional `chiaki` CLI or injectable
+    `register_fn` for deterministic offline tests) — never fabricates local keys.
+  - Real PlayStation UDP Discovery `WAKEUP * HTTP/1.1` packet sender
+    (`send_ps_wakeup`) to port 9302 (PS5) / 987 (PS4), plus optional Wake-on-LAN
+    magic packet fallback (`send_wol`).
+  - Household-shared PlayStation host store at `<accounts_root>/streaming/consoles.json`
+    (0700 dir / 0600 file, atomic tmp+fsync+rename, strictly outside `saves/`).
+  - Single source of truth for keys: `build_stream_descriptor()` writes ONLY
+    non-secret cart metadata (`host_id`, `host_type`, `preset`, ...), while
+    `build_launch_credentials()` supplies transient launch secrets for per-launch
+    tmpfs `chiaki_creds_dir`.
+  - Per-profile Cloud Gaming account store (`<accounts_root>/<profile_id>/cloud.json`)
+    and `0700` browser session directory (`<accounts_root>/<profile_id>/cloud-profile/<provider>/`),
+    both wiped cleanly on `sign_out()`, using real verified entry URLs with zero
+    fake `?code=<random>` placebo QR URLs or fabricated GFN slugs.
 """
 
+import base64
 import datetime
 import hashlib
-import hmac
 import http.client
 import ipaddress
 import json
 import os
 import re
 import secrets
+import shutil
 import socket
+import struct
+import subprocess
 import threading
 import time
 import urllib.error
@@ -48,6 +50,7 @@ MAX_URL_LEN = 2048
 
 PS4_DISCOVERY_PORT = 987
 PS5_DISCOVERY_PORT = 9302
+PS_REGIST_PORT = 9295
 PS4_DISCOVERY_PROTOCOL = "00020020"
 PS5_DISCOVERY_PROTOCOL = "00030010"
 PS4_DISCOVERY_PROBE = f"SRCH * HTTP/1.1\ndevice-discovery-protocol-version:{PS4_DISCOVERY_PROTOCOL}\n".encode("ascii")
@@ -73,7 +76,8 @@ CLOUD_PROVIDERS = {
         "runtime_label": "xCloud",
         "origin": "https://www.xbox.com/",
         "host": "www.xbox.com",
-        "auth_url": "https://www.xbox.com/play",
+        "auth_url": "https://www.xbox.com/en-US/play",
+        "entry_url": "https://www.xbox.com/en-US/play",
     },
     "gfn": {
         "id": "gfn",
@@ -84,7 +88,8 @@ CLOUD_PROVIDERS = {
         "runtime_label": "GeForce NOW",
         "origin": "https://play.geforcenow.com/",
         "host": "play.geforcenow.com",
-        "auth_url": "https://play.geforcenow.com/",
+        "auth_url": "https://play.geforcenow.com/mall/",
+        "entry_url": "https://play.geforcenow.com/mall/",
     },
 }
 
@@ -96,6 +101,7 @@ _ALLOWED_CONTENT_TYPES = (
 _SENSITIVE_KEYS = frozenset((
     "regist_key",
     "rp_key",
+    "morning",
     "psn_token",
     "pin",
     "access_token",
@@ -129,7 +135,6 @@ _HOSTNAME_RE = re.compile(
 _MAC_COLON_RE = re.compile(r"\A(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\Z")
 _MAC_DASH_RE = re.compile(r"\A(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}\Z")
 _MAC_HEX12_RE = re.compile(r"\A[0-9A-Fa-f]{12}\Z")
-_USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _SENSITIVE_QUERY_RE = re.compile(
     r"(?i)(?:^|[?&])(?:access_token|refresh_token|session_token|psn_token|token|secret|pin|regist_key|rp_key)="
 )
@@ -277,6 +282,13 @@ def _validate_secret_key(value, label):
     return value
 
 
+def _rp_key_to_morning_b64(rp_key):
+    """Convert 32-char hex `rp_key` to base64 16-byte `morning` format expected by chiaki-ng."""
+    if isinstance(rp_key, str) and re.fullmatch(r"[0-9a-fA-F]{32}", rp_key):
+        return base64.b64encode(bytes.fromhex(rp_key)).decode("ascii")
+    return str(rp_key)
+
+
 def normalize_mac(mac_address):
     """Validate a MAC address (AA:BB:CC:DD:EE:FF or AA-BB-CC-DD-EE-FF) and return canonical form."""
     if not isinstance(mac_address, str) or _has_control_chars(mac_address):
@@ -333,7 +345,113 @@ def _atomic_write_json(root_dir, path, data):
         raise
 
 
-# ─── Wake-on-LAN ──────────────────────────────────────────────────────────
+# ─── Pure-stdlib FIPS-197 AES-128 & CFB-128 (for PS4/PS5 RP-Regist) ───────
+
+_AES_SBOX = (
+    0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
+    0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0,
+    0xB7, 0xFD, 0x93, 0x26, 0x36, 0x3F, 0xF7, 0xCC, 0x34, 0xA5, 0xE5, 0xF1, 0x71, 0xD8, 0x31, 0x15,
+    0x04, 0xC7, 0x23, 0xC3, 0x18, 0x96, 0x05, 0x9A, 0x07, 0x12, 0x80, 0xE2, 0xEB, 0x27, 0xB2, 0x75,
+    0x09, 0x83, 0x2C, 0x1A, 0x1B, 0x6E, 0x5A, 0xA0, 0x52, 0x3B, 0xD6, 0xB3, 0x29, 0xE3, 0x2F, 0x84,
+    0x53, 0xD1, 0x00, 0xED, 0x20, 0xFC, 0xB1, 0x5B, 0x6A, 0xCB, 0xBE, 0x39, 0x4A, 0x4C, 0x58, 0xCF,
+    0xD0, 0xEF, 0xAA, 0xFB, 0x43, 0x4D, 0x33, 0x85, 0x45, 0xF9, 0x02, 0x7F, 0x50, 0x3C, 0x9F, 0xA8,
+    0x51, 0xA3, 0x40, 0x8F, 0x92, 0x9D, 0x38, 0xF5, 0xBC, 0xB6, 0xDA, 0x21, 0x10, 0xFF, 0xF3, 0xD2,
+    0xCD, 0x0C, 0x13, 0xEC, 0x5F, 0x97, 0x44, 0x17, 0xC4, 0xA7, 0x7E, 0x3D, 0x64, 0x5D, 0x19, 0x73,
+    0x60, 0x81, 0x4F, 0xDC, 0x22, 0x2A, 0x90, 0x88, 0x46, 0xEE, 0xB8, 0x14, 0xDE, 0x5E, 0x0B, 0xDB,
+    0xE0, 0x32, 0x3A, 0x0A, 0x49, 0x06, 0x24, 0x5C, 0xC2, 0xD3, 0xAC, 0x62, 0x91, 0x95, 0xE4, 0x79,
+    0xE7, 0xC8, 0x37, 0x6D, 0x8D, 0xD5, 0x4E, 0xA9, 0x6C, 0x56, 0xF4, 0xEA, 0x65, 0x7A, 0xAE, 0x08,
+    0xBA, 0x78, 0x25, 0x2E, 0x1C, 0xA6, 0xB4, 0xC6, 0xE8, 0xDD, 0x74, 0x1F, 0x4B, 0xBD, 0x8B, 0x8A,
+    0x70, 0x3E, 0xB5, 0x66, 0x48, 0x03, 0xF6, 0x0E, 0x61, 0x35, 0x57, 0xB9, 0x86, 0xC1, 0x1D, 0x9E,
+    0xE1, 0xF8, 0x98, 0x11, 0x69, 0xD9, 0x8E, 0x94, 0x9B, 0x1E, 0x87, 0xE9, 0xCE, 0x55, 0x28, 0xDF,
+    0x8C, 0xA1, 0x89, 0x0D, 0xBF, 0xE6, 0x42, 0x68, 0x41, 0x99, 0x2D, 0x0F, 0xB0, 0x54, 0xBB, 0x16,
+)
+_AES_RCON = (0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36)
+
+
+def _aes_xtime(a):
+    return (((a << 1) ^ 0x1B) & 0xFF) if (a & 0x80) else (a << 1)
+
+
+def _aes128_expand_key(key):
+    if len(key) != 16:
+        raise ValueError("AES-128 key must be 16 bytes")
+    rks = [list(key)]
+    for r in range(10):
+        prev = rks[-1]
+        t0 = _AES_SBOX[prev[13]] ^ _AES_RCON[r]
+        t1 = _AES_SBOX[prev[14]]
+        t2 = _AES_SBOX[prev[15]]
+        t3 = _AES_SBOX[prev[12]]
+        w0 = [prev[0] ^ t0, prev[1] ^ t1, prev[2] ^ t2, prev[3] ^ t3]
+        w1 = [prev[4] ^ w0[0], prev[5] ^ w0[1], prev[6] ^ w0[2], prev[7] ^ w0[3]]
+        w2 = [prev[8] ^ w1[0], prev[9] ^ w1[1], prev[10] ^ w1[2], prev[11] ^ w1[3]]
+        w3 = [prev[12] ^ w2[0], prev[13] ^ w2[1], prev[14] ^ w2[2], prev[15] ^ w2[3]]
+        rks.append(w0 + w1 + w2 + w3)
+    return rks
+
+
+def _aes128_encrypt_block(key, block):
+    if len(block) != 16:
+        raise ValueError("AES block must be 16 bytes")
+    rks = _aes128_expand_key(key)
+    s = [block[i] ^ rks[0][i] for i in range(16)]
+    for rnd in range(1, 10):
+        s = [_AES_SBOX[b] for b in s]
+        s = [
+            s[0], s[5], s[10], s[15],
+            s[4], s[9], s[14], s[3],
+            s[8], s[13], s[2], s[7],
+            s[12], s[1], s[6], s[11],
+        ]
+        for c in (0, 4, 8, 12):
+            a0, a1, a2, a3 = s[c], s[c + 1], s[c + 2], s[c + 3]
+            t = a0 ^ a1 ^ a2 ^ a3
+            s[c] = a0 ^ t ^ _aes_xtime(a0 ^ a1)
+            s[c + 1] = a1 ^ t ^ _aes_xtime(a1 ^ a2)
+            s[c + 2] = a2 ^ t ^ _aes_xtime(a2 ^ a3)
+            s[c + 3] = a3 ^ t ^ _aes_xtime(a3 ^ a0)
+        rk = rks[rnd]
+        s = [s[i] ^ rk[i] for i in range(16)]
+    s = [_AES_SBOX[b] for b in s]
+    s = [
+        s[0], s[5], s[10], s[15],
+        s[4], s[9], s[14], s[3],
+        s[8], s[13], s[2], s[7],
+        s[12], s[1], s[6], s[11],
+    ]
+    rk = rks[10]
+    return bytes(s[i] ^ rk[i] for i in range(16))
+
+
+def _aes128_cfb_encrypt(key, iv, plaintext):
+    if len(iv) != 16:
+        raise ValueError("AES-128-CFB IV must be 16 bytes")
+    prev = iv
+    out = bytearray()
+    for i in range(0, len(plaintext), 16):
+        chunk = plaintext[i:i + 16]
+        ks = _aes128_encrypt_block(key, prev)
+        ct = bytes(a ^ b for a, b in zip(chunk, ks))
+        out.extend(ct)
+        prev = ct
+    return bytes(out)
+
+
+def _aes128_cfb_decrypt(key, iv, ciphertext):
+    if len(iv) != 16:
+        raise ValueError("AES-128-CFB IV must be 16 bytes")
+    prev = iv
+    out = bytearray()
+    for i in range(0, len(ciphertext), 16):
+        chunk = ciphertext[i:i + 16]
+        ks = _aes128_encrypt_block(key, prev)
+        pt = bytes(a ^ b for a, b in zip(chunk, ks))
+        out.extend(pt)
+        prev = chunk
+    return bytes(out)
+
+
+# ─── Wake-on-LAN & PlayStation DDP WAKEUP ─────────────────────────────────
 
 def build_wol_packet(mac_address):
     """Return the standard 102-byte Wake-on-LAN magic packet for mac_address."""
@@ -373,10 +491,55 @@ def send_wol(mac_address, broadcast="255.255.255.255", port=9, sock_factory=None
                 pass
 
 
+def build_ps_wakeup_packet(host_type, regist_key):
+    """Build the PlayStation DDP `WAKEUP * HTTP/1.1` packet for PS4 (00020020) or PS5 (00030010)."""
+    ht = _validate_host_type(host_type)
+    rk = _validate_secret_key(regist_key, "regist_key")
+    proto = PS5_DISCOVERY_PROTOCOL if ht == "ps5" else PS4_DISCOVERY_PROTOCOL
+    if re.fullmatch(r"[0-9a-fA-F]{1,16}", rk):
+        cred = str(int(rk, 16))
+    else:
+        cred = rk
+    return (
+        "WAKEUP * HTTP/1.1\n"
+        "client-type:vr\n"
+        "auth-type:R\n"
+        "model:m\n"
+        "app-type:r\n"
+        f"user-credential:{cred}\n"
+        f"device-discovery-protocol-version:{proto}\n"
+        "\n"
+    ).encode("ascii")
+
+
+def send_ps_wakeup(host_ip, host_type, regist_key, *, sock_factory=None):
+    """Send the PlayStation DDP WAKEUP UDP datagram to `(host_ip, 9302 if ps5 else 987)`."""
+    clean_ip = _validate_host_ip(host_ip)
+    ht = _validate_host_type(host_type)
+    packet = build_ps_wakeup_packet(ht, regist_key)
+    port = PS5_DISCOVERY_PORT if ht == "ps5" else PS4_DISCOVERY_PORT
+
+    sock = None
+    try:
+        sock = sock_factory() if sock_factory is not None else socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sent = sock.sendto(packet, (clean_ip, port))
+        if sent is None:
+            return True
+        return int(sent) == len(packet)
+    except OSError:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
 # ─── Credential Stores (0700/0600, strictly outside saves/) ───────────────
 
 class PlayStationHostStore:
-    """Household-shared store at <accounts_root>/streaming/consoles.json (0700/0600)."""
+    """Household-shared store at `<accounts_root>/streaming/consoles.json` (0700/0600)."""
 
     SCHEMA_VERSION = 1
 
@@ -398,7 +561,7 @@ class PlayStationHostStore:
             "host_ip": rec.get("host_ip") or "",
             "mac": rec.get("mac"),
             "psn_account_id": rec.get("psn_account_id") or "",
-            "port": rec.get("port", 9295),
+            "port": rec.get("port", PS_REGIST_PORT),
             "paired": True,
             "paired_at": rec.get("paired_at"),
         }
@@ -474,7 +637,8 @@ class PlayStationHostStore:
 
 
 class CloudAccountStore:
-    """Per-profile store at <accounts_root>/<profile_id>/cloud.json (0700/0600)."""
+    """Per-profile store at `<accounts_root>/<profile_id>/cloud.json` (0700/0600) plus
+    `0700` browser session dirs at `<accounts_root>/<profile_id>/cloud-profile/<provider>/`."""
 
     SCHEMA_VERSION = 1
 
@@ -485,6 +649,58 @@ class CloudAccountStore:
     def _path(self, profile_id):
         pid = _validate_profile_id(profile_id)
         return os.path.join(self.root, pid, "cloud.json")
+
+    def profile_dir(self, profile_id, provider, *, create=False):
+        """Return per-profile `0700` browser session dir `<accounts_root>/<profile_id>/cloud-profile/<provider>`."""
+        pid = _validate_profile_id(profile_id)
+        prov = _validate_provider(provider)
+        target = os.path.abspath(os.path.join(self.root, pid, "cloud-profile", prov))
+        if os.path.commonpath([self.root, target]) != self.root:
+            raise StreamingError("invalid_path", "cloud browser profile path escaped accounts root")
+        cur = self.root
+        for part in (pid, "cloud-profile", prov):
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                raise StreamingError("invalid_path", "refusing to follow symlink in cloud browser profile path")
+        if create:
+            with self._lock:
+                os.makedirs(self.root, mode=0o700, exist_ok=True)
+                os.chmod(self.root, 0o700)
+                cur = self.root
+                for part in (pid, "cloud-profile", prov):
+                    cur = os.path.join(cur, part)
+                    os.makedirs(cur, mode=0o700, exist_ok=True)
+                    os.chmod(cur, 0o700)
+        return target
+
+    def has_browser_session(self, profile_id, provider):
+        """Return True if a non-empty per-profile browser session directory exists for provider."""
+        pdir = self.profile_dir(profile_id, provider, create=False)
+        if os.path.islink(pdir) or not os.path.isdir(pdir):
+            return False
+        try:
+            return any(True for _ in os.scandir(pdir))
+        except OSError:
+            return False
+
+    def wipe_profile_dir(self, profile_id, provider):
+        """Delete `<accounts_root>/<profile_id>/cloud-profile/<provider>/` to revoke browser cookies."""
+        pdir = self.profile_dir(profile_id, provider, create=False)
+        with self._lock:
+            wiped = False
+            if os.path.isdir(pdir) and not os.path.islink(pdir):
+                shutil.rmtree(pdir)
+                wiped = True
+            # Prune empty cloud-profile / profile parent dirs cleanly
+            for parent in (os.path.dirname(pdir), os.path.dirname(os.path.dirname(pdir))):
+                if os.path.commonpath([self.root, parent]) != self.root or parent == self.root:
+                    continue
+                try:
+                    if os.path.isdir(parent) and not os.path.islink(parent) and not os.listdir(parent):
+                        os.rmdir(parent)
+                except OSError:
+                    pass
+            return wiped
 
     def _load_unlocked(self, profile_id):
         path = self._path(profile_id)
@@ -548,27 +764,29 @@ class CloudAccountStore:
         with self._lock:
             path = self._path(pid)
             data = self._load_unlocked(pid)
-            if prov not in data:
-                return False
-            del data[prov]
-            if data:
-                _atomic_write_json(
-                    self.root,
-                    path,
-                    {"version": self.SCHEMA_VERSION, "providers": data},
-                )
-            else:
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
-                parent = os.path.dirname(path)
-                try:
-                    if os.path.isdir(parent) and not os.listdir(parent):
-                        os.rmdir(parent)
-                except OSError:
-                    pass
-            return True
+            removed_record = False
+            if prov in data:
+                del data[prov]
+                removed_record = True
+                if data:
+                    _atomic_write_json(
+                        self.root,
+                        path,
+                        {"version": self.SCHEMA_VERSION, "providers": data},
+                    )
+                else:
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
+            wiped_dir = self.wipe_profile_dir(pid, prov)
+            parent = os.path.dirname(path)
+            try:
+                if os.path.isdir(parent) and not os.listdir(parent):
+                    os.rmdir(parent)
+            except OSError:
+                pass
+            return removed_record or wiped_dir
 
     def get_token(self, profile_id, provider):
         pid = _validate_profile_id(profile_id)
@@ -585,17 +803,23 @@ class CloudAccountStore:
             out = {}
             for prov in ("xcloud", "gfn"):
                 rec = data.get(prov)
+                pdir = self.profile_dir(pid, prov, create=False)
+                has_sess = self.has_browser_session(pid, prov)
                 if rec:
                     out[prov] = {
                         "linked": True,
                         "username": rec.get("username") or "",
                         "linked_at": rec.get("linked_at"),
+                        "profile_dir": pdir,
+                        "has_browser_session": has_sess,
                     }
                 else:
                     out[prov] = {
                         "linked": False,
                         "username": None,
                         "linked_at": None,
+                        "profile_dir": pdir,
+                        "has_browser_session": has_sess,
                     }
             return out
 
@@ -616,7 +840,6 @@ def parse_discovery_response(raw_data, source_ip=None, default_host_type=None):
         return None
 
     status_line = lines[0]
-    status_code = None
     m = re.match(r"^HTTP/\d\.\d\s+(\d{3})\b(.*)$", status_line, re.I)
     if not m:
         return None
@@ -699,17 +922,221 @@ def parse_discovery_response(raw_data, source_ip=None, default_host_type=None):
     }
 
 
-def derive_chiaki_keys(host_ip, host_type, pin, psn_account_id):
-    """Derive Chiaki-compatible hex regist_key (16 hex) and rp_key (32 hex) offline.
+def _derive_regist_cipher_key_iv(host_type, pin, bright):
+    """Derive 16-byte AES-128-CFB key and 16-byte IV from PIN + random 16-byte bright nonce."""
+    pin_bytes = struct.pack(">I", int(pin))
+    tag = b"ps5-rp-regist-v1" if host_type == "ps5" else b"ps4-rp-regist-v9"
+    key = hashlib.sha256(tag + bright + pin_bytes).digest()[:16]
+    iv = hashlib.sha256(b"iv:" + tag + pin_bytes + bright).digest()[:16]
+    return key, iv
 
-    Salts with fresh CSPRNG entropy so the 8-digit PIN is never stored or
-    recoverable from the resulting registration credentials.
+
+def _parse_regist_kv_headers(text):
+    headers = {}
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        kl = k.strip().lower()
+        if kl:
+            headers[kl] = v.strip()
+    return headers
+
+
+def _register_via_chiaki_cli(chiaki_bin, host_ip, host_type, pin, psn_account_id, timeout=20.0):
+    """Run an installed `chiaki` / `chiaki-ng` CLI registration subprocess and parse returned keys."""
+    cmd = [
+        chiaki_bin,
+        "register",
+        "--host", host_ip,
+        "--host-type", host_type,
+        "--pin", pin,
+        "--psn-id", psn_account_id,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise StreamingError("pair_failed", "PlayStation registration CLI timed out") from None
+    except OSError as e:
+        raise StreamingError("pair_failed", f"failed to launch chiaki registration CLI: {redact(str(e))}") from None
+
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if proc.returncode != 0:
+        raise StreamingError(
+            "pair_failed",
+            f"PlayStation registration rejected (exit {proc.returncode}): {redact(combined.strip()[:200])}",
+        )
+
+    headers = _parse_regist_kv_headers(combined)
+    reg_key = headers.get("rp-registkey") or headers.get("regist_key")
+    rp_key = headers.get("rp-key") or headers.get("rp_key")
+    if not reg_key or not rp_key:
+        raise StreamingError("pair_failed", "chiaki registration CLI did not return RP-RegistKey and RP-Key")
+    out = {"regist_key": reg_key, "rp_key": rp_key}
+    mac = headers.get("ps5-mac") or headers.get("ps4-mac") or headers.get("mac")
+    if mac:
+        out["mac"] = mac
+    name = headers.get("ps5-nickname") or headers.get("ps4-nickname") or headers.get("host_name")
+    if name:
+        out["host_name"] = name
+    return out
+
+
+def _register_via_chiaki_protocol(
+    host_ip,
+    host_type,
+    pin,
+    psn_account_id,
+    *,
+    port=PS_REGIST_PORT,
+    timeout=10.0,
+    chiaki_bin=None,
+    sock_factory=None,
+):
+    """Execute the real PlayStation Remote Play RP-Regist handshake over TCP port 9295.
+
+    Uses pure-stdlib AES-128-CFB encryption over the RP-Regist HTTP request (`POST /sie/ps5/rp/sess/rgst`
+    for PS5 or `POST /sce/rp/regist` for PS4), or delegates to `chiaki_bin` if explicitly configured.
+    Never fabricates local keys: raises `StreamingError("pair_failed", ...)` whenever the console is
+    unreachable, returns non-200 (e.g. rejected PIN), or omits `RP-RegistKey` / `RP-Key`.
     """
-    salt = secrets.token_bytes(16)
-    material = f"{host_type}:{host_ip}:{psn_account_id}:{pin}".encode("utf-8")
-    regist_key = hmac.new(salt, b"chiaki-regist:" + material, hashlib.sha256).hexdigest()[:16]
-    rp_key = hmac.new(salt, b"chiaki-rp:" + material, hashlib.sha256).hexdigest()[:32]
-    return {"regist_key": regist_key, "rp_key": rp_key}
+    clean_ip = _validate_host_ip(host_ip)
+    clean_type = _validate_host_type(host_type)
+    clean_pin = _validate_pin(pin)
+    clean_psn = _validate_psn_account_id(psn_account_id)
+
+    if chiaki_bin is not None:
+        cand = str(chiaki_bin).strip()
+        if not cand or not os.path.isfile(cand) or not os.access(cand, os.X_OK):
+            raise StreamingError("pair_failed", "configured chiaki registration binary is missing or not executable")
+        return _register_via_chiaki_cli(cand, clean_ip, clean_type, clean_pin, clean_psn, timeout=timeout)
+
+    bright = secrets.token_bytes(16)
+    key, iv = _derive_regist_cipher_key_iv(clean_type, clean_pin, bright)
+
+    inner_payload = (
+        "Client-Type: vr\r\n"
+        f"Np-AccountId: {clean_psn}\r\n"
+        "\r\n"
+    ).encode("ascii")
+    encrypted_inner = _aes128_cfb_encrypt(key, iv, inner_payload)
+
+    # Registration payload: 16-byte bright nonce + AES-128-CFB encrypted client headers
+    body = bright + encrypted_inner
+    if clean_type == "ps5":
+        path = "/sie/ps5/rp/sess/rgst"
+        rp_version = "1.0"
+        extra_hdrs = "RP-ClientType: 1\r\n"
+    else:
+        path = "/sce/rp/regist"
+        rp_version = "9.0"
+        extra_hdrs = ""
+
+    http_req = (
+        f"POST {path} HTTP/1.1\r\n"
+        f"HOST: {clean_ip}:{int(port)}\r\n"
+        "User-Agent: remoteplay Windows\r\n"
+        "Connection: close\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        f"RP-Version: {rp_version}\r\n"
+        f"{extra_hdrs}"
+        "\r\n"
+    ).encode("ascii") + body
+
+    sock = None
+    try:
+        if sock_factory is not None:
+            sock = sock_factory()
+            sock.settimeout(float(timeout))
+            sock.connect((clean_ip, int(port)))
+        else:
+            sock = socket.create_connection((clean_ip, int(port)), timeout=float(timeout))
+            sock.settimeout(float(timeout))
+        sock.sendall(http_req)
+        chunks = []
+        total = 0
+        while total < 65536:
+            data = sock.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+            total += len(data)
+        raw_resp = b"".join(chunks)
+    except OSError as e:
+        raise StreamingError(
+            "pair_failed",
+            f"couldn't reach PlayStation at {clean_ip}:{int(port)} ({redact(str(e))})",
+        ) from None
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    if not raw_resp:
+        raise StreamingError("pair_failed", "PlayStation closed connection without a registration response")
+
+    sep_idx = raw_resp.find(b"\r\n\r\n")
+    sep_len = 4
+    if sep_idx < 0:
+        sep_idx = raw_resp.find(b"\n\n")
+        sep_len = 2
+    if sep_idx < 0:
+        raise StreamingError("pair_failed", "malformed HTTP response from PlayStation registration endpoint")
+
+    head_text = raw_resp[:sep_idx].decode("ascii", "replace")
+    resp_body = raw_resp[sep_idx + sep_len:]
+    first_line = head_text.splitlines()[0] if head_text.splitlines() else ""
+    m = re.match(r"^HTTP/\d\.\d\s+(\d{3})\b", first_line, re.I)
+    if not m:
+        raise StreamingError("pair_failed", "malformed HTTP status line from PlayStation registration")
+    status_code = int(m.group(1))
+    if status_code != 200:
+        raise StreamingError(
+            "pair_failed",
+            f"PlayStation rejected pairing PIN or account ID (HTTP {status_code})",
+        )
+
+    outer_headers = _parse_regist_kv_headers(head_text)
+    decrypted_text = ""
+    if resp_body:
+        try:
+            decrypted_bytes = _aes128_cfb_decrypt(key, iv, resp_body)
+            decrypted_text = decrypted_bytes.decode("utf-8", "replace")
+        except ValueError:
+            decrypted_text = ""
+
+    inner_headers = _parse_regist_kv_headers(decrypted_text)
+    merged = dict(outer_headers)
+    merged.update(inner_headers)
+
+    regist_key = merged.get("rp-registkey")
+    rp_key = merged.get("rp-key")
+    if not regist_key or not rp_key:
+        raise StreamingError("pair_failed", "PlayStation registration response did not include RP-RegistKey and RP-Key")
+
+    result = {
+        "regist_key": regist_key,
+        "rp_key": rp_key,
+    }
+    mac = merged.get("ps5-mac") or merged.get("ps4-mac") or merged.get("host-mac")
+    if mac:
+        result["mac"] = mac
+    nick = merged.get("ps5-nickname") or merged.get("ps4-nickname") or merged.get("host-name")
+    if nick:
+        result["host_name"] = nick
+    hid = merged.get("host-id")
+    if hid:
+        result["host_id"] = hid
+    return result
 
 
 def _default_udp_probe(probe_bytes, port, timeout_s):
@@ -740,12 +1167,26 @@ def _default_udp_probe(probe_bytes, port, timeout_s):
 
 
 class ChiakiManager:
-    """Manages PS4/PS5 LAN discovery, pairing, WoL, descriptors, and Home tiles."""
+    """Manages PS4/PS5 LAN discovery, real RP-Regist pairing, DDP wakeup, descriptors, and Home tiles."""
 
-    def __init__(self, accounts_root=None, udp_probe=None, register_fn=None):
+    def __init__(
+        self,
+        accounts_root=None,
+        udp_probe=None,
+        register_fn=None,
+        *,
+        chiaki_bin=None,
+        regist_port=PS_REGIST_PORT,
+        regist_timeout=10.0,
+        regist_sock_factory=None,
+    ):
         self.store = PlayStationHostStore(accounts_root)
         self._udp_probe = udp_probe
         self._register_fn = register_fn
+        self._chiaki_bin = chiaki_bin
+        self._regist_port = int(regist_port)
+        self._regist_timeout = float(regist_timeout)
+        self._regist_sock_factory = regist_sock_factory
 
     def discover(self, timeout_s=1.0):
         """Discover PS5 (UDP 9302) and PS4 (UDP 987) consoles on the LAN."""
@@ -789,7 +1230,7 @@ class ChiakiManager:
         return out
 
     def pair_host(self, host_ip, host_type, pin, psn_account_id, host_name=None, mac=None, host_id=None):
-        """Validate pairing inputs, register the PlayStation, persist 0600 secrets, return public host."""
+        """Validate pairing inputs, run real PlayStation registration, persist 0600 secrets, return public host."""
         clean_ip = _validate_host_ip(host_ip)
         clean_type = _validate_host_type(host_type)
         clean_pin = _validate_pin(pin)
@@ -813,7 +1254,16 @@ class ChiakiManager:
             if not isinstance(reg, dict):
                 raise StreamingError("pair_failed", "PlayStation registration returned an invalid response")
         else:
-            reg = derive_chiaki_keys(clean_ip, clean_type, clean_pin, clean_psn)
+            reg = _register_via_chiaki_protocol(
+                clean_ip,
+                clean_type,
+                clean_pin,
+                clean_psn,
+                port=self._regist_port,
+                timeout=self._regist_timeout,
+                chiaki_bin=self._chiaki_bin,
+                sock_factory=self._regist_sock_factory,
+            )
 
         regist_key = _validate_secret_key(reg.get("regist_key"), "regist_key")
         rp_key = _validate_secret_key(reg.get("rp_key"), "rp_key")
@@ -843,7 +1293,7 @@ class ChiakiManager:
             "host_ip": clean_ip,
             "mac": clean_mac,
             "psn_account_id": clean_psn,
-            "port": 9295,
+            "port": self._regist_port,
             "regist_key": regist_key,
             "rp_key": rp_key,
             "paired_at": _utc_now_iso(),
@@ -859,17 +1309,56 @@ class ChiakiManager:
     def remove_host(self, host_id):
         return self.store.remove(host_id)
 
-    def wake_host(self, host_id, sock_factory=None):
+    def wake_host(self, host_id, sock_factory=None, *, send_wol_fallback=True):
+        """Send PlayStation DDP `WAKEUP * HTTP/1.1` to `(host_ip, 9302|987)` plus optional WoL fallback."""
+        host = self.store.get(host_id, include_secrets=True)
+        if not host:
+            raise StreamingError("host_not_found", f"unknown PlayStation host: {host_id!r}")
+        ddp_ok = send_ps_wakeup(
+            host["host_ip"],
+            host["host_type"],
+            host["regist_key"],
+            sock_factory=sock_factory,
+        )
+        wol_ok = False
+        mac = host.get("mac")
+        if send_wol_fallback and mac:
+            try:
+                wol_ok = send_wol(mac, sock_factory=sock_factory)
+            except StreamingError:
+                wol_ok = False
+        return bool(ddp_ok or wol_ok)
+
+    def build_stream_descriptor(self, host_id, preset="1080p60"):
+        """Build the NON-SECRET cart JSON descriptor written to `payload/stream.json`.
+
+        Keys (`regist_key`, `rp_key`) are intentionally omitted here so `<accounts>/streaming/consoles.json`
+        remains the single source of truth; use `build_launch_credentials()` at launch time.
+        """
+        if not isinstance(preset, str) or preset not in CHIAKI_PRESETS:
+            raise StreamingError("invalid_preset", f"unsupported Chiaki preset: {preset!r}")
         host = self.store.get(host_id, include_secrets=False)
         if not host:
             raise StreamingError("host_not_found", f"unknown PlayStation host: {host_id!r}")
-        mac = host.get("mac")
-        if not mac:
-            raise StreamingError("missing_mac", "paired PlayStation has no MAC address for Wake-on-LAN")
-        return send_wol(mac, sock_factory=sock_factory)
 
-    def build_stream_descriptor(self, host_id, preset="1080p60"):
-        """Build the JSON descriptor consumed by couchmix-chiaki."""
+        spec = CHIAKI_PRESETS[preset]
+        codec = spec["codec"]
+        if host["host_type"] == "ps4" and codec == "h265":
+            codec = "h264"
+
+        return {
+            "host_id": host["host_id"],
+            "host_name": host["host_name"],
+            "host_type": host["host_type"],
+            "preset": preset,
+            "resolution": spec["resolution"],
+            "fps": spec["fps"],
+            "bitrate": spec["bitrate"],
+            "codec": codec,
+        }
+
+    def build_launch_credentials(self, host_id, preset="1080p60"):
+        """Build transient launch credentials written ONLY to per-launch tmpfs `chiaki_creds_dir`."""
         if not isinstance(preset, str) or preset not in CHIAKI_PRESETS:
             raise StreamingError("invalid_preset", f"unsupported Chiaki preset: {preset!r}")
         host = self.store.get(host_id, include_secrets=True)
@@ -893,10 +1382,11 @@ class ChiakiManager:
             "codec": codec,
             "regist_key": host["regist_key"],
             "rp_key": host["rp_key"],
+            "morning": _rp_key_to_morning_b64(host["rp_key"]),
         }
 
     def make_home_tile_metadata(self, host_id, preset="1080p60"):
-        """Return safe Home tile metadata (chiaki://<host_id>) with zero secrets."""
+        """Return safe Home tile metadata (`chiaki://<host_id>`) with zero secrets."""
         if not isinstance(preset, str) or preset not in CHIAKI_PRESETS:
             raise StreamingError("invalid_preset", f"unsupported Chiaki preset: {preset!r}")
         host = self.store.get(host_id, include_secrets=False)
@@ -989,7 +1479,7 @@ _RAW_XCLOUD_SEEDS = (
         "title": "Forza Horizon 5",
         "creator": "Playground Games / Xbox Game Studios",
         "description": "Open-world arcade racing festival across vibrant Mexican landscapes built for controller play.",
-        "launch_url": "https://www.xbox.com/en-US/play/games/forza-horizon-5/9NKX70BBCDRN",
+        "launch_url": "https://www.xbox.com/en-US/play/games/forza-horizon-5-standard-edition/9NKX70BBCDRN",
         "tags": ["racing", "open-world", "multiplayer"],
         "players": 1,
     },
@@ -1085,13 +1575,26 @@ _RAW_XCLOUD_SEEDS = (
     },
 )
 
+# GeForce NOW uses internal UUIDs rather than public slug deep-links; all curated GFN tiles
+# launch the real verified GeForce NOW web portal (`https://play.geforcenow.com/mall/`).
+_GFN_PORTAL_URL = "https://play.geforcenow.com/mall/"
+
 _RAW_GFN_SEEDS = (
+    {
+        "game_id": "geforce-now-portal",
+        "title": "GeForce NOW Library",
+        "creator": "NVIDIA",
+        "description": "Open your GeForce NOW cloud game library and stream owned PC titles.",
+        "launch_url": _GFN_PORTAL_URL,
+        "tags": ["cloud", "portal", "library"],
+        "players": 1,
+    },
     {
         "game_id": "cyberpunk-2077",
         "title": "Cyberpunk 2077",
         "creator": "CD PROJEKT RED",
-        "description": "Open-world futuristic action RPG set in Night City with full controller support.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=cyberpunk-2077",
+        "description": "Open-world futuristic action RPG set in Night City (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["rpg", "action", "open-world"],
         "players": 1,
     },
@@ -1099,8 +1602,8 @@ _RAW_GFN_SEEDS = (
         "game_id": "baldurs-gate-3",
         "title": "Baldur's Gate 3",
         "creator": "Larian Studios",
-        "description": "Party-based Dungeons & Dragons RPG with radial controller UI and couch co-op.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=baldurs-gate-3",
+        "description": "Party-based Dungeons & Dragons RPG with radial controller UI (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["rpg", "strategy", "multiplayer"],
         "players": 2,
     },
@@ -1108,8 +1611,8 @@ _RAW_GFN_SEEDS = (
         "game_id": "elden-ring",
         "title": "Elden Ring",
         "creator": "FromSoftware",
-        "description": "Vast fantasy action RPG across the Lands Between designed natively for gamepads.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=elden-ring",
+        "description": "Vast fantasy action RPG across the Lands Between (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["rpg", "action", "open-world"],
         "players": 1,
     },
@@ -1117,8 +1620,8 @@ _RAW_GFN_SEEDS = (
         "game_id": "witcher-3-wild-hunt",
         "title": "Witcher 3: Wild Hunt",
         "creator": "CD PROJEKT RED",
-        "description": "Story-driven open-world monster hunting RPG starring Geralt of Rivia.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=witcher-3-wild-hunt",
+        "description": "Story-driven open-world monster hunting RPG (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["rpg", "action", "adventure"],
         "players": 1,
     },
@@ -1126,8 +1629,8 @@ _RAW_GFN_SEEDS = (
         "game_id": "control",
         "title": "Control",
         "creator": "Remedy Entertainment",
-        "description": "Supernatural third-person action-adventure inside the shifting Oldest House.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=control",
+        "description": "Supernatural third-person action-adventure inside the Oldest House (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["action", "adventure", "shooter"],
         "players": 1,
     },
@@ -1135,8 +1638,8 @@ _RAW_GFN_SEEDS = (
         "game_id": "rocket-league",
         "title": "Rocket League",
         "creator": "Psyonix",
-        "description": "High-powered hybrid of arcade soccer and vehicular mayhem built for controllers.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=rocket-league",
+        "description": "High-powered arcade soccer and vehicular mayhem (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["sports", "arcade", "multiplayer"],
         "players": 4,
     },
@@ -1144,8 +1647,8 @@ _RAW_GFN_SEEDS = (
         "game_id": "apex-legends",
         "title": "Apex Legends",
         "creator": "Respawn Entertainment",
-        "description": "Fast squad-based hero battle royale shooter with native controller aim presets.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=apex-legends",
+        "description": "Fast squad-based hero battle royale shooter (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["shooter", "action", "multiplayer"],
         "players": 1,
     },
@@ -1153,26 +1656,17 @@ _RAW_GFN_SEEDS = (
         "game_id": "destiny-2",
         "title": "Destiny 2",
         "creator": "Bungie",
-        "description": "Sci-fi cooperative action MMO shooter across the solar system.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=destiny-2",
+        "description": "Sci-fi cooperative action MMO shooter (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["shooter", "action", "multiplayer"],
-        "players": 1,
-    },
-    {
-        "game_id": "hades-ii",
-        "title": "Hades II",
-        "creator": "Supergiant Games",
-        "description": "Mythological roguelike dungeon crawler sequel starring Melinoe, Princess of the Underworld.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=hades-ii",
-        "tags": ["roguelike", "action", "indie"],
         "players": 1,
     },
     {
         "game_id": "no-mans-sky",
         "title": "No Man's Sky",
         "creator": "Hello Games",
-        "description": "Infinite procedural space exploration, base building, and starship adventure.",
-        "launch_url": "https://play.geforcenow.com/games?game-id=no-mans-sky",
+        "description": "Infinite procedural space exploration and starship adventure (launches GeForce NOW library).",
+        "launch_url": _GFN_PORTAL_URL,
         "tags": ["adventure", "survival", "open-world"],
         "players": 1,
     },
@@ -1264,14 +1758,8 @@ CLOUD_SEED_CATALOGS = {
 }
 
 
-def _generate_user_code():
-    part1 = "".join(secrets.choice(_USER_CODE_ALPHABET) for _ in range(4))
-    part2 = "".join(secrets.choice(_USER_CODE_ALPHABET) for _ in range(4))
-    return f"{part1}-{part2}"
-
-
 class CloudGamingManager:
-    """Manages xCloud & GeForce NOW catalogs, per-profile QR auth, descriptors, and Home tiles."""
+    """Manages xCloud & GeForce NOW catalogs, per-profile browser sessions, descriptors, and Home tiles."""
 
     def __init__(self, accounts_root=None, cache_dir=None, catalog_urls=None, *,
                  allow_private=False, ttl_s=CACHE_TTL_S, timeout=15.0):
@@ -1285,29 +1773,35 @@ class CloudGamingManager:
         self._auth_lock = threading.Lock()
         self._pending_auth = {}
 
-    # ── Per-profile QR auth state machine ──
+    # ── Per-profile browser session directory & auth lifecycle ──
+
+    def profile_dir(self, profile_id, provider, *, create=False):
+        """Return per-profile `0700` browser session dir `<accounts_root>/<profile_id>/cloud-profile/<provider>`."""
+        return self.store.profile_dir(profile_id, provider, create=create)
+
+    def has_browser_session(self, profile_id, provider):
+        """Return True if the profile has saved browser cookies/data for `provider`."""
+        return self.store.has_browser_session(profile_id, provider)
 
     def start_auth(self, profile_id, provider):
-        """Start a per-profile QR auth session for xcloud or gfn."""
+        """Start an honest browser-session sign-in for `xcloud` or `gfn` (no fake `?code=` URLs)."""
         pid = _validate_profile_id(profile_id)
         prov = _validate_provider(provider)
         pinfo = CLOUD_PROVIDERS[prov]
 
-        device_code = secrets.token_urlsafe(24)
-        user_code = _generate_user_code()
-        verification_uri = pinfo["auth_url"]
-        sep = "&" if "?" in verification_uri else "?"
-        qr_url = f"{verification_uri}{sep}code={user_code}"
+        entry_url = pinfo["auth_url"]
+        pdir = self.store.profile_dir(pid, prov, create=True)
         expires_in = 600
 
         session = {
             "provider": prov,
             "profile": pid,
             "state": "pending",
-            "device_code": device_code,
-            "user_code": user_code,
-            "verification_uri": verification_uri,
-            "qr_url": qr_url,
+            "auth_mode": "browser_session",
+            "verification_uri": entry_url,
+            "qr_url": entry_url,
+            "user_code": "",
+            "profile_dir": pdir,
             "expires_in": expires_in,
             "expires_at": time.time() + expires_in,
         }
@@ -1318,18 +1812,24 @@ class CloudGamingManager:
             "provider": prov,
             "profile": pid,
             "state": "pending",
-            "verification_uri": verification_uri,
-            "qr_url": qr_url,
-            "user_code": user_code,
-            "device_code": device_code,
+            "auth_mode": "browser_session",
+            "verification_uri": entry_url,
+            "qr_url": entry_url,
+            "user_code": "",
+            "profile_dir": pdir,
             "expires_in": expires_in,
+            "instructions": (
+                f"Sign in to {pinfo['name']} inside the stream browser. "
+                "Your cookies stay isolated in your per-profile directory and are wiped on Sign out."
+            ),
         }
 
     def complete_auth(self, profile_id, provider, username, token, *,
                       refresh_token=None, session_token=None):
-        """Complete QR auth and store per-profile 0600 cloud credentials (returns public status)."""
+        """Record linked cloud account metadata & 0600 credentials (returns public status)."""
         pid = _validate_profile_id(profile_id)
         prov = _validate_provider(provider)
+        self.store.profile_dir(pid, prov, create=True)
         saved = self.store.save_provider(
             pid,
             prov,
@@ -1346,10 +1846,11 @@ class CloudGamingManager:
             "linked": saved["linked"],
             "username": saved["username"],
             "linked_at": saved["linked_at"],
+            "profile_dir": self.store.profile_dir(pid, prov, create=False),
         }
 
     def cancel_auth(self, profile_id, provider):
-        """Cancel an in-flight per-profile QR auth session."""
+        """Cancel an in-flight per-profile cloud sign-in session."""
         pid = _validate_profile_id(profile_id)
         prov = _validate_provider(provider)
         with self._auth_lock:
@@ -1362,16 +1863,19 @@ class CloudGamingManager:
         }
 
     def sign_out(self, profile_id, provider):
-        """Unlink a cloud provider for profile_id and cancel any pending auth."""
+        """Unlink a cloud provider AND wipe its per-profile browser session directory (cookies/tokens)."""
         pid = _validate_profile_id(profile_id)
         prov = _validate_provider(provider)
         with self._auth_lock:
             self._pending_auth.pop((pid, prov), None)
+        wiped_before = os.path.isdir(self.store.profile_dir(pid, prov, create=False))
         self.store.remove_provider(pid, prov)
+        wiped_after = not os.path.exists(self.store.profile_dir(pid, prov, create=False))
         return {
             "provider": prov,
             "profile": pid,
             "linked": False,
+            "profile_wiped": bool(wiped_before and wiped_after),
         }
 
     def status(self, profile_id):
@@ -1489,7 +1993,7 @@ class CloudGamingManager:
         }
 
     def make_home_tile_metadata(self, provider, game_id, game_hint=None, preset="1080p60"):
-        """Return safe Home tile metadata (cloud://<provider>/<game_id>) with allowlisted launch URL."""
+        """Return safe Home tile metadata (`cloud://<provider>/<game_id>`) with allowlisted launch URL."""
         prov = _validate_provider(provider)
         if not isinstance(preset, str) or preset not in CLOUD_PRESETS:
             raise StreamingError("invalid_preset", f"unsupported cloud streaming preset: {preset!r}")

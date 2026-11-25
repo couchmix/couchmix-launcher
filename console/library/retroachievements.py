@@ -4,12 +4,22 @@ Implements Milestone 024 (`docs/MILESTONE_024.md`, Section 3):
   - Pure Python standard library only.
   - Per-profile `0600` credential storage at `<accounts_root>/<profile_id>/retroachievements.json`
     strictly outside `saves/`, with full secret redaction.
-  - Standard RetroAchievements ROM MD5 hashing (iNES 16-byte header strip, SNES 512-byte copier
-    header strip, N64 `.v64`/`.n64` -> `.z64` byte-swap normalization, full streaming MD5 for
-    GB/GBC/GBA/Genesis/Arcade, and 64 MiB capped streaming MD5 for PS1/Dreamcast disc images).
-  - Safe pure-Python `evaluate_mem_condition()` for RetroAchievements trigger clauses.
-  - Connect API client (`dorequest.php`) with TTL caching, offline fallback, and per-profile
-    offline achievement unlock queue with reconnect flush.
+  - Standard RetroAchievements ROM MD5 hashing matching rcheevos:
+      * NES: iNES 16-byte header strip.
+      * SNES: 512-byte copier header strip (`size % 8192 == 512`).
+      * N64: `.v64`/`.n64` -> `.z64` big-endian byte-swap normalization.
+      * Arcade: lowercase ROM filename stem ASCII MD5 (`rc_hash_arcade`).
+      * PS1: ISO9660 `SYSTEM.CNF` -> `BOOT = cdrom:\\<exe>;1` -> `<exe_name>` + executable bytes
+        (`rc_hash_psx`, 64 MiB capped), with clean fallback for compressed `.chd`/`.pbp`.
+      * Dreamcast: `IP.BIN` 256-byte `SEGA SEGAKATANA` header + boot binary (`0x60`, 64 MiB capped),
+        with clean fallback for compressed `.chd`.
+      * GB/GBC/GBA/Genesis: full streaming MD5.
+  - Safe pure-Python `evaluate_mem_condition()` supporting rcheevos sizes (`H`, ` `, `W`, `X`,
+    `M`..`T` Bit0..Bit7, `L` Lower4, `U` Upper4, `K` BitCount), Delta (`d`), `ResetIf` (`R:`),
+    `PauseIf` (`P:`), `AddSource` (`A:`), `SubSource` (`B:`), hit-count targets (`.N.` / `(N)`),
+    and Alt Groups (`S`).
+  - Connect API client (`dorequest.php`) with TTL caching, offline fallback, per-session previous-RAM
+    & hit-count tracking, and per-profile offline achievement unlock queue with reconnect flush.
 """
 
 import hashlib
@@ -33,7 +43,8 @@ BADGE_BASE_URL = "https://media.retroachievements.org/Badge"
 USER_AGENT = "Couchmix-console/0.6 (+retroachievements)"
 
 HASH_CHUNK = 1 << 20  # 1 MiB (multiple of 4 for N64 word swapping)
-LARGE_DISC_HASH_CAP = 64 * (1 << 20)  # 64 MiB cap for giant PS1/Dreamcast .chd files
+LARGE_DISC_HASH_CAP = 64 * (1 << 20)  # 64 MiB cap
+MAX_ISO_DIR_BYTES = 1 << 20  # 1 MiB cap per ISO9660 directory extent
 MAX_RESPONSE_BYTES = 16 * (1 << 20)
 
 GAME_ID_TTL_S = 24 * 3600
@@ -55,26 +66,46 @@ _INES_MAGIC = b"NES\x1a"
 _N64_MAGIC_Z64 = b"\x80\x37\x12\x40"
 _N64_MAGIC_V64 = b"\x37\x80\x40\x12"
 _N64_MAGIC_N64 = b"\x40\x12\x37\x80"
+_PSX_EXE_MAGIC = b"PS-X EXE"
+_DC_IP_MAGIC = b"SEGA SEGAKATANA"
 
 _FULL_MD5_ADAPTERS = frozenset((
     "libretro-gb",
     "libretro-gbc",
     "libretro-gba",
     "libretro-genesis",
-    "libretro-arcade",
-))
-_BOUNDED_DISC_ADAPTERS = frozenset((
-    "libretro-ps1",
-    "libretro-dreamcast",
 ))
 
+_PS1_BOOT_RE = re.compile(r"(?im)^\s*BOOT\s*=\s*cdrom\s*:\s*\\?([^\s;]+)")
+_CUE_FILE_RE = re.compile(r'(?im)^\s*FILE\s+(?:"([^"]+)"|(\S+))')
+
+_SIZE_CHARS = "HhXxWwMmNnOoPpQqRrSsTtLlUuKk "
+_BIT_SIZE_MAP = {
+    "M": 0,
+    "N": 1,
+    "O": 2,
+    "P": 3,
+    "Q": 4,
+    "R": 5,
+    "S": 6,
+    "T": 7,
+}
+
+# Alt-group splitter: splits on `S` not preceded by `0x`/`0X` and followed by a clause start
+_ALT_GROUP_SPLIT_RE = re.compile(r"(?<!0x)(?<!0X)S(?=(?:[A-Za-z]:|[dpDP]?0[xX]))")
+
+# Full rcheevos clause regex:
+#   [Flag:] <lhs_operand> [<op> <rhs_operand>] [(.hits. | (hits))]
+_OPERAND_CORE = r"(?:[dpDP]?0[xX][HhXxWwMmNnOoPpQqRrSsTtLlUuKk ]?[0-9a-fA-F]+|[hH][0-9a-fA-F]+|[0-9]+)"
 _CLAUSE_RE = re.compile(
-    r"^(?P<lhs>0[xX](?P<size>[HhXxWw ]?)(?P<addr>[0-9a-fA-F]+))"
-    r"\s*(?P<op>==|!=|<=|>=|=|<|>)\s*"
-    r"(?P<rhs>0[xX][HhXxWw ][0-9a-fA-F]+|0[xX][0-9a-fA-F]+|[hH][0-9a-fA-F]+|[0-9]+)"
-    r"(?:\(0\))?$"
+    r"^(?:(?P<flag>[A-Za-z]):)?"
+    r"(?P<lhs>" + _OPERAND_CORE + r")"
+    r"(?:\s*(?P<op>==|!=|<=|>=|=|<|>|\*|/|&)\s*(?P<rhs>" + _OPERAND_CORE + r"))?"
+    r"(?:\.(?P<hits_dot>[0-9]+)\.|\((?P<hits_paren>[0-9]+)\))?$"
 )
-_MEM_OPERAND_RE = re.compile(r"^0[xX](?P<size>[HhXxWw ]?)(?P<addr>[0-9a-fA-F]+)$")
+_MEM_OPERAND_RE = re.compile(
+    r"^(?P<prefix>[dpDP]?)0[xX](?P<size>[HhXxWwMmNnOoPpQqRrSsTtLlUuKk ]?)(?P<addr>[0-9a-fA-F]+)$"
+)
 
 
 class RetroAchievementsError(Exception):
@@ -252,7 +283,7 @@ class RetroAchievementsAccountStore:
         }
 
 
-# ─── ROM hashing ──────────────────────────────────────────────────────────
+# ─── ROM & disc image hashing (rcheevos-compatible) ───────────────────────
 
 def _swap_v64_chunk(chunk):
     n = len(chunk) & ~1
@@ -272,8 +303,294 @@ def _swap_n64_chunk(chunk):
     return bytes(out)
 
 
+def _read_iso_sector(f, lba, sector_size, data_offset):
+    if lba < 0:
+        return b""
+    f.seek(lba * sector_size + data_offset)
+    return f.read(2048)
+
+
+def _detect_iso9660_geometry(f):
+    """Detect ISO9660 sector layout (2048-byte ISO, 2352 Mode 2/24, or 2352 Mode 1/16).
+
+    Returns `(sector_size, data_offset, pvd_bytes)` or `None`.
+    """
+    f.seek(0, os.SEEK_END)
+    file_size = f.tell()
+    for sector_size, data_offset in ((2048, 0), (2352, 24), (2352, 16)):
+        for lba in range(16, 32):
+            pos = lba * sector_size + data_offset
+            if pos + 2048 > file_size:
+                break
+            f.seek(pos)
+            sec = f.read(2048)
+            if len(sec) < 2048:
+                break
+            if sec[1:6] != b"CD001":
+                break
+            vd_type = sec[0]
+            if vd_type == 1:
+                return sector_size, data_offset, sec
+            if vd_type == 255:
+                break
+    return None
+
+
+def _read_iso_extent(f, lba, length, sector_size, data_offset, max_bytes=LARGE_DISC_HASH_CAP):
+    want = min(max(0, int(length)), int(max_bytes))
+    if want == 0:
+        return b""
+    chunks = []
+    remaining = want
+    cur_lba = int(lba)
+    while remaining > 0:
+        sec = _read_iso_sector(f, cur_lba, sector_size, data_offset)
+        if not sec:
+            break
+        take = min(len(sec), remaining)
+        chunks.append(sec[:take])
+        remaining -= take
+        cur_lba += 1
+    return b"".join(chunks)
+
+
+def _hash_iso_extent(h, f, lba, length, sector_size, data_offset, max_bytes=LARGE_DISC_HASH_CAP):
+    want = min(max(0, int(length)), int(max_bytes))
+    remaining = want
+    cur_lba = int(lba)
+    hashed = 0
+    while remaining > 0:
+        sec = _read_iso_sector(f, cur_lba, sector_size, data_offset)
+        if not sec:
+            break
+        take = min(len(sec), remaining)
+        h.update(sec[:take])
+        remaining -= take
+        hashed += take
+        cur_lba += 1
+    return hashed
+
+
+def _find_iso_file(f, pvd, rel_path, sector_size, data_offset):
+    """Locate a file inside an ISO9660 filesystem; returns `(extent_lba, data_len)` or `None`."""
+    if len(pvd) < 190:
+        return None
+    root_rec = pvd[156:190]
+    if root_rec[0] < 34:
+        return None
+    cur_lba = struct.unpack_from("<I", root_rec, 2)[0]
+    cur_len = struct.unpack_from("<I", root_rec, 10)[0]
+
+    cleaned = rel_path.replace("\\", "/").strip("/")
+    if ";" in cleaned:
+        cleaned = cleaned.split(";", 1)[0]
+    parts = [p for p in cleaned.split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        return None
+
+    for idx, want in enumerate(parts):
+        want_upper = want.upper()
+        is_last = idx == len(parts) - 1
+        dir_data = _read_iso_extent(
+            f, cur_lba, cur_len, sector_size, data_offset, max_bytes=MAX_ISO_DIR_BYTES
+        )
+        if not dir_data:
+            return None
+        pos = 0
+        found = None
+        while pos < len(dir_data):
+            rec_len = dir_data[pos]
+            if rec_len == 0:
+                next_sec = ((pos // 2048) + 1) * 2048
+                if next_sec <= pos:
+                    break
+                pos = next_sec
+                continue
+            if rec_len < 34 or pos + rec_len > len(dir_data):
+                break
+            rec = dir_data[pos:pos + rec_len]
+            pos += rec_len
+            name_len = rec[32]
+            if 33 + name_len > len(rec):
+                continue
+            raw_name = rec[33:33 + name_len]
+            if raw_name in (b"\x00", b"\x01"):
+                continue
+            name_str = raw_name.decode("ascii", "ignore").split(";", 1)[0].rstrip(".").upper()
+            if name_str != want_upper and raw_name.decode("ascii", "ignore").split(";", 1)[0].upper() != want_upper:
+                continue
+            flags = rec[25]
+            is_dir = bool(flags & 0x02)
+            if is_last and is_dir:
+                continue
+            if not is_last and not is_dir:
+                continue
+            ext_lba = struct.unpack_from("<I", rec, 2)[0]
+            ext_len = struct.unpack_from("<I", rec, 10)[0]
+            found = (ext_lba, ext_len)
+            break
+        if found is None:
+            return None
+        cur_lba, cur_len = found
+
+    return cur_lba, cur_len
+
+
+def _resolve_cue_track_path(cue_path):
+    """Return the first referenced binary track path next to a `.cue` sheet (no traversal/symlinks)."""
+    try:
+        with open(cue_path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read(16384)
+    except OSError:
+        return None
+    m = _CUE_FILE_RE.search(text)
+    if not m:
+        return None
+    ref = (m.group(1) or m.group(2) or "").strip()
+    if not ref or "/" in ref or "\\" in ref or ref in (".", ".."):
+        return None
+    base_dir = os.path.realpath(os.path.dirname(os.path.abspath(cue_path)))
+    cand = os.path.join(base_dir, ref)
+    if os.path.islink(cand) or not os.path.isfile(cand):
+        return None
+    if os.path.commonpath([base_dir, os.path.realpath(cand)]) != base_dir:
+        return None
+    return cand
+
+
+def _resolve_gdi_data_track_path(gdi_path):
+    """Return the first data track (type 4) file referenced by a Dreamcast `.gdi` sheet."""
+    try:
+        with open(gdi_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read(16384).splitlines()
+    except OSError:
+        return None
+    base_dir = os.path.realpath(os.path.dirname(os.path.abspath(gdi_path)))
+    candidates = []
+    for line in lines[1:]:
+        parts = line.strip().split()
+        if len(parts) < 5:
+            continue
+        track_num = parts[0]
+        track_type = parts[2]
+        if track_type != "4":
+            continue
+        fname = parts[4].strip('"')
+        if not fname or "/" in fname or "\\" in fname or fname in (".", ".."):
+            continue
+        cand = os.path.join(base_dir, fname)
+        if os.path.islink(cand) or not os.path.isfile(cand):
+            continue
+        if os.path.commonpath([base_dir, os.path.realpath(cand)]) != base_dir:
+            continue
+        # Prefer track 3 (standard Dreamcast high-density data track), then first data track
+        candidates.append((0 if track_num == "3" else 1, cand))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: x[0])
+    return candidates[0][1]
+
+
+def _hash_ps1_iso(image_path):
+    """Compute rcheevos `rc_hash_psx` from an ISO9660 `.iso`/`.bin` image, or None if not readable."""
+    try:
+        with open(image_path, "rb") as f:
+            geom = _detect_iso9660_geometry(f)
+            if geom is None:
+                return None
+            sector_size, data_offset, pvd = geom
+            cnf_loc = _find_iso_file(f, pvd, "SYSTEM.CNF", sector_size, data_offset)
+            if cnf_loc is None:
+                return None
+            cnf_bytes = _read_iso_extent(f, cnf_loc[0], cnf_loc[1], sector_size, data_offset, max_bytes=4096)
+            cnf_text = cnf_bytes.decode("ascii", "ignore")
+            m = _PS1_BOOT_RE.search(cnf_text)
+            if not m:
+                return None
+            boot_rel = m.group(1).strip().lstrip("\\/")
+            if not boot_rel:
+                return None
+            exe_loc = _find_iso_file(f, pvd, boot_rel, sector_size, data_offset)
+            if exe_loc is None:
+                return None
+            exe_lba, exe_len = exe_loc
+            if exe_len <= 0:
+                return None
+
+            # Executable name without `cdrom:\` or `;1`, matching rcheevos `rc_hash_psx`
+            exe_name = boot_rel.replace("/", "\\").rsplit("\\", 1)[-1]
+            exe_head = _read_iso_extent(f, exe_lba, min(exe_len, 2048), sector_size, data_offset, max_bytes=2048)
+            hash_len = min(exe_len, LARGE_DISC_HASH_CAP)
+            if len(exe_head) >= 0x20 and exe_head[:8] == _PSX_EXE_MAGIC:
+                text_size = struct.unpack_from("<I", exe_head, 0x1C)[0]
+                if text_size > 0:
+                    hash_len = min(exe_len, text_size + 2048, LARGE_DISC_HASH_CAP)
+
+            h = hashlib.md5()
+            h.update(exe_name.encode("ascii", "ignore"))
+            hashed = _hash_iso_extent(h, f, exe_lba, hash_len, sector_size, data_offset, max_bytes=LARGE_DISC_HASH_CAP)
+            if hashed <= 0:
+                return None
+            return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _hash_dreamcast_image(image_path):
+    """Compute rcheevos Dreamcast hash (`IP.BIN` 256-byte header + boot binary), or None if not readable."""
+    try:
+        with open(image_path, "rb") as f:
+            head_buf = f.read(2352)
+            if len(head_buf) < 256:
+                return None
+            ip_header = None
+            for off in (0, 16, 24):
+                if len(head_buf) >= off + 256 and head_buf[off:off + len(_DC_IP_MAGIC)] == _DC_IP_MAGIC:
+                    ip_header = head_buf[off:off + 256]
+                    break
+            if ip_header is None:
+                return None
+
+            boot_raw = ip_header[0x60:0x70]
+            boot_name = boot_raw.split(b"\x00", 1)[0].decode("ascii", "ignore").strip()
+            h = hashlib.md5()
+            h.update(ip_header)
+
+            if boot_name:
+                geom = _detect_iso9660_geometry(f)
+                if geom is not None:
+                    sector_size, data_offset, pvd = geom
+                    boot_loc = _find_iso_file(f, pvd, boot_name, sector_size, data_offset)
+                    if boot_loc is not None and boot_loc[1] > 0:
+                        _hash_iso_extent(
+                            h,
+                            f,
+                            boot_loc[0],
+                            boot_loc[1],
+                            sector_size,
+                            data_offset,
+                            max_bytes=LARGE_DISC_HASH_CAP,
+                        )
+            return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _hash_bounded_file(path, cap=LARGE_DISC_HASH_CAP):
+    h = hashlib.md5()
+    remaining = cap
+    with open(path, "rb") as f:
+        while remaining > 0:
+            chunk = f.read(min(HASH_CHUNK, remaining))
+            if not chunk:
+                break
+            h.update(chunk)
+            remaining -= len(chunk)
+    return h.hexdigest()
+
+
 def hash_rom_for_ra(path, adapter):
-    """Compute RetroAchievements MD5 hash for a ROM file, or None if unsupported/unreadable."""
+    """Compute RetroAchievements MD5 hash for a ROM/disc file, or None if unsupported/unreadable."""
     if not path or not isinstance(adapter, str):
         return None
     ad = adapter.strip().lower()
@@ -288,8 +605,18 @@ def hash_rom_for_ra(path, adapter):
         return None
 
     try:
-        h = hashlib.md5()
+        if ad == "libretro-arcade":
+            stem = os.path.splitext(os.path.basename(str(path)))[0].lower()
+            if not stem:
+                return None
+            try:
+                raw_stem = stem.encode("ascii")
+            except UnicodeEncodeError:
+                return None
+            return hashlib.md5(raw_stem).hexdigest()
+
         if ad == "libretro-nes":
+            h = hashlib.md5()
             with open(path, "rb") as f:
                 head = f.read(16)
                 if not (len(head) == 16 and head[:4] == _INES_MAGIC):
@@ -302,8 +629,9 @@ def hash_rom_for_ra(path, adapter):
             return h.hexdigest()
 
         if ad == "libretro-snes":
+            h = hashlib.md5()
             with open(path, "rb") as f:
-                if size >= 512 and (size % 1024) == 512:
+                if size >= 512 and (size % 8192) == 512:
                     f.seek(512)
                 while True:
                     chunk = f.read(HASH_CHUNK)
@@ -313,6 +641,7 @@ def hash_rom_for_ra(path, adapter):
             return h.hexdigest()
 
         if ad == "libretro-n64":
+            h = hashlib.md5()
             ext = os.path.splitext(str(path))[1].lower()
             with open(path, "rb") as f:
                 first = f.read(HASH_CHUNK)
@@ -344,6 +673,7 @@ def hash_rom_for_ra(path, adapter):
             return h.hexdigest()
 
         if ad in _FULL_MD5_ADAPTERS:
+            h = hashlib.md5()
             with open(path, "rb") as f:
                 while True:
                     chunk = f.read(HASH_CHUNK)
@@ -352,26 +682,33 @@ def hash_rom_for_ra(path, adapter):
                     h.update(chunk)
             return h.hexdigest()
 
-        if ad in _BOUNDED_DISC_ADAPTERS:
-            remaining = LARGE_DISC_HASH_CAP
-            with open(path, "rb") as f:
-                while remaining > 0:
-                    chunk = f.read(min(HASH_CHUNK, remaining))
-                    if not chunk:
-                        break
-                    h.update(chunk)
-                    remaining -= len(chunk)
-            return h.hexdigest()
+        if ad == "libretro-ps1":
+            ext = os.path.splitext(str(path))[1].lower()
+            target = _resolve_cue_track_path(path) if ext == ".cue" else path
+            if target and os.path.splitext(str(target))[1].lower() in (".iso", ".bin", ".img"):
+                iso_digest = _hash_ps1_iso(target)
+                if iso_digest is not None:
+                    return iso_digest
+            return _hash_bounded_file(path, LARGE_DISC_HASH_CAP)
+
+        if ad == "libretro-dreamcast":
+            ext = os.path.splitext(str(path))[1].lower()
+            target = _resolve_gdi_data_track_path(path) if ext == ".gdi" else path
+            if target and os.path.splitext(str(target))[1].lower() in (".iso", ".bin", ".img", ".cdi"):
+                dc_digest = _hash_dreamcast_image(target)
+                if dc_digest is not None:
+                    return dc_digest
+            return _hash_bounded_file(path, LARGE_DISC_HASH_CAP)
     except OSError:
         return None
 
     return None
 
 
-# ─── memory trigger evaluator ─────────────────────────────────────────────
+# ─── memory trigger evaluator (rcheevos-compatible) ───────────────────────
 
 def _read_mem_value(mem_bytes, size_code, addr):
-    if addr < 0:
+    if mem_bytes is None or addr < 0:
         return None
     sz = (size_code or "").upper()
     if sz == "H":
@@ -390,76 +727,267 @@ def _read_mem_value(mem_bytes, size_code, addr):
         if addr + 4 > len(mem_bytes):
             return None
         return struct.unpack_from("<I", mem_bytes, addr)[0]
+    if sz in _BIT_SIZE_MAP:
+        if addr + 1 > len(mem_bytes):
+            return None
+        return (mem_bytes[addr] >> _BIT_SIZE_MAP[sz]) & 1
+    if sz == "L":
+        if addr + 1 > len(mem_bytes):
+            return None
+        return mem_bytes[addr] & 0x0F
+    if sz == "U":
+        if addr + 1 > len(mem_bytes):
+            return None
+        return (mem_bytes[addr] >> 4) & 0x0F
+    if sz == "K":
+        if addr + 1 > len(mem_bytes):
+            return None
+        return bin(mem_bytes[addr]).count("1")
     return None
 
 
-def _parse_rhs_value(mem_bytes, raw_rhs):
-    if raw_rhs.startswith(("0x", "0X")):
-        if len(raw_rhs) >= 4 and raw_rhs[2] in ("H", "h", "X", "x", "W", "w", " "):
-            m = _MEM_OPERAND_RE.fullmatch(raw_rhs)
-            if not m:
-                return None
-            return _read_mem_value(mem_bytes, m.group("size"), int(m.group("addr"), 16))
+def _eval_operand(raw_op, mem_bytes, prev_mem_bytes, *, is_lhs=False):
+    if not raw_op:
+        return None
+    m = _MEM_OPERAND_RE.fullmatch(raw_op)
+    if m:
+        prefix = (m.group("prefix") or "").lower()
+        size_code = m.group("size")
+        addr = int(m.group("addr"), 16)
+        # On RHS without `d`/`p` prefix and without a size code (e.g. `0x05`, `0x11223344`),
+        # treat as a hex literal constant (matching rcheevos & existing tests).
+        if not is_lhs and not prefix and size_code == "":
+            return addr
+        buf = prev_mem_bytes if prefix in ("d", "p") else mem_bytes
+        return _read_mem_value(buf, size_code, addr)
+
+    if raw_op[0] in ("h", "H"):
         try:
-            return int(raw_rhs, 16)
-        except ValueError:
-            return None
-    if raw_rhs.startswith(("h", "H")):
-        try:
-            return int(raw_rhs[1:], 16)
+            return int(raw_op[1:], 16)
         except ValueError:
             return None
     try:
-        return int(raw_rhs, 10)
+        return int(raw_op, 10)
     except ValueError:
         return None
 
 
-def evaluate_mem_condition(mem_bytes, mem_addr):
-    """Safely evaluate a RetroAchievements `_` AND-chained memory trigger expression.
+def _compare_values(lhs, op, rhs):
+    if op in ("=", "=="):
+        return lhs == rhs
+    if op == "!=":
+        return lhs != rhs
+    if op == "<":
+        return lhs < rhs
+    if op == "<=":
+        return lhs <= rhs
+    if op == ">":
+        return lhs > rhs
+    if op == ">=":
+        return lhs >= rhs
+    return False
 
-    Supports sizes `H` (8-bit), ` ` / empty (16-bit LE), `W` (24-bit LE), `X` (32-bit LE),
-    operators `=`, `==`, `!=`, `<`, `<=`, `>`, `>=`, and decimal, `0x` hex, or memory RHS values.
+
+def _operand_uses_prev(raw_op):
+    return bool(raw_op) and raw_op[0] in ("d", "D", "p", "P")
+
+
+def _operand_in_bounds(raw_op, mem_bytes):
+    m = _MEM_OPERAND_RE.fullmatch(raw_op or "")
+    if not m:
+        return True
+    return _read_mem_value(mem_bytes, m.group("size"), int(m.group("addr"), 16)) is not None
+
+
+def _evaluate_group(group_expr, mem_bytes, prev_mem_bytes, hit_state, group_idx):
+    """Evaluate one rcheevos condition group.
+
+    Returns `(valid, paused, reset_triggered, group_met)`.
+    """
+    clauses = group_expr.split("_")
+    accumulator = 0
+    has_pending_combiner = False
+    has_normal_clause = False
+    all_normal_met = True
+    reset_triggered = False
+
+    # First pass: parse all clauses and check syntax & PauseIf
+    parsed = []
+    for c_idx, raw_clause in enumerate(clauses):
+        clause = raw_clause.strip()
+        if not clause:
+            return False, False, False, False
+        m = _CLAUSE_RE.fullmatch(clause)
+        if not m:
+            return False, False, False, False
+        flag = (m.group("flag") or "").upper()
+        if flag not in ("", "R", "A", "B", "P"):
+            return False, False, False, False
+        lhs_raw = m.group("lhs")
+        op = m.group("op")
+        rhs_raw = m.group("rhs")
+        hits_str = m.group("hits_dot") if m.group("hits_dot") is not None else m.group("hits_paren")
+        target_hits = int(hits_str) if hits_str is not None else 0
+        if flag in ("", "R", "P") and (op is None or rhs_raw is None or op in ("*", "/", "&")):
+            return False, False, False, False
+        parsed.append((c_idx, flag, lhs_raw, op, rhs_raw, target_hits))
+
+    # Check PauseIf clauses first
+    for c_idx, flag, lhs_raw, op, rhs_raw, target_hits in parsed:
+        if flag != "P":
+            continue
+        lhs = _eval_operand(lhs_raw, mem_bytes, prev_mem_bytes, is_lhs=True)
+        rhs = _eval_operand(rhs_raw, mem_bytes, prev_mem_bytes, is_lhs=False)
+        if lhs is None or rhs is None:
+            continue
+        if _compare_values(lhs, op, rhs):
+            return True, True, False, False
+
+    for c_idx, flag, lhs_raw, op, rhs_raw, target_hits in parsed:
+        if flag == "P":
+            continue
+        lhs = _eval_operand(lhs_raw, mem_bytes, prev_mem_bytes, is_lhs=True)
+        if lhs is None:
+            # Delta/Prior on frame 0 (no prev_mem_bytes yet): clause is False, but do not abort
+            # subsequent hit-count tracking in the same group as long as the address is in bounds.
+            if (
+                prev_mem_bytes is None
+                and flag in ("", "R")
+                and _operand_uses_prev(lhs_raw)
+                and _operand_in_bounds(lhs_raw, mem_bytes)
+            ):
+                accumulator = 0
+                has_pending_combiner = False
+                if flag == "":
+                    has_normal_clause = True
+                    all_normal_met = False
+                continue
+            return False, False, False, False
+
+        if flag in ("A", "B"):
+            val = lhs
+            if op in ("*", "/", "&") and rhs_raw is not None:
+                rhs_scale = _eval_operand(rhs_raw, mem_bytes, prev_mem_bytes, is_lhs=False)
+                if rhs_scale is None:
+                    return False, False, False, False
+                if op == "*":
+                    val = lhs * rhs_scale
+                elif op == "/":
+                    val = (lhs // rhs_scale) if rhs_scale != 0 else 0
+                elif op == "&":
+                    val = lhs & rhs_scale
+            if flag == "A":
+                accumulator += val
+            else:
+                accumulator -= val
+            has_pending_combiner = True
+            continue
+
+        rhs = _eval_operand(rhs_raw, mem_bytes, prev_mem_bytes, is_lhs=False)
+        if rhs is None:
+            if (
+                prev_mem_bytes is None
+                and flag in ("", "R")
+                and _operand_uses_prev(rhs_raw)
+                and _operand_in_bounds(rhs_raw, mem_bytes)
+            ):
+                accumulator = 0
+                has_pending_combiner = False
+                if flag == "":
+                    has_normal_clause = True
+                    all_normal_met = False
+                continue
+            return False, False, False, False
+
+        eff_lhs = lhs + accumulator
+        accumulator = 0
+        has_pending_combiner = False
+        clause_true = _compare_values(eff_lhs, op, rhs)
+
+        hit_key = (group_idx, c_idx)
+        if flag == "R":
+            if target_hits > 0:
+                cur_hits = int(hit_state.get(hit_key, 0))
+                if clause_true and cur_hits < target_hits:
+                    cur_hits += 1
+                    hit_state[hit_key] = cur_hits
+                if cur_hits >= target_hits:
+                    reset_triggered = True
+            else:
+                if clause_true:
+                    reset_triggered = True
+            continue
+
+        has_normal_clause = True
+        if target_hits > 0:
+            cur_hits = int(hit_state.get(hit_key, 0))
+            if clause_true and cur_hits < target_hits:
+                cur_hits += 1
+                hit_state[hit_key] = cur_hits
+            clause_met = cur_hits >= target_hits
+        else:
+            clause_met = clause_true
+
+        if not clause_met:
+            all_normal_met = False
+
+    if has_pending_combiner:
+        return False, False, False, False
+
+    return True, False, reset_triggered, (has_normal_clause and all_normal_met)
+
+
+def evaluate_mem_condition(mem_bytes, mem_addr, prev_mem_bytes=None, hit_state=None):
+    """Safely evaluate a RetroAchievements memory trigger expression.
+
+    Supports rcheevos sizes (`H` 8-bit, ` `/empty 16-bit LE, `W` 24-bit LE, `X` 32-bit LE,
+    `M`..`T` Bit0..Bit7, `L` Lower4, `U` Upper4, `K` BitCount), Delta (`d`) operands reading
+    from `prev_mem_bytes`, `ResetIf` (`R:`), `PauseIf` (`P:`), `AddSource` (`A:`), `SubSource`
+    (`B:`), hit-count targets (`.N.` or `(N)`) tracked in `hit_state`, and Alt Groups (`S`).
     Any malformed expression or out-of-bounds read safely returns `False`.
     """
     if not isinstance(mem_bytes, (bytes, bytearray, memoryview)) or not isinstance(mem_addr, str):
+        return False
+    if prev_mem_bytes is not None and not isinstance(prev_mem_bytes, (bytes, bytearray, memoryview)):
         return False
     expr = mem_addr.strip()
     if not expr:
         return False
 
-    clauses = expr.split("_")
-    for raw_clause in clauses:
-        clause = raw_clause.strip()
-        if not clause:
-            return False
-        m = _CLAUSE_RE.fullmatch(clause)
-        if not m:
-            return False
-        lhs = _read_mem_value(mem_bytes, m.group("size"), int(m.group("addr"), 16))
-        if lhs is None:
-            return False
-        rhs = _parse_rhs_value(mem_bytes, m.group("rhs"))
-        if rhs is None:
-            return False
-        op = m.group("op")
-        if op in ("=", "=="):
-            ok = lhs == rhs
-        elif op == "!=":
-            ok = lhs != rhs
-        elif op == "<":
-            ok = lhs < rhs
-        elif op == "<=":
-            ok = lhs <= rhs
-        elif op == ">":
-            ok = lhs > rhs
-        elif op == ">=":
-            ok = lhs >= rhs
-        else:
-            return False
-        if not ok:
-            return False
-    return True
+    state = hit_state if isinstance(hit_state, dict) else {}
+    groups = _ALT_GROUP_SPLIT_RE.split(expr)
+    if not groups or any(not g.strip() for g in groups):
+        return False
+
+    core_valid, core_paused, core_reset, core_met = _evaluate_group(
+        groups[0].strip(), mem_bytes, prev_mem_bytes, state, 0
+    )
+    if not core_valid:
+        return False
+
+    any_reset = core_reset
+    alts_met = True
+    if len(groups) > 1:
+        alts_met = False
+        for g_idx, g_expr in enumerate(groups[1:], start=1):
+            g_valid, g_paused, g_reset, g_met = _evaluate_group(
+                g_expr.strip(), mem_bytes, prev_mem_bytes, state, g_idx
+            )
+            if not g_valid:
+                return False
+            if g_reset:
+                any_reset = True
+            if not g_paused and g_met:
+                alts_met = True
+
+    if any_reset:
+        state.clear()
+        return False
+
+    if core_paused:
+        return False
+
+    return bool(core_met and alts_met)
 
 
 # ─── Connect API client ───────────────────────────────────────────────────
@@ -488,6 +1016,8 @@ class RetroAchievementsClient:
         self._game_data_cache = {}  # (profile_id, ra_game_id) -> dict
         self._game_map = {}  # (profile_id, game_id) -> ra_game_id
         self._pending = {}  # profile_id -> list[dict]
+        self._prev_ram = {}  # (profile_id, game_id, ra_game_id) -> bytes
+        self._hit_states = {}  # (profile_id, game_id, ra_game_id, ach_id) -> dict
 
     def _opener(self):
         return fetch_mod.build_opener([], allow_private=self.allow_private)
@@ -585,12 +1115,23 @@ class RetroAchievementsClient:
 
     def sign_out(self, profile_id):
         pid = _validate_profile_id(profile_id)
+        self.reset_session_state(profile_id=pid)
         self.account_store.delete(pid)
         return self.account_store.public_status(pid)
 
     def status(self, profile_id):
         pid = _validate_profile_id(profile_id)
         return self.account_store.public_status(pid)
+
+    def reset_session_state(self, profile_id=None, game_id=None):
+        """Clear tracked previous-frame RAM and hit-count state for a game session or profile."""
+        with self._lock:
+            for key in list(self._prev_ram):
+                if (profile_id is None or key[0] == profile_id) and (game_id is None or key[1] == str(game_id)):
+                    self._prev_ram.pop(key, None)
+            for key in list(self._hit_states):
+                if (profile_id is None or key[0] == profile_id) and (game_id is None or key[1] == str(game_id)):
+                    self._hit_states.pop(key, None)
 
     # ── disk cache helpers ──
 
@@ -1005,14 +1546,20 @@ class RetroAchievementsClient:
         }
 
     def evaluate_ram_snapshot(self, profile_id, game_id, ra_game_id, mem_bytes, *, hardcore=False):
-        """Evaluate locked achievements against RAM bytes, award/queue newly unlocked ones, and return events."""
+        """Evaluate locked achievements against RAM bytes (tracking previous frame & hit counts),
+        award/queue newly unlocked ones, and return events."""
         pid = _validate_profile_id(profile_id)
         gid = int(ra_game_id)
-        self.bind_game(pid, game_id, gid)
+        local_gid = str(game_id)
+        self.bind_game(pid, local_gid, gid)
 
         data = self._load_cached_game_data(pid, gid)
         if data is None:
             data = self.fetch_game_data(pid, gid)
+
+        ram_key = (pid, local_gid, gid)
+        with self._lock:
+            prev_mem = self._prev_ram.get(ram_key)
 
         events = []
         changed = False
@@ -1022,21 +1569,26 @@ class RetroAchievementsClient:
             mem_addr = ach.get("mem_addr") or ""
             if not mem_addr:
                 continue
-            if evaluate_mem_condition(mem_bytes, mem_addr):
+            hit_key = (pid, local_gid, gid, ach["id"])
+            with self._lock:
+                hit_state = self._hit_states.setdefault(hit_key, {})
+            if evaluate_mem_condition(mem_bytes, mem_addr, prev_mem_bytes=prev_mem, hit_state=hit_state):
                 ach["unlocked"] = True
                 ach["hardcore"] = bool(hardcore)
                 changed = True
+                with self._lock:
+                    self._hit_states.pop(hit_key, None)
                 award_res = self.award_achievement(
                     pid,
                     ach["id"],
                     hardcore=hardcore,
                     ra_game_id=gid,
-                    game_id=game_id,
+                    game_id=local_gid,
                 )
                 events.append({
                     "event": "achievement_unlocked",
                     "profile": pid,
-                    "game_id": str(game_id),
+                    "game_id": local_gid,
                     "ra_game_id": gid,
                     "queued": bool(award_res.get("queued")),
                     "achievement": {
@@ -1048,6 +1600,10 @@ class RetroAchievementsClient:
                         "hardcore": bool(hardcore),
                     },
                 })
+
+        with self._lock:
+            if isinstance(mem_bytes, (bytes, bytearray, memoryview)):
+                self._prev_ram[ram_key] = bytes(mem_bytes)
 
         if changed:
             self._recompute_summary(data)
