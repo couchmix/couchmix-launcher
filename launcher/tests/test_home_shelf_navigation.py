@@ -1,0 +1,80 @@
+"""Controller navigation within and across the Home viewport in the native prototype."""
+import unittest
+
+from .test_library_screens import Base, qt
+
+
+@unittest.skipIf(qt is None, "requires PySide6")
+class HomeShelfNavigation(Base, unittest.TestCase):
+    menu_prototype = True
+
+    def test_last_row_stops_at_the_bottom_padding(self):
+        self.start(seed="design")
+        feed = self.item("homeShelfFeed")
+        glass = self.item("mainPaneGlass")
+        last = len(self.la.home_view()["browse"]["rows"]) - 1
+        self.tap("down", last)
+        self.pump(timeout=.35)
+        self.assertEqual(self.la.shelf, last)
+        end = feed.y()
+        self.assertFalse(self.item("homeBottomFade").isVisible())
+
+        # Moving focus up leaves the last row at its resting card size.
+        self.tap("up")
+        self.pump(timeout=.35)
+        self.assertEqual(feed.y(), end)
+        card_bottom = max(bounds[3] for _, bounds in self.drawn(feed))
+        self.assertAlmostEqual(self.box(glass)[3] - card_bottom, glass.property("padding"))
+
+        self.tap("up")
+        self.pump(timeout=.35)
+        self.assertGreater(feed.y(), end)
+        self.assertTrue(self.item("homeBottomFade").isVisible())
+
+    def test_shelf_fades_only_toward_the_outer_edge(self):
+        self.start(seed="design")
+        self.tap("down", 2)
+        self.pump(timeout=.3)
+        for name in ("homeTopFade", "homeBottomFade"):
+            with self.subTest(name=name):
+                grab = self.item(name).grabToImage()
+                self.assertTrue(self.pump(lambda: not grab.image().isNull()))
+                image = grab.image()
+                alpha = [image.pixelColor(image.width() // 2, y).alpha() for y in range(image.height())]
+                if name == "homeBottomFade":
+                    alpha.reverse()
+                self.assertGreater(alpha[0], 240)
+                self.assertLess(alpha[-1], 16)
+                self.assertTrue(all(inner <= outer + 1 for outer, inner in zip(alpha, alpha[1:])), alpha)
+
+    def test_window_only_moves_when_focus_crosses_an_edge(self):
+        self.start(seed="design")
+        feed = self.item("homeShelfFeed")
+        viewport = feed.parentItem()
+        glass = self.item("mainPaneGlass")
+        top = feed.y()
+        self.assertAlmostEqual(self.box(feed)[1] - self.box(glass)[1], glass.property("padding"))
+        self.assertFalse(self.item("hints").isVisible())
+        self.assertFalse(self.item("homeTopFade").isVisible())
+        self.assertTrue(self.item("homeBottomFade").isVisible())
+        self.tap("down")
+        self.pump(timeout=.3)
+        self.assertEqual(self.la.shelf, 1)
+        self.assertEqual(feed.y(), top)
+
+        self.tap("down")
+        self.pump(timeout=.3)
+        middle = feed.y()
+        self.assertAlmostEqual(middle + viewport.property("pitch"), viewport.property("edgeFadeHeight"))
+        self.assertFalse(self.item("hints").isVisible())
+        self.assertTrue(self.item("homeTopFade").isVisible())
+        self.assertTrue(self.item("homeBottomFade").isVisible())
+        self.tap("up")
+        self.pump(timeout=.3)
+        self.assertEqual(self.la.shelf, 1)
+        self.assertEqual(feed.y(), middle)
+
+        self.tap("up")
+        self.pump(timeout=.3)
+        self.assertEqual(self.la.screen, "home")
+        self.assertEqual(feed.y(), top)

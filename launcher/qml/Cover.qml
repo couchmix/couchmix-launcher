@@ -8,6 +8,7 @@ Canvas {
     property real progress: -2
     property real trackHeight: 0
     property bool shadeTitle: false
+    property real detailOpacity: 1
     readonly property url texture: spec.image ? Qt.resolvedUrl(spec.image) : ""
     readonly property color paper: Theme.ground
     readonly property color ink: Theme.text
@@ -28,6 +29,7 @@ Canvas {
     onTrackHeightChanged: if (progress >= 0) requestPaint()
     onPaperChanged: requestPaint()
     onShadeTitleChanged: requestPaint()
+    onDetailOpacityChanged: requestPaint()
 
     function drawShape(ctx, shape) {
         ctx.save()
@@ -69,7 +71,8 @@ Canvas {
             for (const shape of spec.shapes || []) drawShape(ctx, shape)
             ctx.restore()
         }
-        if (texture.toString() && shadeTitle) {
+        ctx.globalAlpha = detailOpacity
+        if (texture.toString() && shadeTitle && detailOpacity > 0) {
             const shade = ctx.createLinearGradient(0, 0, 0, height)
             shade.addColorStop(.48, "rgba(16,17,24,0)")
             shade.addColorStop(.83, "rgba(16,17,24,0.68)")
@@ -77,12 +80,13 @@ Canvas {
             ctx.fillStyle = shade
             ctx.fillRect(0, 0, width, height)
         }
-        if (progress >= 0) {
+        if (progress >= 0 && detailOpacity > 0) {
             ctx.fillStyle = paper
             ctx.fillRect(0, height - trackHeight, width, trackHeight)
             ctx.fillStyle = ink
             ctx.fillRect(0, height - trackHeight, width * Math.min(progress, 1), trackHeight)
         }
+        ctx.globalAlpha = 1
         // A motif can set its own rectangular clip. Cut the jacket after
         // composing all its layers so those clips cannot expose a corner.
         ctx.beginPath()

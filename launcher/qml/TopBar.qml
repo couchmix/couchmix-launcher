@@ -17,7 +17,7 @@ Item {
     readonly property real u: root.u
     readonly property real dividerGap: 48 * u
 
-    readonly property real navRight: x + libraryButton.x + libraryButton.width
+    readonly property real navRight: x + (searchButton.visible ? searchButton.x + searchButton.width : libraryButton.x + libraryButton.width)
     readonly property real clockLeft: x + rightGroup.x
     readonly property bool motion: visible && root.live
     property real rightExpansion: focused === "avatar" || focused === "gear" ? 1 : 0
@@ -93,11 +93,29 @@ Item {
     }
 
     HeaderButton {
+        id: homeButton
+        visible: root.menuPrototype && bar.buttons && !bar.step
+        x: divider.visible ? divider.x + divider.width + bar.dividerGap : 0
+        title: "Home"
+        path: Theme.icons.home
+        on: bar.focused === "home"
+        expansion: on ? 1 : 0
+    }
+    HeaderButton {
+        id: searchButton
+        visible: homeButton.visible
+        x: libraryButton.x + libraryButton.width + 22 * bar.u
+        title: "Search"
+        path: Theme.icons.search
+        on: bar.focused === "search"
+        expansion: on ? 1 : 0
+    }
+    HeaderButton {
         id: libraryButton
         objectName: "library"
         visible: bar.buttons && bar.step === ""
         // Measure to the visible grid when collapsed and the pill edge when expanded.
-        x: (divider.visible ? divider.x + divider.width + bar.dividerGap : 0)
+        x: (homeButton.visible ? homeButton.x + homeButton.width + 22 * bar.u : divider.visible ? divider.x + divider.width + bar.dividerGap : 0)
            - (56 * bar.u - iconInk) / 2 * (1 - expansion)
         on: bar.focused === "library"
         title: "Library"

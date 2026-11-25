@@ -427,7 +427,13 @@ class Backend(QObject):
                                  self.wrap(lambda m: self.console.on_system(m)),
                                  self.wrap(lambda: self.console.on_system_up()),
                                  self.wrap(lambda: self.console.on_system_down()), parent=self)
-        self.console = Console(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
+        controller = Console
+        if getattr(args, "menu_prototype", False):
+            from .menu_prototype import MenuPrototype
+            controller = MenuPrototype
+            self.VIEWS = {**self.VIEWS, "home": controller.home_view, "pmenu": controller.pmenu_view,
+                          "settings": controller.settings_view}
+        self.console = controller(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
                                place_path=getattr(args, "state", None), boot_path=getattr(args, "boot_mark", None))
         # The power button is watched from the first frame on (on_first_frame):
         # its scan, systemd-inhibit and python3-evdev's import are 0.15 s of a

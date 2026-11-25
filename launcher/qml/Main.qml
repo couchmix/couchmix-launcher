@@ -19,7 +19,7 @@ Item {
     // narrower shape than 16:9 scales by its width.
     readonly property real u: Math.min(height / 1080, width / 1920)
     readonly property real pageMargin: 120 * u
-    readonly property real pagePaneTop: 160 * u
+    readonly property real pagePaneTop: (shelfHome || screen === "shelves" ? 112 : 160) * u
     property real focusPulseAmount: 0.045
     readonly property bool frozen: backend.frozen
     readonly property string look: backend.look
@@ -36,6 +36,9 @@ Item {
     // go only over it.
     readonly property bool screens: look === "content"
     readonly property bool modalOpen: picker.visible || dialog.visible || power.visible || itchModal.visible
+    readonly property bool menuPrototype: backend.home.prototype === true
+    readonly property bool shelfHome: menuPrototype && screen === "home" && !profilePage
+    readonly property bool browsePage: shelfHome || ["shelves", "search", "connections"].includes(root.screen)
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
     readonly property string tabFocus: backend.header.tabFocus || ""
 
@@ -47,7 +50,7 @@ Item {
 
     readonly property string gameArt: look === "launching" ? ((backend.launch.cover || {}).backdrop || "")
                                       : screen === "game" ? ((backend.page.cover || {}).backdrop || "")
-                                      : screen === "home" && !profilePage ? (backend.home.backdrop || "") : ""
+                                      : screen === "home" && !profilePage && !menuPrototype ? (backend.home.backdrop || "") : ""
     readonly property url glassTexture: Qt.resolvedUrl(gameArt ? "../assets/covers/glass/" + gameArt
                                                                : "../assets/room/glass/" + Theme.roomScene + ".jpg")
 
@@ -70,7 +73,7 @@ Item {
             anchors.bottom: parent.bottom
             width: parent.width * root.roomZoom
             height: parent.height * root.roomZoom
-            readonly property bool onHome: root.screens && root.screen === "home" && !root.profilePage
+            readonly property bool onHome: root.screens && root.screen === "home" && !root.profilePage && !root.menuPrototype
             visible: !root.gameArt
             source: visible ? "../assets/room/" + (onHome ? "home/" : "menu/") + Theme.roomScene + ".jpg" : ""
             fillMode: Image.PreserveAspectCrop
@@ -165,7 +168,7 @@ Item {
         TopBar {
             id: bar
             objectName: "topBar"
-            visible: root.screen === "home" || root.screen === "all"
+            visible: root.browsePage || root.screen === "home" || root.screen === "all"
                      || root.screen === "game" || root.screen === "add"
                      || root.screen === "pairing" || root.screen === "settings"
                      || root.screen === "order" || root.screen === "padtest"
@@ -177,7 +180,7 @@ Item {
                      || root.screen === "landrop" || root.screen === "gog"
                      || root.screen === "streaming" || root.screen === "consolepair"
                      || root.screen === "moonlight_pair" || root.screen === "moonlight_browse"
-            heading: root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
+            heading: root.screen === "search" ? "Search" : root.menuPrototype && !root.profilePage && (root.screen === "home" || root.screen === "shelves" || root.screen === "connections") ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "home" || root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
             buttons: root.screen !== "whos"
@@ -186,10 +189,10 @@ Item {
         MainPaneGlass {
             id: paneGlass
             objectName: "mainPaneGlass"
-            pane: root.profilePage ? profiles.surfaceItem : root.screen === "all" ? library.surfaceItem
+            pane: browseLoader.item ? browseLoader.item.surfaceItem : root.profilePage ? profiles.surfaceItem : root.screen === "all" ? library.surfaceItem
                   : root.screen === "settings" ? settings.surfaceItem : null
         }
-        Home { id: home; anchors.fill: parent; active: root.screen === "home" && !root.profilePage }
+        Home { id: home; anchors.fill: parent; active: root.screen === "home" && !root.profilePage && !root.menuPrototype }
 
         // Reveal the incoming content at its final size as the glass grows.
         Item {
@@ -199,6 +202,12 @@ Item {
             AllGames { id: library; width: parent.width; height: content.height; active: root.screen === "all" }
             Settings { id: settings; width: parent.width; height: content.height; active: root.screen === "settings" }
             ProfileMenu { id: profiles; width: parent.width; height: content.height; active: root.profilePage }
+        }
+        Loader {
+            id: browseLoader
+            anchors.fill: parent
+            active: root.browsePage
+            sourceComponent: Component { BrowseShelves {} }
         }
         GamePage { anchors.fill: parent; active: root.screen === "game" }
         AddGame { anchors.fill: parent; active: root.screen === "add" }
@@ -235,7 +244,8 @@ Item {
             anchors.rightMargin: 120 * root.u
             y: parent.height - (48 + 56) * root.u
             // A dialog, the TV mode picker and the itch modal draw their own, over their scrim.
-            visible: backend.dialog.kind === undefined && backend.picker.rows === undefined && !itchModal.shown
+            visible: !root.shelfHome && root.screen !== "shelves"
+                     && backend.dialog.kind === undefined && backend.picker.rows === undefined && !itchModal.shown
             hints: backend.hints
         }
     }

@@ -1,0 +1,249 @@
+// New browsing states use the same shared pane and tile delegates as Library.
+import QtQuick
+
+Item {
+    id: browse
+    readonly property real u: root.u
+    readonly property var info: backend.home.browse || ({})
+    readonly property bool search: root.screen === "search"
+    readonly property alias surfaceItem: pane
+    readonly property real cardsY: (search ? 400 : 310) * u
+    readonly property real cardSide: 246 * u
+    readonly property bool home: root.shelfHome || root.screen === "shelves"
+    readonly property bool optionsOpen: home && backend.options.on === "home"
+    WidePane {
+        id: pane
+        sharedGlass: true
+        contentBottom: browse.home ? browse.height - 80 * u : browse.info.editing && browse.search ? 750 * u : browse.cardsY + 250 * u
+    }
+    component Label: Text {
+        textFormat: Text.PlainText
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.semibold
+        font.pixelSize: 32 * browse.u
+    }
+    Ringed {
+        visible: browse.search
+        x: pane.contentInset
+        y: pane.contentTop
+        width: 1000 * browse.u
+        height: 80 * browse.u
+        focused: browse.info.field === true && root.tabFocus === "" && (!browse.info.editing || browse.info.keyRow === -1)
+        fill: focused ? Theme.focusTint : Theme.glassRow
+        Icon {
+            x: 27 * browse.u
+            anchors.verticalCenter: parent.verticalCenter
+            width: 38 * browse.u
+            height: width
+            path: Theme.icons.search
+            color: parent.labelColor
+        }
+        Label {
+            x: 86 * browse.u
+            anchors.verticalCenter: parent.verticalCenter
+            text: browse.info.query || "Search games"
+            color: parent.labelColor
+        }
+    }
+    Label {
+        visible: !browse.home && !(browse.search && browse.info.editing)
+        x: pane.contentInset
+        y: (browse.search ? 320 : 208) * browse.u
+        text: browse.info.title || ""
+        font.pixelSize: 44 * browse.u
+        font.weight: Theme.bold
+    }
+    component Cards: Row {
+        id: strip
+        property var cards: []
+        property bool current: false
+        property int selectedIndex: browse.info.index ?? 0
+        property real detailOpacity: 1
+        spacing: 40 * browse.u
+        Repeater {
+            model: strip.cards
+            delegate: Item {
+                id: entry
+                required property var modelData
+                required property int index
+                readonly property bool selected: strip.current && index === strip.selectedIndex && root.tabFocus === "" && !(browse.search && browse.info.field)
+                readonly property bool jacket: ["game", "cart"].includes(modelData.kind)
+                width: browse.cardSide
+                height: width
+                Tile {
+                    visible: entry.jacket
+                    anchors.centerIn: parent
+                    target: entry.selected ? 258 * browse.u : browse.cardSide
+                    kind: entry.modelData.kind
+                    ring: entry.selected
+                    compact: true
+                    detailOpacity: strip.detailOpacity
+                    badge: entry.modelData.badge || ""
+                    brief: entry.modelData.brief || ""
+                    tone: entry.modelData.tone || ""
+                    icon: entry.modelData.icon || ""
+                    progress: entry.modelData.progress ?? -2
+                    name: entry.modelData.name
+                    cover: entry.modelData.cover || ({})
+                }
+                Ringed {
+                    anchors.fill: parent
+                    visible: !entry.jacket
+                    focused: entry.selected
+                    fill: focused ? Theme.focusTint : Theme.glassRow
+                    Icon {
+                        x: 23 * browse.u
+                        y: x
+                        width: 55 * browse.u
+                        height: width
+                        path: Theme.icons[({service:"cast",host:"cast",connect:"add",store:"all",genre:"all",all:"all"})[entry.modelData.kind]] || ""
+                        color: parent.labelColor
+                    }
+                    Label {
+                        anchors {left: parent.left; right: parent.right; bottom: parent.bottom; margins: 23 * browse.u}
+                        opacity: strip.detailOpacity
+                        text: entry.modelData.name
+                        color: parent.labelColor
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+        }
+    }
+    Cards {
+        visible: !browse.home && !(browse.search && browse.info.editing)
+        x: pane.contentInset
+        y: browse.cardsY
+        cards: browse.info.cards || []
+        current: true
+    }
+    Label {
+        visible: !browse.home && !(browse.search && browse.info.editing) && browse.info.count === 0
+        x: pane.contentInset
+        y: browse.cardsY + 28 * browse.u
+        text: browse.search ? "No matching games" : "No games in this collection yet"
+        color: Theme.muted
+    }
+    Item {
+        id: viewport
+        visible: browse.home
+        x: pane.contentInset - 20 * browse.u
+        y: pane.contentTop - 30 * browse.u
+        width: browse.width - 2 * x
+        height: pane.contentBottom + 22 * browse.u - y
+        clip: true
+        readonly property real edgeFadeHeight: 90 * browse.u
+        // Cover the outermost raster sample even at fractional viewport coordinates.
+        readonly property int edgeBleed: 2
+        readonly property real pitch: 332 * browse.u
+        readonly property real cardTop: 62 * browse.u
+        Item {
+            id: feed
+            objectName: "homeShelfFeed"
+            width: parent.width
+            height: shelves.count > 0 ? (shelves.count - 1) * viewport.pitch + viewport.cardTop + browse.cardSide : 0
+            readonly property int firstShelf: browse.info.first || 0
+            y: {
+                const atTop = pane.contentTop - viewport.y
+                const atBottom = pane.contentBottom - viewport.y - height
+                const rowOffset = viewport.edgeFadeHeight - firstShelf * viewport.pitch
+                return Math.min(atTop, Math.max(atBottom, rowOffset))
+            }
+            Behavior on y {
+                enabled: browse.home && root.live
+                NumberAnimation { duration: 260; easing.type: Easing.InOutSine }
+            }
+            Repeater {
+                id: shelves
+                model: (browse.info.rows || []).length
+                delegate: Item {
+                    id: shelfRow
+                    required property int index
+                    readonly property var row: (browse.info.rows || [])[index] || ({})
+                    x: 20 * browse.u
+                    y: index * viewport.pitch
+                    width: parent.width - 2 * x
+                    height: viewport.pitch
+                    visible: y + feed.y + height > 0 && y + feed.y < viewport.height
+                    Label {
+                        y: 2 * browse.u
+                        text: shelfRow.row.title || ""
+                        font.pixelSize: 34 * browse.u
+                        font.weight: Theme.medium
+                    }
+                    Cards {
+                        y: viewport.cardTop
+                        // Leave only artwork in the upper peek. Restore titles as
+                        // the row moves back into view, including mid-scroll reversals.
+                        readonly property real bottomInView: feed.y + shelfRow.y + y + browse.cardSide
+                        detailOpacity: viewport.edgeFadeHeight > 0 ? Math.max(0, Math.min(1,
+                            (bottomInView - viewport.edgeFadeHeight) / viewport.edgeFadeHeight)) : 1
+                        current: shelfRow.index === browse.info.current
+                        selectedIndex: shelfRow.row.index ?? 0
+                        cards: shelfRow.row.cards || []
+                    }
+                    Label {
+                        visible: (shelfRow.row.cards || []).length === 0
+                        y: 100 * browse.u
+                        text: "No games in this collection yet"
+                        color: Theme.muted
+                    }
+                }
+            }
+        }
+        RoomGlass {
+            objectName: "homeTopFade"
+            anchors.top: parent.top
+            anchors.topMargin: -viewport.edgeBleed
+            width: parent.width
+            height: viewport.edgeFadeHeight + viewport.edgeBleed
+            edgeFade: RoomGlass.FadeTop
+            opacity: viewport.edgeFadeHeight > 0 ? Math.max(0, Math.min(1, -feed.y / viewport.edgeFadeHeight)) : 0
+            visible: opacity > 0
+        }
+        RoomGlass {
+            objectName: "homeBottomFade"
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: -viewport.edgeBleed
+            width: parent.width
+            height: viewport.edgeFadeHeight + viewport.edgeBleed
+            edgeFade: RoomGlass.FadeBottom
+            opacity: viewport.edgeFadeHeight > 0 ? Math.max(0, Math.min(1,
+                (feed.y + feed.height - viewport.height) / viewport.edgeFadeHeight)) : 0
+            visible: opacity > 0
+        }
+    }
+    ModalBackdrop { visible: browse.optionsOpen }
+    OptionsMenu {
+        visible: browse.optionsOpen
+        readonly property int col: (backend.options.index || 0) % 6
+        readonly property real tileLeft: pane.contentInset + col * 286 * browse.u
+        x: col < 4 ? tileLeft + 280 * browse.u : tileLeft - width - 36 * browse.u
+        y: Math.min(viewport.y + feed.y + viewport.cardTop, browse.height - height - 120 * browse.u)
+        items: backend.options.items || []
+        current: backend.options.focus || 0
+    }
+    Item {
+        visible: browse.search && browse.info.editing === true
+        x: pane.contentInset
+        y: 329 * browse.u
+        Repeater {
+            model: parent.visible ? backend.nameLayout : []
+            delegate: Ringed {
+                required property var modelData
+                x: modelData.col * 116 * browse.u
+                y: modelData.row * 80 * browse.u
+                width: (modelData.span * 116 - 10) * browse.u
+                height: 70 * browse.u
+                focused: browse.info.keyRow === modelData.row && browse.info.keyCol === modelData.col
+                fill: focused ? Theme.focusTint : Theme.glassRow
+                Label {
+                    anchors.centerIn: parent
+                    text: parent.modelData.action === "done" ? "Search" : browse.info.shift ? parent.modelData.upper : parent.modelData.label
+                    color: parent.labelColor
+                }
+            }
+        }
+    }
+}

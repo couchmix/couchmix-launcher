@@ -24,6 +24,7 @@ Item {
     property real progress: -2
     property var cover: ({})
     property bool compact: false  // All games: shorter badges
+    property real detailOpacity: 1
     property bool ring: false
     readonly property real u: root.u
     readonly property bool art: kind === "game" || kind === "cart"
@@ -59,6 +60,7 @@ Item {
         transformOrigin: Item.TopLeft
         spec: tile.art ? tile.cover : ({})
         shadeTitle: tile.name !== ""
+        detailOpacity: tile.detailOpacity
         progress: tile.progress
         trackHeight: 12 * tile.u / Math.max(scale, 0.001)
     }
@@ -81,6 +83,7 @@ Item {
     // 1.1 high whose bottom sits 7% of the side up (24 px at least).
     Text {
         id: label
+        opacity: tile.detailOpacity
         readonly property real px: Math.max(28, Math.round(tile.t * 0.095)) * tile.u
         readonly property real lift: Math.max(24, Math.round(tile.s * 0.07)) * tile.u
         x: tile.pad
@@ -102,6 +105,7 @@ Item {
     // The badge: on the ground's colour, at the top left.
     Rectangle {
         id: badge
+        opacity: tile.detailOpacity
         objectName: "tileBadge"
         readonly property real inset: Math.max(14, Math.round(tile.s * 0.035)) * tile.u
         // All games' smaller tiles: a download with no percentage yet is
