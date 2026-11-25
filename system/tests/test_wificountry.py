@@ -312,7 +312,6 @@ class Radio(unittest.TestCase):
         self.assertEqual((self.radio.helper_runs, self.radio.rescans), ([], 0))
         self.assertEqual(self.cmdline(), PI_CMDLINE + "\n")
         self.assertEqual(c.pick("CA"), (False, "set_already"))
-        self.assertEqual(c.find(), (False, "set_already"))
         # Online (the dev Pi always is): a scan's country is never taken.
         self.net = {"wifi": {"connected": True}, "networks": [], "saved": ["Home"]}
         c.after_scan()
@@ -465,9 +464,7 @@ class Radio(unittest.TestCase):
         st = c.wire()
         self.assertEqual((st["state"], st["country"], st["error"]), ("failed", None, "no_helper"))
         self.assertEqual((self.radio.helper_runs, self.radio.rescans), (["world"], 0))
-        self.assertEqual(c.find(), (True, None), "it can be asked to look again")
         # Not tried again at every scan meanwhile.
-        c.jobs.get()
         self.radio.w["blocked"] = False  # unblocked by hand, say
         c.after_scan()
         self.jobs()

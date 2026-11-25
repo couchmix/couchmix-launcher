@@ -178,7 +178,7 @@ def after():
     out["settings_same"] = read_json(os.path.join(HOME, "couchmix", "settings.json")) == p["settings"]
     restored = next((r for r in launcher if r.get("kind") == "place_restored"), None)
     out["place"] = {"before": p["launcher_state"], "restored": restored and
-                    {k: restored.get(k) for k in ("focus", "index", "first_row")}}
+                    {k: restored.get(k) for k in ("focus", "index", "background", "profile")}}
     print(json.dumps(out, indent=1))
 
 

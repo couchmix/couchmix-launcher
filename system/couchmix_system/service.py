@@ -82,9 +82,11 @@ whenever something in them changes:
   dark TV.
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
-  {"cmd": "status"}                     -> display, sound, power
+  {"cmd": "status"}                     -> the whole state, as in the "system" event
+                                           (display, sound, power, network, wifi_country,
+                                           setup, time_zone, devmode)
   {"cmd": "info"}                       -> versions {runner, launcher, console, system,
-                                           os, kernel, labwc}, uptime_s,
+                                           model, os, kernel, labwc}, uptime_s,
                                            temperature_c, throttled {raw, now, since_boot}
   {"cmd": "refresh"}                    read the outputs and sinks again now
   {"cmd": "set_mode", "mode": id | "auto", "output": name, "keep": false}
@@ -131,8 +133,6 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         while the first-time setup runs and it was picked
                                         (refused: set_already, unknown_country, busy,
                                         no_wifi)
-  {"cmd": "wifi_country", "find": true} listen for an announced country again, while
-                                        none is set (refused the same way)
   {"cmd": "time_zone"}                  -> time_zone, and zones: [[zone, region, city, country],
                                         ...] by region then city (the picker's, from
                                         tzdata's zone.tab)
@@ -185,7 +185,6 @@ import signal
 import socket
 import stat
 import subprocess
-import sys
 import threading
 import time
 import traceback
@@ -416,7 +415,6 @@ class Service:
         self.country = wificountry.WifiCountry(
             run, self.log, self.net_changed, nm=self.network.nm, net_state=self.network.wire,
             scanned=self.network.scan, iw=getattr(args, "iw", None) or wificountry.IW,
-            systemctl=getattr(args, "systemctl", None) or "systemctl",
             boot_cmdline=getattr(args, "boot_cmdline", None) or wificountry.BOOT_CMDLINE,
             iso_path=getattr(args, "iso3166", None) or wificountry.ISO3166,
             regdb_path=getattr(args, "regdb", None) or wificountry.REGDB,
@@ -959,13 +957,10 @@ class Service:
         return {"ok": True, "time_zone": self.tz.wire(), "zones": [list(z) for z in self.tz.list()]}
 
     def country_cmd(self, msg):
-        """The Wi-Fi country (milestone 020): a pick, a look again, or the
-        state and the picker's list."""
+        """The Wi-Fi country (milestone 020): a pick, or the state and the
+        picker's list."""
         if "set" in msg:
             ok, err = self.country.pick(msg.get("set"))
-            return {"ok": True} if ok else {"ok": False, "error": err}
-        if msg.get("find") is True:
-            ok, err = self.country.find()
             return {"ok": True} if ok else {"ok": False, "error": err}
         return {"ok": True, "wifi_country": self.country.wire(),
                 "countries": [list(c) for c in self.country.list()]}

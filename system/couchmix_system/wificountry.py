@@ -309,16 +309,15 @@ class WifiCountry:
 
     def __init__(self, run, log, changed=lambda: None, nm=None, net_state=lambda: {}, scanned=lambda: None,
                  iw=IW, systemctl="systemctl", boot_cmdline=BOOT_CMDLINE, iso_path=ISO3166, regdb_path=REGDB,
-                 scan_wait=SCAN_WAIT_S, sleep=None, setup_running=lambda: False,
-                 armbian_env=None, extlinux_conf=None, proc_cmdline=None):
+                 scan_wait=SCAN_WAIT_S, sleep=None, setup_running=lambda: False):
         self.run, self.log, self.changed = run, log, changed
         self.setup_running = setup_running
         self.nm, self.net_state, self.scanned = nm, net_state, scanned
         self.iw, self.systemctl, self.boot_cmdline = iw, systemctl, boot_cmdline
         default_boot = boot_cmdline == BOOT_CMDLINE
-        self.armbian_env = ARMBIAN_ENV if (armbian_env is None and default_boot) else armbian_env
-        self.extlinux_conf = EXTLINUX_CONF if (extlinux_conf is None and default_boot) else extlinux_conf
-        self.proc_cmdline = PROC_CMDLINE if (proc_cmdline is None and default_boot) else proc_cmdline
+        self.armbian_env = ARMBIAN_ENV if default_boot else None
+        self.extlinux_conf = EXTLINUX_CONF if default_boot else None
+        self.proc_cmdline = PROC_CMDLINE if default_boot else None
         self.iso_path, self.regdb_path = iso_path, regdb_path
         self.scan_wait = scan_wait
         self.stopping = threading.Event()
@@ -388,15 +387,6 @@ class WifiCountry:
         if state not in ("unset", "pick", "failed", "finding") and not self.repick():
             return False, "set_already" if state == "set" else "busy" if state == "setting" else "no_wifi"
         self.jobs.put(("pick", {"code": code}))
-        return True, None
-
-    def find(self):
-        """Look again, while none is set."""
-        with self.lock:
-            state = self.st["state"]
-        if state not in ("unset", "pick", "failed"):
-            return False, "set_already" if state == "set" else "busy" if state in ("finding", "setting") else "no_wifi"
-        self.jobs.put(("find", {}))
         return True, None
 
     def after_scan(self):

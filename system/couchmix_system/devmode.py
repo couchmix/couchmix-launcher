@@ -51,8 +51,10 @@ In the state ("devmode"):
    "error": null | why the last on or off didn't work,
    "enroll": null | {"code": "123456" | null (once it's over), "for_s", "tries_left",
                      "port", "advertised": bool, "ended": null | "enrolled" |
-                     "expired" | "too_many" | "error", "error", "key": null |
-                     {"fingerprint", "comment"}}}
+                     "expired" | "too_many" | "declined" | "error", "error",
+                     "key": null | {"fingerprint", "comment", "added": bool},
+                     "pending": null | {"fingerprint", "comment", "peer"} (the
+                     key on the TV, waiting for Add key or Don't add)}}
 """
 
 import errno
@@ -156,7 +158,6 @@ class Enroller:
         self.publish = list(publish or PUBLISH)
         self.code = None
         self.n = 0  # one more for each code
-        self.until = None
         self.tries = CODE_TRIES
         self.spent = 0  # codes spent on wrong tries
         self.listener = None
@@ -220,7 +221,6 @@ class Enroller:
         self.code = new_code()
         self.n += 1
         self.tries = CODE_TRIES
-        self.until = self.clock() + CODE_S
         n = self.n
         self.after(CODE_S, lambda: self.expire(n))
         self.log("devmode_enroll", code_n=n, why=why, for_s=CODE_S, port=self.port)  # never the code
@@ -245,7 +245,6 @@ class Enroller:
         is what the state says (None: nothing, as asked)."""
         was = self.live
         self.code = None
-        self.until = None
         if self.pending:
             # A key waiting on the TV that nobody added: not added.
             p, self.pending = self.pending, None
@@ -343,7 +342,7 @@ class Enroller:
         if reply is not None:
             self.reply_and_close(s, reply)
 
-    def attempt(self, line, peer, sock=None):
+    def attempt(self, line, peer, sock):
         """One try: the reply, or None when the key is on the TV, waiting
         for Add key (its connection kept for the answer). The key first,
         then the code."""
@@ -386,14 +385,13 @@ class Enroller:
                  comment=key.comment)
         where = peer.split("%", 1)[0].removeprefix("::ffff:")
         self.pending = {"sock": sock, "key": key, "peer": where, "n": self.n}
-        if sock is not None:
-            try:
-                sock.setblocking(True)
-                sock.settimeout(1.0)
-                sock.sendall((json.dumps({"ok": True, "pending": True, "fingerprint": key.fingerprint()}) + "\n")
-                             .encode())
-            except OSError:
-                pass
+        try:
+            sock.setblocking(True)
+            sock.settimeout(1.0)
+            sock.sendall((json.dumps({"ok": True, "pending": True, "fingerprint": key.fingerprint()}) + "\n")
+                         .encode())
+        except OSError:
+            pass
         n = self.n
         self.after(CONFIRM_S, lambda: self.confirm_timeout(n))
         self.changed()
@@ -415,8 +413,7 @@ class Enroller:
         key = p["key"]
         if not accept:
             self.log("devmode_enroll_answer", accept=False, fingerprint=key.fingerprint())
-            if p["sock"] is not None:
-                self.reply_and_close(p["sock"], {"ok": False, "error": "declined"})
+            self.reply_and_close(p["sock"], {"ok": False, "error": "declined"})
             self.stop("declined")
             self.changed()
             return True, None
@@ -424,8 +421,7 @@ class Enroller:
             added = self.on_key(key)
         except OSError as e:
             self.log("devmode_enroll_try", peer=p["peer"], result="write_failed", error=str(e)[:200])
-            if p["sock"] is not None:
-                self.reply_and_close(p["sock"], {"ok": False, "error": "write_failed", "detail": str(e)[:200]})
+            self.reply_and_close(p["sock"], {"ok": False, "error": "write_failed", "detail": str(e)[:200]})
             self.error = "write_failed"
             self.stop("error")
             self.changed()
@@ -433,9 +429,8 @@ class Enroller:
         self.key = {"fingerprint": key.fingerprint(), "comment": key.comment, "added": added}
         self.log("devmode_enroll_answer", accept=True, peer=p["peer"], fingerprint=self.key["fingerprint"],
                  comment=key.comment, added=added)
-        if p["sock"] is not None:
-            self.reply_and_close(p["sock"], {"ok": True, "user": self.user, "host": self.host,
-                                             "fingerprint": self.key["fingerprint"], "added": added})
+        self.reply_and_close(p["sock"], {"ok": True, "user": self.user, "host": self.host,
+                                         "fingerprint": self.key["fingerprint"], "added": added})
         self.stop("enrolled")
         self.changed()
         return True, None
