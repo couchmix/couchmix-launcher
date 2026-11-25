@@ -2089,6 +2089,15 @@ class LanDropServer:
                     "Uploaded file could not be read or uses an unsupported archive compression method",
                 ) from None
 
+            if not ident.get("supported") and str(ident.get("reason") or "").startswith("Invalid ZIP archive"):
+                for _, rem_dest, _, _ in staged_items[idx:]:
+                    _cleanup_staged_path(rem_dest, self.staging_dir)
+                raise UploadError(
+                    400,
+                    "invalid_archive",
+                    str(ident.get("reason") or "Invalid ZIP archive"),
+                )
+
             drop = {
                 "filename": filename,
                 "staged_path": dest,
