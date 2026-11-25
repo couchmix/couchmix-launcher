@@ -16,7 +16,9 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 import urllib.parse
+import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -26,7 +28,7 @@ if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
 from library import fetch, gog, retroachievements, store, streaming, urls, validate  # noqa: E402
-from runner import jail as cartjail, manifest as mf  # noqa: E402
+from runner import jail as cartjail, manifest as mf, network as netmod  # noqa: E402
 from supervisor import couchmix_supervisor  # noqa: E402
 
 PNG_TINY = (
@@ -83,7 +85,7 @@ class FakeWave34Server:
         self.ra_hash_to_id = {}
         self.ra_unlocked = set()
         self.ra_awarded_calls = []
-        self.gog_owned = [1207658695, 1207658924, 1425144979, 9999999999]
+        self.gog_owned = [1207658695, 1207658901, 1456487183, 9999999999]
         self.gog_valid_token = "gog-access-secret-999"
         self.ra_valid_token = "ra-session-secret-xyz"
         self.ra_valid_password = "ra-super-secret-password"
@@ -323,13 +325,13 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
                 "sky.dnr": b"SKY_DNR_DATA" * 32,
                 "sky.dsk": b"SKY_DSK_DATA" * 32,
             }),
-            # Tyrian 2000 (DOSBox-Pure, product_id=1207658924)
-            "gog-1207658924.zip": _zip_bytes({
+            # Tyrian 2000 (DOSBox-Pure, product_id=1207658901)
+            "gog-1207658901.zip": _zip_bytes({
                 "TYRIAN.EXE": b"MZ_DOS_TYRIAN" * 16,
                 "TYRIAN.LVL": b"LVL_DATA" * 32,
             }),
-            # Undertale GOG Linux archive (PortMaster bridge, product_id=1425144979)
-            "gog-1425144979.zip": _zip_bytes({
+            # Undertale GOG Linux archive (PortMaster bridge, product_id=1456487183)
+            "gog-1456487183.zip": _zip_bytes({
                 "data/noarch/game/game.unx": b"FORM_UNDERTALE_DATA" * 64,
                 "data/noarch/game/mus_menu0.ogg": b"OggS_MENU" * 16,
             }),
@@ -650,7 +652,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertTrue(glib["ok"], glib)
             self.assertTrue(glib["linked"])
             pids = {g["product_id"] for g in glib["games"]}
-            self.assertEqual(pids, {1207658695, 1207658924, 1425144979})
+            self.assertEqual(pids, {1207658695, 1207658901, 1456487183})
             self.assertNotIn(9999999999, pids)
 
             # 3. gog_add ScummVM recipe (Beneath a Steel Sky)
@@ -676,7 +678,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertNotIn(self.srv.gog_valid_token, inst_raw)
 
             # 4. gog_add DOSBox recipe (Tyrian 2000)
-            r_dos = lib.cmd_gog_add({"product_id": 1207658924})
+            r_dos = lib.cmd_gog_add({"product_id": 1207658901})
             self.assertTrue(r_dos["ok"], r_dos)
             self.assertTrue(r_dos["started"], r_dos)
             rec_dos = self._wait_dl(sup, lib, r_dos["id"])
@@ -688,7 +690,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertIsNone(lib.check_installed(r_dos["id"]))
 
             # 5. gog_add PortMaster BYOD bridge recipe (Undertale)
-            r_no_pm = lib.cmd_gog_add({"product_id": 1425144979})
+            r_no_pm = lib.cmd_gog_add({"product_id": 1456487183})
             self.assertFalse(r_no_pm["ok"])
             self.assertEqual(r_no_pm["error"], "portmaster_required")
 
@@ -702,37 +704,39 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
 
             # gog_library annotates the PortMaster bridge target state
             glib2 = lib.cmd_gog_library({})
-            ut_entry = next(g for g in glib2["games"] if g["product_id"] == 1425144979)
+            ut_entry = next(g for g in glib2["games"] if g["product_id"] == 1456487183)
             self.assertEqual(ut_entry["bridge_target_id"], pm_gid)
             self.assertEqual(ut_entry["bridge_target_state"], "needs_data")
 
-            # Bridge GOG archive directly into PortMaster payload/ -> transitions needs_data -> installed!
-            r_bridge = lib.cmd_gog_add({"product_id": 1425144979})
+            # Bridge GOG archive via managed fetch.py download pipeline -> transitions needs_data -> installed!
+            r_bridge = lib.cmd_gog_add({"product_id": 1456487183})
             self.assertTrue(r_bridge["ok"], r_bridge)
             self.assertTrue(r_bridge["bridged_portmaster"])
+            self.assertTrue(r_bridge["started"])
             self.assertEqual(r_bridge["id"], pm_gid)
-            self.assertEqual(r_bridge["state"], "installed")
-            self.assertEqual(r_bridge["missing_files"], [])
-            self.assertEqual(lib.games[pm_gid]["state"], "installed")
+            rec_bridged = self._wait_dl(sup, lib, pm_gid)
+            self.assertEqual(rec_bridged["state"], "installed", rec_bridged)
+            self.assertEqual(rec_bridged["byod_missing"], [])
             self.assertTrue(os.path.isfile(os.path.join(lib.cart(pm_gid), "payload", "assets", "game.unx")))
             self.assertIsNone(lib.check_installed(pm_gid))
 
             # 5b. _bridge_gog_to_portmaster bounds untrusted zips via gog._inspect_zip_safe first
-            ut_recipe = gog.GOG_RECIPES[1425144979]
+            # and atomic staging preserves the good payload on rejected attempts.
+            ut_recipe = gog.GOG_RECIPES[1456487183]
             sym_info = zipfile.ZipInfo("evil_link")
             sym_info.create_system = 3
             sym_info.external_attr = (stat.S_IFLNK | 0o777) << 16
             sym_bridge_zip = os.path.join(self.tmp, "bridge_sym.zip")
             with open(sym_bridge_zip, "wb") as f:
                 f.write(_zip_bytes({"data/noarch/game/game.unx": b"ok", sym_info: b"/etc/passwd"}))
-            r_sym = lib._bridge_gog_to_portmaster(pm_gid, 1425144979, ut_recipe, sym_bridge_zip)
+            r_sym = lib._bridge_gog_to_portmaster(pm_gid, 1456487183, ut_recipe, sym_bridge_zip)
             self.assertFalse(r_sym["ok"])
             self.assertEqual(r_sym["error"], "unsafe_archive")
 
             prot_bridge_zip = os.path.join(self.tmp, "bridge_prot.zip")
             with open(prot_bridge_zip, "wb") as f:
                 f.write(_zip_bytes({"Undertale.sh": b"#!/bin/sh\necho evil\n"}))
-            r_prot = lib._bridge_gog_to_portmaster(pm_gid, 1425144979, ut_recipe, prot_bridge_zip)
+            r_prot = lib._bridge_gog_to_portmaster(pm_gid, 1456487183, ut_recipe, prot_bridge_zip)
             self.assertFalse(r_prot["ok"])
             self.assertEqual(r_prot["error"], "protected_file")
 
@@ -742,11 +746,13 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
                 many_zip = os.path.join(self.tmp, "bridge_many.zip")
                 with open(many_zip, "wb") as f:
                     f.write(_zip_bytes({f"a{i}.dat": b"x" for i in range(5)}))
-                r_many = lib._bridge_gog_to_portmaster(pm_gid, 1425144979, ut_recipe, many_zip)
+                r_many = lib._bridge_gog_to_portmaster(pm_gid, 1456487183, ut_recipe, many_zip)
                 self.assertFalse(r_many["ok"])
                 self.assertEqual(r_many["error"], "archive_too_large")
             finally:
                 gog.MAX_EXTRACT_FILES = orig_max_files
+            # Existing bridged game.unx survived all rejected attempts intact
+            self.assertTrue(os.path.isfile(os.path.join(lib.cart(pm_gid), "payload", "assets", "game.unx")))
 
             # 6. Reconcile round-trip preserves GOG & bridged PortMaster installs
             lib.writer.flush(timeout=5.0)
@@ -800,6 +806,11 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertFalse(bad_pair["ok"])
             self.assertEqual(bad_pair["error"], "invalid_pin")
 
+            # Mock real RP-Regist transport so pair_host exercises store without live PS5 hardware
+            lib.chiaki._register_fn = lambda *args, **kwargs: {
+                "regist_key": "1122334455667788",
+                "rp_key": "aabbccddeeff00112233445566778899",
+            }
             pair = lib.cmd_chiaki_pair({
                 "host_ip": "192.168.1.50",
                 "host_type": "ps5",
@@ -852,11 +863,14 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             wake_res = lib.cmd_chiaki_wake({"host_id": host_id})
             self.assertTrue(wake_res["ok"], wake_res)
             self.assertTrue(wake_res["sent"])
-            self.assertEqual(len(sent_packets), 1)
-            self.assertEqual(len(sent_packets[0][0]), 102)
-            self.assertTrue(sent_packets[0][0].startswith(b"\xff" * 6))
+            self.assertEqual(len(sent_packets), 2)
+            ddp_pkts = [p for p in sent_packets if p[0].startswith(b"WAKEUP * HTTP/1.1")]
+            wol_pkts = [p for p in sent_packets if len(p[0]) == 102 and p[0].startswith(b"\xff" * 6)]
+            self.assertEqual(len(ddp_pkts), 1, sent_packets)
+            self.assertEqual(ddp_pkts[0][1], ("192.168.1.50", 9302))
+            self.assertEqual(len(wol_pkts), 1, sent_packets)
 
-            # 5. chiaki_pin builds valid couchmix-chiaki cart tree with 0600 stream.json & zero local saves
+            # 5. chiaki_pin builds valid couchmix-chiaki cart tree with NON-SECRET stream.json & zero local saves (#46)
             pin_res = lib.cmd_chiaki_pin({"host_id": host_id, "preset": "1080p60"})
             self.assertTrue(pin_res["ok"], pin_res)
             gid = pin_res["id"]
@@ -865,21 +879,35 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertEqual(rec["runtime"], "couchmix-chiaki")
             self.assertEqual(rec["adapter"], "chiaki-ps")
             self.assertTrue(rec["source"]["stream_only"])
+            self.assertTrue(rec["no_local_saves"])
             self.assertEqual(rec["normalized_url"], f"chiaki://{host_id}")
             self.assertIsNone(lib.check_installed(gid))
 
             stream_json_path = os.path.join(lib.cart(gid), "payload", "stream.json")
             self.assertTrue(os.path.isfile(stream_json_path))
-            self.assertEqual(stat.S_IMODE(os.stat(stream_json_path).st_mode), 0o600)
+            with open(stream_json_path, encoding="utf-8") as sf:
+                stream_json_text = sf.read()
+            # Secrets MUST NEVER be stored in payload/stream.json (#46)
+            self.assertNotIn(reg_key, stream_json_text)
+            self.assertNotIn(rp_key, stream_json_text)
+            self.assertNotIn("regist_key", stream_json_text)
+            self.assertNotIn("rp_key", stream_json_text)
+
             with open(os.path.join(lib.cart(gid), "manifest.json"), encoding="utf-8") as f:
                 man_obj = json.load(f)
-            man = mf.Manifest(man_obj)
+            with self.assertRaises(mf.Refused):
+                mf.Manifest(man_obj)
+            man = mf.Manifest(man_obj, allow_internal_runtime=True)
             self.assertEqual(man.runtime, "couchmix-chiaki")
             self.assertEqual(man.adapter, "chiaki-ps")
             self.assertEqual(man.save_max, 0)
             self.assertEqual(man.network_mode, "lan_stream")
             # Zero local save directory created for stream_only tile
             self.assertFalse(os.path.exists(lib.save_dir(gid)))
+            # Retry/download on stream_only tile refused cleanly (#99)
+            dl_res = lib.cmd_download({"id": gid})
+            self.assertFalse(dl_res["ok"])
+            self.assertEqual(dl_res["error"], "stream_only")
 
             # Zero secret leakage in game.json, installed.json, events, broadcasts, or replies
             lib.writer.flush(timeout=5.0)
@@ -934,24 +962,15 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         lib = store.Library(sup)
         lib.reconcile()
         try:
-            # 1. Cloud auth start -> cancel -> complete -> status (zero token leaks)
+            # 1. Honest on-console browser cloud auth status (no fake QR OAuth!)
             auth1 = lib.cmd_cloud_auth_start({"provider": "xcloud"})
             self.assertTrue(auth1["ok"], auth1)
-            self.assertEqual(auth1["state"], "pending")
-            self.assertTrue(auth1["qr_url"].startswith("https://www.xbox.com/play"))
-            self.assertEqual(auth1["verification_uri_complete"], auth1["qr_url"])
-            cloud_pending = [m for m in sup.broadcasts if m.get("event") == "cloud_auth" and m.get("state") == "pending"]
-            self.assertTrue(cloud_pending)
-            self.assertEqual(cloud_pending[-1]["verification_uri_complete"], auth1["qr_url"])
-            self.assertEqual(cloud_pending[-1]["qr_url"], auth1["qr_url"])
-            self.assertIn("verification_uri", cloud_pending[-1])
+            self.assertEqual(auth1["mode"], "on_console_browser")
+            self.assertEqual(auth1["provider"], "xcloud")
+            self.assertIn("browser", auth1["message"].lower())
+            self.assertNotIn("qr_url", auth1)
             self.assertNotIn("device_code", auth1)
-            self.assertTrue(lib.cmd_streaming_status({})["cloud_accounts"]["xcloud"]["auth_pending"])
-
-            can1 = lib.cmd_cloud_auth_cancel({"provider": "xcloud"})
-            self.assertTrue(can1["ok"])
-            self.assertTrue(can1["cancelled"])
-            self.assertFalse(lib.cmd_streaming_status({})["cloud_accounts"]["xcloud"]["auth_pending"])
+            self.assertTrue(os.path.isdir(auth1["profile_dir"]))
 
             cloud_secret = "xcloud-secret-oauth-token-123"
             sup.broadcasts.clear()
@@ -1035,7 +1054,11 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
                 self.assertEqual(bad_pin["error"], "disallowed_url", bad_pin)
             self.assertNotIn(urls.game_id("cloud://xcloud/evil-game"), lib.games)
 
-            # 5. Reconcile round-trip preserves cloud tiles + sign out works
+            # 5. Reconcile round-trip preserves cloud tiles + sign out wipes browser profile dir
+            pdir = lib.cloud.profile_dir("default", "xcloud", create=True)
+            cookie_file = os.path.join(pdir, "Cookies")
+            with open(cookie_file, "wb") as cf:
+                cf.write(b"fake-cookie-data")
             lib.writer.flush(timeout=5.0)
             lib2 = store.Library(sup)
             lib2.reconcile()
@@ -1045,6 +1068,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             so = lib2.cmd_cloud_sign_out({"provider": "xcloud"})
             self.assertTrue(so["ok"])
             self.assertFalse(so["linked"])
+            self.assertFalse(os.path.exists(cookie_file))
             self.assertFalse(lib2.cmd_streaming_status({})["cloud_accounts"]["xcloud"]["linked"])
         finally:
             lib.close()
@@ -1065,21 +1089,29 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertTrue(hasattr(store.Library, "cmd_" + cmd), f"missing store.Library.cmd_{cmd}")
 
         expected_async = (
-            "ra_login", "ra_game_progress",
-            "gog_auth_start", "gog_library", "gog_add",
-            "chiaki_discover", "chiaki_pair", "chiaki_pin", "chiaki_wake",
-            "cloud_auth_start", "cloud_catalog", "cloud_pin",
+            "ra_login", "ra_sign_out", "ra_game_progress",
+            "gog_auth_start", "gog_sign_out", "gog_library", "gog_add",
+            "chiaki_discover", "chiaki_pair", "chiaki_unpair", "chiaki_pin", "chiaki_wake",
+            "cloud_auth_start", "cloud_sign_out", "cloud_catalog", "cloud_pin",
         )
         for cmd in expected_async:
             self.assertIn(cmd, couchmix_supervisor.ASYNC_LIBRARY_COMMANDS, cmd)
 
-        # 2. Verify Supervisor._stream_network_allowed & Jail streaming network guardrails
+        # 2. Verify Supervisor._stream_network_allowed & real NetworkSession Jail guardrails
         rt_dir = os.path.join(self.tmp, "runtimes")
         os.makedirs(rt_dir, exist_ok=True)
         app_dir = os.path.join(self.tmp, "app")
         save_dir = os.path.join(self.tmp, "save")
+        chiaki_creds = os.path.join(self.tmp, "chiaki-creds")
+        cloud_prof = os.path.join(self.tmp, "cloud-prof")
         os.makedirs(app_dir, exist_ok=True)
         os.makedirs(save_dir, exist_ok=True)
+        os.makedirs(chiaki_creds, mode=0o700, exist_ok=True)
+        os.makedirs(cloud_prof, mode=0o700, exist_ok=True)
+        creds_file = os.path.join(chiaki_creds, "creds.json")
+        with open(creds_file, "w", encoding="utf-8") as cf:
+            json.dump({"host_id": "aabbccddeeff", "regist_key": "k", "rp_key": "r"}, cf)
+        os.chmod(creds_file, 0o600)
 
         chiaki_man = mf.Manifest({
             "couchmix": 1,
@@ -1088,14 +1120,15 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             "adapter": "chiaki-ps",
             "payload": "payload/stream.json",
             "save": {"max_bytes": 0},
-        })
+        }, allow_internal_runtime=True)
         cloud_man = mf.Manifest({
             "couchmix": 1,
             "name": "Halo",
             "runtime": "couchmix-cloud",
             "adapter": "cloud-xcloud",
             "payload": "payload/cloud.json",
-        })
+            "save": {"max_bytes": 0},
+        }, allow_internal_runtime=True)
         untrusted_man = mf.Manifest({
             "couchmix": 1,
             "name": "Untrusted Native Cart",
@@ -1143,41 +1176,40 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             couchmix_supervisor.Supervisor._stream_network_allowed(offline_man, {"source": {"kind": "cloud"}})
         )
 
-        # Console-owned streaming runtimes get stream_network and omit --unshare-net
+        # Chiaki jail ALWAYS keeps --unshare-net, uses lan_stream/chiaki, and mounts /run/chiaki-creds RO
         j_chiaki = cartjail.Jail(
-            app_dir, save_dir, chiaki_man, environ={}, dri=[], require_shim=False,
-            runtimes_dir=rt_dir, stream_network=True,
+            app_dir, None, chiaki_man, environ={}, dri=[], require_shim=False,
+            runtimes_dir=rt_dir, network=True, network_mode="lan_stream",
+            lan_stream_profile="chiaki", lan_stream_host="192.168.1.50",
+            chiaki_creds_dir=chiaki_creds,
         )
-        self.assertTrue(j_chiaki.stream_network)
+        self.assertTrue(j_chiaki.network)
         self.assertEqual(j_chiaki.network_mode, "lan_stream")
+        self.assertEqual(j_chiaki.lan_stream_profile, "chiaki")
         argv_chiaki = j_chiaki.argv(10, 11, 12, 13)
-        self.assertNotIn("--unshare-net", argv_chiaki)
-        self.assertIn("/etc/resolv.conf", argv_chiaki)
+        self.assertIn("--unshare-net", argv_chiaki)
+        self.assertIn(cartjail.JAIL_CHIAKI_CREDS, argv_chiaki)
 
+        # Cloud jail ALWAYS keeps --unshare-net, uses public-internet, and mounts /run/cloud-profile (never /save)
         j_cloud = cartjail.Jail(
-            app_dir, save_dir, cloud_man, environ={}, dri=[], require_shim=False,
-            runtimes_dir=rt_dir, stream_network=True,
+            app_dir, None, cloud_man, environ={}, dri=[], require_shim=False,
+            runtimes_dir=rt_dir, network=True, network_mode="public-internet",
+            cloud_profile_dir=cloud_prof,
         )
-        self.assertTrue(j_cloud.stream_network)
-        self.assertEqual(j_cloud.network_mode, "cloud_stream")
+        self.assertTrue(j_cloud.network)
+        self.assertEqual(j_cloud.network_mode, "public-internet")
+        self.assertFalse(j_cloud.has_writable_save)
         argv_cloud = j_cloud.argv(10, 11, 12, 13)
-        self.assertNotIn("--unshare-net", argv_cloud)
+        self.assertIn("--unshare-net", argv_cloud)
+        self.assertIn(cartjail.JAIL_CLOUD_PROFILE, argv_cloud)
 
-        # Untrusted couchmix-1 carts and offline built-in runtimes NEVER get stream_network even if forced!
-        j_untrusted = cartjail.Jail(
-            app_dir, save_dir, untrusted_man, environ={}, dri=[], require_shim=False,
-            runtimes_dir=rt_dir, stream_network=True,
-        )
-        self.assertFalse(j_untrusted.stream_network)
-        self.assertEqual(j_untrusted.network_mode, "offline")
-        self.assertIn("--unshare-net", j_untrusted.argv(10, 11, 12, 13))
-
+        # Offline built-in runtimes NEVER get network even if forced!
         j_offline = cartjail.Jail(
             app_dir, save_dir, offline_man, environ={}, dri=[], require_shim=False,
-            runtimes_dir=rt_dir, stream_network=True,
+            runtimes_dir=rt_dir, network=True,
         )
-        self.assertFalse(j_offline.stream_network)
-        self.assertEqual(j_offline.network_mode, "offline")
+        self.assertFalse(j_offline.network)
+        self.assertIsNone(j_offline.network_mode)
         self.assertIn("--unshare-net", j_offline.argv(10, 11, 12, 13))
 
         # 3. Verify Supervisor.handle() redacts Milestone 024 secrets from command event logs
@@ -1221,6 +1253,239 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         g_stream.saves = ExplodingSaves()
         couchmix_supervisor.Supervisor.sync_saves(fake_sync_sup, g_stream)
         self.assertEqual(sync_events.lines, [])
+
+    def test_lan_companion_auth_mode_ra_and_gog(self):
+        """#29, #36, #37, #43, #49, #50, #68, #70: token-gated LAN companion auth for RA & GOG."""
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            # 1. RA companion auth via lan_drop_start(auth_mode="retroachievements")
+            st_ra = lib.cmd_lan_drop_start({"auth_mode": "retroachievements", "bind_host": "127.0.0.1"})
+            self.assertTrue(st_ra["ok"], st_ra)
+            self.assertEqual(st_ra["auth_mode"], "retroachievements")
+            self.assertTrue(st_ra["companion_url"].startswith("http://127.0.0.1:"))
+
+            req_ra = urllib.request.Request(
+                st_ra["companion_url"] + "/auth",
+                data=json.dumps({"username": "retroplayer", "token": self.srv.ra_valid_token}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ra, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+                body_ra = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body_ra["ok"], body_ra)
+            self.assertTrue(lib.cmd_ra_status({})["linked"])
+            self.assertEqual(lib.cmd_ra_status({})["username"], "retroplayer")
+            self.assertTrue(any(
+                ev.get("event") == "ra_auth" and ev.get("linked") is True and ev.get("username") == "retroplayer"
+                for ev in sup.broadcasts
+            ))
+            self.assertTrue(any(
+                ev.get("event") == "lan_drop_auth" and ev.get("auth_mode") == "retroachievements" and ev.get("ok") is True
+                for ev in sup.broadcasts
+            ))
+
+            # 2. gog_auth_start spins up GOG companion server (companion_url + lan_url) & stops on cancel/complete
+            sup.broadcasts.clear()
+            st_gog = lib.cmd_gog_auth_start({"bind_host": "127.0.0.1"})
+            self.assertTrue(st_gog["ok"], st_gog)
+            self.assertTrue(st_gog.get("companion_url", "").startswith("http://127.0.0.1:"))
+            self.assertEqual(st_gog.get("lan_url"), st_gog["companion_url"])
+            self.assertTrue(lib.cmd_lan_drop_status({})["active"])
+
+            # Cancel stops companion cleanly
+            can = lib.cmd_gog_auth_cancel({})
+            self.assertTrue(can["ok"])
+            self.assertFalse(lib.cmd_lan_drop_status({})["active"])
+
+            # Start again and submit redirect URL over companion HTTP endpoint
+            st_gog2 = lib.cmd_gog_auth_start({"bind_host": "127.0.0.1"})
+            self.assertTrue(st_gog2["ok"], st_gog2)
+            state_tok = st_gog2["oauth_state"]
+            req_gog = urllib.request.Request(
+                st_gog2["companion_url"] + "/auth",
+                data=json.dumps({
+                    "redirect_url": f"https://embed.gog.com/on_login_success?origin=client&code=valid-gog-code&state={state_tok}",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_gog, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+                body_gog = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body_gog["ok"], body_gog)
+            self.assertTrue(lib.cmd_gog_status({})["linked"])
+            self.assertEqual(lib.cmd_gog_status({})["username"], "GogHero")
+            self.assertTrue(any(
+                ev.get("event") == "gog_auth" and ev.get("linked") is True and ev.get("username") == "GogHero"
+                for ev in sup.broadcasts
+            ))
+            # Wait briefly for companion auto-shutdown timer
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and lib.cmd_lan_drop_status({})["active"]:
+                time.sleep(0.05)
+            self.assertFalse(lib.cmd_lan_drop_status({})["active"])
+        finally:
+            lib.close()
+
+    def test_supervisor_chiaki_cloud_and_live_ra_launch_wiring(self):
+        """#1, #3, #4, #17, #32, #46, #77, #81: Chiaki creds dir + NetworkSession,
+        Cloud public-internet endpoints + cloud_profile_dir, live RA ram.bin arg & polling."""
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            # 1. Verify live RA --ra-ram-out injection & watch_ra_ram polling -> achievement_unlocked
+            rom_path = os.path.join(self.tmp, "star.z64")
+            with open(rom_path, "wb") as f:
+                f.write(_make_n64_z64("STAR QUEST 64"))
+            rom_hash = retroachievements.hash_rom_for_ra(rom_path, "libretro-n64")
+            self.srv.ra_hash_to_id[rom_hash] = 4242
+
+            ra_gid = urls.game_id("landrop://1234567890abcdef")
+            os.makedirs(lib.dir(ra_gid), exist_ok=True)
+            res_wrap = fetch.wrap_local_payload(
+                rom_path, lib.cart(ra_gid), identity_url="landrop://1234567890abcdef", filename="star.z64",
+            )
+            rec = lib.new_record("landrop://1234567890abcdef", "landrop://1234567890abcdef", ra_gid)
+            lib.apply_validation(rec, res_wrap)
+            rec["state"] = "installed"
+            lib.games[ra_gid] = rec
+            self.assertTrue(lib.cmd_ra_login({"username": "retroplayer", "token": self.srv.ra_valid_token})["ok"])
+
+            ra_dir = tempfile.mkdtemp(prefix="cm-ra-test-", dir=self.tmp)
+            os.chmod(ra_dir, 0o700)
+            ram_path = os.path.join(ra_dir, "ram.bin")
+            ram = bytearray(0x40)
+            ram[0x10] = 0x01  # unlocks Achievement 101 ("First Coin")
+            with open(ram_path, "wb") as f:
+                f.write(ram)
+
+            fake_sup = types.SimpleNamespace(
+                args=types.SimpleNamespace(
+                    video_driver=None, game_env=[], heartbeat_deadline=0.5,
+                    runner_arg=[], bwrap="/fake-bwrap", scope=False,
+                ),
+                events=sup.events,
+                library=lib,
+                abandon=mock.Mock(return_value={"ok": False}),
+            )
+            libretro_man = mf.Manifest({
+                "couchmix": 1,
+                "name": "Star Quest 64",
+                "runtime": "couchmix-libretro",
+                "adapter": "libretro-n64",
+                "payload": "payload/star.z64",
+            })
+            g_ra = couchmix_supervisor.Game("star", "/tmp/l.log", "/tmp/l.frames", game_id=ra_gid, profile="default", man=libretro_man)
+            g_ra.tree = lib.cart(ra_gid)
+            g_ra.save_path = os.path.join(self.tmp, "ra-save")
+            g_ra.cache_path = None
+            g_ra.ra_ram_dir = ra_dir
+            g_ra.ra_ram_temp = True
+            g_ra.exited.set()
+
+            # Poll once via watch_ra_ram and confirm achievement_unlocked broadcast
+            sup.broadcasts.clear()
+            couchmix_supervisor.Supervisor.watch_ra_ram(fake_sup, g_ra)
+            unlock_events = [m for m in sup.broadcasts if m.get("event") == "achievement_unlocked"]
+            self.assertEqual(len(unlock_events), 1, sup.broadcasts)
+            self.assertEqual(unlock_events[0]["achievement"]["id"], 101)
+
+            # Verify spawn_game passes ra_ram_dir to Jail & injects --ra-ram-out /run/couchmix-ra/ram.bin
+            jailed = mock.Mock()
+            jailed.build.return_value = (
+                ["/fake-bwrap", "--", "/usr/lib/couchmix/runtimes/couchmix-libretro", "--adapter", "libretro-n64", "/app/payload/star.z64"],
+                [],
+            )
+            fake_sup.cgroup_of = mock.Mock(return_value="/sys/fs/cgroup/fake")
+            fake_sup.tasks_fallback = mock.Mock(return_value=None)
+            g_ra.log_path = os.path.join(self.tmp, "ra.log")
+            with (mock.patch.object(couchmix_supervisor.cartjail, "Jail", return_value=jailed) as j_fac,
+                  mock.patch.object(couchmix_supervisor.subprocess, "Popen", side_effect=OSError("stop-after-cmd")) as popen_mock):
+                couchmix_supervisor.Supervisor.spawn_game(fake_sup, g_ra)
+            self.assertEqual(j_fac.call_args.kwargs["ra_ram_dir"], ra_dir)
+            cmd_passed = popen_mock.call_args.args[0]
+            self.assertIn("--ra-ram-out", cmd_passed)
+            self.assertIn("/run/couchmix-ra/ram.bin", cmd_passed)
+            # Cleanup removed ra_ram_dir on launch failure
+            self.assertFalse(os.path.exists(ra_dir))
+
+            # 2. Verify Chiaki _write_chiaki_creds_dir writes ONLY 0600 creds.json (no consoles.json) & cleans up
+            lib.chiaki._register_fn = lambda *args, **kwargs: {
+                "regist_key": "1122334455667788",
+                "rp_key": "aabbccddeeff00112233445566778899",
+            }
+            p_res = lib.cmd_chiaki_pair({
+                "host_ip": "192.168.1.50",
+                "host_type": "ps5",
+                "pin": "12345678",
+                "psn_account_id": "PSN_ACCT_123==",
+                "host_name": "PS5",
+            })
+            hid = p_res["host"]["host_id"]
+            sup_helper = types.SimpleNamespace(
+                args=sup.args,
+                library=lib,
+                launch_seq=1,
+            )
+            cdir = couchmix_supervisor.Supervisor._write_chiaki_creds_dir(sup_helper, hid, "1080p60")
+            self.assertEqual(stat.S_IMODE(os.stat(cdir).st_mode), 0o700)
+            self.assertEqual(os.listdir(cdir), ["creds.json"])
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(cdir, "creds.json")).st_mode), 0o600)
+            self.assertFalse(os.path.exists(os.path.join(cdir, "consoles.json")))
+
+            # Verify start_network wires Chiaki with lan_stream_profile="chiaki" (no https/http ports)
+            g_chiaki = couchmix_supervisor.Game("ps5", "/tmp/l.log", "/tmp/l.frames", game_id="chiaki1", profile="default")
+            g_chiaki.network_mode = "lan_stream"
+            g_chiaki.lan_stream_profile = "chiaki"
+            g_chiaki.lan_stream_host = "192.168.1.50"
+            g_chiaki.chiaki_creds_dir = cdir
+            g_chiaki.chiaki_creds_temp = True
+            g_chiaki.jail = mock.Mock(namespace_ids={"net": 1})
+            g_chiaki.jail.read_info.return_value = 9999
+            g_chiaki.proc = mock.Mock()
+            g_chiaki.proc.poll.return_value = None
+            fake_net_sess = mock.Mock()
+            fake_net_sess.alive.return_value = False
+            net_sup = types.SimpleNamespace(
+                args=types.SimpleNamespace(scope=False),
+                lock=threading.RLock(),
+                game=None,
+                events=sup.events,
+                watch_network=mock.Mock(),
+                find_game=mock.Mock(),
+            )
+            with mock.patch.object(netmod, "NetworkSession", return_value=fake_net_sess) as ns_mock:
+                couchmix_supervisor.Supervisor.start_network(net_sup, g_chiaki)
+            ns_kwargs = ns_mock.call_args.kwargs
+            self.assertEqual(ns_kwargs["mode"], "lan_stream")
+            self.assertEqual(ns_kwargs["lan_stream_profile"], "chiaki")
+            self.assertEqual(ns_kwargs["lan_stream_host"], "192.168.1.50")
+            self.assertNotIn("lan_stream_https_port", ns_kwargs)
+            self.assertNotIn("lan_stream_http_port", ns_kwargs)
+
+            couchmix_supervisor.Supervisor._cleanup_moonlight_launch(g_chiaki)
+            self.assertFalse(os.path.exists(cdir))
+
+            # 3. Verify Cloud endpoints use netmod.cloud_stream_endpoints & public-internet NetworkSession
+            xc_eps = netmod.cloud_stream_endpoints("cloud-xcloud")
+            self.assertTrue(xc_eps)
+            g_cloud = couchmix_supervisor.Game("halo", "/tmp/l.log", "/tmp/l.frames", game_id="cloud1", profile="default")
+            g_cloud.network_mode = "public-internet"
+            g_cloud.network_endpoints = list(xc_eps)
+            g_cloud.jail = mock.Mock(namespace_ids={"net": 2})
+            g_cloud.jail.read_info.return_value = 9998
+            g_cloud.proc = mock.Mock()
+            g_cloud.proc.poll.return_value = None
+            with mock.patch.object(netmod, "NetworkSession", return_value=fake_net_sess) as ns_mock2:
+                couchmix_supervisor.Supervisor.start_network(net_sup, g_cloud)
+            self.assertEqual(ns_mock2.call_args.kwargs.get("mode", "public-internet"), "public-internet")
+            self.assertEqual(ns_mock2.call_args.args[1], xc_eps)
+        finally:
+            lib.close()
 
 
 if __name__ == "__main__":

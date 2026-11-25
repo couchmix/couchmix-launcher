@@ -535,6 +535,7 @@ class Library:
             allow_loopback=allow_loopback,
         )
         self._pending_jobs = {}  # gid -> stdin job payload (kept in RAM only, never in game.json)
+        self._bridge_jobs = {}  # pm_gid -> {"prev_state", "product_id", "recipe"} for managed GOG bridges
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
         self.active = a.profile
         self.games = {}
@@ -867,7 +868,7 @@ class Library:
                 return self.cmd_catalog_add({"catalog": src["kind"], "item_id": item_id}, reply=reply)
         if src.get("kind") == "gog" and src.get("product_id"):
             return self.cmd_gog_add({"product_id": src["product_id"]}, reply=reply)
-        if src.get("kind") in ("chiaki", "cloud") or src.get("stream_only"):
+        if src.get("kind") in ("chiaki", "cloud", "moonlight") or src.get("stream_only"):
             return {"ok": False, "error": "stream_only", "detail": "Streamed tiles do not require downloading."}
         if src.get("kind") == "lan_drop":
             return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
@@ -2335,6 +2336,112 @@ class Library:
             raise ValueError(f"destination is a directory: {rel!r}")
         return dest, cur
 
+    @staticmethod
+    def _copy_payload_tree_nofollow(src_dir, dst_dir):
+        """Copy regular files and directories from src_dir -> dst_dir without following symlinks."""
+        os.makedirs(dst_dir, mode=0o755, exist_ok=True)
+        src_real = os.path.realpath(src_dir)
+        rflags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        wflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        for dirpath, dirnames, filenames in os.walk(src_real, followlinks=False):
+            rel_dir = os.path.relpath(dirpath, src_real)
+            target_dir = dst_dir if rel_dir == "." else os.path.join(dst_dir, rel_dir)
+            os.makedirs(target_dir, mode=0o755, exist_ok=True)
+            for d in list(dirnames):
+                full_d = os.path.join(dirpath, d)
+                if os.path.islink(full_d):
+                    raise ValueError(f"symlink directory refused in existing payload: {d!r}")
+            for fn in filenames:
+                src_f = os.path.join(dirpath, fn)
+                st = os.lstat(src_f)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    raise ValueError(f"non-regular file refused in existing payload: {fn!r}")
+                dst_f = os.path.join(target_dir, fn)
+                mode = 0o755 if (st.st_mode & 0o111) else 0o644
+                rfd = os.open(src_f, rflags)
+                try:
+                    wfd = os.open(dst_f, wflags, 0o600)
+                    try:
+                        with os.fdopen(rfd, "rb") as rf, os.fdopen(wfd, "wb") as wf:
+                            rfd = None
+                            wfd = None
+                            shutil.copyfileobj(rf, wf, fetch.MiB)
+                            wf.flush()
+                            os.fchmod(wf.fileno(), mode)
+                    except BaseException:
+                        if wfd is not None:
+                            os.close(wfd)
+                        raise
+                finally:
+                    if rfd is not None:
+                        os.close(rfd)
+
+    @staticmethod
+    def _fsync_tree(root_dir):
+        dirs = [root_dir]
+        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
+            for d in dirnames:
+                dirs.append(os.path.join(dirpath, d))
+            for fn in filenames:
+                fp = os.path.join(dirpath, fn)
+                if not os.path.islink(fp):
+                    validate._fsync_path(fp)
+        for d in sorted(dirs, reverse=True):
+            fsync_dir(d)
+
+    def _commit_staged_payload(self, gid, stage_dir, required_files, *, on_commit=None):
+        """Fsync stage_dir, re-verify record & live tree under self.sup.lock, and
+        atomically swap stage_dir -> root/payload so uninstalled games never
+        resurrect and failed drops never corrupt an existing payload."""
+        self._fsync_tree(stage_dir)
+        check = portmaster.check_byod_assets(stage_dir, required_files)
+        backup_dir = None
+        swapped = False
+        with self.sup.lock:
+            rec = self.games.get(gid)
+            if rec is None:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                return None, {"ok": False, "error": "no_such_game", "detail": "Game was removed before commit"}
+            if self.sup.running_game_id() == gid:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                return None, {"ok": False, "error": "running", "detail": "quit the game first"}
+            cart_dir = self.cart(gid)
+            payload_dir = os.path.join(cart_dir, "payload")
+            if os.path.islink(cart_dir) or os.path.islink(payload_dir) or not os.path.isdir(payload_dir):
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                return None, {"ok": False, "error": "not_installed", "detail": "PortMaster wrapper was uninstalled"}
+            backup_dir = os.path.join(cart_dir, f"payload.old-{time.time_ns()}")
+            try:
+                os.rename(payload_dir, backup_dir)
+                try:
+                    os.rename(stage_dir, payload_dir)
+                    swapped = True
+                except OSError:
+                    try:
+                        os.rename(backup_dir, payload_dir)
+                    except OSError:
+                        pass
+                    raise
+                self.writer.dirty(cart_dir)
+            except OSError as e:
+                if not swapped and os.path.lexists(stage_dir):
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+                return None, {"ok": False, "error": "io_error", "detail": str(e)}
+            if on_commit is not None:
+                on_commit(rec, check)
+            state_now = rec["state"]
+            self.write(rec)
+            self.changed(gid)
+
+        # fsync parent cart dir & delete old payload backup off self.sup.lock
+        try:
+            fsync_dir(self.cart(gid))
+        except OSError:
+            pass
+        if backup_dir and os.path.lexists(backup_dir):
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        return (state_now, check), None
+
     def _install_portmaster_data(self, gid, paths):
         with self.sup.lock:
             rec = self.games.get(gid)
@@ -2345,8 +2452,9 @@ class Library:
             if rec.get("runtime") != "couchmix-portmaster":
                 return {"ok": False, "error": "not_portmaster", "detail": "Target game is not a PortMaster port."}
             src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-            payload_dir = os.path.join(self.cart(gid), "payload")
-            if os.path.islink(self.cart(gid)) or os.path.islink(payload_dir) or not os.path.isdir(payload_dir):
+            cart_dir = self.cart(gid)
+            payload_dir = os.path.join(cart_dir, "payload")
+            if os.path.islink(cart_dir) or os.path.islink(payload_dir) or not os.path.isdir(payload_dir):
                 return {"ok": False, "error": "not_installed", "detail": "Install the PortMaster wrapper first."}
             required_files = list(src.get("required_files") or rec.get("byod_missing") or [])
             prog_path = str(((rec.get("validation") or {}).get("program") or {}).get("path") or "")
@@ -2373,11 +2481,22 @@ class Library:
             base_fold = os.path.basename(norm_fold)
             return base_fold.endswith(".sh") or base_fold == "port.json"
 
-        payload_real = os.path.realpath(payload_dir)
         max_bytes = mf.RUNTIME_ADAPTERS["couchmix-portmaster"]["max_payload_bytes"]
-        written_total = du(payload_dir)
-        dirty_dirs = {payload_dir}
         zip_caps = {**self.sup.caps, "entry_bytes": max(self.sup.caps.get("entry_bytes", 0), max_bytes)}
+        stage_dir = os.path.join(cart_dir, f"payload.part-{secrets.token_hex(4)}")
+
+        def fail_stage(err_obj):
+            if os.path.lexists(stage_dir):
+                shutil.rmtree(stage_dir, ignore_errors=True)
+            return err_obj
+
+        try:
+            self._copy_payload_tree_nofollow(payload_dir, stage_dir)
+        except (ValueError, OSError) as e:
+            return fail_stage({"ok": False, "error": "install_data_failed", "detail": str(e)})
+
+        stage_real = os.path.realpath(stage_dir)
+        written_total = du(stage_dir)
 
         def write_stream(rf, dest, mode=0o644):
             nonlocal written_total
@@ -2407,19 +2526,19 @@ class Library:
         try:
             for raw_path in paths:
                 if not isinstance(raw_path, str) or not raw_path:
-                    return {"ok": False, "error": "bad_path", "detail": "invalid file path"}
+                    return fail_stage({"ok": False, "error": "bad_path", "detail": "invalid file path"})
                 if os.path.islink(raw_path) or not os.path.isfile(raw_path):
-                    return {"ok": False, "error": "bad_path", "detail": f"refused missing or symlink file: {os.path.basename(raw_path)}"}
+                    return fail_stage({"ok": False, "error": "bad_path", "detail": f"refused missing or symlink file: {os.path.basename(raw_path)}"})
                 if raw_path.lower().endswith(".zip"):
                     zsrc = validate._File(raw_path)
                     try:
                         z, _, unpacked_total = validate._check_zip(zsrc, zip_caps)
                     except validate.Refused as r:
-                        return {"ok": False, "error": r.reason, "detail": r.detail}
+                        return fail_stage({"ok": False, "error": r.reason, "detail": r.detail})
                     try:
                         zfiles, _ = validate._check_tree(z.infolist())
                         if written_total + unpacked_total > max_bytes:
-                            return {"ok": False, "error": "too_large", "detail": "archive exceeds PortMaster size cap"}
+                            return fail_stage({"ok": False, "error": "too_large", "detail": "archive exceeds PortMaster size cap"})
                         validate._inflate_all(z)
                         planned = []
                         for p in sorted(zfiles):
@@ -2427,56 +2546,53 @@ class Library:
                                 continue
                             dest_rel = self._resolve_byod_rel(p, required_files)
                             if not dest_rel:
-                                return {"ok": False, "error": "bad_tree", "detail": f"disallowed path {p!r}"}
+                                return fail_stage({"ok": False, "error": "bad_tree", "detail": f"disallowed path {p!r}"})
                             if is_protected_rel(dest_rel):
-                                return {"ok": False, "error": "protected_file", "detail": f"refused overwriting protected port file: {dest_rel!r}"}
+                                return fail_stage({"ok": False, "error": "protected_file", "detail": f"refused overwriting protected port file: {dest_rel!r}"})
                             planned.append((p, dest_rel))
                         for p, dest_rel in planned:
-                            dest, parent = self._safe_byod_dest(payload_dir, payload_real, dest_rel)
-                            dirty_dirs.add(parent)
+                            dest, _parent = self._safe_byod_dest(stage_dir, stage_real, dest_rel)
                             info = zfiles[p]
                             mode = 0o755 if ((info.external_attr >> 16) & 0o111) else 0o644
                             with z.open(info) as rf:
                                 write_stream(rf, dest, mode=mode)
                     except validate.Refused as r:
-                        return {"ok": False, "error": r.reason, "detail": r.detail}
+                        return fail_stage({"ok": False, "error": r.reason, "detail": r.detail})
                     finally:
                         z.close()
                 else:
                     base = os.path.basename(raw_path)
                     if not base or base in (".", "..") or base.startswith(".") or "\0" in base:
-                        return {"ok": False, "error": "bad_filename", "detail": f"disallowed filename {base!r}"}
+                        return fail_stage({"ok": False, "error": "bad_filename", "detail": f"disallowed filename {base!r}"})
                     dest_rel = self._resolve_byod_rel(base, required_files)
                     if not dest_rel:
-                        return {"ok": False, "error": "bad_filename", "detail": f"disallowed path {base!r}"}
+                        return fail_stage({"ok": False, "error": "bad_filename", "detail": f"disallowed path {base!r}"})
                     if is_protected_rel(dest_rel):
-                        return {"ok": False, "error": "protected_file", "detail": f"refused overwriting protected port file: {dest_rel!r}"}
-                    dest, parent = self._safe_byod_dest(payload_dir, payload_real, dest_rel)
-                    dirty_dirs.add(parent)
+                        return fail_stage({"ok": False, "error": "protected_file", "detail": f"refused overwriting protected port file: {dest_rel!r}"})
+                    dest, _parent = self._safe_byod_dest(stage_dir, stage_real, dest_rel)
                     with open(raw_path, "rb") as rf:
                         write_stream(rf, dest, mode=0o644)
         except (ValueError, OSError) as e:
-            return {"ok": False, "error": "install_data_failed", "detail": str(e)}
+            return fail_stage({"ok": False, "error": "install_data_failed", "detail": str(e)})
 
-        for d in sorted(dirty_dirs, reverse=True):
-            fsync_dir(d)
-
-        check = portmaster.check_byod_assets(payload_dir, required_files)
-        with self.sup.lock:
-            rec = self.games.get(gid)
-            if rec is None:
-                return {"ok": False, "error": "no_such_game"}
-            if check["ready"]:
-                rec["state"] = "installed"
-                rec["byod_missing"] = []
+        def _apply_byod_record(rec_inner, check_inner):
+            if check_inner["ready"]:
+                rec_inner["state"] = "installed"
+                rec_inner["byod_missing"] = []
             else:
-                rec["state"] = "needs_data"
-                rec["byod_missing"] = list(check["missing"])
-            state_now = rec["state"]
-            self.write(rec)
-            self.sup.events.write("portmaster_byod_updated", id=gid, state=state_now, missing=check["missing"])
-            self.changed(gid)
+                rec_inner["state"] = "needs_data"
+                rec_inner["byod_missing"] = list(check_inner["missing"])
+            self.sup.events.write(
+                "portmaster_byod_updated",
+                id=gid,
+                state=rec_inner["state"],
+                missing=check_inner["missing"],
+            )
 
+        committed, err = self._commit_staged_payload(gid, stage_dir, required_files, on_commit=_apply_byod_record)
+        if err is not None:
+            return err
+        state_now, check = committed
         return {
             "ok": True,
             "id": gid,
@@ -2538,6 +2654,27 @@ class Library:
                 pass
         threading.Thread(target=_bg, daemon=True, name=f"landrop-cover-{gid[:8]}").start()
 
+    def _make_local_pacer(self):
+        """Return a progress(done, total) callback that paces local extraction/copying
+        to fetch.SLOW_RATE while a game is in front (self.game_front)."""
+        pace_mark = [None]
+
+        def _pace(done, _total):
+            if not self.game_front:
+                pace_mark[0] = None
+                return
+            now = time.monotonic()
+            mark = pace_mark[0]
+            if mark is None or done < mark[1]:
+                pace_mark[0] = (now, done)
+                return
+            t0, d0 = mark
+            ahead = (done - d0) / fetch.SLOW_RATE - (now - t0)
+            if ahead > 0:
+                time.sleep(min(ahead, 1.0))
+
+        return _pace
+
     def _on_lan_drop_file(self, staged_path, ident):
         sha = ident.get("sha256") or ""
         if len(sha) < 16:
@@ -2545,7 +2682,9 @@ class Library:
         ident_uri = f"landrop://{sha[:16]}"
         gid = urls.game_id(ident_uri)
         fname = os.path.basename(staged_path)
+        staged_size = int(ident.get("size") or os.path.getsize(staged_path))
 
+        created_new_record = False
         with self.sup.lock:
             existing = self.games.get(gid)
             if existing is not None and existing.get("state") == "installed" and self.installed_info(gid) is not None:
@@ -2554,14 +2693,32 @@ class Library:
                 return {"ok": False, "error": "downloading", "detail": "Game is currently downloading"}
             os.makedirs(self.dir(gid), exist_ok=True)
             self.writer.dirty(self.root)
+            # Record-before-tree (#38): persist game.json BEFORE committing root/ so a crash
+            # never leaves an orphaned cart tree without a library record.
+            if existing is None:
+                rec = self.new_record(ident_uri, ident_uri, gid)
+                rec["name"] = urls.display_text(str(ident.get("title") or fname), 100)
+                rec["name_source"] = "lan_drop"
+                rec["source"] = {"kind": "lan_drop", "sha256": sha, "filename": fname}
+                self.games[gid] = rec
+                self.write(rec)
+                created_new_record = True
+        if created_new_record:
+            self.writer.flush(timeout=5.0)
 
+        pacer = self._make_local_pacer()
         root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
         try:
             if ident.get("runtime") == "couchmix-1" and not ident.get("wrapped_zip"):
-                res = validate.validate(staged_path, url=ident_uri, caps=self.sup.caps)
+                res = validate.validate(staged_path, url=ident_uri, caps=self.sup.caps, progress=pacer)
                 if not res["ok"]:
+                    if created_new_record:
+                        with self.sup.lock:
+                            if self.games.get(gid, {}).get("state") == "not_installed":
+                                self.games.pop(gid, None)
+                                unlink(self.record_path(gid))
                     return {"ok": False, "error": res["reason"] or "invalid_cart", "detail": res["detail"]}
-                validate.extract(staged_path, root_part)
+                validate.extract(staged_path, root_part, progress=pacer)
             else:
                 res = fetch.wrap_local_payload(
                     staged_path,
@@ -2586,6 +2743,8 @@ class Library:
                     allow_web=True,
                     scratch_dir=self.downloads,
                     scratch_id=gid,
+                    progress=pacer,
+                    move_src=True,
                 )
 
             now = time.time()
@@ -2601,7 +2760,7 @@ class Library:
             installed_payload = {
                 "version": 1,
                 "url": ident_uri,
-                "size": int(ident.get("size") or os.path.getsize(staged_path)),
+                "size": staged_size,
                 "sha256": sha,
                 "etag": None,
                 "last_modified": None,
@@ -2614,52 +2773,62 @@ class Library:
             }
             inst_new = self.installed_path(gid) + ".new"
             fetch.write_json_atomic(inst_new, installed_payload, sync=True)
-            root_dest = self.cart(gid)
             old_backup = None
-            if os.path.lexists(root_dest):
-                old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
-                os.rename(root_dest, old_backup)
-            os.rename(root_part, root_dest)
-            fsync_dir(self.dir(gid))
-            os.replace(inst_new, self.installed_path(gid))
+            with self.sup.lock:
+                rec = self.games.get(gid)
+                if rec is None:
+                    # Game was removed while wrapping: never resurrect a deleted tile.
+                    unlink(inst_new)
+                    shutil.rmtree(root_part, ignore_errors=True)
+                    return {"ok": False, "error": "no_such_game", "detail": "Game was removed before commit"}
+                root_dest = self.cart(gid)
+                if os.path.lexists(root_dest):
+                    old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
+                    os.rename(root_dest, old_backup)
+                os.rename(root_part, root_dest)
+                os.replace(inst_new, self.installed_path(gid))
+                self.apply_validation(rec, res)
+                if ident.get("title") and rec.get("name_source") != "manifest":
+                    rec["name"] = ident["title"]
+                    rec["name_source"] = "lan_drop"
+                rec.update(
+                    state="installed",
+                    source=source_rec,
+                    size=installed_payload["size"],
+                    sha256=sha,
+                    installed_at=now,
+                    error=None,
+                    unplayable=None,
+                    partial=None,
+                    byod_missing=[],
+                )
+                self.write(rec)
+                self.sup.events.write("lan_drop_installed", id=gid, runtime=rec.get("runtime"),
+                                      adapter=rec.get("adapter"), title=rec.get("name"))
+                self.changed(gid)
             fsync_dir(self.dir(gid))
             if old_backup and os.path.lexists(old_backup):
                 shutil.rmtree(old_backup, ignore_errors=True)
         except (fetch.Fail, validate.Refused) as e:
             if os.path.lexists(root_part):
                 shutil.rmtree(root_part, ignore_errors=True)
+            if created_new_record:
+                with self.sup.lock:
+                    if self.games.get(gid, {}).get("state") == "not_installed":
+                        self.games.pop(gid, None)
+                        unlink(self.record_path(gid))
             return {"ok": False, "error": getattr(e, "kind", None) or getattr(e, "reason", "invalid_cart"), "detail": e.detail}
         except OSError as e:
             if os.path.lexists(root_part):
                 shutil.rmtree(root_part, ignore_errors=True)
+            if created_new_record:
+                with self.sup.lock:
+                    if self.games.get(gid, {}).get("state") == "not_installed":
+                        self.games.pop(gid, None)
+                        unlink(self.record_path(gid))
             return {"ok": False, "error": "io_error", "detail": str(e)}
         finally:
             unlink(staged_path)
-
-        with self.sup.lock:
-            rec = self.games.get(gid)
-            if rec is None:
-                rec = self.new_record(ident_uri, ident_uri, gid)
-                self.games[gid] = rec
-            self.apply_validation(rec, res)
-            if ident.get("title") and rec.get("name_source") != "manifest":
-                rec["name"] = ident["title"]
-                rec["name_source"] = "lan_drop"
-            rec.update(
-                state="installed",
-                source=source_rec,
-                size=installed_payload["size"],
-                sha256=sha,
-                installed_at=now,
-                error=None,
-                unplayable=None,
-                partial=None,
-                byod_missing=[],
-            )
-            self.write(rec)
-            self.sup.events.write("lan_drop_installed", id=gid, runtime=rec.get("runtime"),
-                                  adapter=rec.get("adapter"), title=rec.get("name"))
-            self.changed(gid)
 
         if ident.get("cover_url"):
             self._fetch_lan_drop_cover_async(gid, ident["cover_url"])
@@ -2697,7 +2866,156 @@ class Library:
             for _ in range(count):
                 lock.acquire()
 
+    def _stop_lan_drop_if(self, srv):
+        with self._lan_drop_lock:
+            if self._lan_drop_server is not srv:
+                return
+            self._lan_drop_server = None
+        staging_dir = srv.staging_dir
+        try:
+            srv.stop()
+        finally:
+            if staging_dir:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+
+    def _stop_gog_companion(self):
+        with self._lan_drop_lock:
+            srv = self._lan_drop_server
+            if srv is None or getattr(srv, "auth_mode", None) != "gog":
+                return False
+        return self.stop_lan_drop()
+
+    def _start_auth_companion(self, auth_mode, pid, *, auth_url=None, bind_host=None, port=0,
+                              idle_timeout_s=lan_drop.DEFAULT_IDLE_TIMEOUT_S):
+        """Start a token-gated LanDropServer in companion auth mode ('retroachievements' or 'gog')."""
+        if auth_mode not in ("retroachievements", "gog"):
+            raise ValueError(f"unsupported auth_mode: {auth_mode!r}")
+        bind = bind_host or getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
+        self.stop_lan_drop()
+        staging_dir = os.path.join(self.caches_root, "lan-drop-staging", secrets.token_hex(6))
+        srv_holder = [None]
+
+        def on_auth_submit(mode, payload):
+            if mode == "retroachievements":
+                username = str(payload.get("username") or "").strip()
+                token = str(payload.get("token") or payload.get("api_key") or "").strip()
+                try:
+                    st_ra = self.ra_client.login(pid, username, token=token)
+                except retroachievements.RetroAchievementsError as e:
+                    return {"ok": False, "error": e.code, "detail": retroachievements.redact(e.detail)}
+                self.sup.events.write("ra_login", profile=pid, username=st_ra["username"])
+                self.sup.broadcast({
+                    "event": "ra_auth",
+                    "state": "linked",
+                    "linked": True,
+                    "profile": pid,
+                    "username": st_ra["username"],
+                })
+                self.sup.broadcast({
+                    "event": "lan_drop_auth",
+                    "auth_mode": "retroachievements",
+                    "ok": True,
+                    "profile": pid,
+                    "username": st_ra["username"],
+                })
+                if srv_holder[0] is not None:
+                    threading.Timer(0.15, self._stop_lan_drop_if, args=(srv_holder[0],)).start()
+                return {"ok": True, "username": st_ra["username"]}
+
+            if mode == "gog":
+                code_or_url = payload.get("redirect_url") or payload.get("code") or ""
+                state = payload.get("state")
+                try:
+                    st_gog = self.gog_client.complete_auth(pid, str(code_or_url), state=state)
+                except gog.GogError as e:
+                    return {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
+                uname = st_gog.get("username")
+                self.sup.events.write("gog_auth_linked", profile=pid, username=uname)
+                self.sup.broadcast({
+                    "event": "gog_auth",
+                    "state": "authorized",
+                    "linked": True,
+                    "profile": pid,
+                    "username": uname,
+                })
+                self.sup.broadcast({
+                    "event": "lan_drop_auth",
+                    "auth_mode": "gog",
+                    "ok": True,
+                    "profile": pid,
+                    "username": uname,
+                })
+                if srv_holder[0] is not None:
+                    threading.Timer(0.15, self._stop_lan_drop_if, args=(srv_holder[0],)).start()
+                return {"ok": True, "username": uname}
+
+            return {"ok": False, "error": "bad_auth_mode", "detail": f"Unsupported auth mode: {mode!r}"}
+
+        srv = lan_drop.LanDropServer(
+            staging_dir=staging_dir,
+            bind_host=bind,
+            port=port,
+            idle_timeout_s=idle_timeout_s,
+            on_change=self._on_lan_drop_change,
+            auth_mode=auth_mode,
+            auth_url=auth_url,
+            on_auth_submit=on_auth_submit,
+        )
+        srv_holder[0] = srv
+        try:
+            st = srv.start()
+        except BaseException:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+        with self._lan_drop_lock:
+            self._lan_drop_server = srv
+        return st, srv
+
     def cmd_lan_drop_start(self, msg, reply=None):
+        auth_mode = msg.get("auth_mode")
+        bind_host = msg.get("bind_host") or getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
+        port = msg.get("port", 0)
+        idle_timeout_s = msg.get("idle_timeout_s", lan_drop.DEFAULT_IDLE_TIMEOUT_S)
+        max_upload_bytes = msg.get("max_upload_bytes", lan_drop.DEFAULT_MAX_UPLOAD_BYTES)
+
+        if auth_mode is not None:
+            auth_mode = str(auth_mode).strip().lower()
+            if auth_mode not in ("retroachievements", "gog"):
+                return {"ok": False, "error": "bad_auth_mode", "detail": f"Unsupported auth_mode: {auth_mode!r}"}
+            pid = msg.get("profile") or self.active
+            if not self.profile(pid):
+                return self.no_such_profile()
+            auth_url = msg.get("auth_url")
+            gog_auth = None
+            if auth_mode == "gog":
+                try:
+                    gog_auth = self.gog_client.start_auth(pid, redirect_uri=msg.get("redirect_uri"))
+                    auth_url = gog_auth["auth_url"]
+                except gog.GogError as e:
+                    return {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
+            try:
+                st, srv = self._start_auth_companion(
+                    auth_mode,
+                    pid,
+                    auth_url=auth_url,
+                    bind_host=bind_host,
+                    port=port,
+                    idle_timeout_s=idle_timeout_s,
+                )
+            except (ValueError, OSError, RuntimeError) as e:
+                return {"ok": False, "error": "lan_drop_start_failed", "detail": str(e)}
+            out = {
+                "ok": True,
+                **st,
+                "companion_url": st["url"],
+                "lan_url": st["url"],
+                "token_hint": (srv.token or "")[:6],
+            }
+            if gog_auth is not None:
+                out["auth_url"] = gog_auth["auth_url"]
+                out["verification_uri"] = gog_auth["auth_url"]
+            return out
+
         target_game_id = msg.get("target_game_id") or None
         target_name = None
         required_files = []
@@ -2720,11 +3038,6 @@ class Library:
             else:
                 missing_files = list(required_files)
             byod_instructions = str(rec.get("byod_instructions") or src.get("byod_instructions") or "")
-
-        bind_host = msg.get("bind_host") or getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
-        port = msg.get("port", 0)
-        idle_timeout_s = msg.get("idle_timeout_s", lan_drop.DEFAULT_IDLE_TIMEOUT_S)
-        max_upload_bytes = msg.get("max_upload_bytes", lan_drop.DEFAULT_MAX_UPLOAD_BYTES)
 
         self.stop_lan_drop()
         if target_game_id is not None and target_game_id not in self.games:
@@ -2844,6 +3157,13 @@ class Library:
                         reply(res)
                     return res
                 self.sup.events.write("ra_login", profile=pid, username=st["username"])
+                self.sup.broadcast({
+                    "event": "ra_auth",
+                    "state": "linked",
+                    "linked": True,
+                    "profile": pid,
+                    "username": st["username"],
+                })
                 res = {
                     "ok": True,
                     "linked": True,
@@ -2865,13 +3185,34 @@ class Library:
         threading.Thread(target=work, daemon=True, name="ra-login").start()
         return None
 
-    def cmd_ra_sign_out(self, msg):
+    def cmd_ra_sign_out(self, msg, reply=None):
         pid = msg.get("profile") or self.active
         if not self.profile(pid):
             return self.no_such_profile()
-        self.ra_client.sign_out(pid)
-        self.sup.events.write("ra_sign_out", profile=pid)
-        return {"ok": True, "linked": False, "profile": pid, "username": None}
+
+        def work():
+            try:
+                self.ra_client.sign_out(pid)
+                with self.sup.lock:
+                    self.sup.events.write("ra_sign_out", profile=pid)
+                    self.sup.broadcast({
+                        "event": "ra_auth",
+                        "state": "signed_out",
+                        "linked": False,
+                        "profile": pid,
+                    })
+                res = {"ok": True, "linked": False, "profile": pid, "username": None}
+            except Exception as e:  # noqa: BLE001
+                err_txt = retroachievements.redact(str(e))
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="ra-sign-out").start()
+        return None
 
     def _resolve_ra_game_id(self, gid, pid, *, force=False):
         with self.sup.lock:
@@ -3047,31 +3388,55 @@ class Library:
         code = msg.get("code")
         state = msg.get("state")
         redirect_uri = msg.get("redirect_uri")
+        bind_host = msg.get("bind_host")
+        port = msg.get("port", 0)
 
         def work():
             try:
                 if code is not None and str(code).strip():
                     st = self.gog_client.complete_auth(pid, str(code).strip(), state=state)
+                    self._stop_gog_companion()
                     self.sup.events.write("gog_auth_linked", profile=pid, username=st.get("username"))
                     self.sup.broadcast({
                         "event": "gog_auth",
                         "state": "authorized",
+                        "linked": True,
                         "profile": pid,
                         "username": st.get("username"),
                     })
                     res = {"ok": True, **st}
                 else:
                     auth = self.gog_client.start_auth(pid, redirect_uri=redirect_uri)
+                    companion_url = ""
+                    try:
+                        comp_st, _srv = self._start_auth_companion(
+                            "gog",
+                            pid,
+                            auth_url=auth["auth_url"],
+                            bind_host=bind_host,
+                            port=port,
+                        )
+                        companion_url = comp_st.get("url") or ""
+                    except (ValueError, OSError, RuntimeError):
+                        companion_url = ""
+                    auth_out = dict(auth)
+                    if companion_url:
+                        auth_out["companion_url"] = companion_url
+                        auth_out["lan_url"] = companion_url
                     self.sup.events.write("gog_auth_started", profile=pid)
-                    self.sup.broadcast({
+                    bcast = {
                         "event": "gog_auth",
                         "state": "pending",
                         "profile": pid,
                         "auth_url": auth["auth_url"],
                         "verification_uri": auth["auth_url"],
                         "verification_uri_complete": auth["auth_url"],
-                    })
-                    res = {"ok": True, "auth": auth, **auth}
+                    }
+                    if companion_url:
+                        bcast["companion_url"] = companion_url
+                        bcast["lan_url"] = companion_url
+                    self.sup.broadcast(bcast)
+                    res = {"ok": True, "auth": auth_out, **auth_out}
             except gog.GogError as e:
                 res = {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
             except Exception as e:  # noqa: BLE001
@@ -3091,18 +3456,35 @@ class Library:
         pid = msg.get("profile") or self.active
         if not self.profile(pid):
             return self.no_such_profile()
+        self._stop_gog_companion()
         res = self.gog_client.cancel_auth(pid)
         self.sup.broadcast({"event": "gog_auth", "state": "cancelled", "profile": pid})
         return {"ok": True, "profile": pid, "cancelled": bool(res.get("cancelled", False))}
 
-    def cmd_gog_sign_out(self, msg):
+    def cmd_gog_sign_out(self, msg, reply=None):
         pid = msg.get("profile") or self.active
         if not self.profile(pid):
             return self.no_such_profile()
-        self.gog_client.sign_out(pid)
-        self.sup.events.write("gog_sign_out", profile=pid)
-        self.sup.broadcast({"event": "gog_auth", "state": "signed_out", "profile": pid})
-        return {"ok": True, "linked": False, "profile": pid, "username": None}
+
+        def work():
+            try:
+                self._stop_gog_companion()
+                self.gog_client.sign_out(pid)
+                with self.sup.lock:
+                    self.sup.events.write("gog_sign_out", profile=pid)
+                    self.sup.broadcast({"event": "gog_auth", "state": "signed_out", "profile": pid})
+                res = {"ok": True, "linked": False, "profile": pid, "username": None}
+            except Exception as e:  # noqa: BLE001
+                err_txt = gog.redact(str(e))
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="gog-sign-out").start()
+        return None
 
     def cmd_gog_library(self, msg, reply=None):
         pid = msg.get("profile") or self.active
@@ -3193,8 +3575,9 @@ class Library:
             if pm_rec.get("runtime") != "couchmix-portmaster":
                 return {"ok": False, "error": "not_portmaster", "detail": "Target game is not a PortMaster port."}
             src = pm_rec.get("source") if isinstance(pm_rec.get("source"), dict) else {}
-            payload_dir = os.path.join(self.cart(pm_gid), "payload")
-            if os.path.islink(self.cart(pm_gid)) or os.path.islink(payload_dir) or not os.path.isdir(payload_dir):
+            cart_dir = self.cart(pm_gid)
+            payload_dir = os.path.join(cart_dir, "payload")
+            if os.path.islink(cart_dir) or os.path.islink(payload_dir) or not os.path.isdir(payload_dir):
                 return {"ok": False, "error": "not_installed", "detail": "Install the PortMaster wrapper first."}
             pm_req = list(src.get("required_files") or pm_rec.get("byod_missing") or [])
             rec_req = list(recipe.get("required_files") or [])
@@ -3238,35 +3621,62 @@ class Library:
                     "detail": f"refused overwriting protected port file: {base!r}",
                 }
 
+        # Atomic staging (#39/#40): copy existing payload into payload.part-<hex>, extract into it,
+        # fsync, re-verify record under self.sup.lock, and atomically swap.
+        stage_dir = os.path.join(cart_dir, f"payload.part-{secrets.token_hex(4)}")
         try:
-            ext = gog.extract_gog_recipe_payload(archive_path, recipe, payload_dir, max_bytes=remaining_cap)
+            self._copy_payload_tree_nofollow(payload_dir, stage_dir)
+            ext = gog.extract_gog_recipe_payload(archive_path, recipe, stage_dir, max_bytes=remaining_cap)
         except gog.GogError as e:
+            if os.path.lexists(stage_dir):
+                shutil.rmtree(stage_dir, ignore_errors=True)
             return {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
+        except (ValueError, OSError) as e:
+            if os.path.lexists(stage_dir):
+                shutil.rmtree(stage_dir, ignore_errors=True)
+            return {"ok": False, "error": "io_error", "detail": gog.redact(str(e))}
 
-        fsync_dir(payload_dir)
-        check = portmaster.check_byod_assets(payload_dir, required_files)
-        with self.sup.lock:
-            pm_rec = self.games.get(pm_gid)
-            if pm_rec is None:
-                return {"ok": False, "error": "no_such_game"}
-            if check["ready"]:
-                pm_rec["state"] = "installed"
-                pm_rec["byod_missing"] = []
+        # Verify no protected launcher files were introduced by Inno/Makeself extraction either
+        for dirpath, _dirnames, filenames in os.walk(stage_dir, followlinks=False):
+            rel_dir = os.path.relpath(dirpath, stage_dir)
+            for fn in filenames:
+                rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+                orig_path = os.path.join(payload_dir, *rel.split("/"))
+                if os.path.exists(orig_path):
+                    continue
+                base = fn.casefold()
+                if (base.endswith(".sh") or base == "port.json") and rel.casefold() not in req_fold:
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+                    return {
+                        "ok": False,
+                        "error": "protected_file",
+                        "detail": f"refused overwriting protected port file: {rel!r}",
+                    }
+
+        def _apply_bridge_record(pm_rec_inner, check_inner):
+            if check_inner["ready"]:
+                pm_rec_inner["state"] = "installed"
+                pm_rec_inner["byod_missing"] = []
             else:
-                pm_rec["state"] = "needs_data"
-                pm_rec["byod_missing"] = list(check["missing"])
-            if isinstance(pm_rec.get("source"), dict):
-                pm_rec["source"]["gog_product_id"] = int(prod_id)
-            state_now = pm_rec["state"]
-            self.write(pm_rec)
+                pm_rec_inner["state"] = "needs_data"
+                pm_rec_inner["byod_missing"] = list(check_inner["missing"])
+            if isinstance(pm_rec_inner.get("source"), dict):
+                pm_rec_inner["source"]["gog_product_id"] = int(prod_id)
+            pm_rec_inner["error"] = None
             self.sup.events.write(
                 "gog_portmaster_bridged",
                 id=pm_gid,
                 product_id=int(prod_id),
-                state=state_now,
-                missing=check["missing"],
+                state=pm_rec_inner["state"],
+                missing=check_inner["missing"],
             )
-            self.changed(pm_gid)
+
+        committed, err = self._commit_staged_payload(
+            pm_gid, stage_dir, required_files, on_commit=_apply_bridge_record
+        )
+        if err is not None:
+            return err
+        state_now, check = committed
 
         return {
             "ok": True,
@@ -3318,32 +3728,72 @@ class Library:
                             "target_port_slug": target_slug,
                             "bridged_portmaster": True,
                         }
+                    elif isinstance(archive_path, str) and archive_path:
+                        res = self._bridge_gog_to_portmaster(pm_gid, prod_id, recipe, archive_path)
                     else:
-                        temp_dl = None
+                        if not dl_url:
+                            raise gog.GogError(
+                                "no_download_url",
+                                "No download URL available for this GOG game; link your GOG account first.",
+                            )
                         try:
-                            if isinstance(archive_path, str) and archive_path:
-                                local_arch = archive_path
+                            norm_dl = urls.normalize(dl_url)
+                        except urls.BadURL as e:
+                            raise gog.GogError("bad_url", e.detail) from None
+                        headers = {"Authorization": f"Bearer {acct['access_token']}"} if acct else {}
+                        bridge_job = {
+                            "identity_url": pm_rec["normalized_url"],
+                            "download_url": norm_dl,
+                            "headers": headers,
+                            "wrap": False,
+                            "gog_bridge": True,
+                            "bridge_product_id": prod_id,
+                            "source": {
+                                "kind": "gog",
+                                "product_id": prod_id,
+                                "slug": recipe["slug"],
+                                "recipe_kind": "portmaster_bridge",
+                                "target_port_slug": target_slug,
+                                "filename": str(info.get("filename") or f"{recipe['slug']}.zip"),
+                            },
+                            "allow_web": False,
+                            "update": False,
+                        }
+                        with self.sup.lock:
+                            pm_now = self.games.get(pm_gid)
+                            if pm_now is None:
+                                res = {"ok": False, "error": "no_such_game", "detail": "PortMaster target game not found"}
+                            elif pm_now.get("runtime") != "couchmix-portmaster":
+                                res = {"ok": False, "error": "not_portmaster", "detail": "Target game is not a PortMaster port."}
                             else:
-                                if not dl_url:
-                                    raise gog.GogError(
-                                        "no_download_url",
-                                        "No download URL available for this GOG game; link your GOG account first.",
-                                    )
-                                os.makedirs(self.downloads, exist_ok=True)
-                                temp_dl = os.path.join(
-                                    self.downloads,
-                                    f"gog-bridge-{prod_id}-{secrets.token_hex(4)}.zip",
-                                )
-                                self._download_gog_bridge_archive(
-                                    dl_url,
-                                    temp_dl,
-                                    token=acct["access_token"] if acct else None,
-                                )
-                                local_arch = temp_dl
-                            res = self._bridge_gog_to_portmaster(pm_gid, prod_id, recipe, local_arch)
-                        finally:
-                            if temp_dl:
-                                unlink(temp_dl)
+                                prev_state = pm_now.get("state") or "needs_data"
+                                self._bridge_jobs[pm_gid] = {
+                                    "prev_state": prev_state,
+                                    "product_id": prod_id,
+                                    "recipe": dict(recipe),
+                                }
+                                started = self.start_download(pm_gid, job=bridge_job, allow_update=True)
+                                if not started.get("ok"):
+                                    self._bridge_jobs.pop(pm_gid, None)
+                                    res = {
+                                        "ok": False,
+                                        "error": started.get("error") or "busy",
+                                        "detail": started.get("detail") or "Could not start GOG bridge download",
+                                        "id": pm_gid,
+                                        "product_id": prod_id,
+                                        "bridged_portmaster": True,
+                                        **({"busy": started["busy"]} if "busy" in started else {}),
+                                    }
+                                else:
+                                    self.changed(pm_gid)
+                                    res = {
+                                        "ok": True,
+                                        "id": pm_gid,
+                                        "product_id": prod_id,
+                                        "started": True,
+                                        "bridged_portmaster": True,
+                                        "state": pm_now["state"],
+                                    }
                 else:
                     if not dl_url:
                         raise gog.GogError(
@@ -4107,13 +4557,27 @@ class Library:
     ):
         """Atomically stage and commit a console-owned streaming cart tree (`couchmix-chiaki`
         or `couchmix-cloud`) + `installed.json` and register it in `self.games` without creating
-        any local gameplay save directory."""
-        man = mf.Manifest(manifest_obj)
+        any local gameplay save directory. Persists `game.json` BEFORE committing the tree (#38)."""
+        man = mf.Manifest(manifest_obj, allow_internal_runtime=True)
+        created_new_record = False
         with self.sup.lock:
             if self.sup.running_game_id() == gid:
                 raise streaming.StreamingError("running", "quit the active streaming session first")
             os.makedirs(self.dir(gid), exist_ok=True)
             self.writer.dirty(self.root)
+            rec = self.games.get(gid)
+            if rec is None:
+                rec = self.new_record(ident, ident, gid)
+                rec["name"] = manifest_obj["name"]
+                rec["name_source"] = name_source
+                rec["source"] = source_rec
+                rec["no_local_saves"] = True
+                rec["online_only"] = True
+                self.games[gid] = rec
+                self.write(rec)
+                created_new_record = True
+        if created_new_record:
+            self.writer.flush(timeout=5.0)
 
         root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
         try:
@@ -4190,45 +4654,52 @@ class Library:
             }
             inst_new = self.installed_path(gid) + ".new"
             fetch.write_json_atomic(inst_new, installed_payload, sync=True)
-            root_dest = self.cart(gid)
             old_backup = None
-            if os.path.lexists(root_dest):
-                old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
-                os.rename(root_dest, old_backup)
-            os.rename(root_part, root_dest)
-            fsync_dir(self.dir(gid))
-            os.replace(inst_new, self.installed_path(gid))
+            with self.sup.lock:
+                rec = self.games.get(gid)
+                if rec is None:
+                    unlink(inst_new)
+                    shutil.rmtree(root_part, ignore_errors=True)
+                    raise streaming.StreamingError("no_such_game", "Streaming tile was removed before commit")
+                root_dest = self.cart(gid)
+                if os.path.lexists(root_dest):
+                    old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
+                    os.rename(root_dest, old_backup)
+                os.rename(root_part, root_dest)
+                os.replace(inst_new, self.installed_path(gid))
+                self.apply_validation(rec, val_res)
+                rec["name"] = manifest_obj["name"]
+                rec["name_source"] = name_source
+                if cover_file:
+                    rec["cover_file"] = cover_file
+                rec.update(
+                    state="installed",
+                    source=source_rec,
+                    no_local_saves=True,
+                    online_only=True,
+                    size=len(payload_bytes),
+                    sha256=sha,
+                    installed_at=now,
+                    error=None,
+                    unplayable=None,
+                    partial=None,
+                    byod_missing=[],
+                )
+                self.write(rec)
+                self.changed(gid)
             fsync_dir(self.dir(gid))
             if old_backup and os.path.lexists(old_backup):
                 shutil.rmtree(old_backup, ignore_errors=True)
         except BaseException:
             if os.path.lexists(root_part):
                 shutil.rmtree(root_part, ignore_errors=True)
+            if created_new_record:
+                with self.sup.lock:
+                    if self.games.get(gid, {}).get("state") == "not_installed":
+                        self.games.pop(gid, None)
+                        unlink(self.record_path(gid))
             raise
 
-        with self.sup.lock:
-            rec = self.games.get(gid)
-            if rec is None:
-                rec = self.new_record(ident, ident, gid)
-                self.games[gid] = rec
-            self.apply_validation(rec, val_res)
-            rec["name"] = manifest_obj["name"]
-            rec["name_source"] = name_source
-            if cover_file:
-                rec["cover_file"] = cover_file
-            rec.update(
-                state="installed",
-                source=source_rec,
-                size=len(payload_bytes),
-                sha256=sha,
-                installed_at=now,
-                error=None,
-                unplayable=None,
-                partial=None,
-                byod_missing=[],
-            )
-            self.write(rec)
-            self.changed(gid)
         return rec
 
     def cmd_streaming_status(self, msg):
@@ -4313,48 +4784,68 @@ class Library:
         threading.Thread(target=work, daemon=True, name="chiaki-pair").start()
         return None
 
-    def cmd_chiaki_unpair(self, msg):
+    def cmd_chiaki_unpair(self, msg, reply=None):
         host_id = msg.get("host_id")
         norm_hid = str(host_id).strip().lower() if isinstance(host_id, str) else ""
-        running_gid = self.sup.running_game_id()
-        if running_gid is not None and norm_hid:
-            for gid, rec in list(self.games.items()):
-                if gid != running_gid:
-                    continue
-                src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-                if src.get("kind") == "chiaki" and str(src.get("host_id") or "").strip().lower() == norm_hid:
-                    return {
-                        "ok": False,
-                        "error": "running",
-                        "detail": "Disconnect the active PlayStation stream before unpairing.",
-                    }
-        try:
-            removed = self.chiaki.remove_host(host_id)
-        except streaming.StreamingError as e:
-            return {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-        if not removed:
-            return {"ok": False, "error": "host_not_found", "detail": f"unknown PlayStation host: {host_id!r}"}
 
-        # Scrub revoked pairing descriptor from any pinned tile for this host while leaving tile removable.
-        for gid, rec in list(self.games.items()):
-            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-            if src.get("kind") == "chiaki" and str(src.get("host_id") or "").strip().lower() == norm_hid:
-                self.remove_tree(gid)
-                rec.update(
-                    state="not_installed",
-                    installed_at=None,
-                    error={
-                        "kind": "host_unpaired",
-                        "retryable": False,
-                        "detail": "PlayStation console was unpaired",
-                    },
-                )
-                self.write(rec)
-                self.changed(gid)
+        def work():
+            with self.sup.lock:
+                running_gid = self.sup.running_game_id()
+                if running_gid is not None and norm_hid:
+                    for gid, rec in list(self.games.items()):
+                        if gid != running_gid:
+                            continue
+                        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+                        if src.get("kind") == "chiaki" and str(src.get("host_id") or "").strip().lower() == norm_hid:
+                            res = {
+                                "ok": False,
+                                "error": "running",
+                                "detail": "Disconnect the active PlayStation stream before unpairing.",
+                            }
+                            if reply:
+                                reply(res)
+                            return res
+            try:
+                # Disk write/fsync off self.sup.lock (#94)
+                removed = self.chiaki.remove_host(host_id)
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+                if reply:
+                    reply(res)
+                return res
+            if not removed:
+                res = {"ok": False, "error": "host_not_found", "detail": f"unknown PlayStation host: {host_id!r}"}
+                if reply:
+                    reply(res)
+                return res
 
-        self.sup.events.write("chiaki_unpaired", host_id=host_id)
-        self.sup.broadcast({"event": "streaming_changed", "kind": "chiaki", "host_id": host_id})
-        return {"ok": True, "host_id": host_id, "removed": True}
+            with self.sup.lock:
+                for gid, rec in list(self.games.items()):
+                    src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+                    if src.get("kind") == "chiaki" and str(src.get("host_id") or "").strip().lower() == norm_hid:
+                        self.remove_tree(gid)
+                        rec.update(
+                            state="not_installed",
+                            installed_at=None,
+                            error={
+                                "kind": "host_unpaired",
+                                "retryable": False,
+                                "detail": "PlayStation console was unpaired",
+                            },
+                        )
+                        self.write(rec)
+                        self.changed(gid)
+                self.sup.events.write("chiaki_unpaired", host_id=host_id)
+                self.sup.broadcast({"event": "streaming_changed", "kind": "chiaki", "host_id": host_id})
+            res = {"ok": True, "host_id": host_id, "removed": True}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="chiaki-unpair").start()
+        return None
 
     def cmd_chiaki_wake(self, msg, reply=None):
         host_id = msg.get("host_id")
@@ -4407,7 +4898,7 @@ class Library:
                     "payload/stream.json",
                     payload_bytes,
                     tile["source"],
-                    payload_mode=0o600,
+                    payload_mode=0o644,
                     name_source="chiaki",
                 )
                 self.sup.events.write(
@@ -4473,20 +4964,25 @@ class Library:
                     })
                     res = {"ok": True, **st}
                 else:
-                    auth = self.cloud.start_auth(pid, provider)
-                    pub_auth = {
-                        "provider": auth["provider"],
-                        "profile": auth["profile"],
-                        "state": auth["state"],
-                        "verification_uri": auth["verification_uri"],
-                        "verification_uri_complete": auth["qr_url"],
-                        "qr_url": auth["qr_url"],
-                        "user_code": auth["user_code"],
-                        "expires_in": auth["expires_in"],
+                    prov = streaming._validate_provider(provider)
+                    pdir = self.cloud.profile_dir(pid, prov, create=True)
+                    st_all = self.cloud.status(pid)
+                    prov_st = st_all.get(prov) if isinstance(st_all, dict) else {}
+                    signed_in = bool(
+                        self.cloud.has_browser_session(pid, prov)
+                        or (isinstance(prov_st, dict) and prov_st.get("linked"))
+                    )
+                    pub = {
+                        "provider": prov,
+                        "profile": pid,
+                        "mode": "on_console_browser",
+                        "signed_in": signed_in,
+                        "linked": signed_in,
+                        "profile_dir": pdir,
+                        "message": "Sign in inside the browser on first launch.",
                     }
-                    self.sup.events.write("cloud_auth_started", profile=pid, provider=pub_auth["provider"])
-                    self.sup.broadcast({"event": "cloud_auth", **pub_auth})
-                    res = {"ok": True, "auth": pub_auth, **pub_auth}
+                    self.sup.events.write("cloud_auth_started", profile=pid, provider=prov, mode="on_console_browser")
+                    res = {"ok": True, **pub}
             except streaming.StreamingError as e:
                 res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
             except Exception as e:  # noqa: BLE001
@@ -4518,22 +5014,44 @@ class Library:
         })
         return {"ok": True, **res}
 
-    def cmd_cloud_sign_out(self, msg):
+    def cmd_cloud_sign_out(self, msg, reply=None):
         pid = msg.get("profile") or self.active
         if not self.profile(pid):
             return self.no_such_profile()
-        try:
-            res = self.cloud.sign_out(pid, msg.get("provider"))
-        except streaming.StreamingError as e:
-            return {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
-        self.sup.events.write("cloud_sign_out", profile=pid, provider=res["provider"])
-        self.sup.broadcast({
-            "event": "cloud_auth",
-            "state": "signed_out",
-            "profile": pid,
-            "provider": res["provider"],
-        })
-        return {"ok": True, **res}
+        provider = msg.get("provider")
+
+        def work():
+            try:
+                # Disk removal/fsync of browser profile dir & account file off self.sup.lock (#94)
+                res_out = self.cloud.sign_out(pid, provider)
+            except streaming.StreamingError as e:
+                res = {"ok": False, "error": e.code, "detail": streaming.redact(e.detail)}
+                if reply:
+                    reply(res)
+                return res
+            except Exception as e:  # noqa: BLE001
+                err_txt = streaming.redact(str(e))
+                res = {"ok": False, "error": "internal_error", "detail": err_txt}
+                if reply:
+                    reply(res)
+                return res
+            with self.sup.lock:
+                self.sup.events.write("cloud_sign_out", profile=pid, provider=res_out["provider"])
+                self.sup.broadcast({
+                    "event": "cloud_auth",
+                    "state": "signed_out",
+                    "profile": pid,
+                    "provider": res_out["provider"],
+                })
+            res = {"ok": True, **res_out}
+            if reply:
+                reply(res)
+            return res
+
+        if reply is None:
+            return work()
+        threading.Thread(target=work, daemon=True, name="cloud-sign-out").start()
+        return None
 
     def cmd_cloud_catalog(self, msg, reply=None):
         pid = msg.get("profile") or self.active
@@ -4608,6 +5126,7 @@ class Library:
                     "runtime": "couchmix-cloud",
                     "adapter": tile["adapter"],
                     "payload": "payload/cloud.json",
+                    "save": {"max_bytes": 0},
                     "players": players,
                     "net": {"endpoints": []},
                 }
@@ -4680,14 +5199,29 @@ class Library:
         sup_game = getattr(self.sup, "game", None)
         if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
             return {"ok": False, "error": "running", "detail": "quit the game first"}
+        if job is None:
+            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            if src.get("kind") in ("chiaki", "cloud", "moonlight") or src.get("stream_only"):
+                return {"ok": False, "error": "stream_only", "detail": "Streamed tiles do not require downloading."}
+            if src.get("kind") == "lan_drop":
+                return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
+            norm_url = str(rec.get("normalized_url") or "")
+            if not norm_url.startswith(("http://", "https://")):
+                return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be downloaded directly."}
         if self.dl:
             if self.dl.gid == gid:
                 return {"ok": True, "already": True}
             return {"ok": False, "error": "busy", "busy": self.dl.gid}
-        if not allow_update and (rec["state"] in ("installed", "needs_data") or self.installed_info(gid) is not None):
+        is_bridge = bool(isinstance(job, dict) and job.get("gog_bridge"))
+        if (
+            not allow_update
+            and not is_bridge
+            and (rec["state"] in ("installed", "needs_data") or self.installed_info(gid) is not None)
+        ):
             return {"ok": False, "error": "already_installed"}
         dl = Download(gid)
-        dl.is_update = bool(allow_update)
+        dl.is_update = bool(allow_update and not is_bridge)
+        dl.is_bridge = is_bridge
         dl.pending_source = pending_source
         dl.pending_meta = pending_meta
         self.dl = dl
@@ -4813,6 +5347,7 @@ class Library:
             except subprocess.TimeoutExpired:
                 pass
         self._pending_jobs.pop(gid, None)
+        self._bridge_jobs.pop(gid, None)
         self.dl = None
         self.write_pidfile()
         self.sup.events.write("download_dropped", id=gid)
@@ -4851,7 +5386,7 @@ class Library:
         dl.rate = msg.get("rate", dl.rate)
         dl.checked = msg.get("checked", dl.checked)
         dl.to_check = msg.get("to_check", dl.to_check)
-        if state in ("installed", "failed", "interrupted", "cancelled"):
+        if state in ("installed", "bridged_ready", "failed", "interrupted", "cancelled"):
             dl.final = msg
             return
         changed = state != dl.state
@@ -4859,7 +5394,91 @@ class Library:
         if changed or time.monotonic() - dl.last_event >= PROGRESS_EVERY:
             self.event(dl, state, progress=not changed)
 
+    def _finish_gog_bridge(self, dl, bctx, archive_path):
+        """Extract & atomically swap a managed GOG->PortMaster bridge archive off self.sup.lock."""
+        gid = dl.gid
+        try:
+            res = self._bridge_gog_to_portmaster(gid, bctx["product_id"], bctx["recipe"], archive_path)
+        except Exception as e:  # noqa: BLE001
+            res = {"ok": False, "error": "internal_error", "detail": gog.redact(str(e))}
+        finally:
+            unlink(archive_path)
+            unlink(self.sidecar(gid))
+            self.writer.dirty(self.downloads)
+
+        with self.sup.lock:
+            if self.dl is dl:
+                self.dl = None
+                self.write_pidfile()
+            rec = self.games.get(gid)
+            if rec is None:
+                return
+            if res.get("ok"):
+                final_state = res.get("state") or rec.get("state") or "installed"
+                dl.state = final_state
+                self.event(dl, final_state, None)
+            else:
+                err_obj = {
+                    "kind": res.get("error") or "bridge_failed",
+                    "retryable": False,
+                    "detail": res.get("detail") or "GOG bridge extraction failed",
+                }
+                rec.update(state=bctx["prev_state"], error=err_obj)
+                self.write(rec)
+                dl.state = "failed"
+                self.event(dl, "failed", err_obj)
+                self.changed(gid)
+
     def on_exit(self, dl, rc):
+        bctx = self._bridge_jobs.pop(dl.gid, None)
+        if bctx is not None:
+            self._pending_jobs.pop(dl.gid, None)
+            rec = self.games.get(dl.gid)
+            if dl.unit:
+                subprocess.run(["systemctl", "--user", "reset-failed", dl.unit + ".scope"], capture_output=True)
+            msg = dl.final
+            if msg is None:
+                if dl.cancelled:
+                    msg = {"state": "cancelled"}
+                else:
+                    msg = {"state": "interrupted", "error": {
+                        "kind": "interrupted", "retryable": True,
+                        "detail": f"the download stopped unexpectedly (exit {rc})"}}
+            state = msg["state"]
+            err = msg.get("error")
+            self.sup.events.write("download_end", id=dl.gid, rc=rc, state=state, error=err,
+                                  took=time.monotonic() - dl.started)
+            if dl.dropped or rec is None:
+                if self.dl is dl:
+                    self.dl = None
+                    self.write_pidfile()
+                unlink(self.part(dl.gid))
+                unlink(self.sidecar(dl.gid))
+                return
+            if state == "bridged_ready":
+                archive_path = msg.get("archive_path") or self.part(dl.gid)
+                # Keep self.dl active while extracting/swapping off-lock so callers waiting on dl finish cleanly.
+                threading.Thread(
+                    target=self._finish_gog_bridge,
+                    args=(dl, bctx, archive_path),
+                    daemon=True,
+                    name=f"gog-bridge-{dl.gid[:8]}",
+                ).start()
+                return
+            if self.dl is dl:
+                self.dl = None
+                self.write_pidfile()
+            dl.state = state
+            rec.update(
+                state=bctx["prev_state"],
+                error=err if state != "cancelled" else None,
+                partial=self.partial(dl.gid),
+            )
+            self.write(rec)
+            self.event(dl, state, err)
+            self.changed(dl.gid)
+            return
+
         if self.dl is dl:
             self.dl = None
             self.write_pidfile()
@@ -5121,22 +5740,25 @@ class Library:
         return had
 
     def clear_half_install(self, gid):
-        """A root.part, installed.json.new, stale .root-old-*, or a root without
-        its installed.json: a worker that died part way. Restores .root-old-* if
-        an interrupted update moved root aside before swapping the new one in, or
-        completes installed.json.new if the new root had already been swapped."""
+        """A root.part / root.part-*, payload.part-*, installed.json.new, stale .root-old-*,
+        or a root without its installed.json: a worker that died part way. Restores .root-old-*
+        or payload.old-* if an interrupted swap moved live data aside before renaming the new one
+        in, or completes installed.json.new if the new root had already been swapped."""
         cleared = False
         gdir = self.dir(gid)
         inst_new = self.installed_path(gid) + ".new"
         backups = []
+        root_parts = []
         try:
             for name in sorted(os.listdir(gdir)):
                 if name.startswith(".root-old-"):
                     backups.append(os.path.join(gdir, name))
+                elif name == "root.part" or name.startswith("root.part-"):
+                    root_parts.append(os.path.join(gdir, name))
         except OSError:
             pass
         if (backups and os.path.isfile(inst_new) and os.path.lexists(self.cart(gid))
-                and not os.path.lexists(self.root_part(gid))):
+                and not root_parts):
             # Crash or failed commit right between renaming root_part->root and
             # replacing installed.json: complete the receipt swap, and if that
             # fails preserve BOTH inst_new and backups for the next retry.
@@ -5148,7 +5770,8 @@ class Library:
                 return cleared
         if unlink(inst_new):
             cleared = True
-        cleared = self.trash(self.root_part(gid)) or cleared
+        for rp in root_parts:
+            cleared = self.trash(rp) or cleared
         if backups and not os.path.lexists(self.cart(gid)) and os.path.isfile(self.installed_path(gid)):
             # Crash happened after moving old root to .root-old-* and before renaming root.part in.
             newest = backups[-1]
@@ -5165,6 +5788,32 @@ class Library:
         if os.path.lexists(self.cart(gid)) and self.installed_info(gid) is None:
             unlink(self.installed_path(gid))
             cleared = self.trash(self.cart(gid)) or cleared
+        # Clean orphaned atomic payload swap staging dirs (payload.part-*, payload.old-*) inside root/
+        cart_dir = self.cart(gid)
+        if os.path.isdir(cart_dir) and not os.path.islink(cart_dir):
+            payload_dir = os.path.join(cart_dir, "payload")
+            payload_olds = []
+            payload_parts = []
+            try:
+                for pname in sorted(os.listdir(cart_dir)):
+                    if pname.startswith("payload.old-"):
+                        payload_olds.append(os.path.join(cart_dir, pname))
+                    elif pname.startswith("payload.part-"):
+                        payload_parts.append(os.path.join(cart_dir, pname))
+            except OSError:
+                pass
+            if payload_olds and not os.path.lexists(payload_dir):
+                try:
+                    os.rename(payload_olds[-1], payload_dir)
+                    payload_olds.pop()
+                    self.writer.dirty(cart_dir)
+                    cleared = True
+                except OSError:
+                    pass
+            for pp in payload_parts + payload_olds:
+                shutil.rmtree(pp, ignore_errors=True)
+                self.writer.dirty(cart_dir)
+                cleared = True
         return cleared
 
     def check_installed(self, gid):
@@ -5278,6 +5927,10 @@ class Library:
                 if f.startswith(("game.json.tmp", "installed.json.tmp", "cart.wasc.tmp")):
                     unlink(os.path.join(path, f))
                     notes.append(("temp_removed", f"{name}/{f}"))
+                elif f == "root.part" or f.startswith("root.part-"):
+                    shutil.rmtree(os.path.join(path, f), ignore_errors=True)
+                    self.writer.dirty(path)
+                    notes.append(("half_install_removed", f"{name}/{f}"))
                 elif f == "cart.wasc":
                     # A wasm cart, which this console no longer plays: its
                     # record becomes not installed (reconcile_one), and
@@ -5429,10 +6082,11 @@ class Library:
             if rec["state"] in ("installed", "needs_data") and same:
                 # Installed for a format or runtime this console no longer
                 # has: refused now, so its page says why before anyone
-                # presses Play. Console-owned Moonlight & streaming tiles are allowed.
-                refusal = None if is_moonlight else validate.runtime_refusal(
+                # presses Play. Console-owned internal runtimes (Moonlight,
+                # PortMaster, Chiaki, Cloud) require matching source.kind.
+                refusal = validate.runtime_refusal(
                     (rec.get("validation") or {}).get("manifest"),
-                    allow_streaming=(rec_src.get("kind") in ("chiaki", "cloud")),
+                    source_kind=rec_src.get("kind") or "url",
                 )
                 if refusal is None:
                     byod = self._check_portmaster_byod(gid, rec)
@@ -5455,9 +6109,9 @@ class Library:
                 # adopted below, and the runner judges it on Play.
                 if u.get("reason") not in RUNTIME_REASONS:
                     return
-                refusal = None if is_moonlight else validate.runtime_refusal(
+                refusal = validate.runtime_refusal(
                     inst["validation"].get("manifest"),
-                    allow_streaming=(rec_src.get("kind") in ("chiaki", "cloud")),
+                    source_kind=rec_src.get("kind") or "url",
                 )
                 if refusal:
                     if (u["reason"], u.get("detail")) != refusal:
@@ -5471,9 +6125,9 @@ class Library:
             res = inst["validation"]
             inst_src = inst.get("source") if isinstance(inst.get("source"), dict) else None
             eff_src = inst_src if (not same and inst_src and inst_src.get("kind") in NON_URL_SOURCE_KINDS) else rec_src
-            refusal = None if is_moonlight else validate.runtime_refusal(
+            refusal = validate.runtime_refusal(
                 res.get("manifest"),
-                allow_streaming=(eff_src.get("kind") in ("chiaki", "cloud")),
+                source_kind=eff_src.get("kind") or "url",
             )
             if refusal:
                 self.remove_tree(gid)

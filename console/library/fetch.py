@@ -79,7 +79,9 @@ import io
 import ipaddress
 import json
 import os
+import posixpath
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -129,7 +131,7 @@ SYNC_EVERY = 4 * MiB
 BLOCK = 4096  # the card's block: what an unpacked file takes at least
 fdatasync = getattr(os, "fdatasync", os.fsync)  # macOS has no fdatasync
 
-EXIT = {"installed": 0, "failed": 1, "interrupted": 2, "cancelled": 3}
+EXIT = {"installed": 0, "bridged_ready": 0, "failed": 1, "interrupted": 2, "cancelled": 3}
 
 # Whether pressing Retry might help. The launcher offers Retry for every
 # error; this decides the wording.
@@ -588,7 +590,10 @@ class Fetch:
         self.source_kind = str(self.source.get("kind") or "url")
         self.is_itch = self.source_kind == "itch"
         self.is_catalog_job = self.source_kind in _CATALOG_SOURCE_KINDS
-        self.is_wrapped_job = self.is_itch or self.is_catalog_job or bool(self.job.get("wrap"))
+        self.is_gog_bridge = bool(self.job.get("gog_bridge"))
+        self.is_wrapped_job = (not self.is_gog_bridge) and (
+            self.is_itch or self.is_catalog_job or bool(self.job.get("wrap"))
+        )
         self.allow_web = bool(self.job.get("allow_web", False))
         self.update = bool(self.job.get("update", False))
         self.host = urllib.parse.urlsplit(self.url).hostname or "?"
@@ -918,8 +923,9 @@ class Fetch:
                        size=self.total)
         self.check_space((self.total - have) if self.total is not None else None)
 
-        if (code == 200 and not self.prechecked and not self.is_wrapped_job and self.total is not None
-                and self.total >= self.a.precheck_from and (self.etag or self.last_modified)
+        if (code == 200 and not self.prechecked and not self.is_wrapped_job and not self.is_gog_bridge
+                and self.total is not None and self.total >= self.a.precheck_from
+                and (self.etag or self.last_modified)
                 and "bytes" in (h.get("Accept-Ranges") or "").lower()):
             # A big cart: checked from the server before its body comes,
             # then asked for again (this answer's body is left unread).
@@ -1000,8 +1006,8 @@ class Fetch:
         return self.verify(hasher.hexdigest() if hasher else None)
 
     def sniff(self, head, ctype):
-        if self.is_wrapped_job:
-            # Non-.cmx uploads (raw ROMs, .tic, .swf, .pck, PortMaster zips) don't always
+        if self.is_wrapped_job or self.is_gog_bridge:
+            # Non-.cmx uploads (raw ROMs, .tic, .swf, .pck, PortMaster zips, GOG installers) don't always
             # start with PK\x03\x04; still reject HTML error pages immediately.
             if "html" in ctype or head.lstrip()[:1] == b"<":
                 raise Fail("not_a_cart", "this address is a web page, not a game upload", hint="web_page")
@@ -1153,6 +1159,12 @@ class Fetch:
         """Locally wrap an itch.io / catalog ROM, .tic, .love, .swf, .pck,
         Godot desktop zip, HTML5 zip, or PortMaster zip into library/<id>/root.part/
         with a console-generated manifest.json."""
+        span = max(1, to_check - base)
+
+        def wrapping(done, total):
+            step = (done * span // total) if total else span
+            self.check_progress(min(to_check, base + step), to_check)
+
         res = wrap_local_payload(
             self.part,
             self.root_part,
@@ -1165,8 +1177,9 @@ class Fetch:
             allow_web=self.allow_web,
             scratch_dir=self.a.downloads,
             scratch_id=self.a.id,
+            progress=wrapping,
         )
-        # Keep source adapter aligned with auto-detected Godot version (godot-3 vs godot-4)
+        # Keep source adapter aligned with auto-detected Godot version
         detected_adapter = (res.get("meta") or {}).get("adapter")
         if detected_adapter and self.source.get("adapter") != detected_adapter:
             self.source["adapter"] = detected_adapter
@@ -1192,12 +1205,28 @@ class Fetch:
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
+        if self.is_gog_bridge:
+            from runner import manifest as mf
+            max_cap = mf.max_payload_bytes("couchmix-portmaster", "portmaster")
+            if size <= 0:
+                raise Fail("invalid_cart", "the downloaded GOG bridge archive is empty", reason="bad_exec")
+            if size > max_cap:
+                raise Fail(
+                    "too_large",
+                    f"the GOG archive is {validate.mib(size)}; the limit is {validate.mib(max_cap)}",
+                )
+            self.check_progress(to_check, to_check, force=True)
+            finish("bridged_ready", archive_path=self.part, size=self.got, sha256=sha, etag=self.etag,
+                   last_modified=self.last_modified, final_url=self._safe_url(self.final_url),
+                   redirects=self._safe_hops(), insecure=self.insecure())
+            return 0
+
         is_direct_cmx = (
             self.source.get("adapter") in ("couchmix-1", "cmx")
             and str(self.source.get("filename") or "").lower().endswith(".cmx")
         )
         if self.is_wrapped_job and not is_direct_cmx:
-            res = self._wrap_payload(size, sha, hashed + size, to_check)
+            res = self._wrap_payload(size, sha, hashed, to_check)
             extra = {}
             if "byod_missing" in res:
                 extra["byod_missing"] = res["byod_missing"]
@@ -1321,7 +1350,139 @@ def _resolve_chd_adapter(fname, wanted_adapter):
     return "libretro-ps1"
 
 
-def _extract_zip_tree_safe(z, zfiles, real_files, payload_dir, strip_prefix="", *, allow_exec=False):
+def _copy_file_with_progress(src_f, dst_f, *, total=0, done_base=0, progress=None):
+    """Stream src_f -> dst_f in MiB chunks while invoking progress(done, total)."""
+    copied = 0
+    while True:
+        chunk = src_f.read(MiB)
+        if not chunk:
+            break
+        dst_f.write(chunk)
+        copied += len(chunk)
+        if progress:
+            progress(done_base + copied, total)
+    return copied
+
+
+def _move_or_copy_file(src_path, dst_path, *, move_src=False, total=0, progress=None):
+    """Move src_path to dst_path atomically when move_src=True (EXDEV fallback to copy)."""
+    if move_src:
+        try:
+            os.replace(src_path, dst_path)
+            os.chmod(dst_path, 0o644)
+            validate._fsync_path(dst_path)
+            if progress:
+                progress(total, total)
+            return
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+    with open(src_path, "rb") as src_f, open(dst_path, "wb") as dst_f:
+        _copy_file_with_progress(src_f, dst_f, total=total, progress=progress)
+        dst_f.flush()
+        os.fsync(dst_f.fileno())
+    os.chmod(dst_path, 0o644)
+    if move_src:
+        unlink(src_path)
+
+
+_CUE_FILE_REF_RE = re.compile(r'(?im)^\s*FILE\s+(?:"([^"]+)"|(\S+))')
+
+
+def _validate_disc_sheet_references(payload_dir, sheet_rel, _seen=None):
+    """Validate that every track/disc referenced by a .cue, .gdi, or .m3u sheet
+    exists as a regular non-symlink file inside payload_dir (no path traversal)."""
+    from runner import manifest as mf
+
+    seen = set() if _seen is None else _seen
+    norm_sheet = posixpath.normpath(sheet_rel.replace("\\", "/"))
+    if norm_sheet in seen:
+        return
+    seen.add(norm_sheet)
+
+    payload_real = os.path.realpath(payload_dir)
+    sheet_abs = os.path.abspath(os.path.join(payload_real, *norm_sheet.split("/")))
+    if os.path.commonpath([payload_real, sheet_abs]) != payload_real or os.path.islink(sheet_abs) or not os.path.isfile(sheet_abs):
+        raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} is missing or invalid", reason="bad_exec")
+
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(sheet_abs, flags)
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(256 * 1024)
+    except OSError as e:
+        raise Fail("invalid_cart", f"cannot read disc sheet {sheet_rel!r}: {e.strerror}", reason="bad_exec") from None
+    text = raw.decode("utf-8", errors="replace")
+    sheet_dir = posixpath.dirname(norm_sheet)
+    low = norm_sheet.lower()
+    refs = []
+
+    if low.endswith(".cue"):
+        for m in _CUE_FILE_REF_RE.finditer(text):
+            ref = (m.group(1) or m.group(2) or "").strip()
+            if ref:
+                refs.append(ref)
+        if not refs:
+            raise Fail("invalid_cart", f".cue sheet {sheet_rel!r} has no FILE entries", reason="bad_exec")
+    elif low.endswith(".gdi"):
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if len(lines) < 2:
+            raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} has no track entries", reason="bad_exec")
+        try:
+            track_count = int(lines[0])
+        except ValueError:
+            raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} has invalid track count header", reason="bad_exec") from None
+        if track_count <= 0:
+            raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} declares zero tracks", reason="bad_exec")
+        for ln in lines[1:]:
+            try:
+                toks = shlex.split(ln)
+            except ValueError:
+                toks = ln.split()
+            if len(toks) < 6:
+                raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} has malformed track line", reason="bad_exec")
+            refs.append(toks[4])
+        if not refs:
+            raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} has no track entries", reason="bad_exec")
+    elif low.endswith(".m3u"):
+        for ln in text.splitlines():
+            s = ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            refs.append(s)
+        if not refs:
+            raise Fail("invalid_cart", f".m3u playlist {sheet_rel!r} has no disc entries", reason="bad_exec")
+
+    for ref in refs:
+        if "\0" in ref or ref.startswith(("/", "\\")) or (len(ref) >= 2 and ref[1] == ":"):
+            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} has unsafe track reference {ref!r}", reason="bad_exec")
+        ref_posix = ref.replace("\\", "/")
+        if any(part == ".." for part in ref_posix.split("/")):
+            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} track reference {ref!r} escapes payload", reason="bad_exec")
+        cand_rel = posixpath.normpath(posixpath.join(sheet_dir, ref_posix) if sheet_dir else ref_posix)
+        if not mf.path_inside(cand_rel):
+            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} track reference {ref!r} escapes payload", reason="bad_exec")
+        cand_abs = os.path.abspath(os.path.join(payload_real, *cand_rel.split("/")))
+        if os.path.commonpath([payload_real, os.path.realpath(cand_abs)]) != payload_real:
+            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} track reference {ref!r} escapes payload", reason="bad_exec")
+        if os.path.islink(cand_abs) or not os.path.isfile(cand_abs):
+            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} references missing track {ref!r}", reason="bad_exec")
+        if low.endswith(".m3u") and cand_rel.lower().endswith((".cue", ".gdi", ".m3u")):
+            _validate_disc_sheet_references(payload_dir, cand_rel, _seen=seen)
+
+
+def _extract_zip_tree_safe(
+    z,
+    zfiles,
+    real_files,
+    payload_dir,
+    strip_prefix="",
+    *,
+    allow_exec=False,
+    progress=None,
+    done_base=0,
+    total_bytes=None,
+):
     """Safely extract validated ZIP members into payload_dir with O_NOFOLLOW and fsync."""
     from runner import manifest as mf
 
@@ -1329,6 +1490,7 @@ def _extract_zip_tree_safe(z, zfiles, real_files, payload_dir, strip_prefix="", 
     extracted_rels = []
     created_dirs = set()
     written = 0
+    report_total = total_bytes if total_bytes is not None else max(1, sum(zfiles[p].file_size for p in real_files))
     for p in sorted(real_files):
         rel = p[len(strip_prefix):] if strip_prefix and p.startswith(strip_prefix) else p
         if not mf.path_inside(rel):
@@ -1344,7 +1506,13 @@ def _extract_zip_tree_safe(z, zfiles, real_files, payload_dir, strip_prefix="", 
             flags |= os.O_NOFOLLOW
         fd = os.open(dst, flags, 0o600)
         with os.fdopen(fd, "wb") as wf, z.open(info) as rf:
-            shutil.copyfileobj(rf, wf, MiB)
+            _copy_file_with_progress(
+                rf,
+                wf,
+                total=report_total,
+                done_base=done_base + written,
+                progress=progress,
+            )
             wf.flush()
             os.fsync(wf.fileno())
         mode = 0o755 if (allow_exec and (rel.lower().endswith(".sh") or ((info.external_attr >> 16) & 0o111))) else 0o644
@@ -1369,6 +1537,8 @@ def wrap_local_payload(
     allow_web=False,
     scratch_dir=None,
     scratch_id="local",
+    progress=None,
+    move_src=False,
 ):
     """Safely wrap a local ROM, disc image, .tic, .love, .swf, .pck, Godot
     desktop .zip, HTML5 .zip, Arcade .zip, ScummVM/DOSBox package, GOG recipe,
@@ -1394,6 +1564,8 @@ def wrap_local_payload(
     wanted_adapter = source.get("adapter")
     wanted_runtime = source.get("runtime")
     godot_extract = bool(source.get("godot_extract"))
+    version_info = source.get("version") if isinstance(source.get("version"), dict) else {}
+    wanted_member = version_info.get("member") if isinstance(version_info.get("member"), str) else None
     t0 = time.monotonic()
     dest_parent = os.path.dirname(os.path.abspath(dest_root_part))
 
@@ -1442,7 +1614,6 @@ def wrap_local_payload(
         "tic80": (".tic", "couchmix-tic80"),
         "love": (".love", "couchmix-love"),
         "ruffle-swf": (".swf", "couchmix-ruffle"),
-        "godot-3": (".pck", "couchmix-godot"),
         "godot-4": (".pck", "couchmix-godot"),
     }
 
@@ -1485,7 +1656,11 @@ def wrap_local_payload(
         return obj
 
     def write_manifest_and_sync(manifest_obj, file_count, unpacked_bytes, byod_missing=None):
-        man = mf.Manifest(manifest_obj)
+        allow_internal = (
+            manifest_obj.get("runtime") == "couchmix-portmaster"
+            and source.get("kind") == "portmaster"
+        )
+        man = mf.Manifest(manifest_obj, allow_internal_runtime=allow_internal)
         mpath = os.path.join(dest_root_part, "manifest.json")
         with open(mpath, "w", encoding="utf-8") as f:
             json.dump(manifest_obj, f, indent=1, sort_keys=True)
@@ -1590,6 +1765,8 @@ def wrap_local_payload(
                     validate._fsync_path(full_f)
                     file_count += 1
                     unpacked_bytes += st.st_size
+                    if progress:
+                        progress(unpacked_bytes, max(unpacked_bytes, size))
             for d in sorted(dirs_to_sync, reverse=True):
                 validate._fsync_path(d)
             if unpacked_bytes > max_cap:
@@ -1616,16 +1793,21 @@ def wrap_local_payload(
                 direct_match = (_ext, _rt, wanted_adapter)
         if direct_match is not None:
             ext, runtime, adapter = direct_match
+            if ext in (".cue", ".gdi", ".m3u"):
+                raise Fail(
+                    "invalid_cart",
+                    f"bare {ext} disc sheet requires its track files packaged together in a .zip archive",
+                    reason="bad_exec",
+                )
             if ext == ".chd":
                 adapter = _resolve_chd_adapter(fname, wanted_adapter)
             if ext == ".md":
                 if low.endswith(".md") and _MD_DOC_NAME_RE.search(low):
                     raise Fail("invalid_cart", "Markdown documentation file is not a Sega Genesis ROM", reason="bad_exec")
-                if not low.endswith(".md"):
-                    with open(src_path, "rb") as f:
-                        head = f.read(0x120)
-                    if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
-                        raise Fail("invalid_cart", "not a valid Sega Genesis ROM", reason="bad_exec")
+                with open(src_path, "rb") as f:
+                    head = f.read(0x120)
+                if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
+                    raise Fail("invalid_cart", "not a valid Sega Genesis ROM", reason="bad_exec")
             if ext == ".nes" and not low.endswith(".nes"):
                 with open(src_path, "rb") as f:
                     head = f.read(4)
@@ -1651,7 +1833,7 @@ def wrap_local_payload(
                 if detected_adapter is None:
                     raise Fail(
                         "invalid_cart",
-                        "unsupported or invalid Godot .pck file (only Godot 3 and 4 are supported)",
+                        "unsupported or invalid Godot .pck file (only Godot 4 is supported)",
                         reason="runtime_unsupported",
                     )
                 adapter = detected_adapter
@@ -1675,11 +1857,7 @@ def wrap_local_payload(
             payload_dir = os.path.join(dest_root_part, "payload")
             os.makedirs(payload_dir, mode=0o755, exist_ok=True)
             dst = os.path.join(payload_dir, safe_name)
-            with open(src_path, "rb") as src_f, open(dst, "wb") as dst_f:
-                shutil.copyfileobj(src_f, dst_f, MiB)
-                dst_f.flush()
-                os.fsync(dst_f.fileno())
-            os.chmod(dst, 0o644)
+            _move_or_copy_file(src_path, dst, move_src=move_src, total=size, progress=progress)
             manifest_obj = build_manifest(runtime, adapter, payload_rel, keymap=game_meta.get("keymap"))
             return write_manifest_and_sync(manifest_obj, 1, size)
 
@@ -1707,15 +1885,236 @@ def wrap_local_payload(
             raise Fail("invalid_cart", r.detail, reason=r.reason) from None
         try:
             zfiles, _ = validate._check_tree(z.infolist())
-            validate._inflate_all(z)
+            total_work = max(1, unpacked_total * 2)
+
+            def _inflate_prog(done, _tot):
+                if progress:
+                    progress(min(unpacked_total, done), total_work)
+
+            validate._inflate_all(z, progress=_inflate_prog if progress else None)
 
             real_files = [
                 p for p in zfiles
                 if not p.lower().startswith("__macosx/") and os.path.basename(p) != ".DS_Store"
             ]
 
-            # 2a. PortMaster zip archive
+            def _extract_scummvm():
+                max_cap = mf.max_payload_bytes("couchmix-libretro", "libretro-scummvm")
+                if not real_files:
+                    raise Fail("invalid_cart", "ScummVM archive is empty", reason="bad_tree")
+                if unpacked_total > max_cap:
+                    raise Fail("too_large", f"ScummVM archive unpacks to {validate.mib(unpacked_total)}; the limit is {validate.mib(max_cap)}")
+                check_dest_space(unpacked_total + len(real_files) * BLOCK)
+
+                strip_prefix = ""
+                top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
+                if len(top_dirs) == 1 and all("/" in p for p in real_files):
+                    strip_prefix = next(iter(top_dirs)) + "/"
+
+                payload_dir = os.path.join(dest_root_part, "payload")
+                extracted_rels, written = _extract_zip_tree_safe(
+                    z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
+                    progress=progress, done_base=unpacked_total, total_bytes=total_work,
+                )
+                scumm_rels = [r for r in extracted_rels if r.lower().endswith(".scummvm")]
+                if scumm_rels:
+                    scumm_rels.sort(key=lambda r: (r.count("/"), r.casefold()))
+                    entry_rel = scumm_rels[0]
+                elif source.get("scummvm_id"):
+                    sid = str(source["scummvm_id"]).strip()
+                    if not re.fullmatch(r"[A-Za-z0-9:_-]{1,64}", sid):
+                        raise Fail("invalid_cart", f"invalid scummvm_id {sid!r}", reason="bad_exec")
+                    marker = _safe_payload_name(source.get("slug") or fname, "game") + ".scummvm"
+                    mpath = os.path.join(payload_dir, marker)
+                    with open(mpath, "w", encoding="utf-8") as mf_f:
+                        mf_f.write(f"{sid}\n")
+                        mf_f.flush()
+                        os.fsync(mf_f.fileno())
+                    os.chmod(mpath, 0o644)
+                    extracted_rels.append(marker)
+                    written += len(sid) + 1
+                    entry_rel = marker
+                else:
+                    raise Fail("invalid_cart", "ScummVM archive has no .scummvm entry file", reason="bad_exec")
+
+                manifest_obj = build_manifest("couchmix-libretro", "libretro-scummvm", f"payload/{entry_rel}")
+                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
+
+            def _extract_dosbox(dosz_entries):
+                max_cap = mf.max_payload_bytes("couchmix-libretro", "libretro-dosbox")
+                if not real_files:
+                    raise Fail("invalid_cart", "DOSBox archive is empty", reason="bad_tree")
+                if len(dosz_entries) == 1 and len(real_files) == 1:
+                    p = dosz_entries[0]
+                    info = zfiles[p]
+                    if info.file_size <= 0 or info.file_size > max_cap:
+                        raise Fail("file_too_large", f"{p!r} exceeds the libretro-dosbox size cap")
+                    check_dest_space(info.file_size)
+                    safe_name = _safe_payload_name(p, "game.dosz")
+                    if not safe_name.lower().endswith(".dosz"):
+                        safe_name += ".dosz"
+                    payload_dir = os.path.join(dest_root_part, "payload")
+                    os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+                    dst = os.path.join(payload_dir, safe_name)
+                    with z.open(info) as rf, open(dst, "wb") as wf:
+                        _copy_file_with_progress(rf, wf, total=total_work, done_base=unpacked_total, progress=progress)
+                        wf.flush()
+                        os.fsync(wf.fileno())
+                    os.chmod(dst, 0o644)
+                    try:
+                        _validate_dosz_archive_file(dst, caps, max_cap)
+                    except Exception:
+                        unlink(dst)
+                        raise
+                    manifest_obj = build_manifest("couchmix-libretro", "libretro-dosbox", f"payload/{safe_name}")
+                    return write_manifest_and_sync(manifest_obj, 1, info.file_size)
+
+                if size <= 0 or size > max_cap or unpacked_total > max_cap:
+                    raise Fail("too_large", f"DOSBox archive exceeds the {validate.mib(max_cap)} limit")
+                check_dest_space(size)
+                safe_name = _safe_payload_name(fname, "game.zip")
+                if not safe_name.lower().endswith((".zip", ".dosz")):
+                    safe_name += ".zip"
+                payload_dir = os.path.join(dest_root_part, "payload")
+                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+                dst = os.path.join(payload_dir, safe_name)
+                _move_or_copy_file(src_path, dst, move_src=move_src, total=total_work, progress=progress)
+                manifest_obj = build_manifest("couchmix-libretro", "libretro-dosbox", f"payload/{safe_name}")
+                return write_manifest_and_sync(manifest_obj, 1, size)
+
+            def _extract_disc(disc_sheets):
+                has_gdi = any(p.lower().endswith(".gdi") for p in disc_sheets)
+                disc_adapter = (
+                    wanted_adapter
+                    if wanted_adapter in ("libretro-ps1", "libretro-dreamcast")
+                    else ("libretro-dreamcast" if has_gdi else "libretro-ps1")
+                )
+                max_cap = mf.max_payload_bytes("couchmix-libretro", disc_adapter)
+                if unpacked_total > max_cap:
+                    raise Fail("too_large", f"disc archive unpacks to {validate.mib(unpacked_total)}; the limit is {validate.mib(max_cap)}")
+                check_dest_space(unpacked_total + len(real_files) * BLOCK)
+
+                strip_prefix = ""
+                top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
+                if len(top_dirs) == 1 and all("/" in p for p in real_files):
+                    strip_prefix = next(iter(top_dirs)) + "/"
+
+                payload_dir = os.path.join(dest_root_part, "payload")
+                extracted_rels, written = _extract_zip_tree_safe(
+                    z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
+                    progress=progress, done_base=unpacked_total, total_bytes=total_work,
+                )
+                target_exts = (".gdi",) if disc_adapter == "libretro-dreamcast" else (".m3u", ".cue")
+                sheets = [r for r in extracted_rels if r.lower().endswith(target_exts)]
+                if not sheets:
+                    raise Fail("invalid_cart", f"disc archive has no {'/'.join(target_exts)} entry", reason="bad_exec")
+                sheets.sort(key=lambda r: (0 if r.lower().endswith(".m3u") else 1, r.count("/"), r.casefold()))
+                _validate_disc_sheet_references(payload_dir, sheets[0])
+                manifest_obj = build_manifest("couchmix-libretro", disc_adapter, f"payload/{sheets[0]}")
+                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
+
+            def _extract_godot_pck(pck_entries):
+                if not pck_entries:
+                    raise Fail("invalid_cart", "no Godot .pck file found in archive", reason="bad_exec")
+                p, info = max(pck_entries, key=lambda x: x[1].file_size)
+                max_cap = mf.max_payload_bytes("couchmix-godot", None)
+                if info.file_size <= 0 or info.file_size > max_cap:
+                    raise Fail("file_too_large", f"{p!r} exceeds the couchmix-godot size cap")
+                with z.open(info) as rf:
+                    head = rf.read(32)
+                detected_adapter, _ver = mf.detect_godot_pck_version(head)
+                if detected_adapter is None:
+                    raise Fail(
+                        "invalid_cart",
+                        "unsupported or invalid Godot .pck header (only Godot 4 is supported)",
+                        reason="runtime_unsupported",
+                    )
+                check_dest_space(info.file_size)
+                safe_name = _safe_payload_name(p, "game.pck")
+                if not safe_name.lower().endswith(".pck"):
+                    safe_name += ".pck"
+                payload_dir = os.path.join(dest_root_part, "payload")
+                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+                dst = os.path.join(payload_dir, safe_name)
+                with z.open(info) as rf, open(dst, "wb") as wf:
+                    _copy_file_with_progress(rf, wf, total=total_work, done_base=unpacked_total, progress=progress)
+                    wf.flush()
+                    os.fsync(wf.fileno())
+                os.chmod(dst, 0o644)
+                manifest_obj = build_manifest("couchmix-godot", detected_adapter, f"payload/{safe_name}")
+                return write_manifest_and_sync(manifest_obj, 1, info.file_size)
+
+            def _extract_single_member(p, info, ext, runtime, adapter):
+                max_cap = mf.max_payload_bytes(runtime, adapter)
+                if info.file_size <= 0 or info.file_size > max_cap:
+                    raise Fail("file_too_large", f"{p!r} exceeds the {adapter or runtime} size cap")
+                if ext == ".swf":
+                    with z.open(info) as rf:
+                        head = rf.read(16)
+                    if len(head) < 8 or head[:3] not in _SWF_MAGICS:
+                        raise Fail("invalid_cart", "not a valid Flash .swf file", reason="bad_exec")
+                elif ext == ".pck":
+                    with z.open(info) as rf:
+                        head = rf.read(32)
+                    detected_adapter, _ver = mf.detect_godot_pck_version(head)
+                    if detected_adapter is None:
+                        raise Fail(
+                            "invalid_cart",
+                            "unsupported or invalid Godot .pck header (only Godot 4 is supported)",
+                            reason="runtime_unsupported",
+                        )
+                    adapter = detected_adapter
+                    max_cap = mf.max_payload_bytes(runtime, adapter)
+                check_dest_space(info.file_size)
+                safe_name = _safe_payload_name(p, "game" + ext)
+                if not safe_name.lower().endswith(ext):
+                    safe_name += ext
+                payload_dir = os.path.join(dest_root_part, "payload")
+                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
+                dst = os.path.join(payload_dir, safe_name)
+                with z.open(info) as rf, open(dst, "wb") as wf:
+                    _copy_file_with_progress(rf, wf, total=total_work, done_base=unpacked_total, progress=progress)
+                    wf.flush()
+                    os.fsync(wf.fileno())
+                os.chmod(dst, 0o644)
+                if ext == ".love":
+                    try:
+                        _validate_love_archive_file(dst, caps)
+                    except Exception:
+                        unlink(dst)
+                        raise
+                manifest_obj = build_manifest(runtime, adapter, f"payload/{safe_name}", keymap=game_meta.get("keymap"))
+                return write_manifest_and_sync(manifest_obj, 1, info.file_size)
+
+            def _try_extract_html5():
+                if not allow_web:
+                    return None
+                web_files = [p for p in zfiles if not p.lower().startswith("__macosx/")]
+                html_entry = itch_archive.web_entry(web_files)
+                if html_entry is None:
+                    return None
+                strip_prefix = html_entry[:-len("index.html")]
+                max_cap = mf.max_payload_bytes("couchmix-web", "web-html5")
+                if unpacked_total > max_cap:
+                    raise Fail("too_large", "HTML5 upload exceeds the web runtime size cap")
+                check_dest_space(unpacked_total + len(web_files) * BLOCK)
+                payload_dir = os.path.join(dest_root_part, "payload")
+                extracted_rels, written = _extract_zip_tree_safe(
+                    z, zfiles, web_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
+                    progress=progress, done_base=unpacked_total, total_bytes=total_work,
+                )
+                keymap = game_meta.get("keymap")
+                manifest_obj = build_manifest("couchmix-web", "web-html5", "payload/index.html", keymap=keymap)
+                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
+
+            # 2a. Explicit PortMaster zip archive (console-owned portmaster source only!)
             if wanted_adapter == "portmaster" or wanted_runtime == "couchmix-portmaster":
+                if source.get("kind") != "portmaster":
+                    raise Fail(
+                        "invalid_cart",
+                        "couchmix-portmaster is reserved for PortMaster catalog installs",
+                        reason="runtime_unsupported",
+                    )
                 max_cap = mf.max_payload_bytes("couchmix-portmaster", "portmaster")
                 if not real_files:
                     raise Fail("invalid_cart", "PortMaster archive is empty", reason="bad_tree")
@@ -1734,6 +2133,7 @@ def wrap_local_payload(
                 payload_dir = os.path.join(dest_root_part, "payload")
                 extracted_rels, written = _extract_zip_tree_safe(
                     z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=True,
+                    progress=progress, done_base=unpacked_total, total_bytes=total_work,
                 )
 
                 slug_hint = str(source.get("slug") or source.get("item_id") or "").strip().lower()
@@ -1765,178 +2165,47 @@ def wrap_local_payload(
                 manifest_obj = build_manifest("couchmix-portmaster", "portmaster", f"payload/{entry_rel}")
                 return write_manifest_and_sync(manifest_obj, len(extracted_rels), written, byod_missing=byod_missing)
 
-            # 2a2. ScummVM multi-file zip archive
-            scummvm_entries = [p for p in real_files if p.lower().endswith(".scummvm")]
-            if wanted_adapter == "libretro-scummvm" or (
-                wanted_adapter in (None, "", "zip-inspect") and scummvm_entries
-            ):
-                max_cap = mf.max_payload_bytes("couchmix-libretro", "libretro-scummvm")
-                if not real_files:
-                    raise Fail("invalid_cart", "ScummVM archive is empty", reason="bad_tree")
-                if unpacked_total > max_cap:
-                    raise Fail("too_large", f"ScummVM archive unpacks to {validate.mib(unpacked_total)}; the limit is {validate.mib(max_cap)}")
-                check_dest_space(unpacked_total + len(real_files) * BLOCK)
+            # 2b. Explicit version.member selection (e.g. itch.io multi-ROM version picker)
+            if wanted_member:
+                info = zfiles.get(wanted_member)
+                if info is None:
+                    raise Fail("invalid_cart", f"selected file {wanted_member!r} was not found in this archive", reason="bad_exec")
+                ml = wanted_member.lower()
+                mem_match = next(((ext, rt, ad) for ext, (rt, ad) in ext_map.items() if ml.endswith(ext)), None)
+                if mem_match is None:
+                    raise Fail("invalid_cart", f"selected file {wanted_member!r} is not a supported format", reason="bad_exec")
+                ext, rt, ad = mem_match
+                if ext == ".md":
+                    if _MD_DOC_NAME_RE.search(ml):
+                        raise Fail("invalid_cart", "Markdown documentation file is not a Sega Genesis ROM", reason="bad_exec")
+                    with z.open(info) as rf:
+                        head = rf.read(0x120)
+                    if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
+                        raise Fail("invalid_cart", "not a valid Sega Genesis ROM", reason="bad_exec")
+                if ext == ".chd":
+                    ad = _resolve_chd_adapter(wanted_member, wanted_adapter)
+                return _extract_single_member(wanted_member, info, ext, rt, ad)
 
-                strip_prefix = ""
-                top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
-                if len(top_dirs) == 1 and all("/" in p for p in real_files):
-                    strip_prefix = next(iter(top_dirs)) + "/"
+            # 2c. Explicit adapter requests (when caller specifically requested one)
+            if wanted_adapter == "libretro-scummvm":
+                return _extract_scummvm()
 
-                payload_dir = os.path.join(dest_root_part, "payload")
-                extracted_rels, written = _extract_zip_tree_safe(
-                    z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
-                )
-                scumm_rels = [r for r in extracted_rels if r.lower().endswith(".scummvm")]
-                if scumm_rels:
-                    scumm_rels.sort(key=lambda r: (r.count("/"), r.casefold()))
-                    entry_rel = scumm_rels[0]
-                elif source.get("scummvm_id"):
-                    sid = str(source["scummvm_id"]).strip()
-                    if not re.fullmatch(r"[A-Za-z0-9:_-]{1,64}", sid):
-                        raise Fail("invalid_cart", f"invalid scummvm_id {sid!r}", reason="bad_exec")
-                    marker = _safe_payload_name(source.get("slug") or fname, "game") + ".scummvm"
-                    mpath = os.path.join(payload_dir, marker)
-                    with open(mpath, "w", encoding="utf-8") as mf_f:
-                        mf_f.write(f"{sid}\n")
-                        mf_f.flush()
-                        os.fsync(mf_f.fileno())
-                    os.chmod(mpath, 0o644)
-                    extracted_rels.append(marker)
-                    written += len(sid) + 1
-                    entry_rel = marker
-                else:
-                    raise Fail("invalid_cart", "ScummVM archive has no .scummvm entry file", reason="bad_exec")
-
-                manifest_obj = build_manifest("couchmix-libretro", "libretro-scummvm", f"payload/{entry_rel}")
-                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
-
-            # 2a3. DOSBox-Pure multi-file zip or wrapped .dosz archive
             dosz_entries = [p for p in real_files if p.lower().endswith(".dosz")]
             conf_entries = [p for p in real_files if p.lower().endswith(".conf")]
-            if wanted_adapter == "libretro-dosbox" or (
-                wanted_adapter in (None, "", "zip-inspect") and (dosz_entries or conf_entries)
-            ):
-                max_cap = mf.max_payload_bytes("couchmix-libretro", "libretro-dosbox")
-                if not real_files:
-                    raise Fail("invalid_cart", "DOSBox archive is empty", reason="bad_tree")
-                if len(dosz_entries) == 1 and len(real_files) == 1:
-                    p = dosz_entries[0]
-                    info = zfiles[p]
-                    if info.file_size <= 0 or info.file_size > max_cap:
-                        raise Fail("file_too_large", f"{p!r} exceeds the libretro-dosbox size cap")
-                    check_dest_space(info.file_size)
-                    safe_name = _safe_payload_name(p, "game.dosz")
-                    if not safe_name.lower().endswith(".dosz"):
-                        safe_name += ".dosz"
-                    payload_dir = os.path.join(dest_root_part, "payload")
-                    os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                    dst = os.path.join(payload_dir, safe_name)
-                    with z.open(info) as rf, open(dst, "wb") as wf:
-                        shutil.copyfileobj(rf, wf, MiB)
-                        wf.flush()
-                        os.fsync(wf.fileno())
-                    os.chmod(dst, 0o644)
-                    try:
-                        _validate_dosz_archive_file(dst, caps, max_cap)
-                    except Exception:
-                        unlink(dst)
-                        raise
-                    manifest_obj = build_manifest("couchmix-libretro", "libretro-dosbox", f"payload/{safe_name}")
-                    return write_manifest_and_sync(manifest_obj, 1, info.file_size)
+            if wanted_adapter == "libretro-dosbox":
+                return _extract_dosbox(dosz_entries)
 
-                # Multi-file DOSBox package: already validated by _check_zip/_check_tree/_inflate_all
-                if size <= 0 or size > max_cap or unpacked_total > max_cap:
-                    raise Fail("too_large", f"DOSBox archive exceeds the {validate.mib(max_cap)} limit")
-                check_dest_space(size)
-                safe_name = _safe_payload_name(fname, "game.zip")
-                if not safe_name.lower().endswith((".zip", ".dosz")):
-                    safe_name += ".zip"
-                payload_dir = os.path.join(dest_root_part, "payload")
-                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                dst = os.path.join(payload_dir, safe_name)
-                with open(src_path, "rb") as src_f, open(dst, "wb") as dst_f:
-                    shutil.copyfileobj(src_f, dst_f, MiB)
-                    dst_f.flush()
-                    os.fsync(dst_f.fileno())
-                os.chmod(dst, 0o644)
-                manifest_obj = build_manifest("couchmix-libretro", "libretro-dosbox", f"payload/{safe_name}")
-                return write_manifest_and_sync(manifest_obj, 1, size)
-
-            # 2a4. Multi-file PS1 (.m3u/.cue + tracks) or Dreamcast (.gdi + tracks) disc zip
             disc_sheets = [p for p in real_files if p.lower().endswith((".m3u", ".cue", ".gdi"))]
-            if disc_sheets and wanted_adapter in (None, "", "zip-inspect", "libretro-ps1", "libretro-dreamcast"):
-                has_gdi = any(p.lower().endswith(".gdi") for p in disc_sheets)
-                disc_adapter = (
-                    wanted_adapter
-                    if wanted_adapter in ("libretro-ps1", "libretro-dreamcast")
-                    else ("libretro-dreamcast" if has_gdi else "libretro-ps1")
-                )
-                max_cap = mf.max_payload_bytes("couchmix-libretro", disc_adapter)
-                if unpacked_total > max_cap:
-                    raise Fail("too_large", f"disc archive unpacks to {validate.mib(unpacked_total)}; the limit is {validate.mib(max_cap)}")
-                check_dest_space(unpacked_total + len(real_files) * BLOCK)
+            if wanted_adapter in ("libretro-ps1", "libretro-dreamcast") and disc_sheets:
+                return _extract_disc(disc_sheets)
 
-                strip_prefix = ""
-                top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
-                if len(top_dirs) == 1 and all("/" in p for p in real_files):
-                    strip_prefix = next(iter(top_dirs)) + "/"
-
-                payload_dir = os.path.join(dest_root_part, "payload")
-                extracted_rels, written = _extract_zip_tree_safe(
-                    z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
-                )
-                target_exts = (".gdi",) if disc_adapter == "libretro-dreamcast" else (".m3u", ".cue")
-                sheets = [r for r in extracted_rels if r.lower().endswith(target_exts)]
-                if not sheets:
-                    raise Fail("invalid_cart", f"disc archive has no {'/'.join(target_exts)} entry", reason="bad_exec")
-                sheets.sort(key=lambda r: (0 if r.lower().endswith(".m3u") else 1, r.count("/"), r.casefold()))
-                manifest_obj = build_manifest("couchmix-libretro", disc_adapter, f"payload/{sheets[0]}")
-                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
-
-            # 2b. Godot .pck / Godot desktop .zip (extract ONLY the .pck, ignoring .exe/.x86_64)
             pck_entries = [
                 (p, info) for p, info in zfiles.items()
                 if p.lower().endswith(".pck") and not p.lower().startswith("__macosx/")
             ]
-            want_godot = (
-                godot_extract
-                or wanted_runtime == "couchmix-godot"
-                or wanted_adapter in ("godot-3", "godot-4")
-                or (bool(pck_entries) and wanted_adapter in (None, "", "zip-inspect"))
-            )
-            if want_godot:
-                if not pck_entries:
-                    raise Fail("invalid_cart", "no Godot .pck file found in archive", reason="bad_exec")
-                p, info = max(pck_entries, key=lambda x: x[1].file_size)
-                max_cap = mf.max_payload_bytes("couchmix-godot", None)
-                if info.file_size <= 0 or info.file_size > max_cap:
-                    raise Fail("file_too_large", f"{p!r} exceeds the couchmix-godot size cap")
-                with z.open(info) as rf:
-                    head = rf.read(32)
-                detected_adapter, _ver = mf.detect_godot_pck_version(head)
-                if detected_adapter is None:
-                    raise Fail(
-                        "invalid_cart",
-                        "unsupported or invalid Godot .pck header (only Godot 3 and 4 are supported)",
-                        reason="runtime_unsupported",
-                    )
-                check_dest_space(info.file_size)
-                safe_name = _safe_payload_name(p, "game.pck")
-                if not safe_name.lower().endswith(".pck"):
-                    safe_name += ".pck"
-                payload_dir = os.path.join(dest_root_part, "payload")
-                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                dst = os.path.join(payload_dir, safe_name)
-                with z.open(info) as rf, open(dst, "wb") as wf:
-                    shutil.copyfileobj(rf, wf, MiB)
-                    wf.flush()
-                    os.fsync(wf.fileno())
-                os.chmod(dst, 0o644)
-                manifest_obj = build_manifest("couchmix-godot", detected_adapter, f"payload/{safe_name}")
-                return write_manifest_and_sync(manifest_obj, 1, info.file_size)
+            if godot_extract or wanted_runtime == "couchmix-godot" or wanted_adapter in ("godot-3", "godot-4"):
+                return _extract_godot_pck(pck_entries)
 
-            # 2c. Arcade ROMset .zip pass-through when adapter == "libretro-arcade"
-            # (unless the zip wraps a single .fba file, which is extracted below).
             if wanted_adapter == "libretro-arcade":
                 fba_entries = [p for p in zfiles if p.lower().endswith(".fba") and not p.lower().startswith("__macosx/")]
                 if len(fba_entries) != 1:
@@ -1950,22 +2219,26 @@ def wrap_local_payload(
                     payload_dir = os.path.join(dest_root_part, "payload")
                     os.makedirs(payload_dir, mode=0o755, exist_ok=True)
                     dst = os.path.join(payload_dir, safe_name)
-                    with open(src_path, "rb") as src_f, open(dst, "wb") as dst_f:
-                        shutil.copyfileobj(src_f, dst_f, MiB)
-                        dst_f.flush()
-                        os.fsync(dst_f.fileno())
-                    os.chmod(dst, 0o644)
+                    _move_or_copy_file(src_path, dst, move_src=move_src, total=total_work, progress=progress)
                     manifest_obj = build_manifest("couchmix-libretro", "libretro-arcade", f"payload/{safe_name}")
                     return write_manifest_and_sync(manifest_obj, 1, size)
 
-            # 2d. Nested .cmx inside zip (only when caller selected explicit .cmx or generic zip-inspect)
+            if wanted_adapter == "web-html5":
+                html_res = _try_extract_html5()
+                if html_res is not None:
+                    return html_res
+                raise Fail("invalid_cart", "this archive doesn't contain an index.html entry", reason="bad_tree")
+
+            # 2d. Generic zip-inspect / single-ROM precedence (matches origin/main):
+            #     1) nested .cmx -> 2) single ROM/.tic/.love -> 3) HTML5 index.html ->
+            #     4) new multi-file/Wave detectors (Godot .pck, Ruffle .swf, disc sheets, ScummVM, DOSBox)
             if wanted_adapter in (None, "", "zip-inspect", "couchmix-1", "cmx"):
                 cmx_entries = [p for p in zfiles if p.lower().endswith(".cmx")]
                 if len(cmx_entries) == 1:
                     inner = os.path.join(scratch_dir or dest_parent, f"{scratch_id}.inner.cmx")
                     try:
                         with z.open(zfiles[cmx_entries[0]]) as rf, open(inner, "wb") as wf:
-                            shutil.copyfileobj(rf, wf, MiB)
+                            _copy_file_with_progress(rf, wf, total=total_work, done_base=unpacked_total, progress=progress)
                         inner_res = validate.validate(inner, url=identity_url, caps=caps)
                         if not inner_res["ok"]:
                             raise Fail("invalid_cart", inner_res["detail"], reason=inner_res["reason"], validation=inner_res)
@@ -1974,100 +2247,89 @@ def wrap_local_payload(
                     finally:
                         unlink(inner)
 
-            # 2e. Single supported ROM / disc image / .tic / .love / .swf inside zip
-            # (skipped when HTML5 web was explicitly selected)
             _multi_file_exts = frozenset((".pck", ".scummvm", ".dosz", ".conf", ".cue", ".m3u", ".gdi"))
-            if wanted_adapter != "web-html5":
-                matches = []
-                for p, info in zfiles.items():
-                    pl = p.lower()
-                    if "__macosx/" in pl:
+            _defer_swf = wanted_adapter in (None, "", "zip-inspect")
+            matches = []
+            for p, info in zfiles.items():
+                pl = p.lower()
+                if "__macosx/" in pl:
+                    continue
+                for ext, (rt, ad) in ext_map.items():
+                    if ext in _multi_file_exts:
                         continue
-                    for ext, (rt, ad) in ext_map.items():
-                        if ext in _multi_file_exts:
+                    if _defer_swf and ext == ".swf":
+                        continue
+                    if not pl.endswith(ext):
+                        continue
+                    if ext == ".bin" and wanted_adapter != "libretro-genesis":
+                        continue
+                    if ext == ".md":
+                        if _MD_DOC_NAME_RE.search(pl):
                             continue
-                        if not pl.endswith(ext):
-                            continue
-                        if ext == ".bin" and wanted_adapter != "libretro-genesis":
-                            continue
-                        if ext == ".md":
-                            if _MD_DOC_NAME_RE.search(pl):
-                                continue
-                            if wanted_adapter != "libretro-genesis":
-                                with z.open(info) as rf:
-                                    head = rf.read(0x120)
-                                if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
-                                    continue
-                        if ext == ".chd":
-                            ad = _resolve_chd_adapter(p, wanted_adapter)
-                        matches.append((p, info, ext, rt, ad))
-                        break
-                if len(matches) > 1:
-                    if wanted_adapter:
-                        by_ad = [m for m in matches if m[4] == wanted_adapter]
-                        if len(by_ad) == 1:
-                            matches = by_ad
-                    if len(matches) > 1 and {m[2] for m in matches} <= {".gb", ".gbc"}:
-                        gbc = [m for m in matches if m[2] == ".gbc"]
-                        if len(gbc) == 1:
-                            matches = gbc
-                if len(matches) == 1:
-                    p, info, ext, runtime, adapter = matches[0]
-                    max_cap = mf.max_payload_bytes(runtime, adapter)
-                    if info.file_size <= 0 or info.file_size > max_cap:
-                        raise Fail("file_too_large", f"{p!r} exceeds the {adapter or runtime} size cap")
-                    if ext == ".swf":
                         with z.open(info) as rf:
-                            head = rf.read(16)
-                        if len(head) < 8 or head[:3] not in _SWF_MAGICS:
-                            raise Fail("invalid_cart", "not a valid Flash .swf file", reason="bad_exec")
-                    check_dest_space(info.file_size)
-                    safe_name = _safe_payload_name(p, "game" + ext)
-                    if not safe_name.lower().endswith(ext):
-                        safe_name += ext
-                    payload_dir = os.path.join(dest_root_part, "payload")
-                    os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                    dst = os.path.join(payload_dir, safe_name)
-                    with z.open(info) as rf, open(dst, "wb") as wf:
-                        shutil.copyfileobj(rf, wf, MiB)
-                        wf.flush()
-                        os.fsync(wf.fileno())
-                    os.chmod(dst, 0o644)
-                    if ext == ".love":
-                        try:
-                            _validate_love_archive_file(dst, caps)
-                        except Exception:
-                            unlink(dst)
-                            raise
-                    manifest_obj = build_manifest(runtime, adapter, f"payload/{safe_name}", keymap=game_meta.get("keymap"))
-                    return write_manifest_and_sync(manifest_obj, 1, info.file_size)
-
-            # 2f. Phase 2 HTML5 web zip (index.html at root or one top-level directory deep)
-            if allow_web:
-                web_files = [p for p in zfiles if not p.lower().startswith("__macosx/")]
-                html_entry = None
-                strip_prefix = ""
-                if "index.html" in web_files:
-                    html_entry = "index.html"
-                else:
-                    top_dirs = {p.split("/", 1)[0] for p in web_files if "/" in p}
-                    if len(top_dirs) == 1:
-                        cand = next(iter(top_dirs)) + "/index.html"
-                        if cand in web_files:
-                            html_entry = cand
-                            strip_prefix = next(iter(top_dirs)) + "/"
-                if html_entry is not None:
-                    max_cap = mf.max_payload_bytes("couchmix-web", "web-html5")
-                    if unpacked_total > max_cap:
-                        raise Fail("too_large", "HTML5 upload exceeds the web runtime size cap")
-                    check_dest_space(unpacked_total + len(web_files) * BLOCK)
-                    payload_dir = os.path.join(dest_root_part, "payload")
-                    extracted_rels, written = _extract_zip_tree_safe(
-                        z, zfiles, web_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
+                            head = rf.read(0x120)
+                        if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
+                            continue
+                    if ext == ".chd":
+                        ad = _resolve_chd_adapter(p, wanted_adapter)
+                    matches.append((p, info, ext, rt, ad))
+                    break
+            if len(matches) > 1:
+                direct_paths = [
+                    m[0] for m in matches
+                    if posixpath.splitext(m[0].lower())[1] in itch_archive.DIRECT_EXTENSIONS
+                ]
+                if direct_paths:
+                    chosen = itch_archive.native_member(
+                        direct_paths,
+                        fname,
+                        wanted_adapter=wanted_adapter if wanted_adapter not in (None, "", "zip-inspect") else None,
                     )
-                    keymap = game_meta.get("keymap")
-                    manifest_obj = build_manifest("couchmix-web", "web-html5", "payload/index.html", keymap=keymap)
-                    return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
+                    if chosen is not None:
+                        matches = [m for m in matches if m[0] == chosen]
+                if len(matches) > 1 and wanted_adapter not in (None, "", "zip-inspect"):
+                    by_ad = [m for m in matches if m[4] == wanted_adapter]
+                    if len(by_ad) == 1:
+                        matches = by_ad
+                if len(matches) > 1 and len({m[4] for m in matches}) == 1 and matches[0][4].startswith("libretro-"):
+                    stem = posixpath.splitext(posixpath.basename(fname.lower()))[0]
+                    named = [
+                        m for m in matches
+                        if posixpath.basename(m[0].lower()) == stem
+                        or posixpath.splitext(posixpath.basename(m[0].lower()))[0] == stem
+                    ]
+                    if len(named) == 1:
+                        matches = named
+                if len(matches) > 1 and {m[2] for m in matches} <= {".gb", ".gbc"}:
+                    gbc = [m for m in matches if m[2] == ".gbc"]
+                    if len(gbc) == 1:
+                        matches = gbc
+            if len(matches) == 1:
+                p, info, ext, runtime, adapter = matches[0]
+                return _extract_single_member(p, info, ext, runtime, adapter)
+
+            # 2e. HTML5 web zip (index.html at root or one top-level directory deep)
+            html_res = _try_extract_html5()
+            if html_res is not None:
+                return html_res
+
+            # 2f. Wave 1-4 multi-file / auxiliary auto-detectors AFTER nested .cmx / single ROM / HTML5
+            if wanted_adapter in (None, "", "zip-inspect"):
+                if pck_entries:
+                    return _extract_godot_pck(pck_entries)
+                swf_entries = [
+                    (p, zfiles[p]) for p in real_files if p.lower().endswith(".swf")
+                ]
+                if len(swf_entries) == 1:
+                    p, info = swf_entries[0]
+                    return _extract_single_member(p, info, ".swf", "couchmix-ruffle", "ruffle-swf")
+                if disc_sheets:
+                    return _extract_disc(disc_sheets)
+                scummvm_entries = [p for p in real_files if p.lower().endswith(".scummvm")]
+                if scummvm_entries:
+                    return _extract_scummvm()
+                if dosz_entries or conf_entries:
+                    return _extract_dosbox(dosz_entries)
 
             raise Fail("invalid_cart", "this archive doesn't contain a supported Couchmix game", reason="bad_tree")
         except validate.Refused as r:

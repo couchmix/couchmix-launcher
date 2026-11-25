@@ -581,17 +581,12 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(root, "payload", "SpaceGame.pck")))
         self.assertFalse(os.path.exists(os.path.join(root, "payload", "SpaceGame.exe")))
 
-        # 6. Godot 3 Linux desktop .zip -> extracts ONLY .pck, ignores .x86_64, selects godot-3
-        rc, final, root = run_catalog_job(
+        # 6. Godot 3 Linux desktop .zip -> rejected with runtime_unsupported (Wayland-only jail supports Godot 4 only)
+        rc, final, _root = run_catalog_job(
             "itch://9106", "godot3-linux.zip", "godot-4", "couchmix-godot", godot_extract=True
         )
-        self.assertEqual(rc, 0, final)
-        with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
-            man = json.load(f)
-        self.assertEqual(man["runtime"], "couchmix-godot")
-        self.assertEqual(man["adapter"], "godot-3")
-        self.assertEqual(man["payload"], "payload/RetroGame.pck")
-        self.assertFalse(os.path.exists(os.path.join(root, "payload", "RetroGame.x86_64")))
+        self.assertNotEqual(rc, 0)
+        self.assertEqual((final.get("error") or {}).get("reason"), "runtime_unsupported")
 
         # 7. Godot desktop .zip with symlink -> rejected with bad_tree
         rc, final, _root = run_catalog_job(
@@ -1038,6 +1033,180 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
         self.assertIsNone(info)
         self.assertEqual(problem[0], "needs_data")
         self.assertIn("Balatro.exe", problem[1])
+
+    def test_internal_runtimes_refused_in_untrusted_cmx_and_provenance_gated(self):
+        """#5: untrusted .cmx cartridges must refuse couchmix-portmaster, couchmix-chiaki,
+        couchmix-cloud, and couchmix-moonlight; runtime_refusal gates strictly on source.kind."""
+        for rt, ad, payload_rel, good_kind in (
+            ("couchmix-portmaster", "portmaster", "payload/run.sh", "portmaster"),
+            ("couchmix-chiaki", "chiaki-ps", "payload/stream.json", "chiaki"),
+            ("couchmix-cloud", "cloud-xcloud", "payload/cloud.json", "cloud"),
+            ("couchmix-moonlight", "moonlight", "payload/stream.json", "moonlight"),
+        ):
+            with self.subTest(runtime=rt):
+                man_obj = {
+                    "couchmix": 1,
+                    "name": f"Untrusted {rt}",
+                    "runtime": rt,
+                    "adapter": ad,
+                    "payload": payload_rel,
+                    "net": {"endpoints": []},
+                }
+                cmx_path = os.path.join(self.tmp, f"untrusted-{rt}.cmx")
+                with open(cmx_path, "wb") as f:
+                    f.write(_zip_bytes({
+                        "manifest.json": json.dumps(man_obj).encode("utf-8"),
+                        payload_rel: b"payload-data",
+                    }))
+                res = validate.validate(cmx_path)
+                self.assertFalse(res["ok"], res)
+                self.assertEqual(res["reason"], "runtime_unsupported")
+                self.assertIsNotNone(validate.runtime_refusal(man_obj))
+                self.assertIsNotNone(validate.runtime_refusal(man_obj, source_kind="url"))
+                self.assertIsNotNone(validate.runtime_refusal(man_obj, source_kind="lan_drop"))
+                self.assertIsNone(validate.runtime_refusal(man_obj, source_kind=good_kind))
+
+    def test_fetch_zip_precedence_disc_validation_and_md_header_check(self):
+        """#82, #85, #90, #93: zip-inspect precedence, version.member, SEGA header on .md,
+        disc sheet track validation, and progress callback pacing."""
+        work = os.path.join(self.tmp, "fetch-rem")
+        os.makedirs(work, exist_ok=True)
+
+        # 1. version.member selects the requested ROM even when multiple ROMs exist
+        multi_rom = os.path.join(work, "multi.zip")
+        with open(multi_rom, "wb") as f:
+            f.write(_zip_bytes({
+                "one.nes": b"NES\x1a" + b"\x00" * 64,
+                "two.nes": b"NES\x1a" + b"\x01" * 64,
+                "bonus.pck": _make_godot_pck(4),
+            }))
+        prog_calls = []
+        res_mem = fetch.wrap_local_payload(
+            multi_rom,
+            os.path.join(work, "root-mem"),
+            identity_url="itch://9301",
+            filename="multi.zip",
+            source={"kind": "itch", "adapter": "libretro-nes", "version": {"member": "two.nes"}},
+            progress=lambda d, t: prog_calls.append((d, t)),
+        )
+        self.assertTrue(res_mem["ok"])
+        self.assertEqual(res_mem["manifest"]["payload"], "payload/two.nes")
+        self.assertTrue(prog_calls, "progress callback must be invoked during wrap_local_payload")
+
+        # 2. Single ROM takes precedence over stray .pck / .conf in generic zip-inspect
+        rom_plus_conf = os.path.join(work, "rom_conf.zip")
+        with open(rom_plus_conf, "wb") as f:
+            f.write(_zip_bytes({
+                "game.gba": _make_gba_rom("PRECEDENCE", "PRC1"),
+                "dosbox.conf": b"[autoexec]\n",
+            }))
+        res_prec = fetch.wrap_local_payload(
+            rom_plus_conf,
+            os.path.join(work, "root-prec"),
+            identity_url="itch://9302",
+            filename="rom_conf.zip",
+            source={"kind": "itch", "adapter": "zip-inspect"},
+        )
+        self.assertEqual(res_prec["manifest"]["adapter"], "libretro-gba")
+
+        # 3. .md filename without SEGA header is rejected (#85)
+        fake_md = os.path.join(work, "not_genesis.md")
+        with open(fake_md, "wb") as f:
+            f.write(b"# Just some markdown text\n" * 32)
+        with self.assertRaises(fetch.Fail) as ctx_md:
+            fetch.wrap_local_payload(
+                fake_md,
+                os.path.join(work, "root-md"),
+                identity_url="landrop://1111222233334444",
+                filename="not_genesis.md",
+            )
+        self.assertEqual(ctx_md.exception.extra.get("reason"), "bad_exec")
+
+        # 4. Disc .cue zip with missing .bin track is rejected (#90)
+        bad_cue_zip = os.path.join(work, "missing_track.zip")
+        with open(bad_cue_zip, "wb") as f:
+            f.write(_zip_bytes({
+                "game.cue": b'FILE "track01.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n',
+            }))
+        with self.assertRaises(fetch.Fail) as ctx_cue:
+            fetch.wrap_local_payload(
+                bad_cue_zip,
+                os.path.join(work, "root-bad-cue"),
+                identity_url="landrop://2222333344445555",
+                filename="missing_track.zip",
+            )
+        self.assertEqual(ctx_cue.exception.extra.get("reason"), "bad_exec")
+
+        # 5. Disc .cue zip with valid .bin track succeeds
+        good_cue_zip = os.path.join(work, "good_disc.zip")
+        with open(good_cue_zip, "wb") as f:
+            f.write(_zip_bytes({
+                "game.cue": b'FILE "track01.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n',
+                "track01.bin": b"\x00" * 2352,
+            }))
+        res_good_cue = fetch.wrap_local_payload(
+            good_cue_zip,
+            os.path.join(work, "root-good-cue"),
+            identity_url="landrop://3333444455556666",
+            filename="good_disc.zip",
+        )
+        self.assertEqual(res_good_cue["manifest"]["adapter"], "libretro-ps1")
+        self.assertEqual(res_good_cue["manifest"]["payload"], "payload/game.cue")
+
+    def test_atomic_byod_swap_orphan_cleanup_and_download_guards(self):
+        """#38, #39, #40, #96, #99: atomic BYOD swap preserves existing payload on error,
+        reconcile cleans orphaned root.part-*, and cmd_download refuses lan_drop cleanly."""
+        sup = DummySupervisor(self.tmp)
+        lib = store.Library(sup)
+        lib.reconcile()
+        try:
+            # 1. Install PortMaster Balatro + supply valid Balatro.exe
+            r_byod = lib.cmd_catalog_add({"catalog": "portmaster", "item_id": "balatro"})
+            gid = r_byod["id"]
+            rec = self._wait_dl(sup, lib, gid)
+            self.assertEqual(rec["state"], "needs_data")
+
+            good_exe = os.path.join(self.tmp, "Balatro.exe")
+            with open(good_exe, "wb") as f:
+                f.write(b"GOOD_BALATRO_PAYLOAD")
+            res_ok = lib.cmd_portmaster_install_data({"id": gid, "paths": [good_exe]})
+            self.assertTrue(res_ok["ok"], res_ok)
+            self.assertEqual(lib.games[gid]["state"], "installed")
+
+            # 2. Failed re-drop (protected .sh inside zip) must leave existing good payload intact!
+            evil_zip = os.path.join(self.tmp, "evil_byod.zip")
+            with open(evil_zip, "wb") as f:
+                f.write(_zip_bytes({"Balatro.sh": b"#!/bin/sh\necho pwned\n"}))
+            res_bad = lib.cmd_portmaster_install_data({"id": gid, "paths": [evil_zip]})
+            self.assertFalse(res_bad["ok"])
+            self.assertEqual(res_bad["error"], "protected_file")
+            with open(os.path.join(lib.cart(gid), "payload", "gamedata", "Balatro.exe"), "rb") as f:
+                self.assertEqual(f.read(), b"GOOD_BALATRO_PAYLOAD")
+            self.assertFalse(any(n.startswith("payload.part-") for n in os.listdir(lib.cart(gid))))
+
+            # 3. Orphaned root.part-* cleaned during reconcile() (#96)
+            orphan_part = os.path.join(lib.dir(gid), "root.part-deadbeef")
+            os.makedirs(orphan_part, exist_ok=True)
+            with open(os.path.join(orphan_part, "junk.txt"), "w", encoding="utf-8") as f:
+                f.write("orphan")
+            lib.writer.flush(timeout=5.0)
+            lib2 = store.Library(sup)
+            lib2.reconcile()
+            self.assertFalse(os.path.exists(orphan_part))
+            self.assertEqual(lib2.games[gid]["state"], "installed")
+
+            # 4. cmd_download refuses lan_drop & stream_only cleanly (#99)
+            fake_lan_gid = urls.game_id("landrop://abcdef0123456789")
+            lib2.games[fake_lan_gid] = {
+                **lib2.new_record("landrop://abcdef0123456789", "landrop://abcdef0123456789", fake_lan_gid),
+                "source": {"kind": "lan_drop"},
+            }
+            dl_lan = lib2.cmd_download({"id": fake_lan_gid})
+            self.assertFalse(dl_lan["ok"])
+            self.assertEqual(dl_lan["error"], "local_only")
+            self.assertFalse(lib2.start_download(fake_lan_gid)["ok"])
+        finally:
+            lib.close()
 
 
 if __name__ == "__main__":
