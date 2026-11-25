@@ -2,7 +2,7 @@
 // at the bottom, or a plain tile (All games, Add a game) with its icon.
 // Square, its corners rounded at 8% of its side. A badge only when
 // something's off (downloading, not installed, can't be played) or for
-// the suspended game, and a bar along the bottom while it downloads.
+// the suspended game. A ring around the download arrow shows progress.
 //
 // size is the side now (animated by the screen), target the side it's
 // heading for: the name and the icon are laid out for target and scaled
@@ -61,8 +61,6 @@ Item {
         spec: tile.art ? tile.cover : ({})
         shadeTitle: tile.name !== ""
         detailOpacity: tile.detailOpacity
-        progress: tile.progress
-        trackHeight: 12 * tile.u / Math.max(scale, 0.001)
     }
 
     // A plain tile's icon, at its top left: 26% of the side.
@@ -108,9 +106,9 @@ Item {
         opacity: tile.detailOpacity
         objectName: "tileBadge"
         readonly property real inset: Math.max(14, Math.round(tile.s * 0.035)) * tile.u
-        // All games' smaller tiles: a download with no percentage yet is
-        // its icon alone, in a disc.
-        readonly property string words: tile.compact ? tile.brief : tile.badge
+        readonly property bool downloading: tile.progress >= -1
+        readonly property color ink: downloading ? Theme.focusTint : Theme.tone(tile.tone)
+        readonly property string words: downloading ? "" : (tile.compact ? tile.brief : tile.badge)
         readonly property bool bare: words === ""
         visible: tile.badge !== ""
         x: inset
@@ -119,7 +117,18 @@ Item {
         // 14 px, the icon, 10 px, the words, 20 px.
         width: bare ? height : Math.min(tile.size - 2 * inset, badgeText.implicitWidth + 70 * tile.u)
         radius: height / 2
-        color: Theme.ground
+        color: downloading ? Theme.focusText : Theme.ground
+        Accessible.role: downloading ? Accessible.ProgressBar : Accessible.StaticText
+        Accessible.name: tile.badge
+
+        Loader {
+            anchors.fill: parent
+            active: badge.visible && badge.downloading
+            sourceComponent: DownloadRing {
+                progress: tile.progress
+                ink: badge.ink
+            }
+        }
 
         Icon {
             x: badge.bare ? (badge.height - width) / 2 : 14 * tile.u
@@ -127,7 +136,7 @@ Item {
             width: 26 * tile.u
             height: width
             path: Theme.icons[tile.icon] || ""
-            color: Theme.tone(tile.tone)
+            color: badge.ink
             stroke: 2.4
         }
         Text {
@@ -139,7 +148,7 @@ Item {
             visible: !badge.bare
             textFormat: Text.PlainText
             text: badge.words
-            color: Theme.tone(tile.tone)
+            color: badge.ink
             font.family: Theme.sans
             font.weight: Theme.semibold
             font.pixelSize: 28 * tile.u

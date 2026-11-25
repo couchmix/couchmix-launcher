@@ -1,4 +1,4 @@
-// A download's progress, as a tile's bar but on a panel's colour: value 0
+// A download's progress on a panel: value 0
 // to 1, or -1 while the size isn't known yet, when a block sweeps across
 // (and counts as a running animation).
 import QtQuick

@@ -1,17 +1,13 @@
-// A cached, rounded jacket. Clip the artwork and progress track together so
-// the background shows through the corners at any carousel position.
+// A cached, rounded jacket with room for the title over the artwork.
 import QtQuick
 
 Canvas {
     id: cover
     property var spec: ({})
-    property real progress: -2
-    property real trackHeight: 0
     property bool shadeTitle: false
     property real detailOpacity: 1
     readonly property url texture: spec.image ? Qt.resolvedUrl(spec.image) : ""
     readonly property color paper: Theme.ground
-    readonly property color ink: Theme.text
     property url loadedTexture
     antialiasing: true
 
@@ -25,8 +21,6 @@ Canvas {
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
     onSpecChanged: requestPaint()
-    onProgressChanged: requestPaint()
-    onTrackHeightChanged: if (progress >= 0) requestPaint()
     onPaperChanged: requestPaint()
     onShadeTitleChanged: requestPaint()
     onDetailOpacityChanged: requestPaint()
@@ -79,12 +73,6 @@ Canvas {
             shade.addColorStop(1, "rgba(16,17,24,0.95)")
             ctx.fillStyle = shade
             ctx.fillRect(0, 0, width, height)
-        }
-        if (progress >= 0 && detailOpacity > 0) {
-            ctx.fillStyle = paper
-            ctx.fillRect(0, height - trackHeight, width, trackHeight)
-            ctx.fillStyle = ink
-            ctx.fillRect(0, height - trackHeight, width * Math.min(progress, 1), trackHeight)
         }
         ctx.globalAlpha = 1
         // A motif can set its own rectangular clip. Cut the jacket after

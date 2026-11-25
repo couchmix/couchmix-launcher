@@ -3780,7 +3780,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         has its generated cover. A badge only when something's off, or for
         the suspended game: {badge, brief (on All games' smaller tiles),
         tone (sky, text, muted, coral: Theme.qml's), icon (busy, pause,
-        bad)}; progress is the download's fraction, or -2 for no bar."""
+        bad)}. Progress is a fraction, -1 for an unknown total, or -2 when idle."""
         t = {"key": ":".join(key), "kind": key[0], "name": "", "badge": "", "brief": "", "tone": "text",
              "icon": "", "progress": -2.0, "cover": {}}
         if key[0] == "game":
@@ -3790,11 +3790,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if st == "downloading":
                 status, _ = lib.row_status(rec, dl)
                 frac, _ = lib.progress(dl)
-                # All games' smaller tiles: the percentage, or only the icon
-                # (connecting, checking, no size yet).
-                brief = status.split()[-1] if status.endswith("%") else ""
-                t.update(badge=status, brief=brief, tone="sky", icon="busy",
-                         progress=-2.0 if frac is None else float(frac))
+                t.update(badge=status, tone="sky", icon="busy",
+                         progress=-1.0 if frac is None else float(frac))
             elif st == "not_installed":
                 # "Not installed" doesn't fit All games' tiles: what A does.
                 t.update(badge="Not installed", brief="Download", tone="muted", icon="busy")

@@ -134,7 +134,7 @@ class Design(Base, unittest.TestCase):
         self.assertEqual([t["name"] for t in self.backend.all_.rows],
                          [*(lib.display_name(g) for g in la.games), "Add a game"])
         snow = next(t for t in self.backend.all_.rows if t["key"] == "game:snowline")
-        self.assertEqual((snow["brief"], snow["tone"], snow["icon"], snow["progress"]), ("35%", "sky", "busy", 0.35))
+        self.assertEqual((snow["brief"], snow["tone"], snow["icon"], snow["progress"]), ("", "sky", "busy", 0.35))
         self.assertEqual(la.hints(), [("+", "Options"), ("B", "Back"), ("A", "Start")])
         for mode in MODES:
             self.look(mode)
@@ -218,8 +218,7 @@ class AllGames(Base, unittest.TestCase):
             self.assertEqual(self.backend.views["options"], {})
 
     def test_badges(self):
-        """Downloading: the percentage, or only the icon before there is
-        one; not installed, failed, can't be played."""
+        """Active downloads have an icon-only badge, including before the size is known."""
         la = self.start()
         la.open_all()
         self.assertTrue(self.pump(lambda: any(t["badge"].startswith("Downloading")
@@ -237,13 +236,41 @@ class AllGames(Base, unittest.TestCase):
         self.fake.changed()
         self.assertTrue(self.pump(lambda: (la.downloads.get("nosize1") or {}).get("state") == "downloading"))
         tile = next(t for t in self.backend.all_.rows if t["key"] == "game:nosize1")
-        self.assertEqual((tile["badge"], tile["brief"], tile["progress"]), ("Downloading", "", -2.0))
+        self.assertEqual((tile["badge"], tile["brief"], tile["progress"]), ("Downloading", "", -1.0))
         self.draw()
         disc = [b for b in (self.box(it) for it in self.under("allView", "tileBadge") if it.isVisible())
                 if b[2] - b[0] < 60]
         self.assertTrue(disc, "a download with no percentage is its icon in a disc")
         self.assertEqual(round(disc[0][2] - disc[0][0]), round(disc[0][3] - disc[0][1]))
         self.both("all-games-badges")
+
+    def test_download_progress_changes_the_badge_ring(self):
+        la = self.start()
+        la.open_all()
+        gid = next(game["id"] for game in la.games if lib.display_name(game) == "Lantern Keep")
+        samples = []
+        for got in (25, 75):
+            self.fake.emit(gid, "downloading", got, 100)
+            self.assertTrue(self.pump(lambda: (la.downloads.get(gid) or {}).get("got") == got))
+            image = self.draw()
+            badge = next(item for item in self.under("allView", "tileBadge")
+                         if item.isVisible() and item.parentItem().property("name") == "Lantern Keep")
+            self.assertEqual(badge.property("words"), "")
+            self.assertEqual(badge.width(), badge.height())
+            left, top, right, bottom = self.box(badge)
+            # Six o'clock changes from the faint track to the filled arc.
+            ring_point = round((left + right) / 2), round(bottom - (bottom - top) * .08)
+            ring = image.pixelColor(*ring_point)
+            left, top, right, bottom = self.box(badge.parentItem())
+            cover = image.pixelColor(round((left + right) / 2), round(bottom - 6))
+            samples.append((ring, cover))
+        self.assertNotEqual(samples[0][0], samples[1][0])
+        self.assertEqual(samples[0][1], samples[1][1])
+        for scene in ("dawn", "midday", "golden-hour", "dusk", "late-night"):
+            with self.subTest(scene=scene):
+                self.backend.wrap(la.set_background)(scene)
+                fill = self.draw().pixelColor(*ring_point)
+                self.assertEqual(fill.name().upper(), la.theme_view()["focusTint"])
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")

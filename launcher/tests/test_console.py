@@ -281,7 +281,7 @@ class APlays(Base):
         self.assertEqual(c.screen, "home")
         c.on_sup({"event": "download", "id": "b2", "state": "downloading", "got": 35, "total": 100})
         t = next(t for t in c.row_tiles() if t["key"] == "game:b2")
-        self.assertEqual((t["badge"], t["brief"], t["progress"]), ("Downloading 35%", "35%", 0.35))
+        self.assertEqual((t["badge"], t["brief"], t["progress"]), ("Downloading 35%", "", 0.35))
         self.assertEqual(c.hints()[-1], ("A", "Game info"))
         c.on_sup({"event": "download", "id": "b2", "state": "installed"})
         self.assertEqual(c.toasts_said[-1], "Beta is ready to play.")
