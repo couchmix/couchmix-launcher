@@ -507,23 +507,8 @@ class HomebrewHubClient:
                 raise ValueError("catalog response exceeded size cap")
             return json.loads(raw.decode("utf-8"))
 
-    def _filter_category(self, games, category):
-        if not category:
-            return [dict(g) for g in games]
-        cat = str(category).strip().lower()
-        if not cat or cat == "all":
-            return [dict(g) for g in games]
-        out = []
-        for g in games:
-            if g.get("platform") == cat or g.get("adapter") == cat or cat in (g.get("tags") or []):
-                out.append(dict(g))
-        return out
-
-    def _fetch_live_list(self, category=None):
-        params = {"typetag": "game", "results": 50}
-        if category and str(category).strip().lower() in ("gb", "gbc", "gba"):
-            params["platform"] = str(category).strip().upper()
-        body = self._fetch_json("/search", params=params)
+    def _fetch_live_list(self):
+        body = self._fetch_json("/search", params={"typetag": "game", "results": 50})
         if isinstance(body, list):
             raw_entries = body
         elif isinstance(body, dict):
@@ -541,21 +526,19 @@ class HomebrewHubClient:
                 items.append(norm)
         return items
 
-    def list_games(self, force=False, category=None):
+    def list_games(self, force=False):
         """Return normalized Homebrew Hub games, using TTL cache and offline fallback."""
-        cat_key = str(category).strip().lower() if category else "all"
-        ckey = f"hh:list:{cat_key}"
+        ckey = "hh:list:all"
         if not force and self.ttl_s > 0:
             cached, _ = self.cache.get(ckey, self.ttl_s)
             if isinstance(cached, list):
                 return [dict(g) for g in cached]
         try:
-            items = self._fetch_live_list(category=category if cat_key in ("gb", "gbc", "gba") else None)
+            items = self._fetch_live_list()
             if items:
-                filtered = self._filter_category(items, category)
                 if self.ttl_s > 0:
-                    self.cache.put(ckey, filtered)
-                return filtered
+                    self.cache.put(ckey, items)
+                return [dict(g) for g in items]
         except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, fetch_mod.Fail):
             pass
 
@@ -563,7 +546,7 @@ class HomebrewHubClient:
         stale = self.cache.stale_value(ckey)
         if isinstance(stale, list) and stale:
             return [dict(g) for g in stale]
-        return self._filter_category(SEED_GAMES, category)
+        return [dict(g) for g in SEED_GAMES]
 
     def get_game(self, item_id, force=False):
         """Return one normalized Homebrew Hub game by slug, or raise KeyError."""

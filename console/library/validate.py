@@ -31,8 +31,7 @@ What's checked, and why:
   reads it at launch: its refusals (manifest_damaged, format_unsupported,
   runtime_unsupported, bad_exec, bad_env, save_too_large) are the
   validator's. net.endpoints uses the same canonical parser as launch;
-  meta carries those endpoints and their network_policy_hash. The legacy
-  domains field stays empty for record compatibility.
+  meta carries those endpoints and their network_policy_hash.
 
   The program. exec[0] is a file in the cart, under its own cap
   (file_too_large): an ELF64 aarch64 program (bad_elf), dynamically
@@ -57,8 +56,7 @@ validate() never raises for a bad cart. It returns a dict, JSON as it is:
   meta            the game page's: name, name_source (manifest, url or
                   default), version, players, creator, description, cover
                   (a path in the tree), notes (sentences), runtime,
-                  save_max, endpoints ([{host, port, proto}]) and domains
-                  (always [])
+                  save_max and endpoints ([{host, port, proto}])
   program         {exec (the argv), path (exec[0]), bytes, compressed_bytes,
                   machine, interp, needed (DT_NEEDED)}, or None
   save_max        the bytes of saves the game may keep, or None
@@ -187,7 +185,7 @@ def page_meta(obj, url):
         players = None
     return {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
             "creator": _line(m.get("creator"), 100), "description": _paragraphs(m.get("description"), 1000),
-            "cover": None, "notes": notes, "runtime": None, "save_max": None, "endpoints": [], "domains": [], "network_policy_hash": network_policy.policy_hash([])}
+            "cover": None, "notes": notes, "runtime": None, "save_max": None, "endpoints": [], "network_policy_hash": network_policy.policy_hash([])}
 
 
 # ─── refusals judged again later ──────────────────────────────────────────

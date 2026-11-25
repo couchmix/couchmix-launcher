@@ -274,7 +274,6 @@ class DummySupervisor:
             library=os.path.join(tmp, "library"),
             downloads=os.path.join(tmp, "downloads"),
             saves=os.path.join(tmp, "saves"),
-            caches=os.path.join(tmp, "caches"),
             profiles=os.path.join(tmp, "profiles.json"),
             accounts=os.path.join(tmp, "accounts"),
             results=os.path.join(tmp, "results"),
@@ -856,7 +855,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         lib.reconcile()
         try:
             # 1. RA companion auth via lan_drop_start(auth_mode="retroachievements")
-            st_ra = lib.cmd_lan_drop_start({"auth_mode": "retroachievements", "bind_host": "127.0.0.1"})
+            st_ra = lib.cmd_lan_drop_start({"auth_mode": "retroachievements"})
             self.assertTrue(st_ra["ok"], st_ra)
             self.assertEqual(st_ra["auth_mode"], "retroachievements")
             self.assertTrue(st_ra["companion_url"].startswith("http://127.0.0.1:"))
@@ -883,8 +882,9 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             ))
 
             # 2. gog_auth_start spins up GOG companion server (companion_url + lan_url) & stops on cancel/complete
+            self.assertEqual(lib.cmd_lan_drop_start({"auth_mode": "gog"})["error"], "bad_auth_mode")
             sup.broadcasts.clear()
-            st_gog = lib.cmd_gog_auth_start({"bind_host": "127.0.0.1"})
+            st_gog = lib.cmd_gog_auth_start({})
             self.assertTrue(st_gog["ok"], st_gog)
             self.assertTrue(st_gog.get("companion_url", "").startswith("http://127.0.0.1:"))
             self.assertEqual(st_gog.get("lan_url"), st_gog["companion_url"])
@@ -896,7 +896,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
             self.assertFalse(lib.cmd_lan_drop_status({})["active"])
 
             # Start again and submit redirect URL over companion HTTP endpoint
-            st_gog2 = lib.cmd_gog_auth_start({"bind_host": "127.0.0.1"})
+            st_gog2 = lib.cmd_gog_auth_start({})
             self.assertTrue(st_gog2["ok"], st_gog2)
             state_tok = st_gog2["oauth_state"]
             req_gog = urllib.request.Request(

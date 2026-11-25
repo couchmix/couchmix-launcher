@@ -2332,10 +2332,6 @@ def main():
     p.add_argument("--url", default=None, help="the game's normalized URL")
     p.add_argument("--job-stdin", action="store_true",
                    help="read download job JSON (including auth headers) from stdin instead of --url")
-    p.add_argument("--catalog-job", default=None,
-                   help="path to a JSON job file (or '-' for stdin) for catalog/wrapped downloads")
-    p.add_argument("--itch-job", default=None,
-                   help="alias for --catalog-job for itch.io downloads")
     p.add_argument("--id", required=True)
     p.add_argument("--library", required=True)
     p.add_argument("--downloads", required=True)
@@ -2356,14 +2352,9 @@ def main():
                    help="allow loopback and private peer addresses (tests only)")
     a = p.parse_args()
     job = None
-    job_path = a.catalog_job or a.itch_job
-    if a.job_stdin or job_path:
+    if a.job_stdin:
         try:
-            if a.job_stdin or job_path == "-":
-                job = json.loads(sys.stdin.read())
-            else:
-                with open(job_path, "r", encoding="utf-8") as jf:
-                    job = json.load(jf)
+            job = json.loads(sys.stdin.read())
         except (OSError, ValueError) as e:
             p.error(f"invalid job JSON: {e}")
         if not isinstance(job, dict) or not job.get("identity_url") or not job.get("download_url"):
@@ -2376,7 +2367,7 @@ def main():
         urls.normalize(job["download_url"])
     else:
         if not a.url:
-            p.error("--url is required unless --job-stdin or --catalog-job is used")
+            p.error("--url is required unless --job-stdin is used")
         if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
             p.error("--url must be normalized and --id must be its id")
 

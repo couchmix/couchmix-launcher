@@ -1612,7 +1612,6 @@ class LanDropServer:
         on_change=None,
         target_game_id=None,
         target_name=None,
-        port_title=None,
         required_files=None,
         present_files=None,
         missing_files=None,
@@ -1630,7 +1629,6 @@ class LanDropServer:
                 norm_auth_mode = cand_mode
 
         self.staging_dir = staging_dir
-        self._owns_staging = staging_dir is None
         self.bind_host = bind_host
         self.advertised_host = advertised_host
         self.requested_port = port
@@ -1643,7 +1641,7 @@ class LanDropServer:
         self.on_byod_drop = on_byod_drop
         self.on_change = on_change
         self.target_game_id = target_game_id
-        self.target_name = target_name or port_title
+        self.target_name = target_name
         self.required_files = list(required_files) if required_files else []
         self.byod_instructions = str(byod_instructions or "")
         self.auth_mode = norm_auth_mode
@@ -1678,7 +1676,6 @@ class LanDropServer:
         self._byod_missing = list(missing_files) if missing_files is not None else list(self.required_files)
         self._auth_completed = False
         self._auth_username = None
-        self._auth_error = None
 
     @property
     def active(self):
@@ -2232,8 +2229,6 @@ class LanDropServer:
                 cb_res = self.on_auth_submit(self.auth_mode, payload)
             except Exception as e:  # noqa: BLE001
                 safe_detail = redact_auth_secrets(str(e), *secrets_to_scrub) or "Authentication failed"
-                with self._lock:
-                    self._auth_error = safe_detail
                 raise UploadError(400, "auth_failed", safe_detail) from None
 
         if isinstance(cb_res, dict) and cb_res.get("ok") is False:
@@ -2242,8 +2237,6 @@ class LanDropServer:
                 cb_res.get("detail") or cb_res.get("error") or "Authentication failed",
                 *secrets_to_scrub,
             )
-            with self._lock:
-                self._auth_error = safe_detail
             raise UploadError(400, safe_code, safe_detail)
 
         linked_username = default_username
@@ -2253,7 +2246,6 @@ class LanDropServer:
         with self._lock:
             self._auth_completed = True
             self._auth_username = linked_username
-            self._auth_error = None
             st = self.status()
         self._notify_change(st)
         return {

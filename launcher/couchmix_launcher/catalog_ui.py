@@ -147,7 +147,7 @@ class CatalogMixin:
         args = {"cursor": pending["cursor"]}
         if pending["snapshot"] is not None:
             args["snapshot"] = pending["snapshot"]
-        if not self.sup.send(cmd="catalog_list", catalog=cat, force=force, category=None, **args):
+        if not self.sup.send(cmd="catalog_list", catalog=cat, force=force, **args):
             del self.catalog_pending[cat]
             self.catalog_error[cat] = "The console isn't answering."
 

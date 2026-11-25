@@ -4,12 +4,11 @@ and ROM/disc/archive auto-identification accuracy.
 Exercises:
   - HomebrewHubClient (hh3.gbdev.io API & static URLs with basepath & nested
     file/screenshot paths, dict/list/str developer shapes, TTL cache, force
-    refresh, content-type/size-cap safety, category filtering, verified offline
-    seed fallback).
+    refresh, content-type/size-cap safety, verified offline seed fallback).
   - Tic80SurfClient (real tic80.com /play/games/top `<div class="cart">` HTML
     fixture, 32-hex MD5 hash validation, real `/cart/<md5>/cart.tic` &
     `/cart/<md5>/cover.gif` URLs, hashless entry rejection, JSON fallback, TTL
-    cache, safety caps, category filtering, verified offline seed fallback).
+    cache, safety caps, verified offline seed fallback).
   - PortMasterClient (real ports.json schema, dynamic rtr/needs_data & inst /
     instmd BYOD instructions for ALL non-seed ports, shovel.knight slug, arch
     filtering, BYOD seed merging, TTL cache, offline seed fallback).
@@ -317,13 +316,8 @@ class HomebrewHubTests(unittest.TestCase, _SchemaMixin):
             "https://hh3.gbdev.io/static/database-gba/entries/dicebits/title.png",
         )
 
-        gba_only = client.list_games(category="gba")
-        self.assertEqual(len(gba_only), 4)
-        self.assertTrue(all(g["adapter"] == "libretro-gba" for g in gba_only))
-
-        gbc_only = client.list_games(category="gbc")
-        self.assertEqual(len(gbc_only), 4)
-        self.assertTrue(all(g["adapter"] == "libretro-gbc" for g in gbc_only))
+        self.assertEqual(sum(g["adapter"] == "libretro-gba" for g in games), 4)
+        self.assertEqual(sum(g["adapter"] == "libretro-gbc" for g in games), 4)
 
         one = client.get_game("dicebits")
         self.assertEqual(one["title"], "DICEBITS")
@@ -503,9 +497,7 @@ class Tic80SurfTests(unittest.TestCase, _SchemaMixin):
             "https://tic80.com/cart/b88b74e7a6f923251de764d89d6f3507/cover.gif",
         )
 
-        puzzles = client.list_games(category="puzzle")
-        self.assertTrue(puzzles)
-        self.assertTrue(all("puzzle" in g["tags"] for g in puzzles))
+        self.assertTrue(any("puzzle" in g["tags"] for g in games))
 
         with self.assertRaises(KeyError):
             client.get_game("nonexistent-cart-999999")
@@ -662,13 +654,8 @@ class PortMasterTests(unittest.TestCase, _SchemaMixin):
         self.assertNotIn("shovelknight", by_slug)
         self.assertEqual(by_slug["shovel.knight"]["filename"], "shovel.knight.zip")
 
-        ready_list = client.list_games(category="ready")
-        self.assertTrue(ready_list)
-        self.assertTrue(all(g["ready_to_run"] for g in ready_list))
-
-        byod_list = client.list_games(category="byod")
-        self.assertTrue(byod_list)
-        self.assertTrue(all(g["needs_data"] for g in byod_list))
+        self.assertTrue(any(g["ready_to_run"] for g in games))
+        self.assertTrue(any(g["needs_data"] for g in games))
 
         stardew = client.get_game("stardewvalley")
         self.assertEqual(stardew["canonical_id"], "portmaster://stardewvalley")

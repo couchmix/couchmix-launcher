@@ -76,7 +76,7 @@ class ZipRules(Base):
         self.assertEqual((r["meta"]["runtime"], r["meta"]["save_max"]), ("couchmix-1", 64 * MiB))
         self.assertEqual((r["files"], r["unpacked_total"]),
                          (2, len(elf()) + len(json.dumps(DEFAULT_MANIFEST))))
-        self.assertEqual((r["meta"]["domains"], r["meta"]["endpoints"]), ([], []))
+        self.assertEqual(r["meta"]["endpoints"], [])
         self.assertTrue(r["full"])
         self.assertEqual(json.loads(json.dumps(r)), r)
 
@@ -557,15 +557,15 @@ class NetRules(Base):
         self.assertEqual(m["endpoints"], [{"host": "scores.example.com", "port": 443, "proto": "tcp"},
                                           {"host": "relay.example.com", "port": 7777, "proto": "udp"},
                                           {"host": "xn--bcher-kva.de", "port": 65535, "proto": "udp"}])
-        self.assertEqual(m["domains"], [])
 
     def test_no_net(self):
         for data in (cart(), cart(manifest=manifest(net={})), cart(manifest=manifest(net={"endpoints": []}))):
             m = self.accepted(data)["meta"]
-            self.assertEqual((m["endpoints"], m["domains"]), ([], []))
-        # A wasm cart's domains are nothing now.
+            self.assertEqual(m["endpoints"], [])
+        # A wasm cart's net.domains grants nothing now.
         m = self.accepted(cart(manifest=manifest(net={"domains": ["a.example.com"]})))["meta"]
-        self.assertEqual((m["endpoints"], m["domains"]), ([], []))
+        self.assertEqual(m["endpoints"], [])
+        self.assertNotIn("domains", m)
 
     def test_its_shape(self):
         ok = {"host": "a.example.com", "port": 443, "proto": "tcp"}

@@ -1295,7 +1295,6 @@ class MoonlightCoreTests(unittest.TestCase):
             pair_r = sup.handle(None, {
                 "cmd": "moonlight_pair_start",
                 "address": row["address"],
-                "port": row["port"],            # HTTPS port — must NOT be used when http_port is present!
                 "http_port": row["http_port"],  # HTTP pairing port
             })
             self.assertTrue(pair_r["ok"], pair_r)

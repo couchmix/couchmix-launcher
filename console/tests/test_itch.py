@@ -300,10 +300,6 @@ class FakeItchServer:
                         wanted = {int(x) for x in qs["game_ids"][0].split(",") if x.isdigit()}
                         keys = [k for k in keys if k["game_id"] in wanted]
                     return self._json(200, {"owned_keys": keys})
-                if u.path == "/profile/collections":
-                    if not self._authed():
-                        return self._json(401, {"errors": ["invalid key"]})
-                    return self._json(200, {"collections": [{"id": 8552871, "title": "Couchmix Test Picks", "games_count": 5}]})
                 if u.path == "/collections/8552871/collection-games":
                     if parent.forbid_collection_view:
                         return self._json(403, {"errors": ["api key does not permit `collection:view`"]})
@@ -373,7 +369,6 @@ class DummySupervisor:
             library=os.path.join(tmp, "library"),
             downloads=os.path.join(tmp, "downloads"),
             saves=os.path.join(tmp, "saves"),
-            caches=os.path.join(tmp, "caches"),
             profiles=os.path.join(tmp, "profiles.json"),
             accounts=os.path.join(tmp, "accounts"),
             results=os.path.join(tmp, "results"),
@@ -609,7 +604,7 @@ class ItchUnitAndIntegrationTests(unittest.TestCase):
         # Add second profile -> unlinked independently (per-profile login)
         p2 = lib.cmd_add_profile({"name": "Player 2"})
         self.assertTrue(p2["ok"])
-        self.assertFalse(lib.cmd_itch_status({"profile": p2["id"]})["linked"])
+        self.assertFalse(lib.itch_accounts.public_status(p2["id"])["linked"])
 
         # Browse curated picks
         picks = lib.cmd_itch_picks({})

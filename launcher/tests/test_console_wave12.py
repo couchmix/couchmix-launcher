@@ -112,7 +112,7 @@ class ConsoleWave12Tests(unittest.TestCase):
         sup.sent.clear()
         c.press("y", "pad")
         self.assertEqual(sup.last("catalog_list"), {
-            "cmd": "catalog_list", "catalog": "portmaster", "force": True, "category": None, "cursor": 0,
+            "cmd": "catalog_list", "catalog": "portmaster", "force": True, "cursor": 0,
         })
         c.press("back", "pad")
         self.assertEqual(c.screen, "all")
@@ -168,7 +168,7 @@ class ConsoleWave12Tests(unittest.TestCase):
         self.assertEqual(c.catalog_view()["tab"], "portmaster")
         self.assertTrue(c.catalog_view()["loading"])
         self.assertEqual(sup.last("catalog_list"), {
-            "cmd": "catalog_list", "catalog": "portmaster", "force": False, "category": None, "cursor": 0,
+            "cmd": "catalog_list", "catalog": "portmaster", "force": False, "cursor": 0,
         })
 
         # Populate PortMaster tab (1 freeware ready-to-run, 1 BYOD)

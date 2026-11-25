@@ -471,8 +471,7 @@ class Library:
         self.root = a.library
         self.downloads = a.downloads
         self.saves_root = a.saves
-        self.caches_root = getattr(a, "caches", None) or os.path.join(
-            os.path.dirname(os.path.abspath(a.saves)), "caches")
+        self.caches_root = os.path.join(os.path.dirname(os.path.abspath(a.saves)), "caches")
         self.profiles_path = getattr(a, "profiles", None) or os.path.join(
             os.path.dirname(os.path.abspath(a.saves)), "profiles.json")
         self.accounts_root = getattr(a, "accounts", None) or itch.default_accounts_dir()
@@ -699,7 +698,7 @@ class Library:
                 "added": time.time(), "name": stem or "Untitled game",
                 "name_source": "url" if stem else "default", "version": None, "players": None,
                 "domains": [], "endpoints": [], "notes": [], "runtime": None, "adapter": None,
-                "runtime_label": None, "online_only": False, "no_local_saves": False,
+                "runtime_label": None, "no_local_saves": False,
                 "stream_preset": None,
                 "creator": None, "description": None, "cover": None, "cover_file": None,
                 "source": {"kind": "url"}, "update_available": None,
@@ -717,7 +716,7 @@ class Library:
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
         meta = res.get("meta") or {}
-        for k in ("name", "name_source", "version", "players", "domains", "endpoints", "notes", "runtime",
+        for k in ("name", "name_source", "version", "players", "endpoints", "notes", "runtime",
                   "adapter", "creator", "description", "cover"):
             if k in meta and (
                 k != "name"
@@ -788,12 +787,11 @@ class Library:
                "last_played": played.get("last_played"), "playtime_s": self.playtime(gid),
                "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
-               "domains": rec["domains"], "network": rec["network"],
+               "network": rec["network"],
                "endpoints": rec["endpoints"], "network_policy_hash": rec["network_policy_hash"],
                "network_grant_hash": rec.get("network_grant_hash"),
                "runtime": rec.get("runtime"), "adapter": rec.get("adapter"),
                "runtime_label": self._runtime_label(rec),
-               "online_only": bool(rec.get("online_only")),
                "no_local_saves": bool(rec.get("no_local_saves")),
                "stream_preset": rec.get("stream_preset"),
                "source": source,
@@ -1386,7 +1384,7 @@ class Library:
         return out
 
     def cmd_itch_status(self, msg):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         st = self.itch_accounts.public_status(pid)
@@ -1398,7 +1396,7 @@ class Library:
         return self.itch_auth.cancel()
 
     def cmd_itch_sign_out(self, msg):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         self.itch_auth.invalidate_profile(pid)
@@ -1408,7 +1406,7 @@ class Library:
         return {"ok": True, "profile": pid, "was_linked": removed}
 
     def cmd_itch_auth_start(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         method = str(msg.get("method") or "device").lower()
@@ -1511,17 +1509,10 @@ class Library:
         tok = self._itch_token(pid)
         if not tok:
             return {"ok": False, "error": "not_linked", "detail": "Link your itch.io account first."}
-        raw_page = msg.get("page")
-        page = max(1, int(raw_page)) if raw_page is not None else None
-        per_page = max(1, min(100, int(msg.get("per_page") or 50)))
 
         def work():
             try:
-                if page is None:
-                    keys = self.itch_client.list_all_owned_keys(tok, force=force)
-                else:
-                    keys = self.itch_client.list_owned_keys(tok, page=page, per_page=per_page, force=force)
-                colls = self.itch_client.list_collections(tok, force=force)
+                keys = self.itch_client.list_all_owned_keys(tok, force=force)
                 with self.sup.lock:
                     installed = self._installed_itch_ids()
                 games_out = []
@@ -1541,11 +1532,7 @@ class Library:
                         installed_id=installed.get(igid),
                         cover_path=cpath,
                     )))
-                colls_out = [
-                    {"id": int(c["id"]), "title": str(c.get("title") or ""), "games_count": int(c.get("games_count") or 0)}
-                    for c in colls if isinstance(c, dict) and c.get("id")
-                ]
-                res = {"ok": True, "profile": pid, "games": games_out, "collections": colls_out, "page": page}
+                res = {"ok": True, "profile": pid, "games": games_out}
             except itch.ItchError as e:
                 res = {"ok": False, "error": e.code, "detail": e.detail}
             except Exception as e:  # noqa: BLE001
@@ -1568,7 +1555,7 @@ class Library:
         except (TypeError, ValueError):
             return {"ok": False, "error": "bad_request", "detail": "game_id must be a number"}
         force = bool(msg.get("force"))
-        allow_web = bool(self.itch_allow_web and msg.get("allow_web", self.itch_allow_web))
+        allow_web = self.itch_allow_web
         pid = self.active
         tok = self._itch_token(pid)
         game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else None
@@ -1773,9 +1760,9 @@ class Library:
         game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else None
         allow_web = bool(self.itch_allow_web and msg.get("allow_web", self.itch_allow_web))
         update = bool(msg.get("update", False))
-        # Capture the requesting profile and token at command admission so a
+        # Capture the active profile and token at command admission so a
         # profile switch while fetching metadata cannot cross accounts.
-        pid = msg.get("profile") or self.active
+        pid = self.active
         tok = self._itch_token(pid)
 
         def work():
@@ -1899,7 +1886,7 @@ class Library:
         tok = self._itch_token(pid)
         if not tok:
             return {"ok": False, "error": "not_linked", "detail": "Link your itch.io account to check for updates."}
-        allow_web = bool(self.itch_allow_web and msg.get("allow_web", self.itch_allow_web))
+        allow_web = self.itch_allow_web
 
         with self.sup.lock:
             candidates = []
@@ -2088,8 +2075,8 @@ class Library:
         if meta.get("byod_instructions") is not None:
             rec["byod_instructions"] = str(meta["byod_instructions"] or "")
 
-    def _catalog_listing(self, catalog, client, category, force):
-        raw_games = client.list_games(force=force, category=category)
+    def _catalog_listing(self, catalog, client, force):
+        raw_games = client.list_games(force=force)
         with self.sup.lock:
             # Earlier installs kept the source ID but discarded its catalog tags.
             restored = False
@@ -2146,7 +2133,6 @@ class Library:
         if client is None:
             return {"ok": False, "error": "bad_catalog", "detail": f"unknown catalog {msg.get('catalog')!r}"}
         force = bool(msg.get("force"))
-        category = msg.get("category")
 
         def work():
             try:
@@ -2156,7 +2142,7 @@ class Library:
                 elif cursor:
                     res = self._catalog_page(catalog, msg)
                 else:
-                    games = self._catalog_listing(catalog, client, category, force)
+                    games = self._catalog_listing(catalog, client, force)
                     if "cursor" in msg:
                         res = self._catalog_page(catalog, msg, games)
                     else:
@@ -2966,12 +2952,11 @@ class Library:
                 return False
         return self.stop_lan_drop()
 
-    def _start_auth_companion(self, auth_mode, pid, *, auth_url=None, bind_host=None, port=0,
-                              idle_timeout_s=lan_drop.DEFAULT_IDLE_TIMEOUT_S):
+    def _start_auth_companion(self, auth_mode, pid, *, auth_url=None):
         """Start a token-gated LanDropServer in companion auth mode ('retroachievements' or 'gog')."""
         if auth_mode not in ("retroachievements", "gog"):
             raise ValueError(f"unsupported auth_mode: {auth_mode!r}")
-        bind = bind_host or getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
+        bind = getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
         self.stop_lan_drop()
         staging_dir = os.path.join(self.caches_root, "lan-drop-staging", secrets.token_hex(6))
         srv_holder = [None]
@@ -3039,8 +3024,6 @@ class Library:
         srv = lan_drop.LanDropServer(
             staging_dir=staging_dir,
             bind_host=bind,
-            port=port,
-            idle_timeout_s=idle_timeout_s,
             on_change=self._on_lan_drop_change,
             auth_mode=auth_mode,
             auth_url=auth_url,
@@ -3058,48 +3041,27 @@ class Library:
 
     def cmd_lan_drop_start(self, msg, reply=None):
         auth_mode = msg.get("auth_mode")
-        bind_host = msg.get("bind_host") or getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
-        port = msg.get("port", 0)
-        idle_timeout_s = msg.get("idle_timeout_s", lan_drop.DEFAULT_IDLE_TIMEOUT_S)
-        max_upload_bytes = msg.get("max_upload_bytes", lan_drop.DEFAULT_MAX_UPLOAD_BYTES)
+        bind_host = getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
 
         if auth_mode is not None:
+            # GOG's companion starts from gog_auth_start.
             auth_mode = str(auth_mode).strip().lower()
-            if auth_mode not in ("retroachievements", "gog"):
+            if auth_mode != "retroachievements":
                 return {"ok": False, "error": "bad_auth_mode", "detail": f"Unsupported auth_mode: {auth_mode!r}"}
-            pid = msg.get("profile") or self.active
+            pid = self.active
             if not self.profile(pid):
                 return self.no_such_profile()
-            auth_url = msg.get("auth_url")
-            gog_auth = None
-            if auth_mode == "gog":
-                try:
-                    gog_auth = self.gog_client.start_auth(pid, redirect_uri=msg.get("redirect_uri"))
-                    auth_url = gog_auth["auth_url"]
-                except gog.GogError as e:
-                    return {"ok": False, "error": e.code, "detail": gog.redact(e.detail)}
             try:
-                st, srv = self._start_auth_companion(
-                    auth_mode,
-                    pid,
-                    auth_url=auth_url,
-                    bind_host=bind_host,
-                    port=port,
-                    idle_timeout_s=idle_timeout_s,
-                )
+                st, srv = self._start_auth_companion(auth_mode, pid)
             except (ValueError, OSError, RuntimeError) as e:
                 return {"ok": False, "error": "lan_drop_start_failed", "detail": str(e)}
-            out = {
+            return {
                 "ok": True,
                 **st,
                 "companion_url": st["url"],
                 "lan_url": st["url"],
                 "token_hint": (srv.token or "")[:6],
             }
-            if gog_auth is not None:
-                out["auth_url"] = gog_auth["auth_url"]
-                out["verification_uri"] = gog_auth["auth_url"]
-            return out
 
         target_game_id = msg.get("target_game_id") or None
         target_name = None
@@ -3131,9 +3093,6 @@ class Library:
         srv = lan_drop.LanDropServer(
             staging_dir=staging_dir,
             bind_host=bind_host,
-            port=port,
-            max_upload_bytes=max_upload_bytes,
-            idle_timeout_s=idle_timeout_s,
             on_drop=self._on_lan_drop_file,
             on_byod_drop=self._on_lan_drop_byod,
             on_change=self._on_lan_drop_change,
@@ -3212,14 +3171,14 @@ class Library:
 
     # ── RetroAchievements ──
     def cmd_ra_status(self, msg):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         st = self.ra_client.status(pid)
         return {"ok": True, **st}
 
     def cmd_ra_sign_out(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
 
@@ -3405,21 +3364,18 @@ class Library:
 
     # ── GOG Curated Native Recipes ──
     def cmd_gog_status(self, msg):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         st = self.gog_client.status(pid)
         return {"ok": True, **st}
 
     def cmd_gog_auth_start(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         code = msg.get("code")
         state = msg.get("state")
-        redirect_uri = msg.get("redirect_uri")
-        bind_host = msg.get("bind_host")
-        port = msg.get("port", 0)
 
         def work():
             try:
@@ -3436,16 +3392,10 @@ class Library:
                     })
                     res = {"ok": True, **st}
                 else:
-                    auth = self.gog_client.start_auth(pid, redirect_uri=redirect_uri)
+                    auth = self.gog_client.start_auth(pid)
                     companion_url = ""
                     try:
-                        comp_st, _srv = self._start_auth_companion(
-                            "gog",
-                            pid,
-                            auth_url=auth["auth_url"],
-                            bind_host=bind_host,
-                            port=port,
-                        )
+                        comp_st, _srv = self._start_auth_companion("gog", pid, auth_url=auth["auth_url"])
                         companion_url = comp_st.get("url") or ""
                     except (ValueError, OSError, RuntimeError):
                         companion_url = ""
@@ -3483,7 +3433,7 @@ class Library:
         return None
 
     def cmd_gog_auth_cancel(self, msg):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         self._stop_gog_companion()
@@ -3492,7 +3442,7 @@ class Library:
         return {"ok": True, "profile": pid, "cancelled": bool(res.get("cancelled", False))}
 
     def cmd_gog_sign_out(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
 
@@ -3517,7 +3467,7 @@ class Library:
         return None
 
     def cmd_gog_library(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         force = bool(msg.get("force"))
@@ -3694,7 +3644,7 @@ class Library:
         }
 
     def cmd_gog_add(self, msg, reply=None):
-        pid = msg.get("profile") or self.active
+        pid = self.active
         if not self.profile(pid):
             return self.no_such_profile()
         game_hint = msg.get("game") if isinstance(msg.get("game"), dict) else {}
@@ -3703,8 +3653,6 @@ class Library:
             prod_id = int(raw_pid)
         except (TypeError, ValueError):
             return {"ok": False, "error": "bad_request", "detail": "product_id must be a number"}
-        target_game_id = msg.get("target_game_id")
-        archive_path = msg.get("archive_path")
 
         def work():
             try:
@@ -3716,7 +3664,7 @@ class Library:
 
                 if recipe_kind == "portmaster_bridge":
                     target_slug = recipe.get("target_port_slug")
-                    pm_gid = target_game_id or (urls.game_id(f"portmaster://{target_slug}") if target_slug else None)
+                    pm_gid = urls.game_id(f"portmaster://{target_slug}") if target_slug else None
                     with self.sup.lock:
                         pm_rec = self.games.get(pm_gid) if pm_gid else None
                     if pm_rec is None:
@@ -3730,8 +3678,6 @@ class Library:
                             "target_port_slug": target_slug,
                             "bridged_portmaster": True,
                         }
-                    elif isinstance(archive_path, str) and archive_path:
-                        res = self._bridge_gog_to_portmaster(pm_gid, prod_id, recipe, archive_path)
                     else:
                         if not dl_url:
                             raise gog.GogError(
@@ -3749,7 +3695,6 @@ class Library:
                             "headers": headers,
                             "wrap": False,
                             "gog_bridge": True,
-                            "bridge_product_id": prod_id,
                             "source": {
                                 "kind": "gog",
                                 "product_id": prod_id,
@@ -4015,7 +3960,6 @@ class Library:
                 "adapter": "moonlight",
                 "save_max": 0,
                 "endpoints": [],
-                "domains": [],
                 "network_policy_hash": network_policy.policy_hash([]),
             },
             "program": {
@@ -4167,18 +4111,13 @@ class Library:
         return None
 
     def cmd_moonlight_pair_start(self, msg, reply=None):
-        address = msg.get("address") or msg.get("host")
+        address = msg.get("address")
         http_port = msg.get("http_port")
-        port = msg.get("port")
         name = msg.get("name")
-        timeout = msg.get("timeout")
 
         def work():
             try:
-                kw = {"http_port": http_port, "port": port, "name": name}
-                if timeout is not None:
-                    kw["timeout"] = float(timeout)
-                started = self.moonlight_pair.start(address, **kw)
+                started = self.moonlight_pair.start(address, http_port=http_port, name=name)
                 res = {"ok": True, **started}
             except moonlight.MoonlightError as e:
                 res = {"ok": False, "error": e.code, "detail": e.detail}
@@ -4365,7 +4304,6 @@ class Library:
                                 runtime="couchmix-moonlight",
                                 adapter="moonlight",
                                 runtime_label="Stream",
-                                online_only=True,
                                 no_local_saves=True,
                                 cover=cover_rel,
                                 cover_file=cover_abs,
@@ -4406,7 +4344,7 @@ class Library:
         return None
 
     def cmd_moonlight_unpin_app(self, msg):
-        gid = msg.get("game_id") or msg.get("id")
+        gid = msg.get("game_id")
         if not gid:
             host_uuid = msg.get("host_uuid")
             app_id = msg.get("app_id")
@@ -4480,7 +4418,7 @@ class Library:
         return None
 
     def cmd_moonlight_settings_get(self, msg):
-        gid = msg.get("game_id") or msg.get("id")
+        gid = msg.get("game_id")
         settings = self.moonlight_store.load_settings()
         override = None
         host_codecs = None
@@ -4503,7 +4441,7 @@ class Library:
         return {"ok": True, "settings": settings, "effective": effective, "game_override": override}
 
     def cmd_moonlight_settings_set(self, msg):
-        gid = msg.get("game_id") or msg.get("id")
+        gid = msg.get("game_id")
         raw = msg.get("settings")
         try:
             if gid:

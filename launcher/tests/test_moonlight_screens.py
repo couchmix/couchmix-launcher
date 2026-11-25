@@ -49,7 +49,6 @@ ML_GAME = {
     "runtime": "couchmix-moonlight",
     "adapter": "moonlight",
     "runtime_label": "Stream",
-    "online_only": True,
     "no_local_saves": True,
     "source": {
         "kind": "moonlight",

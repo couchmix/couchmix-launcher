@@ -255,7 +255,6 @@ class DummySupervisor:
             library=os.path.join(tmp, "library"),
             downloads=os.path.join(tmp, "downloads"),
             saves=os.path.join(tmp, "saves"),
-            caches=os.path.join(tmp, "caches"),
             profiles=os.path.join(tmp, "profiles.json"),
             accounts=os.path.join(tmp, "accounts"),
             results=os.path.join(tmp, "results"),
@@ -514,20 +513,18 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
                 "game_meta": game_meta or {"name": filename},
                 "allow_web": False,
             }
-            job_file = os.path.join(self.tmp, f"job-{gid}.json")
-            with open(job_file, "w", encoding="utf-8") as jf:
-                json.dump(job, jf)
             proc = subprocess.run(
                 [
                     sys.executable,
                     store.FETCH,
-                    "--catalog-job", job_file,
+                    "--job-stdin",
                     "--id", gid,
                     "--library", lib_dir,
                     "--downloads", dl_dir,
                     "--reserve", str(1 << 20),
                     "--allow-private",
                 ],
+                input=json.dumps(job),
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -609,7 +606,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
         lib = store.Library(sup)
         lib.reconcile()
         try:
-            st = lib.cmd_lan_drop_start({"bind_host": "127.0.0.1"})
+            st = lib.cmd_lan_drop_start({})
             self.assertTrue(st["ok"], st)
             self.assertTrue(st["active"])
             self.assertTrue(st["url"].startswith("http://127.0.0.1:"))
@@ -685,7 +682,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             rec = self._wait_dl(sup, lib, gid)
             self.assertEqual(rec["state"], "needs_data", rec)
 
-            st = lib.cmd_lan_drop_start({"target_game_id": gid, "bind_host": "127.0.0.1"})
+            st = lib.cmd_lan_drop_start({"target_game_id": gid})
             self.assertTrue(st["ok"], st)
             self.assertEqual(st["target_game_id"], gid)
             self.assertEqual(st["required_files"], ["gamedata/Balatro.exe"])
@@ -801,20 +798,18 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
                     "game_meta": {"name": "Itch Cartridge"},
                     "allow_web": False,
                 }
-                job_file = os.path.join(self.tmp, f"job-{gid}.json")
-                with open(job_file, "w", encoding="utf-8") as jf:
-                    json.dump(job, jf)
                 proc = subprocess.run(
                     [
                         sys.executable,
                         store.FETCH,
-                        "--catalog-job", job_file,
+                        "--job-stdin",
                         "--id", gid,
                         "--library", lib_dir,
                         "--downloads", dl_dir,
                         "--reserve", str(1 << 20),
                         "--allow-private",
                     ],
+                    input=json.dumps(job),
                     capture_output=True,
                     text=True,
                     timeout=15,
@@ -843,7 +838,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             self.assertFalse(r_wrong_rt["ok"])
             self.assertEqual(r_wrong_rt["error"], "not_portmaster")
 
-            r_wrong_ld = lib.cmd_lan_drop_start({"target_game_id": gba_gid, "bind_host": "127.0.0.1"})
+            r_wrong_ld = lib.cmd_lan_drop_start({"target_game_id": gba_gid})
             self.assertFalse(r_wrong_ld["ok"])
             self.assertEqual(r_wrong_ld["error"], "not_portmaster")
 
@@ -926,7 +921,7 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             self.assertIn(("lan_drop_staging_removed", "stale-crash-dir"), notes)
 
             # 2. LAN Drop handles .cmx.zip and magic-sniffed extensionless drops cleanly
-            st = lib.cmd_lan_drop_start({"bind_host": "127.0.0.1"})
+            st = lib.cmd_lan_drop_start({})
             self.assertTrue(st["ok"], st)
 
             cmx_inner = _zip_bytes({

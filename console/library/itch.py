@@ -1000,22 +1000,6 @@ class ItchClient:
                     return k.get("id")
         return None
 
-    def list_collections(self, token, *, force=False):
-        ckey = f"colls:{hashlib.sha256(token.encode()).hexdigest()[:12]}"
-        if not force:
-            cached, etag = self.cache.get(ckey, COLLECTION_TTL_S)
-            if cached is not None:
-                return cached
-        else:
-            etag = None
-        st, body, new_etag = self._request_json("GET", "/profile/collections", token=token, etag=etag)
-        if st == 304:
-            self.cache.touch(ckey)
-            return self.cache.stale_value(ckey) or []
-        colls = _as_list(body.get("collections")) if isinstance(body, dict) else []
-        self.cache.put(ckey, colls, new_etag)
-        return colls
-
     @staticmethod
     def _tok_tag(token):
         return hashlib.sha256(token.encode()).hexdigest()[:12] if token else "anon"

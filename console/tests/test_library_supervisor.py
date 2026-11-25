@@ -255,8 +255,8 @@ class Add(Base):
         self.assertEqual(os.listdir(self.sup.dirs["downloads"]), [])
 
         lib = self.c.call("library")["games"]
-        self.assertEqual([(x["id"], x["state"], x["size"], x["domains"]) for x in lib],
-                         [(gid, "installed", len(self.big), [])])
+        self.assertEqual([(x["id"], x["state"], x["size"]) for x in lib],
+                         [(gid, "installed", len(self.big))])
 
     def test_duplicate(self):
         gid = self.install("/game.cmx")
@@ -5295,7 +5295,7 @@ class Offline(Base):
         g = self.game(gid)
         self.assertEqual((g["domains"], g["endpoints"], g["network"]), ([], [ENDPOINT], None))
         row = next(r for r in self.c.call("library")["games"] if r["id"] == gid)
-        self.assertEqual((row["domains"], row["network"]), ([], None))
+        self.assertIsNone(row["network"])
         self.launch_and_quit(gid, run_for=0.2)
         self.assert_offline()
 

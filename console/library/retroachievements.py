@@ -1086,12 +1086,9 @@ class RetroAchievementsClient:
         if not tok:
             raise RetroAchievementsError("bad_credentials", "RetroAchievements token is required")
         self._request({"r": "ping", "u": user, "t": tok, "g": "0"})
-        resolved_user = user
-        resolved_token = tok
-
         self.account_store.save(pid, {
-            "username": resolved_user,
-            "token": resolved_token,
+            "username": user,
+            "token": tok,
             "linked_at": time.time(),
         })
         return self.account_store.public_status(pid)

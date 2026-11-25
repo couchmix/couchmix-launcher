@@ -95,7 +95,6 @@ def make_ml_game(gid="ml_steam_1", name="Steam Big Picture", host=HOST_1, app_id
         "runtime": "couchmix-moonlight",
         "adapter": "moonlight",
         "runtime_label": "Stream",
-        "online_only": True,
         "no_local_saves": True,
         "source": {
             "kind": "moonlight",

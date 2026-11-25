@@ -5,7 +5,7 @@ using Python's arbitrary-precision ints and hashlib.sha512).
 
 Contains metadata ONLY — zero game binaries, zero download URLs, and zero
 re-hosted artwork. Maps itch_game_id -> verified adapter, upload matching hint,
-Phase 2 HTML5 controller-to-key preset, local player count, and tested boards.
+Phase 2 HTML5 controller-to-key preset, and local player count.
 """
 
 import base64
@@ -23,7 +23,6 @@ from runner import manifest as mf
 
 INDEX_MAX_BYTES = 2 * 1024 * 1024
 INDEX_VERSION = 1
-VALID_BOARDS = frozenset(("pi5", "rock5c"))
 
 
 BUNDLED_INDEX = os.path.join(os.path.dirname(__file__), "itch-curation-v1.json")
@@ -228,7 +227,6 @@ def verify_and_parse_index(raw_bytes, trusted_public_keys, *, max_bytes=INDEX_MA
         keymap = v.get("keymap")
         if keymap is not None and (not isinstance(keymap, str) or keymap not in mf.WEB_KEYMAP_PRESETS):
             raise CurationError("bad_keymap", f"invalid keymap preset {keymap!r}")
-        boards = [b for b in (v.get("boards") or []) if isinstance(b, str) and b in VALID_BOARDS]
         players = v.get("players")
         if not isinstance(players, int) or isinstance(players, bool) or not 1 <= players <= 8:
             players = None
@@ -238,7 +236,6 @@ def verify_and_parse_index(raw_bytes, trusted_public_keys, *, max_bytes=INDEX_MA
             "upload_match": v.get("upload_match") if isinstance(v.get("upload_match"), str) else None,
             "keymap": keymap,
             "players": players,
-            "boards": boards,
             "verified": bool(v.get("verified", True)),
         }
     return entries
@@ -277,8 +274,6 @@ def apply_curation(summary, entry, *, upload_filename=None):
         out["keymap"] = entry["keymap"]
     if entry.get("players"):
         out["players"] = entry["players"]
-    if entry.get("boards"):
-        out["boards"] = list(entry["boards"])
     return out
 
 class PublishedIndex:

@@ -598,25 +598,13 @@ class PortMasterClient:
         items.sort(key=lambda g: (not g["ready_to_run"], g["title"].casefold()))
         return items
 
-    def _filter_category(self, games, category):
-        if not category:
-            return [dict(g) for g in games]
-        cat = str(category).strip().lower()
-        if not cat or cat == "all":
-            return [dict(g) for g in games]
-        if cat in ("ready", "ready_to_run", "rtr", "freeware"):
-            return [dict(g) for g in games if g.get("ready_to_run")]
-        if cat in ("byod", "commercial", "needs_data"):
-            return [dict(g) for g in games if g.get("needs_data")]
-        return [dict(g) for g in games if cat in (g.get("tags") or [])]
-
-    def list_games(self, force=False, category=None):
+    def list_games(self, force=False):
         """Return normalized PortMaster games with TTL cache and offline fallback."""
         ckey = "portmaster:list:all"
         if not force and self.ttl_s > 0:
             cached, _ = self.cache.get(ckey, self.ttl_s)
             if isinstance(cached, list):
-                return self._filter_category(cached, category)
+                return [dict(g) for g in cached]
 
         try:
             doc = self._fetch_manifest()
@@ -624,14 +612,14 @@ class PortMasterClient:
             if items:
                 if self.ttl_s > 0:
                     self.cache.put(ckey, items)
-                return self._filter_category(items, category)
+                return [dict(g) for g in items]
         except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, fetch_mod.Fail):
             pass
 
         stale = self.cache.stale_value(ckey)
         if isinstance(stale, list) and stale:
-            return self._filter_category(stale, category)
-        return self._filter_category(SEED_GAMES, category)
+            return [dict(g) for g in stale]
+        return [dict(g) for g in SEED_GAMES]
 
     def get_game(self, item_id, force=False):
         """Return one normalized PortMaster game by slug, or raise KeyError."""
