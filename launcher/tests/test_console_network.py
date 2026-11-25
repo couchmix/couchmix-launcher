@@ -16,9 +16,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from couchmix_launcher import osk  # noqa: E402
-from couchmix_launcher.console import Console  # noqa: E402
+from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from couchmix_launcher.netsetup import SETTLE_S, join_words, signal_bars  # noqa: E402
-from test_console import Base, Sock  # noqa: E402
+from test_console import TO_GEAR, Base, Sock  # noqa: E402
 from test_console_profiles import ONE, TWO, profiles_msg  # noqa: E402
 from test_console_settings import system_state  # noqa: E402
 
@@ -52,7 +52,8 @@ class NetBase(Base):
     def setUp(self):
         super().setUp()
         self.system = Sock()
-        self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, system=self.system)
+        self.c = LauncherMenus(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
+                               system=self.system)
 
     def sys(self, net=None, setup=False, country=None):
         msg = system_state()
@@ -65,7 +66,7 @@ class NetBase(Base):
     def to_network(self, net=None):
         c = self.connect()
         self.sys(net)
-        self.press("up", "right", "right", "confirm")
+        self.press(*TO_GEAR, "confirm")
         for _ in range(3):
             self.press("down")
         self.assertEqual((c.screen, c.section()), ("settings", "network"))
@@ -608,7 +609,8 @@ class WayBack(NetBase):
         self.sys(network(job=self.job(5, result="fell_back", error="wrong_password", back_to=HOME)))
         self.assertEqual(c.toasts_said[-1], "Back on Couchmix Home.")
         # Held, unseen: the end says it all.
-        c = self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, system=self.system)
+        c = self.c = LauncherMenus(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
+                                   system=self.system)
         c = self.wrong()
         self.press("back")
         c.sleep = "off"
@@ -628,14 +630,14 @@ class WayBack(NetBase):
         and its result, never seen."""
         from test_console_profiles import TWO
         for profiles, said in ((TWO, True), (ONE, False)):
-            self.c = c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
-                                 system=self.system)
+            self.c = c = LauncherMenus(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
+                                       system=self.system)
             self.connect()
             self.sys()
             c.on_sup(profiles_msg(profiles))
             if c.screen == "whos":
                 self.press("confirm")
-            self.press("up", "right", "right", "confirm", "down", "down", "down")
+            self.press(*TO_GEAR, "confirm", "down", "down", "down")
             self.press("confirm", "down", "confirm")  # Upstairs
             c.type_text("not it at all")
             self.press("start")

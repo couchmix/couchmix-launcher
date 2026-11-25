@@ -2368,10 +2368,9 @@ def sc_pad_test(ctx):
     pad, out = ctx.pad, {}
     input_log = Log(os.path.join(ctx.res, "input.jsonl"))  # couchmix-input's, from here on: its motors
     t = pad.tap("up")  # Enter the header, then move to its rightmost button.
-    time.sleep(0.2)
-    pad.tap("right")
-    time.sleep(0.2)
-    pad.tap("right")
+    for _ in range(4):
+        time.sleep(0.2)
+        pad.tap("right")
     time.sleep(0.2)
     pad.tap("a")
     if not ctx.wait_launcher("screen", t, timeout=3, screen="settings"):
@@ -2461,11 +2460,10 @@ def sc_network_screen(ctx):
     wake_screen(ctx)
     leave_pairing_screen(ctx)
     pad, out = ctx.pad, {}
-    t = pad.tap("up")
-    time.sleep(0.2)
-    pad.tap("right")
-    time.sleep(0.2)
-    pad.tap("right")
+    t = pad.tap("up")  # the header's Home tab, then right to the gear
+    for _ in range(4):
+        time.sleep(0.2)
+        pad.tap("right")
     time.sleep(0.2)
     pad.tap("a")
     if not ctx.wait_launcher("screen", t, timeout=3, screen="settings"):
@@ -2681,18 +2679,15 @@ def to_home_row(ctx):
 
 
 def menu_choose(ctx, kind, pid=None):
-    """On the pad: up to the avatar, A for the profile menu, then down or
-    up to a profile (pid), Add profile or Edit profile (kind), and A. The
-    menu's open record, or None."""
+    """On the pad: up to the header's Home tab, right to the avatar, A for
+    the profile menu, then down or up to a profile (pid) or Edit profile
+    (kind "edit"), and A. The menu's open record, or None."""
     to_home_row(ctx)
     t = ctx.pad.tap("up")
-    e = ctx.wait_launcher("focus_moved", t, timeout=1, screen="home")
-    if e and e.get("to") == "gear":
-        ctx.pad.tap("left")
+    for _ in range(3):  # Library, Search, the avatar
         time.sleep(0.2)
-    elif e and e.get("to") == "library":
         ctx.pad.tap("right")
-        time.sleep(0.2)
+    ctx.wait_launcher("focus_moved", t, timeout=1, screen="home", to="avatar")
     ctx.pad.tap("a")
     opened = ctx.wait_launcher("profile_menu_open", t, timeout=2)
     if not opened:
@@ -2704,7 +2699,7 @@ def menu_choose(ctx, kind, pid=None):
         return opened
     said = ctx.sup.call("profiles")
     ids = [p["id"] for p in said["profiles"]]
-    want = len(ids) if kind == "add" else ids.index(pid)
+    want = ids.index(pid)
     at = ids.index(said["active"])
     ctx.pad.tap("right")
     if want < at and at >= 4:

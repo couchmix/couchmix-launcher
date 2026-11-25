@@ -41,7 +41,10 @@ class LauncherMenus(Console):
     def press_bar(self, action):
         if action in ("left", "right"):
             i = TABS.index(self.bar)
-            self.focus_tab(TABS[max(0, min(len(TABS) - 1, i + (1 if action == "right" else -1)))])
+            j = max(0, min(len(TABS) - 1, i + (1 if action == "right" else -1)))
+            if j != i:
+                self.focus_tab(TABS[j])
+                self.log("focus_moved", screen=self.screen, **{"from": TABS[i], "to": TABS[j]})
         elif action in ("down", "back") and self.bar in ("home", "search"):
             self.browsing_tabs = False
             self.bar = None
@@ -178,6 +181,7 @@ class LauncherMenus(Console):
                 self.item_index = self.shelf_positions.get(1, 0)
                 return self.set_screen("shelves")
             if self.screen == "home" and not self.bar and action == "up":
+                self.log("focus_moved", screen="home", **{"from": self.row_index(), "to": "home"})
                 return self.focus_tab("home")
             return super().press_home(action)
         search = self.screen == "search"

@@ -24,8 +24,9 @@ sys.path.insert(0, HERE)
 
 from couchmix_launcher.console import (KEEP_AFTER_S, LOW_STORAGE, NO_SYSTEM, PLACE_SAVE_S,  # noqa: E402
                                        POWER_GIVE_UP_S, SECTIONS, Console, mode_of, read_place)
+from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from couchmix_system.display import Display  # noqa: E402
-from test_console import GAMES, Base, Clock, Sock, game  # noqa: E402
+from test_console import GAMES, TO_GEAR, Base, Clock, Sock, game  # noqa: E402
 from test_display import FakeRandr, FakeSettings  # noqa: E402
 
 
@@ -46,12 +47,13 @@ class SystemBase(Base):
     def setUp(self):
         super().setUp()
         self.system = Sock()
-        self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, system=self.system)
+        self.c = LauncherMenus(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
+                               system=self.system)
 
     def settings(self, **state):
         c = self.connect()
         c.on_system(system_state(**state))
-        self.press("up", "right", "right", "confirm")  # the top bar's gear
+        self.press(*TO_GEAR, "confirm")  # the header's gear
         self.assertEqual(c.screen, "settings")
         return c
 
@@ -88,7 +90,7 @@ class SystemBase(Base):
 class SettingsScreen(SystemBase):
     def test_from_the_gear(self):
         c = self.connect()
-        self.press("up", "right", "right", "confirm")
+        self.press(*TO_GEAR, "confirm")
         self.assertEqual(c.screen, "settings")
         self.assertEqual(self.system.cmds(), ["info"])
         self.assertEqual(self.sup.cmds()[-1], "storage")
@@ -756,7 +758,7 @@ class LowStorage(SystemBase):
         c.on_sup({"reply_to": "storage", "ok": True, "free": 5_000_000_000})  # room again
         c.on_sup({"reply_to": "storage", "ok": True, "free": 900_000_000})
         self.assertEqual(len([t for t in c.toasts_said if t.startswith("Storage")]), 2)
-        self.press("up", "right", "right", "confirm")
+        self.press(*TO_GEAR, "confirm")
         self.to("storage")
         g = c.settings_view()["groups"][0]
         self.assertEqual((g["note"], g["tone"], g["rows"][0]["tone"]),

@@ -21,8 +21,8 @@ sys.path.insert(0, HERE)
 
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher import profiles as prof  # noqa: E402
-from couchmix_launcher.console import Console  # noqa: E402
-from test_console import Base, Sock  # noqa: E402
+from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
+from test_console import TO_AVATAR, Base, Sock  # noqa: E402
 from test_console_living import screen  # noqa: E402
 
 ONE = [{"id": "default", "name": "Player 1", "avatar": 0}]
@@ -47,8 +47,8 @@ class ProfileBase(Base):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def console(self, place=None):
-        return Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock, system=self.system,
-                       place_path=place, boot_path=self.boot)
+        return LauncherMenus(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
+                             system=self.system, place_path=place, boot_path=self.boot)
 
     def join(self, ps=ONE, active="default", **kw):
         c = self.connect(**kw)
@@ -95,7 +95,7 @@ class OneProfile(ProfileBase):
 
     def test_the_avatar_opens_the_menu(self):
         c = self.join()
-        self.press("up", "right")
+        self.press(*TO_AVATAR)
         self.press("confirm")
         v = c.pmenu_view()
         self.assertEqual([(r["kind"], r["label"], r["check"]) for r in v["rows"]],
@@ -103,7 +103,7 @@ class OneProfile(ProfileBase):
         self.assertEqual(v["focus"], 0)
         self.press("confirm", "confirm")  # Select the player already active
         self.assertEqual((c.pmenu, c.screen, self.sup.last("set_profile")), (None, "home", None))
-        self.press("up", "right", "confirm", "back")
+        self.press(*TO_AVATAR, "confirm", "back")
         self.assertEqual((c.browsing_tabs, c.bar), (True, "avatar"))
         self.press("back")
         self.assertIsNone(c.pmenu)
@@ -113,7 +113,7 @@ class OneProfile(ProfileBase):
         c.on_sup({"reply_to": "profiles", "ok": False, "error": "unknown command 'profiles'"})
         self.assertIs(c.has_profiles, False)
         self.assertEqual(c.toasts_said, [], "not news")
-        self.press("up", "right")
+        self.press(*TO_AVATAR)
         self.press("confirm")
         self.assertEqual((c.pmenu, c.header_view()), (None, {"initial": "C", "tabFocus": "avatar"}))
 
@@ -234,7 +234,7 @@ class Menu(ProfileBase):
     def test_choose_another(self):
         c = self.join(TWO)
         self.press("confirm")  # Who's playing: Player 1
-        self.press("right", "up", "right", "confirm", "right", "right", "confirm")
+        self.press("right", *TO_AVATAR, "confirm", "right", "right", "confirm")
         self.assertEqual(self.sup.last("set_profile"), {"cmd": "set_profile", "id": "p1"})
         self.switch_to(TWO, "p1")
         self.assertEqual((c.screen, c.bar, c.row_index()), ("home", None, 0), "home, from the start of the row")
@@ -244,7 +244,7 @@ class Menu(ProfileBase):
         self.press("confirm")
         c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        self.press("up", "right", "confirm", "right", "right", "confirm")
+        self.press(*TO_AVATAR, "confirm", "right", "right", "confirm")
         self.assertEqual(c.dialog_view()["title"], "Close Alpha and switch to Sam?")
         self.press("confirm")
         self.assertEqual(c.switch, ("profile", "p1"))
@@ -254,7 +254,7 @@ class Menu(ProfileBase):
 
     def test_a_refusal_says_why(self):
         c = self.join(TWO)
-        self.press("confirm", "up", "right", "confirm", "right", "right", "confirm")
+        self.press("confirm", *TO_AVATAR, "confirm", "right", "right", "confirm")
         self.assertEqual(self.sup.last("set_profile")["id"], "p1")
         c.on_sup({"reply_to": "set_profile", "ok": False, "error": "game", "detail": "close the game first"})
         self.assertEqual((c.profile, c.profile_sent), ("default", None))
@@ -265,13 +265,13 @@ class Menu(ProfileBase):
         c = self.join(ps, active="p0")
         c.whos = None
         c.set_screen("home")
-        self.press("up", "right", "confirm")
+        self.press(*TO_AVATAR, "confirm")
         self.assertEqual([r["kind"] for r in c.pmenu_view()["rows"]], ["profile"] * 8)
 
     def test_second_row_actions_follow_the_player(self):
         people = [{"id": f"p{i}", "name": f"Player {i}"} for i in range(7)]
         c = self.join(people, active="p0")
-        self.press("confirm", "up", "right", "confirm", "right", "right", "right", "down")
+        self.press("confirm", *TO_AVATAR, "confirm", "right", "right", "right", "down")
         self.assertEqual(c.pmenu_view()["focus"], 6)
         c.on_sup(profiles_msg(people[:-1], active="p0", reply=False))
         self.assertEqual(c.pmenu_items()[c.pmenu_view()["focus"]], ("add", None))
@@ -282,7 +282,7 @@ class Menu(ProfileBase):
 
     def test_closes_when_a_game_takes_the_screen(self):
         c = self.join()
-        self.press("up", "right", "confirm")
+        self.press(*TO_AVATAR, "confirm")
         c.on_sup({"event": "state", "state": "launching", "cart": "x.cmx"})
         self.assertIsNone(c.pmenu)
 
@@ -292,7 +292,7 @@ class Form(ProfileBase):
         c = self.join(ps)
         if c.screen == "whos":
             self.press("confirm")
-        self.press("up", "right", "confirm")
+        self.press(*TO_AVATAR, "confirm")
         self.press("right")
         items = c.pmenu_items()
         for _ in range([k for k, _ in items].index("add")):
@@ -407,7 +407,7 @@ class Form(ProfileBase):
 
     def test_edit_saves_the_name_and_avatar(self):
         c = self.join()
-        self.press("up", "right", "confirm", "up", "up", "right", "confirm")
+        self.press(*TO_AVATAR, "confirm", "up", "up", "right", "confirm")
         self.assertFalse(c.pmenu_view()["deletable"])
         self.assertEqual(c.pmenu_view()["before"], "Player 1")
         self.press(*(["x"] * 8))
@@ -434,7 +434,7 @@ class Delete(ProfileBase):
         c = self.join(ps, active=active)
         if c.screen == "whos":
             self.press("confirm")
-        self.press("up", "right", "confirm")
+        self.press(*TO_AVATAR, "confirm")
         self.press("up", "up", "right")
         return c
 
@@ -473,7 +473,7 @@ class Delete(ProfileBase):
         self.press("confirm")
         c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        self.press("up", "right", "confirm", "up", "up", "right")
+        self.press(*TO_AVATAR, "confirm", "up", "up", "right")
         self.assertFalse(c.pmenu_view()["deletable"])
 
     def test_a_refusal_is_said(self):
@@ -493,11 +493,11 @@ class Place(ProfileBase):
         self.press("confirm")  # Who's playing: Player 1
         self.press("right", "right")
         self.assertEqual(c.row_items()[c.row_index()][0], ("game", "b2"))
-        self.press("up", "right", "confirm", "right", "right", "confirm")
+        self.press(*TO_AVATAR, "confirm", "right", "right", "confirm")
         self.switch_to(TWO, "p1")
         self.assertEqual(c.row_index(), 0, "Sam's own place: the start")
         self.press("right")
-        self.press("up", "right", "confirm", "right", "left", "confirm")
+        self.press(*TO_AVATAR, "confirm", "right", "left", "confirm")
         self.switch_to(TWO, "default")
         self.assertEqual(c.row_items()[c.row_index()][0], ("game", "b2"), "Player 1's, back")
         self.advance(1)

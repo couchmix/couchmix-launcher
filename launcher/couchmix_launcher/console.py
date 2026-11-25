@@ -130,7 +130,6 @@ ADD_SOURCES = (
     ("link", "Enter a game link", "Use a cartridge link or an itch.io game page."),
 )
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
-BAR = ("library", "avatar", "gear")  # the top bar's buttons, left to right
 # The avatar the mockups draw, for a supervisor from before profiles.
 PROFILE_INITIAL = "C"
 WHOS_TITLE = "Who's playing?"
@@ -570,7 +569,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.screen = "home"
         self.row_key = None  # home's selected tile, kept across re-sorts
         self.row_idx = 0
-        self.bar = None  # the top bar's focused button, or None: the row has it
+        self.bar = None  # the focused header tab (navigation.TABS), or None: the page has it
         self.browsing_tabs = False
         self.library_filter = "All games"
         self.library_sort = "Recently played"
@@ -1175,7 +1174,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         slot = p.get("slot")
         return f"{name} (player {slot + 1})" if slot_of(slot) is not None else name
 
-    # ── home: the row and the top bar ──
+    # ── home: the row ──
     def game_items(self):
         """[(key, record or None)]: the library's games, recently played
         first, then dev carts (their file names). Without a library (a
@@ -1294,9 +1293,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             j = max(0, i - 1)
         elif action == "right":
             j = min(len(items) - 1, i + 1)
-        elif action == "up":
-            self.focus_tab("library")
-            self.log("focus_moved", screen="home", **{"from": i, "to": self.bar})
         elif action == "confirm":
             self.choose(items[i][0])
         elif action == "x" and self.has_library:
@@ -1314,13 +1310,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.browsing_tabs = True
 
     def press_bar(self, action):
-        i = BAR.index(self.bar)
-        if action in ("left", "right"):
-            j = max(0, min(len(BAR) - 1, i + (1 if action == "right" else -1)))
-            if j != i:
-                self.focus_tab(BAR[j])
-                self.log("focus_moved", screen=self.screen, **{"from": BAR[i], "to": BAR[j]})
-        elif action == "back":
+        """Back, down and A on the Library, avatar and gear tabs.
+        navigation.LauncherMenus moves along the header and owns the rest."""
+        if action == "back":
             self.to_home()
         elif action == "down":
             # Return to the visible pane, even if a different tab is focused.

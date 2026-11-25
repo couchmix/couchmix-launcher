@@ -65,6 +65,12 @@ GAMES = [
 ]
 
 
+# From home's row, up to the header's Home tab and right along
+# navigation.TABS (LauncherMenus): to the avatar, and to the gear.
+TO_AVATAR = ("up", "right", "right", "right")
+TO_GEAR = TO_AVATAR + ("right",)
+
+
 class Base(unittest.TestCase):
     console_class = Console
 
@@ -260,6 +266,18 @@ class Home(Base):
         self.assertEqual(c.bar, "home")
         self.press("back")
         self.assertIsNone(c.bar)
+
+    def test_moves_along_the_header_are_logged(self):
+        """The bench and the sim follow the header by its focus_moved."""
+        self.connect()
+        self.press("right", "up")
+        self.assertEqual(self.kinds("focus_moved")[-1],
+                         {"kind": "focus_moved", "screen": "home", "from": 1, "to": "home"})
+        n = len(self.kinds("focus_moved"))
+        self.press("right", "right", "right", "right", "right")  # no further than the gear
+        self.assertEqual([(m["screen"], m["from"], m["to"]) for m in self.kinds("focus_moved")[n:]],
+                         [("home", "home", "library"), ("home", "library", "search"),
+                          ("home", "search", "avatar"), ("home", "avatar", "gear")])
 
     def test_the_top_bar_has_the_profile(self):
         self.assertEqual(self.connect().header_view(), {"initial": "C"})
@@ -1417,7 +1435,8 @@ class Suspend(Base):
 
     def test_the_suspended_game_is_focused_every_time(self):
         c = self.suspended()
-        self.press("right", "right", "up")
+        self.press("right", "right")
+        c.focus_tab("library")
         c.on_sup({"event": "state", "state": "running", "game": "e5"})
         c.on_sup({"event": "state", "state": "paused", "game": "e5"})
         self.assertEqual((c.row_index(), c.bar), (0, None))
@@ -1559,7 +1578,9 @@ class Suspend(Base):
         self.press("confirm")  # the suspended game: resumes from here too
         self.assertEqual(self.sup.cmds()[-1], "resume")
         c.on_sup({"reply_to": "resume", "ok": False, "error": "no paused game"})
-        self.press("back", "up", "right", "right", "confirm")  # Settings, from the gear
+        self.press("back")
+        c.focus_tab("gear")
+        self.press("confirm")  # Settings, from the gear
         self.assertEqual(c.screen, "settings")
         self.to_pair()
         self.press("confirm")  # Pair controllers: the game stays suspended under it
@@ -2868,6 +2889,8 @@ class Toasts(Base):
 
 
 class Robustness(Base):
+    console_class = LauncherMenus  # as the backend builds it
+
     def test_text_thats_safe_to_draw(self):
         self.assertEqual(safe("Evil\x00Game\ud800\tx"), "EvilGame x")
         c = self.connect(games=[game("e1", "Evil\x00Game\ud800\x1b[2J")])
