@@ -1,0 +1,73 @@
+#!/bin/bash
+# Couchmix PortMaster compatibility control layer
+# Installed to /usr/lib/couchmix/runtimes/portmaster/control.txt
+# (and bound read-only at /opt/tools/PortMaster/control.txt inside the jail).
+
+export controlfolder="${controlfolder:-/usr/lib/couchmix/runtimes/portmaster}"
+export CFW_NAME="Couchmix"
+export DEVICE_NAME="Couchmix"
+export DEVICE_ARCH="aarch64"
+export DEVICE_CPU="ARM64"
+export DISPLAY_WIDTH="${DISPLAY_WIDTH:-1920}"
+export DISPLAY_HEIGHT="${DISPLAY_HEIGHT:-1080}"
+export ASPECT_X=16
+export ASPECT_Y=9
+export ESUDO=""
+export ESUDOKILL="-1"
+export RALOC="/usr/lib/couchmix/runtimes"
+export RACONF="/save"
+export GPTOKEYB="$controlfolder/gptokeyb"
+export GPTOKEYB2="$controlfolder/gptokeyb"
+export CUR_TTY="/dev/null"
+export directory="${directory:-app/payload}"
+export DIRECTORY="${DIRECTORY:-/app/payload}"
+export SAVEDIR="${SAVEDIR:-/save}"
+export HOME="${HOME:-/save}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-/save}"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/save}"
+
+if [ -f "$controlfolder/mod_couchmix.txt" ]; then
+    # shellcheck source=/dev/null
+    source "$controlfolder/mod_couchmix.txt"
+fi
+
+get_controls() {
+    export ANALOGSTICKS=2
+    export LOWRES="N"
+    export PARAMODE=""
+    export SDL_GAMECONTROLLERCONFIG="${SDL_GAMECONTROLLERCONFIG:-}"
+    return 0
+}
+
+pm_message() {
+    printf 'portmaster: %s\n' "$*" >&2
+    return 0
+}
+
+pm_platform_helper() {
+    if [ -x "$controlfolder/pm_platform_helper" ]; then
+        "$controlfolder/pm_platform_helper" "$@"
+    fi
+    return 0
+}
+
+pm_gptokeyb_finish() {
+    return 0
+}
+
+pm_finish() {
+    pm_gptokeyb_finish
+    return 0
+}
+
+# PortMaster ports sometimes call bind_directories <target> <save_subpath> to
+# redirect saves out of $GAMEDIR. Inside Couchmix's read-only /app jail, ensure
+# the writable save directory exists under /save without invoking mount(2).
+bind_directories() {
+    local _target="${1:-}"
+    local _source="${2:-}"
+    if [ -n "$_source" ]; then
+        mkdir -p "$_source" 2>/dev/null || true
+    fi
+    return 0
+}

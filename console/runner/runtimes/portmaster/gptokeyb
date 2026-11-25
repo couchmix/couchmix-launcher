@@ -1,0 +1,4 @@
+#!/bin/bash
+# Couchmix PortMaster gptokeyb compatibility shim.
+# Gamepads are already exposed as SDL2 GameControllers via /dev/couchmix-pads.
+exit 0

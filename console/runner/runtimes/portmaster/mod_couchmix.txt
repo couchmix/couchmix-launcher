@@ -1,0 +1,8 @@
+# Couchmix platform overrides sourced by PortMaster control.txt
+export CFW_NAME="Couchmix"
+export DEVICE_NAME="Couchmix"
+export CUR_TTY="/dev/null"
+export ESUDO=""
+export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-/save}"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/save}"

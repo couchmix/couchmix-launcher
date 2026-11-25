@@ -3,10 +3,12 @@
  * (docs/MILESTONE_023.md).
  *
  * Validates that the payload path is strictly inside /app/payload/ ending in
- * .sh or .json (no traversal, no symlinks). For .json manifests, reads the
- * relative "entry" path strictly inside /app/payload/. Executes .sh entries
- * via /bin/sh (or verified executables directly) with a strict sanitized
- * environment pointing saves to /save and preserving LD_PRELOAD.
+ * .sh or .json (rejecting '.' and '..' path segments, no symlinks). For .json
+ * manifests, reads the relative "entry" path strictly inside /app/payload/.
+ * Executes .sh entries via /bin/bash (never dash /bin/sh) with Couchmix's
+ * PortMaster control layer (controlfolder=/usr/lib/couchmix/runtimes/portmaster,
+ * ESUDO="", GAMEDIR=/app/payload, SAVEDIR=/save, DIRECTORY=/app/payload) and
+ * a strict sanitized environment preserving LD_PRELOAD and SDL/Wayland vars.
  */
 
 #define _GNU_SOURCE
@@ -24,9 +26,16 @@
 
 extern char **environ;
 
-#define PAYLOAD_ROOT "/app/payload"
-#define PAYLOAD_PREFIX "/app/payload/"
-#define PAYLOAD_PREFIX_LEN 13
+#ifndef COUCHMIX_PAYLOAD_ROOT
+#define COUCHMIX_PAYLOAD_ROOT "/app/payload"
+#endif
+
+#ifndef COUCHMIX_PORTMASTER_DIR
+#define COUCHMIX_PORTMASTER_DIR "/usr/lib/couchmix/runtimes/portmaster"
+#endif
+
+#define PAYLOAD_PREFIX COUCHMIX_PAYLOAD_ROOT "/"
+#define PAYLOAD_PREFIX_LEN (sizeof(PAYLOAD_PREFIX) - 1)
 #define MAX_JSON_BYTES 65536
 #define MAX_ENV_ITEMS 256
 
@@ -37,13 +46,15 @@ static bool has_suffix_ci(const char *s, const char *suf) {
 }
 
 static bool valid_rel_inside(const char *rel) {
-    if (!rel || !*rel || rel[0] == '/' || strlen(rel) >= PATH_MAX - PAYLOAD_PREFIX_LEN) return false;
+    if (!rel || !*rel || rel[0] == '/') return false;
+    size_t rlen = strlen(rel);
+    if (rlen >= PATH_MAX - PAYLOAD_PREFIX_LEN || rel[rlen - 1] == '/') return false;
     if (strchr(rel, '\\') != NULL) return false;
     const char *p = rel;
     while (*p) {
         const char *slash = strchr(p, '/');
         size_t len = slash ? (size_t)(slash - p) : strlen(p);
-        if (len == 0) return false;
+        if (len == 0 || len > 255) return false;
         if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) return false;
         for (size_t i = 0; i < len; i++) {
             unsigned char ch = (unsigned char)p[i];
@@ -57,14 +68,13 @@ static bool valid_rel_inside(const char *rel) {
 
 static bool valid_payload_arg(const char *p) {
     if (!p || strncmp(p, PAYLOAD_PREFIX, PAYLOAD_PREFIX_LEN) != 0) return false;
-    if (strstr(p, "..") != NULL || strchr(p, '\\') != NULL) return false;
     if (!valid_rel_inside(p + PAYLOAD_PREFIX_LEN)) return false;
     return has_suffix_ci(p, ".sh") || has_suffix_ci(p, ".json");
 }
 
-/* Open a relative path strictly under /app/payload component-by-component with O_NOFOLLOW. */
+/* Open a relative path strictly under COUCHMIX_PAYLOAD_ROOT component-by-component with O_NOFOLLOW. */
 static int open_payload_rel(const char *rel, int *out_err) {
-    int dirfd = open(PAYLOAD_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int dirfd = open(COUCHMIX_PAYLOAD_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dirfd < 0) {
         *out_err = errno;
         return -1;
@@ -200,7 +210,8 @@ static bool env_key_has_prefix(const char *kv, const char *prefix) {
 static bool env_is_hardcoded(const char *kv) {
     static const char *FIXED[] = {
         "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
-        "CONTROL_DIR", "GAMEDIR", "SAVEDIR",
+        "controlfolder", "CONTROL_DIR", "ESUDO",
+        "GAMEDIR", "SAVEDIR", "DIRECTORY", "directory",
         "PATH", "TMPDIR", NULL
     };
     for (int i = 0; FIXED[i]; i++) {
@@ -234,10 +245,14 @@ static void build_sanitized_env(char *envp[MAX_ENV_ITEMS]) {
     envp[n++] = "HOME=/save";
     envp[n++] = "XDG_DATA_HOME=/save";
     envp[n++] = "XDG_CONFIG_HOME=/save";
-    envp[n++] = "CONTROL_DIR=/app/payload";
-    envp[n++] = "GAMEDIR=/app/payload";
+    envp[n++] = "controlfolder=" COUCHMIX_PORTMASTER_DIR;
+    envp[n++] = "CONTROL_DIR=" COUCHMIX_PORTMASTER_DIR;
+    envp[n++] = "ESUDO=";
+    envp[n++] = "GAMEDIR=" COUCHMIX_PAYLOAD_ROOT;
     envp[n++] = "SAVEDIR=/save";
-    envp[n++] = "PATH=/usr/bin:/bin";
+    envp[n++] = "DIRECTORY=" COUCHMIX_PAYLOAD_ROOT;
+    envp[n++] = "directory=app/payload";
+    envp[n++] = "PATH=" COUCHMIX_PORTMASTER_DIR ":/usr/bin:/bin";
     envp[n++] = "TMPDIR=/tmp";
     if (environ) {
         for (size_t i = 0; environ[i] && n + 1 < MAX_ENV_ITEMS; i++) {
@@ -250,7 +265,7 @@ static void build_sanitized_env(char *envp[MAX_ENV_ITEMS]) {
 }
 
 static const char *find_shell(void) {
-    static const char *CANDIDATES[] = { "/bin/sh", "/usr/bin/sh", NULL };
+    static const char *CANDIDATES[] = { "/bin/bash", "/usr/bin/bash", NULL };
     for (int i = 0; CANDIDATES[i]; i++) {
         if (access(CANDIDATES[i], X_OK) == 0) return CANDIDATES[i];
     }
@@ -303,7 +318,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (snprintf(resolved_path, sizeof(resolved_path), "%s/%s", PAYLOAD_ROOT, resolved_rel) >= (int)sizeof(resolved_path)) {
+    if (snprintf(resolved_path, sizeof(resolved_path), "%s/%s", COUCHMIX_PAYLOAD_ROOT, resolved_rel) >= (int)sizeof(resolved_path)) {
         return 2;
     }
 
@@ -325,7 +340,7 @@ int main(int argc, char **argv) {
     if (has_suffix_ci(resolved_path, ".sh")) {
         const char *sh = find_shell();
         if (!sh) {
-            fprintf(stderr, "couchmix-portmaster: /bin/sh is not installed\n");
+            fprintf(stderr, "couchmix-portmaster: /bin/bash is not installed\n");
             return 127;
         }
         char *exec_argv[] = { (char *)sh, resolved_path, NULL };

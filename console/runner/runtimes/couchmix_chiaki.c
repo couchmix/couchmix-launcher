@@ -1,13 +1,17 @@
 /*
  * couchmix-chiaki: console adapter for PlayStation 4 / 5 Remote Play via
- * native ARM64 chiaki-ng (docs/MILESTONE_024.md).
+ * native ARM64 chiaki / chiaki-ng (docs/MILESTONE_024.md).
  *
  * Validates that the descriptor path is strictly inside /app/payload/ ending
- * in .json (component-by-component O_NOFOLLOW + S_ISREG, no traversal),
- * parses a bounded 16 KiB JSON descriptor, passes credentials only through
- * process environment (never logged to stderr), sets Wayland + HW decode
- * environment while preserving LD_PRELOAD, and execv()s the allowlisted
- * chiaki-ng binary with strict argv (no shell).
+ * in .json (component-by-component O_NOFOLLOW + S_ISREG, rejecting '.' and '..'
+ * path segments), reads transient per-launch credentials from
+ * /run/chiaki-creds/creds.json (falling back to the payload JSON only when the
+ * creds mount is absent, e.g., unit tests), writes resolution/fps/bitrate/codec
+ * into a per-launch tmpfs $HOME/.config/Chiaki/Chiaki.conf INI file, and
+ * execv()s chiaki-ng or chiaki with real CLI flags (--fullscreen,
+ * --exit-app-on-stream-exit for chiaki-ng, --registkey, --morning <base64>,
+ * stream <host>). Never logs credentials to stderr and never exports bogus
+ * CHIAKI_* env vars or flags.
  */
 
 #define _GNU_SOURCE
@@ -26,6 +30,14 @@
 
 #ifndef COUCHMIX_PAYLOAD_ROOT
 #define COUCHMIX_PAYLOAD_ROOT "/app/payload"
+#endif
+
+#ifndef COUCHMIX_CHIAKI_CREDS_DIR
+#define COUCHMIX_CHIAKI_CREDS_DIR "/run/chiaki-creds"
+#endif
+
+#ifndef COUCHMIX_CHIAKI_HOME_BASE
+#define COUCHMIX_CHIAKI_HOME_BASE "/tmp"
 #endif
 
 #define PAYLOAD_PREFIX COUCHMIX_PAYLOAD_ROOT "/"
@@ -59,13 +71,15 @@ static bool has_suffix_ci(const char *s, const char *suf) {
 }
 
 static bool valid_rel_inside(const char *rel) {
-    if (!rel || !*rel || rel[0] == '/' || strlen(rel) >= PATH_MAX - PAYLOAD_PREFIX_LEN) return false;
+    if (!rel || !*rel || rel[0] == '/') return false;
+    size_t rlen = strlen(rel);
+    if (rlen >= PATH_MAX - PAYLOAD_PREFIX_LEN || rel[rlen - 1] == '/') return false;
     if (strchr(rel, '\\') != NULL) return false;
     const char *p = rel;
     while (*p) {
         const char *slash = strchr(p, '/');
         size_t len = slash ? (size_t)(slash - p) : strlen(p);
-        if (len == 0) return false;
+        if (len == 0 || len > 255) return false;
         if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) return false;
         for (size_t i = 0; i < len; i++) {
             unsigned char ch = (unsigned char)p[i];
@@ -79,7 +93,6 @@ static bool valid_rel_inside(const char *rel) {
 
 static bool valid_payload(const char *p) {
     if (!p || strncmp(p, PAYLOAD_PREFIX, PAYLOAD_PREFIX_LEN) != 0) return false;
-    if (strstr(p, "..") != NULL || strchr(p, '\\') != NULL) return false;
     if (!valid_rel_inside(p + PAYLOAD_PREFIX_LEN)) return false;
     return has_suffix_ci(p, ".json");
 }
@@ -137,6 +150,26 @@ static int open_payload_rel(const char *rel, int *out_err) {
     close(dirfd);
     *out_err = EINVAL;
     return -1;
+}
+
+static bool read_bounded_json_fd(int fd, char *buf, size_t cap) {
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAX_JSON_BYTES) {
+        return false;
+    }
+    size_t got = 0;
+    while (got <= MAX_JSON_BYTES && got + 1 < cap) {
+        ssize_t r = read(fd, buf + got, (MAX_JSON_BYTES + 1) - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    if (got == 0 || got > MAX_JSON_BYTES) return false;
+    buf[got] = '\0';
+    return true;
 }
 
 static void skip_ws(const char **pp) {
@@ -290,8 +323,7 @@ static bool skip_json_value(const char **pp, int depth) {
     return false;
 }
 
-static bool parse_chiaki_json(const char *json, struct chiaki_cfg *cfg) {
-    memset(cfg, 0, sizeof(*cfg));
+static bool parse_chiaki_json_overlay(const char *json, struct chiaki_cfg *cfg) {
     const char *p = json;
     skip_ws(&p);
     if (*p != '{') return false;
@@ -413,17 +445,142 @@ static bool valid_secret_key(const char *k) {
     return true;
 }
 
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+/* If rp_key is 32 hex chars (16 raw bytes), encode it to standard 24-char
+ * base64 as required by chiaki / chiaki-ng --morning. Otherwise copy through. */
+static bool format_morning_b64(const char *rp_key, char *out, size_t out_sz) {
+    static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t len = strlen(rp_key);
+    bool is_hex16 = (len == 32);
+    uint8_t raw[16] = {0};
+    if (is_hex16) {
+        for (size_t i = 0; i < 16; i++) {
+            int hi = hex_nibble(rp_key[i * 2]);
+            int lo = hex_nibble(rp_key[i * 2 + 1]);
+            if (hi < 0 || lo < 0) {
+                is_hex16 = false;
+                break;
+            }
+            raw[i] = (uint8_t)((hi << 4) | lo);
+        }
+    }
+    if (is_hex16) {
+        if (out_sz < 25) return false;
+        size_t o = 0;
+        for (size_t i = 0; i < 15; i += 3) {
+            uint32_t v = ((uint32_t)raw[i] << 16) | ((uint32_t)raw[i + 1] << 8) | raw[i + 2];
+            out[o++] = B64[(v >> 18) & 0x3F];
+            out[o++] = B64[(v >> 12) & 0x3F];
+            out[o++] = B64[(v >> 6) & 0x3F];
+            out[o++] = B64[v & 0x3F];
+        }
+        uint32_t last = (uint32_t)raw[15] << 16;
+        out[o++] = B64[(last >> 18) & 0x3F];
+        out[o++] = B64[(last >> 12) & 0x3F];
+        out[o++] = '=';
+        out[o++] = '=';
+        out[o] = '\0';
+        return true;
+    }
+    if (len + 1 > out_sz) return false;
+    memcpy(out, rp_key, len + 1);
+    return true;
+}
+
+static bool write_chiaki_conf(char *home_out, size_t home_sz,
+                              const char *resolution, int fps, int bitrate, const char *codec) {
+    if (snprintf(home_out, home_sz, "%s/couchmix-chiaki-%ld",
+                 COUCHMIX_CHIAKI_HOME_BASE, (long)getpid()) >= (int)home_sz) {
+        return false;
+    }
+    char cfg_root[PATH_MAX + 32], chiaki_dir[PATH_MAX + 48], conf_path[PATH_MAX + 64];
+    if (snprintf(cfg_root, sizeof(cfg_root), "%s/.config", home_out) >= (int)sizeof(cfg_root)) return false;
+    if (snprintf(chiaki_dir, sizeof(chiaki_dir), "%s/Chiaki", cfg_root) >= (int)sizeof(chiaki_dir)) return false;
+    if (snprintf(conf_path, sizeof(conf_path), "%s/Chiaki.conf", chiaki_dir) >= (int)sizeof(conf_path)) return false;
+
+    if (mkdir(home_out, 0700) != 0 && errno != EEXIST) return false;
+    if (mkdir(cfg_root, 0700) != 0 && errno != EEXIST) return false;
+    if (mkdir(chiaki_dir, 0700) != 0 && errno != EEXIST) return false;
+
+    int res_code = 4; /* 1080p */
+    if (strcmp(resolution, "540p") == 0) res_code = 2;
+    else if (strcmp(resolution, "720p") == 0) res_code = 3;
+
+    int fd = open(conf_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    char body[512];
+    int n = snprintf(
+        body, sizeof(body),
+        "[settings]\n"
+        "video_resolution=%d\n"
+        "video_fps=%d\n"
+        "video_bitrate=%d\n"
+        "video_codec=%s\n"
+        "hardware_decoder=vaapi\n",
+        res_code, fps, bitrate, codec);
+    bool ok = (n > 0 && n < (int)sizeof(body));
+    size_t off = 0;
+    while (ok && off < (size_t)n) {
+        ssize_t w = write(fd, body + off, (size_t)n - off);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        off += (size_t)w;
+    }
+    close(fd);
+    return ok;
+}
+
 static const char *find_chiaki(void) {
+#ifdef COUCHMIX_CHIAKI_BIN
+    if (access(COUCHMIX_CHIAKI_BIN, X_OK) == 0) return COUCHMIX_CHIAKI_BIN;
+    return NULL;
+#else
     static const char *CANDIDATES[] = {
         "/usr/lib/couchmix/runtimes/bin/chiaki-ng",
         "/usr/bin/chiaki-ng",
         "/usr/local/bin/chiaki-ng",
+        "/usr/bin/chiaki",
+        "/usr/local/bin/chiaki",
         NULL
     };
     for (int i = 0; CANDIDATES[i]; i++) {
         if (access(CANDIDATES[i], X_OK) == 0) return CANDIDATES[i];
     }
     return NULL;
+#endif
+}
+
+/* Read /run/chiaki-creds/creds.json if mounted. Returns:
+ *   1 = loaded and parsed successfully
+ *   0 = creds mount or file absent (ENOENT/ENOTDIR)
+ *  -1 = present but invalid/malformed/non-regular (refuse launch!)
+ */
+static int load_mounted_creds(struct chiaki_cfg *cfg) {
+    int dirfd = open(COUCHMIX_CHIAKI_CREDS_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dirfd < 0) {
+        return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
+    }
+    int fd = openat(dirfd, "creds.json", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int err = errno;
+    close(dirfd);
+    if (fd < 0) {
+        return (err == ENOENT || err == ENOTDIR) ? 0 : -1;
+    }
+    char buf[MAX_JSON_BYTES + 2];
+    bool read_ok = read_bounded_json_fd(fd, buf, sizeof(buf));
+    close(fd);
+    if (!read_ok) return -1;
+    if (!parse_chiaki_json_overlay(buf, cfg)) return -1;
+    return 1;
 }
 
 int main(int argc, char **argv) {
@@ -444,38 +601,27 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAX_JSON_BYTES) {
-        close(fd);
+    char buf[MAX_JSON_BYTES + 2];
+    bool read_ok = read_bounded_json_fd(fd, buf, sizeof(buf));
+    close(fd);
+    if (!read_ok) {
         fprintf(stderr, "couchmix-chiaki: invalid descriptor size\n");
         return 2;
     }
 
-    char buf[MAX_JSON_BYTES + 2];
-    size_t got = 0;
-    while (got <= MAX_JSON_BYTES) {
-        ssize_t r = read(fd, buf + got, (MAX_JSON_BYTES + 1) - got);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            fprintf(stderr, "couchmix-chiaki: failed reading descriptor\n");
-            return 2;
-        }
-        if (r == 0) break;
-        got += (size_t)r;
-    }
-    close(fd);
-    if (got == 0 || got > MAX_JSON_BYTES) {
-        fprintf(stderr, "couchmix-chiaki: descriptor exceeds %d bytes\n", MAX_JSON_BYTES);
-        return 2;
-    }
-    buf[got] = '\0';
-
     struct chiaki_cfg cfg;
-    if (!parse_chiaki_json(buf, &cfg)) {
+    memset(&cfg, 0, sizeof(cfg));
+    if (!parse_chiaki_json_overlay(buf, &cfg)) {
         fprintf(stderr, "couchmix-chiaki: malformed JSON descriptor\n");
         return 2;
     }
+
+    int creds_rc = load_mounted_creds(&cfg);
+    if (creds_rc < 0) {
+        fprintf(stderr, "couchmix-chiaki: malformed or refused credentials file\n");
+        return 2;
+    }
+
     if (!cfg.has_host || !valid_host(cfg.host)) {
         fprintf(stderr, "couchmix-chiaki: invalid or missing host\n");
         return 2;
@@ -523,48 +669,66 @@ int main(int argc, char **argv) {
         codec = cfg.codec;
     }
 
-    if (cfg.has_regist_key && !valid_secret_key(cfg.regist_key)) {
-        fprintf(stderr, "couchmix-chiaki: invalid regist_key format\n");
+    if (!cfg.has_regist_key || !valid_secret_key(cfg.regist_key)) {
+        fprintf(stderr, "couchmix-chiaki: invalid or missing regist_key\n");
         return 2;
     }
-    if (cfg.has_rp_key && !valid_secret_key(cfg.rp_key)) {
-        fprintf(stderr, "couchmix-chiaki: invalid rp_key format\n");
+    if (!cfg.has_rp_key || !valid_secret_key(cfg.rp_key)) {
+        fprintf(stderr, "couchmix-chiaki: invalid or missing rp_key\n");
+        return 2;
+    }
+
+    char rp_key_b64[160];
+    if (!format_morning_b64(cfg.rp_key, rp_key_b64, sizeof(rp_key_b64))) {
+        fprintf(stderr, "couchmix-chiaki: invalid rp_key encoding\n");
         return 2;
     }
 
     const char *bin = find_chiaki();
     if (!bin) {
-        fprintf(stderr, "couchmix-chiaki: chiaki-ng binary is not installed\n");
+        fprintf(stderr, "couchmix-chiaki: chiaki / chiaki-ng binary is not installed\n");
         return 127;
     }
 
+    char home_dir[PATH_MAX];
+    if (!write_chiaki_conf(home_dir, sizeof(home_dir), resolution, fps, bitrate, codec)) {
+        fprintf(stderr, "couchmix-chiaki: failed writing per-launch Chiaki.conf\n");
+        return 1;
+    }
+
+    char xdg_cfg[PATH_MAX + 32], xdg_data[PATH_MAX + 32];
+    if (snprintf(xdg_cfg, sizeof(xdg_cfg), "%s/.config", home_dir) >= (int)sizeof(xdg_cfg) ||
+        snprintf(xdg_data, sizeof(xdg_data), "%s/.local/share", home_dir) >= (int)sizeof(xdg_data)) {
+        return 1;
+    }
+    setenv("HOME", home_dir, 1);
+    setenv("XDG_CONFIG_HOME", xdg_cfg, 1);
+    setenv("XDG_DATA_HOME", xdg_data, 1);
     setenv("QT_QPA_PLATFORM", "wayland", 1);
     setenv("SDL_VIDEODRIVER", "wayland", 1);
-    setenv("CHIAKI_HW_DECODE", "1", 1);
-    if (cfg.has_regist_key) {
-        setenv("CHIAKI_REGIST_KEY", cfg.regist_key, 1);
-    }
-    if (cfg.has_rp_key) {
-        setenv("CHIAKI_RP_KEY", cfg.rp_key, 1);
-    }
+    unsetenv("CHIAKI_REGIST_KEY");
+    unsetenv("CHIAKI_RP_KEY");
+    unsetenv("CHIAKI_HW_DECODE");
 
-    char fps_str[16], bitrate_str[16];
-    snprintf(fps_str, sizeof(fps_str), "%d", fps);
-    snprintf(bitrate_str, sizeof(bitrate_str), "%d", bitrate);
+    const char *base = strrchr(bin, '/');
+    base = base ? base + 1 : bin;
+    bool is_chiaki_ng = (strstr(base, "chiaki-ng") != NULL);
 
-    char *exec_argv[] = {
-        (char *)bin,
-        "stream",
-        "--fullscreen",
-        "--resolution", (char *)resolution,
-        "--fps", fps_str,
-        "--bitrate", bitrate_str,
-        "--codec", (char *)codec,
-        "--host-type", cfg.host_type,
-        "--",
-        cfg.host,
-        NULL
-    };
+    char *exec_argv[16];
+    int n = 0;
+    exec_argv[n++] = (char *)bin;
+    exec_argv[n++] = "--fullscreen";
+    if (is_chiaki_ng) {
+        exec_argv[n++] = "--exit-app-on-stream-exit";
+    }
+    exec_argv[n++] = "--registkey";
+    exec_argv[n++] = cfg.regist_key;
+    exec_argv[n++] = "--morning";
+    exec_argv[n++] = rp_key_b64;
+    exec_argv[n++] = "stream";
+    exec_argv[n++] = cfg.host;
+    exec_argv[n] = NULL;
+
     execv(bin, exec_argv);
     perror("couchmix-chiaki: execv");
     return 126;

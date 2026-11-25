@@ -73,20 +73,20 @@ RUNTIME_ADAPTERS = {
                 "label": "SNES",
             },
             "libretro-genesis": {
-                "core": "genesis_plus_gx_libretro.so",
-                "fallback_cores": ("picodrive_libretro.so",),
+                "core": "blastem_libretro.so",
+                "fallback_cores": ("clownmdemu_libretro.so",),
                 "extensions": (".md", ".gen", ".bin", ".smd"),
                 "label": "Genesis",
             },
             "libretro-arcade": {
-                "core": "fbneo_libretro.so",
+                "core": "mame_libretro.so",
                 "fallback_cores": (),
                 "extensions": (".zip", ".fba"),
                 "label": "Arcade",
             },
             "libretro-ps1": {
-                "core": "swanstation_libretro.so",
-                "fallback_cores": ("pcsx_rearmed_libretro.so",),
+                "core": "pcsx_rearmed_libretro.so",
+                "fallback_cores": ("swanstation_libretro.so",),
                 "extensions": (".chd", ".cue", ".pbp", ".m3u", ".iso"),
                 "label": "PS1",
                 "hw_render": True,
@@ -232,9 +232,13 @@ RUNTIME_ADAPTERS = {
             },
         },
         "max_payload_bytes": 1 * MiB,
-        "default_save_bytes": 64 * MiB,
-        "network_mode": "cloud_stream",
-        "env": {"XDG_DATA_HOME": "/save/cloud", "XDG_CONFIG_HOME": "/save/cloud"},
+        "default_save_bytes": 0,
+        "network_mode": "public-internet",
+        "env": {
+            "HOME": "/run/cloud-profile",
+            "XDG_DATA_HOME": "/run/cloud-profile",
+            "XDG_CONFIG_HOME": "/run/cloud-profile",
+        },
         "console_only": True,
     },
     "couchmix-moonlight": {
@@ -252,7 +256,12 @@ RUNTIME_ADAPTERS = {
     },
 }
 
-INTERNAL_RUNTIMES = frozenset(("couchmix-moonlight",))
+INTERNAL_RUNTIMES = frozenset((
+    "couchmix-moonlight",
+    "couchmix-portmaster",
+    "couchmix-chiaki",
+    "couchmix-cloud",
+))
 ALL_RUNTIMES = frozenset((RUNTIME, *RUNTIME_ADAPTERS.keys()))
 CART_RUNTIMES = frozenset(r for r in ALL_RUNTIMES if r not in INTERNAL_RUNTIMES)
 
@@ -299,7 +308,8 @@ def adapter_label(runtime, adapter=None):
 
 def detect_godot_pck_version(data):
     """Parse a Godot GDPC pack header and return (adapter, (major, minor, patch))
-    or (None, None) if not a supported Godot 3 / Godot 4 PCK header."""
+    or (None, None) if not a supported Godot 4 PCK header.
+    Godot 3 is unsupported because the console jail is Wayland-only."""
     if not isinstance(data, (bytes, bytearray, memoryview)) or len(data) < 20:
         return None, None
     if bytes(data[:4]) != b"GDPC":
@@ -309,8 +319,6 @@ def detect_godot_pck_version(data):
         return None, None
     if major == 4:
         return "godot-4", (major, minor, patch)
-    if major == 3:
-        return "godot-3", (major, minor, patch)
     return None, None
 
 # The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
@@ -416,7 +424,7 @@ class Manifest:
         rt_entry = RUNTIME_ADAPTERS.get(runtime)
         if rt_entry and (rt_entry.get("console_only") or runtime in INTERNAL_RUNTIMES) and not allow_internal_runtime:
             raise Refused("runtime_unsupported",
-                          f"runtime {runtime[:64]} is reserved for console-managed streams")
+                          f"runtime {runtime[:64]} is reserved for console-managed runtimes")
         self.runtime = runtime
         self.is_builtin_runtime = runtime in RUNTIME_ADAPTERS
         self.network_mode = "offline"

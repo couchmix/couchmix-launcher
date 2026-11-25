@@ -1,0 +1,4 @@
+#!/bin/bash
+# Couchmix PortMaster pm_platform_helper compatibility shim.
+# The Couchmix jail already configures Wayland, Mesa, and SDL2 environment.
+exit 0

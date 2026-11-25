@@ -2,17 +2,21 @@
  * couchmix-libretro: thin Couchmix-owned libretro host
  * (docs/MILESTONE_022.md, docs/MILESTONE_023.md, docs/MILESTONE_024.md).
  *
- * Loads one strictly allowlisted open-source libretro core by --adapter name,
- * renders aspect-preserving frames via SDL2 (software/SDL_Renderer for 2D
- * cores or OpenGL ES 3 / GL FBO for RETRO_ENVIRONMENT_SET_HW_RENDER 3D cores)
- * so couchmix-shim.so observes every frame, handles cooperative pause, and
- * fades PulseAudio cleanly. Maps 1-4 SDL_GameController pads from
- * /dev/couchmix-pads to RETRO_DEVICE_JOYPAD and RETRO_DEVICE_ANALOG, persists
- * SRAM atomically into /save/sram.bin, and optionally snapshots
- * RETRO_MEMORY_SYSTEM_RAM atomically to --ra-ram-out under /save/ or /run/.
+ * Loads one strictly allowlisted commercially clean (GPL/permissive) libretro
+ * core by --adapter name (falling back to native Debian Trixie scummvm / dosbox
+ * when libretro cores for those adapters are not installed), renders
+ * aspect-preserving frames via SDL2 (software/SDL_Renderer for 2D cores or
+ * OpenGL ES 2/3 FBO for RETRO_ENVIRONMENT_SET_HW_RENDER 3D cores with full GL
+ * state save/restore around the blit) so couchmix-shim.so observes every frame,
+ * handles cooperative pause, and fades PulseAudio cleanly. Maps 1-4
+ * SDL_GameController pads from /dev/couchmix-pads to RETRO_DEVICE_JOYPAD and
+ * RETRO_DEVICE_ANALOG, persists SRAM atomically into /save/sram.bin, and
+ * optionally snapshots RETRO_MEMORY_SYSTEM_RAM atomically to --ra-ram-out
+ * strictly under /run/couchmix-ra/ (capped at 4 MiB, dirty-checked, 1s throttle).
  */
 
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -23,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -30,14 +35,35 @@
 #include <SDL.h>
 #ifdef HAVE_GLES2
 #include <GLES2/gl2.h>
+#ifndef GL_APIENTRY
+#define GL_APIENTRY
+#endif
 #ifndef GL_DEPTH24_STENCIL8_OES
 #define GL_DEPTH24_STENCIL8_OES 0x88F0
+#endif
+#ifndef GL_VERTEX_ARRAY_BINDING
+#define GL_VERTEX_ARRAY_BINDING 0x85B5
+#endif
+#ifndef GL_ACTIVE_TEXTURE
+#define GL_ACTIVE_TEXTURE 0x84E0
 #endif
 #endif
 
 #include "libretro_abi.h"
 
-#define RA_RAM_MAX_BYTES (16u * 1024u * 1024u)
+#ifndef COUCHMIX_PAYLOAD_ROOT
+#define COUCHMIX_PAYLOAD_ROOT "/app/payload"
+#endif
+
+#ifndef COUCHMIX_RA_RAM_ROOT
+#define COUCHMIX_RA_RAM_ROOT "/run/couchmix-ra"
+#endif
+
+#define PAYLOAD_PREFIX COUCHMIX_PAYLOAD_ROOT "/"
+#define PAYLOAD_PREFIX_LEN (sizeof(PAYLOAD_PREFIX) - 1)
+#define RA_RAM_PREFIX COUCHMIX_RA_RAM_ROOT "/"
+#define RA_RAM_PREFIX_LEN (sizeof(RA_RAM_PREFIX) - 1)
+#define RA_RAM_MAX_BYTES (4u * 1024u * 1024u)
 
 struct core_api {
     void *handle;
@@ -59,7 +85,7 @@ struct core_api {
     size_t (*get_memory_size)(unsigned id);
 };
 
-/* Allowlisted adapters -> open-source cores only (no non-commercial cores). */
+/* Allowlisted adapters -> commercially clean GPL/permissive cores only. */
 struct adapter_map {
     const char *adapter;
     const char *cores[4];
@@ -71,9 +97,9 @@ static const struct adapter_map ADAPTERS[] = {
     {"libretro-gba",       {"mgba_libretro.so", NULL, NULL, NULL}},
     {"libretro-nes",       {"nestopia_libretro.so", NULL, NULL, NULL}},
     {"libretro-snes",      {"bsnes_mercury_performance_libretro.so", "bsnes_mercury_balanced_libretro.so", NULL, NULL}},
-    {"libretro-genesis",   {"genesis_plus_gx_libretro.so", "picodrive_libretro.so", NULL, NULL}},
-    {"libretro-arcade",    {"fbneo_libretro.so", NULL, NULL, NULL}},
-    {"libretro-ps1",       {"swanstation_libretro.so", "pcsx_rearmed_libretro.so", NULL, NULL}},
+    {"libretro-genesis",   {"blastem_libretro.so", "clownmdemu_libretro.so", NULL, NULL}},
+    {"libretro-arcade",    {"mame_libretro.so", NULL, NULL, NULL}},
+    {"libretro-ps1",       {"pcsx_rearmed_libretro.so", "swanstation_libretro.so", NULL, NULL}},
     {"libretro-n64",       {"mupen64plus_next_libretro.so", "parallel_n64_libretro.so", NULL, NULL}},
     {"libretro-dreamcast", {"flycast_libretro.so", NULL, NULL, NULL}},
     {"libretro-scummvm",   {"scummvm_libretro.so", NULL, NULL, NULL}},
@@ -109,8 +135,13 @@ static float g_aspect = 4.0f / 3.0f;
 static uint32_t g_sram_hash = 0;
 static uint32_t g_ra_ram_hash = 0;
 static bool g_ra_ram_written = false;
+static char g_system_dir_buf[PATH_MAX];
 
 #ifdef HAVE_GLES2
+typedef void (GL_APIENTRY *pfn_glBindVertexArray)(GLuint array);
+typedef void (GL_APIENTRY *pfn_glGenVertexArrays)(GLsizei n, GLuint *arrays);
+typedef void (GL_APIENTRY *pfn_glDeleteVertexArrays)(GLsizei n, const GLuint *arrays);
+
 static SDL_GLContext g_gl_ctx = NULL;
 static struct retro_hw_render_callback g_hw_cb;
 static bool g_hw_requested = false;
@@ -119,9 +150,14 @@ static GLuint g_hw_fbo = 0;
 static GLuint g_hw_tex = 0;
 static GLuint g_hw_rbo = 0;
 static GLuint g_hw_prog = 0;
+static GLuint g_hw_vao = 0;
+static GLuint g_hw_vbo = 0;
 static GLint g_hw_u_tex = -1;
 static unsigned g_hw_fbo_w = 0;
 static unsigned g_hw_fbo_h = 0;
+static pfn_glBindVertexArray g_glBindVertexArray = NULL;
+static pfn_glGenVertexArrays g_glGenVertexArrays = NULL;
+static pfn_glDeleteVertexArrays g_glDeleteVertexArrays = NULL;
 
 static uintptr_t hw_get_current_framebuffer(void) {
     return (uintptr_t)g_hw_fbo;
@@ -132,6 +168,12 @@ static retro_proc_address_t hw_get_proc_address(const char *sym) {
     retro_proc_address_t fn = NULL;
     memcpy(&fn, &p, sizeof(fn));
     return fn;
+}
+
+static void *hw_lookup_proc2(const char *primary, const char *fallback) {
+    void *p = SDL_GL_GetProcAddress(primary);
+    if (!p && fallback) p = SDL_GL_GetProcAddress(fallback);
+    return p;
 }
 
 static GLuint hw_compile_shader(GLenum type, const char *src) {
@@ -225,6 +267,7 @@ static bool hw_init_fbo(unsigned w, unsigned h, bool depth, bool stencil) {
 
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         return false;
     }
@@ -239,6 +282,11 @@ static void hw_destroy(void) {
     }
     g_hw_active = false;
     if (g_gl_ctx) {
+        if (g_hw_vao && g_glDeleteVertexArrays) {
+            g_glDeleteVertexArrays(1, &g_hw_vao);
+            g_hw_vao = 0;
+        }
+        if (g_hw_vbo)  { glDeleteBuffers(1, &g_hw_vbo); g_hw_vbo = 0; }
         if (g_hw_prog) { glDeleteProgram(g_hw_prog); g_hw_prog = 0; }
         if (g_hw_fbo)  { glDeleteFramebuffers(1, &g_hw_fbo); g_hw_fbo = 0; }
         if (g_hw_rbo)  { glDeleteRenderbuffers(1, &g_hw_rbo); g_hw_rbo = 0; }
@@ -246,26 +294,32 @@ static void hw_destroy(void) {
         SDL_GL_DeleteContext(g_gl_ctx);
         g_gl_ctx = NULL;
     }
+    g_glBindVertexArray = NULL;
+    g_glGenVertexArrays = NULL;
+    g_glDeleteVertexArrays = NULL;
     g_hw_fbo_w = 0;
     g_hw_fbo_h = 0;
     g_hw_u_tex = -1;
 }
 
 static bool hw_init(unsigned max_w, unsigned max_h, Uint32 wflags) {
+    int major = 3;
+    int minor = 0;
     if (g_hw_cb.context_type == RETRO_HW_CONTEXT_OPENGLES2) {
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-    } else if (g_hw_cb.context_type == RETRO_HW_CONTEXT_OPENGL ||
-               g_hw_cb.context_type == RETRO_HW_CONTEXT_OPENGL_CORE) {
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        major = 2;
+        minor = 0;
+    } else if (g_hw_cb.context_type == RETRO_HW_CONTEXT_OPENGLES3) {
+        major = 3;
+        minor = 0;
+    } else if (g_hw_cb.context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION) {
+        major = (int)g_hw_cb.version_major;
+        minor = (int)g_hw_cb.version_minor;
     } else {
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        return false;
     }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, major);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
     g_win = SDL_CreateWindow("Couchmix", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
@@ -273,26 +327,46 @@ static bool hw_init(unsigned max_w, unsigned max_h, Uint32 wflags) {
     if (!g_win) return false;
     g_gl_ctx = SDL_GL_CreateContext(g_win);
     if (!g_gl_ctx) {
-        /* Fall back to GLES 2.0 context if GLES 3.0 is unavailable. */
         SDL_DestroyWindow(g_win);
         g_win = NULL;
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-        g_win = SDL_CreateWindow("Couchmix", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
-                                 1920, 1080, wflags | SDL_WINDOW_OPENGL);
-        if (!g_win) return false;
-        g_gl_ctx = SDL_GL_CreateContext(g_win);
-        if (!g_gl_ctx) return false;
+        return false;
     }
     SDL_GL_SetSwapInterval(1);
     SDL_ShowCursor(SDL_DISABLE);
 
+    /* Resolve VAO entry points so the host blit uses its own VAO/VBO and
+     * never clobbers a GLES3 core's bound VAO or element-array buffer. */
+    void *p_bind = hw_lookup_proc2("glBindVertexArray", "glBindVertexArrayOES");
+    void *p_gen  = hw_lookup_proc2("glGenVertexArrays", "glGenVertexArraysOES");
+    void *p_del  = hw_lookup_proc2("glDeleteVertexArrays", "glDeleteVertexArraysOES");
+    if (p_bind && p_gen && p_del) {
+        memcpy(&g_glBindVertexArray, &p_bind, sizeof(g_glBindVertexArray));
+        memcpy(&g_glGenVertexArrays, &p_gen, sizeof(g_glGenVertexArrays));
+        memcpy(&g_glDeleteVertexArrays, &p_del, sizeof(g_glDeleteVertexArrays));
+    }
+
+    glGenBuffers(1, &g_hw_vbo);
+    if (g_glGenVertexArrays && g_glBindVertexArray) {
+        g_glGenVertexArrays(1, &g_hw_vao);
+        if (g_hw_vao) {
+            g_glBindVertexArray(g_hw_vao);
+            glBindBuffer(GL_ARRAY_BUFFER, g_hw_vbo);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(16 * sizeof(GLfloat)), NULL, GL_STREAM_DRAW);
+            glEnableVertexAttribArray(0);
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, (GLsizei)(4 * sizeof(GLfloat)), (const void *)0);
+            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, (GLsizei)(4 * sizeof(GLfloat)), (const void *)(2 * sizeof(GLfloat)));
+            g_glBindVertexArray(0);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+        }
+    }
+
     g_hw_prog = hw_make_blit_program();
-    if (!g_hw_prog || !hw_init_fbo(max_w, max_h, g_hw_cb.depth, g_hw_cb.stencil)) {
+    if (!g_hw_prog || !g_hw_vbo || !hw_init_fbo(max_w, max_h, g_hw_cb.depth, g_hw_cb.stencil)) {
         hw_destroy();
         return false;
     }
+    while (glGetError() != GL_NO_ERROR) {}
     g_hw_active = true;
     if (g_hw_cb.context_reset) {
         g_hw_cb.context_reset();
@@ -301,7 +375,7 @@ static bool hw_init(unsigned max_w, unsigned max_h, Uint32 wflags) {
 }
 
 static void hw_blit_frame(unsigned width, unsigned height) {
-    if (!g_gl_ctx || !g_win || !g_hw_tex || !g_hw_prog) return;
+    if (!g_gl_ctx || !g_win || !g_hw_tex || !g_hw_prog || !g_hw_vbo) return;
     int out_w = 1920, out_h = 1080;
     SDL_GL_GetDrawableSize(g_win, &out_w, &out_h);
     if (out_w <= 0) out_w = 1920;
@@ -322,8 +396,50 @@ static void hw_blit_frame(unsigned width, unsigned height) {
     float v_bot = g_hw_cb.bottom_left_origin ? 0.0f : v_max;
     float v_top = g_hw_cb.bottom_left_origin ? v_max : 0.0f;
 
-    GLfloat pos[8] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
-    GLfloat uv[8]  = {0.0f, v_bot, u_max, v_bot, 0.0f, v_top, u_max, v_top};
+    /* Interleaved {x, y, u, v} for TRIANGLE_STRIP quad. */
+    GLfloat verts[16] = {
+        -1.0f, -1.0f, 0.0f,  v_bot,
+         1.0f, -1.0f, u_max, v_bot,
+        -1.0f,  1.0f, 0.0f,  v_top,
+         1.0f,  1.0f, u_max, v_top
+    };
+
+    /* Save all GL state the host blit touches so the core's context is intact. */
+    GLint prev_fbo = 0;
+    GLint prev_vao = 0;
+    GLint prev_array_buf = 0;
+    GLint prev_elem_buf = 0;
+    GLint prev_prog = 0;
+    GLint prev_active_tex = GL_TEXTURE0;
+    GLint prev_tex2d = 0;
+    GLint prev_viewport[4] = {0, 0, 0, 0};
+    GLboolean prev_color_mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+    GLfloat prev_clear_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLboolean prev_depth   = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean prev_stencil = glIsEnabled(GL_STENCIL_TEST);
+    GLboolean prev_blend   = glIsEnabled(GL_BLEND);
+    GLboolean prev_cull    = glIsEnabled(GL_CULL_FACE);
+
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    if (g_glBindVertexArray) {
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+    }
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_array_buf);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prev_elem_buf);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_tex);
+    glGetIntegerv(GL_VIEWPORT, prev_viewport);
+    glGetBooleanv(GL_COLOR_WRITEMASK, prev_color_mask);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, prev_clear_color);
+
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex2d);
+
+    /* Switch to the host's own VAO BEFORE touching any buffer or attrib state. */
+    if (g_glBindVertexArray) {
+        g_glBindVertexArray(g_hw_vao);
+    }
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
@@ -338,19 +454,43 @@ static void hw_blit_frame(unsigned width, unsigned height) {
     glViewport(vx, vy, dst_w, dst_h);
 
     glUseProgram(g_hw_prog);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_hw_tex);
     if (g_hw_u_tex >= 0) glUniform1i(g_hw_u_tex, 0);
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
+
+    glBindBuffer(GL_ARRAY_BUFFER, g_hw_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(verts), verts, GL_STREAM_DRAW);
+    if (!g_hw_vao) {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, (GLsizei)(4 * sizeof(GLfloat)), (const void *)0);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, (GLsizei)(4 * sizeof(GLfloat)), (const void *)(2 * sizeof(GLfloat)));
+    }
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    glDisableVertexAttribArray(0);
-    glDisableVertexAttribArray(1);
-    glUseProgram(0);
+    if (!g_hw_vao) {
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+    }
+
+    /* Restore all core GL state before returning to retro_run. */
+    if (g_glBindVertexArray) {
+        g_glBindVertexArray((GLuint)prev_vao);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev_array_buf);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, (GLuint)prev_elem_buf);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex2d);
+    glActiveTexture((GLenum)prev_active_tex);
+    glUseProgram((GLuint)prev_prog);
+    glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3]);
+    glClearColor(prev_clear_color[0], prev_clear_color[1], prev_clear_color[2], prev_clear_color[3]);
+    glColorMask(prev_color_mask[0], prev_color_mask[1], prev_color_mask[2], prev_color_mask[3]);
+    if (prev_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+    if (prev_depth)   glEnable(GL_DEPTH_TEST);   else glDisable(GL_DEPTH_TEST);
+    if (prev_stencil) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
+    if (prev_blend)   glEnable(GL_BLEND);        else glDisable(GL_BLEND);
+    if (prev_cull)    glEnable(GL_CULL_FACE);    else glDisable(GL_CULL_FACE);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+
     SDL_GL_SwapWindow(g_win);
 }
 #endif
@@ -369,14 +509,22 @@ static uint32_t fnv1a(const uint8_t *data, size_t n) {
     return h;
 }
 
+static bool has_suffix_ci(const char *s, const char *suf) {
+    size_t sl = strlen(s), fl = strlen(suf);
+    if (sl < fl) return false;
+    return strcasecmp(s + sl - fl, suf) == 0;
+}
+
 static bool valid_rel_components(const char *rel) {
     if (!rel || !*rel || rel[0] == '/') return false;
+    size_t rlen = strlen(rel);
+    if (rlen >= PATH_MAX || rel[rlen - 1] == '/') return false;
     if (strchr(rel, '\\') != NULL) return false;
     const char *p = rel;
     while (*p) {
         const char *slash = strchr(p, '/');
         size_t len = slash ? (size_t)(slash - p) : strlen(p);
-        if (len == 0 || len > 240) return false;
+        if (len == 0 || len > 255) return false;
         if ((len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) return false;
         for (size_t i = 0; i < len; i++) {
             unsigned char ch = (unsigned char)p[i];
@@ -389,26 +537,39 @@ static bool valid_rel_components(const char *rel) {
 }
 
 static bool valid_payload_path(const char *p) {
-    if (!p || strncmp(p, "/app/payload/", 13) != 0) return false;
-    if (strstr(p, "..") != NULL || strchr(p, '\\') != NULL) return false;
-    if (strlen(p) <= 13 || strlen(p) >= PATH_MAX) return false;
-    return valid_rel_components(p + 13);
+    if (!p || strncmp(p, PAYLOAD_PREFIX, PAYLOAD_PREFIX_LEN) != 0) return false;
+    if (strlen(p) <= PAYLOAD_PREFIX_LEN || strlen(p) >= PATH_MAX) return false;
+    return valid_rel_components(p + PAYLOAD_PREFIX_LEN);
 }
 
+/* Allow --ra-ram-out ONLY under dedicated tmpfs COUCHMIX_RA_RAM_ROOT
+ * (/run/couchmix-ra/, NEVER /save or arbitrary /run paths). */
 static bool valid_ra_ram_path(const char *p) {
     if (!p || strlen(p) >= PATH_MAX - 16) return false;
-    if (strstr(p, "..") != NULL || strchr(p, '\\') != NULL) return false;
-    if (strncmp(p, "/save/", 6) == 0) {
-        return valid_rel_components(p + 6);
+    if (strncmp(p, RA_RAM_PREFIX, RA_RAM_PREFIX_LEN) != 0) return false;
+    return valid_rel_components(p + RA_RAM_PREFIX_LEN);
+}
+
+static const char *resolve_system_dir(void) {
+    struct stat st;
+    if (stat("/app/system", &st) == 0 && S_ISDIR(st.st_mode)) {
+        return "/app/system";
     }
-    if (strncmp(p, "/run/", 5) == 0) {
-        return valid_rel_components(p + 5);
+    const char *save_dir = getenv("COUCHMIX_SAVE_DIR");
+    if (!save_dir || !*save_dir) save_dir = "/save";
+    if (snprintf(g_system_dir_buf, sizeof(g_system_dir_buf), "%s/system", save_dir) < (int)sizeof(g_system_dir_buf)) {
+        (void)mkdir(g_system_dir_buf, 0755);
+        if (stat(g_system_dir_buf, &st) == 0 && S_ISDIR(st.st_mode)) {
+            return g_system_dir_buf;
+        }
     }
-    return false;
+    return "/tmp";
 }
 
 static void snapshot_ra_ram(struct core_api *core, const char *out_path, bool force) {
     if (!out_path || !*out_path || !core->get_memory_data || !core->get_memory_size) return;
+    if (strncmp(out_path, RA_RAM_PREFIX, RA_RAM_PREFIX_LEN) != 0) return;
+
     size_t sz = core->get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
     const uint8_t *ptr = (const uint8_t *)core->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     if (!ptr || sz == 0) return;
@@ -417,19 +578,9 @@ static void snapshot_ra_ram(struct core_api *core, const char *out_path, bool fo
     uint32_t h = fnv1a(ptr, sz);
     if (!force && g_ra_ram_written && h == g_ra_ram_hash) return;
 
-    const char *root = NULL;
-    const char *rel = NULL;
-    if (strncmp(out_path, "/save/", 6) == 0) {
-        root = "/save";
-        rel = out_path + 6;
-    } else if (strncmp(out_path, "/run/", 5) == 0) {
-        root = "/run";
-        rel = out_path + 5;
-    } else {
-        return;
-    }
-
-    int dirfd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const char *rel = out_path + RA_RAM_PREFIX_LEN;
+    (void)mkdir(COUCHMIX_RA_RAM_ROOT, 0700);
+    int dirfd = open(COUCHMIX_RA_RAM_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dirfd < 0) return;
 
     char copy[PATH_MAX];
@@ -582,10 +733,15 @@ static bool cb_env(unsigned cmd, void *data) {
         g_pixel_format = *(unsigned *)data;
         return g_pixel_format <= RETRO_PIXEL_FORMAT_RGB565;
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
-        *(const char **)data = "/tmp";
+        if (!data) return false;
+        *(const char **)data = resolve_system_dir();
         return true;
     case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
-        *(const char **)data = "/save";
+        if (!data) return false;
+        {
+            const char *sd = getenv("COUCHMIX_SAVE_DIR");
+            *(const char **)data = (sd && *sd) ? sd : "/save";
+        }
         return true;
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:
         *(bool *)data = true;
@@ -616,10 +772,19 @@ static bool cb_env(unsigned cmd, void *data) {
         if (!data) return false;
         {
             struct retro_hw_render_callback *cb = (struct retro_hw_render_callback *)data;
-            if (cb->context_type != RETRO_HW_CONTEXT_OPENGLES3 &&
-                cb->context_type != RETRO_HW_CONTEXT_OPENGLES2 &&
-                cb->context_type != RETRO_HW_CONTEXT_OPENGL &&
-                cb->context_type != RETRO_HW_CONTEXT_OPENGL_CORE) {
+            /* Accept GLES2/GLES3 only; refuse desktop OPENGL/OPENGL_CORE so
+             * desktop-GL cores cleanly fall back to GLES or software render. */
+            bool ok_ctx = false;
+            if (cb->context_type == RETRO_HW_CONTEXT_OPENGLES2 ||
+                cb->context_type == RETRO_HW_CONTEXT_OPENGLES3) {
+                ok_ctx = true;
+            } else if (cb->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION) {
+                if (cb->version_major == 2 ||
+                    (cb->version_major == 3 && cb->version_minor <= 2)) {
+                    ok_ctx = true;
+                }
+            }
+            if (!ok_ctx) {
                 return false;
             }
             cb->get_current_framebuffer = hw_get_current_framebuffer;
@@ -827,7 +992,157 @@ static int16_t cb_input_state(unsigned port, unsigned device, unsigned index, un
     return 0;
 }
 
-static bool load_core(const char *adapter, struct core_api *out) {
+static const char *find_native_scummvm(void) {
+#ifdef COUCHMIX_SCUMMVM_BIN
+    if (access(COUCHMIX_SCUMMVM_BIN, X_OK) == 0) return COUCHMIX_SCUMMVM_BIN;
+    return NULL;
+#else
+    static const char *CANDS[] = { "/usr/games/scummvm", "/usr/bin/scummvm", NULL };
+    for (int i = 0; CANDS[i]; i++) {
+        if (access(CANDS[i], X_OK) == 0) return CANDS[i];
+    }
+    return NULL;
+#endif
+}
+
+static const char *find_native_dosbox(void) {
+#ifdef COUCHMIX_DOSBOX_BIN
+    if (access(COUCHMIX_DOSBOX_BIN, X_OK) == 0) return COUCHMIX_DOSBOX_BIN;
+    return NULL;
+#else
+    static const char *CANDS[] = { "/usr/bin/dosbox", "/usr/games/dosbox", NULL };
+    for (int i = 0; CANDS[i]; i++) {
+        if (access(CANDS[i], X_OK) == 0) return CANDS[i];
+    }
+    return NULL;
+#endif
+}
+
+/* Native Debian Trixie fallback when scummvm_libretro.so / dosbox_pure_libretro.so
+ * is not installed. Returns -1 if no native fallback applies or is absent;
+ * execv()s directly on success or returns an exit code (>= 0) on error. */
+static int try_native_fallback(const char *adapter, const char *rom_path) {
+    if (strcmp(adapter, "libretro-scummvm") == 0) {
+        const char *bin = find_native_scummvm();
+        if (!bin) return -1;
+
+        int fd = open(rom_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) {
+            fprintf(stderr, "couchmix-libretro: cannot open %s\n", rom_path);
+            return 1;
+        }
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            close(fd);
+            fprintf(stderr, "couchmix-libretro: refused non-regular payload %s\n", rom_path);
+            return 2;
+        }
+        char raw[256];
+        ssize_t n = read(fd, raw, sizeof(raw) - 1);
+        close(fd);
+        char game_id[128];
+        game_id[0] = '\0';
+        if (n > 0) {
+            raw[n] = '\0';
+            const char *p = raw;
+            while (*p && isspace((unsigned char)*p)) p++;
+            size_t j = 0;
+            while (*p && !isspace((unsigned char)*p) && j + 1 < sizeof(game_id)) {
+                unsigned char c = (unsigned char)*p++;
+                if (isalnum(c) || c == '-' || c == '_' || c == ':') {
+                    game_id[j++] = (char)c;
+                } else {
+                    j = 0;
+                    break;
+                }
+            }
+            game_id[j] = '\0';
+            if (game_id[0] == '-') game_id[0] = '\0';
+        }
+
+        char dir_buf[PATH_MAX];
+        if (snprintf(dir_buf, sizeof(dir_buf), "%s", rom_path) >= (int)sizeof(dir_buf)) return 2;
+        char *slash = strrchr(dir_buf, '/');
+        if (!slash || slash == dir_buf) return 2;
+        *slash = '\0';
+
+        char path_arg[PATH_MAX + 16];
+        if (snprintf(path_arg, sizeof(path_arg), "--path=%s", dir_buf) >= (int)sizeof(path_arg)) return 2;
+
+        const char *save_dir = getenv("COUCHMIX_SAVE_DIR");
+        if (!save_dir || !*save_dir) save_dir = "/save";
+        char save_arg[PATH_MAX + 16];
+        if (snprintf(save_arg, sizeof(save_arg), "--savepath=%s", save_dir) >= (int)sizeof(save_arg)) return 2;
+
+        if (game_id[0] != '\0') {
+            char *exec_argv[] = {
+                (char *)bin,
+                "--fullscreen",
+                save_arg,
+                path_arg,
+                game_id,
+                NULL
+            };
+            execv(bin, exec_argv);
+        } else {
+            char *exec_argv[] = {
+                (char *)bin,
+                "--fullscreen",
+                save_arg,
+                path_arg,
+                "--auto-detect",
+                NULL
+            };
+            execv(bin, exec_argv);
+        }
+        perror("couchmix-libretro: execv scummvm");
+        return 126;
+    }
+
+    if (strcmp(adapter, "libretro-dosbox") == 0) {
+        const char *bin = find_native_dosbox();
+        if (!bin) return -1;
+
+        int fd = open(rom_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) {
+            fprintf(stderr, "couchmix-libretro: cannot open %s\n", rom_path);
+            return 1;
+        }
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            close(fd);
+            fprintf(stderr, "couchmix-libretro: refused non-regular payload %s\n", rom_path);
+            return 2;
+        }
+        close(fd);
+
+        if (has_suffix_ci(rom_path, ".conf")) {
+            char *exec_argv[] = {
+                (char *)bin,
+                "-fullscreen",
+                "-exit",
+                "-conf",
+                (char *)rom_path,
+                NULL
+            };
+            execv(bin, exec_argv);
+        } else {
+            char *exec_argv[] = {
+                (char *)bin,
+                "-fullscreen",
+                "-exit",
+                (char *)rom_path,
+                NULL
+            };
+            execv(bin, exec_argv);
+        }
+        perror("couchmix-libretro: execv dosbox");
+        return 126;
+    }
+    return -1;
+}
+
+static bool load_core(const char *adapter, struct core_api *out, bool *known_out) {
     const struct adapter_map *entry = NULL;
     for (int i = 0; ADAPTERS[i].adapter; i++) {
         if (strcmp(ADAPTERS[i].adapter, adapter) == 0) {
@@ -835,6 +1150,7 @@ static bool load_core(const char *adapter, struct core_api *out) {
             break;
         }
     }
+    if (known_out) *known_out = (entry != NULL);
     if (!entry) {
         fprintf(stderr, "couchmix-libretro: unknown adapter %s\n", adapter);
         return false;
@@ -852,19 +1168,19 @@ static bool load_core(const char *adapter, struct core_api *out) {
         }
     }
     if (!h) {
-        fprintf(stderr, "couchmix-libretro: no installed core found for %s\n", adapter);
         return false;
     }
 
     memset(out, 0, sizeof(*out));
     out->handle = h;
 #define LOAD_SYM(field, name) do { \
-        out->field = dlsym(h, name); \
-        if (!out->field) { \
+        void *sym_ = dlsym(h, name); \
+        if (!sym_) { \
             fprintf(stderr, "couchmix-libretro: missing symbol %s\n", name); \
             dlclose(h); \
             return false; \
         } \
+        memcpy(&out->field, &sym_, sizeof(out->field)); \
     } while (0)
     LOAD_SYM(init, "retro_init");
     LOAD_SYM(deinit, "retro_deinit");
@@ -880,8 +1196,12 @@ static bool load_core(const char *adapter, struct core_api *out) {
     LOAD_SYM(load_game, "retro_load_game");
     LOAD_SYM(unload_game, "retro_unload_game");
     LOAD_SYM(run, "retro_run");
-    out->get_memory_data = dlsym(h, "retro_get_memory_data");
-    out->get_memory_size = dlsym(h, "retro_get_memory_size");
+    {
+        void *sym_data = dlsym(h, "retro_get_memory_data");
+        void *sym_size = dlsym(h, "retro_get_memory_size");
+        memcpy(&out->get_memory_data, &sym_data, sizeof(out->get_memory_data));
+        memcpy(&out->get_memory_size, &sym_size, sizeof(out->get_memory_size));
+    }
 #undef LOAD_SYM
     return true;
 }
@@ -932,7 +1252,15 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_signal);
 
     struct core_api core;
-    if (!load_core(adapter, &core)) return 1;
+    bool known_adapter = false;
+    if (!load_core(adapter, &core, &known_adapter)) {
+        if (known_adapter) {
+            int fb = try_native_fallback(adapter, rom_path);
+            if (fb >= 0) return fb;
+            fprintf(stderr, "couchmix-libretro: no installed core found for %s\n", adapter);
+        }
+        return 1;
+    }
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "couchmix-libretro: SDL_Init failed: %s\n", SDL_GetError());
