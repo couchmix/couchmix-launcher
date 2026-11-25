@@ -1,13 +1,4 @@
-"""Shared pieces for the library tests: native programs written byte by
-byte (as much of an ELF as the validator reads), carts zipped around them,
-zips built by hand for the cases zipfile won't write (lying sizes,
-encryption flags, bombs, symlinks), a supervisor run in a subprocess with a
-client for its socket, a fake bwrap that runs a fake game speaking the
-shim's heartbeat, and a real cart (countcart, compiled here) for the tests
-that run the real jail.
-
-No tests in here; the test_library_* modules import it.
-"""
+"""Godot cart and ZIP fixtures, supervisor socket client and fake bwrap harness."""
 
 import io
 import json
@@ -19,7 +10,6 @@ import stat
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import warnings
@@ -29,7 +19,7 @@ import zlib
 CONSOLE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(CONSOLE, "tests")
 FIXTURES = os.path.join(TESTS, "fixtures")
-CARTS = os.path.join(CONSOLE, "carts", "out")
+
 for p in (CONSOLE, TESTS):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -37,72 +27,14 @@ for p in (CONSOLE, TESTS):
 MiB = 1 << 20
 
 
-# ─── programs ─────────────────────────────────────────────────────────────
-
-EM_AARCH64, EM_X86_64 = 183, 62
-INTERP = "/lib/ld-linux-aarch64.so.1"
-SDL2 = "libSDL2-2.0.so.0"
-PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
-DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
-
-
-def elf(machine=EM_AARCH64, interp=INTERP, needed=(SDL2, "libc.so.6"), dynamic=True, etype=3, elfclass=2,
-        pad=0, base=0x10000):
-    """A program as far as the validator reads one: an ELF64 header, its
-    program headers (PT_INTERP unless interp is None, one PT_LOAD mapping
-    the whole file at base, PT_DYNAMIC unless dynamic is False), the
-    interpreter's path, a string table, pad bytes of zeros (where gcc puts
-    the code, before .dynamic), then the dynamic section: DT_NEEDED for
-    each of needed, DT_STRTAB (an address, base + its offset), DT_STRSZ and
-    DT_NULL. The defaults are a PIE linking SDL2 and libc, as gcc builds
-    one on trixie aarch64."""
-    interp_b = interp.encode() + b"\0" if interp is not None else b""
-    strtab, offs = b"\0", []
-    for n in needed:
-        offs.append(len(strtab))
-        strtab += n.encode() + b"\0"
-    nph = 1 + (interp is not None) + bool(dynamic)
-    off_interp = 64 + nph * 56
-    off_str = off_interp + len(interp_b)
-    off_dyn = -(-(off_str + len(strtab) + pad) // 8) * 8
-    dyn = b""
-    if dynamic:
-        entries = [(DT_NEEDED, o) for o in offs] + [(DT_STRTAB, base + off_str), (DT_STRSZ, len(strtab)),
-                                                     (DT_NULL, 0)]
-        dyn = b"".join(struct.pack("<qQ", t, v) for t, v in entries)
-    total = off_dyn + len(dyn)
-    ph = []
-    if interp is not None:
-        ph.append((PT_INTERP, 4, off_interp, base + off_interp, base + off_interp, len(interp_b), len(interp_b), 1))
-    ph.append((PT_LOAD, 5, 0, base, base, total, total, 0x10000))
-    if dynamic:
-        ph.append((PT_DYNAMIC, 6, off_dyn, base + off_dyn, base + off_dyn, len(dyn), len(dyn), 8))
-    ident = b"\x7fELF" + bytes([elfclass, 1, 1, 0]) + bytes(8)
-    head = struct.pack("<16sHHIQQQIHHHHHH", ident, etype, machine, 1, base + off_dyn, 64, 0, 0, 64, 56, nph,
-                       64, 0, 0)
-    out = head + b"".join(struct.pack("<IIQQQQQQ", *p) for p in ph) + interp_b + strtab
-    return out + bytes(off_dyn - len(out)) + dyn
-
-
-def x86_program():
-    """The same game built for a PC."""
-    return elf(machine=EM_X86_64, interp="/lib64/ld-linux-x86-64.so.2")
-
-
-def static_program():
-    """Statically linked: no interpreter, no dynamic section."""
-    return elf(interp=None, dynamic=False)
-
-
-def no_present_program():
-    """Dynamically linked, but with none of SDL2, SDL3 or EGL."""
-    return elf(needed=("libc.so.6", "libm.so.6"))
+def pck(*args):
+    return struct.pack("<4s4I", b"GDPC", 3, 4, 7, 2) + " ".join(args).encode()
 
 
 # ─── carts ────────────────────────────────────────────────────────────────
 
-DEFAULT_MANIFEST = {"couchmix": 1, "name": "Test Cart", "version": "1.2.3", "exec": ["bin/game"],
-                    "runtime": "couchmix-1"}
+DEFAULT_MANIFEST = {"couchmix": 1, "name": "Test Cart", "version": "1.2.3", "payload": "payload/game.pck",
+                    "runtime": "couchmix-godot", "adapter": "godot-4"}
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(24)
 DATE = (2026, 1, 1, 0, 0, 0)
 
@@ -119,10 +51,10 @@ def entry(name, mode=None, compression=zipfile.ZIP_DEFLATED):
     return zi
 
 
-def cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="bin/game",
+def cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="payload/game.pck",
          compression=zipfile.ZIP_DEFLATED):
     """A .cmx as bytes. manifest: a dict, raw str or bytes, or None for
-    none. program: what's at program_name, 0755 (default elf()), or False
+    none. program: what's at program_name, 0755 (default pck()), or False
     for nothing there. files: more entries, (name, bytes) or (name, bytes,
     unix mode); a name ending in / is a directory; duplicates allowed."""
     buf = io.BytesIO()
@@ -134,7 +66,7 @@ def cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="bin/ga
                 z.writestr(entry("manifest.json", compression=compression), raw)
             if program is not False:
                 z.writestr(entry(program_name, stat.S_IFREG | 0o755, compression),
-                           elf() if program is None else program)
+                           pck() if program is None else program)
             for f in files:
                 n, data, mode = (*f, None) if len(f) == 2 else f
                 z.writestr(entry(n, mode, compression), data)
@@ -193,15 +125,15 @@ def deflate_zeros(n, head=b""):
     return b"".join(out), crc
 
 
-def bomb_cart(unpacked, declared=None, name="bin/game", head=None):
+def bomb_cart(unpacked, declared=None, name="payload/game.pck", head=None):
     """A cart whose entry name (the program, by default) really unpacks to
     `unpacked` bytes, head (a program) then zeros, and declares `declared`
     (default: the truth)."""
-    head = elf() if head is None else head
+    head = pck() if head is None else head
     stream, crc = deflate_zeros(unpacked - len(head), head)
     entries = [{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()}]
-    if name != "bin/game":
-        entries.append({"name": "bin/game", "data": elf()})
+    if name != "payload/game.pck":
+        entries.append({"name": "payload/game.pck", "data": pck()})
     entries.append({"name": name, "data": stream, "method": 8, "crc": crc,
                     "usize": unpacked if declared is None else declared})
     return raw_zip(entries)
@@ -231,7 +163,7 @@ def big_zip(path, assets, zip64_limit=None, late=True):
     try:
         with _Holes(path, "w+b") as fo, zipfile.ZipFile(fo, "w") as z:
             z.writestr("manifest.json", json.dumps(DEFAULT_MANIFEST))
-            z.writestr(entry("bin/game", stat.S_IFREG | 0o755, zipfile.ZIP_STORED), elf())
+            z.writestr(entry("payload/game.pck", stat.S_IFREG | 0o755, zipfile.ZIP_STORED), pck())
             for nm, size in assets:
                 zi = zipfile.ZipInfo(nm, date_time=(2026, 10, 7, 0, 0, 0))
                 with z.open(zi, "w", force_zip64=size > (1 << 31)) as f:
@@ -241,7 +173,7 @@ def big_zip(path, assets, zip64_limit=None, late=True):
                         f.write(zero[:k])
                         left -= k
             if late:
-                z.writestr("late.txt", b"past the big ones\n" * 20)
+                z.writestr("payload/late.txt", b"past the big ones\n" * 20)
     finally:
         zipfile.ZIP64_LIMIT = old
     return path
@@ -267,16 +199,6 @@ def patch_declared_size(data, entry, size):
     return bytes(b)
 
 
-def fixture(name):
-    with open(os.path.join(FIXTURES, name), "rb") as f:
-        return f.read()
-
-
-def console_cart(name):
-    with open(os.path.join(CARTS, name), "rb") as f:
-        return f.read()
-
-
 def put_cart(directory, name, data=None):
     """A dev cart in a --carts directory: data (default cart()) as
     directory/name. Returns name."""
@@ -287,15 +209,15 @@ def put_cart(directory, name, data=None):
 
 def put_tree(directory, name, manifest=DEFAULT_MANIFEST, program=None, files=()):
     """A dev cart that's a tree, as couchmix-dev leaves one: directory/name/
-    with manifest.json, bin/game (default elf()) and files ((path, bytes)).
+    with manifest.json, payload/game.pck (default pck()) and files ((path, bytes)).
     Returns name."""
     root = os.path.join(directory, name)
-    os.makedirs(os.path.join(root, "bin"))
+    os.makedirs(os.path.join(root, "payload"))
     with open(os.path.join(root, "manifest.json"), "w") as f:
         json.dump(manifest, f)
-    with open(os.path.join(root, "bin", "game"), "wb") as f:
-        f.write(elf() if program is None else program)
-    os.chmod(os.path.join(root, "bin", "game"), 0o755)
+    with open(os.path.join(root, "payload", "game.pck"), "wb") as f:
+        f.write(pck() if program is None else program)
+    os.chmod(os.path.join(root, "payload", "game.pck"), 0o755)
     for rel, data in files:
         os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
         with open(os.path.join(root, rel), "wb") as f:
@@ -451,6 +373,10 @@ class Supervisor:
         the real one in the sim with user namespaces)."""
         self.root = root
         self.env = {**os.environ, **(env or {})}
+        if "COUCHMIX_RUNTIMES_DIR" not in self.env:
+            target = "runtimes/couchmix-godot" if runner != "bwrap" else "runtimes"
+            subprocess.run(["make", "-s", "-C", FIXTURES, target], check=True)
+            self.env["COUCHMIX_RUNTIMES_DIR"] = os.path.join(FIXTURES, "runtimes")
         self.dirs = {k: os.path.join(root, k) for k in
                      ("carts", "results", "library", "downloads", "saves", "run")}
         for d in self.dirs.values():
@@ -470,7 +396,7 @@ class Supervisor:
                     # Offscreen GL is Mesa's llvmpipe, whose worker threads
                     # can leave a GL game hung in SDL_Quit after it saves
                     # (then killed at the quit grace): one thread, none hang.
-                    "--video-driver", "offscreen", "--game-env", "SDL_AUDIODRIVER=dummy",
+                    "--drm", "", "--video-driver", "offscreen", "--game-env", "SDL_AUDIODRIVER=dummy",
                     "--game-env", "LP_NUM_THREADS=0",
                     "--download-stall", "3",
                     "--download-reserve", "0", "--launch-deadline", "20",
@@ -1007,7 +933,7 @@ exit 0
 def fake_wlrctl(root):
     """The kit's wlrctl in <root>/bin: put that first on the supervisor's
     PATH. -> the directory."""
-    d = os.path.join(root, "bin")
+    d = os.path.join(root, "payload")
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, "wlrctl")
     with open(path, "w") as f:
@@ -1031,143 +957,11 @@ def set_fake_mode(root, mode):
 
 # ─── a real cart, for the real jail ───────────────────────────────────────
 
-COUNTCART_C = r'''/* countcart: the library tests' real cart, built by test_library_kit.py.
- * It counts its frames in its save, /save/counter, a decimal number: read
- * at the start, written every --save-every frames (default 30) and on quit,
- * each time to a temp file renamed over it. --crash-at N raises SIGSEGV on
- * frame N; --stall never draws; --frames N exits 0 after N frames. Built
- * with -DNEEDS_MISSING it needs libcmxmissing.so.1, which no cart ships.
- * Logs "countcart:" lines. */
-#define _GNU_SOURCE
-#include <SDL2/SDL.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-
-#ifdef NEEDS_MISSING
-int cmx_missing(void);
-#endif
-
-static long counter;
-
-static void save(void)
-{
-    FILE *f = fopen("/save/counter.tmp", "w");
-    if (!f) {
-        printf("countcart: can't save: %m\n");
-        return;
-    }
-    fprintf(f, "%ld\n", counter);
-    fflush(f);
-    fsync(fileno(f));
-    fclose(f);
-    rename("/save/counter.tmp", "/save/counter");
-}
-
-int main(int argc, char **argv)
-{
-    long crash_at = 0, frames = 0, every = 30;
-    int stall = 0;
-    for (int i = 1; i < argc; i++) {
-        const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : "0";
-        if (!strcmp(a, "--stall"))
-            stall = 1;
-        else if (!strcmp(a, "--crash-at"))
-            crash_at = atol(v), i++;
-        else if (!strcmp(a, "--frames"))
-            frames = atol(v), i++;
-        else if (!strcmp(a, "--save-every"))
-            every = atol(v), i++;
-    }
-    setvbuf(stdout, NULL, _IOLBF, 0);
-#ifdef NEEDS_MISSING
-    cmx_missing();
-#endif
-    FILE *f = fopen("/save/counter", "r");
-    if (f) {
-        if (fscanf(f, "%ld", &counter) != 1)
-            counter = 0;
-        fclose(f);
-    }
-    printf("countcart: from %ld\n", counter);
-    if (stall) {
-        printf("countcart: stalling\n");
-        for (;;)
-            pause();
-    }
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
-        printf("countcart: no video: %s\n", SDL_GetError());
-        return 3;
-    }
-    SDL_Window *w = SDL_CreateWindow("countcart", 0, 0, 160, 90, 0);
-    SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, SDL_RENDERER_SOFTWARE) : NULL;
-    if (!r) {
-        printf("countcart: no renderer: %s\n", SDL_GetError());
-        return 3;
-    }
-    for (long frame = 1; !frames || frame <= frames; frame++) {
-        SDL_Event ev;
-        while (SDL_PollEvent(&ev))
-            if (ev.type == SDL_QUIT) {
-                save();
-                printf("countcart: quit at %ld\n", counter);
-                return 0;
-            }
-        counter++;
-        SDL_SetRenderDrawColor(r, frame % 256, 40, 80, 255);
-        SDL_RenderClear(r);
-        SDL_RenderPresent(r);
-        if (frame == crash_at) {
-            printf("countcart: crashing at frame %ld\n", frame);
-            raise(SIGSEGV);
-        }
-        if (every > 0 && frame % every == 0)
-            save();
-        SDL_Delay(16);
-    }
-    save();
-    return 0;
-}
-'''
-
-_built = {}
 _jail = []
 
 
-def build_countcart(missing=False):
-    """countcart's program, compiled here (cc and SDL2's headers), as bytes.
-    missing: the build that needs a library no cart ships."""
-    if missing in _built:
-        return _built[missing]
-    d = tempfile.mkdtemp(prefix="countcart-")
-    try:
-        with open(os.path.join(d, "countcart.c"), "w") as f:
-            f.write(COUNTCART_C)
-        sdl = subprocess.run(["pkg-config", "--cflags", "--libs", "sdl2"], capture_output=True, text=True,
-                             check=True).stdout.split()
-        extra = []
-        if missing:
-            with open(os.path.join(d, "missing.c"), "w") as f:
-                f.write("int cmx_missing(void) { return 0; }\n")
-            subprocess.run(["cc", "-shared", "-fPIC", "-Wl,-soname,libcmxmissing.so.1", "-o",
-                            os.path.join(d, "libcmxmissing.so.1"), os.path.join(d, "missing.c")], check=True)
-            extra = ["-DNEEDS_MISSING", "-L" + d, "-l:libcmxmissing.so.1"]
-        out = os.path.join(d, "game")
-        subprocess.run(["cc", "-O1", "-Wall", "-o", out, os.path.join(d, "countcart.c")] + extra + sdl,
-                       check=True, capture_output=True)
-        with open(out, "rb") as f:
-            _built[missing] = f.read()
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-    return _built[missing]
-
-
-def countcart(*args, name="Count Cart", missing=False, manifest=None):
-    """A .cmx of countcart, run with args."""
-    m = {**DEFAULT_MANIFEST, "name": name, "exec": ["bin/game", *args], **(manifest or {})}
-    return cart(manifest=m, program=build_countcart(missing))
+def countcart(*args, name="Count Cart", manifest=None):
+    return cart(manifest={**DEFAULT_MANIFEST, "name": name, **(manifest or {})}, program=pck(*args))
 
 
 def countcart_count(save_dir):
@@ -1202,6 +996,3 @@ def jail_works():
         ok = False
     _jail.append(ok)
     return ok
-
-
-BENCHCART = os.path.join(CONSOLE, "bench", "benchcart", "benchcart.cmx")

@@ -81,12 +81,12 @@ id "$CM_USER"
 
 say "Couchmix's code, as console/pi/deploy.sh lays it out"
 # The user's own, beside its state in ~/couchmix, so it can be replaced
-# without root (docs/MILESTONE_020.md, the image's layout). The excludes
+# without root. The excludes
 # are deploy.sh's (image/tests checks they stay the same).
-rsync -a --exclude results/ --exclude 'carts/thirdparty/' --exclude '__pycache__/' \
-  --exclude 'runner/couchmix-shim.so' --exclude 'runner/tests/walls/' --exclude 'runner/tests/*-stub.so' \
+rsync -a --exclude results/ --exclude '__pycache__/' \
+  --exclude 'runner/couchmix-shim.so' --exclude 'tests/fixtures/runtimes/' --exclude 'runner/tests/*-stub.so' \
   --exclude 'runner/tests/shim*_test' --exclude 'runner/tests/local/' \
-  --exclude 'runner/tests/toplevel/' \
+  --exclude 'runner/runtimes/couchmix-godot' \
   "$CM_REPO/console/" "$CM_HOME/couchmix-console/"
 rsync -a --exclude results/ --exclude '__pycache__/' "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
 rsync -a --exclude '__pycache__/' "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
@@ -165,7 +165,6 @@ step_memory_cgroup
 step_console_mode
 step_boot_time
 step_runner
-step_game_network
 step_labwc_session
 step_user_units
 step_input_group
@@ -200,7 +199,7 @@ cat > /etc/couchmix-release <<EOF
 IMAGE=$CM_IMAGE_NAME
 BOARD=$BOARD
 REVISION=$CM_REVISION
-RUNTIME=couchmix-1
+RUNTIME=couchmix-godot
 BASE=${BASE_URL:-}
 BASE_SHA256=${BASE_SHA256:-}
 EOF
@@ -291,9 +290,6 @@ apt-get autoremove -y -qq --purge
 # What autoremove keeps because something installed suggests it (git, which
 # libdpkg-perl suggests) goes too, if taking it takes nothing else.
 build_pkgs=("${PKGS_BUILD[@]}")
-if [ "$BOARD" = rock5c ]; then
-  build_pkgs+=("${PKGS_BUILD_ROCK5C[@]}")
-fi
 leftover=()
 for p in "${build_pkgs[@]}"; do
   if grep -qx "$p" "$BUILD_ONLY_LIST" && dpkg-query -W -f '${db:Status-Abbrev}' "$p" 2> /dev/null | grep -q '^ii'; then
@@ -309,19 +305,12 @@ if [ ${#leftover[@]} -gt 0 ]; then
     echo "kept ${leftover[*]}: removing them would take $takes"
   fi
 fi
-if [ "$BOARD" = rock5c ]; then
-  # Drop build-only headers/pkgconfig/static libs from the private RKMPP/RGA
-  # prefix while keeping all runtime .so libraries in /usr/lib/couchmix/runtimes/lib.
-  rm -rf /usr/lib/couchmix/runtimes/include /usr/lib/couchmix/runtimes/lib/pkgconfig \
-    /usr/lib/couchmix/runtimes/share
-  find /usr/lib/couchmix/runtimes/lib -maxdepth 1 -name '*.a' -delete 2> /dev/null || true
-fi
 if ldd "$CM/lib/couchmix-shim.so" | grep 'not found'; then
   echo "the shim is missing libraries" >&2
   exit 1
 fi
 mapfile -t adapters < "$CM_REPO/console/runner/runtimes/adapters.list"
-for binary in "${adapters[@]}" bin/tic80 bin/moonlight-qt; do
+for binary in "${adapters[@]}" bin/godot4-template; do
   rt_bin="/usr/lib/couchmix/runtimes/$binary"
   if [ ! -f "$rt_bin" ] || [ ! -x "$rt_bin" ]; then
     echo "missing built-in runtime binary: $rt_bin" >&2
@@ -332,36 +321,6 @@ for binary in "${adapters[@]}" bin/tic80 bin/moonlight-qt; do
     exit 1
   fi
 done
-if ! ldd /usr/lib/couchmix/runtimes/couchmix-web | grep -q 'libWPEWebKit-2\.0'; then
-  echo "couchmix-web was built without WPE WebKit support (stub binary)" >&2
-  exit 1
-fi
-if [ "$BOARD" = rock5c ]; then
-  for rk_lib in librockchip_mpp librga libavcodec libavutil libswscale; do
-    shopt -s nullglob
-    matches=(/usr/lib/couchmix/runtimes/lib/"${rk_lib}".so*)
-    shopt -u nullglob
-    if [ ${#matches[@]} -eq 0 ]; then
-      echo "missing ROCK 5C hardware decode library: /usr/lib/couchmix/runtimes/lib/${rk_lib}.so*" >&2
-      exit 1
-    fi
-    if ldd "${matches[0]}" | grep 'not found'; then
-      echo "ROCK 5C hardware decode library is missing dependencies: ${matches[0]}" >&2
-      exit 1
-    fi
-  done
-  if ! ldd /usr/lib/couchmix/runtimes/bin/moonlight-qt | grep -q '/usr/lib/couchmix/runtimes/lib/libavcodec'; then
-    echo "moonlight-qt on rock5c is not linked against /usr/lib/couchmix/runtimes/lib/libavcodec" >&2
-    exit 1
-  fi
-  if [ -f /boot/armbianEnv.txt ]; then
-    cma_count=$(awk -F= '$1 == "extraargs" { print substr($0, 11) }' /boot/armbianEnv.txt | tr ' ' '\n' | grep -c '^cma=[0-9]\+M$' || true)
-    if [ "$cma_count" -ne 1 ]; then
-      echo "armbianEnv.txt must contain exactly one cma=<N>M token in extraargs (found $cma_count)" >&2
-      exit 1
-    fi
-  fi
-fi
 
 say "records"
 mkdir -p "$RECORD"
@@ -369,36 +328,6 @@ mv "$BUILD_ONLY_LIST" "$RECORD/build-only-packages.txt"
 dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n' \
   | awk -F'\t' '$1 ~ /^[hi]i/ { print $2 "\t" $3 "\t" $4 }' > "$RECORD/packages.tsv"
 echo "$(wc -l < "$RECORD/packages.tsv") packages"
-# GPLv3/LGPL/Apache source-offer records (docs/MILESTONE_023.md): verify every
-# compiled runtime component recorded its pinned commit and license, then write
-# a consolidated TSV both into /usr/share/doc/couchmix/ and $RECORD/.
-SOURCE_OFFERS_DIR=/usr/share/doc/couchmix/source-offers
-req_offers=(moonlight-qt)
-if [ "$BOARD" = rock5c ]; then
-  req_offers+=(mpp librga ffmpeg-rockchip)
-fi
-for comp in "${req_offers[@]}"; do
-  if [ ! -f "$SOURCE_OFFERS_DIR/$comp.txt" ]; then
-    echo "missing GPL/LGPL source-offer metadata: $SOURCE_OFFERS_DIR/$comp.txt" >&2
-    exit 1
-  fi
-done
-{
-  printf 'component\tlicense\trepo\tref\tcommit\tinstall_path\n'
-  for offer in "$SOURCE_OFFERS_DIR"/*.txt; do
-    [ -f "$offer" ] || continue
-    c_comp=$(sed -n 's/^COMPONENT=//p' "$offer" | head -n 1)
-    c_lic=$(sed -n 's/^LICENSE=//p' "$offer" | head -n 1)
-    c_repo=$(sed -n 's/^REPO=//p' "$offer" | head -n 1)
-    c_ref=$(sed -n 's/^REF=//p' "$offer" | head -n 1)
-    c_commit=$(sed -n 's/^COMMIT=//p' "$offer" | head -n 1)
-    c_path=$(sed -n 's/^INSTALL_PATH=//p' "$offer" | head -n 1)
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$c_comp" "$c_lic" "$c_repo" "$c_ref" "$c_commit" "$c_path"
-  done
-} > /usr/share/doc/couchmix/source-offers.tsv
-chmod 644 /usr/share/doc/couchmix/source-offers.tsv
-cp -a /usr/share/doc/couchmix/source-offers.tsv "$RECORD/source-offers.tsv"
-
 say "clean"
 apt-get clean
 rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin

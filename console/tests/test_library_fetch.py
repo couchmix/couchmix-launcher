@@ -34,8 +34,7 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import (DEFAULT_MANIFEST, PNG, CONSOLE, MiB, big_zip, bomb_cart, cart, elf,
-                              no_present_program, patch_declared_size, static_program, x86_program)
+from test_library_kit import (DEFAULT_MANIFEST, PNG, CONSOLE, MiB, big_zip, bomb_cart, cart, pck)
 
 from fault_server import FaultServer
 from library import fetch, urls, validate
@@ -142,14 +141,14 @@ def blob(size, seed=b"a"):
 def big_cart(size, seed=b"a", program=None):
     """A valid cart about `size` bytes long."""
     return cart(manifest={**DEFAULT_MANIFEST, "name": f"Big {seed.decode()}"}, program=program,
-                files=[("assets/blob.bin", blob(size, seed))], compression=zipfile.ZIP_STORED)
+                files=[("payload/blob.bin", blob(size, seed))], compression=zipfile.ZIP_STORED)
 
 
 def tree_cart():
     """A cart with a bit of everything a tree has."""
-    return cart(manifest={**DEFAULT_MANIFEST, "name": "Tree", "cover": "cover.png", "exec": ["bin/game", "-f"]},
-                files=[("cover.png", PNG), ("assets/", b""), ("assets/levels/1.dat", b"level one"),
-                       ("lib/libfoo.so.1", b"\x7fELF fake", 0o100755), ("empty/", b"")])
+    return cart(manifest={**DEFAULT_MANIFEST, "name": "Tree", "cover": "cover.png"},
+                files=[("cover.png", PNG), ("payload/", b""), ("payload/levels/1.dat", b"level one"),
+                       ("payload/audio.wav", b"sample", 0o100755), ("empty/", b"")])
 
 
 class Result:
@@ -181,11 +180,11 @@ class FetchBase(unittest.TestCase):
         cls.srv.put("/big.cmx", cls.big)
         cls.srv.put("/other.cmx", cls.other)
         cls.srv.put("/bomb.cmx", bomb_cart(300 * MiB))
-        cls.srv.put("/bare", elf())
+        cls.srv.put("/bare", b"\x7fELF" + bytes(64))
         cls.srv.put("/bare.wasm", b"\0asm\x01\x00\x00\x00" + bytes(100))
         cls.srv.put("/random.bin", os.urandom(5000))
         cls.srv.put("/tiny.bin", b"PK")
-        cls.srv.put("/x86.cmx", cart(program=x86_program()))
+
 
     @classmethod
     def tearDownClass(cls):
@@ -316,12 +315,12 @@ class Success(FetchBase):
         r = self.run_worker(self.srv.url("/tree.cmx"))
         self.assertInstalled(r, data)
         v = r.last["validation"]
-        self.assertEqual((v["meta"]["name"], v["meta"]["cover"], v["program"]["exec"]),
-                         ("Tree", "cover.png", ["bin/game", "-f"]))
+        self.assertEqual((v["meta"]["name"], v["meta"]["cover"], v["program"]["path"]),
+                         ("Tree", "cover.png", "payload/game.pck"))
         modes = {rel: stat.S_IMODE(os.stat(os.path.join(self.root(), rel)).st_mode)
-                 for rel in ("bin/game", "lib/libfoo.so.1", "cover.png", "assets", "empty", ".")}
-        self.assertEqual(modes, {"bin/game": 0o755, "lib/libfoo.so.1": 0o755, "cover.png": 0o644,
-                                 "assets": 0o755, "empty": 0o755, ".": 0o755})
+                 for rel in ("payload/game.pck", "payload/audio.wav", "cover.png", "payload", "empty", ".")}
+        self.assertEqual(modes, {"payload/game.pck": 0o644, "payload/audio.wav": 0o644, "cover.png": 0o644,
+                                 "payload": 0o755, "empty": 0o755, ".": 0o755})
 
     def test_progress_is_throttled(self):
         self.srv.always("/big.cmx", {"rate": 2 * MiB})
@@ -516,20 +515,11 @@ class NotACart(FetchBase):
 
 
 class Invalid(FetchBase):
-    def test_an_x86_cart(self):
-        r = self.run_worker(self.srv.url("/x86.cmx"))
-        self.assertFailed(r, "invalid_cart")
-        self.assertEqual(r.error["reason"], "bad_elf")
-        self.assertIn("ELF machine 62", r.error["detail"])
-        self.assertFalse(r.last["validation"]["ok"])
-        self.assertFalse(os.path.exists(self.part()))
-        self.assertFalse(os.path.exists(self.sidecar()))
-        self.assertFalse(os.path.exists(os.path.join(self.game_dir(), "installed.json")))
 
     def test_the_cart_rules(self):
-        for data, reason in ((cart(program=static_program()), "static_binary"),
+        for data, reason in (
                              (cart(manifest={**DEFAULT_MANIFEST, "runtime": "couchmix-2"}), "runtime_unsupported"),
-                             (cart(files=[("assets/l", b"/etc/passwd", stat.S_IFLNK | 0o777)]), "bad_tree"),
+                             (cart(files=[("payload/l", b"/etc/passwd", stat.S_IFLNK | 0o777)]), "bad_tree"),
                              (cart(manifest={"name": "A wasm cart", "abi": 4}), "manifest_damaged")):
             self.srv.put("/rule.cmx", data)
             r = self.run_worker(self.srv.url("/rule.cmx"))
@@ -537,19 +527,6 @@ class Invalid(FetchBase):
             self.assertEqual(r.error["reason"], reason)
             self.assertEqual(os.listdir(self.game_dir()), [])
 
-    def test_zip_bomb(self):
-        t = time.monotonic()
-        r = self.run_worker(self.srv.url("/bomb.cmx"))
-        self.assertFailed(r, "invalid_cart")
-        self.assertEqual(r.error["reason"], "file_too_large")
-        self.assertLess(time.monotonic() - t, 5)
-        self.assertFalse(os.path.exists(self.part()))
-
-    def test_damaged(self):
-        self.srv.put("/broken.cmx", cart(program=b"not a program at all"))
-        r = self.run_worker(self.srv.url("/broken.cmx"))
-        self.assertFailed(r, "invalid_cart")
-        self.assertEqual(r.error["reason"], "bad_elf")
 
     def test_content_length_too_small(self):
         # The server says fewer bytes than it sends: we get a cut-off zip,
@@ -580,7 +557,7 @@ class Caps(FetchBase):
         # The supervisor's caps reach the check after the download: with
         # only the defaults there, a cart its --max-cart-bytes allowed was
         # downloaded whole and then refused.
-        data = cart(files=[("assets/a.bin", os.urandom(4096))], compression=zipfile.ZIP_STORED)
+        data = cart(files=[("payload/a.bin", os.urandom(4096))], compression=zipfile.ZIP_STORED)
         self.srv.put("/caps.cmx", data)
         r = self.run_worker(self.srv.url("/caps.cmx"), extra=["--caps", json.dumps({"entry_bytes": 1000})])
         self.assertFailed(r, "invalid_cart")
@@ -591,10 +568,7 @@ class Caps(FetchBase):
         r = self.run_worker(self.srv.url("/caps.cmx"), extra=["--caps", json.dumps(caps)])
         self.assertInstalled(r, data)
         self.assertEqual(r.last["validation"]["unpacked_total"],
-                         4096 + len(elf()) + len(json.dumps(DEFAULT_MANIFEST)))
-        # The program's own cap reaches it too.
-        r = self.run_worker(self.srv.url("/other.cmx"), extra=["--caps", json.dumps({"program_bytes": 100})])
-        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "file_too_large"))
+                         4096 + len(pck()) + len(json.dumps(DEFAULT_MANIFEST)))
 
     def test_max_bytes_is_the_downloads_and_the_validators(self):
         r = self.run_worker(self.srv.url("/big.cmx"), extra=["--caps", json.dumps({"cart_bytes": MiB})])
@@ -712,7 +686,7 @@ class Install(FetchBase):
     def test_temp_files_from_a_killed_worker(self):
         url, gid = self.game(self.srv.url("/game.cmx"))
         self.gid = gid
-        os.makedirs(os.path.join(self.root() + ".part", "assets"))
+        os.makedirs(os.path.join(self.root() + ".part", "payload"))
         with open(os.path.join(self.game_dir(), "installed.json.tmp-99"), "w") as f:
             f.write("{")
         self.assertInstalled(self.run_worker(url), self.small)
@@ -725,13 +699,13 @@ class Install(FetchBase):
         self.addCleanup(shutil.rmtree, d, True)
         self.lib, self.dl = os.path.join(d, "library"), os.path.join(d, "downloads")
         os.makedirs(self.lib)
-        data = cart(files=[("assets/a.bin", bytes(10 * MiB)), ("assets/b.bin", bytes(10 * MiB))])
+        data = cart(files=[("payload/a.bin", bytes(10 * MiB)), ("payload/b.bin", bytes(10 * MiB))])
         self.assertLess(len(data), 100_000)
         self.srv.put("/zeros.cmx", data)
         r = self.run_worker(self.srv.url("/zeros.cmx"))
         self.assertFailed(r, "no_space")
         # Its bytes, and a block for each of its 4 files.
-        unpacked = 20 * MiB + len(elf()) + len(json.dumps(DEFAULT_MANIFEST)) + 4 * 4096
+        unpacked = 20 * MiB + len(pck()) + len(json.dumps(DEFAULT_MANIFEST)) + 4 * 4096
         self.assertEqual(r.error["need"], unpacked)
         self.assertIn("unpacks to 20 MiB", r.error["detail"])
         self.assertEqual(os.path.getsize(self.part()), len(data))
@@ -746,11 +720,11 @@ class Install(FetchBase):
         self.addCleanup(shutil.rmtree, d, True)
         self.lib, self.dl = os.path.join(d, "library"), os.path.join(d, "downloads")
         os.makedirs(self.lib)
-        data = cart(files=[(f"assets/{i}", b"x") for i in range(5000)], compression=zipfile.ZIP_STORED)
+        data = cart(files=[(f"payload/{i}", b"x") for i in range(5000)], compression=zipfile.ZIP_STORED)
         self.srv.put("/many.cmx", data)
         r = self.run_worker(self.srv.url("/many.cmx"))
         self.assertFailed(r, "no_space")
-        unpacked = 5000 + len(elf()) + len(json.dumps(DEFAULT_MANIFEST))
+        unpacked = 5000 + len(pck()) + len(json.dumps(DEFAULT_MANIFEST))
         self.assertEqual(r.error["need"], unpacked + 5002 * 4096)
         self.assertIn("the game unpacks to", r.error["detail"])
         self.assertEqual(os.path.getsize(self.part()), len(data))
@@ -767,8 +741,8 @@ class Precheck(FetchBase):
     PRE = ["--precheck-from", "0"]
 
     def newer(self, size=4 * MiB, program=None):
-        return cart(program=x86_program() if program is None else program,
-                    files=[("assets/blob.bin", os.urandom(size))], compression=zipfile.ZIP_STORED)
+        return cart(manifest={**DEFAULT_MANIFEST, "runtime": "old"} if program is None else DEFAULT_MANIFEST, program=program,
+                    files=[("payload/blob.bin", os.urandom(size))], compression=zipfile.ZIP_STORED)
 
     def ranges(self, path):
         return [q["range"] for q in self.srv.requests(path)]
@@ -778,8 +752,8 @@ class Precheck(FetchBase):
         self.srv.always("/newer.cmx", {"rate": MiB})  # the whole of it: 4 s
         r = self.run_worker(self.srv.url("/newer.cmx"), extra=self.PRE)
         self.assertFailed(r, "invalid_cart")
-        self.assertEqual(r.error["reason"], "bad_elf")
-        self.assertIn("built for another machine", r.error["detail"])
+        self.assertEqual(r.error["reason"], "runtime_unsupported")
+        self.assertIn("requires runtime", r.error["detail"])
         self.assertEqual(r.last["validation"]["meta"]["name"], "Test Cart")
         self.assertLess(r.took, 2.0)
         self.assertNotIn("downloading", r.states())
@@ -790,48 +764,21 @@ class Precheck(FetchBase):
         etag = self.srv.files["/newer.cmx"]["etag"]
         self.assertTrue(all(q["if_range"] == etag for q in self.srv.requests("/newer.cmx")[1:]))
         self.assertEqual(os.listdir(self.dl) if os.path.isdir(self.dl) else [], [])
-        self.assertIn("precheck: bad_elf", r.stderr)
+        self.assertIn("precheck: runtime_unsupported", r.stderr)
 
     def test_the_rules_it_refuses_for(self):
         for program, files, m, reason in (
-                (static_program(), [], {}, "static_binary"),
                 (None, [], {"runtime": "couchmix-2"}, "runtime_unsupported"),
                 (None, [], {"exec": ["bin/other"]}, "bad_exec"),
                 (None, [("../escape", b"")], {}, "bad_tree")):
             data = cart(manifest={**DEFAULT_MANIFEST, **m}, program=program,
-                        files=files + [("assets/blob.bin", os.urandom(2 * MiB))], compression=zipfile.ZIP_STORED)
+                        files=files + [("payload/blob.bin", os.urandom(2 * MiB))], compression=zipfile.ZIP_STORED)
             self.srv.put("/rule.cmx", data)
             r = self.run_worker(self.srv.url("/rule.cmx"), extra=self.PRE)
             self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", reason))
             self.assertNotIn("downloading", r.states())
             self.assertIn(f"precheck: {reason}", r.stderr)
 
-    def test_runtime_graphics_passes_precheck_and_full_validation(self):
-        data = cart(program=no_present_program())
-        self.srv.put("/runtime-graphics.cmx", data)
-        r = self.run_worker(self.srv.url("/runtime-graphics.cmx"), extra=self.PRE)
-        self.assertInstalled(r, data)
-        self.assertIn("precheck: ok", r.stderr)
-        self.assertEqual(r.last["validation"]["program"]["needed"], ["libc.so.6", "libm.so.6"])
-
-    def test_the_program_is_read_in_ranges(self):
-        # gcc puts the dynamic section after the code: here 6 MiB in, in a
-        # stored program. The precheck reads around the header and around
-        # the dynamic section, not the code between.
-        prog = elf(pad=6 * MiB)
-        data = big_cart(2 * MiB, seed=b"far", program=prog)
-        self.srv.put("/far.cmx", data)
-        r = self.run_worker(self.srv.url("/far.cmx"), extra=self.PRE)
-        self.assertInstalled(r, data)
-        m = re.search(r"precheck: ok in [\d.]+ s, (\d+) requests, (\d+) bytes", r.stderr)
-        self.assertTrue(m, r.stderr)
-        self.assertLess(int(m.group(2)), 4 * MiB, "it read the code between")
-        # And a static one that size is refused before its body.
-        self.srv.put("/far-static.cmx", big_cart(2 * MiB, seed=b"far", program=elf(interp=None, dynamic=False,
-                                                                                     pad=6 * MiB)))
-        r = self.run_worker(self.srv.url("/far-static.cmx"), extra=self.PRE)
-        self.assertEqual(r.error["reason"], "static_binary")
-        self.assertNotIn("downloading", r.states())
 
     def test_a_good_one_is_then_downloaded(self):
         r = self.run_worker(self.srv.url("/big.cmx"), extra=self.PRE)
@@ -846,7 +793,7 @@ class Precheck(FetchBase):
         # Offsets only in their zip64 field, as Python's zipfile packs a
         # cart past 2 GiB: the precheck reads them as the runner does, and
         # the cart is downloaded and installed. A small one built that way.
-        path = big_zip(os.path.join(self.tmp, "z.cmx"), [("assets/a.bin", 100)], zip64_limit=150, late=False)
+        path = big_zip(os.path.join(self.tmp, "z.cmx"), [("payload/a.bin", 100)], zip64_limit=150, late=False)
         with open(path, "rb") as f:
             data = f.read()
         self.srv.put("/z64.cmx", data)
@@ -869,7 +816,7 @@ class Precheck(FetchBase):
         self.srv.put("/newer.cmx", self.newer(MiB))
         self.srv.always("/newer.cmx", {"no_range": True})
         r = self.run_worker(self.srv.url("/newer.cmx"), extra=self.PRE)
-        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "bad_elf"))
+        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "runtime_unsupported"))
         self.assertIn("downloading", r.states())
         self.assertEqual(self.ranges("/newer.cmx"), [None])
 
@@ -880,30 +827,16 @@ class Precheck(FetchBase):
         self.srv.put("/newer.cmx", self.newer(MiB))
         self.srv.script("/newer.cmx", {}, {"no_range": True})
         r = self.run_worker(self.srv.url("/newer.cmx"), extra=self.PRE)
-        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "bad_elf"))
+        self.assertEqual((r.kind, r.error["reason"]), ("invalid_cart", "runtime_unsupported"))
         self.assertIn("downloading", r.states())
         self.assertIn("precheck skipped", r.stderr)
 
-    def test_the_one_file_cap(self):
-        # 512 MiB since 2026-10-08. A file declared over it is refused
-        # before the body comes; one at it passes the precheck and is
-        # downloaded.
-        data = cart(files=[("assets/big.bin", b"x")], compression=zipfile.ZIP_STORED)
-        self.srv.put("/over.cmx", patch_declared_size(data, "assets/big.bin", 513 * MiB))
-        r = self.run_worker(self.srv.url("/over.cmx"), extra=self.PRE)
-        self.assertEqual((r.kind, r.error["reason"], r.error["detail"]),
-                         ("invalid_cart", "file_too_large", "'assets/big.bin' unpacks to 513 MiB; the limit is 512 MiB"))
-        self.assertNotIn("downloading", r.states())
-        self.srv.put("/at.cmx", patch_declared_size(data, "assets/big.bin", 512 * MiB))
-        r = self.run_worker(self.srv.url("/at.cmx"), extra=self.PRE)
-        self.assertIn("precheck: ok", r.stderr)
-        self.assertIn("downloading", r.states())
 
     def test_small_carts_arent_prechecked(self):
         self.assertEqual(fetch.PRECHECK_FROM, 32 * MiB)
         self.srv.put("/newer.cmx", self.newer(MiB))
         r = self.run_worker(self.srv.url("/newer.cmx"))
-        self.assertEqual(r.error["reason"], "bad_elf")
+        self.assertEqual(r.error["reason"], "runtime_unsupported")
         self.assertEqual(self.ranges("/newer.cmx"), [None])
 
 

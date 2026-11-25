@@ -15,7 +15,7 @@ Fader {
             width: parent.width
             spacing: 8 * panel.u
             Repeater {
-                model: ["Edit profile", "Linked accounts", "Change profile"]
+                model: ["Edit profile", "Change profile"]
                 delegate: Ringed {
                     required property int index
                     required property string modelData
@@ -42,59 +42,6 @@ Fader {
         trailing: Column {
             width: parent.width
             spacing: 20 * panel.u
-            Text {
-                textFormat: Text.PlainText
-                visible: pm.info.section === 1
-                text: pm.info.player || ""
-                color: Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.semibold
-                font.pixelSize: 28 * panel.u
-            }
-            Column {
-                visible: pm.info.section === 1
-                width: parent.width
-                spacing: 12 * panel.u
-                Repeater {
-                    model: pm.info.linkedAccounts || []
-                    delegate: Ringed {
-                        required property int index
-                        required property var modelData
-                        width: parent.width
-                        height: 84 * panel.u
-                        focused: pm.info.inside === true && (pm.info.linkedRow || 0) === index && !root.modalOpen
-                        fill: focused ? Theme.focusTint : Theme.glassRow
-                        Text {
-                            textFormat: Text.PlainText
-                            anchors.left: parent.left
-                            anchors.leftMargin: 28 * panel.u
-                            anchors.right: linkedAcctDetail.left
-                            anchors.rightMargin: 16 * panel.u
-                            anchors.verticalCenter: parent.verticalCenter
-                            elide: Text.ElideRight
-                            text: modelData.label || ""
-                            color: parent.labelColor
-                            font.family: Theme.sans
-                            font.weight: Theme.semibold
-                            font.pixelSize: 30 * panel.u
-                        }
-                        Text {
-                            id: linkedAcctDetail
-                            textFormat: Text.PlainText
-                            anchors.right: parent.right
-                            anchors.rightMargin: 28 * panel.u
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(implicitWidth, parent.width * 0.44)
-                            horizontalAlignment: Text.AlignRight
-                            elide: Text.ElideRight
-                            text: ((modelData.detail || "") !== "" ? (modelData.detail + "    ") : "") + "›"
-                            color: parent.labelColor
-                            font.family: Theme.sans
-                            font.pixelSize: 28 * panel.u
-                        }
-                    }
-                }
-            }
             Column {
                 id: editor
                 visible: pm.info.section === 0
@@ -251,7 +198,7 @@ Fader {
             Grid {
                 id: grid
                 objectName: "profileGrid"
-                visible: pm.info.section === 2
+                visible: pm.info.section === 1
                 width: parent.width
                 columns: Math.min(pm.info.columns || 4, (pm.info.rows || []).length || 1)
                 columnSpacing: 36 * panel.u

@@ -4,8 +4,7 @@
 then run against a fake controller (an LD_PRELOAD shim standing in for the
 kernel's raw HCI socket) for what it sends, what it makes of the answers,
 and which capabilities it holds when. The real write needs a Bluetooth
-adapter, a connected pad and CAP_NET_RAW: that's checked on the Pi
-(MILESTONE_015.md). Needs a C compiler and Linux; in the sim (from console/),
+adapter, a connected pad and CAP_NET_RAW. Run these checks in the Linux sim
 as the sim's user and as root (the capability tests need root):
 
   docker run --rm -v "$PWD":/console -w /console couchmix-sim python3 bt/test_couchmix_lsto.py

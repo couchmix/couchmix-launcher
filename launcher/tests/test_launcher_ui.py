@@ -379,7 +379,7 @@ class Headless(Driver, unittest.TestCase):
         self.fake_call({"cmd": "restart"})
         self.assertTrue(self.pump(lambda: len(self.fake.launches) == 2 and la.state == "running"
                                   and self.backend.frozen_ and self.backend.gate.closed))
-        self.assertEqual(self.fake.launches[0][0], self.fake.launches[1][0])
+        self.assertEqual(self.fake.launches[0], self.fake.launches[1])
         self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
         self.assertEqual(self.logged("painted")[painted:], [], "nothing drawn but the clear frame")
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
@@ -411,7 +411,7 @@ class Headless(Driver, unittest.TestCase):
         self.shot("close-and-start")
         self.tap("a")
         self.assertTrue(self.pump(lambda: la.state == "running" and len(self.fake.launches) == 2))
-        self.assertEqual([x[0] for x in self.fake.launches], [hello, probe])
+        self.assertEqual(self.fake.launches, [hello, probe])
         self.assertTrue(self.pump(lambda: self.backend.frozen_))
         self.fake_call({"cmd": "force_quit"})
 
@@ -721,43 +721,6 @@ class Headless(Driver, unittest.TestCase):
         la.open_all()
         self.shot("all-games")
 
-    def test_the_network_question_before_the_first_play(self):
-        """Blocks Party asks for a scores server: its first start asks, the
-        answer reaches the supervisor before the launch does, and Game info
-        has Allow (or Deny) after."""
-        la = self.ready()
-        gid = next(g["id"] for g in la.games if g.get("name") == "Blocks Party")
-        la.row_key = ("game", gid)
-        self.tap("a")
-        d = self.backend.views["dialog"]
-        self.assertEqual((d["kind"], d["yes"], d["no"]), ("network", "Allow connections", "Play offline"))
-        self.assertIn("scores.blocksparty.example", d["body"])
-        self.assertEqual(self.backend.look_, "content")
-        self.shot("network-question")
-        self.tap("right")
-        self.tap("a")  # Play offline
-        self.assertTrue(self.pump(lambda: la.state == "running"))
-        self.assertEqual(self.fake.launches[-1], (gid, "deny"))
-        self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
-        self.tap("start")
-        self.tap("a")  # Game info
-        self.assertTrue(self.pump(lambda: "save" in la.page_rec and la.page_rec.get("network") == "deny"))
-        self.assertEqual([a[0] for a in la.page_actions()][:2], ["Play", "Allow network"])
-        facts = {f["label"]: f["value"] for f in self.backend.views["page"]["facts"]}
-        self.assertEqual(facts["Network use"], "Not allowed. It plays offline.")
-        self.shot("game-network")
-        self.tap_to("Allow network")
-        self.tap("a")
-        self.tap("left")
-        self.tap("a")  # Confirm the listed connections.
-        self.assertTrue(self.pump(lambda: self.fake.games[gid]["network"] == "allow"))
-        self.assertEqual(la.page_actions()[la.page_index()][0], "Deny network")
-        self.tap("b")
-        self.tap("a")  # no question this time
-        self.assertEqual(self.backend.views["dialog"], {})
-        self.assertTrue(self.pump(lambda: la.state == "running"))
-        self.assertEqual(self.fake.launches[-1], (gid, "allow"))
-
     def fake_bt(self):
         """couchmix-bt's pairing protocol, from console/tests/fake_bt.py."""
         import fake_bt
@@ -1018,29 +981,24 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in la.page_rec))
         la.page_rec = dict(
             la.page_rec, name=long + " " + long, state="failed", version="1.0-" + "x" * 80, players=4,
-            endpoints=[{"host": f"api{i}.{'sub' * 12}.example", "port": 443, "proto": "tcp"} for i in range(8)],
-            network_policy_hash="test-policy", network=None,
             url="http://x.example/" + "path/" * 60 + "game.cmx",
             error={"kind": "publisher_unavailable", "detail": "HTTP 503 " + "y" * 200},
             notes=[long + " " + long + " " + long, "players is 9 in the manifest"],
             has_save=True, save={"state": "saved", "last_saved": time.time()})
         on_screen("about")
         details = on_screen("details")
-        self.assertIn("Connection", [it.property("text") for it, _ in details], "the facts are still there")
+        self.assertIn("Version", [it.property("text") for it, _ in details], "the facts are still there")
 
-        # The most buttons Game info has: Play anyway (blocked), Allow and
-        # Deny (a game that asks for the network, with no answer yet),
-        # Delete and Clear save data.
         la.page_rec = dict(la.page_rec, state="installed", error=None, network=None)
         la.blocked.add(la.page)
-        self.assertEqual(len(la.page_actions()), 5)
-        la.page_idx, la.page_sel = 4, None
+        self.assertEqual(len(la.page_actions()), 3)
+        la.page_idx, la.page_sel = 2, None
         buttons = on_screen("buttons")
         labels = [it.property("text") for it, _ in buttons if it.property("text")]
         self.assertEqual(labels, [a[0] for a in la.page_actions()])
         boxes = sorted((self.box(it) for it in self.item("buttons").childItems()
                         if it.objectName() == "pageButton"), key=lambda b: b[1])
-        self.assertEqual(len(boxes), 5)
+        self.assertEqual(len(boxes), 3)
         self.assertTrue(all(a[3] <= b[1] for a, b in zip(boxes, boxes[1:])), f"buttons overlap: {boxes}")
         self.shot("game-most-buttons")
 

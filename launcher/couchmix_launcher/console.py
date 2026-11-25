@@ -18,8 +18,7 @@ Up focuses Home in the header. Right moves through Library, Search, the
 profile avatar and Settings. A on a game plays it (or resumes it, or downloads it,
 or opens Game info when it can't be played); Options (Start on the pad:
 +, Menu, Options) opens a menu beside it. Over the screens: that menu, a
-confirm dialog (Delete, Clear save data, whether a game may use the
-network, before its first Play, or whether to close the suspended game to
+confirm dialog (Delete, Clear save data, or whether to close the suspended game to
 play another), a BlueZ prompt, or the power menu (the Pi's power button).
 Every dialog has two buttons, the action at the left and Cancel at the
 right, and a focus: left and right move it, A presses the focused one, B
@@ -57,7 +56,7 @@ nothing else. B on the starting screen cancels a slow launch.
 Profiles (milestone 017): the supervisor keeps them and the active one, and
 saves, playtime and the library's recent order are the active profile's.
 The top bar's avatar is the active profile's; A on it opens the profile
-pane (pmenu) to edit the active player, manage linked accounts or change
+pane (pmenu) to edit the active player or change
 profiles. Adding a player opens the name and avatar form (profile). Choosing another profile with a game suspended
 asks to close it first. With two or more profiles, Who's playing (whos)
 comes up at boot and when the screen wakes from off. With one profile it
@@ -81,17 +80,14 @@ import stat
 import tempfile
 import time
 
-from . import catalog_ui
+from . import landrop
 from . import covers
-from . import itch_ui
 from . import library_ui as lib
 from . import devmode
-from . import moonlight_ui
 from . import netsetup
 from . import osk
 from . import profiles as prof
 from . import timezone
-from . import wave34_ui
 from .theme import room_theme
 
 GAME_FRONT = ("launching", "running")
@@ -126,8 +122,7 @@ TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
 HOME_MAX = 12
 ADD_SOURCES = (
     ("file", "Send a file from phone or PC", "Scan a QR code to upload a game over Wi-Fi."),
-    ("itch", "Browse itch.io", "Explore featured games and your itch.io library."),
-    ("link", "Enter a game link", "Use a cartridge link or an itch.io game page."),
+    ("link", "Enter a game link", "Download a .cmx game file."),
 )
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
 # The avatar the mockups draw, shown until the profiles arrive.
@@ -167,15 +162,11 @@ REASONS = {
     "missing_library": "needs software this console doesn't have",
     "jail_failed": "couldn't be started: the console couldn't set up its sandbox",
     "not_installed": "isn't installed",
-    "needs_data": "needs game files before it can start",
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
     "restart_failed": "couldn't be started again",
     "cancelled": "was cancelled",
-    "host_unreachable": "couldn't reach your PC",
-    "host_not_paired": "is on a PC that isn't paired anymore",
-    "cert_mismatch": "couldn't verify your PC's security certificate",
 }
 # How a game ended that needs no toast: the player chose it.
 QUIET_ENDS = ("quit", "exited", "cancelled")
@@ -205,7 +196,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # Settings, as the milestone 014 mockup draws it: these sections at the
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
-            ("moonlight", "PC Streaming"), ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
+            ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
             ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
@@ -216,8 +207,7 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # taken back: then on Cancel, and A takes a move left first (milestone 015;
 # Restart and Shut down since milestone 012). Forget is one: the pad has to
 # be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget", "itch_unlink", "ra_unlink", "gog_unlink",
-               "ml_unpair", "ml_unpin", "delete_profile", "forget_net", "discard_download", "devmode_off")
+DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download", "devmode_off")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
@@ -316,7 +306,7 @@ def clean_download(d, gid):
 
 
 def cover_view(key, rec=None):
-    """Use cached itch.io cover art, packaged artwork, or procedural covers."""
+    """Use installed cover art, packaged artwork, or procedural covers."""
     cfile = string((rec or {}).get("cover_file") or (rec or {}).get("cover_path"))
     if cfile and (cfile.startswith("file://") or os.path.isfile(cfile)):
         uri = cfile if cfile.startswith("file://") else "file://" + os.path.abspath(cfile)
@@ -478,9 +468,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens,
-              itch_ui.ItchMixin, catalog_ui.CatalogMixin, wave34_ui.Wave34Mixin,
-              moonlight_ui.MoonlightMixin):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, landrop.LanDropScreen):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -491,10 +479,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.timer = timer
         self.clock = clock
         self.started = clock()
-        self.init_itch()
-        self.init_catalog()
-        self.init_wave34()
-        self.init_moonlight()
+        self.init_landrop()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -509,7 +494,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # command -> [id, ...] in the order sent, for replies that don't name
         # the game: the supervisor answers one connection's commands in order.
         self.pending = {}
-        self.network_pending = {}  # game id -> unacknowledged durable choice
         # Launching: the window clears first (see backend.py), then "launch".
         self.launch_cmd = None
         self.launch_waiting = False  # sent; until the state changes or it fails
@@ -579,7 +563,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page_from = "home"  # where B on Game info goes
         self.background = "auto"
         self.local_hour = time.localtime().tm_hour
-        self.confirm = None  # {"cmd", "id", "name"} while asking; "network" also has the launch
+        self.confirm = None  # {"cmd", "id", "name"} while asking
         # The dialog on screen (dialog_key) and its focused button, "yes"
         # (the action, at the left) or "no" (Cancel, at the right).
         self.dlg = None
@@ -710,8 +694,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.devmode_left()  # a code on it goes with it
         if self.screen == "landrop" and name != "landrop":
             self.stop_lan_drop_server()
-        if self.screen == "gog" and name != "gog":
-            self.cancel_gog_auth()
         if name != self.screen:
             if "wifipass" in (name, self.screen):
                 # The password keyboard: couchmix-input logs presses unnamed
@@ -729,8 +711,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # Back where it was at once: the cancelled game is held below
             # us and never raised.
             return "content"
-        if self.ml_waking and self.ml_waking.get("state") in ("waking", "online"):
-            return "launching"
         starting = "launching" if self.starting_shown() else "clear"
         if self.state == "launching":
             return starting
@@ -755,8 +735,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         frame: then the screen goes at "loaded", the runner having loaded
         the cart, for a head start on that frame. It's a race, and on the
         Pi it was lost often (milestone 007)."""
-        if self.ml_waking and self.ml_waking.get("state") in ("waking", "online"):
-            return True
         s = self.starting
         return (s is not None and (self.raise_held or not s.get("loaded"))
                 and self.clock() - self.starting_since >= LAUNCH_SHOW_S)
@@ -788,7 +766,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.check_no_pad()
             self.check_sleep()
             self.check_setup()
-            self.flush_achievement_toasts()
 
     def game_rec(self, gid):
         if self.page_rec and self.page_rec.get("id") == gid:
@@ -833,8 +810,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("home_press", source=source, state=self.state, setup=self.setup["step"])
             return  # the first-time setup ends on home, by its own steps
         if action == "home":  # from the keyboard or the power button
-            for request in self.network_pending.values():
-                request["launch"] = None
             self.log("home_press", source=source, state=self.state)
             if self.state in GAME_FRONT:
                 self.sup.send(cmd="home")
@@ -858,8 +833,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.drop_stale_options()
         if self.power_menu:
             return self.press_power_menu(action)
-        if self.itch_modal:
-            return self.press_itch_modal(action)
         if self.dialog_key():
             return self.press_dialog(action)
         if self.opts:
@@ -873,11 +846,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "settings":
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
-                   "add": self.press_add, "all": self.press_all,
-                   "itch": self.press_itch, "itchauth": self.press_itchauth,
-                   "catalog": self.press_catalog, "landrop": self.press_landrop,
-                   "gog": self.press_gog,
-                   "moonlight_pair": self.press_moonlight_pair, "moonlight_browse": self.press_moonlight_browse,
+                   "add": self.press_add, "all": self.press_all, "landrop": self.press_landrop,
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
@@ -924,20 +893,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         key = self.dlg
         if focus is None:
             return
-        if key[0] == "confirm" and key[1].get("cmd") == "network":
-            c = key[1]
-            if action == "back":
-                request = self.network_pending.get(c["id"])
-                if request:
-                    request["launch"] = None
-                self.confirm = None
-                return
-            if c.get("waiting"):
-                return
-            if action in ("up", "down"):
-                pages = lib.endpoint_pages(c)
-                c["page"] = max(0, min(len(pages) - 1, c.get("page", 0) + (-1 if action == "up" else 1)))
-                return
         if action in ("left", "right"):
             new = "yes" if action == "left" else "no"
             if new != focus:
@@ -975,11 +930,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def answer_confirm(self, c, yes):
         cmd = c["cmd"]
-        if cmd == "network":
-            return self.answer_network(yes)
         if not yes:
-            if c.get("version_picker"):
-                self.itch_modal = c["version_picker"]
             self.log("confirm_cancel", cmd=cmd, id=c["id"])
             self.confirm = None
             return
@@ -990,36 +941,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if cmd == "devmode_off":
             return self.devmode_off_answered()
         self.confirm = None
-        if cmd == "itch_unlink":
-            if c["id"] == self.profile and not self.sup.send(cmd="itch_sign_out"):
-                self.say(NOT_ANSWERING)
-            return
-        if cmd == "ra_unlink":
-            if c["id"] == self.profile and not self.sup.send(cmd="ra_sign_out"):
-                self.say(NOT_ANSWERING)
-            return
-        if cmd == "gog_unlink":
-            if c["id"] == self.profile and not self.sup.send(cmd="gog_sign_out"):
-                self.say(NOT_ANSWERING)
-            return
-        if cmd == "ml_unpair":
-            if not self.sup.send(cmd="moonlight_unpair", host_uuid=c["id"], remove_pinned=True):
-                self.say(NOT_ANSWERING)
-            return
-        if cmd == "ml_unpin":
-            gid = c["id"]
-            rec = self.game_rec(gid) or {}
-            src = lib.moonlight_source(rec)
-            pending_unpin = {"game_id": gid, "host_uuid": src.get("host_uuid"), "app_id": src.get("app_id")}
-            if self.sup.send(cmd="moonlight_unpin_app", game_id=gid):
-                self.ml_pending_unpins.append(pending_unpin)
-            else:
-                self.say(NOT_ANSWERING)
-            return
-        if cmd == "ml_reconnect":
-            if c.get("id"):
-                self.start_play(c["id"])
-            return
         if cmd == "delete_profile":
             self.log("delete_profile_press", id=c["id"])
             if self.sup.send(cmd="delete_profile", id=c["id"]):
@@ -1031,9 +952,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("forget_press", address=c["id"])
             if not self.bt.send(cmd="forget", address=c["id"]):
                 self.say(NO_BT)
-            return
-        if cmd == "itch_web_warn":
-            self.send_itch_version(c["request"])
             return
         self.log(cmd + "_press", id=c["id"])  # remove_press (Delete), clear_save_press
         if not self.send_game_cmd(cmd, c["id"]):
@@ -1186,11 +1104,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def all_items(self):
         games = self.game_items()
-        if self.library_filter == "Streamed":
-            games = [(k, r) for k, r in games if r and lib.is_moonlight(r)]
-        elif self.library_filter == "Installed":
+        if self.library_filter == "Installed":
             games = [(k, r) for k, r in games if not r or
-                     (r.get("state") == "installed" and not lib.is_moonlight(r))]
+                     r.get("state") == "installed"]
         if self.library_sort == "A–Z":
             games.sort(key=lambda item: (lib.display_name(item[1]) if item[1] else item[0][-1]).casefold())
         elif self.library_sort == "Most played":
@@ -1240,20 +1156,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.confirm = None
         self.picker = None
         self.pmenu = None
-        self.close_itch_modal()
-        if self.screen == "itchauth" and self.itch_auth_state.get("state") in ("starting", "pending"):
-            self.sup.send(cmd="itch_auth_cancel")
-            self.itch_auth_state = {"state": "idle"}
         if self.screen == "landrop":
             self.stop_lan_drop_server()
-        if self.screen == "gog":
-            self.cancel_gog_auth()
-        if self.screen == "moonlight_pair":
-            if self.ml_pair_mode == "pin":
-                self.sup.send(cmd="moonlight_pair_cancel")
-            self.ml_pair_kb = None
-            self.ml_pair_state = {}
-            self.ml_pair_mode = "discover"
         if self.screen == "pairing":
             self.pair_return = "home"
             self.close_pairing("home")
@@ -1286,8 +1190,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             j = min(len(items) - 1, i + 1)
         elif action == "confirm":
             self.choose(items[i][0])
-        elif action == "x" and self.has_library:
-            self.open_moonlight(back_to="home")
         elif action == "start":
             self.open_options(items[i][0], "home")
         if j != i:
@@ -1349,7 +1251,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.start_play(gid)
         if st in ("not_installed", "failed") and lib.is_downloadable(rec):
             return self.download(gid)
-        # Can't be played, downloading, non-downloadable stream/LAN tile, or
+        # Can't be played, downloading, non-downloadable LAN tile, or
         # blocked after failing again and again: Game info says why.
         self.open_game(gid)
 
@@ -1437,20 +1339,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key == self.paused_key():
             if self.quitting():
                 return []
-            if key[0] == "game" and lib.is_moonlight(self.game_rec(key[1])):
-                return [("Resume", "resume"), ("Disconnect", "ml_disconnect"),
-                        ("Quit PC Game", "ml_quit_remote"), ("Game info", "info")]
             return [("Close game", "close")] + ([("Game info", "info")] if key[0] == "game" else [])
         items = []
         if key[0] == "game":
             gid = key[1]
             rec = self.game_rec(gid) or {"id": gid}
-            if lib.is_moonlight(rec):
-                return [("Game info", "info"), ("Unpin from Library", "ml_unpin")]
             download_actions = {cmd: label for label, cmd in lib.actions(rec, self.downloads.get(gid))}
             items.append(("Game info", "info"))
-            if lib.state_of(rec, self.downloads.get(gid)) == "needs_data":
-                items.append(("Drop game files", "lan_drop_data"))
             if "cancel_download" in download_actions:
                 items.append(("Pause download", "cancel_download"))
             elif "download" in download_actions:
@@ -1509,19 +1404,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("options_choose", key=list(key), cmd=cmd)
             if cmd == "close":
                 self.close_suspended("options")
-            elif cmd == "resume":
-                self.resume("options")
-            elif cmd == "ml_disconnect":
-                self.close_suspended("options")
-            elif cmd == "ml_quit_remote":
-                self.moonlight_quit_remote(key[1], "options")
-            elif cmd == "ml_unpin":
-                self.confirm = {"cmd": "ml_unpin", "id": key[1], "name": self.name_of(key[1])}
-                self.log("confirm_open", cmd="ml_unpin", id=key[1])
             elif cmd == "info":
                 self.open_game(key[1])
-            elif cmd == "lan_drop_data":
-                self.open_lan_drop(back_to=o["on"], target_game_id=key[1])
             elif cmd == "download":
                 self.download(key[1])
             elif cmd == "cancel_download":
@@ -1549,7 +1433,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def press_all(self, action):
         if action in ("x", "y"):
             if action == "x":
-                filters = ("All games", "Installed", "Streamed")
+                filters = ("All games", "Installed")
                 self.library_filter = filters[(filters.index(self.library_filter) + 1) % len(filters)]
             else:
                 sorts = ("Recently played", "A–Z", "Most played")
@@ -1583,8 +1467,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.choose(items[i][0])
         elif action == "rb" and self.has_library:
             return self.open_lan_drop(back_to="all")
-        elif action == "select" and self.has_library:
-            return self.open_catalog(back_to="all")
         elif action == "start":
             return self.open_options(items[i][0], "all")
         if j != i:
@@ -1609,8 +1491,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def refresh_details(self):
         self.sup.send(cmd="storage")
-        if self.page and not (self.page_rec and self.page_rec.get("state") in (
-                "itch_preview", "catalog_preview", "gog_preview")):
+        if self.page:
             self.send_game_cmd("game", self.page)
 
     def send_game_cmd(self, cmd, gid, **args):
@@ -1639,12 +1520,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.row_key = ("game", gid)
             self.place_pending = None
         self.set_screen("game")
-        self.ra_progress_requested_gid = None
         self.send_game_cmd("game", gid)
-        if wave34_ui.is_ra_eligible(self.page_rec):
-            self.fetch_ra_game_progress(gid)
-        if lib.is_moonlight(self.page_rec):
-            self.on_moonlight_game_opened(gid)
         err = lib.error_of(self.page_rec, self.downloads.get(gid))
         self.log("game_open", id=gid, state=self.page_rec.get("state"),
                  error=err.get("kind") if err else None)
@@ -1652,14 +1528,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def close_game(self):
         self.page = None
         self.page_rec = None
-        self.itch_preview = None
-        self.itch_preview_loading = False
-        self.catalog_preview = None
-        self.catalog_adding = False
-        self.gog_preview = None
-        self.gog_adding = False
-        self.ra_progress_requested_gid = None
-        self.close_itch_modal()
         self.confirm = None  # a question about this game has no answer now
         self.set_screen(self.page_from)
 
@@ -1669,63 +1537,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         something to do (Resume on the suspended game, Play, or Play anyway
         once the supervisor has blocked it for failing again and again;
         Download, Retry or Resume download; Pause download); then the
-        network permission (the answer that changes it, both until there
-        is one), Delete and Clear save data.
+        Delete and Clear save data.
 
-        The suspended game can resume or revoke an existing network grant.
+        The suspended game can resume.
         Close game is in its Options menu. While it closes, nothing."""
         gid = self.page
         rec = self.page_rec or {}
-        if rec.get("state") == "gog_preview" and self.gog_preview:
-            if self.gog_adding:
-                return []
-            rk = self.gog_preview.get("recipe_kind") or rec.get("recipe_kind") or ""
-            label = "Bridge to PortMaster" if rk == "portmaster_bridge" else "Install"
-            return [(label, "gog_install")]
-        if rec.get("state") == "catalog_preview" and self.catalog_preview:
-            return [] if self.catalog_adding else [("Download", "catalog_download")]
-        if rec.get("state") == "itch_preview" and self.itch_preview:
-            p = self.itch_preview
-            acts = []
-            if not self.itch_preview_loading:
-                if p.get("purchase_required"):
-                    acts.append((f"Get on itch.io ({p.get('price_text') or ''})", "itch_buy"))
-                elif p.get("playable") is False:
-                    pass
-                else:
-                    acts.append(("Download", "itch_download"))
-            if p.get("page_url"):
-                acts.append(("View on itch.io", "itch_page"))
-            return acts
         if ("game", gid) == self.paused_key():
             if self.quitting():
                 return []
-            if lib.is_moonlight(rec):
-                return [("Resume", "resume"), ("Disconnect", "ml_disconnect"), ("Quit PC Game", "ml_quit_remote")]
-            acts = [("Resume", "resume")]
-            if lib.wants_network(rec) and lib.network_choice(rec) == "allow":
-                acts.append(("Deny network", "deny_network"))
-            return acts
-        if lib.is_moonlight(rec):
-            host_name = safe(lib.moonlight_source(rec).get("host_name") or "", 60)
-            play_label = f"Play on {host_name}" if host_name else "Play"
-            acts = [(play_label, "play")]
-            if self.moonlight_is_running_remote(rec):
-                acts.append(("Quit PC Game", "ml_quit_remote"))
-            acts.append((f"Stream preset: {self.moonlight_game_preset_label(gid)}", "ml_game_preset"))
-            acts.append(("Unpin from Library", "ml_unpin"))
-            return acts
+            return [("Resume", "resume")]
         acts = [a for a in lib.actions(rec, self.downloads.get(gid)) if a[1] != "back"]
-        if lib.state_of(rec, self.downloads.get(gid)) == "needs_data":
-            acts.insert(0, ("Drop game files", "lan_drop_data"))
-        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        if src.get("kind") == "itch":
-            if rec.get("update_available") and rec.get("state") == "installed":
-                acts.insert(1, ("Update game", "update_game"))
-            elif rec.get("state") == "installed":
-                acts.insert(1, ("Check for updates", "check_updates"))
-            if src.get("page_url") or rec.get("url"):
-                acts.append(("View on itch.io", "itch_page"))
         if gid in self.blocked:
             return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
         return acts
@@ -1745,9 +1567,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         acts = self.page_actions()
         if action == "back":
             return self.close_game()
-        if action == "start" and self.page and lib.is_moonlight(self.page_rec):
-            self.open_picker("ml_game_preset", game_id=self.page)
-            return
         if not acts:
             return
         i = self.page_index(acts)
@@ -1764,15 +1583,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         gid = self.page
         if cmd == "resume":
             self.resume("game_info")
-        elif cmd == "ml_disconnect":
-            self.close_suspended("game_info")
-        elif cmd == "ml_quit_remote":
-            self.moonlight_quit_remote(gid, "game_info")
-        elif cmd == "ml_game_preset" and gid:
-            self.open_picker("ml_game_preset", game_id=gid)
-        elif cmd == "ml_unpin" and gid:
-            self.confirm = {"cmd": "ml_unpin", "id": gid, "name": self.name_of(gid)}
-            self.log("confirm_open", cmd="ml_unpin", id=gid)
         elif cmd == "play" and self.paused_key():
             self.ask_switch(("game", gid), self.name_of(gid))
         elif cmd == "play":
@@ -1783,46 +1593,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("cancel_press", id=gid)
             if not self.send_game_cmd("cancel_download", gid):
                 self.say(NOT_ANSWERING)
-        elif cmd in ("allow_network", "deny_network"):
-            allow = cmd == "allow_network"
-            self.log("network_press", id=gid, allow=allow)
-            if allow:
-                self.ask_network(gid)
-            elif not self.set_network(gid, False):
-                self.say(NOT_ANSWERING)
         elif cmd in lib.CONFIRM:
             self.ask_confirm(cmd, gid)
-        elif cmd == "itch_buy" and self.itch_preview:
-            self.open_itch_purchase_modal(self.itch_preview)
-        elif cmd == "itch_page":
-            target = self.itch_preview or self.page_rec or {}
-            src = target.get("source") if isinstance(target.get("source"), dict) else {}
-            url = target.get("page_url") or src.get("page_url") or target.get("url") or ""
-            if url:
-                self.open_itch_page_modal({**target, "page_url": url})
-        elif cmd == "itch_download" and self.itch_preview:
-            p = self.itch_preview
-            if not self.itch_acct.get("linked"):
-                self.open_itch_auth(back_to="game")
-                return
-            request = {"cmd": "itch_add", "game_id": p["itch_id"], "page_url": p.get("page_url")}
-            if p.get("versions"):
-                self.open_itch_versions(p.get("title"), p["versions"], request)
-            else:
-                request["upload_id"] = p.get("upload_id")
-                if p.get("runtime") != "couchmix-auto":
-                    request["allow_web"] = p.get("runtime") == "couchmix-web"
-                self.confirm_itch_version(request, p.get("title"), p.get("needs_gamepad_warning"))
-        elif cmd == "check_updates" and gid:
-            self.sup.send(cmd="itch_check_updates", id=gid)
-        elif cmd == "update_game" and gid:
-            self.sup.send(cmd="update_game", id=gid)
-        elif cmd == "catalog_download" and self.catalog_preview:
-            self.start_catalog_add()
-        elif cmd == "gog_install" and self.gog_preview:
-            self.start_gog_add()
-        elif cmd == "lan_drop_data" and gid:
-            self.open_lan_drop(back_to="game", target_game_id=gid)
 
     def ask_confirm(self, cmd, gid):
         """Delete, Clear save data or Discard download asks first; Discard
@@ -1833,91 +1605,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.log("confirm_open", cmd=cmd, id=gid)
 
     def start_play(self, gid):
-        """Play: Play anyway resets a block, and a game that wants the
-        network asks first."""
         self.log("play_press", id=gid, anyway=gid in self.blocked)
         if gid in self.blocked:
             self.blocked.discard(gid)
             self.sup.send(cmd="reset_failures", game=gid)
-        launch = {"cmd": "launch", "game": gid}
-        rec = self.game_rec(gid) or {}
-        if gid in self.network_pending:
-            self.say("The console is still saving the network choice.")
-            return
-        if lib.asks_first(rec):
-            self.ask_network(gid, launch)
-        else:
-            self.play(launch)
+        self.play({"cmd": "launch", "game": gid})
 
-    def ask_network(self, gid, launch=None):
-        rec = self.game_rec(gid) or {}
-        if gid in self.network_pending:
-            self.say("The console is still saving the network choice.")
-            return
-        self.confirm = {"cmd": "network", "id": gid, "name": self.name_of(gid),
-                        "endpoints": lib.endpoints(rec), "network_policy_hash": rec["network_policy_hash"],
-                        "launch": launch}
-        self.log("confirm_open", cmd="network", id=gid)
-
-    def answer_network(self, allow):
-        """Keep the launch pending until the server confirms a durable choice."""
-        c = self.confirm
-        self.log("network_answer", id=c["id"], allow=allow)
-        if not self.set_network(c["id"], allow, launch=c["launch"], dialog=c,
-                                policy_hash=c["network_policy_hash"]):
-            self.confirm = None
-            self.say(NOT_ANSWERING)
-            return
-        c["waiting"] = True
-
-    def set_network(self, gid, allow, launch=None, dialog=None, policy_hash=None):
-        if gid in self.network_pending:
-            self.say("The console is still saving the network choice.")
-            return True
-        policy_hash = policy_hash or (self.game_rec(gid) or {}).get("network_policy_hash")
-        if not policy_hash or not self.sup.send(cmd="set_network", id=gid, allow=allow,
-                                                expected_policy_hash=policy_hash):
-            return False
-        self.network_pending[gid] = {"allow": allow, "policy_hash": policy_hash, "launch": launch,
-                                     "dialog": dialog}
-        return True
-
-    def on_network(self, msg):
-        gid = msg.get("id")
-        request = self.network_pending.pop(gid, None) if isinstance(gid, str) else None
-        if request is None:
-            return  # unrelated or late reply; it must never initiate a launch
-        still_asking = self.confirm is request["dialog"] and self.confirm is not None
-        if still_asking:
-            self.confirm = None
-        choice = "allow" if request["allow"] else "deny"
-        policy_hash = request["policy_hash"]
-        acknowledged = (msg.get("ok") is True and msg.get("network") == choice
-                        and msg.get("network_policy_hash") == policy_hash
-                        and msg.get("network_grant_hash") == policy_hash)
-        current = self.game_rec(gid) or {}
-        if acknowledged and current.get("network_policy_hash") == policy_hash:
-            for rec in self.games + ([self.page_rec] if self.page_rec else []):
-                if rec.get("id") == gid and rec.get("network_policy_hash") == policy_hash:
-                    rec.update(network=choice, network_grant_hash=policy_hash)
-            if self.page == gid:
-                self.page_sel = "Deny network" if request["allow"] else "Allow network"
-            if request["launch"] and still_asking and self.state == "idle":
-                self.play(request["launch"])
-            return
-        error = msg if not msg.get("ok") else {"error": "policy_changed"}
-        if msg.get("error") == "storage_error":
-            if not request["allow"] and self.game == gid and self.state != "idle":
-                self.say("Offline for this play. Could not save the choice; it may connect next time.")
-            else:
-                self.say("The network choice couldn't be saved. Try again.")
-        else:
-            self.say(lib.command_error(error, self.other_game))
-        self.log("command_refused", cmd="set_network", id=gid, error=msg.get("error"),
-                 detail=msg.get("detail"))
-        self.refresh_library()  # and the page: what the supervisor kept
-
-    # ── launching ──
     def play(self, cmd):
         """Clear the window, then launch: backend.py sends it once a clear
         frame is out (send_launch), so a later Home raises an empty window
@@ -1972,14 +1665,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.launch_cmd:  # not sent yet: nothing to stop
             self.launch_cmd = None
             self.starting = None
-            self.ml_waking = None
             self.check_sleep()
-            self.flush_achievement_toasts()
             return
         if self.sup.send(cmd="quit", t=self.clock()):
             self.cancelling = True
-            self.ml_waking = None
-            self.flush_achievement_toasts()
         else:
             self.say(NOT_ANSWERING)
 
@@ -1987,10 +1676,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.launch_cmd = None
         self.launch_waiting = False
         self.cancelling = False
-        self.ml_waking = None
         if self.state not in GAME_FRONT:
             self.starting = None
-        self.flush_achievement_toasts()
 
     # ── add a game ──
     def open_add(self):
@@ -2032,8 +1719,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 source = ADD_SOURCES[self.add_source][0]
                 if source == "file":
                     self.open_lan_drop(back_to="add")
-                elif source == "itch":
-                    self.open_itch_browse(back_to="add")
                 else:
                     self.open_add_link()
             return
@@ -2091,16 +1776,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.wifi["kb"].focus_field()  # Enter joins
                 self.wifi["error"] = None
             return
-        if self.screen == "gog" and self.gog_code_kb:
-            if self.gog_code_kb.type_text(text, paste=paste):
-                self.gog_code_kb.focus_field()
-                self.gog_code_error = ""
-            return
-        if self.screen == "moonlight_pair" and self.ml_pair_mode == "manual_ip" and self.ml_pair_kb:
-            if self.ml_pair_kb.type_text(text, paste=paste):
-                self.ml_pair_kb.focus_field()
-                self.ml_pair_ip_error = ""
-            return
         if self.add_pending:
             return
         n = self.kb.type_text(text, paste=paste)
@@ -2126,10 +1801,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.pmenu["form"].kb
         if self.screen == "add":
             return self.kb
-        if self.screen == "moonlight_pair" and self.ml_pair_mode == "manual_ip" and self.ml_pair_kb:
-            return self.ml_pair_kb
-        if self.screen == "gog" and self.gog_code_kb:
-            return self.gog_code_kb
         if self.screen == "profile" and self.pform and self.pform.area != "avatars":
             return self.pform.kb
         if self.screen == "wifipass" and self.wifi:
@@ -2228,14 +1899,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.place_pending is not None:
             self.place_pending = dict(p)
         self.log("profile", id=new, **{"from": old}, ours=self.profile_sent == new)
-        self.close_itch_modal()
-        if self.confirm and self.confirm.get("cmd") == "itch_web_warn":
-            self.confirm = None
-        self.itch_lib_games = []
-        self.itch_acct = {}
         self.pmenu = None
-        self.refresh_itch_status()
-        self.on_wave34_profile_changed()
         if self.profile_sent == new:
             self.profile_sent = None
             if self.at_screens() and self.screen in ("home", "whos", "profile"):
@@ -2363,10 +2027,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not self.has_profiles or not self.current():
             return
         ids = [p["id"] for p in self.profiles]
-        self.pmenu = {"idx": ids.index(self.profile), "section": 2, "inside": False, "linkedRow": 0}
-        self.refresh_itch_status()
-        self.refresh_ra_status()
-        self.refresh_gog_status()
+        self.pmenu = {"idx": ids.index(self.profile), "section": 1, "inside": False}
         self.log("profile_menu_open", profiles=len(ids), active=self.profile)
 
     def press_pmenu(self, action):
@@ -2375,7 +2036,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if action == "back" or (action == "up" and menu["section"] == 0):
                 self.focus_tab("avatar")
             elif action in ("up", "down"):
-                menu["section"] = min(2, max(0, menu["section"] + (1 if action == "down" else -1)))
+                menu["section"] = min(1, max(0, menu["section"] + (1 if action == "down" else -1)))
             elif action in ("confirm", "right"):
                 menu["inside"] = True
                 if menu["section"] == 0:
@@ -2383,34 +2044,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         if menu["section"] == 0:
             return self.press_profile_editor(action)
-        if action == "back" or (action == "left" and
-                                (menu["section"] == 1 or menu["idx"] % prof.GRID_COLUMNS == 0)):
+        if action == "back" or (action == "left" and menu["idx"] % prof.GRID_COLUMNS == 0):
             menu["inside"] = False
-            return
-        if menu["section"] == 1:
-            row = max(0, min(menu.get("linkedRow", 0), 2))
-            if action in ("up", "down"):
-                menu["linkedRow"] = max(0, min(2, row + (1 if action == "down" else -1)))
-                return
-            if action == "confirm":
-                if row == 0:
-                    if self.itch_acct.get("linked"):
-                        self.confirm = {"cmd": "itch_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
-                    else:
-                        self.pmenu = None
-                        self.open_itch_auth(back_to="profile_menu")
-                elif row == 1:
-                    if self.ra_acct.get("linked"):
-                        self.confirm = {"cmd": "ra_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
-                    else:
-                        self.pmenu = None
-                        self.open_lan_drop(back_to="profile_menu", auth_mode="retroachievements")
-                elif row == 2:
-                    if self.gog_acct.get("linked"):
-                        self.confirm = {"cmd": "gog_unlink", "id": self.profile, "name": self.profile_name(self.profile)}
-                    else:
-                        self.pmenu = None
-                        self.open_gog_browse(back_to="profile_menu", start_auth=True)
             return
         tiles = self.pmenu_items()
         last = len(tiles) - 1
@@ -3184,15 +2819,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_sup_up(self):
         self.has_library = None  # it may be a different supervisor now
         self.storage = None
-        self.ml_hosts_loaded = False
-        self.ml_hosts_requested = False
-        self.ml_auto_route_browse = False
         self.sup.send(cmd="list")
         self.sup.send(cmd="status")
         self.refresh_library()
         self.sup.send(cmd="profiles")
-        self.refresh_ra_status()
-        self.refresh_moonlight_hosts()
 
     def on_sup_down(self):
         self.switch = None
@@ -3210,23 +2840,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # running may have ended without an event: drop both, or a stale
         # "downloading" would outrank the record forever.
         self.pending.clear()
-        if self.network_pending:
-            self.network_pending.clear()
-            if self.confirm and self.confirm.get("cmd") == "network" and self.confirm.get("waiting"):
-                self.confirm = None
-            self.say(NOT_ANSWERING)
         self.downloads.clear()
-        self.on_catalog_sup_down()
-        self.on_wave34_sup_down()
-        self.ml_waking = None
-        self.ml_discovering = False
-        self.ml_apps_loading = False
-        self.ml_pending_play = None
-        self.ml_hosts_requested = False
-        self.ml_auto_route_browse = False
-        self.ml_pending_unpins.clear()
-        self.ml_pending_settings.clear()
-        self.ml_pending_quit_remote = None
+        self.on_landrop_sup_down()
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -3267,7 +2882,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # starting screen would show at once, its clock long run.
             # Idle to idle keeps it: a Play waiting on its clear frame.
             self.starting = None
-            self.ml_waking = None
         if state in GAME_FRONT:
             self.power_menu, self.power_ask = False, None  # the game took the screen back
             if self.screen == "pairing":
@@ -3320,28 +2934,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "pairing", "setupwifi", "setuptv", "profile", "wifipass", "wifijoin"):
             self.setup_show()  # a game from elsewhere took the screen meanwhile
         self.check_setup()
-        self.flush_achievement_toasts()
 
     def on_sup(self, msg):
-        if self.on_itch_sup(msg):
-            return
-        if self.on_catalog_sup(msg):
-            return
-        if self.on_wave34_sup(msg):
-            return
-        if self.on_moonlight_sup(msg):
+        if self.on_landrop_sup(msg):
             return
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
             self.set_state(msg, True)
-        elif ev == "network":
-            # Setup can fail before the first frame; worker failure can happen
-            # later. The supervisor has already closed the network session.
-            game, cart = string(msg.get("game")), string(msg.get("cart"))
-            relevant = ((game and game in (self.game, (self.starting or {}).get("game")))
-                        or (cart and cart in (self.cart, (self.starting or {}).get("cart"))))
-            if relevant and msg.get("state") == "offline" and msg.get("detail"):
-                self.say("Network unavailable. Playing offline.")
         elif ev == "pad_lost":
             # The supervisor suspends the game; the toast waits for home.
             slot = msg.get("slot")
@@ -3386,8 +2985,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.check_storage()
         elif rt in ("download", "cancel_download", "discard_download", "remove", "clear_save"):
             self.on_done(msg)
-        elif rt == "set_network":
-            self.on_network(msg)
         elif rt == "hold_raise":
             self.raise_held = bool(msg.get("ok")) and self.state == "launching"
             if not msg.get("ok"):
@@ -3399,7 +2996,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("command_refused", cmd=rt, error=msg.get("error"))
             if rt == "resume":
                 self.resume_pending = False
-                self.flush_achievement_toasts()
         elif rt == "quit" and not msg.get("ok") and self.switch and self.state == "idle":
             self.switched()  # it had already gone
         elif rt == "quit" and not msg.get("ok") and (self.closing or self.state == "idle"):
@@ -3422,8 +3018,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.drop_stale_options()
 
     def on_ended(self, msg):
-        if self.on_moonlight_ended(msg):
-            return
         reason = string(msg.get("reason"))
         if reason == "repeated_failures" and string(msg.get("game")):
             self.blocked.add(msg["game"])
@@ -3445,13 +3039,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.has_library = True
         if first:
             self.refresh_details()
-            if not self.ml_hosts_loaded and not self.ml_hosts_requested:
-                self.refresh_moonlight_hosts()
         games = msg.get("games")
         self.games = lib.sort_games([g for g in dicts(games) if string(g.get("id"))])
         for g in self.games:
             self.sync_download(g)
-        self.sync_moonlight_pinned_from_library()
         self.place_arrived()
 
     def sync_download(self, rec):
@@ -3473,9 +3064,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         asked = self.replied("game")
         rec = msg.get("game") if isinstance(msg.get("game"), dict) else msg
         if not msg.get("ok"):
-            if self.page_rec and self.page_rec.get("state") in (
-                    "itch_preview", "catalog_preview", "gog_preview"):
-                return
             gone = asked or msg.get("id")
             if self.page and gone == self.page and self.screen == "game":
                 self.close_game()
@@ -3488,14 +3076,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.sync_download(rec)
         if gid and gid == self.page:
             self.page_rec = rec
-            if wave34_ui.is_ra_eligible(rec):
-                self.fetch_ra_game_progress(gid)
         for i, g in enumerate(self.games):
             if g.get("id") == gid:
-                self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size",
-                                                             "network", "endpoints", "network_policy_hash",
-                                                             "network_grant_hash", "byod_missing",
-                                                             "byod_instructions") if k in rec}}
+                self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size") if k in rec}}
 
     def on_add(self, msg):
         pending, self.add_pending = self.add_pending, None
@@ -3579,14 +3162,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  error=err.get("kind"))
         if st in ("failed", "interrupted") and self.page == gid and self.screen == "game":
             self.log("error_shown", id=gid, error=err.get("kind") or st)
-        if st in ("installed", "needs_data", "failed", "cancelled", "interrupted"):
+        if st in ("installed", "failed", "cancelled", "interrupted"):
             self.refresh_library()
             if not (self.screen == "game" and self.page == gid):
                 name = self.name_of(gid)
                 if st == "installed":
                     self.say(f"{name} is ready to play.")
-                elif st == "needs_data":
-                    self.say(f"{name} needs game files.")
                 elif err.get("kind") == "no_space":
                     self.say(f"{name} didn't download: there isn't enough free space.")
                 elif st != "cancelled":
@@ -3623,8 +3204,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 t.update(badge="Not installed", brief="Download", tone="muted", icon="busy")
             elif st == "failed":
                 t.update(badge="Download failed", brief="Failed", tone="coral", icon="bad")
-            elif st == "needs_data":
-                t.update(badge="Needs game files", brief="Needs files", tone="sky", icon="busy")
             elif st == "unplayable":
                 t.update(badge="Can't be played", brief="Can't play", tone="coral", icon="bad")
         elif key[0] == "cart":
@@ -3638,8 +3217,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # the game's gone.
             if self.quitting():
                 words = "Closing..."
-            elif key[0] == "game" and lib.is_moonlight(rec):
-                words = "Streaming"
             else:
                 words = "Suspended"
             t.update(badge=words, brief=words, tone="text", icon="pause", progress=-2.0)
@@ -3717,32 +3294,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             rows.append({"kind": "add", "label": "Add profile", "check": False})
         form = self.pmenu.get("form")
         kb = form.kb if form else None
-        itch_linked = bool(self.itch_acct.get("linked", False))
-        itch_user = (self.itch_acct.get("user") or {}).get("username", "")
-        ra_linked = bool(self.ra_acct.get("linked", False))
-        ra_user = self.ra_acct.get("username", "")
-        gog_linked = bool(self.gog_acct.get("linked", False))
-        gog_user = self.gog_acct.get("username", "")
-        linked_accounts = [
-            {
-                "id": "itch",
-                "label": "Unlink itch.io account" if itch_linked else "Link itch.io account",
-                "detail": ("@" + itch_user) if itch_linked and itch_user else ("Linked" if itch_linked else ""),
-                "linked": itch_linked,
-            },
-            {
-                "id": "ra",
-                "label": "Unlink RetroAchievements" if ra_linked else "Link RetroAchievements",
-                "detail": ra_user if ra_linked and ra_user else ("Linked" if ra_linked else "Not linked"),
-                "linked": ra_linked,
-            },
-            {
-                "id": "gog",
-                "label": "Unlink GOG.com account" if gog_linked else "Link GOG.com account",
-                "detail": gog_user if gog_linked and gog_user else ("Linked" if gog_linked else ""),
-                "linked": gog_linked,
-            },
-        ]
         return {"editRow": min(self.pmenu.get("editRow", 0), 2 if self.profile_deletable() else 1),
                 "editor": self.pmenu.get("editor", ""), "avatars": list(prof.AVATARS),
                 "columns": prof.GRID_COLUMNS, "art": prof.avatar(self.current())["art"],
@@ -3752,9 +3303,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "note": (form.error or ("Saving…" if form.pending is not None else "")) if form else "",
                 "shift": kb.shift if kb else False, "deletable": self.profile_deletable(),
                 "rows": rows, "focus": self.pmenu["idx"], "section": self.pmenu["section"],
-                "inside": self.pmenu["inside"], "player": self.profile_name(self.profile),
-                "linkedRow": max(0, min(self.pmenu.get("linkedRow", 0), 2)),
-                "linkedAccounts": linked_accounts}
+                "inside": self.pmenu["inside"], "player": self.profile_name(self.profile)}
 
     def whos_view(self):
         """Who's playing: every profile's avatar, the focused one."""
@@ -3795,61 +3344,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         icon is the tile's badge's (busy, bad, pause) or ""."""
         if self.screen != "game" or not self.page:
             return {}
-        rec = self.page_rec or {"id": self.page}
-        if lib.is_moonlight(rec):
-            return self.moonlight_page_status_view(rec)
         if ("game", self.page) == self.paused_key():
             return {"tone": "accent", "status": "Suspended.", "icon": "pause",
                     "detail": "", "progress": -2.0}
-        if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "gog_preview" and self.gog_preview:
-            p = self.gog_preview
-            rbadge = wave34_ui.gog_recipe_badge(p)
-            if self.gog_adding:
-                return {"tone": "busy", "status": "Installing from GOG.com...", "icon": "busy",
-                        "detail": "From GOG.com", "progress": -1.0}
-            if p.get("recipe_kind") == "portmaster_bridge":
-                return {"tone": "accent",
-                        "status": f"Ready to bridge ({rbadge})." if rbadge else "Ready to bridge to PortMaster.",
-                        "icon": "", "detail": "From GOG.com", "progress": -2.0}
-            return {"tone": "ok",
-                    "status": f"Ready to play on Couchmix ({rbadge})." if rbadge else "Ready to play on Couchmix.",
-                    "icon": "", "detail": "From GOG.com", "progress": -2.0}
-        if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "catalog_preview" and self.catalog_preview:
-            p = self.catalog_preview
-            badge = itch_ui.runtime_badge(p)
-            src_name = catalog_ui.CATALOG_TAB_LABELS.get(p.get("catalog") or "", "Catalog")
-            if self.catalog_adding:
-                return {"tone": "busy", "status": "Adding to library...", "icon": "busy",
-                        "detail": f"From {src_name}", "progress": -1.0}
-            if p.get("needs_data") or p.get("ready_to_run") is False:
-                return {"tone": "busy",
-                        "status": f"BYOD Data Required ({badge})." if badge else "BYOD Data Required.",
-                        "icon": "", "detail": "Install the port, then drop your game files.", "progress": -2.0}
-            return {"tone": "ok",
-                    "status": f"Ready to run ({badge})." if badge else "Ready to run.",
-                    "icon": "", "detail": f"From {src_name}", "progress": -2.0}
-        if self.screen == "game" and self.page_rec and self.page_rec.get("state") == "itch_preview" and self.itch_preview:
-            p = self.itch_preview
-            if self.itch_preview_loading:
-                return {"tone": "busy", "status": "Checking itch.io...", "icon": "busy", "detail": "", "progress": -2.0}
-            if p.get("purchase_required"):
-                return {"tone": "accent", "status": f"Available on itch.io ({p.get('price_text') or ''}).",
-                        "icon": "", "detail": "Buy or claim on itch.io to download.", "progress": -2.0}
-            if p.get("playable") is False:
-                return {"tone": "bad", "status": "Not supported on Couchmix.", "icon": "bad",
-                        "detail": safe(p.get("unsupported_reason") or "", 300), "progress": -2.0}
-            badge = lib.runtime_badge(p)
-            return {"tone": "ok", "status": f"Ready to download ({badge})." if badge else "Ready to download.",
-                    "icon": "", "detail": "From itch.io", "progress": -2.0}
         rec, dl = self.page_rec or {"id": self.page}, self.downloads.get(self.page)
         st = lib.state_of(rec, dl)
-        if st == "needs_data":
-            raw_missing = rec.get("byod_missing")
-            missing = [str(x) for x in raw_missing if isinstance(x, str) and x] if isinstance(raw_missing, list) else []
-            detail = string(rec.get("byod_instructions")) or (
-                f"Missing: {', '.join(missing[:4])}" if missing else "Drop the required game files to play.")
-            return {"tone": "busy", "status": "Needs game files", "icon": "busy",
-                    "detail": safe(detail, 300), "progress": -2.0}
         if self.page in self.blocked and st == "installed":
             return {"tone": "bad", "status": "It kept failing, so it was blocked. Play anyway tries again.",
                     "icon": "bad", "detail": "", "progress": -2.0}
@@ -3869,75 +3368,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
         # How long it's been played and when (milestone 016): nothing for a
         # game never played.
-        if lib.is_moonlight(rec):
-            badge = lib.runtime_badge(rec) or "Stream"
-            facts = [
-                ("Runtime", badge),
-                ("PC status", self.moonlight_host_status_label(rec)),
-                ("Stream preset", self.moonlight_game_preset_label(self.page)),
-                ("Played", lib.playtime_text(rec)),
-                ("Last played", lib.last_played_text(rec)),
-                ("Save data", lib.save_fact(rec)),
-            ]
-            acts = self.page_actions()
-            return {
-                "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
-                "badge": safe(badge, 80),
-                "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
-                "notes": [safe(n, 300) for n in lib.notes(rec)],
-                "actions": [a[0] for a in acts], "focus": self.page_index(acts),
-            }
-        src_name = catalog_ui.source_label(rec)
-        rt_val = rec.get("runtime")
-        show_rt = bool(src_name or string(rec.get("adapter"))
-                       or (isinstance(rt_val, str) and rt_val not in ("", "couchmix-1")))
-        facts = [("Source", src_name),
-                 ("Runtime", itch_ui.runtime_badge(rec) if show_rt else None),
-                 ("Creator", rec.get("creator")),
+        facts = [("Creator", rec.get("creator")),
                  ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
                  ("Players", lib.players_text(rec))]
-        facts.extend(("Connection", label) for label in lib.endpoint_labels(rec))
-        if lib.wants_network(rec):
-            facts.append(("Network use", lib.network_use_text(rec)))
-        ra_prog = self.ra_progress_for(self.page)
-        if ra_prog:
-            facts.append(("Achievements", ra_prog["fact"]))
         facts.append(("Save data", lib.save_fact(rec)))
         facts.append(("Address", rec.get("url") or rec.get("normalized_url")))
         acts = self.page_actions()
         page_notes = [safe(n, 300) for n in lib.notes(rec)]
-        st = lib.state_of(rec, dl)
-        if st == "gog_preview":
-            desc = string(rec.get("description"))
-            if desc:
-                page_notes.append(safe(desc, 300))
-        elif st == "catalog_preview":
-            desc = string(rec.get("description"))
-            if desc:
-                page_notes.append(safe(desc, 300))
-            if rec.get("needs_data") or rec.get("ready_to_run") is False:
-                page_notes.append("BYOD Data Required: drop your own game files after installing.")
-                instr = string(rec.get("byod_instructions"))
-                if instr:
-                    page_notes.append(safe(instr, 300))
-                raw_req = rec.get("required_files")
-                req = [str(x) for x in raw_req if isinstance(x, str) and x] if isinstance(raw_req, list) else []
-                if req:
-                    page_notes.append(safe("Required files: " + ", ".join(req[:6]), 300))
-        elif st == "needs_data":
-            raw_missing = rec.get("byod_missing") if isinstance(rec.get("byod_missing"), list) else rec.get("required_files")
-            byod_missing = [str(x) for x in raw_missing if isinstance(x, str) and x] if isinstance(raw_missing, list) else []
-            if byod_missing:
-                page_notes.append(safe("Required files: " + ", ".join(byod_missing[:6]), 300))
-            instr = string(rec.get("byod_instructions"))
-            if instr:
-                page_notes.append(safe(instr, 300))
         return {
             "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": page_notes,
-            "ra_progress": ra_prog,
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
         }
 
@@ -4023,56 +3465,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {"kind": "confirm", "title": safe(f"Close {c['paused']} and start {c['name']}?", 300),
                     "body": safe(f"{c['paused']} is saved and closed first. One game runs at a time.", 400),
                     "yes": "Close and start", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "network":
-            c = self.confirm
-            if c.get("waiting"):
-                return {"kind": "network", "title": "Saving network choice...",
-                        "body": "The game starts after the console saves your choice." if c.get("launch")
-                                else "Waiting for the console to save your choice.",
-                        "yes": "Saving...", "no": "Play offline", "waiting": True}
-            title, body = lib.NET_ASK
-            pages = lib.endpoint_pages(c) or [[]]
-            page = min(c.get("page", 0), len(pages) - 1)
-            text = body.format(endpoints="\n".join(pages[page]))
-            if len(pages) > 1:
-                text += f"\nConnections: page {page + 1} of {len(pages)}"
-            return {"kind": "network", "title": safe(title.format(name=c["name"]), 300),
-                    "body": "\n".join(safe(line, 300) for line in text.splitlines()),
-                    "yes": "Allow connections", "no": "Play offline" if c.get("launch") else "Deny network",
-                    "pages": len(pages)}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "profile_switch":
             c = self.confirm
             who = safe((self.current() or {}).get("name") or "this profile", 40)
             return {"kind": "confirm", "title": safe(f"Close {c['paused']} and switch to {c['name']}?", 300),
                     "body": safe(f"{c['paused']} is saved and closed first. Its save stays with {who}.", 400),
                     "yes": "Close and switch", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "itch_unlink":
-            return {"kind": "confirm", "title": f"Unlink itch.io from {self.confirm['name']}?",
-                    "body": "Installed games stay playable offline.", "yes": "Unlink", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "ra_unlink":
-            return {"kind": "confirm", "title": f"Unlink RetroAchievements from {self.confirm['name']}?",
-                    "body": "Synced achievements stay on your RetroAchievements profile.", "yes": "Unlink", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "gog_unlink":
-            return {"kind": "confirm", "title": f"Unlink GOG.com from {self.confirm['name']}?",
-                    "body": "Installed games stay playable offline.", "yes": "Unlink", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "ml_unpair":
-            return {"kind": "confirm", "title": safe(f"Unpair {self.confirm['name']}?", 300),
-                    "body": "Pinned games from this PC will be removed from Couchmix. Your PC games stay untouched.",
-                    "yes": "Unpair", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "ml_unpin":
-            return {"kind": "confirm", "title": safe(f"Unpin {self.confirm['name']}?", 300),
-                    "body": "It will be removed from your Couchmix library. The game stays on your PC.",
-                    "yes": "Unpin", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "ml_reconnect":
-            c = self.confirm
-            host_name = c.get("host_name") or "your PC"
-            if c.get("rejected") or c.get("reason") == "host_unreachable":
-                return {"kind": "confirm", "title": safe(f"Couldn't reach {host_name}", 300),
-                        "body": "Make sure your PC is awake, on the same network, and running Sunshine.",
-                        "yes": "Try again", "no": "Back to Library"}
-            return {"kind": "confirm", "title": safe(f"Lost connection to {host_name}", 300),
-                    "body": "The stream connection dropped. Your game may still be running on your PC.",
-                    "yes": "Reconnect", "no": "Back to Library"}
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "delete_profile":
             name = self.confirm["name"]
             return {"kind": "confirm", "title": safe(f"Delete {name} and {name}'s saves?", 300),
@@ -4085,10 +3483,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget":
             return {"kind": "confirm", "title": safe(f"Forget {self.confirm['name']}?", 300),
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
-        if self.confirm and self.at_screens() and self.confirm["cmd"] == "itch_web_warn":
-            return {"kind": "confirm", "title": safe(f"Download {self.confirm['name']}?", 300),
-                    "body": "This HTML5 game isn't tagged for gamepads and may need a keyboard or mouse.",
-                    "yes": "Download anyway", "no": "Cancel"}
         if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             size = self.confirm.get("size")
@@ -4115,30 +3509,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         a Godot cart took 9 s to its first frame, which was a blank screen."""
         if self.look() != "launching":
             return {}
-        if self.ml_waking and self.ml_waking.get("state") in ("waking", "online"):
-            w = self.ml_waking
-            gid = string(w.get("game_id")) or string((self.starting or {}).get("game"))
-            host_name = safe(w.get("host_name") or "your PC", 80)
-            name = self.name_of(gid) if gid and self.game_rec(gid) else ""
-            if w["state"] == "waking":
-                elapsed = max(0.0, float(w.get("elapsed_s") or 0.0))
-                timeout = max(1.0, float(w.get("timeout_s") or 45.0))
-                frac = min(1.0, elapsed / timeout)
-                note = f"Waiting for PC ({int(elapsed)}s / {int(timeout)}s)..." if elapsed > 0 else "Sending Wake-on-LAN packet..."
-                return {
-                    "title": safe(f"Waking {host_name}...", 200),
-                    "cover": cover_view(gid, self.game_rec(gid)) if gid and self.game_rec(gid) else {},
-                    "name": safe(name, 120),
-                    "note": note,
-                    "progress": frac,
-                }
-            return {
-                "title": safe(f"Connecting to {host_name}...", 200),
-                "cover": cover_view(gid, self.game_rec(gid)) if gid and self.game_rec(gid) else {},
-                "name": safe(name, 120),
-                "note": "PC is awake. Starting stream...",
-                "progress": -1.0,
-            }
         if not self.starting:
             return {}
         gid, cart = string(self.starting.get("game")), string(self.starting.get("cart"))
@@ -4601,9 +3971,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sup.send(cmd="storage")  # what's free is on Storage's row
         if section == "controllers":
             self.bt.send(cmd="list")
-        elif section == "moonlight":
-            self.refresh_moonlight_hosts()
-            self.refresh_moonlight_settings()
 
     def section(self):
         return SECTIONS[self.set_sel][0]
@@ -4619,9 +3986,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.sup.send(cmd="storage")
         elif what == "network":
             self.scan_now()
-        elif what == "moonlight":
-            self.refresh_moonlight_hosts()
-            self.refresh_moonlight_settings()
         elif what == "timezone":
             self.ask_zones()  # the pickers' list, before A asks for it
 
@@ -4677,8 +4041,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.setting_do(act)
 
     def setting_do(self, act):
-        if self.moonlight_setting_do(act):
-            return
         what = act[0]
         if what in ("modes", "screen_off", "background"):
             self.open_picker(what)
@@ -4735,9 +4097,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.net_picker_items((self.picker or {}).get("ssid"))
         if kind in ("tzregion", "tzcity"):
             return self.tz_items(kind, (self.picker or {}).get("region"))
-        ml_items = self.moonlight_picker_items(kind)
-        if ml_items is not None:
-            return ml_items
         o = self.output()
         if not o or not o["modes"]:
             return []
@@ -4755,12 +4114,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.background
         if kind == "screen_off":
             return self.screen_setting()[0]
-        if kind in ("pad", "net", "ml_host"):
+        if kind in ("pad", "net"):
             return None
         if kind in ("tzregion", "tzcity"):
             return self.tz_chosen(kind)
-        if kind in ("ml_preset", "ml_codec", "ml_bitrate", "ml_game_preset"):
-            return self.moonlight_picker_chosen(kind)
         o = self.output() or {}
         return (o.get("override") or {}).get("id") or "auto"
 
@@ -4821,8 +4178,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             elif p["kind"] == "pad":
                 self.confirm = {"cmd": "forget", "id": p["address"], "name": self.bt_name(p["address"])}
                 self.log("confirm_open", cmd="forget", id=p["address"])
-            elif self.moonlight_picker_choose(p, chosen):
-                pass
             else:
                 self.send_system("set_mode", mode=chosen, output=self.output()["name"])
 
@@ -4840,14 +4195,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return "Time zone"
         if p.get("kind") == "tzcity":
             return safe(p.get("region") or "", 40)
-        ml_title = self.moonlight_picker_title(p)
-        if ml_title is not None:
-            return ml_title
         return "TV mode"
 
     def picker_on_screen(self):
-        if self.picker["kind"] == "ml_game_preset":
-            return self.screen == "game"
         return self.screen in ("settings", "setuptv")
 
     def picker_view(self):
@@ -4897,7 +4247,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def setting_groups(self):
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "network": self.network_groups, "moonlight": self.moonlight_groups,
+                "network": self.network_groups,
                 "storage": self.storage_groups, "timezone": self.tz_groups,
                 "about": self.about_groups, "power": self.power_groups}[self.section()]()
 
@@ -5086,9 +4436,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 g["more"] = f"{first + 1}–{first + w} of {n}"
         free = lib.fmt_size((self.storage or {}).get("free"))
         # Developer mode on says so beside About (milestone 020).
-        ml_count = len(self.ml_hosts)
-        detail = {"moonlight": (f"{ml_count} PC" + ("s" if ml_count != 1 else "")) if ml_count else "",
-                  "storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
+        detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
                   "about": "Developer mode on" if self.dev.get("on") else ""}
         return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
                 "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}

@@ -1,4 +1,3 @@
-// Add a game from another device, itch.io, or a game link.
 import QtQuick
 
 Fader {
@@ -75,7 +74,7 @@ Fader {
         elide: Text.ElideRight
         textFormat: Text.PlainText
         visible: !kbs.choosing
-        text: "Enter a link to a .cmx cartridge or an itch.io game page."
+        text: "Enter a link to a .cmx cartridge."
         color: Theme.text
         font.family: Theme.sans
         font.weight: Theme.medium

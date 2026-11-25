@@ -32,7 +32,7 @@ class Retirement(unittest.TestCase):
 
     @staticmethod
     def write_cart(source, content):
-        source.write_bytes(cart(files=[("assets/world.cmxbundle", content)]))
+        source.write_bytes(cart(files=[("payload/level.pck", content)]))
 
     def prepare(self, source=None):
         source = self.source if source is None else source
@@ -60,7 +60,7 @@ class Retirement(unittest.TestCase):
             current = self.prepare()
             for old in prior:
                 self.wait_removed(old)
-            self.assertEqual((current / "assets/world.cmxbundle").read_bytes(), content)
+            self.assertEqual((current / "payload/level.pck").read_bytes(), content)
             prior.append(current.parent)
         self.assertEqual((unrelated / "keep").read_bytes(), b"unrelated installation")
         installation_dirs = {entry.name for entry in current.parent.parent.iterdir()
@@ -75,7 +75,7 @@ class Retirement(unittest.TestCase):
         self.assertEqual(self.prepare(shared_source), original)
         self.write_cart(self.source, b"replacement content")
         self.prepare()
-        self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+        self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
         self.assertEqual(self.prepare(shared_source), original)
         self.write_cart(shared_source, b"shared source replacement")
         self.prepare(shared_source)
@@ -96,14 +96,14 @@ class Retirement(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "locator was not synchronized"):
                 self.prepare()
         dev_install.retire_pending(str(self.trees))
-        self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+        self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
         _, checked = dev_install.checked_install(str(self.trees), original.parent.name)
         self.assertEqual(Path(checked), original)
         dev_install.retire_pending(str(self.trees), recover=True)
         self.wait_removed(original.parent)
         reused = dev_install.reuse(str(self.trees), str(self.source), dev_install.source_key(self.source))
         self.assertIsNotNone(reused)
-        self.assertEqual((Path(reused[1]) / "assets/world.cmxbundle").read_bytes(), b"replacement content")
+        self.assertEqual((Path(reused[1]) / "payload/level.pck").read_bytes(), b"replacement content")
 
     def test_cancellation_during_locator_sync_keeps_the_prior_installation(self):
         original = self.prepare()
@@ -124,7 +124,7 @@ class Retirement(unittest.TestCase):
                 dev_install.prepare(str(self.trees), str(self.source), dev_install.source_key(self.source),
                                     validate.CAPS, 0, progress, lambda operation: operation(), self.report)
         dev_install.retire_pending(str(self.trees))
-        self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+        self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
 
     def test_a_new_source_reference_during_retirement_keeps_the_prior_installation(self):
         original = self.prepare()
@@ -142,7 +142,7 @@ class Retirement(unittest.TestCase):
         self.write_cart(self.source, b"replacement content")
         self.prepare()
         self.assertTrue(injected)
-        self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+        self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
         self.assertEqual(self.prepare(shared), original)
 
     def test_a_preparation_borrower_defers_retirement_until_release(self):
@@ -153,21 +153,21 @@ class Retirement(unittest.TestCase):
         self.write_cart(self.source, b"replacement content")
         current = self.prepare()
         self.assertNotEqual(current, original)
-        self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+        self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
         borrower.close()
         self.wait_removed(original.parent)
-        self.assertEqual((current / "assets/world.cmxbundle").read_bytes(), b"replacement content")
+        self.assertEqual((current / "payload/level.pck").read_bytes(), b"replacement content")
 
     def test_an_active_game_guard_preserves_its_installation(self):
         original = self.prepare()
         self.active_tree = original
         self.write_cart(self.source, b"replacement content")
         current = self.prepare()
-        self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+        self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
         self.active_tree = None
         dev_install.retire_pending(str(self.trees))
         self.wait_removed(original.parent)
-        self.assertEqual((current / "assets/world.cmxbundle").read_bytes(), b"replacement content")
+        self.assertEqual((current / "payload/level.pck").read_bytes(), b"replacement content")
 
     def test_unreadable_reference_metadata_cannot_authorize_retirement(self):
         original = self.prepare()
@@ -175,7 +175,7 @@ class Retirement(unittest.TestCase):
         unknown.write_bytes(b"incomplete source locator")
         self.write_cart(self.source, b"replacement content")
         self.prepare()
-        self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+        self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
         unknown.unlink()
         dev_install.retire_pending(str(self.trees))
         self.wait_removed(original.parent)
@@ -198,7 +198,7 @@ class Retirement(unittest.TestCase):
                     str(self.trees), str(self.source), dev_install.source_key(self.source),
                     validate.CAPS, 0, lambda *_: None, cancel_after_directory_publish, self.report)
             self.wait_removed(target)
-            self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+            self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
             roots = {entry.name for entry in home.iterdir() if entry.is_dir() and len(entry.name) == 64}
             self.assertEqual(roots, {original.parent.name})
         self.assertEqual(list(self.trees.glob(".prepare-*")), [])
@@ -224,7 +224,7 @@ class Retirement(unittest.TestCase):
         self.assertFalse((target / "published.json").exists())
         dev_retirement.retire_pending(str(self.trees), recover=True)
         self.wait_removed(target)
-        self.assertEqual((original / "assets/world.cmxbundle").read_bytes(), b"initial content")
+        self.assertEqual((original / "payload/level.pck").read_bytes(), b"initial content")
 
     def test_reuse_cleans_an_owned_previous_tree_without_rewriting_payload(self):
         original = self.prepare()
@@ -232,7 +232,7 @@ class Retirement(unittest.TestCase):
         previous = directory / "previous"
         previous.mkdir()
         (previous / "obsolete").write_bytes(b"old repair payload")
-        payload = original / "assets/world.cmxbundle"
+        payload = original / "payload/level.pck"
         before = payload.stat()
         dev_retirement.candidate(str(self.trees), directory.name)
         with mock.patch.object(validate, "extract", side_effect=AssertionError("asset rewrite")), \
@@ -265,7 +265,7 @@ class Retirement(unittest.TestCase):
         current = self.prepare()
         roots = {entry.name for entry in home.iterdir() if entry.is_dir() and len(entry.name) == 64}
         self.assertEqual(roots, {current.parent.name})
-        self.assertEqual((current / "assets/world.cmxbundle").read_bytes(), b"third failed commit")
+        self.assertEqual((current / "payload/level.pck").read_bytes(), b"third failed commit")
         self.assertEqual(list(self.trees.glob(".prepare-*")), [])
 
 

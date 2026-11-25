@@ -4,8 +4,7 @@
 # Screen Sharing shows it and the keyboard plays it. See console/start.
 # Games run in bwrap's jail, which needs user namespaces and a /proc it
 # may mount again: couchmix-dev up runs the container with seccomp,
-# systempaths and apparmor unconfined, and /dev/net/tun for transparent
-# networking inside each game's namespace (JAIL_OPTS there).
+# systempaths and apparmor unconfined.
 #
 # couchmix-dev up builds and runs it (README.md); by hand, it's built on
 # the launcher's sim image, which is built on the console's. From the repo
@@ -22,7 +21,7 @@
 #
 #   docker run -d --rm --name couchmix-dev -p 127.0.0.1:5901:5900 \
 #     --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
-#     --security-opt apparmor=unconfined --device /dev/net/tun \
+#     --security-opt apparmor=unconfined \
 #     -v couchmix-dev-state:/home/couch/couchmix couchmix-dev
 #   open vnc://:any@localhost:5901
 #   docker stop couchmix-dev          # quits the game first, so it saves
@@ -45,12 +44,8 @@ FROM ${BASE}
 USER root
 # tini as PID 1: it reaps whatever a restarted service leaves behind and
 # hands docker stop's SIGTERM to console/start.
-# Base images are reused across dev builds. Install the network worker's
-# dependencies here too so an existing base gains transparent networking.
-COPY console/pi/steps/packages.sh /tmp/couchmix-packages.sh
-RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
-      && apt-get install -y --no-install-recommends wayvnc tini "${PKGS_NETWORK[@]}"' \
-    && rm -rf /var/lib/apt/lists/* /tmp/couchmix-packages.sh
+RUN apt-get update && apt-get install -y --no-install-recommends wayvnc tini \
+    && rm -rf /var/lib/apt/lists/*
 USER couch
 WORKDIR /home/couch
 
@@ -60,10 +55,6 @@ COPY --chown=couch:couch console/supervisor couchmix-console/supervisor
 COPY --chown=couch:couch console/library couchmix-console/library
 COPY --chown=couch:couch console/input couchmix-console/input
 COPY --chown=couch:couch console/runner couchmix-console/runner
-COPY --chown=couch:couch console/bench couchmix-console/bench
-# The bench imports the Pi's claim (pi/claim.py) to wait for it.
-COPY --chown=couch:couch console/pi/claim.py couchmix-console/pi/claim.py
-COPY --chown=couch:couch console/carts/out couchmix-console/carts/out
 COPY --chown=couch:couch launcher/couchmix_launcher couchmix-launcher/couchmix_launcher
 COPY --chown=couch:couch launcher/qml couchmix-launcher/qml
 COPY --chown=couch:couch launcher/fonts couchmix-launcher/fonts

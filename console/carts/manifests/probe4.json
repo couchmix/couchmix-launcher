@@ -1,2 +1,0 @@
-{"couchmix": 1, "name": "probe4", "version": "0.1.0", "exec": ["bin/probe"], "players": 4,
-"description": "The probe, for four players."}

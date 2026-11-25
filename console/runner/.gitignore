@@ -13,12 +13,9 @@ tests/shim_local_test
 tests/shim_shader_cache_test
 tests/shim_shader_cache_direct_test
 tests/shadercache/
-tests/toplevel/
-tests/density/
 tests/shim_idle_test
 tests/libpulse-stub.so
 tests/shim_pulse_test
-tests/shim_live_stream_test
 tests/shim_vulkan_test
 tests/shim_vulkan_direct_test
 tests/vulkan/

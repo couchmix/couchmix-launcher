@@ -6,7 +6,6 @@ Enter selects, Escape goes back, and F1 returns Home.
 import os
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 from PySide6.QtGui import QGuiApplication
 
@@ -20,30 +19,10 @@ def main():
     os.environ.setdefault("QT_QUICK_BACKEND", "software")
     app = QGuiApplication(sys.argv)
     from test_system_ui import Screens
-    from fake_library_supervisor import Fake
-
-    class PreviewLibrary(Fake):
-        def handle(self, msg):
-            cmd = msg["cmd"]
-            if cmd == "catalog_list":
-                titles = (("Lantern Keep", "adventure"), ("Starfield Racer", "racing")) if msg["catalog"] == "portmaster" else ()
-                games = []
-                for title, genre in titles:
-                    gid = title.lower().replace(" ", "-")
-                    games.append(dict(id=gid, item_id=gid, title=title, tags=[genre], catalog=msg["catalog"],
-                                      cover_path=str(ROOT / "launcher/assets/covers" / (gid + ".jpg"))))
-                return dict(ok=True, catalog=msg["catalog"], games=games)
-            if cmd == "gog_library":
-                return dict(ok=True, profile="default", linked=False, games=[])
-            if cmd == "moonlight_discover":
-                return dict(ok=True, hosts=[], discovered=[])
-            return super().handle(msg)
-
     preview = Screens()
     preview.setUp()
     try:
-        with patch("fake_library_supervisor.Fake", PreviewLibrary):
-            preview.ready()
+        preview.ready()
         preview.look("light")
         preview.view.resize(1280, 720)
         preview.view.setTitle("Couchmix")

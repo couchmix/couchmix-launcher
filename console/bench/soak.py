@@ -9,12 +9,12 @@
 
 It talks to the running services as the bench does (the supervisor's
 socket, a uinput pad, the services' JSON-lines logs), so it runs wherever
-the bench runs: the systemd sim (sim/systemd-run-checks.sh soak) and the Pi.
+the bench runs: a live development console.
 
 The driver plays one game after another, with a fixed seed choosing what
 happens:
   - a cart from --carts, launched from the library: each cart is a copy
-    of the file bench/carts.json names (or console/carts/out's), served by an
+    of a Godot cart from --carts-dir or --list, served by an
     HTTP server the soak runs on 127.0.0.1 from --cache, and added by that
     URL once (again when its file is a new build);
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
@@ -85,27 +85,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONSOLE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, CONSOLE)
-from cart_sweep import cart_file  # noqa: E402
 from couchmix_bench import Pad, Sup, claim, read_jsonl  # noqa: E402
 from library import urls  # noqa: E402
 from runner.saves import scan as scan_saves  # noqa: E402
 
-# The carts it plays, from bench/carts.json: the ones that read the pad and
-# can't end themselves, since the pad presses buttons at random for hours
-# and a game that quits on its own is a failure of the soak's making.
-# probe and probe4 read every pad and log each press, and save as they
-# quit. savecart reads no pad, but saves once a second, so hours of it are
-# the save watcher's soak. Left out: opentyrian (B on its title quits it,
-# and so does A on its menu's Quit, and on a still screen it presents too
-# few frames for a play's check), neverball (B on its title quits it when
-# it has the pad, and it opens one only as it starts: in the sim it never
-# has the soak's), chromium-bsu (no pad code at all), and the carts that
-# read no pad and save nothing (hello_gl, hello_sdl3, benchcart).
-DEFAULT_CARTS = ["probe", "probe4", "savecart"]
-# Added, uninstalled and added again at its own URL. hello_gl is a few KB,
-# so it installs in a moment however often, and the soak doesn't play it,
-# so the library never shows two of one cart.
-CHURN_CART = "hello_gl"
+DEFAULT_CARTS = ["probe"]  # exported by console/carts/godot/build.py
 PAD_KEY = "couchmix-soak/pad0"
 GAME_COMM = "bwrap"  # a game's jail (milestone 021): bwrap and its reaper, the game under them
 DEFAULT_PORT = 8710  # fixed: a game's id is its URL's hash, port included
@@ -787,28 +771,20 @@ def load_list(path):
 
 
 def ensure_cache(cache, names, list_path, dev_carts, log=print):
-    """Every cart in names in cache as <name>.cmx: a copy of the list's
-    file (bench/carts.json's, relative to the list: a port's is in
-    carts/thirdparty, which bench/ports/build.py fills), or for a cart the
-    list doesn't have, console/carts/out's or the dev carts'. Where the list
-    has a sha256, the file must be that build. A copy that's no longer its
-    file is made again, so a new build reaches the cache, and install()
-    puts it in the library."""
-    listed = load_list(list_path)
+    """Cache the selected carts, checking any digests in the supplied list."""
+    listed = load_list(list_path) if list_path else {}
     os.makedirs(cache, exist_ok=True)
     for name in names:
         dst = os.path.join(cache, name + ".cmx")
         cart = listed.get(name)
         if cart:
-            src = cart_file(cart, list_path)
+            src = os.path.join(os.path.dirname(list_path), cart["file"])
             if not os.path.isfile(src):
-                hint = ": build it with bench/ports/build.py" if cart.get("kind") == "port" else ""
-                raise RuntimeError(f"{name}: {src} isn't there{hint}")
+                raise RuntimeError(f"{name}: {src} isn't there")
         else:
-            src = next((p for p in (os.path.join(CONSOLE, "carts", "out", name + ".cmx"),
-                                    os.path.join(dev_carts, name + ".cmx")) if os.path.isfile(p)), None)
-            if not src:
-                raise RuntimeError(f"{name}: not in {list_path}, console/carts/out or {dev_carts}")
+            src = os.path.join(dev_carts, name + ".cmx")
+            if not os.path.isfile(src):
+                raise RuntimeError(f"{name}: {src} isn't there")
         have = sha256(src)
         want = cart and cart.get("sha256")
         if want and have != want:
@@ -1424,10 +1400,10 @@ class Soak:
             self.games[name] = self.install(name, f"{self.server.base}/{name}.cmx")
             self.cart_names[self.games[name]] = name
             self.beat()
-        self.churn_url = f"{self.server.base}/churn/{CHURN_CART}.cmx"
+        self.churn_url = f"{self.server.base}/churn/{self.names[0]}.cmx"
         self.churn_gid = urls.game_id(urls.normalize(self.churn_url))
-        self.cart_names[self.churn_gid] = CHURN_CART + " (churn)"
-        self.churn_sha = sha256(os.path.join(a.cache, CHURN_CART + ".cmx"))
+        self.cart_names[self.churn_gid] = self.names[0] + " (churn)"
+        self.churn_sha = sha256(os.path.join(a.cache, self.names[0] + ".cmx"))
         if a.plant_leak:
             self.plant_leak()
         self.write_run()
@@ -1474,7 +1450,7 @@ class Soak:
         status = 0
         try:
             # Before the watchdog: hashing and copying a big port takes a while.
-            ensure_cache(a.cache, self.names + [CHURN_CART], a.list, a.carts, self.log)
+            ensure_cache(a.cache, self.names, a.list, a.carts, self.log)
             self.beat()
             Watchdog(self, a.stall).start()
             self.setup()
@@ -2691,7 +2667,7 @@ def main(argv=None):
                         "supervisor each have one long life to judge their trends on")
     r.add_argument("--play", default="20,120", help="seconds of play per game, MIN,MAX")
     r.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
-    r.add_argument("--list", default=os.path.join(HERE, "carts.json"))
+    r.add_argument("--list", help="optional JSON list of named Godot carts")
     r.add_argument("--cache", default=os.path.join(home, "soak-cache"), help="the carts the soak serves")
     r.add_argument("--port", type=int, default=DEFAULT_PORT)
     r.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
@@ -2716,7 +2692,7 @@ def main(argv=None):
     f = sub.add_parser("fetch", help="fill the cart cache from the list's files")
     f.add_argument("--cache", default=os.path.join(home, "soak-cache"))
     f.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
-    f.add_argument("--list", default=os.path.join(HERE, "carts.json"))
+    f.add_argument("--list", help="optional JSON list of named Godot carts")
     f.add_argument("--carts-dir", dest="carts", default=os.path.join(home, "carts"))
     c = sub.add_parser("clean", help="remove the soak's games from the library (saves stay)")
     c.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -2735,7 +2711,7 @@ def main(argv=None):
         return 1 if res["flags"] else 0
     if a.cmd == "fetch":
         names = [n for n in a.carts_list.split(",") if n]
-        ensure_cache(a.cache, names + [CHURN_CART], a.list, a.carts)
+        ensure_cache(a.cache, names, a.list, a.carts)
         print(f"{a.cache}: " + ", ".join(sorted(os.listdir(a.cache))))
         return 0
     if a.cmd == "leak":

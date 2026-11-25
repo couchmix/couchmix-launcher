@@ -597,7 +597,7 @@ class GameInfo(Base):
         v, st = c.page_view(), c.page_status_view()
         self.assertEqual((v["name"], st["status"], st["tone"], st["icon"]), ("Alpha", "Ready to play.", "ok", ""))
         self.assertEqual([(f["label"], f["value"]) for f in v["facts"]], [
-            ("Version", "1.2"), ("Size", "5.0 MB"), ("Players", "Up to 2 players"), ("Connection", "s.example:443 (TCP)"),
+            ("Version", "1.2"), ("Size", "5.0 MB"), ("Players", "Up to 2 players"),
             ("Save data", "On this console"), ("Address", "https://x.example/a1.cmx")])
         self.assertEqual(v["actions"], ["Play", "Delete", "Clear save data"])
         self.assertEqual(v["focus"], 0)
@@ -752,274 +752,6 @@ class GameInfo(Base):
         c.on_sup({"reply_to": "game", "ok": False, "error": "no_such_game"})
         self.assertEqual(c.screen, "home")
         self.assertEqual(c.toasts_said[-1], "That game isn't in the library anymore.")
-
-
-NET_POLICY = "sha256:" + "a" * 64
-NET_ENDPOINTS = [{"host": "scores.example", "port": 443, "proto": "tcp"},
-                 {"host": "chat.example", "port": 8000, "proto": "udp"}]
-NETTY = game("n5", "Netty", version="1.0", players=1, endpoints=NET_ENDPOINTS,
-             network=None, network_policy_hash=NET_POLICY, network_grant_hash=None, last_played=NOW)
-
-
-class Network(Base):
-    """Endpoint consent is committed before a pending launch is sent."""
-
-    def connect_netty(self, **kw):
-        rec = dict(NETTY, **kw)
-        c = self.connect(games=[rec] + GAMES)
-        self.assertEqual(c.row_items()[c.row_index()][0], ("game", "n5"))
-        return c, rec
-
-    def open(self, **kw):
-        c, rec = self.connect_netty(**kw)
-        c.open_game("n5")
-        c.on_sup({"reply_to": "game", "ok": True, "game": dict(rec)})
-        return c
-
-    def labels(self):
-        return [a[0] for a in self.c.page_actions()]
-
-    def ack(self, allow=True, **kw):
-        self.c.on_sup({"reply_to": "set_network", "id": "n5", "ok": True,
-                       "network": "allow" if allow else "deny", "network_policy_hash": NET_POLICY,
-                       "network_grant_hash": NET_POLICY, **kw})
-
-    def sent_choice(self, allow):
-        self.assertEqual(self.sup.last("set_network"), {"cmd": "set_network", "id": "n5", "allow": allow,
-                                                      "expected_policy_hash": NET_POLICY})
-
-    def test_the_page_lists_hosts_ports_and_transports(self):
-        c = self.open()
-        facts = c.page_view()["facts"]
-        self.assertEqual([f["value"] for f in facts if f["label"] == "Connection"],
-                         ["scores.example:443 (TCP)", "chat.example:8000 (UDP)"])
-        self.assertEqual(self.labels(), ["Play", "Allow network", "Deny network", "Delete"])
-
-    def test_allow_then_deny_on_the_page_only_changes_after_ack(self):
-        c = self.open()
-        self.press("down", "confirm")
-        self.assertEqual(c.dialog_view()["kind"], "network")
-        self.press("confirm")
-        self.sent_choice(True)
-        self.assertIsNone(c.games[0]["network"])
-        self.assertEqual(self.labels(), ["Play", "Allow network", "Deny network", "Delete"])
-        self.ack()
-        self.assertEqual(self.labels(), ["Play", "Deny network", "Delete"])
-        self.assertEqual(self.labels()[c.page_index()], "Deny network")
-        self.assertEqual(c.games[0]["network"], "allow")
-        self.assertIsNone(c.launch_cmd)
-        self.press("confirm")
-        self.sent_choice(False)
-        self.assertEqual(c.games[0]["network"], "allow")
-        self.ack(False)
-        self.assertEqual(self.labels(), ["Play", "Allow network", "Delete"])
-        self.assertEqual({f["label"]: f["value"] for f in c.page_view()["facts"]}["Network use"],
-                         "Not allowed. It plays offline.")
-
-    def test_a_refused_answer_says_why_and_does_not_launch(self):
-        c, _ = self.connect_netty()
-        self.press("confirm", "confirm")
-        n = self.sup.cmds().count("library")
-        self.ack(ok=False, error="policy_changed")
-        self.assertIn("requested connections changed", c.toasts_said[-1])
-        self.assertEqual(self.sup.cmds().count("library"), n + 1)
-        self.assertIsNone(c.launch_cmd)
-        self.assertIsNone(c.games[0]["network"])
-        self.assertEqual(c.network_pending, {})
-
-    def test_suspended_game_can_revoke_connections(self):
-        c = self.open(network="allow", network_grant_hash=NET_POLICY)
-        c.on_sup({"event": "state", "state": "paused", "game": "n5"})
-        c.open_game("n5")
-        self.assertEqual(self.labels(), ["Resume", "Deny network"])
-        self.press("down", "confirm")
-        self.sent_choice(False)
-        self.assertEqual(c.games[0]["network"], "allow")
-        self.ack(False)
-        self.assertEqual(self.labels(), ["Resume"])
-        self.assertIsNone(c.launch_cmd)
-
-    def test_revoked_session_stays_offline_when_choice_cannot_be_saved(self):
-        c = self.open(network="allow", network_grant_hash=NET_POLICY)
-        c.on_sup({"event": "state", "state": "paused", "game": "n5"})
-        c.open_game("n5")
-        self.press("down", "confirm")
-        self.ack(False, ok=False, error="storage_error")
-        self.assertEqual(c.toasts_said[-1],
-                         "Offline for this play. Could not save the choice; it may connect next time.")
-        self.assertEqual(c.games[0]["network"], "allow", "the durable choice did not change")
-        self.assertIsNone(c.launch_cmd)
-
-    def test_storage_error_during_first_choice_never_starts_game(self):
-        c, _ = self.connect_netty()
-        self.press("confirm", "right", "confirm")
-        self.ack(False, ok=False, error="storage_error")
-        self.assertEqual(c.toasts_said[-1], "The network choice couldn't be saved. Try again.")
-        self.assertIsNone(c.launch_cmd)
-
-    def test_network_failure_notice_for_starting_or_active_game(self):
-        c, _ = self.connect_netty(network="allow", network_grant_hash=NET_POLICY)
-        self.press("confirm")
-        c.on_sup({"event": "network", "game": "n5", "state": "offline", "detail": "setup failed"})
-        self.assertEqual(c.toasts_said[-1], "Network unavailable. Playing offline.")
-        before = len(c.toasts_said)
-        c.on_sup({"event": "network", "game": "another", "state": "offline", "detail": "setup failed"})
-        c.on_sup({"event": "network", "game": "n5", "state": "offline", "detail": None})
-        c.on_sup({"event": "network", "game": "n5", "state": "online"})
-        self.assertEqual(len(c.toasts_said), before)
-        c.on_sup({"event": "state", "state": "running", "game": "n5"})
-        c.on_sup({"event": "network", "game": "n5", "state": "offline", "detail": "worker exited"})
-        self.assertEqual(len(c.toasts_said), before + 1)
-
-    def test_network_failure_notice_for_dev_cart(self):
-        c = self.connect(carts=["probe.cmx"])
-        c.on_sup({"event": "state", "state": "launching", "cart": "probe.cmx"})
-        c.on_sup({"event": "network", "cart": "probe.cmx", "state": "offline", "detail": "setup failed"})
-        self.assertEqual(c.toasts_said[-1], "Network unavailable. Playing offline.")
-
-    def test_first_start_waits_for_durable_ack(self):
-        c, _ = self.connect_netty()
-        self.press("confirm")
-        d = c.dialog_view()
-        self.assertEqual((d["kind"], d["yes"], d["no"]),
-                         ("network", "Allow connections", "Play offline"))
-        self.assertIn("scores.example:443 (TCP)", d["body"])
-        self.assertIn("chat.example:8000 (UDP)", d["body"])
-        self.press("confirm")
-        self.sent_choice(True)
-        self.assertTrue(c.dialog_view()["waiting"])
-        self.assertIsNone(c.launch_cmd)
-        self.press("confirm", "right", "confirm")
-        self.assertEqual(self.sup.cmds().count("set_network"), 1)
-        self.ack()
-        self.assertEqual(c.dialog_view(), {})
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
-        c.send_launch("frame")
-        self.assertLess(self.sup.cmds().index("set_network"), self.sup.cmds().index("launch"))
-
-    def test_play_offline_waits_and_is_not_asked_again(self):
-        c, _ = self.connect_netty()
-        self.press("confirm", "right", "confirm")
-        self.sent_choice(False)
-        self.assertIsNone(c.launch_cmd)
-        self.ack(False)
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
-        c.send_launch("frame")
-        c.on_sup({"event": "state", "state": "launching", "game": "n5"})
-        c.on_sup({"event": "state", "state": "running", "game": "n5"})
-        c.on_sup({"event": "state", "state": "idle"})
-        self.press("confirm")
-        self.assertEqual(c.dialog_view(), {})
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
-
-    def test_back_leaves_question_without_recording_choice(self):
-        c, _ = self.connect_netty()
-        self.press("confirm", "back")
-        self.assertIsNone(c.launch_cmd)
-        self.assertIsNone(self.sup.last("set_network"))
-        self.assertEqual(c.dialog_view(), {})
-
-    def test_back_or_home_while_saving_prevents_late_launch(self):
-        for action in ("back", "home"):
-            with self.subTest(action=action):
-                self.setUp()
-                c, _ = self.connect_netty()
-                self.press("confirm", "confirm", action)
-                self.ack()
-                self.assertEqual(c.games[0]["network"], "allow")
-                self.assertIsNone(c.launch_cmd)
-                self.assertEqual(c.dialog_view(), {})
-
-    def test_only_matching_ack_can_launch(self):
-        for fields in ({"network_policy_hash": "changed"}, {"network_grant_hash": None},
-                       {"network": "deny"}, {"ok": False, "error": "disk_error"}):
-            with self.subTest(fields=fields):
-                self.setUp()
-                c, _ = self.connect_netty()
-                self.press("confirm", "confirm")
-                self.ack(**fields)
-                self.assertIsNone(c.launch_cmd)
-                self.assertIsNone(c.games[0]["network"])
-
-    def test_unrelated_ack_does_not_consume_pending_request(self):
-        c, _ = self.connect_netty()
-        self.press("confirm", "confirm")
-        self.ack(id="another-game")
-        self.assertIsNone(c.launch_cmd)
-        self.assertIn("n5", c.network_pending)
-        self.ack()
-        self.assertIsNotNone(c.launch_cmd)
-
-    def test_policy_change_while_saving_prevents_launch(self):
-        c, _ = self.connect_netty()
-        self.press("confirm", "confirm")
-        c.games[0]["network_policy_hash"] = "new-policy"
-        self.ack()
-        self.assertIsNone(c.launch_cmd)
-        self.assertIsNone(c.games[0]["network"])
-
-    def test_legacy_or_stale_approval_is_asked_again(self):
-        for grant in (None, "old-policy"):
-            self.setUp()
-            c, _ = self.connect_netty(network="allow", network_grant_hash=grant)
-            self.press("confirm")
-            self.assertEqual(c.dialog_view()["kind"], "network")
-            self.assertIsNone(c.launch_cmd)
-
-    def test_matching_answer_is_not_asked(self):
-        for answer in ("allow", "deny"):
-            self.setUp()
-            c, _ = self.connect_netty(network=answer, network_grant_hash=NET_POLICY)
-            self.press("confirm")
-            self.assertEqual(c.dialog_view(), {})
-            self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
-
-    def test_no_question_without_endpoints(self):
-        c, _ = self.connect_netty(endpoints=[])
-        self.press("confirm")
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
-
-    def test_all_requested_endpoints_are_reachable(self):
-        endpoints = [{"host": f"game{i}.example", "port": 4000 + i, "proto": "udp"} for i in range(16)]
-        c, _ = self.connect_netty(endpoints=endpoints)
-        self.press("confirm")
-        bodies = []
-        for _ in range(16):
-            bodies.append(c.dialog_view()["body"])
-            self.press("down")
-        for endpoint in endpoints:
-            self.assertTrue(any(f'{endpoint["host"]}:{endpoint["port"]} (UDP)' in body for body in bodies))
-        self.assertIsNone(self.sup.last("set_network"))
-
-    def test_play_anyway_asks_too(self):
-        c = self.open()
-        c.on_sup({"event": "rejected", "game": "n5", "reason": "repeated_failures"})
-        self.press("confirm")
-        self.assertEqual(self.sup.cmds()[-1], "reset_failures")
-        self.press("confirm")
-        self.assertIsNone(c.launch_cmd)
-        self.ack()
-        self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "n5"})
-
-    def test_disconnect_drops_launch_and_late_ack(self):
-        c, _ = self.connect_netty()
-        self.press("confirm", "confirm")
-        c.on_sup_down()
-        self.ack()
-        self.assertIsNone(c.launch_cmd)
-        self.assertIsNone(c.games[0]["network"])
-        self.assertEqual(c.dialog_view(), {})
-        self.assertEqual(c.network_pending, {})
-
-    def test_no_supervisor_when_answering(self):
-        c, _ = self.connect_netty()
-        self.press("confirm")
-        self.sup.up = False
-        self.press("confirm")
-        self.assertEqual(c.dialog_view(), {})
-        self.assertIsNone(c.launch_cmd)
-        self.assertEqual(c.toasts_said[-1], "The console isn't answering. Try again in a moment.")
-        self.assertIsNone(c.games[0]["network"])
 
 
 class Launching(Base):
@@ -1476,17 +1208,6 @@ class Suspend(Base):
         self.press("confirm")
         self.assertEqual((self.sup.last("download"), c.confirm), ({"cmd": "download", "id": "b2"}, None))
         self.assertEqual(c.state, "paused")
-
-    def test_a_switch_to_a_game_that_asks_for_the_network(self):
-        net = game("n6", "Netty", endpoints=NET_ENDPOINTS, network=None, network_policy_hash=NET_POLICY)
-        c = self.connect(games=GAMES + [net], state="running")
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        c.row_key = ("game", "n6")
-        self.press("confirm", "confirm")  # A, then Close and start
-        c.on_sup({"event": "terminated", "game": "a1", "reason": "quit"})
-        c.on_sup({"event": "state", "state": "idle"})
-        self.assertIsNone(c.launch_cmd)
-        self.assertEqual(c.dialog_view()["kind"], "network")
 
     def test_home_while_the_switch_question_is_up_resumes_and_drops_it(self):
         # The question, then Home: the game resumes and the question mustn't
@@ -2522,8 +2243,6 @@ class Dialogs(Base):
         starts["clear_save"] = c.dialog_view()["focus"]
         c.confirm = {"cmd": "forget", "id": "AA:00", "name": "Pad"}
         starts["forget"] = c.dialog_view()["focus"]
-        c.confirm = {"cmd": "network", "id": "a1", "name": "Alpha", "endpoints": NET_ENDPOINTS, "launch": {}}
-        starts["network"] = c.dialog_view()["focus"]
         c.confirm = None
         c.ask_power("reboot")
         starts["reboot"] = c.dialog_view()["focus"]
@@ -2533,19 +2252,19 @@ class Dialogs(Base):
         c.power_ask = None
         c.on_bt({"event": "prompt", "id": 1, "request": "confirmation", "address": "1C:00"})
         starts["prompt"] = c.dialog_view()["focus"]
-        self.assertEqual(starts, {"remove": "no", "clear_save": "no", "forget": "no", "network": "yes",
+        self.assertEqual(starts, {"remove": "no", "clear_save": "no", "forget": "no",
                                   "reboot": "no", "poweroff": "no", "prompt": "yes"})
 
-    def test_bluetooth_prompt_takes_input_over_power_menu_and_network_dialog(self):
+    def test_bluetooth_prompt_takes_input_over_power_menu_and_delete_dialog(self):
         c = self.connect()
-        c.confirm = {"cmd": "network", "id": "a1", "name": "Alpha", "endpoints": NET_ENDPOINTS, "launch": {}}
+        c.confirm = {"cmd": "remove", "id": "a1", "name": "Alpha"}
         c.power_pressed()
         self.assertTrue(c.power_menu)
         c.on_bt({"event": "prompt", "id": 1, "request": "confirmation", "address": "1C:00"})
         self.press("confirm")
         self.assertEqual((self.bt.last("answer")["accept"], c.power_menu), (True, True))
         self.press("back")
-        self.assertEqual((c.power_menu, c.dialog_view()["kind"]), (False, "network"))
+        self.assertEqual((c.power_menu, c.dialog_view()["kind"]), (False, "confirm"))
 
     def test_a_moved_focus_doesnt_carry_to_the_next(self):
         c = self.connect()
@@ -2898,7 +2617,6 @@ class Robustness(Base):
                   "unplayable", "not_installed"]
         fields = ["id", "name", "state", "url", "size", "has_save", "last_played", "added", "version",
                   "players", "notes", "error", "download", "save", "manifest", "unplayable", "partial",
-                  "endpoints", "network", "network_policy_hash", "network_grant_hash",
                   "validation", "has_cart", "reason", "detail"]
 
         def any_():

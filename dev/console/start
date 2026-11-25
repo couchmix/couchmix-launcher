@@ -17,9 +17,7 @@
 #   - restart and shut down are dry runs; PipeWire is couchmix-system's
 #     stand-in (no sound leaves the container), and so is wlopm (the
 #     screen going off leaves HEADLESS-1 on, for VNC);
-#   - the output is HEADLESS-1 at COUCHMIX_DEV_MODE, WxH at 60 Hz (default
-#     1920x1080, the Pi's mode; 1280x720 runs games no faster, see
-#     dev/tests/measure.py).
+#   - the output is HEADLESS-1 at COUCHMIX_DEV_MODE, WxH at 60 Hz (default 1920x1080).
 #
 # Everything that should outlive the container is in ~/couchmix, the named
 # volume: carts, library, downloads, saves, results (logs) and the

@@ -89,7 +89,7 @@ Fader {
             id: side
             objectName: "setPane"
             width: parent.width
-            spacing: (set.info.focus === 0 || (set.groups.length > 1 && set.groups[0].label === "Paired PCs") ? 22 : 48) * set.u
+            spacing: (set.info.focus === 0 ? 22 : 48) * set.u
 
             Repeater {
                 model: set.groups

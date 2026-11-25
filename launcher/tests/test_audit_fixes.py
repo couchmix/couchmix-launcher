@@ -722,37 +722,6 @@ class ConsoleAuditFixesTest(Base):
         self.assertEqual(c.all_view()["focus"], 5)
         self.assertEqual(c.options_view()["index"], 5)
 
-    def test_async_play_wakes_sleeping_screen(self):
-        net_game = game(
-            "net1", "Net Game",
-            network=None,
-            network_policy_hash="pol1",
-            endpoints=[{"host": "api.example.com", "port": 443, "proto": "tcp"}],
-        )
-        c = self.connect(games=[net_game])
-        c.on_system({"event": "system", "display": {"outputs": [], "trial": None, "error": None,
-                                                    "screen": {"off_s": 300, "dim_s": 120, "power": "on"}},
-                     "sound": {}, "power": None})
-        c.press("confirm", "pad0")  # opens network confirm dialog
-        c.press("confirm", "pad0")  # answers Allow -> sends set_network, waiting=True
-        self.assertTrue(c.confirm.get("waiting"))
-
-        # User walks away while set_network is still in flight; screen goes off.
-        for _ in range(70):
-            self.advance(5.0)
-        self.assertEqual(c.sleep, "off")
-        c.dark_drawn()
-        self.assertEqual(self.system.last("screen_power"), {"cmd": "screen_power", "on": False})
-
-        # Late set_network reply arrives and triggers async play()!
-        c.on_sup({
-            "reply_to": "set_network", "ok": True, "id": "net1",
-            "network": "allow", "network_policy_hash": "pol1", "network_grant_hash": "pol1",
-        })
-        self.assertIsNotNone(c.launch_cmd)
-        self.assertEqual(c.sleep, "awake")
-        self.assertEqual(self.system.last("screen_power"), {"cmd": "screen_power", "on": True})
-
     def test_utf16_caret_slicing_for_non_bmp_characters(self):
         c = self.connect()
         c.open_add_link()

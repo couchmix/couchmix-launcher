@@ -4,7 +4,7 @@ One image per supported board (milestone 020 + ROCK 5C support):
 - **`pi5`** (default): Raspberry Pi OS Lite (Debian trixie, arm64) for **Raspberry Pi 5**.
 - **`rock5c`**: Armbian Minimal (Debian trixie, arm64, `vendor` 6.1 LTS kernel with `overlays=panthor-gpu` and upstream Debian Trixie Mesa `panfrost`/`panvk`) for **Radxa ROCK 5C** (`RK3588S2`, 2 GB – 32 GB RAM; the GPU-less ROCK 5C Lite `RK3582` is not supported).
 
-Both boot straight into the first-time setup with the shared `couchmix-1` runtime, SSH off, and no sudo. Built in Docker on an Apple silicon Mac; nothing is installed on the Mac and none of its disks is written.
+Both boot straight into the first-time setup with the Godot runtime, SSH off, and no sudo. Built in Docker on an Apple silicon Mac; nothing is installed on the Mac and none of its disks is written.
 
 ```sh
 image/build.sh [--board pi5|rock5c] [--out DIR] [--cache DIR]   # pi5, image/out and image/cache by default
@@ -42,7 +42,7 @@ raw sectors 64 (`idbloader.img`) and 16384 (`u-boot.itb`) before partition 1
 grow and shrink. The output directory gets the `.img.xz`, its `.sha256`, an
 `.info` (time, sizes), the log and `NAME.records/` (every package and
 version, what was installed for the build only, Couchmix's files that
-went in, and `source-offers.tsv`). Only git's files go in: `build.sh` sends `git archive` of the
+went in). Only git's files go in: `build.sh` sends `git archive` of the
 checkout (with `git stash create` for changes not committed, which the
 name then says with `-dirty`) into the container, never the worktree, so
 an untracked or ignored file can't ship. `check-rootfs.sh` compares the
@@ -75,20 +75,10 @@ restarts). Around them, only what's the image's:
 - SSH off (`sshswitch` masked on `pi5`), the Wi-Fi radio on with no country
   (the world regulatory domain), and a preset that stops the first boot
   enabling anything (`00-couchmix.preset`);
-- the build's packages removed (the couchmix-1 runtime's libraries kept), and no
+- the build's packages removed (Godot's libraries kept), and no
   caches, logs, seed files, Wi-Fi networks or per-device state left;
-- the built-in runtimes checked: setup.sh's runner step (`steps/runner.sh`)
-  builds them into the root-owned `/usr/lib/couchmix/runtimes` (the adapters
-  in `console/runner/runtimes/adapters.list`, `bin/tic80` and
-  `bin/moonlight-qt`, and on `rock5c` the private RKMPP, RGA and
-  ffmpeg-rockchip decode libraries in `runtimes/lib`, without their headers
-  and static libraries). The build stops if any of them is missing or
-  doesn't find its libraries, if `couchmix-web` lacks WPE WebKit, or if
-  `rock5c`'s `moonlight-qt` doesn't link the private `libavcodec`;
-- the GPL/LGPL/Apache source offers: each built component's record in
-  `/usr/share/doc/couchmix/source-offers/*.txt` (`moonlight-qt`, and `mpp`,
-  `librga` and `ffmpeg-rockchip` on `rock5c`) must be there, and go into
-  `/usr/share/doc/couchmix/source-offers.tsv`, also copied to `NAME.records/`.
+- the Godot adapter and pinned export template installed in
+  `/usr/lib/couchmix/runtimes` and checked for missing libraries.
 
 Among setup.sh's steps are the two narrow root helpers couchmix-system
 starts through polkit (`steps/helpers.sh`): the Wi-Fi country's
@@ -107,10 +97,7 @@ What only the device can do runs once on the first boot,
 console's user, SSH host keys (`ssh-keygen -A` if none exist yet), and on
 `rock5c` GPT-safe root filesystem expansion across the backing SD/eMMC/NVMe
 device (`mmcblk1`, `mmcblk0`, or `nvme0n1`) when Raspberry Pi OS's own resize
-service isn't present. On a `rock5c` with 4 GB or more (MemTotal at least
-3500000 KiB), it also raises the image's `cma=256M` in `/boot/armbianEnv.txt`'s
-`extraargs` to `cma=512M`, once; 2 GB boards and a custom `cma=` are left
-alone.
+service isn't present.
 
 ## The layout
 
@@ -120,7 +107,7 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 |---|---|
 | `~/couchmix-console`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
 | `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | the runner's shim, preloaded into every game (milestone 021) |
-| `~/couchmix/lib/couchmix-runtimes.stamp`, `couchmix-tic80.stamp`, `couchmix-moonlight-qt.stamp` (and on `rock5c` `couchmix-mpp.stamp`, `couchmix-librga.stamp`, `couchmix-ffmpeg-rockchip.stamp`) | what built the root-owned runtimes in `/usr/lib/couchmix/runtimes` |
+| `~/couchmix/lib/couchmix-runtimes.stamp`, `godot4-template.stamp` | Installed Godot adapter and template revisions |
 | `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 
@@ -131,8 +118,6 @@ root's, and changes only with the image: the udev rules, the polkit rules,
 (`/usr/local/libexec/couchmix-devmode` and `couchmix-wifi-country`, their
 units, `/etc/couchmix/devmode.conf`), the getty and systemd drop-ins, the
 watchdog and NetworkManager config, the first-boot unit,
-`/etc/couchmix-release`, the built-in runtimes in `/usr/lib/couchmix/runtimes`
-(the adapters, TIC-80, Moonlight-Qt and, on `rock5c`, their decode
-libraries) and the source offers in `/usr/share/doc/couchmix`. A root helper never runs anything from the
+`/etc/couchmix-release`, the Godot adapter and export template in `/usr/lib/couchmix/runtimes`. A root helper never runs anything from the
 user's directories: an update of Couchmix's code can't change what runs
 as root.

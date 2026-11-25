@@ -1,3 +1,0 @@
-prototype: "/entities/sphere_inst.go"
-load_dynamically: false
-dynamic_prototype: false

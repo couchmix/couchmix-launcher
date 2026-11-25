@@ -1,7 +1,5 @@
-"""Session-scoped QR LAN Drop HTTP server for game, PortMaster BYOD, and companion auth flows.
+"""Session-scoped QR LAN Drop HTTP server for Godot cartridges.
 
-Implements Milestone 024 Wave 1.2 (`docs/MILESTONE_024.md`, Section 4) and
-hardened companion auth mode for GOG.com & RetroAchievements linking:
   - Pure Python standard library only (no `cgi` module; streaming multipart &
     HTTP/1.1 `Transfer-Encoding: chunked` parsers).
   - Never binds reserved host/dev ports (`22, 2222, 3773, 8188, 13305`).
@@ -17,9 +15,6 @@ hardened companion auth mode for GOG.com & RetroAchievements linking:
   - Tracks in-flight uploads and refreshes activity on every chunk received so
     slow uploads are never killed by idle timeout, while `stop()` aborts
     in-flight transfers immediately without leaking or recreating `staging_dir`.
-  - Supports general game drop (`identify.identify_file` + `on_drop`),
-    targeted PortMaster BYOD asset drop (`on_byod_drop` + required-file checklist),
-    and token-gated companion auth (`auth_mode="gog" | "retroachievements"`).
 """
 
 import hashlib
@@ -28,7 +23,6 @@ import html
 import io
 import ipaddress
 import json
-import lzma
 import os
 import re
 import secrets
@@ -39,11 +33,8 @@ import threading
 import time
 import urllib.parse
 import uuid
-import zipfile
-import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from library import identify
 
 RESERVED_PORTS = frozenset((22, 2222, 3773, 8188, 13305))
 DEFAULT_MAX_UPLOAD_BYTES = 1 << 30         # 1 GiB
@@ -56,8 +47,6 @@ MAX_CONCURRENT_CONNECTIONS = 8
 STREAM_CHUNK = 64 * 1024
 MAX_PART_HEADER_BYTES = 16 * 1024
 MAX_FILENAME_BYTES = 200
-MAX_AUTH_BODY_BYTES = 16 * 1024
-VALID_AUTH_MODES = frozenset(("gog", "retroachievements"))
 
 _BOUNDARY_RE = re.compile(r'(?:^|;)\s*boundary=(?:"([^"]+)"|([^\s;]+))', re.I)
 _FILENAME_STAR_RE = re.compile(r"""(?:^|;)\s*filename\*\s*=\s*([^';\s]*)'[^']*'\s*([^;\r\n]+)""", re.I)
@@ -103,74 +92,6 @@ class UploadError(Exception):
         self.status = status
         self.code = code
         self.detail = detail
-
-
-def redact_auth_secrets(text, *secrets_to_scrub):
-    """Scrub submitted auth secrets, codes, tokens, and passwords from error strings."""
-    out = str(text or "")
-    for sec in secrets_to_scrub:
-        if isinstance(sec, str) and len(sec) >= 3:
-            out = out.replace(sec, "[REDACTED]")
-            quoted = urllib.parse.quote(sec, safe="")
-            if quoted and quoted != sec:
-                out = out.replace(quoted, "[REDACTED]")
-    out = _SECRET_KV_RE.sub(r"\1[REDACTED]", out)
-    return out
-
-
-def extract_gog_code(raw_input):
-    """Extract `(code, redirect_url, state)` from a GOG redirect URL or raw authorization code.
-
-    Accepts either:
-      - Full redirect URL (e.g. `https://embed.gog.com/on_login_success?origin=client&code=...`)
-      - Query snippet (e.g. `?code=...` or `origin=client&code=...`)
-      - Raw authorization code string
-    Returns `(code_or_None, redirect_url_str, state_or_None)`.
-    """
-    if not isinstance(raw_input, str):
-        return None, "", None
-    val = raw_input.strip()
-    if not val:
-        return None, "", None
-
-    looks_like_url = (
-        "://" in val
-        or val.startswith("?")
-        or val.lower().startswith("embed.gog.com")
-        or ("code=" in val and ("&" in val or "?" in val or val.startswith("code=")))
-    )
-    if looks_like_url:
-        candidate = val
-        if candidate.lower().startswith("embed.gog.com"):
-            candidate = "https://" + candidate
-        elif candidate.startswith("?") or ("code=" in candidate and "://" not in candidate):
-            qs = urllib.parse.parse_qs(candidate.lstrip("?"), keep_blank_values=False)
-            code_vals = qs.get("code") or []
-            state_vals = qs.get("state") or []
-            code = code_vals[0].strip() if code_vals else None
-            state = state_vals[0].strip() if state_vals else None
-            return (code or None), val, (state or None)
-
-        parsed = urllib.parse.urlsplit(candidate)
-        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
-        if not qs.get("code") and parsed.fragment:
-            qs = urllib.parse.parse_qs(parsed.fragment.lstrip("?"), keep_blank_values=False)
-        code_vals = qs.get("code") or []
-        state_vals = qs.get("state") or []
-        code = code_vals[0].strip() if code_vals else None
-        state = state_vals[0].strip() if state_vals else None
-        return (code or None), val, (state or None)
-
-    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in val):
-        return None, "", None
-    return val, "", None
-
-
-def _is_safe_http_url(url):
-    if not isinstance(url, str):
-        return False
-    low = url.strip().lower()
-    return low.startswith("https://") or low.startswith("http://")
 
 
 def detect_lan_host():
@@ -317,7 +238,7 @@ def _finalize_staged_file(tmp_path, staging_dir, filename, *, abort_event=None):
 
     Using a per-upload subdirectory guarantees two concurrent uploads with the
     same filename can never overwrite or race each other while preserving the
-    exact sanitized basename expected by downstream BYOD/library installers.
+    exact sanitized basename expected by the library installer.
     """
     if abort_event is not None and abort_event.is_set():
         raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped")
@@ -863,58 +784,6 @@ def _stream_raw_upload(
         raise
 
 
-def _collect_byod_names(staged_paths):
-    """Collect lowercase relative filenames from staged files and zip archives."""
-    found = set()
-    for p in staged_paths:
-        base = os.path.basename(p).lower()
-        found.add(base)
-        if base.endswith(".zip"):
-            try:
-                z, infos = identify._safe_open_zip(p)
-                try:
-                    for info in infos:
-                        if info.filename.endswith("/"):
-                            continue
-                        norm = info.filename.replace("\\", "/").lstrip("/").lower()
-                        found.add(norm)
-                        found.add(os.path.basename(norm))
-                finally:
-                    z.close()
-            except (NotImplementedError, lzma.LZMAError, zlib.error, zipfile.BadZipFile, OSError, ValueError):
-                pass
-    return found
-
-
-def _check_byod_required(staged_paths, required_files, staging_dir=None):
-    """Check which required PortMaster BYOD filenames have been supplied."""
-    if not required_files:
-        return {"ready": True, "present": [], "missing": []}
-    seen = _collect_byod_names(staged_paths)
-    # Also incorporate sibling portmaster.check_byod_assets for unpacked files on disk
-    if staging_dir:
-        try:
-            from library import portmaster  # type: ignore
-            if hasattr(portmaster, "check_byod_assets"):
-                res = portmaster.check_byod_assets(staging_dir, required_files)
-                if isinstance(res, dict) and isinstance(res.get("present"), list):
-                    for item in res["present"]:
-                        norm = str(item).replace("\\", "/").lstrip("/").lower()
-                        seen.add(norm)
-                        seen.add(os.path.basename(norm))
-        except ImportError:
-            pass
-    present, missing = [], []
-    for req in required_files:
-        req_low = req.replace("\\", "/").lstrip("/").lower()
-        req_base = os.path.basename(req_low)
-        if req_low in seen or req_base in seen:
-            present.append(req)
-        else:
-            missing.append(req)
-    return {"ready": len(missing) == 0, "present": present, "missing": missing}
-
-
 def _public_drop(drop):
     """Strip internal filesystem paths before returning drop dicts over HTTP."""
     return {k: v for k, v in drop.items() if k != "staged_path"}
@@ -1007,52 +876,17 @@ _SHARED_CSS = """
 """
 
 
-def _render_drop_page(target_game_id, target_name, required_files, byod_instructions, max_upload_bytes):
-    is_byod = bool(target_game_id)
-    title_text = f"Drop Files for {target_name or target_game_id}" if is_byod else "Couchmix LAN Drop"
-    badge_text = "PORTMASTER DATA DROP" if is_byod else "GAME DROP"
+def _render_drop_page(max_upload_bytes):
     max_mib = max(1, max_upload_bytes // (1 << 20))
     limit_label = f"{max_upload_bytes / (1 << 30):.1f} GiB" if max_upload_bytes >= (1 << 30) else f"{max_mib} MiB"
 
-    if is_byod:
-        instr_html = (
-            f'<p class="instructions">{html.escape(byod_instructions)}</p>'
-            if byod_instructions
-            else '<p class="instructions">Upload the required game data files (or a .zip containing them) from your device.</p>'
-        )
-        req_items = "".join(
-            f'<li data-req="{html.escape(f.lower(), quote=True)}"><span class="dot"></span><code>{html.escape(f)}</code></li>'
-            for f in (required_files or [])
-        )
-        mode_panel = (
-            f'<section class="card byod-card">'
-            f'<div class="card-label">Required Files for {html.escape(target_name or str(target_game_id))}</div>'
-            f'{instr_html}'
-            f'<ul id="req-list" class="req-list">{req_items}</ul>'
-            f'</section>'
-        )
-        drop_hint = "Drop required game files or a .zip bundle here"
-    else:
-        formats = (
-            ".cmx", ".gb / .gbc / .gba", ".nes", ".sfc / .smc",
-            ".md / .gen / .smd", ".fba / Arcade .zip", ".tic",
-            ".love", ".swf", ".pck / Godot .zip", "HTML5 .zip",
-        )
-        chips = "".join(f'<span class="chip">{html.escape(fmt)}</span>' for fmt in formats)
-        mode_panel = (
-            f'<section class="card">'
-            f'<div class="card-label">Supported Formats</div>'
-            f'<div class="chips">{chips}</div>'
-            f'</section>'
-        )
-        drop_hint = "Drop a cartridge, ROM, .love, .swf, .pck, or .zip here"
 
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>{html.escape(title_text)}</title>
+<title>Couchmix LAN Drop</title>
 <style>
 {_SHARED_CSS}
   .dropzone {{
@@ -1082,23 +916,6 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
     transition: width 100ms linear;
   }}
   .prog-label {{ font-size: 0.82rem; color: var(--muted); margin-top: 6px; }}
-  .chips {{ display: flex; flex-wrap: wrap; gap: 6px; }}
-  .chip {{
-    font-size: 0.78rem; color: var(--text);
-    background: var(--raised2); border: 1px solid var(--border);
-    padding: 4px 9px; border-radius: 8px;
-  }}
-  .instructions {{ margin: 0 0 10px; font-size: 0.92rem; line-height: 1.45; color: var(--text); }}
-  .req-list {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }}
-  .req-list li {{
-    display: flex; align-items: center; gap: 8px;
-    font-size: 0.88rem; padding: 7px 10px;
-    border-radius: 10px; background: var(--raised2);
-  }}
-  .req-list li .dot {{
-    width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none;
-  }}
-  .req-list li.done .dot {{ background: var(--ok); }}
   .drops {{ display: grid; gap: 8px; }}
   .drop-row {{
     display: flex; justify-content: space-between; align-items: center; gap: 10px;
@@ -1120,13 +937,12 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
   <header>
     <div class="brand">
       <div class="mark"></div>
-      <h1>{html.escape(title_text)}</h1>
+      <h1>Couchmix LAN Drop</h1>
     </div>
-    <span class="pill">{badge_text}</span>
   </header>
 
   <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select files to upload">
-    <p class="drop-title">{html.escape(drop_hint)}</p>
+    <p class="drop-title">Drop a Godot .cmx cartridge here</p>
     <p class="drop-sub">Local Wi-Fi transfer only &middot; Up to {html.escape(limit_label)} per upload</p>
     <button id="pick-btn" class="btn" type="button">Choose Files</button>
     <input id="file-input" type="file" multiple>
@@ -1136,7 +952,6 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
     </div>
   </div>
 
-  {mode_panel}
 
   <section class="card">
     <div class="card-label">Dropped This Session</div>
@@ -1202,13 +1017,6 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
       .then(function(data) {{
         if (!data) return;
         renderDrops(data.drops || []);
-        var reqList = document.getElementById("req-list");
-        if (reqList && data.present_files) {{
-          var have = new Set(data.present_files.map(function(x) {{ return x.toLowerCase(); }}));
-          reqList.querySelectorAll("li").forEach(function(li) {{
-            if (have.has(li.getAttribute("data-req"))) li.classList.add("done");
-          }});
-        }}
       }})
       .catch(function() {{}});
   }}
@@ -1272,245 +1080,6 @@ def _render_drop_page(target_game_id, target_name, required_files, byod_instruct
 </html>
 """
 
-
-def _render_auth_page(auth_mode, auth_url=""):
-    """Render mobile-first LAN companion authentication page for GOG or RetroAchievements."""
-    auth_css = f"""{_SHARED_CSS}
-  .field {{ margin-bottom: 14px; }}
-  .field label {{
-    display: block; font-size: 0.85rem; font-weight: 600;
-    color: var(--muted); margin-bottom: 6px;
-  }}
-  .field input {{
-    width: 100%; padding: 12px 14px; border-radius: 12px;
-    border: 1px solid var(--border); background: var(--raised2);
-    color: var(--text); font-size: 1rem; outline: none;
-  }}
-  .field input:focus {{ border-color: var(--accent); }}
-  .help {{ font-size: 0.88rem; line-height: 1.45; color: var(--muted); margin: 0 0 14px; }}
-  .status-box {{
-    display: none; margin-top: 14px; padding: 12px 14px;
-    border-radius: 12px; font-size: 0.9rem; font-weight: 600;
-  }}
-  .status-box.ok {{
-    display: block; background: rgba(58,210,139,0.16); color: var(--ok);
-    border: 1px solid rgba(58,210,139,0.35);
-  }}
-  .status-box.bad {{
-    display: block; background: rgba(255,110,110,0.16); color: var(--bad);
-    border: 1px solid rgba(255,110,110,0.35);
-  }}
-  .step-num {{
-    display: inline-block; width: 22px; height: 22px; line-height: 22px;
-    text-align: center; border-radius: 999px; margin-right: 6px;
-    background: rgba(255,107,44,0.2); color: var(--accent); font-size: 0.78rem;
-  }}
-"""
-    if auth_mode == "retroachievements":
-        return f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Link RetroAchievements — Couchmix</title>
-<style>{auth_css}</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div class="brand">
-      <div class="mark"></div>
-      <h1>Link RetroAchievements</h1>
-    </div>
-    <span class="pill">RETROACHIEVEMENTS</span>
-  </header>
-
-  <section class="card">
-    <div class="card-label"><span class="step-num">1</span>Get Your Web API Key</div>
-    <p class="help">Open your RetroAchievements settings page and copy your <strong>Web API Key</strong> (under the Keys section).</p>
-    <a class="btn-secondary btn-block" href="https://retroachievements.org/settings" target="_blank" rel="noopener noreferrer">Open retroachievements.org/settings</a>
-  </section>
-
-  <section class="card">
-    <div class="card-label"><span class="step-num">2</span>Connect to Couchmix</div>
-    <form id="auth-form" method="post" autocomplete="off">
-      <div class="field">
-        <label for="ra-user">RetroAchievements Username</label>
-        <input id="ra-user" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder="Your RA username">
-      </div>
-      <div class="field">
-        <label for="ra-token">Web API Key / Token</label>
-        <input id="ra-token" name="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="Paste your Web API Key">
-      </div>
-      <button id="submit-btn" class="btn btn-block" type="submit">Link RetroAchievements</button>
-    </form>
-    <div id="status-box" class="status-box" role="status"></div>
-  </section>
-</div>
-<script>
-(function() {{
-  var base = window.location.pathname.replace(/\\/+$/, "");
-  var form = document.getElementById("auth-form");
-  var btn = document.getElementById("submit-btn");
-  var box = document.getElementById("status-box");
-  form.action = base + "/auth";
-
-  function showStatus(ok, msg) {{
-    box.className = "status-box " + (ok ? "ok" : "bad");
-    box.textContent = msg;
-  }}
-
-  form.addEventListener("submit", function(e) {{
-    e.preventDefault();
-    var username = document.getElementById("ra-user").value.trim();
-    var token = document.getElementById("ra-token").value.trim();
-    if (!username || !token) {{
-      showStatus(false, "Please enter both your username and Web API Key.");
-      return;
-    }}
-    btn.disabled = true;
-    btn.textContent = "Linking...";
-    fetch(base + "/auth", {{
-      method: "POST",
-      headers: {{ "Content-Type": "application/json" }},
-      body: JSON.stringify({{ username: username, token: token }})
-    }})
-      .then(function(r) {{ return r.json().then(function(d) {{ return {{ status: r.status, data: d }}; }}); }})
-      .then(function(res) {{
-        if (res.data && res.data.ok) {{
-          document.getElementById("ra-token").value = "";
-          showStatus(true, "RetroAchievements linked! You can return to your TV.");
-          btn.textContent = "Linked";
-        }} else {{
-          showStatus(false, (res.data && (res.data.detail || res.data.error)) || "Could not link account.");
-          btn.disabled = false;
-          btn.textContent = "Link RetroAchievements";
-        }}
-      }})
-      .catch(function() {{
-        showStatus(false, "Connection lost — check Wi-Fi and try again.");
-        btn.disabled = false;
-        btn.textContent = "Link RetroAchievements";
-      }});
-  }});
-}})();
-</script>
-</body>
-</html>
-"""
-
-    # auth_mode == "gog"
-    safe_auth_url = auth_url.strip() if _is_safe_http_url(auth_url) else ""
-    if safe_auth_url:
-        gog_btn_html = (
-            f'<a class="btn btn-block" href="{html.escape(safe_auth_url, quote=True)}" '
-            f'target="_blank" rel="noopener noreferrer">Sign in on GOG.com</a>'
-        )
-    else:
-        gog_btn_html = '<p class="help">Open the GOG.com sign-in link on your device to retrieve your authorization code.</p>'
-
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Link GOG.com — Couchmix</title>
-<style>{auth_css}</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div class="brand">
-      <div class="mark"></div>
-      <h1>Link GOG.com</h1>
-    </div>
-    <span class="pill">GOG.COM</span>
-  </header>
-
-  <section class="card">
-    <div class="card-label"><span class="step-num">1</span>Sign In on GOG.com</div>
-    <p class="help">Tap below to sign in on GOG.com. After signing in, GOG will show a blank <code>on_login_success</code> page &mdash; copy the full URL from your browser's address bar.</p>
-    {gog_btn_html}
-  </section>
-
-  <section class="card">
-    <div class="card-label"><span class="step-num">2</span>Paste Redirect URL or Code</div>
-    <form id="auth-form" method="post" autocomplete="off">
-      <div class="field">
-        <label for="gog-input">GOG Redirect URL or Authorization Code</label>
-        <input id="gog-input" name="redirect_url" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="https://embed.gog.com/on_login_success?origin=client&amp;code=...">
-      </div>
-      <button id="submit-btn" class="btn btn-block" type="submit">Complete GOG Sign-In</button>
-    </form>
-    <div id="status-box" class="status-box" role="status"></div>
-  </section>
-</div>
-<script>
-(function() {{
-  var base = window.location.pathname.replace(/\\/+$/, "");
-  var form = document.getElementById("auth-form");
-  var inp = document.getElementById("gog-input");
-  var btn = document.getElementById("submit-btn");
-  var box = document.getElementById("status-box");
-  form.action = base + "/auth";
-
-  function showStatus(ok, msg) {{
-    box.className = "status-box " + (ok ? "ok" : "bad");
-    box.textContent = msg;
-  }}
-
-  function extractCode(raw) {{
-    var s = (raw || "").trim();
-    if (!s) return {{ code: "", redirect_url: "" }};
-    try {{
-      if (s.indexOf("://") !== -1) {{
-        var u = new URL(s);
-        return {{ code: (u.searchParams.get("code") || "").trim(), redirect_url: s }};
-      }}
-    }} catch (e) {{}}
-    return {{ code: s, redirect_url: "" }};
-  }}
-
-  form.addEventListener("submit", function(e) {{
-    e.preventDefault();
-    var parsed = extractCode(inp.value);
-    if (!parsed.code) {{
-      showStatus(false, "Could not find a ?code= parameter. Copy the full address bar URL after signing in on GOG.com.");
-      return;
-    }}
-    btn.disabled = true;
-    btn.textContent = "Completing Sign-In...";
-    fetch(base + "/auth", {{
-      method: "POST",
-      headers: {{ "Content-Type": "application/json" }},
-      body: JSON.stringify(parsed)
-    }})
-      .then(function(r) {{ return r.json().then(function(d) {{ return {{ status: r.status, data: d }}; }}); }})
-      .then(function(res) {{
-        if (res.data && res.data.ok) {{
-          inp.value = "";
-          showStatus(true, "GOG.com linked! You can return to your TV.");
-          btn.textContent = "Linked";
-        }} else {{
-          showStatus(false, (res.data && (res.data.detail || res.data.error)) || "Could not complete GOG sign-in.");
-          btn.disabled = false;
-          btn.textContent = "Complete GOG Sign-In";
-        }}
-      }})
-      .catch(function() {{
-        showStatus(false, "Connection lost — check Wi-Fi and try again.");
-        btn.disabled = false;
-        btn.textContent = "Complete GOG Sign-In";
-      }});
-  }});
-}})();
-</script>
-</body>
-</html>
-"""
-
-
-# ─── server ───────────────────────────────────────────────────────────────
 
 class _LanDropHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
@@ -1608,26 +1177,8 @@ class LanDropServer:
         pre_auth_timeout_s=PRE_AUTH_TIMEOUT_S,
         max_connections=MAX_CONCURRENT_CONNECTIONS,
         on_drop=None,
-        on_byod_drop=None,
         on_change=None,
-        target_game_id=None,
-        target_name=None,
-        required_files=None,
-        present_files=None,
-        missing_files=None,
-        byod_instructions="",
-        auth_mode=None,
-        auth_url="",
-        on_auth_submit=None,
     ):
-        norm_auth_mode = None
-        if auth_mode is not None:
-            cand_mode = str(auth_mode).strip().lower()
-            if cand_mode:
-                if cand_mode not in VALID_AUTH_MODES:
-                    raise ValueError(f"Unsupported auth_mode: {auth_mode!r}")
-                norm_auth_mode = cand_mode
-
         self.staging_dir = staging_dir
         self.bind_host = bind_host
         self.advertised_host = advertised_host
@@ -1638,16 +1189,7 @@ class LanDropServer:
         self.pre_auth_timeout_s = max(0.05, float(pre_auth_timeout_s))
         self.max_connections = max(1, int(max_connections))
         self.on_drop = on_drop
-        self.on_byod_drop = on_byod_drop
         self.on_change = on_change
-        self.target_game_id = target_game_id
-        self.target_name = target_name
-        self.required_files = list(required_files) if required_files else []
-        self.byod_instructions = str(byod_instructions or "")
-        self.auth_mode = norm_auth_mode
-        self.auth_url = str(auth_url or "").strip()
-        self.on_auth_submit = on_auth_submit
-
         self._lock = threading.RLock()
         self._handlers_cond = threading.Condition(self._lock)
         self._sockets_lock = threading.Lock()
@@ -1671,11 +1213,6 @@ class LanDropServer:
         self._url = None
         self._last_activity = 0.0
         self._drops = []
-        self._byod_staged = []
-        self._byod_present = list(present_files) if present_files is not None else []
-        self._byod_missing = list(missing_files) if missing_files is not None else list(self.required_files)
-        self._auth_completed = False
-        self._auth_username = None
 
     @property
     def active(self):
@@ -1931,15 +1468,6 @@ class LanDropServer:
                 "active": self._active,
                 "url": self._url,
                 "port": self._port,
-                "target_game_id": self.target_game_id,
-                "target_name": self.target_name,
-                "required_files": list(self.required_files),
-                "present_files": list(self._byod_present),
-                "missing_files": list(self._byod_missing),
-                "byod_instructions": self.byod_instructions,
-                "auth_mode": self.auth_mode,
-                "auth_completed": self._auth_completed,
-                "auth_username": self._auth_username,
                 "drops": [_public_drop(d) for d in self._drops],
             }
 
@@ -1970,7 +1498,7 @@ class LanDropServer:
         return msg
 
     def _handle_staged_files(self, staged_items):
-        """Process staged uploads in either general mode or BYOD mode."""
+        """Process staged uploads in the local cartridge library."""
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
         if self._is_aborting():
@@ -1978,95 +1506,6 @@ class LanDropServer:
                 _cleanup_staged_path(dest, self.staging_dir)
             raise UploadError(503, "server_stopping", "LAN Drop session stopped before processing upload")
 
-        if self.target_game_id is not None:
-            staged_paths = [dest for _, dest, _, _ in staged_items]
-            with self._lock:
-                if self._stopping or self._abort_event.is_set() or not self._active:
-                    for p in staged_paths:
-                        _cleanup_staged_path(p, self.staging_dir)
-                    raise UploadError(503, "server_stopping", "LAN Drop session stopped before install")
-                candidate_staged = list(self._byod_staged) + staged_paths
-            check = _check_byod_required(candidate_staged, self.required_files, self.staging_dir)
-            cb_error = None
-            cb_res = None
-            if self.on_byod_drop is not None:
-                if self._is_aborting():
-                    for p in staged_paths:
-                        _cleanup_staged_path(p, self.staging_dir)
-                    raise UploadError(503, "server_stopping", "LAN Drop session stopped before install")
-                try:
-                    cb_res = self.on_byod_drop(self.target_game_id, staged_paths)
-                    if isinstance(cb_res, dict):
-                        if cb_res.get("ok") is False:
-                            cb_error = self._sanitize_error_text(
-                                cb_res.get("detail") or cb_res.get("error") or "Failed to install PortMaster data"
-                            )
-                        elif "missing" in cb_res or "missing_files" in cb_res:
-                            cb_missing = cb_res["missing"] if "missing" in cb_res else cb_res["missing_files"]
-                            cb_present = (
-                                cb_res["present"] if "present" in cb_res
-                                else cb_res.get("present_files", check["present"])
-                            )
-                            check = {
-                                "ready": bool(cb_res.get("ready", len(cb_missing) == 0)),
-                                "present": list(cb_present),
-                                "missing": list(cb_missing),
-                            }
-                except Exception as e:  # noqa: BLE001
-                    cb_error = self._sanitize_error_text(e)
-
-            if cb_error is not None:
-                with self._lock:
-                    check = {
-                        "ready": len(self._byod_missing) == 0 if self.required_files else False,
-                        "present": list(self._byod_present),
-                        "missing": list(self._byod_missing),
-                    }
-
-            batch = []
-            for filename, dest, size, sha256 in staged_items:
-                if not os.path.exists(dest):
-                    _cleanup_staged_path(dest, self.staging_dir)
-                drop = {
-                    "filename": filename,
-                    "staged_path": dest,
-                    "size": size,
-                    "sha256": sha256,
-                    "supported": cb_error is None,
-                    "reason": cb_error,
-                    "runtime": "couchmix-portmaster",
-                    "adapter": "portmaster",
-                    "label": "PortMaster",
-                    "title": filename,
-                    "target_game_id": self.target_game_id,
-                    "status": "error" if cb_error else ("installed" if check["ready"] else "received"),
-                    "ready": check["ready"],
-                    "missing_files": list(check["missing"]),
-                    "dropped_at": now_iso,
-                }
-                batch.append(drop)
-
-            with self._lock:
-                self._drops.extend(batch)
-                if cb_error is None:
-                    self._byod_staged.extend(staged_paths)
-                    self._byod_present = list(check["present"])
-                    self._byod_missing = list(check["missing"])
-                st = self.status()
-            self._notify_change(st)
-            pub_batch = [_public_drop(d) for d in batch]
-            return {
-                "ok": cb_error is None,
-                "error": cb_error,
-                "drop": pub_batch[-1],
-                "drops": pub_batch,
-                "target_game_id": self.target_game_id,
-                "ready": check["ready"],
-                "present_files": list(check["present"]),
-                "missing_files": list(check["missing"]),
-            }
-
-        # General game drop mode
         batch = []
         any_ok = False
         for idx, (filename, dest, _size, _sha256) in enumerate(staged_items):
@@ -2075,48 +1514,12 @@ class LanDropServer:
                     _cleanup_staged_path(rem_dest, self.staging_dir)
                 raise UploadError(503, "server_stopping", "LAN Drop session stopped before install")
 
-            try:
-                ident = identify.identify_file(dest, original_name=filename)
-            except (NotImplementedError, lzma.LZMAError, zlib.error, zipfile.BadZipFile, OSError, ValueError):
-                for _, rem_dest, _, _ in staged_items[idx:]:
-                    _cleanup_staged_path(rem_dest, self.staging_dir)
-                raise UploadError(
-                    400,
-                    "invalid_archive",
-                    "Uploaded file could not be read or uses an unsupported archive compression method",
-                ) from None
-
-            if not ident.get("supported") and str(ident.get("reason") or "").startswith("Invalid ZIP archive"):
-                for _, rem_dest, _, _ in staged_items[idx:]:
-                    _cleanup_staged_path(rem_dest, self.staging_dir)
-                raise UploadError(
-                    400,
-                    "invalid_archive",
-                    str(ident.get("reason") or "Invalid ZIP archive"),
-                )
-
-            drop = {
-                "filename": filename,
-                "staged_path": dest,
-                "size": ident["size"],
-                "sha256": ident["sha256"],
-                "crc32": ident["crc32"],
-                "md5": ident["md5"],
-                "supported": ident["supported"],
-                "reason": ident["reason"],
-                "runtime": ident["runtime"],
-                "adapter": ident["adapter"],
-                "label": ident["label"],
-                "title": ident["title"],
-                "creator": ident["creator"],
-                "players": ident["players"],
-                "cover_url": ident["cover_url"],
-                "wrapped_zip": ident["wrapped_zip"],
-                "godot_version": ident["godot_version"],
-                "status": "accepted" if ident["supported"] else "unsupported",
-                "dropped_at": now_iso,
-            }
-            if ident["supported"]:
+            supported = filename.lower().endswith(".cmx")
+            ident = {"filename": filename, "size": _size, "sha256": _sha256, "title": filename}
+            drop = {**ident, "supported": supported, "dropped_at": now_iso,
+                    "status": "accepted" if supported else "unsupported",
+                    "reason": "" if supported else "Upload a Godot .cmx cartridge"}
+            if supported:
                 any_ok = True
                 if self.on_drop is not None:
                     if self._is_aborting():
@@ -2155,105 +1558,6 @@ class LanDropServer:
         if not any_ok:
             out["error"] = last.get("reason") or "Unsupported file"
         return out
-
-    def _handle_auth_submit(self, data):
-        """Validate companion auth payload and dispatch to `on_auth_submit` safely."""
-        if self._is_aborting():
-            raise UploadError(503, "server_stopping", "Companion auth session is stopping")
-        if not isinstance(data, dict):
-            raise UploadError(400, "bad_request", "Auth submission must be a JSON object or form")
-
-        secrets_to_scrub = []
-        default_username = None
-
-        if self.auth_mode == "retroachievements":
-            username = str(data.get("username") or "").strip()
-            api_token = str(data.get("token") or data.get("api_key") or "").strip()
-            secrets_to_scrub.append(api_token)
-            if (
-                not username
-                or len(username) > 80
-                or any(ord(c) < 0x20 or ord(c) == 0x7F for c in username)
-            ):
-                raise UploadError(400, "bad_credentials", "RetroAchievements username is required")
-            if (
-                not api_token
-                or len(api_token) > 256
-                or any(ord(c) < 0x20 or ord(c) == 0x7F for c in api_token)
-            ):
-                raise UploadError(400, "bad_credentials", "RetroAchievements Web API Key / Token is required")
-            payload = {"username": username, "token": api_token}
-            default_username = username
-        elif self.auth_mode == "gog":
-            raw_redirect = str(data.get("redirect_url") or data.get("url") or "").strip()
-            raw_code = str(data.get("code") or "").strip()
-            explicit_state = str(data.get("state") or "").strip() or None
-
-            code = None
-            redirect_url = ""
-            extracted_state = None
-            if raw_redirect:
-                code, redirect_url, extracted_state = extract_gog_code(raw_redirect)
-            if not code and raw_code:
-                code2, redir2, state2 = extract_gog_code(raw_code)
-                code = code2
-                if redir2 and not redirect_url:
-                    redirect_url = redir2
-                if state2 and not extracted_state:
-                    extracted_state = state2
-
-            secrets_to_scrub.extend([code or "", raw_code, raw_redirect, redirect_url])
-            if (
-                not code
-                or len(code) > 512
-                or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in code)
-            ):
-                raise UploadError(
-                    400,
-                    "bad_code",
-                    "Please paste the GOG redirect URL (containing ?code=...) or authorization code",
-                )
-            payload = {"code": code, "redirect_url": redirect_url}
-            final_state = explicit_state or extracted_state
-            if final_state:
-                payload["state"] = final_state
-        else:
-            raise UploadError(404, "not_found", "Companion auth mode is not active")
-
-        if self._is_aborting():
-            raise UploadError(503, "server_stopping", "Companion auth session is stopping")
-
-        cb_res = None
-        if self.on_auth_submit is not None:
-            try:
-                cb_res = self.on_auth_submit(self.auth_mode, payload)
-            except Exception as e:  # noqa: BLE001
-                safe_detail = redact_auth_secrets(str(e), *secrets_to_scrub) or "Authentication failed"
-                raise UploadError(400, "auth_failed", safe_detail) from None
-
-        if isinstance(cb_res, dict) and cb_res.get("ok") is False:
-            safe_code = str(cb_res.get("error") or "auth_failed")
-            safe_detail = redact_auth_secrets(
-                cb_res.get("detail") or cb_res.get("error") or "Authentication failed",
-                *secrets_to_scrub,
-            )
-            raise UploadError(400, safe_code, safe_detail)
-
-        linked_username = default_username
-        if isinstance(cb_res, dict) and isinstance(cb_res.get("username"), str) and cb_res["username"].strip():
-            linked_username = redact_auth_secrets(cb_res["username"].strip(), *secrets_to_scrub)
-
-        with self._lock:
-            self._auth_completed = True
-            self._auth_username = linked_username
-            st = self.status()
-        self._notify_change(st)
-        return {
-            "ok": True,
-            "auth_mode": self.auth_mode,
-            "linked": True,
-            "username": linked_username,
-        }
 
     def _make_handler(self):
         parent = self
@@ -2394,32 +1698,6 @@ class LanDropServer:
                     )
                 return False, content_length
 
-            def _read_small_body(self, max_bytes):
-                chunked, content_length = self._parse_transfer_framing(max_bytes)
-                if chunked:
-                    reader = _ChunkedReader(
-                        self.rfile,
-                        max_bytes,
-                        abort_event=parent._abort_event,
-                        on_progress=parent._touch,
-                    )
-                else:
-                    reader = _LimitedReader(
-                        self.rfile,
-                        content_length,
-                        max_bytes,
-                        abort_event=parent._abort_event,
-                        on_progress=parent._touch,
-                    )
-                chunks = []
-                while True:
-                    part = reader.read(min(STREAM_CHUNK, max_bytes))
-                    if not part:
-                        break
-                    chunks.append(part)
-                if not chunked and reader.remaining is not None and reader.remaining > 0:
-                    raise UploadError(400, "incomplete_upload", "Request body ended early")
-                return b"".join(chunks)
 
             def do_GET(self):
                 token, sub = self._parse_route()
@@ -2427,84 +1705,23 @@ class LanDropServer:
                     return self._send_forbidden()
                 if sub == "":
                     parent._touch()
-                    if parent.auth_mode is not None:
-                        page = _render_auth_page(parent.auth_mode, parent.auth_url)
-                    else:
-                        page = _render_drop_page(
-                            parent.target_game_id,
-                            parent.target_name,
-                            parent.required_files,
-                            parent.byod_instructions,
-                            parent.max_upload_bytes,
-                        )
+                    page = _render_drop_page(parent.max_upload_bytes)
                     return self._send_html(200, page)
                 if sub == "status":
                     with parent._lock:
                         payload = {
                             "ok": True,
                             "active": parent._active,
-                            "target_game_id": parent.target_game_id,
-                            "target_name": parent.target_name,
-                            "required_files": list(parent.required_files),
-                            "byod_instructions": parent.byod_instructions,
-                            "present_files": list(parent._byod_present),
-                            "missing_files": list(parent._byod_missing),
-                            "auth_mode": parent.auth_mode,
-                            "auth_completed": parent._auth_completed,
-                            "auth_username": parent._auth_username,
                             "drops": [_public_drop(d) for d in parent._drops],
                         }
                     return self._send_json(200, payload)
                 return self._send_json(404, {"ok": False, "error": "not_found"})
 
-            def _do_post_auth(self):
-                if parent.auth_mode is None:
-                    return self._send_json(404, {"ok": False, "error": "not_found"})
-                parent._touch()
-                try:
-                    raw_body = self._read_small_body(MAX_AUTH_BODY_BYTES)
-                    text = raw_body.decode("utf-8")
-                    ctype = (self.headers.get("Content-Type") or "").lower()
-                    if ctype.startswith("application/json"):
-                        parsed = json.loads(text) if text.strip() else {}
-                    elif ctype.startswith("application/x-www-form-urlencoded"):
-                        qs = urllib.parse.parse_qs(text, keep_blank_values=True)
-                        parsed = {k: (v[0] if v else "") for k, v in qs.items()}
-                    else:
-                        try:
-                            parsed = json.loads(text) if text.strip() else {}
-                        except ValueError:
-                            qs = urllib.parse.parse_qs(text, keep_blank_values=True)
-                            parsed = {k: (v[0] if v else "") for k, v in qs.items()}
-                    result = parent._handle_auth_submit(parsed)
-                except UploadError as e:
-                    return self._send_json(e.status, {"ok": False, "error": e.code, "detail": e.detail})
-                except (UnicodeDecodeError, ValueError):
-                    return self._send_json(
-                        400,
-                        {"ok": False, "error": "bad_request", "detail": "Invalid auth submission payload"},
-                    )
-                except (socket.timeout, TimeoutError):
-                    return self._send_json(408, {"ok": False, "error": "timeout", "detail": "Request timed out"})
-                except OSError:
-                    if parent._abort_event.is_set():
-                        return self._send_json(
-                            503,
-                            {"ok": False, "error": "server_stopping", "detail": "LAN Drop session stopped"},
-                        )
-                    return self._send_json(
-                        500,
-                        {"ok": False, "error": "io_error", "detail": "Network error while reading auth submission"},
-                    )
-                return self._send_json(200, result)
-
             def do_POST(self):
                 token, sub = self._parse_route()
                 if token is None:
                     return self._send_forbidden()
-                if sub == "auth":
-                    return self._do_post_auth()
-                if sub != "upload" or parent.auth_mode is not None:
+                if sub != "upload":
                     return self._send_json(404, {"ok": False, "error": "not_found"})
 
                 parent._touch()

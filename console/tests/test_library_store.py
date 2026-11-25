@@ -25,12 +25,10 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest import mock
 
 from test_library_kit import DEFAULT_MANIFEST, CONSOLE, cart
 
 from library import store, urls, validate
-from runner import network_policy
 
 STALL = 10.0
 
@@ -271,116 +269,6 @@ class StoreCase(unittest.TestCase):
         return False
 
 
-
-class NetworkGrants(StoreCase):
-    def tearDown(self):
-        self.disk.gate.set()
-        self.lib.writer.flush(10)
-        super().tearDown()
-
-    def network_game(self):
-        gid = self.game("network")
-        rec = self.lib.games[gid]
-        rec["endpoints"] = [{"host": "scores.example.com", "port": 443, "proto": "tcp"}]
-        self.lib.normalize_network(rec)
-        self.lib.write(rec)
-        self.assertTrue(self.lib.writer.flush(10))
-        return gid, rec
-
-    def request(self, gid, allow, **fields):
-        results, done = [], threading.Event()
-        def reply(result):
-            results.append(result)
-            done.set()
-        msg = {"id": gid, "allow": allow,
-               "expected_policy_hash": self.lib.games[gid]["network_policy_hash"], **fields}
-        with self.sup.lock:
-            immediate = self.lib.cmd_set_network(msg, reply)
-        return immediate, results, done
-
-    def test_receipt_follows_file_and_directory_sync_and_preserves_other_edits(self):
-        gid, rec = self.network_game()
-        self.hold_the_writer(gid)
-        immediate, results, done = self.request(gid, True)
-        self.assertIsNone(immediate)
-        self.assertFalse(done.is_set())
-        self.assertIsNone(rec["network"])
-        self.assertIsNone(rec["network_grant_hash"])
-        self.assertFalse(network_policy.grant_matches(rec, rec["network_policy_hash"]))
-        rec["name"] = "changed during sync"
-        self.lib.write(rec)
-        self.assertEqual(self.request(gid, False)[0]["error"], "busy")
-        self.assertEqual(self.cmd("remove", id=gid)[0]["error"], "busy")
-        self.disk.gate.set()
-        self.assertTrue(done.wait(10))
-        self.assertTrue(results[0]["ok"])
-        self.assertEqual(results[0]["network_grant_hash"], rec["network_policy_hash"])
-        self.assertTrue(self.lib.writer.flush(10))
-        self.assertEqual(self.on_disk(gid)["name"], "changed during sync")
-        self.assertEqual(self.on_disk(gid)["network"], "allow")
-        replaces = self.disk.replaces(self.lib.record_path(gid))
-        self.assertTrue(any(i > replaces[-2] for i in self.disk.dir_syncs(self.lib.dir(gid))))
-
-    def test_directory_sync_failure_is_not_a_successful_grant(self):
-        gid, rec = self.network_game()
-        with mock.patch.object(store, "fsync_dir_strict", side_effect=OSError("disk failed")):
-            _, results, done = self.request(gid, True)
-            self.assertTrue(done.wait(10))
-        self.assertEqual(results[0]["error"], "storage_error")
-        self.assertIsNone(rec["network"])
-        self.assertIsNone(rec["network_grant_hash"])
-
-    def test_stale_hash_never_queues_a_choice(self):
-        gid, rec = self.network_game()
-        immediate, results, done = self.request(gid, True, expected_policy_hash="sha256:old")
-        self.assertEqual((immediate["error"], immediate["id"]), ("policy_changed", gid))
-        self.assertFalse(done.is_set())
-        self.assertNotIn(gid, self.lib.network_pending)
-
-    def test_policy_change_during_sync_cannot_commit_old_approval(self):
-        gid, rec = self.network_game()
-        self.hold_the_writer(gid)
-        _, results, done = self.request(gid, True)
-        rec["endpoints"][0]["port"] = 444
-        self.lib.normalize_network(rec)
-        self.lib.write(rec)
-        self.disk.gate.set()
-        self.assertTrue(done.wait(10))
-        self.assertEqual(results[0]["error"], "policy_changed")
-        self.assertIsNone(rec["network"])
-        self.assertTrue(self.lib.writer.flush(10))
-        self.assertEqual(self.on_disk(gid)["endpoints"][0]["port"], 444)
-        self.assertIsNone(self.on_disk(gid)["network"])
-
-    def test_live_denial_revokes_before_write_and_ack(self):
-        gid, rec = self.network_game()
-        _, _, allowed = self.request(gid, True)
-        self.assertTrue(allowed.wait(10))
-        callbacks = []
-        self.sup.running_game_id = lambda: gid
-        self.sup.revoke_game_network = lambda game, callback: callbacks.append(callback)
-        _, results, done = self.request(gid, False)
-        self.assertEqual(len(callbacks), 1)
-        self.assertFalse(done.is_set())
-        self.assertEqual(rec["network"], "allow")
-        callbacks[0]()
-        self.assertTrue(done.wait(10))
-        self.assertEqual((results[0]["ok"], rec["network"]), (True, "deny"))
-
-    def test_reordering_keeps_bound_grant_and_legacy_approval_is_reset(self):
-        gid, rec = self.network_game()
-        _, _, done = self.request(gid, True)
-        self.assertTrue(done.wait(10))
-        rec["endpoints"] *= 2
-        rec["endpoints"][0] = {**rec["endpoints"][0], "host": "SCORES.example.com."}
-        self.lib.normalize_network(rec)
-        self.assertEqual(rec["network"], "allow")
-        self.assertEqual(len(rec["endpoints"]), 1)
-        rec.pop("network_grant_hash")
-        self.lib.normalize_network(rec)
-        self.assertIsNone(rec["network"])
-
-
 class WriterTest(StoreCase):
     def test_the_lock_and_commands_dont_wait_for_a_10s_fsync_stall(self):
         a = self.game("a", "installed", cart=True)
@@ -579,7 +467,6 @@ class WriterTest(StoreCase):
         self.assertEqual(self.on_disk(b)["play_count"], 7)
 
 
-
 class KeptDownloads(StoreCase):
     """A download stopped part way keeps what it got, whoever stopped it:
     the player's Cancel is the console's pause, and a shutdown stops the
@@ -692,8 +579,8 @@ class KeptDownloads(StoreCase):
         with self.sup.lock:
             rec = self.lib.games[c]
             self.assertEqual((rec["state"], rec["name"], rec["runtime"], rec["size"]),
-                             ("installed", "Installed", "couchmix-1", len(data)))
-            self.assertEqual(rec["validation"]["program"]["path"], "bin/game")
+                             ("installed", "Installed", "couchmix-godot", len(data)))
+            self.assertEqual(rec["validation"]["program"]["path"], "payload/game.pck")
             self.assertIsNone(self.lib.check_installed(c))
         self.assertTrue(self.lib.writer.flush(10))
         self.assertEqual(self.on_disk(c)["state"], "installed")
@@ -718,8 +605,8 @@ class KeptDownloads(StoreCase):
         # A root.part from a worker killed while it unpacked, and a root
         # without its installed.json from one killed after its rename.
         c, dl = self.start("c")
-        os.makedirs(os.path.join(self.lib.root_part(c), "bin"))
-        os.makedirs(os.path.join(self.lib.cart(c), "bin"))
+        os.makedirs(os.path.join(self.lib.root_part(c), "payload"))
+        os.makedirs(os.path.join(self.lib.cart(c), "payload"))
         os.kill(dl.proc.pid, signal.SIGKILL)
         self.assertTrue(self.wait_download_end())
         with self.sup.lock:
@@ -808,7 +695,7 @@ class Trees(unittest.TestCase):
         return gid, rec
 
     def test_a_launch_reads_nothing_whole(self):
-        gid, rec = self.put("a", cart(files=[(f"assets/{i}.bin", b"x" * 1000) for i in range(50)]))
+        gid, rec = self.put("a", cart(files=[(f"payload/{i}.bin", b"x" * 1000) for i in range(50)]))
         opened = []
         real_open = open
 
@@ -836,13 +723,13 @@ class Trees(unittest.TestCase):
             gid, rec = self.put(how)
             root = self.lib.cart(gid)
             if how == "no_program":
-                os.unlink(os.path.join(root, "bin", "game"))
+                os.unlink(os.path.join(root, "payload", "game.pck"))
             elif how == "program_a_dir":
-                os.unlink(os.path.join(root, "bin", "game"))
-                os.mkdir(os.path.join(root, "bin", "game"))
+                os.unlink(os.path.join(root, "payload", "game.pck"))
+                os.mkdir(os.path.join(root, "payload", "game.pck"))
             elif how == "program_a_link":
-                os.unlink(os.path.join(root, "bin", "game"))
-                os.symlink("/bin/true", os.path.join(root, "bin", "game"))
+                os.unlink(os.path.join(root, "payload", "game.pck"))
+                os.symlink("/bin/true", os.path.join(root, "payload", "game.pck"))
             elif how == "no_manifest":
                 os.unlink(os.path.join(root, "manifest.json"))
             elif how == "no_installed_json":
@@ -880,7 +767,7 @@ class Trees(unittest.TestCase):
             inst = json.load(f)
         self.assertEqual((rec["state"], rec["size"], rec["sha256"], rec["etag"]),
                          ("installed", inst["size"], inst["sha256"], '"e"'))
-        self.assertEqual((rec["name"], rec["runtime"], rec["installed_at"]), ("Test Cart", "couchmix-1", 1700000000.0))
+        self.assertEqual((rec["name"], rec["runtime"], rec["installed_at"]), ("Test Cart", "couchmix-godot", 1700000000.0))
         self.assertIn(("cart_adopted", gid), notes)
         self.assertEqual(os.listdir(self.lib.downloads), [])
         self.assertEqual(self.hashed, [])
@@ -997,7 +884,7 @@ class Trees(unittest.TestCase):
         self.assertIn(("refusal_lifted", f"{gids[1]}: abi_unsupported"), notes)
 
     def test_storage_counts_the_trees_without_walking_them(self):
-        gid, rec = self.put("k", cart(files=[("assets/a.bin", b"x" * 10_000)]))
+        gid, rec = self.put("k", cart(files=[("payload/a.bin", b"x" * 10_000)]))
         r = self.lib.cmd_storage({})
         self.assertEqual(r["carts_bytes"], rec["validation"]["unpacked_total"])
         self.assertGreater(r["carts_bytes"], 10_000)
@@ -1008,23 +895,12 @@ class Trees(unittest.TestCase):
         self.assertEqual(r["total"], (st.f_blocks - st.f_bfree + st.f_bavail) * st.f_frsize)
         self.assertLessEqual(r["free"], r["total"])
 
-    def test_the_network_answer_follows_the_endpoints(self):
-        gid, rec = self.put("l")
-        rec["network"] = "deny"
-        rec["network_grant_hash"] = rec["network_policy_hash"]
-        res = validate.validate(write_cart(self.root, cart()))
-        self.lib.apply_validation(rec, res)
-        self.assertEqual(rec["network"], "deny", "the same list")
-        eps = [{"host": "scores.example.com", "port": 443, "proto": "tcp"}]
-        res = validate.validate(write_cart(self.root, cart(manifest={**DEFAULT_MANIFEST, "net": {"endpoints": eps}})))
-        self.lib.apply_validation(rec, res)
-        self.assertEqual((rec["endpoints"], rec["domains"], rec["network"]), (eps, [], None))
 
     def test_a_record_has_no_wasm_fields(self):
         rec = self.lib.new_record("http://x/a.cmx", "http://x/a.cmx", "a")
         for k in ("abi", "runner_abi", "gl", "stubbed_gl", "cart_id"):
             self.assertNotIn(k, rec)
-        self.assertEqual((rec["runtime"], rec["endpoints"], rec["domains"]), (None, [], []))
+        self.assertIsNone(rec["runtime"])
 
 
 def write_cart(d, data):

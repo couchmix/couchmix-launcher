@@ -229,6 +229,7 @@ class AllGames(Base, unittest.TestCase):
         la = self.start()
         la.open_all()
         gid = next(game["id"] for game in la.games if lib.display_name(game) == "Lantern Keep")
+        self.pump(timeout=.4)  # let the Library pane settle before sampling its tiles
         samples = []
         for got in (25, 75):
             self.fake.emit(gid, "downloading", got, 100)
@@ -340,11 +341,11 @@ class GameInfo(Base, unittest.TestCase):
         la = self.start()
         self.open("Blocks Party")
         self.assertEqual(la.page_actions()[0][0], "Play")
-        self.tap("down", 2)
+        self.tap("down")
         self.draw()
         buttons = self.under("buttons", "pageButton")
-        self.assertEqual([i for i, button in enumerate(buttons) if button.property("focused")], [2])
-        button = buttons[2]
+        self.assertEqual([i for i, button in enumerate(buttons) if button.property("focused")], [1])
+        button = buttons[1]
         left, _, right, _ = self.box(button)
         self.assertGreater(right - left, button.width())
         self.shot("game-info-focus")

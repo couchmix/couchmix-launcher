@@ -3,7 +3,7 @@ records. Pure logic, no Qt, so it can be tested anywhere.
 
 A record is what the supervisor's "library" (one per game) or "game" (the
 full record) replies carry: id, url, name, state, size, has_save,
-last_played, and on the full record the manifest, network endpoints, save
+last_played, and on the full record the manifest, save
 details, the last error and notes. Fields can be missing, since a game that
 was never downloaded has no manifest. A download event ({id, state, got,
 total, rate, error}, and while verifying how far the check has got:
@@ -12,14 +12,11 @@ it lasts. A no_space error says what the download needs and what's free
 (need, free, in bytes) when it knows.
 
 The supervisor's library (library/store.py) flattens the manifest into the
-record: version, players and endpoints are None or empty until a download
+record: version and players are None until a download
 has been validated, and players is None when the manifest's value isn't 1
 to 4 (absent already became 1). A game refused at validation or by the
 supervisor carries unplayable: {reason, detail, source}; the save is
 {state, last_saved}. The older manifest spelling is read too.
-network is the player's answer for the endpoint set identified by
-network_policy_hash: "allow", "deny", or None until asked. A committed
-answer has a matching network_grant_hash.
 """
 
 import datetime
@@ -103,15 +100,8 @@ COMMAND_ERRORS = {
     "downloading": "It's downloading. Cancel the download first.",
     "no_such_game": "That game isn't in the library anymore.",
     "disk_error": "The console couldn't write to its storage.",
-    "policy_changed": "The game's requested connections changed. Review them before choosing again.",
-    "network_pending": "The console is still saving the network choice.",
 }
 COMMAND_DEFAULT = "That didn't work. Try again."
-
-# Before the first Play of a game that asks for connections. B leaves the
-# question without changing a choice; Play offline is an explicit answer.
-NET_ASK = ("Let {name} use the network?",
-           "Requested connections:\n{endpoints}\nYou can change this in Game info.")
 
 # Delete is the supervisor's "remove": the game and its cart go, its save
 # stays (milestone 015: one Delete for Uninstall and Remove from library).
@@ -229,7 +219,7 @@ def known(rec):
     not the key."""
     if isinstance(rec.get("manifest"), dict) or isinstance(rec.get("validation"), dict):
         return True
-    return any(rec.get(k) is not None for k in ("version", "players")) or bool(endpoints(rec))
+    return any(rec.get(k) is not None for k in ("version", "players"))
 
 
 def split_url(url):
@@ -279,131 +269,13 @@ def players_text(rec):
     return "1 player" if p == 1 else f"Up to {p} players"
 
 
-def is_moonlight(rec):
-    return isinstance(rec, dict) and isinstance(rec.get("source"), dict) and rec["source"].get("kind") == "moonlight"
-
-
-def moonlight_source(rec):
-    return rec["source"] if is_moonlight(rec) else {}
-
-
-RUNTIME_LABELS = {
-    "couchmix-1": "Cartridge",
-    "libretro-gb": "GB",
-    "libretro-gbc": "GBC",
-    "libretro-gba": "GBA",
-    "libretro-nes": "NES",
-    "libretro-snes": "SNES",
-    "libretro-genesis": "Genesis",
-    "libretro-arcade": "Arcade",
-    "libretro-ps1": "PS1",
-    "libretro-n64": "N64",
-    "libretro-dreamcast": "Dreamcast",
-    "libretro-scummvm": "ScummVM",
-    "libretro-dosbox": "DOS",
-    "tic80": "TIC-80",
-    "love": "LÖVE",
-    "web-html5": "HTML5",
-    "godot-4": "Godot 4",
-    "ruffle-swf": "Flash",
-    "portmaster": "PortMaster",
-    "moonlight": "Stream",
-}
-
-
-def runtime_badge(rec, include_host=True):
-    if not isinstance(rec, dict):
-        return None
-    if is_moonlight(rec):
-        host = moonlight_source(rec).get("host_name")
-        if include_host and isinstance(host, str) and host.strip():
-            return f"Stream · {host.strip()}"
-        return "Stream"
-    ad = rec.get("adapter")
-    if isinstance(ad, str) and ad in RUNTIME_LABELS:
-        return RUNTIME_LABELS[ad]
-    rt = rec.get("runtime")
-    if isinstance(rt, str):
-        if rt == "couchmix-1":
-            return "Cartridge"
-        label = {
-            "couchmix-libretro": "Homebrew",
-            "couchmix-tic80": "TIC-80",
-            "couchmix-love": "LÖVE",
-            "couchmix-web": "HTML5",
-            "couchmix-godot": "Godot",
-            "couchmix-ruffle": "Flash",
-            "couchmix-portmaster": "PortMaster",
-            "couchmix-moonlight": "Stream",
-        }.get(rt)
-        if label:
-            return label
-    rl = rec.get("runtime_label")
-    return rl if isinstance(rl, str) and rl else None
-
-
 def size_text(rec, dl=None):
-    if is_moonlight(rec):
-        return NOT_PROVIDED
     s = fmt_size(rec.get("size"))
     if s:
         return s
     if dl and fmt_size(dl.get("total")):
         return fmt_size(dl["total"])
     return NOT_KNOWN
-
-
-def endpoints(rec):
-    """Validated display fields. Policy identity always comes from the server."""
-    values = rec.get("endpoints")
-    if values is None:
-        net = manifest(rec).get("net")
-        values = net.get("endpoints") if isinstance(net, dict) else None
-    if not isinstance(values, list):
-        return []
-    return [dict(host=x["host"], port=x["port"], proto=x["proto"])
-            for x in values[:16] if isinstance(x, dict) and isinstance(x.get("host"), str)
-            and 0 < len(x["host"]) <= 253 and type(x.get("port")) is int
-            and 1 <= x["port"] <= 65535 and x.get("proto") in ("tcp", "udp")]
-
-
-def endpoint_labels(rec):
-    return [f'{x["host"]}:{x["port"]} ({x["proto"].upper()})' for x in endpoints(rec)]
-
-
-def endpoint_pages(rec):
-    """Every requested connection is reachable without clipping long hosts."""
-    pages, page, length = [], [], 0
-    for label in endpoint_labels(rec):
-        if page and (len(page) == 3 or length + len(label) > 210):
-            pages.append(page)
-            page, length = [], 0
-        page.append(label)
-        length += len(label)
-    return pages + ([page] if page else [])
-
-
-def network_choice(rec):
-    """A choice applies only to the endpoint set the player reviewed."""
-    v = rec.get("network")
-    policy = rec.get("network_policy_hash")
-    return v if v in ("allow", "deny") and policy and rec.get("network_grant_hash") == policy else None
-
-
-def wants_network(rec):
-    """The server supplies both requested endpoints and their policy identity."""
-    return ("network" in rec and bool(endpoints(rec)) and isinstance(rec.get("network_policy_hash"), str)
-            and bool(rec["network_policy_hash"]) and rec.get("state") != "unplayable")
-
-
-def asks_first(rec):
-    """Play asks before it launches: nobody has said yes or no yet."""
-    return wants_network(rec) and network_choice(rec) is None
-
-
-def network_use_text(rec):
-    return {"allow": "Allowed", "deny": "Not allowed. It plays offline."}.get(
-        network_choice(rec), "Asks the first time you play")
 
 
 def save_state(rec):
@@ -423,9 +295,7 @@ def save_state(rec):
 
 def save_fact(rec, now=None):
     """Game info's Save data: when it was last written, or Cleared; None
-    when there's none, and the fact is left out. Streamed games live on the PC."""
-    if isinstance(rec, dict) and (rec.get("no_local_saves") or is_moonlight(rec)):
-        return "Saves live on your PC"
+    when there's none, and the fact is left out."""
     state, when = save_state(rec)
     if state == "saved":
         return f"Last written {fmt_ago(when, now)}" if when else "On this console"
@@ -433,8 +303,6 @@ def save_fact(rec, now=None):
 
 
 def has_save(rec):
-    if isinstance(rec, dict) and (rec.get("no_local_saves") or is_moonlight(rec)):
-        return False
     return save_state(rec)[0] == "saved"
 
 
@@ -473,7 +341,7 @@ def state_of(rec, dl=None):
     if dl and dl.get("state") in ACTIVE:
         return "downloading"
     if st == "downloading" and dl:
-        return {"installed": "installed", "needs_data": "needs_data", "failed": "failed",
+        return {"installed": "installed", "failed": "failed",
                 "interrupted": "failed", "cancelled": "not_installed"}.get(dl.get("state"), st)
     return st
 
@@ -629,8 +497,6 @@ def row_status(rec, dl=None):
         return "Downloading", "busy"
     if st == "installed":
         return "Installed", "ok"
-    if st == "needs_data":
-        return "Needs game files", "busy"
     if st == "failed":
         e = error_of(rec, dl) or {}
         return ("Download interrupted" if e.get("kind") == "interrupted" else "Download failed"), "bad"
@@ -650,8 +516,6 @@ def status(rec, dl=None, now=None):
         return "busy", text, detail, frac if frac is not None else -1.0
     if st == "installed":
         return "ok", "Ready to play.", None, None
-    if st == "needs_data":
-        return "busy", "Needs game files.", None, None
     if st == "failed":
         e = error_of(rec, dl) or {}
         return "bad", error_sentence(e), error_detail(e), None
@@ -693,7 +557,7 @@ def is_downloadable(rec):
     if not isinstance(rec, dict):
         return True
     src = rec.get("source")
-    if isinstance(src, dict) and src.get("kind") in ("moonlight", "lan_drop"):
+    if isinstance(src, dict) and src.get("kind") == "lan_drop":
         return False
     return True
 
@@ -725,12 +589,6 @@ def actions(rec, dl=None):
             out.append(("Download", "download"))
     if st in ("failed", "not_installed") and resumable(rec):
         out.append(("Discard download", "discard_download"))
-    if wants_network(rec):
-        # The one that changes the answer; both until there is one.
-        if network_choice(rec) != "allow":
-            out.append(("Allow network", "allow_network"))
-        if network_choice(rec) != "deny":
-            out.append(("Deny network", "deny_network"))
     out.append(("Delete", "remove"))
     if has_save(rec):
         out.append(("Clear save data", "clear_save"))

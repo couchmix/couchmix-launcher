@@ -1,4 +1,4 @@
-"""The jail a game runs in (docs/MILESTONE_021.md, "The jail"): the bwrap
+"""The jail a game runs in: the bwrap
 command line, the seccomp filter, and finding the game's pid.
 
     j = Jail(root, save_dir, manifest.Manifest(...), heartbeat_fd=w, control_fd=r)
@@ -23,7 +23,7 @@ import stat
 import threading
 import time
 
-from runner import wayland
+from runner import manifest, pack, wayland
 
 try:
     import seccomp
@@ -34,10 +34,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
-JAIL_MOONLIGHT_LAUNCH = "/run/couchmix/stream-launch.json"
-JAIL_MOONLIGHT_CREDS = "/run/couchmix/moonlight-creds"
-JAIL_RA_DIR = "/run/couchmix-ra"
-JAIL_PORTMASTER_DIR = "/opt/tools/PortMaster"
 TMP_BYTES = 256 << 20
 RUN_BYTES = 16 << 20
 # The game's own cache directory (the supervisor's caches/<id>/), split into
@@ -146,102 +142,41 @@ def find_runtimes_dir(environ=None):
     return None
 
 
-def _check_payload_tree_no_symlinks(root):
-    """Refuse any symlink or special file under root/payload."""
-    from runner import manifest
-    payload_root = os.path.join(root, "payload")
-    try:
-        st_p = os.lstat(payload_root)
-    except FileNotFoundError:
-        raise manifest.Refused("bad_exec", "payload directory isn't in the cart") from None
-    if stat.S_ISLNK(st_p.st_mode) or not stat.S_ISDIR(st_p.st_mode):
-        raise manifest.Refused("bad_tree", "payload isn't a directory")
-    for dirpath, dirnames, filenames in os.walk(payload_root, followlinks=False):
-        for d in list(dirnames):
-            full_d = os.path.join(dirpath, d)
-            if os.path.islink(full_d):
-                rel = os.path.relpath(full_d, root).replace(os.sep, "/")
-                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
-        for fn in filenames:
-            full = os.path.join(dirpath, fn)
-            st = os.lstat(full)
-            rel = os.path.relpath(full, root).replace(os.sep, "/")
-            if stat.S_ISLNK(st.st_mode):
-                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
-            if not stat.S_ISREG(st.st_mode):
-                raise manifest.Refused("bad_tree", f"{rel} isn't a regular file")
-
-
 def check_program(root, man, runtimes_dir=None):
-    """The tree's program checked as the validator does: for couchmix-1, a
-    regular file in the tree (no symlink on the way), a dynamically linked
-    aarch64 ELF; for a built-in runtime, a validated payload file under
-    payload/ and an installed console-owned runtime binary."""
-    from runner import manifest
-    if getattr(man, "is_builtin_runtime", False):
-        _check_payload_tree_no_symlinks(root)
-        rt_spec = manifest.RUNTIME_ADAPTERS[man.runtime]
-        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            parts = man.payload.split("/")
-            for part in parts[:-1]:
-                try:
-                    nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                except OSError:
-                    raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't in the cart") from None
-                os.close(fd)
-                fd = nfd
-            try:
-                pfd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-            except OSError:
-                raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't in the cart") from None
-        finally:
-            os.close(fd)
-        try:
-            st = os.fstat(pfd)
-            if not stat.S_ISREG(st.st_mode):
-                raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't a regular file")
-            if st.st_size <= 0:
-                raise manifest.Refused("bad_exec", f"the payload {man.payload} is empty")
-            ad_spec = rt_spec["adapters"].get(man.adapter, {})
-            max_payload = ad_spec.get("max_payload_bytes", rt_spec["max_payload_bytes"])
-            if st.st_size > max_payload:
-                raise manifest.Refused("file_too_large", f"the payload {man.payload} exceeds the runtime cap")
-        finally:
-            os.close(pfd)
-        rdir = runtimes_dir or find_runtimes_dir()
-        binary = os.path.join(rdir, rt_spec["binary"]) if rdir else None
-        if not binary or not os.path.isfile(binary):
-            raise manifest.Refused("runtime_unsupported",
-                                   f"built-in runtime {man.runtime} isn't installed on this console")
-        return {"runtime": man.runtime, "adapter": man.adapter, "payload": man.payload,
-                "bytes": st.st_size, "needed": []}
-
+    man.check_files((rel, os.path.getsize(full)) for rel, full, _ in pack.entries(root))
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        parts = man.exec[0].split("/")
+        parts = man.payload.split("/")
         for part in parts[:-1]:
             try:
                 nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             except OSError:
-                raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't in the cart") from None
+                raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't in the cart") from None
             os.close(fd)
             fd = nfd
         try:
             pfd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
         except OSError:
-            raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't in the cart") from None
+            raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't in the cart") from None
     finally:
         os.close(fd)
     try:
         st = os.fstat(pfd)
         if not stat.S_ISREG(st.st_mode):
-            raise manifest.Refused("bad_exec", f"the program {man.exec[0]} isn't a file")
-        info = manifest.elf_info(lambda off, n: os.pread(pfd, n, off), st.st_size, f"the program {man.exec[0]}")
+            raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't a regular file")
+        if st.st_size <= 0:
+            raise manifest.Refused("bad_exec", f"the payload {man.payload} is empty")
+        if st.st_size > manifest.PAYLOAD_MAX:
+            raise manifest.Refused("file_too_large", f"the payload {man.payload} exceeds the runtime cap")
     finally:
         os.close(pfd)
-    manifest.check_interp(info, f"the program {man.exec[0]}")
-    return info
+    rdir = runtimes_dir or find_runtimes_dir()
+    binary = os.path.join(rdir, manifest.RUNTIME) if rdir else None
+    if not binary or not os.path.isfile(binary):
+        raise manifest.Refused("runtime_unsupported",
+                               f"built-in runtime {man.runtime} isn't installed on this console")
+    return {"runtime": man.runtime, "adapter": man.adapter, "payload": man.payload,
+            "bytes": st.st_size}
 
 
 def find_shim(environ=None):
@@ -272,82 +207,6 @@ def dri_nodes():
     except OSError:
         return []
     return [os.path.join("/dev/dri", n) for n in sorted(names) if n.startswith(("renderD", "card"))]
-
-
-_VIDEO_DECODER_TOKENS = (
-    "hevc", "vdec", "rkvdec", "hantro", "rockchip-vpu", "rga",
-    "bcm2835-codec", "pispbe", "rpi-hevc-dec", "stateless", "codec", "decoder",
-)
-_MEDIA_DECODER_TOKENS = (
-    "rpi-hevc-dec", "pispbe", "rkvdec", "hantro", "bcm2835-codec",
-    "rockchip", "vdec", "hevc", "codec", "decoder",
-)
-_CAMERA_DENY_TOKENS = ("uvcvideo", "uvc camera", "webcam")
-_MOONLIGHT_CREDS_FORBIDDEN = ("hosts.json", "settings.json")
-
-
-def _read_sysfs_text(paths):
-    parts = []
-    for p in paths:
-        try:
-            with open(p, "r", encoding="utf-8", errors="replace") as f:
-                text = f.read(4096).strip()
-            if text:
-                parts.append(text.lower())
-        except OSError:
-            continue
-    return "\n".join(parts)
-
-
-def _is_hardware_video_decoder(name, sys_root):
-    text = _read_sysfs_text((
-        os.path.join(sys_root, "class", "video4linux", name, "name"),
-        os.path.join(sys_root, "class", "video4linux", name, "device", "uevent"),
-    ))
-    if not text or any(deny in text for deny in _CAMERA_DENY_TOKENS):
-        return False
-    return any(tok in text for tok in _VIDEO_DECODER_TOKENS)
-
-
-def _is_hardware_media_decoder(name, sys_root):
-    text = _read_sysfs_text((
-        os.path.join(sys_root, "bus", "media", "devices", name, "model"),
-        os.path.join(sys_root, "bus", "media", "devices", name, "device", "uevent"),
-        os.path.join(sys_root, "class", "media", name, "model"),
-        os.path.join(sys_root, "class", "media", name, "device", "uevent"),
-    ))
-    if not text or any(deny in text for deny in _CAMERA_DENY_TOKENS):
-        return False
-    return any(tok in text for tok in _MEDIA_DECODER_TOKENS)
-
-
-def video_decoder_nodes(dev_root="/dev", sys_root="/sys"):
-    """Hardware video decoder nodes exposed EXCLUSIVELY to couchmix-moonlight:
-    Pi 5 V4L2 stateless HEVC (/dev/video*, /dev/media*, /dev/dma_heap) and
-    Radxa ROCK 5C RK3588 MPP/RGA (/dev/mpp_service, /dev/rga, /dev/dma_heap,
-    /dev/video*). Inspects sysfs to exclude USB webcams / UVC capture devices.
-    Never exposed to .cmx carts or any other built-in runtime."""
-    try:
-        names = os.listdir(dev_root)
-    except OSError:
-        return []
-    matched = []
-    for name in sorted(names):
-        if name in ("mpp_service", "rga", "dma_heap"):
-            matched.append(os.path.join(dev_root, name))
-        elif name.startswith("video") and _is_hardware_video_decoder(name, sys_root):
-            matched.append(os.path.join(dev_root, name))
-        elif name.startswith("media") and _is_hardware_media_decoder(name, sys_root):
-            matched.append(os.path.join(dev_root, name))
-    return matched
-
-
-def _check_moonlight_creds_dir(creds_dir):
-    for forbidden in _MOONLIGHT_CREDS_FORBIDDEN:
-        if os.path.lexists(os.path.join(creds_dir, forbidden)):
-            raise ValueError(
-                f"moonlight_creds_dir must not contain {forbidden} (single-host credential isolation)"
-            )
 
 
 def seccomp_filter_fd():
@@ -422,82 +281,14 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, network=False, require_shim=True, runtimes_dir=None,
-                 network_mode=None, lan_stream_host=None, lan_stream_https_port=None, lan_stream_http_port=None,
-                 moonlight_launch=None, moonlight_creds_dir=None,
-                 ra_ram_dir=None,
-                 native_scale=None, video_decoders=None):
-        from runner import manifest, network_linux
+                 die_with_parent=True, cache_dir=None, require_shim=True, runtimes_dir=None, native_scale=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
         self.man = man
-        self.is_moonlight = man.runtime == "couchmix-moonlight"
-        self.is_builtin_offline = (
-            getattr(man, "is_builtin_runtime", False)
-            and not self.is_moonlight
-        )
-        if network_mode not in (None, "lan_stream"):
-            raise ValueError(f"unsupported network_mode: {network_mode!r}")
-        if network_mode == "lan_stream":
-            if not self.is_moonlight:
-                raise manifest.Refused("runtime_unsupported",
-                                       f"runtime {man.runtime} may not use network_mode='lan_stream'")
-            if not lan_stream_host:
-                raise ValueError("lan_stream_host is required for network_mode='lan_stream'")
-            https_port = (network_linux.DEFAULT_LAN_STREAM_HTTPS_PORT
-                          if lan_stream_https_port is None else lan_stream_https_port)
-            http_port = (network_linux.DEFAULT_LAN_STREAM_HTTP_PORT
-                         if lan_stream_http_port is None else lan_stream_http_port)
-            try:
-                network_linux.validate_lan_stream_host(lan_stream_host)
-                network_linux.lan_stream_ports(https_port=https_port, http_port=http_port)
-            except network_linux.NetworkError as e:
-                raise ValueError(str(e)) from e
-            network = True
-        else:
-            if lan_stream_host is not None:
-                if not self.is_moonlight:
-                    raise manifest.Refused("runtime_unsupported",
-                                           f"runtime {man.runtime} may not set lan_stream_host")
-                raise ValueError("lan_stream_host requires network_mode='lan_stream'")
-            if lan_stream_https_port is not None or lan_stream_http_port is not None:
-                if not self.is_moonlight:
-                    raise manifest.Refused("runtime_unsupported",
-                                           f"runtime {man.runtime} may not set lan_stream ports")
-                raise ValueError("lan_stream ports require network_mode='lan_stream'")
-            if self.is_builtin_offline or self.is_moonlight:
-                # Offline built-in runtimes can never enable networking.
-                network = False
-        if moonlight_launch is not None and not self.is_moonlight:
-            raise manifest.Refused("runtime_unsupported",
-                                   f"runtime {man.runtime} may not mount moonlight_launch")
-        if moonlight_creds_dir is not None and not self.is_moonlight:
-            raise manifest.Refused("runtime_unsupported",
-                                   f"runtime {man.runtime} may not mount moonlight_creds_dir")
-        if ra_ram_dir is not None and man.runtime != "couchmix-libretro":
-            raise manifest.Refused("runtime_unsupported",
-                                   f"runtime {man.runtime} may not mount ra_ram_dir")
-        if video_decoders is not None and not self.is_moonlight:
-            raise manifest.Refused("runtime_unsupported",
-                                   f"runtime {man.runtime} may not mount hardware video decoder devices")
-        self.network_mode = network_mode if network else None
-        self.moonlight_launch = os.path.abspath(moonlight_launch) if moonlight_launch else None
-        self.moonlight_creds_dir = os.path.abspath(moonlight_creds_dir) if moonlight_creds_dir else None
-        self.ra_ram_dir = os.path.abspath(ra_ram_dir) if ra_ram_dir else None
-        if self.is_moonlight and self.moonlight_creds_dir:
-            _check_moonlight_creds_dir(self.moonlight_creds_dir)
         self.native_scale = man.native_scale if native_scale is None else bool(native_scale)
-        self.has_writable_save = (
-            bool(self.save_dir)
-            and man.save_max > 0
-            and not self.is_moonlight
-        )
-        self.video_decoders = (
-            (video_decoder_nodes() if video_decoders is None else list(video_decoders))
-            if self.is_moonlight else []
-        )
+        self.has_writable_save = bool(self.save_dir) and man.save_max > 0
         self.heartbeat_fd = heartbeat_fd
         self.control_fd = control_fd
         self.fullscreen = fullscreen
@@ -509,11 +300,6 @@ class Jail:
         # The supervisor's jails outlive it, as the old runner did: the next
         # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
-        self.network = bool(network)
-        self.network_block_r = None
-        self.network_block_w = None
-        self.resolv_fd = None
-        self.network_lock = threading.Lock()
         self.require_shim = require_shim
         self.shim = shim or find_shim(self.environ)
         self.runtimes_dir = os.path.abspath(runtimes_dir) if runtimes_dir else find_runtimes_dir(self.environ)
@@ -530,7 +316,6 @@ class Jail:
         self.info_buf = b""
         self.info_lock = threading.Lock()
         self.child_pid = None  # the jail's first process, outside: bwrap's reaper
-        self.namespace_ids = {}
 
     def env(self):
         """The game's whole environment."""
@@ -600,18 +385,9 @@ class Jail:
             # to its working directory, /app, read-only).
             e["SDL_DISKAUDIOFILE"] = JAIL_DISK_AUDIO
             e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
-        if getattr(self.man, "is_builtin_runtime", False):
-            from runner import manifest
-            e.update(manifest.RUNTIME_ADAPTERS[self.man.runtime].get("env") or {})
-        else:
-            # Only native couchmix-1 cartridges may bundle shared libraries under /app/lib.
-            e["LD_LIBRARY_PATH"] = "/app/lib"
+        e["XDG_DATA_HOME"] = "/save"
+        e["XDG_CONFIG_HOME"] = "/save"
         e.update(self.extra_env)
-        e.update(self.man.env)  # the manifest can't set any key above
-        if self.is_moonlight:
-            e["COUCHMIX_LIVE_STREAM"] = "1"
-        else:
-            e.pop("COUCHMIX_LIVE_STREAM", None)
         return e
 
     def runtime_dir(self):
@@ -651,12 +427,6 @@ class Jail:
             a += ["--symlink", "usr/lib64", "/lib64"]
         for p in ETC:
             a += ["--ro-bind-try", p, p]
-        if self.network:
-            if self.network_mode == "lan_stream":
-                a += ["--block-fd", str(self.network_block_r)]
-            else:
-                a += ["--ro-bind-data", str(self.resolv_fd), "/etc/resolv.conf",
-                      "--block-fd", str(self.network_block_r)]
         a += ["--file", str(passwd_fd), "/etc/passwd", "--file", str(group_fd), "/etc/group",
               "--ro-bind", self.root, "/app"]
         if self.has_writable_save:
@@ -670,14 +440,9 @@ class Jail:
                   "--bind", os.path.join(self.cache_dir, "xdg"), JAIL_XDG_CACHE]
         for node in self.dri:
             a += ["--dev-bind", node, node]
-        if self.is_moonlight:
-            for node in self.video_decoders:
-                a += ["--dev-bind-try", node, node]
-        if self.dri or (self.is_moonlight and self.video_decoders):
+        if self.dri:
             for p in SYSFS:
                 a += ["--ro-bind-try", p, p]
-        if self.is_moonlight and self.video_decoders:
-            a += ["--ro-bind-try", "/sys/class/video4linux", "/sys/class/video4linux"]
         if self.input_dir and os.path.isdir(self.input_dir):
             a += ["--dev-bind", self.input_dir, "/dev/input"]
         else:  # no pads to give it: an empty /dev/input, which SDL watches
@@ -687,39 +452,21 @@ class Jail:
         if way:
             a += ["--ro-bind", way, f"{rt}/wayland-0"]
         # Sound: only PipeWire's PulseAudio socket (pulse/native) is exposed to
-        # couchmix-1 carts (SDL2, SDL3, OpenAL, and libpulse all use or fall back
+        # games (SDL2, SDL3, OpenAL, and libpulse all use or fall back
         # to pulse/native). Raw pipewire-0 is omitted for graph isolation and
         # guaranteed Home-menu pause/fade via shim_pulse.c.
         a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
-        if self.is_moonlight and self.moonlight_launch:
-            a += ["--ro-bind", self.moonlight_launch, JAIL_MOONLIGHT_LAUNCH]
-        if self.is_moonlight and self.moonlight_creds_dir:
-            a += ["--ro-bind", self.moonlight_creds_dir, JAIL_MOONLIGHT_CREDS]
-        if self.man.runtime == "couchmix-libretro":
-            if self.ra_ram_dir:
-                a += ["--bind", self.ra_ram_dir, JAIL_RA_DIR]
-            else:
-                a += ["--perms", "0700", "--dir", JAIL_RA_DIR]
-        from runner import manifest
-        if getattr(self.man, "is_builtin_runtime", False):
-            if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
-                raise RuntimeError(f"built-in runtime directory for {self.man.runtime} isn't installed")
-            a += ["--ro-bind", self.runtimes_dir, manifest.RUNTIMES_DIR]
-            # Debian's love package points /usr/bin/love -> /etc/alternatives/love;
-            # expose that single symlink target inside /etc (before --remount-ro /).
-            if self.man.runtime == "couchmix-love":
-                real = os.path.realpath("/usr/bin/love")
-                if os.path.isfile(real) and os.access(real, os.X_OK):
-                    a += ["--ro-bind", real, "/etc/alternatives/love"]
-            if self.man.runtime == "couchmix-portmaster":
-                pm_dir = os.path.join(self.runtimes_dir, "portmaster")
-                if os.path.isdir(pm_dir):
-                    a += ["--ro-bind", pm_dir, JAIL_PORTMASTER_DIR]
-        elif os.path.isdir(manifest.RUNTIMES_DIR):
-            # Untrusted native couchmix-1 cartridges never see or invoke built-in runtimes.
-            a += ["--size", "4096", "--tmpfs", manifest.RUNTIMES_DIR]
+        if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
+            raise RuntimeError("the console Godot runtime directory is missing")
+        # The stock template discovers game.pck beside its executable. Create the
+        # alias inside the namespace so a host-side mount never follows cart data.
+        a += ["--ro-bind", os.path.join(self.runtimes_dir, manifest.RUNTIME), self.man.host_exec()[0],
+              "--size", "4096", "--tmpfs", "/run/couchmix/game",
+              "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game",
+              "--symlink", "/app/" + self.man.payload, "/run/couchmix/game/game.pck",
+              "--remount-ro", "/run/couchmix/game"]
         audio = self.disk_audio()
         if audio:
             a += ["--bind", audio, JAIL_DISK_AUDIO]
@@ -729,9 +476,7 @@ class Jail:
         a += ["--remount-ro", "/", "--chdir", "/app"]
         for k, v in sorted(self.env().items()):
             a += ["--setenv", k, v]
-        cmd = self.man.host_exec(manifest.RUNTIMES_DIR) if getattr(self.man, "is_builtin_runtime", False) else (
-            ["/app/" + self.man.exec[0]] + self.man.exec[1:]
-        )
+        cmd = self.man.host_exec()
         a += ["--seccomp", str(seccomp_fd), "--info-fd", str(info_fd), "--"] + cmd
         return a
 
@@ -743,8 +488,6 @@ class Jail:
         RuntimeError if couchmix-shim.so is missing."""
         if self.require_shim and not self.shim:
             raise RuntimeError("couchmix-shim.so isn't installed")
-        if self.is_moonlight and self.moonlight_creds_dir:
-            _check_moonlight_creds_dir(self.moonlight_creds_dir)
         if self.cache_dir:
             prepare_cache_dir(self.cache_dir)
         display = self.display_socket()
@@ -766,13 +509,6 @@ class Jail:
         for fd in (sec, pw, gr):
             os.set_inheritable(fd, True)
         self.fds = [sec, pw, gr, info_w]
-        if self.network:
-            self.network_block_r, self.network_block_w = os.pipe()
-            if self.network_mode == "lan_stream":
-                self.fds.append(self.network_block_r)
-            else:
-                self.resolv_fd = _memfd("couchmix-resolv", b"nameserver 127.0.0.53\noptions timeout:1 attempts:2\n")
-                self.fds.extend((self.network_block_r, self.resolv_fd))
         argv = self.argv(sec, pw, gr, info_w)
         fds = list(self.fds)
         for fd in (self.heartbeat_fd, self.control_fd):
@@ -786,7 +522,6 @@ class Jail:
         bwrap's info fd unless a reader has it, which closes it as bwrap's
         end goes."""
         self.close()
-        self.release_network()
         if self.wayland is not None:
             self.wayland.close()
             self.wayland = None
@@ -804,22 +539,6 @@ class Jail:
             except OSError:
                 pass
         self.fds = []
-
-    def release_network(self):
-        """Release bwrap only after network setup or complete teardown.
-
-        EOF also releases bwrap's barrier: callers must tear down any
-        partial transport before releasing a failed launch offline.
-        """
-        with self.network_lock:
-            fd, self.network_block_w = self.network_block_w, None
-            if fd is not None:
-                try:
-                    os.write(fd, b"1")
-                except OSError:
-                    pass
-                finally:
-                    os.close(fd)
 
     def read_info(self, timeout):
         """The jail's first process's pid outside it, from bwrap's info fd,
@@ -849,7 +568,6 @@ class Jail:
                 try:
                     info = json.loads(self.info_buf)
                     self.child_pid = int(info["child-pid"])
-                    self.namespace_ids = {k: v for k, v in info.items() if k.endswith("-namespace")}
                 except (ValueError, KeyError, TypeError):
                     continue
             if self.child_pid is not None:

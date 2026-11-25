@@ -2,44 +2,15 @@
 """The launcher against the real supervisor and library: milestone 003's
 task 7 flow, with presses injected the way couchmix-input sends them
 (driver.py).
-
-Pad presses type a cart's URL on the on-screen keyboard (the presses
-osk.plan() works out), the cart (the native savecart) downloads from the
-fault server, plays in the real jail, is deleted (milestone 015: the game
-and its cart go, the save stays) and added again, and plays on from its
-save. Also: what Game info says for a 404, a cart for a newer format, a
-static program the console can't run, an address that doesn't resolve,
-and a second download while one is going.
-
-Needs PySide6. The play parts also need the real jail (the kit's
-jail_works(): bwrap able to make its namespaces, python3-seccomp, the
-shim, cc with SDL2) and a Wayland compositor for the games' windows. It
-skips what it can't run. In the sim, from the repo root:
-
-  docker run --rm --network none --security-opt seccomp=unconfined \\
-    --security-opt apparmor=unconfined --security-opt systempaths=unconfined \\
-    -e CONSOLE=/repo/console -v "$PWD":/repo -w /repo/launcher m5-sim sh -c \\
-    '. ../console/sim/start-labwc.sh && python3 -m unittest -v tests.test_launcher_library'
-
-Docker's seccomp and AppArmor profiles and its masked /proc are off so
-bwrap can make a game's jail; start-labwc.sh starts labwc headless. The
-launcher stays on Qt's offscreen platform. The jail takes the shim from
-COUCHMIX_SHIM if it's set, else console/runner's own build if there is one
-(make -C console/runner), else the image's.
-
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
 
-import json
 import os
 import re
 import shutil
-import struct
 import sys
 import tempfile
-import time
 import unittest
-import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -52,11 +23,8 @@ from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
 
 from fault_server import FaultServer  # noqa: E402
-from test_library_kit import (BENCHCART, Supervisor, cart, fake_runner, fixture, jail_works, set_fake_mode,  # noqa: E402
-                              console_cart)
-
-JAIL = jail_works()
-SAVECART_MAGIC = 0x5A5EDA7A
+from test_library_kit import (DEFAULT_MANIFEST, Supervisor, cart, countcart, countcart_count,
+                              fake_runner, jail_works, set_fake_mode)  # noqa: E402
 
 
 def compositor():
@@ -68,30 +36,18 @@ def compositor():
     return p if os.path.exists(p) else None
 
 
-def slow_cart(seconds, name):
-    """benchcart (console/bench/benchcart) as a cart that spins for seconds
-    before it starts SDL, as the bench's starting-screen check makes it."""
-    with zipfile.ZipFile(BENCHCART) as z:
-        manifest = json.loads(z.read("manifest.json"))
-        program = z.read("bin/benchcart")
-    manifest.update(name=name, exec=["bin/benchcart", "--slow-start", str(seconds)])
-    return cart(manifest=manifest, program=program, program_name="bin/benchcart")
-
-
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Base(Driver):
-    runner = None  # the fake runner, unless a class says otherwise
-    sup_args = ()  # more of the supervisor's arguments
+    runner = None
+    sup_args = ()
 
     @classmethod
     def setUpClass(cls):
         cls.srv = FaultServer().start()
-        cls.srv.put("/savecart.cmx", fixture("savecart.cmx"))
-        cls.srv.put("/newer.cmx", cart(manifest={"name": "Newer Game", "couchmix": 2, "exec": ["bin/game"]}))
-        cls.srv.put("/static.cmx", console_cart("static.cmx"))
+        cls.srv.put("/savecart.cmx", countcart(name="Save Cart"))
+        cls.srv.put("/newer.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": "Newer Game", "couchmix": 2}))
         cls.srv.put("/game.cmx", cart())
-        cls.srv.put("/evil.cmx", cart(manifest={"name": "Evil\u0000Game\ud800", "couchmix": 1,
-                                                "exec": ["bin/game"]}))
+        cls.srv.put("/evil.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": "Evil\u0000Game\ud800"}))
         cls.srv.put("/big.cmx", cart(files=[("blob.bin", os.urandom(2 << 20))]))
 
     @classmethod
@@ -101,14 +57,7 @@ class Base(Driver):
     def setUp(self):
         self.srv.clear()
         self.tmp = tempfile.mkdtemp(prefix="m5-lib-")
-        # Home requests every catalog on connection. Use the catalogs' offline
-        # seeds by pointing their endpoints at missing routes on the fault server.
-        env = {
-            "COUCHMIX_PORTMASTER_MANIFEST_URL": self.srv.url("/portmaster/ports.json"),
-            "COUCHMIX_HOMEBREW_HUB_API_BASE": self.srv.url("/homebrew-hub"),
-            "COUCHMIX_TIC80_BASE_URL": self.srv.url("/tic80"),
-        }
-        self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp), extra=self.sup_args, env=env)
+        self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp), extra=self.sup_args)
         self.sup.start()
         self.sock = self.sup.sock
         self.launcher()
@@ -121,7 +70,7 @@ class Base(Driver):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def add_by_pasting(self, path):
-        """Add a game the quick way (pad typing is tested once): from All
+        """Add a game by pasting its URL: from All
         games, and it opens in Game info."""
         la = self.la
         la.open_all()
@@ -131,7 +80,6 @@ class Base(Driver):
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)
         return la.page
-
 
     def on_tile(self, gid):
         """All games, focused on the game's tile."""
@@ -174,59 +122,17 @@ class Base(Driver):
 
 
 class Shelves(Base, unittest.TestCase):
-    def test_full_catalog_travels_over_the_supervisor_socket_in_bounded_pages(self):
-        la = self.la
-        self.assertTrue(self.pump(lambda: all(la.catalog_loaded.values())))
-        path = "/portmaster/ports.json"
-        games = [{"slug": f"test-{i:04}", "title": f"Test {i:04}", "ready_to_run": True,
-                  "description": "界" * 240} for i in range(750)]
-        self.srv.put(path, json.dumps(games).encode())
-        self.srv.always(path, {"content_type": "application/json"})
-        frames = []
-        on_page = la.on_catalog_page
-
-        def record(msg):
-            frames.append((msg["cursor"], msg["next_cursor"], len(json.dumps(msg))))
-            on_page(msg)
-
-        la.on_catalog_page = record
-        la.fetch_catalog_tab(force=True, catalog="portmaster")
-        self.assertTrue(self.pump(lambda: frames and "portmaster" not in la.catalog_pending))
-        self.assertTrue(la.sup.up)
-        self.assertGreater(len(frames), 1)
-        self.assertEqual([cursor for cursor, _, _ in frames], list(range(len(frames))))
-        self.assertIsNone(frames[-1][1])
-        self.assertLess(max(n for _, _, n in frames), 1024 * 1024)
-        self.assertGreater(sum(n for _, _, n in frames), 1024 * 1024)
-        self.assertEqual([g["item_id"] for g in la.catalog_games["portmaster"]], [g["slug"] for g in games])
-
-        # A supervisor predating paging ignores the cursor on the first request
-        # and sends the entire catalog in one frame.
-        la.on_catalog_page = on_page
-        send = la.sup.send
-        def unpaged(**msg):
-            if msg.get("cmd") == "catalog_list":
-                msg.pop("cursor", None)
-            return send(**msg)
-        la.sup.send = unpaged
-        la.fetch_catalog_tab(force=True, catalog="portmaster")
-        self.assertTrue(self.pump(lambda: "portmaster" not in la.catalog_pending))
-        self.assertTrue(la.sup.up)
-        self.assertIsNone(la.catalog_error["portmaster"])
-        self.assertTrue(la.catalog_loaded["portmaster"])
-
     def test_installed_cart_metadata_reaches_home_and_genre_search(self):
         name = "Doubles Circuit"
         self.srv.put("/doubles.cmx", cart(manifest={
-            "name": name, "couchmix": 1, "runtime": "couchmix-1", "exec": ["bin/game"],
+            **DEFAULT_MANIFEST, "name": name,
             "players": 2, "genres": ["Arcade"], "tags": ["indie"],
         }))
         gid = self.add_by_pasting("/doubles.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.la.to_home()
         rows = {row["title"]: row["cards"] for row in self.la.home_view()["browse"]["rows"]}
-        for title in ("Couch Co-op", "Old School Classics", "Indie Gems & Quick Play"):
-            self.assertIn(name, [card["name"] for card in rows[title]], title)
+        self.assertIn(name, [card["name"] for card in rows["Couch Co-op"]])
         self.la.start_search("Arcade")
         self.assertIn(("game", gid), [key for key, _ in self.la.entries(self.la.shelf)])
         self.la.start_search("Racing")
@@ -253,13 +159,10 @@ class Errors(Base, unittest.TestCase):
         self.la.open_game(gid)
         self.assertEqual(self.settle()[1], "Ready to play.")
 
-    def test_refused_carts_say_why(self):
+    def test_unsupported_cart_format_says_why(self):
         self.add_by_pasting("/newer.cmx")
         self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["format_unsupported"]))
         self.shot("real-newer")
-        self.la.close_game()
-        self.add_by_pasting("/static.cmx")
-        self.assertEqual(self.settle()[1], lib.UNPLAYABLE["static_binary"])
         self.la.close_game()
         self.add_by_pasting("/game.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
@@ -344,29 +247,14 @@ class Errors(Base, unittest.TestCase):
         self.assertTrue(os.listdir(self.sup.dirs["downloads"]))
 
 
-@unittest.skipUnless(JAIL, "needs the real jail: bwrap with user namespaces, python3-seccomp, the shim, and cc "
-                           "with SDL2 (m5-sim, with Docker's seccomp, AppArmor and masked /proc off)")
-@unittest.skipUnless(compositor(), "needs a Wayland compositor for the games (console/sim/start-labwc.sh)")
+@unittest.skipUnless(jail_works(), "requires the game sandbox and test Godot template")
+@unittest.skipUnless(compositor(), "requires a Wayland compositor")
 class Play(Base, unittest.TestCase):
-    """The real bwrap and the shim. savecart counts the frames it presents
-    in savecart.sav in its save directory (its HOME): 8 bytes, the magic
-    then the count."""
     runner = "bwrap"
-    # Games on Wayland, as on the console, not the kit's offscreen driver:
-    # there SDL_Quit in a GL game can wait on llvmpipe's threads, which
-    # spin (SDL 2.32.4, Mesa 26.2, the sim, 2026-10-16), and the quit ends
-    # in quit_timeout, after its save. Outside the jail savecart did that
-    # 10 times in 10; through the jail, in some quits and not others.
     sup_args = ("--video-driver", "wayland")
 
     def counter(self, gid, save_dir=None):
-        """The count in savecart's save: in the game's save directory, or
-        in save_dir (one Clear save moved aside)."""
-        with open(os.path.join(save_dir or self.sup.save_path(gid), "savecart.sav"), "rb") as f:
-            data = f.read()
-        magic, n = struct.unpack("<II", data)
-        self.assertEqual(magic, SAVECART_MAGIC)
-        return n
+        return countcart_count(save_dir or self.sup.save_path(gid))
 
     def found(self):
         """The count savecart's last run found in its save as it started
@@ -375,7 +263,7 @@ class Play(Base, unittest.TestCase):
         launch = [e for e in self.sup.events() if e["kind"] == "launch"][-1]
         with open(launch["log"], errors="replace") as f:
             log = f.read()
-        m = re.search(r"^savecart: init, count=(\d+)$", log, re.M)
+        m = re.search(r"^countcart: from (\d+)$", log, re.M)
         self.assertTrue(m, log)
         return int(m.group(1))
 
@@ -413,7 +301,7 @@ class Play(Base, unittest.TestCase):
         self.tap("a")
         self.assertEqual([k for k, _ in la.all_items()], [("add",)])
         self.tap("a")
-        self.tap("down", 2)
+        self.tap("down")
         self.tap("a")
         self.type_with_pad(url)
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)
@@ -422,7 +310,7 @@ class Play(Base, unittest.TestCase):
         self.assertEqual(sub["url"], url)
         self.assertEqual(sub["inputs"], len(osk.plan(url)) - 1)  # all but Start
         self.assertEqual(self.settle()[1], "Ready to play.")
-        self.assertEqual(lib.version_text(la.page_rec), "1.0.0")
+        self.assertEqual(lib.version_text(la.page_rec), DEFAULT_MANIFEST["version"])
         self.assertIsNone(lib.save_fact(la.page_rec))
         self.shot("real-installed")
 
@@ -515,7 +403,7 @@ class Play(Base, unittest.TestCase):
         another game asks to close the suspended one, which quits with its
         save, and starts the other."""
         la = self.la
-        self.srv.put("/probe.cmx", console_cart("probe.cmx"))
+        self.srv.put("/probe.cmx", countcart("probe", name="Probe"))
         probe = self.add_by_pasting("/probe.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         gid = self.add_by_pasting("/savecart.cmx")
@@ -544,35 +432,6 @@ class Play(Base, unittest.TestCase):
         end = self.last_end()
         self.assertEqual((end["game"], end["reason"]), (gid, "quit"), self.sup.output())
         self.assertGreater(self.counter(gid), 10, "saved as it quit")
-        self.close_game()
-
-    def test_a_slow_start(self):
-        """A game that takes about 2 s to start: the starting screen from a
-        second in, cleared as soon as the game is loaded (the shim's I line,
-        at its first present, before that frame's F), with the launcher
-        frozen on that clear frame before the game is in front."""
-        la = self.la
-        self.srv.put("/slow.cmx", slow_cart(2, "Slowpoke"))
-        self.add_by_pasting("/slow.cmx")
-        self.assertEqual(self.settle()[1], "Ready to play.")
-        self.tap("b")
-        t = time.monotonic()
-        self.tap("a")  # A on it
-        self.assertTrue(self.pump(lambda: self.logged("launch_shown"), 10), self.sup.output())
-        self.assertGreater(self.logged("launch_shown")[-1]["t"] - t, 1.0)
-        self.assertEqual(self.backend.views["launch"]["title"], "Starting Slowpoke...")
-        self.shot("real-starting")
-        self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
-        self.assertTrue(self.pump(lambda: self.backend.frozen_))
-        loaded = self.logged("loaded_seen")[-1]["t"]
-        # The supervisor's own times: when the launcher hears "loaded" can be
-        # a millisecond past the first frame on a busy machine.
-        info = [e for e in self.sup.events() if e["kind"] == "runner_info"][-1]["t"]
-        first = [e for e in self.sup.events() if e["kind"] == "first_frame"][-1]["t"]
-        frozen = self.logged("frozen")[-1]
-        self.assertLess(info, first, "loaded comes before the first frame")
-        self.assertGreater(frozen["t"], loaded)
-        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
         self.close_game()
 
 

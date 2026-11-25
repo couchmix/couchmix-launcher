@@ -1,2 +1,0 @@
-{"couchmix": 1, "name": "hello_sdl3", "version": "0.1.0", "exec": ["bin/hello_sdl3"],
-"description": "A moving bar and a quiet tone, through SDL3."}

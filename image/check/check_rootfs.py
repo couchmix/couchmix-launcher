@@ -357,7 +357,7 @@ def check_code(img, repo, board):
           release.replace("\n", " | ").strip())
     check("/etc/couchmix-release names the board", board in ("pi5", "rock5c") and f"\nBOARD={board}\n" in release,
           board)
-    check("/etc/couchmix-release names the runtime", "\nRUNTIME=couchmix-1\n" in release)
+    check("/etc/couchmix-release names the runtime", "\nRUNTIME=couchmix-godot\n" in release)
     not_users, caches = [], []
     for top in (HOME,):
         for dirpath, dirnames, filenames in os.walk(img.p(top)):
@@ -376,7 +376,7 @@ def check_code(img, repo, board):
     check("the shim's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
     with open(os.path.join(repo, "console/runner/runtimes/adapters.list")) as f:
         adapters = f.read().splitlines()
-    for binary in [*adapters, "bin/tic80", "bin/moonlight-qt"]:
+    for binary in [*adapters, "bin/godot4-template"]:
         rt_bin = f"/usr/lib/couchmix/runtimes/{binary}"
         host_bin = img.p(rt_bin)
         ok_bin = os.path.isfile(host_bin) and os.access(host_bin, os.X_OK)
@@ -386,48 +386,8 @@ def check_code(img, repo, board):
             rmiss = [l.strip() for l in rr.stdout.splitlines() if "not found" in l]
             check(f"{rt_bin} libraries all there", rr.returncode == 0 and not rmiss,
                   "; ".join(rmiss) or rr.stderr.strip())
-            if rt_bin.endswith("/couchmix-web"):
-                check("couchmix-web links libWPEWebKit-2.0 (not stub)",
-                      "libWPEWebKit-2.0" in rr.stdout, "missing libWPEWebKit-2.0")
-            if rt_bin.endswith("/moonlight-qt") and board == "rock5c":
-                check("moonlight-qt links private ROCK 5C ffmpeg-rockchip via RPATH",
-                      "/usr/lib/couchmix/runtimes/lib/libavcodec" in rr.stdout,
-                      "expected /usr/lib/couchmix/runtimes/lib/libavcodec in ldd output")
-    if board == "rock5c":
-        for rk_lib in ("librockchip_mpp", "librga", "libavcodec", "libavutil", "libswscale"):
-            matches = sorted(glob.glob(img.p(f"/usr/lib/couchmix/runtimes/lib/{rk_lib}.so*")))
-            check(f"ROCK 5C hardware decode library {rk_lib} present", bool(matches))
-            if matches:
-                rel_lib = "/" + os.path.relpath(matches[0], img.root)
-                rr = img.run("ldd", rel_lib)
-                rmiss = [l.strip() for l in rr.stdout.splitlines() if "not found" in l]
-                check(f"{rel_lib} libraries all there", rr.returncode == 0 and not rmiss,
-                      "; ".join(rmiss) or rr.stderr.strip())
-    source_offers_tsv = img.read("/usr/share/doc/couchmix/source-offers.tsv", "")
-    req_offers = [("moonlight-qt", "GPL-3.0")]
-    if board == "rock5c":
-        req_offers += [
-            ("mpp", "Apache-2.0"),
-            ("librga", "Apache-2.0"),
-            ("ffmpeg-rockchip", "LGPL-3.0"),
-        ]
-    for comp, lic_prefix in req_offers:
-        offer_path = f"/usr/share/doc/couchmix/source-offers/{comp}.txt"
-        offer_txt = img.read(offer_path, "")
-        check(f"source-offer metadata {comp} ({lic_prefix})",
-              f"COMPONENT={comp}\n" in offer_txt
-              and f"LICENSE={lic_prefix}" in offer_txt
-              and "SOURCE_OFFER=" in offer_txt,
-              "missing or incomplete" if not offer_txt else offer_path)
-        check(f"source-offers.tsv lists {comp}",
-              any(l.startswith(f"{comp}\t") for l in source_offers_tsv.splitlines()))
-    check("no wasmcart runner left", not img.exists(f"{HOME}/couchmix/bin/wasmcart-run")
-          and not img.exists(f"{HOME}/couchmix/src/wasmcart-native"))
     r = img.run("sh", "-c", "command -v bwrap && python3 -c 'import seccomp'")
     check("the jail's bwrap and python3-seccomp", r.returncode == 0, r.stderr.strip()[-200:])
-    for lib in ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libGLESv2.so.2", "libvulkan.so.1",
-                "libopenal.so.1", "libSDL2_mixer-2.0.so.0", "libSDL2_image-2.0.so.0", "libSDL2_ttf-2.0.so.0"):
-        check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))
     if board == "pi5":
         for path, src in (("/usr/local/libexec/couchmix-no-firstrun", "image/firstboot/couchmix-no-firstrun"),
                           ("/etc/systemd/system/couchmix-no-firstrun.service",
@@ -559,10 +519,6 @@ def check_system(img, repo, board):
             overlays = kv.get("overlays", "").split()
             for want in ("cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet"):
                 check(f"armbianEnv.txt extraargs {want}", want in extra, kv.get("extraargs", ""))
-            cma_tokens = [w for w in extra if w.startswith("cma=")]
-            check("armbianEnv.txt extraargs single cma=<N>M reservation",
-                  len(cma_tokens) == 1 and bool(re.fullmatch(r"cma=\d+M", cma_tokens[0])),
-                  ", ".join(cma_tokens) or kv.get("extraargs", ""))
             check("armbianEnv.txt: panthor-gpu overlay enabled",
                   "panthor-gpu" in overlays and kv.get("overlay_prefix") == "rockchip-rk3588",
                   f"overlay_prefix={kv.get('overlay_prefix')} overlays={kv.get('overlays')}")
@@ -574,7 +530,6 @@ def check_system(img, repo, board):
             ext = open(extlinux_path).read()
             for want in ("cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet"):
                 check(f"extlinux.conf {want}", want in ext)
-            check("extlinux.conf cma=<N>M reservation", bool(re.search(r"\bcma=\d+M\b", ext)))
             check("extlinux.conf: no Wi-Fi country", "cfg80211.ieee80211_regdom=" not in ext)
         else:
             check("ROCK 5C boot configuration (armbianEnv.txt or extlinux.conf)", False, f"none in {img.boot}")
@@ -614,8 +569,6 @@ def check_packages(img, repo, records, devpi_packages, board):
     if board == "rock5c":
         console += shell_array(steps, "PKGS_ROCK5C")
     build = shell_array(steps, "PKGS_BUILD")
-    if board == "rock5c":
-        build += shell_array(steps, "PKGS_BUILD_ROCK5C")
     bench = shell_array(steps, "PKGS_BENCH")
     with open(os.path.join(repo, "launcher/packages.txt")) as f:
         launcher = [l.strip() for l in f if l.strip() and not l.startswith("#")]
@@ -640,7 +593,6 @@ def check_packages(img, repo, records, devpi_packages, board):
     check("openssh-server installed (developer mode starts it)", "openssh-server" in have)
     for p in ("sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"):
         check(f"{p} installed", p in have)
-    check("qt6-svg-plugins installed (Moonlight SVG icons)", "qt6-svg-plugins" in have)
     if board == "pi5":
         removed = list(REMOVED_FROM_BASE)
         if records and os.path.exists(os.path.join(records, "removed-from-base.txt")):

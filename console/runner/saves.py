@@ -1,5 +1,4 @@
-"""A game's save directory, watched from outside the jail
-(docs/MILESTONE_021.md, "The runner contract", Saves).
+"""A game's save directory, watched from outside the jail.
 
     w = SaveWatch(path, max_bytes)
     saved, over = w.poll()      # a few times a second
@@ -10,9 +9,7 @@ for one poll since (a save written as a temporary file then renamed is one
 save). over: a sentence when it holds more than max_bytes, or more than
 SAVE_FILES_CAP files and directories: the game is ended for it.
 
-sync() makes what changed since the last sync durable: SDL games and
-Defold's sys.save write their saves without an fsync, which the old
-runner did for them on a thread of its own. The supervisor calls it once
+sync() makes what changed since the last sync durable. The supervisor calls it once
 a save has settled, from a thread beside its save watcher's (sync_loop),
 so neither the game nor the watcher waits for the card. A sync the card
 fails (EIO, ENOSPC) raises, once the rest is synced.

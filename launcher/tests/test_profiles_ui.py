@@ -347,7 +347,7 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("right", 3)
         self.tap("a")
         self.both("profile-menu-two")
-        self.tap("up", 2)
+        self.tap("up")
         self.tap("right")
         self.tap("down")
         self.both("profile-edit")

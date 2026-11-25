@@ -1,5 +1,5 @@
 """A game's own Wayland socket, made through labwc's security context
-(wp_security_context_manager_v1; docs/MILESTONE_021.md, "The jail"): the
+(wp_security_context_manager_v1). The
 compositor accepts the game's connection on a socket of ours and knows it
 for a sandboxed client, so it can keep the privileged protocols (screen
 capture, a virtual keyboard or pointer, layer shell, other windows, the

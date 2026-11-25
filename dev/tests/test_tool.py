@@ -14,35 +14,6 @@ into a .cmx before each copy, the same bytes for the same tree, and one
 the console would refuse (a symlink, a program for another machine or
 statically linked) isn't sent; push packs a directory too.
 
-Against the dev console (Sim), with a scratch project (scratch.py) whose
-build compiles its game in Docker into a tree, and the screen read over
-VNC:
-  - up shows the launcher's library; up again says it's up;
-  - run builds and plays the cart;
-  - run --watch: an edit is on screen, with the save's counter carried
-    over, within 5 s plus the build's own time (timed, three edits); a
-    failed build prints the error and leaves the game running; ^C leaves
-    it running too; started on a broken build, it keeps watching; an
-    unchanged cart isn't restarted;
-  - run --reset-save starts from no save, and keeps the old one aside;
-  - logs prints the game's log and follows it into the next run, and ^C
-    leaves nothing running in the console;
-  - stats reads fps, frame time and memory;
-  - push lists a cart in the launcher at once, and push --launch plays it;
-    a cart for a newer format, or whose program needs a library the
-    console doesn't have, is refused and push says why;
-  - check runs the bench's malformed, hang and Home checks;
-  - a watch carries on through down and up, and the game through both
-    with its save.
-
-Needs Docker and couchmix-dev-base (dev/Dockerfile says how to build it);
-skips without them. up builds the dev image from this checkout, named
-COUCHMIX_DEV_IMAGE (default couchmix-dev). From the repo root:
-
-  python3 -m unittest discover -s dev/tests -v
-
-The console is couchmix-dev-tooltest, with its own volume, on a free port;
-both are removed after.
 """
 
 import argparse
@@ -69,7 +40,6 @@ from unittest import mock
 
 import scratch
 from devconsole import JAIL_OPTS, REPO, have_image, free_port, rfb, docker
-from test_console import is_library, is_probe
 
 TOOL = os.path.join(REPO, "dev", "couchmix-dev")
 IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
@@ -86,39 +56,16 @@ def load_tool():
 cmdev = load_tool()
 
 
-def elf(machine=183, interp=True, needed=("libSDL2-2.0.so.0", "libc.so.6"), align=0x10000):
-    """A program's ELF header, program headers and dynamic section, as
-    console/runner/manifest.py reads them: enough for pack.py's checks, not
-    to run. 183 is aarch64, 62 x86-64; no interp is a static program."""
-    interp_s = b"/lib/ld-linux-aarch64.so.1\0"
-    strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)
-    offs = [strtab.index(b"\0" + n.encode() + b"\0") + 1 for n in needed]
-    nph = 3 if interp else 2
-    interp_off = 64 + nph * 56
-    str_off = interp_off + len(interp_s)
-    dyn = b"".join(struct.pack("<qQ", 1, o) for o in offs)  # DT_NEEDED
-    dyn += struct.pack("<qQ", 5, str_off) + struct.pack("<qQ", 10, len(strtab)) + struct.pack("<qQ", 0, 0)
-    dyn_off = str_off + len(strtab)
-    size = dyn_off + len(dyn)
-    head = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
-    head += struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, nph, 0, 0, 0)
-    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, align)  # PT_LOAD: the whole file
-    if interp:
-        ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off, 0, len(interp_s), len(interp_s), 1)
-    ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off, 0, len(dyn), len(dyn), 8)
-    return head + ph + interp_s + strtab + dyn
-
-
 def make_tree(d, program=None, manifest=None, files=()):
-    """A cart's tree in d: manifest.json, bin/game (an executable) and
+    """A cart's tree in d: manifest.json, payload/game.pck (an executable) and
     files, [(relative path, bytes)]."""
-    os.makedirs(os.path.join(d, "bin"), exist_ok=True)
+    os.makedirs(os.path.join(d, "payload"), exist_ok=True)
     with open(os.path.join(d, "manifest.json"), "w") as f:
-        json.dump(manifest or {"couchmix": 1, "name": "Tree Game", "exec": ["bin/game"]}, f)
-    prog = os.path.join(d, "bin", "game")
+        json.dump(manifest or {"couchmix": 1, "name": "Tree Game", "runtime": "couchmix-godot", "adapter": "godot-4", "payload": "payload/game.pck"}, f)
+    prog = os.path.join(d, "payload", "game.pck")
     with open(prog, "wb") as f:
-        f.write(elf() if program is None else program)
-    os.chmod(prog, 0o755)
+        f.write(b"GDPCfixture" if program is None else program)
+    os.chmod(prog, 0o644)
     for rel, data in files:
         os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
         with open(os.path.join(d, rel), "wb") as f:
@@ -220,19 +167,19 @@ class Offline(unittest.TestCase):
     def test_a_trees_program_isnt_watched_but_the_rest_of_it_is(self):
         # The build writes the program; the manifest and the assets are
         # the developer's, and an edit to one is a change.
-        make_tree(os.path.join(self.dir, "cart"), files=[("assets/level.txt", b"1")])
+        make_tree(os.path.join(self.dir, "cart"), files=[("payload/assets/level.txt", b"1")])
         path = os.path.join(self.dir, "couchmix-dev.json")
         with open(path, "w") as f:
             json.dump({"build": "true", "cart": "cart", "watch": ["cart/**/*"]}, f)
         p = cmdev.Project(path)
         self.assertTrue(p.tree)
-        self.assertEqual(sorted(p.scan()), ["cart/assets/level.txt", "cart/manifest.json"])
+        self.assertEqual(sorted(p.scan()), ["cart/manifest.json", "cart/payload/assets/level.txt"])
         # Built elsewhere, the program is a change too.
         with open(path, "w") as f:
             json.dump({"cart": "cart"}, f)
         p = cmdev.Project(path)
         self.assertEqual(p.watch, ["cart/**/*"])
-        self.assertEqual(sorted(p.scan()), ["cart/assets/level.txt", "cart/bin/game", "cart/manifest.json"])
+        self.assertEqual(sorted(p.scan()), ["cart/manifest.json", "cart/payload/assets/level.txt", "cart/payload/game.pck"])
 
     def test_a_failed_build_says_why(self):
         scratch.make(self.dir, "123456")
@@ -250,25 +197,22 @@ class Offline(unittest.TestCase):
             self.assertIn(f"made no {cart}", out)
 
     def test_a_tree_is_packed_the_same_each_time(self):
-        tree = make_tree(os.path.join(self.dir, "cart"), files=[("assets/a.txt", b"a" * 1000)])
+        tree = make_tree(os.path.join(self.dir, "cart"), files=[("payload/assets/a.txt", b"a" * 1000)])
         out, tmp = cmdev.pack_tree(tree, "g.cmx")
         self.addCleanup(shutil.rmtree, tmp, True)
         with zipfile.ZipFile(out) as z:
-            self.assertEqual(z.namelist(), ["assets/a.txt", "bin/game", "manifest.json"])
-            self.assertEqual(stat.S_IMODE(z.getinfo("bin/game").external_attr >> 16), 0o755)
-            self.assertEqual(z.read("bin/game"), elf())
+            self.assertEqual(z.namelist(), ["manifest.json", "payload/assets/a.txt", "payload/game.pck"])
+            self.assertEqual(stat.S_IMODE(z.getinfo("payload/game.pck").external_attr >> 16), 0o644)
+            self.assertEqual(z.read("payload/game.pck"), b"GDPCfixture")
         time.sleep(0.01)
-        os.utime(os.path.join(tree, "bin", "game"))  # rebuilt, the same bytes
+        os.utime(os.path.join(tree, "payload", "game.pck"))  # rebuilt, the same bytes
         again, tmp2 = cmdev.pack_tree(tree, "g.cmx")
         self.addCleanup(shutil.rmtree, tmp2, True)
         self.assertEqual(cmdev.file_digest(again), cmdev.file_digest(out))
 
     def test_a_tree_the_console_would_refuse_isnt_packed(self):
-        cases = [("static", dict(program=elf(interp=False)), "static_binary"),
-                 ("x86", dict(program=elf(machine=62)), "bad_elf"),
-                 ("4k-page", dict(program=elf(align=0x1000)), "bad_elf"),
-                 ("newer", dict(manifest={"couchmix": 2, "exec": ["bin/game"]}), "format_unsupported"),
-                 ("no-program", dict(manifest={"couchmix": 1, "exec": ["bin/nothere"]}), "bad_exec")]
+        cases = [("empty-payload", dict(program=b""), "bad_exec"),
+                 ("newer", dict(manifest={"couchmix": 2}), "format_unsupported")]
         for name, kw, reason in cases:
             tree = make_tree(os.path.join(self.dir, name), **kw)
             with self.assertRaisesRegex(cmdev.Fail, rf"^can't pack {name}: {reason} \(.+\)$"):
@@ -280,14 +224,6 @@ class Offline(unittest.TestCase):
         with self.assertRaisesRegex(cmdev.Fail, "can't pack empty: manifest_damaged"):
             os.makedirs(os.path.join(self.dir, "empty"))
             cmdev.pack_tree(os.path.join(self.dir, "empty"), "g.cmx", "empty")
-
-    def test_a_tree_that_loads_graphics_at_runtime_is_packed(self):
-        program = elf(needed=("libc.so.6",))
-        tree = make_tree(os.path.join(self.dir, "runtime-graphics"), program=program)
-        out, tmp = cmdev.pack_tree(tree, "g.cmx")
-        self.addCleanup(shutil.rmtree, tmp, True)
-        with zipfile.ZipFile(out) as z:
-            self.assertEqual(z.read("bin/game"), program)
 
     def agent(self):
         a = cmdev.Agent(Here(self.dir))
@@ -519,13 +455,6 @@ class Offline(unittest.TestCase):
             self.assertTrue(copies, dockerfile)
             for src in " ".join(copies).split():
                 self.assertTrue(os.path.exists(os.path.join(REPO, context, src)), f"{name}: no {src} in {context}")
-
-    def test_the_hint_to_rebuild_the_base_images(self):
-        """What up says when the sim image is from before the jail: it
-        unpacked BASE_IMAGES' four fields as three, and up died there."""
-        hint = cmdev.rebuild_bases()
-        self.assertEqual(hint.count("docker build -t "), len(cmdev.BASE_IMAGES))
-        self.assertIn(f"--build-arg BASE={cmdev.SIM_IMAGE} launcher", hint)
 
     def test_stats_lines(self):
         line = cmdev.stats_line
@@ -848,15 +777,15 @@ class Cycle(unittest.TestCase):
             self.assertIn(f"there's no {cart}", self.lines[-1])
 
     def test_a_tree_is_packed_and_sent(self):
-        make_tree(os.path.join(self.dir, "cart"), files=[("assets/level.txt", b"level 1")])
+        make_tree(os.path.join(self.dir, "cart"), files=[("payload/assets/level.txt", b"level 1")])
         p = self.project("", "good", "cart")
         a = self.agent()
         ok, last, _ = cmdev.cycle(a, p, None)
         self.assertTrue(ok, self.lines)
         self.assertEqual(self.sup.cmds[-1], "launch")
         with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
-            self.assertEqual(z.namelist(), ["assets/level.txt", "bin/game", "manifest.json"])
-            self.assertEqual(z.read("assets/level.txt"), b"level 1")
+            self.assertEqual(z.namelist(), ["manifest.json", "payload/assets/level.txt", "payload/game.pck"])
+            self.assertEqual(z.read("payload/assets/level.txt"), b"level 1")
         self.assertEqual(last, hashlib.sha256(self.sup.played[0]).hexdigest())
         self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), ["g.cmx"])
         # Packed again, unchanged: the same bytes, so the game carries on.
@@ -866,23 +795,14 @@ class Cycle(unittest.TestCase):
         self.assertNotIn("quit", self.sup.cmds[n:])
         self.assertNotIn("launch", self.sup.cmds[n:])
         # An asset changed: packed, sent and restarted.
-        self.write("cart/assets/level.txt", "level 2")
+        self.write("cart/payload/assets/level.txt", "level 2")
         ok, last2, _ = cmdev.cycle(a, p, last)
         self.assertTrue(ok)
         self.assertNotEqual(last2, last)
         self.assertIn("quit", self.sup.cmds[n:])
         self.assertIn("launch", self.sup.cmds[n:])
         with zipfile.ZipFile(io.BytesIO(self.sup.played[-1])) as z:
-            self.assertEqual(z.read("assets/level.txt"), b"level 2")
-
-    def test_a_tree_the_console_would_refuse_isnt_sent(self):
-        make_tree(os.path.join(self.dir, "cart"), program=elf(machine=62))
-        p = self.project("", "good", "cart")
-        self.assertEqual(cmdev.cycle(self.agent(), p, None), (False, None, False))
-        self.assertRegex(self.lines[-1], r"can't pack cart: bad_elf \(the program bin/game is built for another "
-                                         r"machine")
-        self.assertEqual(self.sup.cmds, [], "nothing reached the console")
-        self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), [])
+            self.assertEqual(z.read("payload/assets/level.txt"), b"level 2")
 
     def test_push_takes_a_cmx_or_a_tree(self):
         tree = make_tree(os.path.join(self.dir, "My Tree"))
@@ -891,7 +811,7 @@ class Cycle(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), ["My-Tree.cmx"])
         self.assertIn("My-Tree.cmx launched: first frame", self.lines[-1])
         with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
-            self.assertEqual(z.namelist(), ["bin/game", "manifest.json"])
+            self.assertEqual(z.namelist(), ["manifest.json", "payload/game.pck"])
         self.write("old.zip", "x")
         with self.assertRaisesRegex(cmdev.Fail, r"old\.zip isn't a \.cmx: push takes a cart, or a directory"):
             cmdev.cmd_push(argparse.Namespace(cart=os.path.join(self.dir, "old.zip"), launch=False),
@@ -1039,7 +959,7 @@ class PreparationWait(unittest.TestCase):
                     self.assertEqual(how, "restarted" if restarting else "launched")
                     self.assertEqual(agent.wait.call_args.args[2],
                                      cmdev.LAUNCH_WAIT + (cmdev.PREPARE_WAIT if preparing else 0))
-                    self.assertIn(mock.call("launch", cart="test.cmx", network_grant=[], async_prepare=True), agent.sup.call_args_list)
+                    self.assertIn(mock.call("launch", cart="test.cmx", async_prepare=True), agent.sup.call_args_list)
 
 
 class Ssh(unittest.TestCase):
@@ -1070,537 +990,6 @@ class Ssh(unittest.TestCase):
 
 
 # ─── against the dev console ──────────────────────────────────────────────
-
-
-class Bg:
-    """The tool running in the background, its output collected."""
-
-    def __init__(self, args, cwd, env):
-        self.p = subprocess.Popen([sys.executable, TOOL, *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                  start_new_session=True)
-        self.lines = []
-        self.t = threading.Thread(target=self.read, daemon=True)
-        self.t.start()
-
-    def read(self):
-        for line in self.p.stdout:
-            self.lines.append(line.rstrip("\n"))
-
-    def mark(self):
-        return len(self.lines)
-
-    def wait_for(self, pattern, since=0, timeout=30):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            for line in self.lines[since:]:
-                m = re.search(pattern, line)
-                if m:
-                    return m
-            if self.p.poll() is not None and not self.t.is_alive():
-                break
-            time.sleep(0.02)
-        raise AssertionError(f"no {pattern!r} in:\n" + "\n".join(self.lines))
-
-    def interrupt(self):
-        """^C, which a terminal sends to the whole group."""
-        os.killpg(self.p.pid, signal.SIGINT)
-        rc = self.p.wait(timeout=15)
-        self.t.join(5)
-        self.p.stdout.close()
-        return rc
-
-
-class ToolCase(unittest.TestCase):
-    """Runs couchmix-dev in cls.dir (a project) with cls.env."""
-
-    @classmethod
-    def run_tool(cls, args, timeout=120):
-        return subprocess.run([sys.executable, TOOL, *args], cwd=getattr(cls, "dir", None), env=cls.env,
-                              capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-
-    def tool(self, *args, timeout=120):
-        r = self.run_tool(list(args), timeout)
-        self.assertEqual(r.returncode, 0, f"couchmix-dev {' '.join(args)}:\n{r.stdout}{r.stderr}")
-        return r.stdout
-
-    def bg(self, *args):
-        b = Bg(list(args), self.dir, self.env)
-        self.addCleanup(lambda: b.p.poll() is None and b.interrupt())
-        return b
-
-
-def need_console(cls):
-    ok = have_image("couchmix-dev-base")
-    return unittest.skipUnless(ok, "needs Docker and the couchmix-dev-base image (see dev/Dockerfile)")(cls)
-
-
-@need_console
-class Sim(ToolCase):
-    """One console and one project for the whole flow, in order."""
-    name = "couchmix-dev-tooltest"
-    COLORS = ["c05030", "30a050", "a030b0"]  # the edits; none black or white
-
-    @classmethod
-    def setUpClass(cls):
-        cls.port = free_port()
-        cls.env = dict(os.environ, COUCHMIX_DEV_IMAGE=IMAGE, COUCHMIX_DEV_CONTAINER=cls.name,
-                       COUCHMIX_DEV_VOLUME=cls.name + "-state", COUCHMIX_DEV_PORT=str(cls.port))
-        cls.cleanup()
-        cls.dir = tempfile.mkdtemp(prefix="couchmix-dev-scratch-")
-        scratch.make(cls.dir, "3050c0")
-        r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
-                          "--cart", "out/scratch", "--watch", "src/**/*", "--watch", "build.py"])
-        assert r.returncode == 0, r.stderr
-        t = time.monotonic()
-        r = cls.run_tool(["up", "--no-open"], timeout=900)
-        assert r.returncode == 0, r.stdout + r.stderr
-        cls.up_s = time.monotonic() - t
-        cls.vnc = rfb.RFB(port=cls.port)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.vnc.close()
-        cls.cleanup()
-        shutil.rmtree(cls.dir, ignore_errors=True)
-
-    @classmethod
-    def cleanup(cls):
-        docker("rm", "-f", cls.name, check=False)
-        docker("volume", "rm", "-f", cls.name + "-state", check=False)
-
-    def sup(self, cmd, **kw):
-        out = docker("exec", "-e", "XDG_RUNTIME_DIR=/tmp/xdg", self.name, "python3", "-c",
-                     "import json, socket, sys\n"
-                     "s = socket.socket(socket.AF_UNIX); s.connect('/tmp/xdg/couchmix.sock')\n"
-                     "s.sendall((sys.argv[1] + '\\n').encode())\n"
-                     "for l in s.makefile():\n"
-                     "    m = json.loads(l)\n"
-                     "    if m.get('reply_to') == json.loads(sys.argv[1])['cmd']: print(l); break\n",
-                     json.dumps(dict(kw, cmd=cmd))).stdout
-        return json.loads(out)
-
-    def events(self):
-        out = docker("exec", self.name, "cat", "/home/couch/couchmix/results/events.jsonl").stdout
-        return [json.loads(l) for l in out.splitlines() if l.strip()]
-
-    def scratch_on_screen(self, color, timeout=15):
-        """The first frame with the game in this color on it."""
-        want = scratch.rgb(color)
-        f = self.vnc.wait(lambda f: scratch.color_of(f) == want and scratch.counter(f) is not None,
-                          timeout=timeout, every=0.02)
-        self.assertIsNotNone(f, f"{color} never on screen; it shows {scratch.color_of(self.vnc.last)}")
-        return f
-
-    def counter_now(self):
-        return scratch.counter(self.vnc.frame())
-
-    def test_1_up_shows_the_library(self):
-        self.assertIsNotNone(self.vnc.wait(is_library, timeout=30), "the library isn't on screen")
-        out = self.tool("up", "--no-open")
-        self.assertIn("is up already", out)
-        self.assertNotIn("before the runner's jail", out, "the console's base image has bubblewrap")
-        sys.stderr.write(f"\n  up (image build included): {self.up_s:.1f} s ")
-
-    def test_2_run_builds_and_plays(self):
-        out = self.tool("run")
-        self.assertRegex(out, r"scratch\.cmx launched on the sim .*: built in [\d.]+ s, first frame [\d.]+ s later")
-        f = self.scratch_on_screen("3050c0")
-        time.sleep(0.5)
-        self.assertGreater(self.counter_now(), scratch.counter(f), "the game is running")
-        self.assertEqual(self.sup("status")["cart"], "scratch.cmx")
-
-    def test_3_watch_puts_each_edit_on_screen_with_the_save(self):
-        w = self.bg("run", "--watch")
-        w.wait_for(r"watching src/\*\*/\*, build\.py \(2 files\)")
-        times = []
-        for i, color in enumerate(self.COLORS):
-            time.sleep(1.0)
-            before = self.counter_now()
-            self.assertIsNotNone(before)
-            m = w.mark()
-            t0 = time.monotonic()
-            scratch.set_color(self.dir, color)
-            f = self.scratch_on_screen(color)
-            seen = time.monotonic() - t0
-            built = float(w.wait_for(r"restarted on the sim .*: built in ([\d.]+) s", m).group(1))
-            times.append((seen, built))
-            # The counter carried on from the save the restart wrote: a
-            # fresh save would start it again from 0.
-            self.assertGreaterEqual(scratch.counter(f), before, "the save didn't carry over")
-            self.assertLess(seen - built, 5.0)
-            if i == 0:
-                self.failed_build_leaves_it_running(w, color)
-        sys.stderr.write("\n  edit to screen, s (build): " + ", ".join(f"{s:.2f} ({b:.2f})" for s, b in times) + " ")
-        rc = w.interrupt()
-        self.assertEqual(rc, 130)
-        self.assertIn("the game is still running", w.lines[-1])
-        self.assertEqual(self.sup("status")["state"], "running")
-
-    def failed_build_leaves_it_running(self, w, color):
-        pid = self.sup("status")["pid"]
-        m = w.mark()
-        scratch.set_color(self.dir, "zz")
-        w.wait_for(r"the build failed \([\d.]+ s\); the game keeps running", m)
-        w.wait_for(r"color must be six hex digits \(rrggbb\), not 'zz'", m)
-        a = self.counter_now()
-        time.sleep(0.5)
-        f = self.vnc.frame()
-        self.assertEqual(scratch.color_of(f), scratch.rgb(color))
-        self.assertGreater(scratch.counter(f), a)
-        st = self.sup("status")
-        self.assertEqual((st["state"], st["pid"]), ("running", pid))
-
-    def test_3b_a_broken_start_keeps_watching_and_the_same_cart_carries_on(self):
-        scratch.set_color(self.dir, "zz")
-        w = self.bg("run", "--watch")
-        w.wait_for(r"the build failed \([\d.]+ s\):")
-        w.wait_for(r"watching")
-        m = w.mark()
-        scratch.set_color(self.dir, self.COLORS[-1])
-        w.wait_for(r"scratch\.cmx restarted on the sim", m)
-        self.scratch_on_screen(self.COLORS[-1])
-        pid = self.sup("status")["pid"]
-        m = w.mark()
-        scratch.set_color(self.dir, self.COLORS[-1])  # saved again, unchanged
-        w.wait_for(r"built in [\d.]+ s, the same cart, so the game carries on", m)
-        self.assertEqual(self.sup("status")["pid"], pid)
-        self.assertEqual(w.interrupt(), 130)
-
-    def test_4_reset_save_starts_afresh(self):
-        time.sleep(1.0)
-        self.assertGreater(self.counter_now(), 120)
-        out = self.tool("run", "--reset-save")
-        self.assertIn("the old save is saves/default/dev-scratch.reset now", out)
-        self.assertLess(self.counter_now(), 100, "the game started from no save")
-        ls = docker("exec", self.name, "ls", "/home/couch/couchmix/saves/default").stdout.split()
-        self.assertIn("dev-scratch.reset", ls)
-
-    def test_5_logs(self):
-        out = self.tool("logs", "--no-follow", "-n", "50")
-        self.assertRegex(out, r"== \d+-scratch\.log")
-        self.assertIn(f"scratch: color {self.COLORS[-1]}", out)
-        # Followed into the next run.
-        f = self.bg("logs", "-n", "0")
-        f.wait_for(r"== \d+-scratch\.log")
-        scratch.set_color(self.dir, "123456")
-        self.tool("run")
-        f.wait_for(r"scratch: color 123456")
-        self.assertEqual(len([line for line in f.lines if line.startswith("== ")]), 2, f.lines)
-        f.interrupt()
-        time.sleep(0.5)
-        ps = docker("exec", self.name, "ps", "-eo", "args").stdout
-        self.assertNotIn("couchmix/results/runs", ps, "the follower outlived ^C")
-
-    def test_6_stats(self):
-        time.sleep(1.0)
-        s = json.loads(self.tool("stats", "--once", "--json"))
-        self.assertEqual((s["state"], s["cart"]), ("running", "scratch.cmx"))
-        self.assertGreater(s["fps"], 20)
-        self.assertGreater(s["p99_ms"], s["p50_ms"] * 0.9)
-        self.assertEqual(s["memory"]["source"], "rss")  # the sim runs games without a scope
-        self.assertGreater(s["memory"]["current"], 10 << 20)
-        out = self.tool("stats", "--once")
-        self.assertRegex(out, r"^scratch\.cmx running: [\d.]+ fps, frame time p50 [\d.]+ ms, p99 [\d.]+ ms")
-        sys.stderr.write(f"\n  stats: {out.strip()} ")
-
-    def test_7_push(self):
-        before = len(self.events())
-        out = self.tool("push", os.path.join(REPO, "console", "carts", "out", "probe.cmx"))
-        self.assertIn("pushed probe.cmx", out)
-        # The launcher heard, and listed the carts again.
-        deadline = time.monotonic() + 5
-        while True:
-            cmds = [e.get("cmd") for e in self.events()[before:] if e.get("kind") == "cmd"]
-            if "carts_changed" in cmds and "list" in cmds[cmds.index("carts_changed"):]:
-                break
-            self.assertLess(time.monotonic(), deadline, cmds)
-            time.sleep(0.1)
-        self.assertEqual(self.sup("status")["cart"], "scratch.cmx", "push alone doesn't launch")
-        out = self.tool("push", os.path.join(REPO, "console", "carts", "out", "probe.cmx"), "--launch")
-        self.assertRegex(out, r"probe\.cmx launched: first frame")
-        self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
-
-    def test_7b_push_carts_the_console_refuses(self):
-        # A cart for a newer format is refused before it runs; one whose
-        # program needs a library the console doesn't have, as it starts
-        # (the loader says so). Either way push says why, and nothing is
-        # left running.
-        d = tempfile.mkdtemp(prefix="couchmix-dev-refused-")
-        self.addCleanup(shutil.rmtree, d, True)
-        scratch.make(d, "3050c0")
-        subprocess.run(scratch.build_command(IMAGE, "--needs-missing"), shell=True, cwd=d, check=True,
-                       capture_output=True, timeout=120)
-        newer = os.path.join(d, "newer.cmx")
-        tree = os.path.join(self.dir, "out", "scratch")
-        with zipfile.ZipFile(newer, "w") as z:
-            for rel in ("manifest.json", "bin/game"):
-                with open(os.path.join(tree, rel), "rb") as f:
-                    data = f.read()
-                if rel == "manifest.json":
-                    data = json.dumps(dict(json.loads(data), couchmix=2))
-                z.writestr(rel, data)
-        try:
-            for path, said in ((newer, r"was refused: format_unsupported \(made for cart format 2"),
-                               (os.path.join(d, "out", "missing"),
-                                r"(was refused|ended before its first frame): missing_library")):
-                r = self.run_tool(["push", path, "--launch"])
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertRegex(r.stderr, os.path.splitext(os.path.basename(path))[0] + r"\.cmx " + said)
-                self.assertEqual(self.sup("status")["state"], "idle")
-        finally:
-            docker("exec", self.name, "rm", "-f", "/home/couch/couchmix/carts/newer.cmx",
-                   "/home/couch/couchmix/carts/missing.cmx", check=False)
-            # test_8 expects the probe running
-            self.tool("push", os.path.join(REPO, "console", "carts", "out", "probe.cmx"), "--launch")
-
-    def test_8_check(self):
-        r = self.run_tool(["check"], timeout=300)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for name in ("malformed", "hang", "home_resume_coop"):
-            self.assertRegex(r.stdout, rf"\| {name} \| PASS \|")
-        self.assertIn("quitting probe.cmx first", r.stdout)
-        carts = docker("exec", self.name, "ls", "/home/couch/couchmix/carts").stdout.split()
-        self.assertEqual(carts, ["probe.cmx", "scratch.cmx"], "hang.cmx was taken away again")
-
-    def test_8b_check_puts_the_pause_mode_back(self):
-        self.assertEqual(self.sup("status")["pause_mode"], "coop")
-        r = self.run_tool(["check", "--only", "home_resume_sigstop"], timeout=300)
-        self.assertIn("home_resume_sigstop", r.stdout, r.stderr)
-        self.assertEqual(self.sup("status")["pause_mode"], "coop", "the bench left it sigstop")
-
-    def test_9_a_watch_outlives_down_and_up(self):
-        w = self.bg("run", "--watch")
-        w.wait_for(r"scratch\.cmx launched on the sim")
-        f = self.scratch_on_screen("123456")
-        time.sleep(1.0)
-        before = self.counter_now()
-        self.vnc.close()
-        self.assertIn("down (a game that was running saved first", self.tool("down"))
-        w.wait_for(r"lost (touch with the sim|the supervisor).*; still watching")
-        self.tool("up", "--no-open")
-        type(self).vnc = rfb.RFB(port=self.port)
-        m = w.mark()
-        scratch.set_color(self.dir, "3050c0")
-        w.wait_for(r"scratch\.cmx launched on the sim", m)
-        f = self.scratch_on_screen("3050c0")
-        self.assertGreaterEqual(scratch.counter(f), before, "down saved it, and up kept it")
-        self.assertEqual(w.interrupt(), 130)
-
-
-FAKEPI_IMAGE = os.environ.get("COUCHMIX_DEV_FAKEPI_IMAGE", "couchmix-dev-fakepi")
-
-
-@need_console
-class FakePi(ToolCase):
-    """--target console against a container that plays the console over ssh
-    (fakepi/Dockerfile): push --launch with the probe, run --watch, logs,
-    stats and check, all through ssh. The ssh client gets its own config,
-    key and known_hosts through COUCHMIX_DEV_SSH; ~/.ssh isn't touched."""
-    name = "couchmix-dev-tooltest-pi"
-
-    @classmethod
-    def setUpClass(cls):
-        cls.cleanup()
-        cls.tmp = tempfile.mkdtemp(prefix="couchmix-dev-fakepi-")
-        key = os.path.join(cls.tmp, "key")
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "couchmix-dev-test", "-f", key],
-                       check=True)
-        cls.ssh_port, cls.port = free_port(), free_port()
-        cfg = os.path.join(cls.tmp, "ssh_config")
-        with open(cfg, "w") as f:
-            f.write(f"Host fakepi\n  HostName 127.0.0.1\n  Port {cls.ssh_port}\n  User couch\n"
-                    f"  IdentityFile {key}\n  IdentitiesOnly yes\n  UserKnownHostsFile {cls.tmp}/known_hosts\n"
-                    "  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking no\n  LogLevel ERROR\n")
-        cls.env = dict(os.environ, COUCHMIX_DEV_SSH=f"-F {cfg}")
-        if not have_image(IMAGE):
-            cmdev.build_images(cmdev.Sim(image=IMAGE))
-        docker("build", "-q", "-t", FAKEPI_IMAGE, "--build-arg", f"BASE={IMAGE}",
-               os.path.join(REPO, "dev", "tests", "fakepi"), timeout=900)
-        with open(key + ".pub") as f:
-            pub = f.read().strip()
-        docker("run", "-d", "--rm", "--name", cls.name, *cmdev.JAIL_OPTS, "-p", f"127.0.0.1:{cls.ssh_port}:22",
-               "-p", f"127.0.0.1:{cls.port}:5900", "-e", f"FAKEPI_KEY={pub}",
-               "-v", f"{cls.name}-state:/home/couch/couchmix", FAKEPI_IMAGE)
-        deadline = time.monotonic() + 60
-        while subprocess.run(["ssh", "-F", cfg, "fakepi", "test -S /run/user/$(id -u)/couchmix.sock"],
-                             capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
-            assert time.monotonic() < deadline, docker("logs", cls.name, check=False).stdout
-            time.sleep(0.3)
-        cls.vnc = rfb.RFB(port=cls.port)
-        cls.dir = os.path.join(cls.tmp, "game")
-        scratch.make(cls.dir, "3050c0")
-        r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
-                          "--cart", "out/scratch", "--watch", "src/**/*", "--target", "console", "--console", "fakepi"])
-        assert r.returncode == 0, r.stderr
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.vnc.close()
-        cls.cleanup()
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    @classmethod
-    def cleanup(cls):
-        docker("rm", "-f", cls.name, check=False)
-        docker("volume", "rm", "-f", cls.name + "-state", check=False)
-
-    scratch_on_screen, counter_now = Sim.scratch_on_screen, Sim.counter_now
-
-    def test_1_up_and_down(self):
-        self.assertRegex(self.tool("up"), r"the console \(fakepi\) is up: idle")
-        r = self.run_tool(["down"])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("a hardware console isn't stopped from here", r.stderr)
-
-    def test_2_push_launch_the_probe(self):
-        probe = os.path.join(REPO, "console", "carts", "out", "probe.cmx")
-        out = self.tool("push", probe, "--launch")
-        self.assertIn(f"pushed probe.cmx ({os.path.getsize(probe)} bytes) to the console (fakepi)", out)
-        self.assertRegex(out, r"probe\.cmx launched: first frame")
-        self.assertIsNotNone(self.vnc.wait(is_probe, timeout=10))
-
-    def test_3_run_watch(self):
-        w = self.bg("run", "--watch")
-        w.wait_for(r"scratch\.cmx launched on the console \(fakepi\)")
-        w.wait_for(r"watching src/\*\*/\* \(1 files\)")
-        self.scratch_on_screen("3050c0")
-        time.sleep(1.0)
-        before = self.counter_now()
-        m = w.mark()
-        t0 = time.monotonic()
-        scratch.set_color(self.dir, "c05030")
-        f = self.scratch_on_screen("c05030")
-        seen = time.monotonic() - t0
-        built = float(w.wait_for(r"restarted on the console \(fakepi\): built in ([\d.]+) s", m).group(1))
-        self.assertGreaterEqual(scratch.counter(f), before, "the save didn't carry over")
-        self.assertLess(seen - built, 5.0)
-        sys.stderr.write(f"\n  over ssh, edit to screen: {seen:.2f} s (build {built:.2f}) ")
-        self.assertEqual(w.interrupt(), 130)
-
-    def test_4_logs(self):
-        out = self.tool("logs", "--no-follow", "-n", "20")
-        self.assertIn("scratch: color c05030", out)
-
-    def test_5_stats(self):
-        s = json.loads(self.tool("stats", "--once", "--json"))
-        self.assertEqual((s["state"], s["cart"]), ("running", "scratch.cmx"))
-        self.assertGreater(s["fps"], 20)
-        self.assertGreater(s["memory"]["current"], 10 << 20)
-
-    def test_6_check(self):
-        r = self.run_tool(["check"], timeout=300)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for name in ("malformed", "hang", "home_resume_coop"):
-            self.assertRegex(r.stdout, rf"\| {name} \| PASS \|")
-
-
-PI = os.environ.get("COUCHMIX_DEV_PI")
-
-
-@unittest.skipUnless(PI, "COUCHMIX_DEV_PI=user@host checks couchmix-dev against a Pi")
-class OnThePi(ToolCase):
-    """Milestone 008's task 4, against a real Pi with the console deployed
-    (console/pi/deploy.sh), from a Mac with Docker (the scratch project
-    builds in it). Nothing to see here, so the save's counter is read off
-    the Pi instead of the screen. From the repo root:
-
-      COUCHMIX_DEV_PI=couchmix@couchmix.local \\
-        python3 -m unittest discover -s dev/tests -p test_tool.py -k OnThePi -v
-
-    It plays the probe, then the scratch game, quits it, and takes its
-    cart and saves away again. COUCHMIX_DEV_SSH passes ssh options;
-    COUCHMIX_DEV_PI_NO_SCOPE=1 is for a Pi stand-in without systemd. With
-    the Pi claimed (console/pi/claim.sh), COUCHMIX_WHO is your name on it, or
-    check's bench waits for your claim to run out."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="couchmix-dev-pi-")
-        cls.dir = os.path.join(cls.tmp, "game")
-        scratch.make(cls.dir, "3050c0")
-        if not have_image(IMAGE):
-            cmdev.build_images(cmdev.Sim(image=IMAGE))
-        cls.env = dict(os.environ)
-        r = cls.run_tool(["init", "--name", "scratch", "--build", scratch.build_command(IMAGE),
-                          "--cart", "out/scratch", "--watch", "src/**/*", "--target", "console", "--console", PI])
-        assert r.returncode == 0, r.stderr
-
-    @classmethod
-    def tearDownClass(cls):
-        agent = cmdev.Agent(cmdev.Console(PI))
-        try:
-            st = agent.sup("status")
-            if st.get("state") != "idle":
-                cmdev.stop_game(agent)
-            saves = f"saves/{st.get('profile') or 'default'}"
-            for path in ("carts/scratch.cmx", f"{saves}/dev-scratch", f"{saves}/dev-scratch.reset"):
-                agent.op("rm", path=path)
-            agent.sup("carts_changed")
-        finally:
-            agent.close()
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    @staticmethod
-    def profile():
-        """The Pi's active profile, whose saves a dev cart's are."""
-        agent = cmdev.Agent(cmdev.Console(PI))
-        try:
-            return agent.sup("status").get("profile") or "default"
-        finally:
-            agent.close()
-
-    def counter(self):
-        """The scratch game's counter in its save on the Pi."""
-        r = subprocess.run(cmdev.Console(PI).ssh() + ["--", PI, f"cat couchmix/saves/{self.profile()}/dev-scratch/"
-                                                      + scratch.SAVE_FILE],
-                           capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
-        n = scratch.read_save(r.stdout)
-        self.assertIsNotNone(n, r.stderr)
-        return n
-
-    def test_1_push_launch_and_stats(self):
-        out = self.tool("push", os.path.join(REPO, "console", "carts", "out", "probe.cmx"), "--launch")
-        self.assertRegex(out, r"probe\.cmx (launched|restarted): first frame")
-        time.sleep(4.0)
-        s = json.loads(self.tool("stats", "--once", "--json"))
-        sys.stderr.write(f"\n  probe on the Pi: {s} ")
-        self.assertEqual((s["state"], s["cart"]), ("running", "probe.cmx"))
-        self.assertGreater(s["fps"], 20)
-        self.assertEqual(s["memory"]["source"], "rss" if os.environ.get("COUCHMIX_DEV_PI_NO_SCOPE") else "scope")
-
-    def test_2_run_watch_keeps_the_save(self):
-        w = self.bg("run", "--watch", "--reset-save")
-        w.wait_for(r"scratch\.cmx launched on the console")
-        w.wait_for(r"watching")
-        time.sleep(3.0)
-        m = w.mark()
-        scratch.set_color(self.dir, "c05030")
-        line = w.wait_for(r"restarted on the console .*: built in ([\d.]+) s, first frame ([\d.]+) s later, "
-                          r"([\d.]+) s after the change", m)
-        built, after = float(line.group(1)), float(line.group(3))
-        sys.stderr.write(f"\n  on the console, edit to first frame: {after:.2f} s (build {built:.2f}) ")
-        self.assertLess(after - built, 5.0)
-        written = self.counter()  # by the restart, as the old build quit
-        self.assertGreater(written, 60, "three seconds of frames")
-        time.sleep(3.0)
-        self.assertEqual(w.interrupt(), 130)
-        agent = cmdev.Agent(cmdev.Console(PI))
-        try:
-            cmdev.stop_game(agent)  # it saves
-        finally:
-            agent.close()
-        # Carried over: the new build counted on from where the old one
-        # stopped, not from zero.
-        self.assertGreater(self.counter(), written + 60)
-
-    def test_3_logs(self):
-        self.assertIn("scratch: color c05030", self.tool("logs", "--no-follow", "-n", "30"))
-
-    def test_4_check(self):
-        r = self.run_tool(["check"], timeout=300)
-        sys.stderr.write("\n" + r.stdout)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

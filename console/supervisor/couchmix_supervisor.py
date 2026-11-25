@@ -94,11 +94,6 @@ Commands (client -> supervisor):
                                        which makes a game's pads and says
                                        pads_ready
   {"cmd": "reset_failures", "cart": "x.cmx"} or {"game": id}
-  {"cmd": "set_pause_mode", "mode": "sigstop|coop"}  for the bench
-
-Library commands (milestone 003+; see library/store.py and LIBRARY_COMMANDS,
-including itch.io, GOG, Homebrew Hub, TIC-80 Surf, PortMaster BYOD, QR LAN
-Drop, Moonlight PC streaming, and RetroAchievements):
   {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the download
   {"cmd": "library"}                   every game: id, name, state, size,
                                        has_save, last_played, playtime_s,
@@ -116,11 +111,6 @@ Drop, Moonlight PC streaming, and RetroAchievements):
                                        (save_kept: any profile has one)
   {"cmd": "clear_save", "id": ...}     moves the active profile's save aside,
                                        never deletes it
-  {"cmd": "set_network", "id": ..., "allow": bool, "expected_policy_hash": ...}
-                                       saves the answer for these exact endpoints;
-                                       replies after durable storage, and after
-                                       disconnecting an active game for a denial
-  {"cmd": "storage"}                   free space, reserve, carts and saves
   {"cmd": "sync"}                      replies once every library write and
                                        every event logged before it are on
                                        disk (tests, tools)
@@ -182,11 +172,6 @@ Events (supervisor -> every client):
   {"event": "kill", "cart": ..., "reason": ..., "detail": ..., "sig": ...}
                                        a game was sent a signal to end it
   {"event": "scope_cleanup_failed", "cart": ..., "unit": ..., "detail": ...}
-  {"event": "moonlight_waking", "game_id": ..., "host_uuid": ..., "state": ...}
-                                       a Moonlight host's wake: waking,
-                                       online, cancelled or timeout
-  (plus integration events from library/store.py: moonlight_pair, lan_drop,
-   lan_drop_auth, itch_auth, gog_auth, ra_auth, achievement_unlocked)
 
 "cart" in game events is the dev cart's file name, or the game's id.
 terminated's reason is "cancelled" for a launch cancelled by quit.
@@ -205,11 +190,7 @@ stays that profile's (Game.profile) until it ends, restart included: its
 save, playtime, last played and play count are that profile's.
 A game's saves are a directory, <saves>/<profile>/<id>/ (a dev cart's
 dev-<name>/), bound into its jail as /save, so they live outside the
-library. Games are offline unless their current manifest has a matching
-committed network grant (or an explicit per-run grant for a dev cart).
-Approved games retain the private network namespace, with managed DNS,
-default-deny endpoint rules and a separate pasta transport. They use normal
-sockets; see docs/NETWORK.md for the IPv4 policy and its limitations.
+library. Games run in a private, offline network namespace.
 
 Durable saves (milestone 021): games don't fsync their saves (SDL leaves
 it to the game; Defold's sys.save renames a file it never synced), and the
@@ -344,58 +325,34 @@ a download must leave free (--download-reserve).
 """
 
 import argparse
-import copy
 import errno
-import ipaddress
 import json
 import math
 import os
 import re
 import selectors
-import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import curation, dev_install, gog, itch, moonlight, retroachievements, store, validate  # noqa: E402
+from library import dev_install, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
-from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  # noqa: E402
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
                     "uninstall", "remove",
-                    "clear_save", "set_network", "storage", "profiles", "add_profile", "edit_profile",
+                    "clear_save", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile",
-                    "itch_status", "itch_auth_start", "itch_auth_cancel", "itch_sign_out",
-                    "itch_picks", "itch_library", "itch_game_info", "itch_check_ownership",
-                    "itch_add", "itch_check_updates", "update_game",
-                    "catalog_list", "catalog_game_info", "catalog_add",
-                    "lan_drop_start", "lan_drop_stop", "lan_drop_status",
-                    "ra_status", "ra_sign_out", "ra_game_progress",
-                    "gog_status", "gog_auth_start", "gog_auth_cancel", "gog_sign_out",
-                    "gog_library", "gog_add",
-                    "moonlight_hosts", "moonlight_discover", "moonlight_pair_start",
-                    "moonlight_pair_cancel", "moonlight_unpair", "moonlight_apps",
-                    "moonlight_pin_app", "moonlight_unpin_app", "moonlight_quit_remote",
-                    "moonlight_settings_get", "moonlight_settings_set")
+                    "lan_drop_start", "lan_drop_stop", "lan_drop_status")
 
-# Library commands that perform network or disk-sync I/O off self.lock and answer asynchronously via reply().
-ASYNC_LIBRARY_COMMANDS = ("add", "download", "itch_auth_start", "itch_picks", "itch_library",
-                          "itch_game_info", "itch_check_ownership", "itch_add",
-                          "itch_check_updates", "update_game",
-                          "catalog_list", "catalog_game_info", "catalog_add",
-                          "ra_sign_out", "ra_game_progress",
-                          "gog_auth_start", "gog_sign_out", "gog_library", "gog_add",
-                          "moonlight_hosts", "moonlight_discover", "moonlight_pair_start",
-                          "moonlight_apps", "moonlight_pin_app", "moonlight_quit_remote")
+ASYNC_LIBRARY_COMMANDS = ("add", "download")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
@@ -422,7 +379,7 @@ HEARTBEAT_LINE_MAX = 4096  # longer is junk: skipped as it's read (heartbeat_lin
 
 # A dev cart's refusals that say what kind of program it is, kept as the
 # validator gives them; any other is "malformed", as the bench knows it.
-DEV_REASONS = ("format_unsupported", "runtime_unsupported", "bad_elf", "static_binary", "no_present",
+DEV_REASONS = ("format_unsupported", "runtime_unsupported",
                "save_too_large")
 
 # Lines in a run's log that say why a game never started: the dynamic
@@ -430,37 +387,6 @@ DEV_REASONS = ("format_unsupported", "runtime_unsupported", "bad_elf", "static_b
 MISSING_LIBRARY = re.compile(r"error while loading shared libraries: ([^:\n]+)")
 JAIL_FAILED = re.compile(r"^bwrap: (.*)$", re.M)
 DRM_CONNECTOR = re.compile(r"^card\d+-(.+)$")
-
-_INTERNAL_RUNTIME_SOURCE_KIND = {
-    "couchmix-moonlight": "moonlight",
-    "couchmix-portmaster": "portmaster",
-}
-RA_ELIGIBLE_ADAPTERS = frozenset((
-    "libretro-gb", "libretro-gbc", "libretro-gba",
-    "libretro-nes", "libretro-snes", "libretro-genesis",
-    "libretro-ps1", "libretro-n64", "libretro-dreamcast",
-    "libretro-arcade",
-))
-RA_RAM_MAX_BYTES = 16 * 1024 * 1024
-
-
-def internal_runtime_allowed(man, rec=None):
-    """Return True iff man.runtime is permitted for library record rec.
-    Console-only internal runtimes (Moonlight, PortMaster) require
-    a matching console-owned source.kind and are never allowed for dev carts or
-    untrusted URL/LAN Drop cartridges."""
-    rt = getattr(man, "runtime", None)
-    internal = getattr(cartmanifest, "INTERNAL_RUNTIMES", frozenset(_INTERNAL_RUNTIME_SOURCE_KIND))
-    if rt not in internal:
-        return True
-    if not isinstance(rec, dict):
-        return False
-    src = rec.get("source")
-    if not isinstance(src, dict):
-        return False
-    expected = _INTERNAL_RUNTIME_SOURCE_KIND.get(rt)
-    return expected is not None and src.get("kind") == expected
-
 
 def has_connected_display(drm_root="/sys/class/drm"):
     """Whether at least one real DRM connector in drm_root is connected, or True
@@ -571,7 +497,7 @@ def catches_sigterm(pid):
 
 
 MEMORY_MAX_MIN = 512 << 20
-MEMORY_MAX_CEILING = 3584 << 20  # 3.5 GiB: the couchmix-1 game ceiling on 8 GB+ consoles
+MEMORY_MAX_CEILING = 3584 << 20  # 3.5 GiB: the game memory ceiling on 8 GB+ consoles
 MEMORY_RESERVE = 768 << 20       # OS, labwc, launcher, PipeWire and GPU driver headroom
 VRAM_BUDGET_CEILING = 1536 << 20  # 1.5 GiB: advertised Vulkan heap budget ceiling
 
@@ -812,8 +738,7 @@ class JsonLog:
 class EventLog(JsonLog):
     def write(self, kind, /, **fields):
         # Positional-only: a client's command can carry a field named "kind".
-        safe = moonlight.redact(fields)
-        rec = {"t": time.monotonic(), **safe, "kind": kind}
+        rec = {"t": time.monotonic(), **fields, "kind": kind}
         self.write_line(json.dumps(rec) + "\n")
         return rec
 
@@ -916,24 +841,6 @@ class Game:
         # game_pid, found from bwrap's info fd, and jail_pid is the jail's
         # first process (bwrap's reaper), whose death takes all of it.
         self.jail = None
-        self.network = None
-        self.network_endpoints = []
-        self.network_mode = None
-        self.lan_stream_host = None
-        self.lan_stream_https_port = moonlight.DEFAULT_HTTPS_PORT
-        self.lan_stream_http_port = moonlight.DEFAULT_HTTP_PORT
-        self.moonlight_launch_path = None
-        self.moonlight_creds_dir = None
-        self.moonlight_creds_temp = False
-        self.moonlight_host = None
-        self.moonlight_live_app = None
-        self.ra_ram_dir = None
-        self.ra_ram_temp = False
-        self.ra_thread = None
-        self.native_scale = None
-        self.network_lock = threading.Lock()
-        self.network_cancel = threading.Event()
-        self.network_starting = False
         self.ctl_w = None  # the control pipe's write end: S, R, Q to the shim
         self.pid_start_ticks = None
         self.game_pid = None
@@ -1212,7 +1119,7 @@ class Supervisor:
         return path
 
     @staticmethod
-    def _read_manifest_nofollow(tree, *, allow_internal_runtime=False):
+    def _read_manifest_nofollow(tree):
         flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         tfd = os.open(tree, flags | getattr(os, "O_DIRECTORY", 0))
         try:
@@ -1227,82 +1134,7 @@ class Supervisor:
         finally:
             os.close(mfd)
         obj = cartmanifest.loads(raw)
-        return cartmanifest.Manifest(obj, allow_internal_runtime=allow_internal_runtime)
-
-    @staticmethod
-    def _read_stream_payload_nofollow(tree):
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        dir_flags = flags | getattr(os, "O_DIRECTORY", 0)
-        tfd = os.open(tree, dir_flags)
-        try:
-            pfd = os.open("payload", dir_flags, dir_fd=tfd)
-        finally:
-            os.close(tfd)
-        try:
-            sfd = os.open("stream.json", flags, dir_fd=pfd)
-        finally:
-            os.close(pfd)
-        try:
-            st = os.fstat(sfd)
-            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 16 * 1024:
-                raise cartmanifest.Refused("bad_exec", "stream.json is missing or invalid")
-            raw = os.pread(sfd, 16 * 1024 + 1, 0)
-        finally:
-            os.close(sfd)
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            raise cartmanifest.Refused("bad_exec", "stream.json isn't valid JSON") from None
-        if not isinstance(data, dict):
-            raise cartmanifest.Refused("bad_exec", "stream.json must be a JSON object")
-        return data
-
-    @staticmethod
-    def _check_dev_tree_libs(tree, exe):
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        dir_flags = flags | getattr(os, "O_DIRECTORY", 0)
-        tfd = os.open(tree, dir_flags)
-        try:
-            try:
-                lst = os.stat("lib", dir_fd=tfd, follow_symlinks=False)
-            except FileNotFoundError:
-                return
-            if stat.S_ISLNK(lst.st_mode):
-                raise cartmanifest.Refused("bad_tree", "lib is a symlink")
-            if not stat.S_ISDIR(lst.st_mode):
-                return
-            lib_fd = os.open("lib", dir_flags, dir_fd=tfd)
-        finally:
-            os.close(tfd)
-
-        def walk_dir(dfd, prefix):
-            try:
-                names = sorted(os.listdir(dfd))
-                for name in names:
-                    rel = f"{prefix}/{name}"
-                    st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                    if stat.S_ISLNK(st.st_mode):
-                        raise cartmanifest.Refused("bad_tree", f"the library {rel} is a symlink")
-                    if stat.S_ISDIR(st.st_mode):
-                        sub_fd = os.open(name, dir_flags, dir_fd=dfd)
-                        walk_dir(sub_fd, rel)
-                    elif stat.S_ISREG(st.st_mode) and rel != exe and cartmanifest.is_bundled_lib(rel):
-                        lfd = os.open(name, flags, dir_fd=dfd)
-                        try:
-                            fst = os.fstat(lfd)
-                            if not stat.S_ISREG(fst.st_mode):
-                                raise cartmanifest.Refused("bad_tree", f"the library {rel} isn't a regular file")
-                            cartmanifest.check_shared_lib(
-                                lambda off, n, _fd=lfd: os.pread(_fd, n, off),
-                                fst.st_size,
-                                f"the library {rel}",
-                            )
-                        finally:
-                            os.close(lfd)
-            finally:
-                os.close(dfd)
-
-        walk_dir(lib_fd, "lib")
+        return cartmanifest.Manifest(obj)
 
     def check_dev_cart(self, cart, path=None):
         """A dev cart: a .cmx in --carts, installed below --dev-trees
@@ -1320,8 +1152,6 @@ class Supervisor:
             try:
                 man = self._read_manifest_nofollow(path)
                 cartjail.check_program(path, man)
-                if not getattr(man, "is_builtin_runtime", False):
-                    self._check_dev_tree_libs(path, man.exec[0])
             except cartmanifest.Refused as e:
                 return info, None, (e.reason, e.detail)
             except OSError as e:
@@ -1701,12 +1531,6 @@ class Supervisor:
         if rec["state"] == "unplayable":
             u = rec.get("unplayable") or {}
             return rec, None, ("unplayable", u.get("detail") or u.get("reason") or "this game can't run here")
-        if rec["state"] == "needs_data":
-            missing = rec.get("byod_missing") or []
-            detail = rec.get("byod_instructions") or (
-                f"Missing required game files: {', '.join(missing)}" if missing else "Required game data files are missing"
-            )
-            return rec, None, ("needs_data", detail)
         if rec["state"] != "installed":
             return None, None, f"not installed (state {rec['state']})"
         problem = self.library.check_installed(gid)
@@ -1729,503 +1553,22 @@ class Supervisor:
         self.broadcast(ev)
         return {"ok": False, "reason": reason, "detail": detail}
 
-    @staticmethod
-    def _detect_link_type_sysfs():
-        """Best-effort default-route interface type ('wifi' vs 'ethernet') from /proc + /sys."""
-        try:
-            with open("/proc/net/route", "r", encoding="ascii", errors="replace") as f:
-                lines = f.read().splitlines()
-            for line in lines[1:]:
-                parts = line.split()
-                if len(parts) >= 4 and parts[1] == "00000000":
-                    iface = parts[0]
-                    if iface and iface != "lo":
-                        if os.path.isdir(f"/sys/class/net/{iface}/wireless"):
-                            return "wifi"
-                        return "ethernet"
-        except OSError:
-            pass
-        return None
-
-    def _query_couchmix_system(self, timeout=0.5):
-        """Query couchmix-system over its local Unix socket with a short timeout.
-        Returns a status dict or None when unavailable."""
-        sock_path = getattr(self.args, "system_socket", None)
-        if not sock_path:
-            rt = getattr(self.args, "runtime_dir", None) or default_runtime_dir()
-            sock_path = os.path.join(rt, "couchmix-system.sock")
-        if not sock_path or not os.path.exists(sock_path):
-            return None
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            s.settimeout(float(timeout))
-            s.connect(sock_path)
-            try:
-                s.sendall(b'{"cmd":"status"}\n')
-            except OSError:
-                pass
-            buf = b""
-            deadline = time.monotonic() + float(timeout)
-            while True:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    break
-                s.settimeout(rem)
-                chunk = s.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    try:
-                        msg = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(msg, dict) and (
-                        "display" in msg or "network" in msg or msg.get("reply_to") == "status"
-                    ):
-                        return msg
-                if len(buf) > 512 * 1024:
-                    break
-        except OSError:
-            return None
-        finally:
-            try:
-                s.close()
-            except OSError:
-                pass
-        return None
-
-    def moonlight_env(self):
-        """Return active TV mode, network link type, board, and HW decode status
-        for adaptive Auto stream settings (querying couchmix-system safely)."""
-        tv_mode = "1080p"
-        link_type = None
-        data = self._query_couchmix_system(timeout=0.5)
-        if isinstance(data, dict):
-            disp = data.get("display")
-            if isinstance(disp, dict):
-                outputs = disp.get("outputs")
-                if isinstance(outputs, list) and outputs:
-                    chosen = next(
-                        (o for o in outputs if isinstance(o, dict) and o.get("enabled", True)),
-                        outputs[0] if isinstance(outputs[0], dict) else None,
-                    )
-                    mode = chosen.get("mode") if isinstance(chosen, dict) else None
-                    if isinstance(mode, dict):
-                        try:
-                            w = int(mode.get("width") or 0)
-                            h = int(mode.get("height") or 0)
-                            if w >= 3840 or h >= 2160:
-                                tv_mode = "4k"
-                        except (TypeError, ValueError):
-                            pass
-
-            net = data.get("network")
-            if isinstance(net, dict):
-                eth = net.get("ethernet")
-                wifi = net.get("wifi")
-                if isinstance(eth, dict) and eth.get("connected") is True:
-                    link_type = "ethernet"
-                elif isinstance(wifi, dict) and wifi.get("connected") is True:
-                    link_type = "wifi"
-
-        if link_type is None:
-            link_type = self._detect_link_type_sysfs() or "ethernet"
-
-        board = moonlight.detect_board()
-        hw_decode = True if board in ("pi5", "rock5c") else moonlight.detect_hw_decode(board)
-        return {
-            "tv_mode": tv_mode,
-            "link_type": link_type,
-            "board": board,
-            "hw_decode": hw_decode,
-        }
-
-    @staticmethod
-    def _validate_extra_args(extra_args):
-        if not isinstance(extra_args, (list, tuple)):
-            return None, "args must be a list of strings"
-        if len(extra_args) > cartmanifest.MAX_ARGS:
-            return None, f"args has more than {cartmanifest.MAX_ARGS} items"
-        cleaned = []
-        for a in extra_args:
-            if not isinstance(a, str) or "\0" in a:
-                return None, f"args has an item that isn't a valid string"
-            try:
-                encoded = a.encode("utf-8")
-            except UnicodeEncodeError:
-                return None, "args contains characters that aren't valid UTF-8"
-            if len(encoded) > cartmanifest.MAX_ARG_LEN:
-                return None, f"args has an item over {cartmanifest.MAX_ARG_LEN} bytes"
-            if a == "--script-budget-profile" or a.startswith("--script-budget-profile="):
-                return None, "args may not select a developer script budget profile"
-            cleaned.append(a)
-        return cleaned, None
-
-    def _resolve_moonlight_ipv4(self, address):
-        try:
-            return str(ipaddress.IPv4Address(address))
-        except ValueError:
-            pass
-        try:
-            infos = socket.getaddrinfo(address, None, socket.AF_INET, socket.SOCK_STREAM)
-            if infos:
-                return str(ipaddress.IPv4Address(infos[0][4][0]))
-        except OSError:
-            pass
-        return None
-
-    def _resolve_live_moonlight_app(self, host, app_id):
-        """Best-effort fetch /applist over pinned mTLS to get the authoritative
-        live app_name and HDR flag for the validated app_id."""
-        try:
-            apps = self.library.moonlight_client.app_list(host, force=True, timeout=3.0)
-            match = next((a for a in apps if a.get("app_id") == int(app_id)), None)
-            if match:
-                return str(match.get("name") or ""), bool(match.get("is_hdr_supported"))
-        except moonlight.MoonlightError:
-            pass
-        return None, False
-
-    def _write_moonlight_launch_descriptor(self, host, resolved_ip, rec, effective, *, app_name=None):
-        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        resolved_app_name = (
-            str(app_name)
-            if isinstance(app_name, str) and app_name
-            else str(src.get("app_name") or rec.get("name") or f"App {src['app_id']}")
-        )
-        desc = {
-            "host": resolved_ip,
-            "host_uuid": str(src["host_uuid"]),
-            "https_port": int(host.get("port") or moonlight.DEFAULT_HTTPS_PORT),
-            "http_port": int(host.get("http_port") or moonlight.DEFAULT_HTTP_PORT),
-            "app_id": int(src["app_id"]),
-            "app_name": resolved_app_name,
-            "resolution": effective["resolution"],
-            "width": int(effective["width"]),
-            "height": int(effective["height"]),
-            "fps": int(effective["fps"]),
-            "bitrate_kbps": int(effective["bitrate_kbps"]),
-            "codec": effective["codec"],
-            "audio_config": effective["audio_config"],
-            "decoder": effective["decoder"],
-            "stats_overlay": bool(effective["stats_overlay"]),
-            "creds_dir": "/run/couchmix/moonlight-creds",
-        }
-        os.makedirs(self.args.runtime_dir, exist_ok=True)
-        path = os.path.join(self.args.runtime_dir, f"couchmix-stream-{os.getpid()}-{self.launch_seq}.json")
-        data = (json.dumps(desc, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-        except BaseException:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-            raise
-        os.chmod(path, 0o600)
-        return path
-
-    def _write_moonlight_creds_dir(self, host, resolved_ip, rec, *, app_name=None, is_hdr=False):
-        """Create a per-launch 0700 directory containing ONLY Moonlight.conf (0600)
-        for the single target host (never mounting hosts.json, settings.json, or
-        other paired PCs into the jail)."""
-        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        aid = int(src["app_id"])
-        resolved_app_name = (
-            str(app_name)
-            if isinstance(app_name, str) and app_name
-            else str(src.get("app_name") or rec.get("name") or f"App {aid}")
-        )
-        http_port = int(host.get("http_port") or moonlight.DEFAULT_HTTP_PORT)
-        conf_text = moonlight.render_moonlight_conf(
-            self.library.moonlight_store,
-            host,
-            resolved_ip=resolved_ip,
-            http_port=http_port,
-            app_id=aid,
-            app_name=resolved_app_name,
-            is_hdr=bool(is_hdr),
-        )
-        os.makedirs(self.args.runtime_dir, exist_ok=True)
-        creds_dir = tempfile.mkdtemp(
-            prefix=f"couchmix-stream-creds-{os.getpid()}-{self.launch_seq}-",
-            dir=self.args.runtime_dir,
-        )
-        try:
-            os.chmod(creds_dir, 0o700)
-            conf_path = os.path.join(creds_dir, "Moonlight.conf")
-            fd = os.open(conf_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(conf_text.encode("utf-8"))
-            os.chmod(conf_path, 0o600)
-        except BaseException:
-            shutil.rmtree(creds_dir, ignore_errors=True)
-            raise
-        return creds_dir
-
-    def _make_ra_ram_dir(self):
-        """Create a per-launch 0700 directory mounted at /run/couchmix-ra for
-        RetroAchievements RAM snapshots."""
-        os.makedirs(self.args.runtime_dir, exist_ok=True)
-        ra_dir = tempfile.mkdtemp(
-            prefix=f"couchmix-ra-{os.getpid()}-{self.launch_seq}-",
-            dir=self.args.runtime_dir,
-        )
-        os.chmod(ra_dir, 0o700)
-        return ra_dir
-
-    @staticmethod
-    def _cleanup_moonlight_launch(game):
-        path = getattr(game, "moonlight_launch_path", None)
-        if path:
-            game.moonlight_launch_path = None
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-        creds_dir = getattr(game, "moonlight_creds_dir", None)
-        if creds_dir and getattr(game, "moonlight_creds_temp", False):
-            game.moonlight_creds_dir = None
-            game.moonlight_creds_temp = False
-            shutil.rmtree(creds_dir, ignore_errors=True)
-        ra_dir = getattr(game, "ra_ram_dir", None)
-        if ra_dir and getattr(game, "ra_ram_temp", False):
-            game.ra_ram_dir = None
-            game.ra_ram_temp = False
-            shutil.rmtree(ra_dir, ignore_errors=True)
-
-    def _ensure_moonlight_host_online(self, gid, host, effective, cancel_event):
-        """Probe paired host, attempt DHCP mDNS re-discovery, and run Wake-on-LAN
-        polling if asleep. Returns (updated_host, None) or (None, (reason, detail))."""
-        client = self.library.moonlight_client
-        uid = host["uuid"]
-        host_name = host.get("name") or uid
-        if cancel_event.is_set():
-            return None, ("cancelled", "cancelled while starting")
-
-        # 1. Direct probe on cached IP (must match paired host uniqueid).
-        info = client.probe_server_info(host["address"], host["http_port"], expected_uuid=uid)
-        if info is not None:
-            return host, None
-
-        # 2. DHCP mDNS re-discovery with pinned TLS cert verification.
-        try:
-            updated = client.rediscover_host_ip(uid)
-        except moonlight.MoonlightError as e:
-            if e.code == "cert_mismatch":
-                return None, ("cert_mismatch", e.detail)
-            updated = None
-        if updated is not None:
-            return updated, None
-
-        if cancel_event.is_set():
-            return None, ("cancelled", "cancelled while starting")
-
-        # 3. Wake-on-LAN if enabled and MAC address is available.
-        mac = host.get("mac") or ""
-        if not (effective.get("wol_enabled") and mac):
-            return None, ("host_unreachable", f"{host_name} is offline or unreachable.")
-
-        timeout_s = float(getattr(self.args, "moonlight_wol_timeout", moonlight.WOL_TIMEOUT_S))
-        try:
-            moonlight.send_wol(mac, address=host.get("address"))
-        except moonlight.MoonlightError as e:
-            return None, ("host_unreachable", e.detail)
-
-        t0 = time.monotonic()
-        last_rediscover = t0
-        self.events.write("moonlight_waking", game_id=gid, host_uuid=uid, state="waking",
-                          elapsed_s=0.0, timeout_s=timeout_s)
-        self.broadcast({
-            "event": "moonlight_waking",
-            "game_id": gid,
-            "host_uuid": uid,
-            "host_name": host_name,
-            "state": "waking",
-            "elapsed_s": 0.0,
-            "timeout_s": timeout_s,
-        })
-        while True:
-            if cancel_event.is_set() or self.library.closing:
-                elapsed = round(time.monotonic() - t0, 1)
-                self.broadcast({
-                    "event": "moonlight_waking",
-                    "game_id": gid,
-                    "host_uuid": uid,
-                    "host_name": host_name,
-                    "state": "cancelled",
-                    "elapsed_s": elapsed,
-                    "timeout_s": timeout_s,
-                })
-                return None, ("cancelled", "cancelled while waking PC")
-
-            info = client.probe_server_info(host["address"], host["http_port"], timeout=1.5, expected_uuid=uid)
-            if info is not None:
-                elapsed = round(time.monotonic() - t0, 1)
-                self.events.write("moonlight_waking", game_id=gid, host_uuid=uid, state="online",
-                                  elapsed_s=elapsed, timeout_s=timeout_s)
-                self.broadcast({
-                    "event": "moonlight_waking",
-                    "game_id": gid,
-                    "host_uuid": uid,
-                    "host_name": host_name,
-                    "state": "online",
-                    "elapsed_s": elapsed,
-                    "timeout_s": timeout_s,
-                })
-                return host, None
-
-            now = time.monotonic()
-            if now - last_rediscover >= 5.0:
-                last_rediscover = now
-                try:
-                    updated = client.rediscover_host_ip(uid, timeout=1.5)
-                except moonlight.MoonlightError as e:
-                    if e.code == "cert_mismatch":
-                        return None, ("cert_mismatch", e.detail)
-                    updated = None
-                if updated is not None:
-                    elapsed = round(time.monotonic() - t0, 1)
-                    self.broadcast({
-                        "event": "moonlight_waking",
-                        "game_id": gid,
-                        "host_uuid": uid,
-                        "host_name": host_name,
-                        "state": "online",
-                        "elapsed_s": elapsed,
-                        "timeout_s": timeout_s,
-                    })
-                    return updated, None
-
-            elapsed = now - t0
-            if elapsed >= timeout_s:
-                self.events.write("moonlight_waking", game_id=gid, host_uuid=uid, state="timeout",
-                                  elapsed_s=round(elapsed, 1), timeout_s=timeout_s)
-                self.broadcast({
-                    "event": "moonlight_waking",
-                    "game_id": gid,
-                    "host_uuid": uid,
-                    "host_name": host_name,
-                    "state": "timeout",
-                    "elapsed_s": round(elapsed, 1),
-                    "timeout_s": timeout_s,
-                })
-                return None, ("host_unreachable", f"{host_name} did not wake within {int(timeout_s)}s.")
-
-            self.broadcast({
-                "event": "moonlight_waking",
-                "game_id": gid,
-                "host_uuid": uid,
-                "host_name": host_name,
-                "state": "waking",
-                "elapsed_s": round(elapsed, 1),
-                "timeout_s": timeout_s,
-            })
-            cancel_event.wait(min(0.5, max(0.05, timeout_s - (time.monotonic() - t0))))
-
-    def prepare_moonlight_launch(self, game, rec, host, effective, relaunch):
-        """Verify reachability / Wake-on-LAN and fetch live /applist off the
-        supervisor lock, then proceed to launch."""
-        try:
-            resolved_host, problem = self._ensure_moonlight_host_online(
-                game.game_id, host, effective, game.prepare_cancel
-            )
-            live_app = (None, False)
-            if not problem and resolved_host is not None and not game.prepare_cancel.is_set():
-                src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-                if src.get("app_id") is not None:
-                    live_app = self._resolve_live_moonlight_app(resolved_host, int(src["app_id"]))
-            with self.lock:
-                if (self.game is not game or game.kill_reason or game.prepare_cancel.is_set()
-                        or self.library.closing):
-                    return
-                if problem:
-                    reason, detail = problem
-                    if reason == "cancelled":
-                        self.reply_preparation(game, {"ok": True, "pid": None, "unit": None, "ended": "cancelled"})
-                        game.kill_reason, game.kill_detail = "cancelled", detail
-                        self.game_ended(game, None)
-                    else:
-                        reconnectable = reason == "host_unreachable"
-                        r = self.reject(
-                            game.cart,
-                            game.game_id,
-                            reason,
-                            detail,
-                            stream_disconnect_reason=reason,
-                            reconnectable=reconnectable,
-                            host_name=host.get("name") or "",
-                        )
-                        self.reply_preparation(game, r)
-                        if self.game is game:
-                            self.game = None
-                        if self.state != "idle":
-                            self.back_to_idle()
-                    return
-                game.moonlight_host = resolved_host
-                game.moonlight_live_app = live_app
-                r = self.launch(**game.spec, relaunch=relaunch, preparing=game, conn=game.prepare_conn)
-                if r is None:
-                    game.prepare_conn = None
-                else:
-                    self.reply_preparation(game, r)
-                if r is not None and not r.get("ok"):
-                    if not r.get("reason"):
-                        self.reject(game.cart, game.game_id, r.get("error", "internal_error"),
-                                    r.get("detail") or r.get("error", "launch failed"))
-                    if self.game is game:
-                        self.game = None
-                    if self.state != "idle":
-                        self.back_to_idle()
-        except Exception as e:  # noqa: BLE001
-            with self.lock:
-                if self.game is game and not game.kill_reason:
-                    self.events.write("moonlight_prepare_failed", game=game.game_id, error=moonlight.redact(repr(e)))
-                    r = self.reject(
-                        game.cart,
-                        game.game_id,
-                        "host_unreachable",
-                        moonlight.redact(str(e)),
-                        stream_disconnect_reason="host_unreachable",
-                        reconnectable=True,
-                        host_name=host.get("name") or "",
-                    )
-                    self.reply_preparation(game, r)
-                    if self.game is game:
-                        self.game = None
-                    if self.state != "idle":
-                        self.back_to_idle()
-
     def launch(self, cart=None, extra_args=(), game=None, profile=None, conn=None, relaunch=False,
-               network_grant=None, preparing=None, async_prepare=False):
+               preparing=None, async_prepare=False):
         """profile: the active one's, but for a restart's relaunch, which is
-        the game's. extra_args go on the game's command line. A launch that
+        the game's. A launch that
         waits for its pads (pads_wait) says launching and returns None: conn,
         the client that asked, is answered once bwrap has started
         (start_when_ready)."""
         with self.lock:
             if self.game and self.game is not preparing:
                 return {"ok": False, "error": "a game is already running"}
-            extra_args, arg_err = self._validate_extra_args(extra_args)
-            if arg_err is not None:
-                return {"ok": False, "error": "bad_args", "detail": arg_err}
+            if extra_args not in ((), []):
+                return {"ok": False, "error": "bad_args", "detail": "Godot games do not accept extra arguments"}
             profile = profile or self.library.active
             if not self.library.profile(profile):
                 return {"ok": False, "error": f"no such profile: {profile}"}
-            is_moonlight = False
-            is_portmaster = False
-            moonlight_host = None
-            moonlight_effective = None
-            ra_ram_dir = None
-            rec = None
-            src = {}
             if game:
-                if game in self.library.network_pending:
-                    return {"ok": False, "error": "network_pending", "detail": "the network choice is still being saved"}
                 dl = getattr(self.library, "dl", None)
                 if dl and dl.gid == game:
                     return {"ok": False, "error": "downloading", "detail": "wait for the download or update to finish"}
@@ -2233,13 +1576,7 @@ class Supervisor:
                 if rec is None:
                     return {"ok": False, "error": problem}
                 key, gid, tree = game, game, self.library.cart(game)
-                src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-                src_kind = src.get("kind")
-                is_moonlight = src_kind == "moonlight"
-                is_portmaster = src_kind == "portmaster"
-                save_dir = None if (
-                    is_moonlight or rec.get("no_local_saves")
-                ) else self.game_save_dir(game, profile)
+                save_dir = self.game_save_dir(game, profile)
                 cache_dir = self.library.cache_dir(game)
                 label = game
                 problem = problem or self.precheck_limits(key, info)
@@ -2259,7 +1596,7 @@ class Supervisor:
                         if preparing is not None:
                             return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
                         spec = {"cart": cart, "extra_args": list(extra_args), "game": None,
-                                "profile": profile, "network_grant": copy.deepcopy(network_grant)}
+                                "profile": profile}
                         g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir, spec)
                         g.preparing = True
                         g.prepare_deadline = time.monotonic() + DEV_PREPARE_SECONDS
@@ -2276,169 +1613,24 @@ class Supervisor:
                 problem = problem or self.precheck_limits(key, info)
             man = None
             if not problem:
-                if is_moonlight:
-                    host_uuid = str((rec.get("source") or {}).get("host_uuid") or "").strip().lower()
-                    # Always re-verify active pairing in HostStore, even on the post-WoL
-                    # preparing pass so unpairing during WoL cannot launch a stream.
-                    stored_host = self.library.moonlight_store.get_host(host_uuid)
-                    if not stored_host:
-                        moonlight_host = None
-                        problem = ("host_not_paired", "This PC is no longer paired with Couchmix.")
-                    elif preparing is not None and getattr(preparing, "moonlight_host", None):
-                        moonlight_host = dict(stored_host)
-                        prep_host = preparing.moonlight_host
-                        if prep_host.get("address"):
-                            moonlight_host["address"] = prep_host["address"]
-                        if prep_host.get("port"):
-                            moonlight_host["port"] = prep_host["port"]
-                        if prep_host.get("http_port"):
-                            moonlight_host["http_port"] = prep_host["http_port"]
-                    else:
-                        moonlight_host = stored_host
-                if not problem:
-                    allow_internal = bool(is_moonlight or is_portmaster)
-                    try:
-                        man = self._read_manifest_nofollow(tree, allow_internal_runtime=allow_internal)
-                        if not internal_runtime_allowed(man, rec):
-                            problem = (
-                                "runtime_unsupported",
-                                f"{man.runtime} requires a matching console-managed source",
-                            )
-                        elif is_moonlight:
-                            payload_data = self._read_stream_payload_nofollow(tree)
-                            if (str(payload_data.get("host_uuid") or "").strip().lower() != moonlight_host["uuid"]
-                                    or payload_data.get("app_id") != src.get("app_id")):
-                                problem = ("cart_changed", "stream.json does not match the pinned Moonlight app")
-                    except cartmanifest.Refused as e:
-                        problem = (e.reason, e.detail)
-                    except OSError as e:
-                        problem = ("not_installed", f"the cart's files are gone: {e.strerror}")
+                try:
+                    man = self._read_manifest_nofollow(tree)
+                except cartmanifest.Refused as e:
+                    problem = (e.reason, e.detail)
+                except OSError as e:
+                    problem = ("not_installed", f"the cart files are gone: {e.strerror}")
             self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
             if problem:
                 return self.reject(key, gid, *problem)
-            if len(man.exec) + len(extra_args) > cartmanifest.MAX_ARGS:
-                return {"ok": False, "error": "bad_args",
-                        "detail": f"command line exceeds {cartmanifest.MAX_ARGS} items"}
-            if extra_args:
-                if getattr(man, "is_builtin_runtime", False):
-                    return {"ok": False, "error": "bad_args",
-                            "detail": "built-in runtime games do not accept extra arguments"}
-                man.exec = man.exec + list(extra_args)
-
-            if is_moonlight:
-                global_settings = self.library.moonlight_store.load_settings()
-                moonlight_effective = moonlight.resolve_stream_settings(
-                    global_settings,
-                    game_override=rec.get("stream_preset"),
-                    host_codecs=moonlight_host.get("codecs"),
-                    **self.library._moonlight_env_params(),
-                )
-                if preparing is None:
-                    # Always prepare Moonlight reachability / mDNS / WoL asynchronously
-                    # off self.lock so neither normal launches nor relaunch() can block
-                    # the supervisor loop or systemd watchdog.
-                    wol_timeout = float(getattr(self.args, "moonlight_wol_timeout", moonlight.WOL_TIMEOUT_S))
-                    spec = {"cart": cart, "extra_args": list(extra_args), "game": game,
-                            "profile": profile, "network_grant": network_grant}
-                    g = self.game = self.new_game(key, gid, profile, label, None, cache_dir, spec, man, tree)
-                    g.preparing = True
-                    g.prepare_deadline = time.monotonic() + wol_timeout + 15.0
-                    g.prepare_conn = None if async_prepare else conn
-                    g.moonlight_host = moonlight_host
-                    self.set_state("launching")
-                    g.prepare_thread = threading.Thread(
-                        target=self.prepare_moonlight_launch,
-                        args=(g, rec, moonlight_host, moonlight_effective, relaunch),
-                        daemon=True,
-                    )
-                    g.prepare_thread.start()
-                    if not async_prepare and conn is not None:
-                        return None
-                    return {"ok": True, "pid": None, "unit": None, "preparing": True,
-                            "prepare_within_s": wol_timeout + 15.0}
-
-                resolved_ip = self._resolve_moonlight_ipv4(moonlight_host["address"])
-                if not resolved_ip:
-                    return self.reject(
-                        key, gid, "host_unreachable",
-                        f"Couldn't resolve IPv4 address for {moonlight_host.get('name') or moonlight_host['address']}.",
-                        stream_disconnect_reason="host_unreachable",
-                        reconnectable=True,
-                        host_name=moonlight_host.get("name") or "",
-                    )
-                try:
-                    moonlight.validate_host_address(
-                        resolved_ip,
-                        allow_loopback=bool(getattr(self.args, "allow_private", False)),
-                    )
-                except moonlight.MoonlightError as e:
-                    return self.reject(key, gid, "host_unreachable", e.detail)
-                self.library.moonlight_store.ensure_client_identity()
-                live_app_name, live_is_hdr = getattr(preparing, "moonlight_live_app", None) or (None, False)
-                launch_json_path = self._write_moonlight_launch_descriptor(
-                    moonlight_host, resolved_ip, rec, moonlight_effective, app_name=live_app_name
-                )
-                try:
-                    creds_dir = self._write_moonlight_creds_dir(
-                        moonlight_host, resolved_ip, rec, app_name=live_app_name, is_hdr=live_is_hdr
-                    )
-                except BaseException:
-                    try:
-                        os.unlink(launch_json_path)
-                    except OSError:
-                        pass
-                    raise
-            else:
-                resolved_ip = None
-                launch_json_path = None
-                creds_dir = None
-
-            endpoints = []
-            if not is_moonlight:
-                if gid:
-                    if network_policy.grant_matches(rec, man.network_policy_hash):
-                        endpoints = man.endpoints
-                elif network_grant:
-                    try:
-                        granted = network_policy.canonical_endpoints({"net": {"endpoints": network_grant}})
-                    except network_policy.PolicyError as e:
-                        return {"ok": False, "error": "bad_network_grant", "detail": str(e)}
-                    if granted != man.endpoints:
-                        return {"ok": False, "error": "policy_changed",
-                                "detail": "the explicit network grant must match this cart's endpoints"}
-                    endpoints = man.endpoints
-
-            if (
-                gid
-                and getattr(man, "runtime", None) == "couchmix-libretro"
-                and getattr(man, "adapter", None) in RA_ELIGIBLE_ADAPTERS
-                and hasattr(self.library, "ra_accounts")
-                and self.library.ra_accounts.load(profile) is not None
-            ):
-                ra_ram_dir = self._make_ra_ram_dir()
 
             os.makedirs(cache_dir, exist_ok=True)
             if save_dir is not None:
                 os.makedirs(save_dir, exist_ok=True)
 
             spec = {"cart": cart, "extra_args": list(extra_args), "game": game,
-                    "profile": profile, "network_grant": network_grant}
+                    "profile": profile}
             g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, spec, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
-            g.network_endpoints = list(endpoints)
-            if is_moonlight:
-                g.network_mode = "lan_stream"
-                g.lan_stream_host = resolved_ip
-                g.lan_stream_https_port = int(moonlight_host.get("port") or moonlight.DEFAULT_HTTPS_PORT)
-                g.lan_stream_http_port = int(moonlight_host.get("http_port") or moonlight.DEFAULT_HTTP_PORT)
-                g.moonlight_launch_path = launch_json_path
-                g.moonlight_creds_dir = creds_dir
-                g.moonlight_creds_temp = True
-                g.moonlight_host = moonlight_host
-                g.native_scale = bool(moonlight_effective["native_scale"])
-            if ra_ram_dir:
-                g.ra_ram_dir = ra_ram_dir
-                g.ra_ram_temp = True
             wait = 0.0 if relaunch else self.pads_wait()
             if not wait:
                 r = self.start_game(g)
@@ -2552,7 +1744,6 @@ class Supervisor:
                     pass
             if g.jail is not None:
                 g.jail.release()
-            Supervisor._cleanup_moonlight_launch(g)
             if g.frames is not None:
                 g.frames.close()
             if self.game is g:
@@ -2580,10 +1771,6 @@ class Supervisor:
         if getattr(self, "vram_budget", 0) > 0:
             extra_env.setdefault("COUCHMIX_VRAM_BUDGET", str(self.vram_budget))
         extra_env["COUCHMIX_HEARTBEAT_DEADLINE_NS"] = str(int(self.args.heartbeat_deadline * 1e9))
-        network_mode = getattr(g, "network_mode", None)
-        uses_lan_stream = network_mode == "lan_stream"
-        needs_network = bool(g.network_endpoints) or uses_lan_stream
-        ra_ram_dir = getattr(g, "ra_ram_dir", None)
         jail_kwargs = {
             "heartbeat_fd": w,
             "control_fd": ctl_r,
@@ -2593,35 +1780,11 @@ class Supervisor:
             "bwrap": self.args.bwrap,
             "die_with_parent": False,
             "cache_dir": g.cache_path,
-            "network": needs_network,
         }
-        if uses_lan_stream:
-            jail_kwargs.update({
-                "network_mode": "lan_stream",
-                "lan_stream_host": getattr(g, "lan_stream_host", None),
-                "lan_stream_https_port": getattr(g, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT),
-                "lan_stream_http_port": getattr(g, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT),
-                "moonlight_launch": getattr(g, "moonlight_launch_path", None),
-                "moonlight_creds_dir": getattr(g, "moonlight_creds_dir", None),
-                "native_scale": getattr(g, "native_scale", None),
-            })
-        if ra_ram_dir:
-            jail_kwargs["ra_ram_dir"] = ra_ram_dir
         j = None
         try:
             j = cartjail.Jail(g.tree, save_dir, man, **jail_kwargs)
             jail_cmd, fds = j.build()
-            if ra_ram_dir and "--ra-ram-out" not in jail_cmd:
-                try:
-                    sep_idx = jail_cmd.index("--")
-                    if sep_idx + 1 < len(jail_cmd) and jail_cmd[sep_idx + 1].endswith("/couchmix-libretro"):
-                        jail_cmd = (
-                            list(jail_cmd[:sep_idx + 2])
-                            + ["--ra-ram-out", f"{cartjail.JAIL_RA_DIR}/ram.bin"]
-                            + list(jail_cmd[sep_idx + 2:])
-                        )
-                except ValueError:
-                    pass
         except (OSError, RuntimeError, ValueError, cartmanifest.Refused) as e:
             for fd in (r, w, ctl_r, ctl_w):
                 try:
@@ -2630,7 +1793,6 @@ class Supervisor:
                     pass
             if j is not None:
                 j.release()
-            Supervisor._cleanup_moonlight_launch(g)
             reason = e.reason if isinstance(e, cartmanifest.Refused) else "jail_failed"
             detail = e.detail if isinstance(e, cartmanifest.Refused) else f"the jail couldn't be set up: {e}"
             return self.abandon(g, reason, detail)
@@ -2668,7 +1830,6 @@ class Supervisor:
                     pass
             j.close()
             j.release()
-            Supervisor._cleanup_moonlight_launch(g)
             g.jail = None
             if isinstance(e, OSError):
                 return self.abandon(g, "jail_failed", f"bwrap didn't start: {e}")
@@ -2699,7 +1860,6 @@ class Supervisor:
             save=save_dir,
             cache=g.cache_path,
             profile=profile,
-            network="lan_stream" if uses_lan_stream else ("starting" if g.network_endpoints else "none"),
             launch_id=g.launch_id,
             **self.thread_sampler.identity,
         )
@@ -2709,14 +1869,7 @@ class Supervisor:
         g.hb_thread.start()
         g.waiter = threading.Thread(target=self.wait_game, args=(g,), daemon=True)
         g.waiter.start()
-        if ra_ram_dir and gid:
-            g.ra_thread = threading.Thread(target=self.watch_ra_ram, args=(g,), daemon=True, name="ra-ram-watch")
-            g.ra_thread.start()
-        if needs_network:
-            g.network_starting = True
-            threading.Thread(target=self.start_network, args=(g,), daemon=True).start()
-        if not needs_network:
-            threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
+        threading.Thread(target=self.find_game, args=(g,), daemon=True).start()
         if g.saves is not None:
             g.save_thread = threading.Thread(target=self.watch_saves, args=(g,), daemon=True)
             g.save_thread.start()
@@ -2732,203 +1885,10 @@ class Supervisor:
             **self.thread_sampler.identity,
         }
 
-    def watch_ra_ram(self, game):
-        """Poll <ra_ram_dir>/ram.bin once per second while a libretro game runs
-        (plus one final pass on exit) and evaluate locked RetroAchievements off self.lock."""
-        ra_dir = getattr(game, "ra_ram_dir", None)
-        if not ra_dir or not game.game_id:
-            return
-        ram_path = os.path.join(ra_dir, "ram.bin")
-        last_sig = None
-        last_bytes = None
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-
-        def poll_once():
-            nonlocal last_sig, last_bytes
-            try:
-                st = os.lstat(ram_path)
-            except OSError:
-                return
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
-                return
-            if st.st_size > RA_RAM_MAX_BYTES:
-                return
-            sig = (st.st_mtime_ns, st.st_size)
-            if sig == last_sig:
-                return
-            try:
-                fd = os.open(ram_path, flags)
-                with os.fdopen(fd, "rb") as f:
-                    data = f.read(RA_RAM_MAX_BYTES + 1)
-            except OSError:
-                return
-            if not data or len(data) > RA_RAM_MAX_BYTES:
-                return
-            last_sig = sig
-            if data == last_bytes:
-                return
-            last_bytes = data
-            try:
-                self.library.evaluate_ra_snapshot(game.game_id, data, profile_id=game.profile)
-            except Exception as e:  # noqa: BLE001
-                self.events.write("ra_eval_failed", game=game.game_id, error=retroachievements.redact(str(e)))
-
-        while True:
-            gone = game.exited.is_set() or (game.proc is not None and game.proc.poll() is not None)
-            poll_once()
-            if gone:
-                return
-            game.exited.wait(1.0)
-
-    def start_network(self, game):
-        """Configure the held jail off the supervisor loop, then let it run.
-
-        Cancellation is sticky. No late resolver or helper reply may give
-        a revoked launch connectivity, including one that never started.
-        """
-        detail = None
-        release = True
-        with game.network_lock:
-            try:
-                if not game.network_cancel.is_set():
-                    netmod = sys.modules.get("runner.network")
-                    if netmod is None:
-                        from runner import network as netmod
-                    pid = game.jail.read_info(3.0)
-                    if not pid:
-                        raise RuntimeError("bwrap did not report its network namespace")
-                    if not game.network_cancel.is_set() and game.proc.poll() is None:
-                        if getattr(game, "network_mode", None) == "lan_stream":
-                            game.network = netmod.NetworkSession(
-                                pid, [],
-                                namespace_ids=game.jail.namespace_ids,
-                                launch_id=game.stem,
-                                scope=self.args.scope,
-                                mode="lan_stream",
-                                lan_stream_host=game.lan_stream_host,
-                                lan_stream_https_port=getattr(game, "lan_stream_https_port", moonlight.DEFAULT_HTTPS_PORT),
-                                lan_stream_http_port=getattr(game, "lan_stream_http_port", moonlight.DEFAULT_HTTP_PORT),
-                            )
-                        else:
-                            game.network = netmod.NetworkSession(
-                                pid, game.network_endpoints,
-                                namespace_ids=game.jail.namespace_ids,
-                                launch_id=game.stem,
-                                scope=self.args.scope,
-                            )
-                        game.network.start(timeout=10.0)
-                        if game.network_cancel.is_set() or game.proc.poll() is not None:
-                            game.network.close()
-                            game.network = None
-            except Exception as e:  # setup failure leaves the cart offline
-                detail = str(e)[:300]
-                if game.network is not None:
-                    try:
-                        game.network.close()
-                        game.network = None
-                    except Exception as teardown:
-                        # A failed teardown cannot release the game into a
-                        # namespace with an uncertain live transport.
-                        release = False
-                        detail = f"network teardown failed: {teardown}"[:300]
-                        self.fail_network_game(game, detail)
-            finally:
-                # No partial transport may survive a failed setup before
-                # EOF on --block-fd lets the game execute ordinary sockets.
-                if release:
-                    game.jail.release_network()
-                game.network_starting = False
-        with self.lock:
-            if self.game is game and (not game.kill_reason or not release):
-                self.events.write("network", cart=game.cart, game=game.game_id,
-                                  state="failed" if not release else "online" if game.network else "offline",
-                                  detail=detail)
-                # Network setup has its own bounded deadline. The game's
-                # first-frame deadline begins when its barrier is released.
-                if game.first_frame is None:
-                    game.started = time.monotonic()
-                if release:
-                    # Its process cannot exist before the barrier opens.
-                    # Give PID discovery its full timeout after setup, so
-                    # a slow DNS start cannot turn a later quit into SIGKILL.
-                    threading.Thread(target=self.find_game, args=(game,), daemon=True).start()
-        if game.network is not None and release:
-            self.watch_network(game)
-
-    def watch_network(self, game):
-        """A dead network worker disconnects this run and never restarts."""
-        while not game.network_cancel.wait(0.25):
-            with game.network_lock:
-                session = game.network
-                if session is None or session.alive():
-                    if session is None:
-                        return
-                    continue
-                detail = session.error or "network worker exited"
-            state = "offline"
-            try:
-                self.close_network(game)
-            except Exception as e:
-                # If the transport cannot be proved gone, take away the
-                # game's namespace. No automatic reconnect is attempted.
-                state = "failed"
-                detail = str(e)[:300]
-            with self.lock:
-                if self.game is game:
-                    self.events.write("network", cart=game.cart, game=game.game_id,
-                                      state=state, detail=detail)
-            return
-
-    def fail_network_game(self, game, detail):
-        """An unconfirmed transport teardown is infrastructure failure."""
-        with self.lock:
-            if not game.kill_reason:
-                game.kill_reason = "jail_failed"
-                game.kill_detail = detail
-            self.to_game(game, signal.SIGKILL)
-
-    def close_network(self, game):
-        """Revoke and reap the session, never while holding self.lock."""
-        game.network_cancel.set()
-        with game.network_lock:
-            if game.network is not None:
-                try:
-                    game.network.close()
-                except Exception as e:
-                    # Revocation must remain fail-closed even if a helper
-                    # or systemd stop cannot be confirmed. This also covers
-                    # denial, normal quit and supervisor shutdown callers.
-                    self.fail_network_game(game, f"network teardown failed: {e}"[:300])
-                    raise
-                game.network = None
-
-    def revoke_game_network(self, gid, callback):
-        """Library denial acknowledges only after the live transport ends."""
-        game = self.game
-        if not game or game.game_id != gid:
-            callback(None)
-            return
-        game.network_cancel.set()
-
-        def revoke():
-            error = None
-            try:
-                self.close_network(game)
-            except Exception as e:
-                error = str(e)[:300]
-            with self.lock:
-                if self.game is game:
-                    self.events.write("network", cart=game.cart, game=gid,
-                                      state="failed" if error else "offline", detail=error)
-                callback(error)
-
-        threading.Thread(target=revoke, daemon=True).start()
-
     def abandon(self, game, reason, detail):
         """A launch whose game never started: as if it hadn't been asked
         for, but for the refusal, which every client hears. The caller puts
         the state back, if it had gone to launching."""
-        Supervisor._cleanup_moonlight_launch(game)
         if self.game is game:
             self.game = None
         return self.reject(game.cart, game.game_id, reason, detail)
@@ -3687,10 +2647,6 @@ class Supervisor:
     def wait_game(self, game):
         rc = game.proc.wait()
         game.exited.set()
-        try:
-            self.close_network(game)
-        except Exception as e:
-            self.events.write("network_cleanup_failed", cart=game.cart, detail=str(e)[:300])
         # bwrap killed by itself leaves its jail running: the rest of its
         # process group, which the jail is in. Empty when the game ended.
         try:
@@ -3698,9 +2654,6 @@ class Supervisor:
         except OSError:
             pass
         game.jail.release()  # its Wayland socket goes with it
-        if getattr(game, "ra_thread", None) is not None:
-            game.ra_thread.join(1.0)
-        Supervisor._cleanup_moonlight_launch(game)
         # The control pipe: to_game and close_window write it under the
         # lock, so it's taken from them under the lock, and closed after.
         # Closed while one of them had it, the S, R or Q would go to a
@@ -3811,93 +2764,6 @@ class Supervisor:
             game.scope_cleanup_error = None
         return True
 
-    def classify_stream_disconnect(self, game, rc, reason, detail=None):
-        """Classify Moonlight stream exit into (stream_disconnect_reason, reconnectable).
-
-        Returns (None, False) for real supervisor/signal/crash failures so they
-        continue to count toward consecutive failures instead of being masked
-        as reconnectable network drops.
-        """
-        # 1. Clean player exit.
-        if reason in ("quit", "cancelled", "force_quit"):
-            return "clean_disconnect", False
-
-        # 2. Supervisor/signal failures BEFORE any log substring matching.
-        if reason in ("oom", "tasks_max", "quit_timeout", "launch_timeout"):
-            return None, False
-        if rc is not None and (rc < 0 or rc > 128):
-            return None, False
-
-        log = ""
-        try:
-            with open(game.log_path, errors="replace") as logf:
-                log = logf.read()[-20000:].lower()
-        except OSError:
-            pass
-        detail_low = (detail or "").lower()
-        combined = f"{detail_low}\n{log}"
-
-        # 3. Explicit decoder failure phrases ONLY (never bare decoder names like
-        #    'rkmpp' or 'v4l2_dec' which appear in every normal ROCK 5C / Pi 5 log).
-        if any(k in combined for k in (
-            "unable to initialize video decoder",
-            "failed to initialize video decoder",
-            "no working decoder",
-            "no video decoder",
-            "decoder init failed",
-            "decoder_init_failed",
-            "failed to open decoder",
-            "codec init failed",
-            "hardware decoder failed",
-            "avcodec_open2 failed",
-        )):
-            return "decoder_init_failed", False
-
-        # 4. Explicit remote-closed phrases or clean exit rc == 0.
-        if rc == 0 or reason == "exited" or any(k in combined for k in (
-            "terminated by host",
-            "app exited",
-            "remote closed",
-            "session ended by host",
-            "host ended",
-            "stream terminated normally",
-            "ml_error_graceful_termination",
-        )):
-            return "remote_closed", False
-
-        # 5. Explicit network termination phrases (never routine handshake tokens
-        #    like 'rtsp', 'enet', 'timed out', or 'disconnected').
-        if any(k in combined for k in (
-            "connection terminated",
-            "enet_event_type_disconnect",
-            "host did not respond",
-            "connection lost",
-            "network lost",
-            "server unexpectedly closed",
-            "peer connection lost",
-            "rtsp connection lost",
-            "peer reset",
-            "network is unreachable",
-            "network unreachable",
-        )):
-            return "network_lost", True
-
-        # 6. Explicit host-unreachable phrases.
-        if any(k in combined for k in (
-            "connection refused",
-            "host unreachable",
-            "no route to host",
-            "host is down",
-            "did not wake",
-            "failed to connect to",
-            "timed out connecting",
-        )):
-            return "host_unreachable", True
-
-        # 7. Unknown non-zero exits (crashes, bad argv, wrapper config errors)
-        #    stay real failures and count toward consecutive failures.
-        return None, False
-
     def game_ended(self, game, rc):
         """The end of a launch: its count, its record, terminated, and then
         idle or a restart's relaunch. rc is bwrap's, or None for a launch
@@ -3907,32 +2773,10 @@ class Supervisor:
                 return
             game.reaped = True
             game.scope_cleanup_error = None
-            Supervisor._cleanup_moonlight_launch(game)
             reason, detail = game.kill_reason, game.kill_detail
             if not reason:
                 reason, detail = self.classify_exit(game, rc)
             reason, detail, after = self.tasks_reason(game, reason, detail)
-            is_stream = (
-                getattr(game, "network_mode", None) == "lan_stream"
-                or (game.man is not None and getattr(game.man, "runtime", None) == "couchmix-moonlight")
-            )
-            stream_fields = {}
-            stream_non_failure = False
-            if is_stream:
-                disc_reason, reconnectable = self.classify_stream_disconnect(game, rc, reason, detail)
-                host_obj = getattr(game, "moonlight_host", None) or {}
-                rec_src = ((self.library.games.get(game.game_id) or {}).get("source") or {}) if game.game_id else {}
-                host_name = host_obj.get("name") or rec_src.get("host_name") or ""
-                stream_fields = {
-                    "stream_disconnect_reason": disc_reason,
-                    "reconnectable": reconnectable,
-                    "host_name": host_name,
-                    "game_id": game.game_id,
-                }
-                # Unexpected network drops and normal stream exits must NOT increment crash failures.
-                if disc_reason in ("clean_disconnect", "remote_closed", "network_lost", "host_unreachable"):
-                    stream_non_failure = True
-
             normal = reason in ("exited", "quit")
             # A cart the runner refuses outright will never run here, so it
             # isn't a failure to count: it's unplayable, with the reason.
@@ -3941,7 +2785,7 @@ class Supervisor:
             unplayable = reason in store.UNPLAYABLE_REASONS
             if normal and game.first_frame is not None:
                 self.failures.pop(game.cart, None)  # a launch that worked
-            elif (not normal and not unplayable and not stream_non_failure
+            elif (not normal and not unplayable
                   and reason not in ("cancelled", "jail_failed")
                   and game.proc is not None):
                 self.failures[game.cart] = self.failures.get(game.cart, 0) + 1
@@ -3959,7 +2803,6 @@ class Supervisor:
                                     tasks_peak=game.tasks_peak, tasks_refused=game.tasks_refused,
                                     **({"after": after} if after else {}),
                                     **({} if game.proc else {"started": False}),
-                                    **stream_fields,
                                     consecutive_failures=self.failures.get(game.cart, 0))
             if game.game_id:
                 self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
@@ -3970,7 +2813,7 @@ class Supervisor:
                 self.mute_rumble(False)
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
-                            "reason": reason, "detail": detail, "restart": game.restart, **stream_fields})
+                            "reason": reason, "detail": detail, "restart": game.restart})
             if game.restart and self.relaunch(game):
                 return
             if game.game_id is None and not self.library.closing:
@@ -4202,11 +3045,6 @@ class Supervisor:
             # which would count against it.
             return
         game.kill_reason, game.kill_detail = reason, detail
-        if not game.network_cancel.is_set():
-            game.network_cancel.set()
-            threading.Thread(
-                target=self.close_network, args=(game,), daemon=True
-            ).start()
         if game.proc is None:
             # Still waiting for its pads: it never starts, and the launch
             # ends with this reason (start_when_ready).
@@ -4568,11 +3406,7 @@ class Supervisor:
             t0 = time.monotonic() if now is None else now
             game = self.game
             if game and game.preparing and t0 > game.prepare_deadline:
-                prep_msg = (
-                    "preparing the stream took too long"
-                    if getattr(game, "moonlight_host", None)
-                    else "preparing the dev cart took too long"
-                )
+                prep_msg = "preparing the dev cart took too long"
                 self.reject(game.cart, game.game_id, "launch_timeout", prep_msg)
                 self.kill_game("launch_timeout", prep_msg)
                 return
@@ -4586,8 +3420,6 @@ class Supervisor:
                     threading.Thread(target=self.finish_game_scope,
                                      args=(game, getattr(game, "exit_rc", None)), daemon=True).start()
                 return
-            if game and game.network_starting and not game.kill_reason:
-                return  # namespace and DNS setup have their own deadlines
             if game and game.kill_by and t0 > max(game.kill_by, self.quit_by(game)):
                 game.kill_by = None
                 still = f"{game.kill_detail}; still running {a.quit_grace}s after SIGTERM"
@@ -4713,14 +3545,11 @@ class Supervisor:
         heartbeat reader. Stop it (SIGTERM, so it saves) and start clean."""
         if self.args.scope:
             r = subprocess.run(["systemctl", "--user", "list-units", "--plain", "--no-legend",
-                                "couchmix-game-*.scope", "couchmix-network-*.scope"],
+                                "couchmix-game-*.scope"],
                                capture_output=True, text=True)
             units = [line.split()[0] for line in r.stdout.splitlines() if line.split()]
-            for unit in sorted(units, key=lambda u: not u.startswith("couchmix-network-")):
+            for unit in units:
                 self.events.write("reap_stale", unit=unit)
-                if unit.startswith("couchmix-network-"):
-                    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=all",
-                                    "--signal=SIGKILL", unit], capture_output=True)
                 subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
         try:
             # bwrap's pid, its unit, the game's pid, the jail's first
@@ -4819,8 +3648,7 @@ class Supervisor:
     # ── main loop ──
     def handle(self, conn, msg):
         cmd = msg.get("cmd")
-        safe_msg = moonlight.redact(gog.redact(retroachievements.redact(itch.redact(msg))))
-        self.events.write("cmd", **{k: v for k, v in safe_msg.items() if k != "t"}, t_client=msg.get("t"))
+        self.events.write("cmd", cmd=cmd, t_client=msg.get("t"))
         if cmd == "list":
             try:
                 entries = os.listdir(self.args.carts)
@@ -4854,15 +3682,11 @@ class Supervisor:
         if cmd == "launch":
             return self.launch(msg.get("cart", ""), msg["args"] if "args" in msg else [],
                                game=msg.get("game"), conn=conn,
-                               network_grant=msg.get("network_grant"),
                                async_prepare=msg.get("async_prepare") is True)
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
             try:
-                if cmd == "set_network" and conn is not None:
-                    return self.library.cmd_set_network(
-                        msg, lambda result: self.reply(conn, {**result, "reply_to": "set_network"}))
                 if cmd in ASYNC_LIBRARY_COMMANDS and conn is not None:
                     return getattr(self.library, "cmd_" + cmd)(
                         msg, reply=lambda result, _c=cmd: self.reply(conn, {**result, "reply_to": _c}))
@@ -5104,17 +3928,6 @@ def arg_parser():
                         "016's play history is its")
     p.add_argument("--profiles", default=None,
                    help="the profiles and the active one (default: profiles.json beside --saves)")
-    p.add_argument("--accounts", default=None,
-                   help="per-profile online account tokens (default: ~/.local/share/couchmix/accounts)")
-    p.add_argument("--itch-client-id", default=os.environ.get("COUCHMIX_ITCH_CLIENT_ID")
-                   or os.environ.get("ITCH_CLIENT_ID") or "",
-                   help="itch.io OAuth application client_id")
-    p.add_argument("--itch-allow-web", action="store_true",
-                   help="enable Phase 2 HTML5 web uploads via couchmix-web")
-    p.add_argument("--itch-curation-index", default=os.environ.get("COUCHMIX_ITCH_CURATION_INDEX") or curation.BUNDLED_INDEX,
-                   help="path to Ed25519-signed curation metadata JSON (Phase 2)")
-    p.add_argument("--itch-curation-pubkey", default=os.environ.get("COUCHMIX_ITCH_CURATION_PUBKEY") or curation.PUBLIC_KEY,
-                   help="base64-encoded 32-byte Ed25519 public key for --itch-curation-index")
     p.add_argument("--fetch-python", default=sys.executable or "python3")
     p.add_argument("--fetch-cpu-weight", type=int, default=20)
     p.add_argument("--fetch-memory-max", default="512M")
@@ -5181,7 +3994,6 @@ def arg_parser():
     # Tests only: playtime reaches the record each time it passes a whole one of these.
     p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
     p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--moonlight-wol-timeout", type=float, default=moonlight.WOL_TIMEOUT_S, help=argparse.SUPPRESS)
     p.add_argument("--system-socket", default=None, help=argparse.SUPPRESS)
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
@@ -5218,7 +4030,6 @@ def main():
         # reaches the disk before we go, and no download starts meanwhile.
         with sup.lock:
             sup.library.closing = True
-            game = sup.game
             if sup.game and sup.game.preparing:
                 sup.game.prepare_cancel.set()
             for prep in list(sup.dev_prepares.values()):
@@ -5226,8 +4037,6 @@ def main():
             sup.dev_prepares.clear()
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
-        if game:
-            sup.close_network(game)
         sup.library.stop_lan_drop()
         sup.library.writer.flush()
         sup.events.close()  # what it had queued is in events.jsonl

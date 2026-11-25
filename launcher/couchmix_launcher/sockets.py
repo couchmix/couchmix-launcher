@@ -16,7 +16,7 @@ except ImportError:  # the logic tests run without Qt
 
 RETRY_MS = 500
 LINE_MAX = 1 << 20  # 1 MiB per JSON line before resetting the frame
-# Older supervisors send a whole catalog in one reply. Match their client backlog limit.
+# A library reply contains every game. Match the supervisor client backlog limit.
 SUPERVISOR_LINE_MAX = 8 << 20
 
 

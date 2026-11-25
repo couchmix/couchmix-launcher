@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Pi's claim (pi/claim.py, pi/claim.sh) and the tools that wait for it
 (pi/deploy.sh, launcher/deploy.sh, system/deploy.sh,
-bench/couchmix_bench.py, bench/soak.py, bench/cart_sweep.py),
+bench/soak.py),
 with no Pi: a fake ssh runs claim.py's commands here, against a claim in a
 temporary home, and notes the rest without running them; a fake rsync only
 notes that it ran.
@@ -26,8 +26,6 @@ sys.path.insert(0, os.path.join(CONSOLE, "bench"))
 sys.path.insert(0, os.path.join(CONSOLE, "pi"))
 
 import claim  # noqa: E402
-import cart_sweep  # noqa: E402
-import couchmix_bench  # noqa: E402
 import soak  # noqa: E402
 
 CLAIM_SH = os.path.join(CONSOLE, "pi", "claim.sh")
@@ -379,19 +377,6 @@ class Tools(Home):
     """The bench, the soak and the sweep check the claim before they touch
     the console; --no-wait gives up with 75."""
 
-    def bench(self, *args):
-        with mock.patch.object(sys, "argv", ["couchmix_bench.py", *args]), \
-                mock.patch.object(couchmix_bench, "Ctx", reach), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            couchmix_bench.main()
-        return out.getvalue()
-
-    def sweep(self, *args):
-        with mock.patch.object(sys, "argv", ["cart_sweep.py", *args]), \
-                mock.patch.object(cart_sweep, "Sweep", reach), \
-                contextlib.redirect_stdout(io.StringIO()):
-            cart_sweep.main()
-
     def soak(self, *args):
         with mock.patch.object(soak, "Soak", reach), mock.patch.object(soak, "clean_main", reach), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -404,21 +389,8 @@ class Tools(Home):
 
     def test_someone_elses_claim_stops_them(self):
         self.put("session-b")
-        self.gives_up(self.bench, "checks")
-        self.gives_up(self.bench, "perf")
-        self.gives_up(self.bench, "audio")
-        self.gives_up(self.sweep)
         self.gives_up(self.soak, "run")
         self.gives_up(self.soak, "clean")
-
-    def test_they_say_who_and_what(self):
-        self.put("session-b", "cart sweep")
-        with self.assertRaises(SystemExit), \
-                mock.patch.object(sys, "argv", ["couchmix_bench.py", "checks", "--no-wait"]), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            couchmix_bench.main()
-        self.assertIn("claimed by 'session-b' for 'cart sweep'", out.getvalue())
-        self.assertIn("Giving up (--no-wait).", out.getvalue())
 
     def test_own_claim_expired_claim_or_none_lets_them_run(self):
         for setup, args, env in ((lambda: self.put("me"), ["--who", "me"], {}),
@@ -427,7 +399,7 @@ class Tools(Home):
                                  (lambda: os.path.exists(self.path) and os.unlink(self.path), [], {})):
             setup()
             with mock.patch.dict(os.environ, env):
-                for fn, first in ((self.bench, ["checks"]), (self.sweep, []), (self.soak, ["run"]),
+                for fn, first in ((self.soak, ["run"]),
                                   (self.soak, ["clean"])):
                     with self.assertRaises(Reached, msg=(fn.__name__, first, args, env)):
                         fn(*first, *args, "--no-wait")
@@ -442,7 +414,6 @@ class Tools(Home):
 
     def test_offline_commands_dont_wait(self):
         self.put("session-b")
-        self.assertEqual(self.bench("perf-file"), "")
         with mock.patch.object(soak, "leak_main", lambda a: None):
             self.assertEqual(self.soak("leak"), 0)
 

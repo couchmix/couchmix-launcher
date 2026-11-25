@@ -15,7 +15,7 @@ var saved_frames: int = 0
 var mode: String = "normal"
 var scene: String = "unshaded"
 var lighting: String = "pbr"
-var transition_after: float = 3.0
+var transition_after: float = 13.0
 var transitioned: bool = false
 var quitting: bool = false
 var audio: AudioStreamPlayer
@@ -34,13 +34,9 @@ func _ready() -> void:
 	get_tree().auto_accept_quit = false
 	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
 	lighting = str(ProjectSettings.get_setting("couchmix/probe/lighting", "pbr"))
-	for argument in OS.get_cmdline_user_args():
-		if argument.begins_with("--probe-mode="):
-			mode = argument.trim_prefix("--probe-mode=")
-		elif argument.begins_with("--probe-after="):
-			transition_after = float(argument.trim_prefix("--probe-after="))
-		elif argument.begins_with("--probe-scene="):
-			scene = argument.trim_prefix("--probe-scene=")
+	scene = str(ProjectSettings.get_setting("couchmix/probe/scene", "unshaded"))
+	if FileAccess.file_exists("/app/payload/probe-mode.txt"):
+		mode = FileAccess.get_file_as_string("/app/payload/probe-mode.txt").strip_edges()
 	if mode not in ["normal", "idle", "hang"]:
 		emit("error", {"message": "unknown mode", "mode": mode})
 		get_tree().quit(2)

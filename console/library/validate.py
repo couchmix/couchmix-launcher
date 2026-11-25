@@ -1,73 +1,4 @@
-"""Install-time cart validation, and unpacking a cart into the library.
-
-A cart (docs/MILESTONE_021.md, "The cart") is a zip of a tree: a
-manifest.json, the program it names (an aarch64 ELF, dynamically linked),
-and whatever else the game reads. It's validated once, when it's
-downloaded, then unpacked into library/<id>/root/ (extract) and the
-archive deleted; a launch only checks that the tree is still there.
-Standard library only. Every declared size is checked against the caps
-before a byte is inflated, so a zip bomb costs nothing; the structural
-checks read the manifest and the program up to its dynamic section.
-
-What's checked, and why:
-
-  The zip. Kept as it was when the runner read the archive with miniz:
-  anything two zip readers could read differently is refused (prepended
-  data, duplicate names, names that differ only in case). Stored and
-  deflate only, nothing encrypted, every declared size under the caps,
-  and the entry count and the directory's size checked before zipfile
-  builds an object per entry. One file over its cap is file_too_large;
-  the whole cart over one of its caps, too_large. Archives over 4 GiB are
-  zip64, and so are entries whose offset only their zip64 field gives
-  (Python's zipfile writes them from 2 GiB on). With full=True (the
-  install), every entry is then inflated once, output discarded, so a
-  damaged or badly spliced download fails its CRC here and not mid-game.
-
-  The tree. Every name is a path inside the cart (no leading /, no empty,
-  . or .. part), a file or a directory: no symlink, no special file, and
-  no path that's both a file and a directory. Any of those is bad_tree.
-
-  The manifest. Required, and read by runner/manifest.py, as the runner
-  reads it at launch: its refusals (manifest_damaged, format_unsupported,
-  runtime_unsupported, bad_exec, bad_env, save_too_large) are the
-  validator's. net.endpoints uses the same canonical parser as launch;
-  meta carries those endpoints and their network_policy_hash.
-
-  The program. exec[0] is a file in the cart, under its own cap
-  (file_too_large): an ELF64 aarch64 program (bad_elf), dynamically
-  linked (static_binary) with the Pi's loader (bad_elf otherwise). Graphics
-  libraries may be loaded at runtime, so DT_NEEDED is diagnostic only:
-  the supervisor requires the shim to observe a frame before launch ends.
-
-  The game page. name (else the URL's file name, else "Untitled game"),
-  version, creator, description, players and the cover, as one-line text
-  for the TV. A cover that isn't a PNG or JPEG file in the cart is a note,
-  not a refusal.
-
-validate() never raises for a bad cart. It returns a dict, JSON as it is:
-
-  ok              True if the cart can be installed
-  reason, detail  None, or the refusal reason (docs/MILESTONE_021.md, "The
-                  runner contract") and a sentence for the game page
-  size            the archive's bytes (None if it can't be read)
-  full            whether every entry was inflated (the CRC pass)
-  took_s          seconds the check took
-  manifest        manifest.json as parsed, or None
-  meta            the game page's: name, name_source (manifest, url or
-                  default), version, players, creator, description, cover
-                  (a path in the tree), notes (sentences), runtime,
-                  save_max and endpoints ([{host, port, proto}])
-  program         {exec (the argv), path (exec[0]), bytes, compressed_bytes,
-                  machine, interp, needed (DT_NEEDED)}, or None
-  save_max        the bytes of saves the game may keep, or None
-  runtime         the runtime it was built against ("couchmix-1"), or None
-  files           how many files the tree has, or None
-  unpacked_total  their bytes, unpacked, or None
-
-    python3 validate.py CART.cmx [URL]          prints the result as JSON
-    python3 validate.py CART.cmx --extract DIR  validates, then unpacks
-"""
-
+"""Validate, inspect, and safely extract Godot cartridges."""
 import collections
 import ctypes
 import errno
@@ -88,27 +19,14 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import urls  # noqa: E402
 from runner import manifest as mf
-from runner import network_policy  # noqa: E402
 
 MiB = 1 << 20
 GiB = 1 << 30
-# What a cart may be (docs/MILESTONE_003.md, raised on 2026-10-07). The
-# download, and the tree it unpacks to, are bounded by the card (and by
-# how long a pass over the file takes: ~90 MiB/s on the Pi's SD card).
 CAPS = {
     "cart_bytes": 16 * GiB,       # the download
-    # The program, unpacked. It's mapped, not read whole, so this bounds
-    # what the check reads to get to its dynamic section (at its end, in
-    # the files gcc writes) and what a game's binary plausibly is: an
-    # engine's export template is tens of MiB.
-    "program_bytes": 256 * MiB,
-    # Any one file. 512 MiB since 2026-10-08, when a wasm cart loaded each
-    # asset whole into its memory; a native game reads at offsets, so this
-    # could rise.
     "entry_bytes": 512 * MiB,
     "total_bytes": 64 * GiB,      # everything, unpacked
-    # The reference wasm host's MAX_ARCHIVE_ENTRIES, kept. The quick check
-    # runs under the supervisor's lock, and its cost is the entry count's.
+    # The quick check holds the supervisor lock while it scans these entries.
     "entries": 100_000,
     # The central directory. zipfile reads it whole and keeps each entry's
     # extra field and comment, so its size is what the check costs in
@@ -118,9 +36,6 @@ CAPS = {
     "directory_bytes": 64 * MiB,
     "manifest_bytes": mf.MANIFEST_MAX,
 }
-# The loader a cart's program names: the Pi's glibc, which the jail binds
-# in from the host (/lib/ld-linux-aarch64.so.1 on trixie; no /lib64).
-INTERP = mf.INTERP
 # A name the kernel takes: each part at most 255 bytes, the whole under PATH_MAX.
 NAME_PART_MAX = 255
 NAME_MAX = 4000
@@ -184,7 +99,7 @@ def page_meta(obj, url):
         players = None
     return {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
             "creator": _line(m.get("creator"), 100), "description": _paragraphs(m.get("description"), 1000),
-            "cover": None, "notes": notes, "runtime": None, "save_max": None, "endpoints": [], "network_policy_hash": network_policy.policy_hash([])}
+            "cover": None, "notes": notes, "runtime": None, "save_max": None}
 
 
 # ─── refusals judged again later ──────────────────────────────────────────
@@ -193,52 +108,12 @@ def page_meta(obj, url):
 # (runner/manifest.py). The store judges these again at every start, so a
 # console that gains a runtime takes its carts.
 RUNTIME_REASONS = ("format_unsupported", "runtime_unsupported")
-_INTERNAL_RUNTIME_SOURCE_KIND = {
-    "couchmix-moonlight": "moonlight",
-    "couchmix-portmaster": "portmaster",
-}
 
-
-def _check_untrusted_runtime(obj):
-    if not isinstance(obj, dict):
-        return
-    rt = obj.get("runtime")
-    if isinstance(rt, str) and rt in mf.INTERNAL_RUNTIMES:
-        raise Refused("runtime_unsupported",
-                      f"{rt} is a console-only internal runtime and cannot be used by untrusted cartridges")
-
-
-def runtime_refusal(obj, *, allow_internal_runtime=False, source_kind=None):
-    """(reason, detail) when a manifest (as parsed) names a cart format or
-    runtime this console doesn't have, else None.
-
-    Console-only internal runtimes (`couchmix-moonlight`, `couchmix-portmaster`)
-    are refused unless explicitly permitted via `allow_internal_runtime=True` or
-    a matching console-owned `source_kind`."""
+def runtime_refusal(obj):
     if not isinstance(obj, dict):
         return None
-    rt = obj.get("runtime")
-    is_internal = isinstance(rt, str) and rt in mf.INTERNAL_RUNTIMES
-    if source_kind is not None:
-        if is_internal:
-            expected_kind = _INTERNAL_RUNTIME_SOURCE_KIND.get(rt)
-            if expected_kind is None or source_kind != expected_kind:
-                return (
-                    "runtime_unsupported",
-                    f"{rt} requires a console-managed {expected_kind or 'internal'} source",
-                )
-            allow_internal = True
-        else:
-            allow_internal = False
-    elif allow_internal_runtime:
-        allow_internal = True
-    else:
-        allow_internal = False
-
     try:
-        if not allow_internal:
-            _check_untrusted_runtime(obj)
-        mf.Manifest(obj, allow_internal_runtime=allow_internal)
+        mf.Manifest(obj)
     except Refused as r:
         if r.reason in RUNTIME_REASONS:
             return r.reason, r.detail
@@ -280,8 +155,10 @@ def refusal_lifted(reason, detail, caps=None):
         if reason == "file_too_large":
             # An asset is named with its quotes, the program after "the
             # program"; anything else was a wasm cart's cart.wasm.
-            if what.startswith("the program "):
-                cap = caps["program_bytes"]
+            if what.startswith("the payload "):
+                cap = mf.PAYLOAD_MAX
+            elif what.startswith("the program "):
+                return False
             elif what[:1] in "'\"":
                 cap = caps["entry_bytes"]
             else:
@@ -505,25 +382,6 @@ def _read_manifest(z, files, caps):
         raise Refused("manifest_damaged", "manifest.json is nested too deeply") from None
 
 
-class _Member:
-    """read(offset, n) over one entry, for runner.manifest.elf_info: seeks
-    in a stored entry, and inflates up to the offset in a deflated one."""
-
-    def __init__(self, z, info, what):
-        self.f = z.open(info)
-        self.what = what
-
-    def read(self, off, n):
-        try:
-            self.f.seek(off)
-            return self.f.read(n)
-        except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
-            raise Refused("zip_damaged", f"{self.what} can't be read ({e})") from None
-
-    def close(self):
-        self.f.close()
-
-
 def _cover(obj, files, z, notes):
     """The cover's path in the tree, if it's a PNG or JPEG file there; a
     note on the game page if it isn't."""
@@ -581,73 +439,37 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         obj = _read_manifest(z, files, caps)
         res["manifest"] = obj
         meta = res["meta"] = page_meta(obj, url)
-        _check_untrusted_runtime(obj)
         m = mf.Manifest(obj)
         res["runtime"] = meta["runtime"] = m.runtime
         meta["adapter"] = m.adapter
         res["save_max"] = meta["save_max"] = m.save_max
-        meta["endpoints"] = m.endpoints
-        meta["network_policy_hash"] = m.network_policy_hash
-
-        if m.is_builtin_runtime:
-            max_payload = mf.max_payload_bytes(m.runtime, m.adapter)
-            payload = m.payload
-            cover_rel = obj.get("cover") if isinstance(obj.get("cover"), str) and mf.path_inside(obj.get("cover")) else None
-            for rel in sorted(files):
-                if rel != "manifest.json" and not rel.startswith("payload/") and rel != cover_rel:
-                    raise Refused("bad_tree",
-                                  f"built-in runtime cartridge may not include {rel!r} outside payload/")
-            info = files.get(payload)
-            if info is None:
-                raise Refused("bad_exec", f"the payload {payload} is a directory" if payload in dirs else
-                                          f"the cartridge has no {payload}, the payload its manifest names")
-            if info.file_size <= 0:
-                raise Refused("bad_exec", f"the payload {payload!r} is empty")
-            if info.file_size > max_payload:
+        max_payload = mf.PAYLOAD_MAX
+        payload = m.payload
+        cover_rel = obj.get("cover") if isinstance(obj.get("cover"), str) and mf.path_inside(obj.get("cover")) else None
+        for rel in sorted(files):
+            if rel != "manifest.json" and not rel.startswith("payload/") and rel != cover_rel:
+                raise Refused("bad_tree",
+                              f"built-in runtime cartridge may not include {rel!r} outside payload/")
+        info = files.get(payload)
+        if info is None:
+            raise Refused("bad_exec", f"the payload {payload} is a directory" if payload in dirs else
+                                      f"the cartridge has no {payload}, the payload its manifest names")
+        if info.file_size <= 0:
+            raise Refused("bad_exec", f"the payload {payload!r} is empty")
+        if info.file_size > max_payload:
+            raise Refused("file_too_large",
+                          f"the payload {payload!r} unpacks to {mib(info.file_size)}; "
+                          f"the limit is {mib(max_payload)}")
+        entry_limit = min(max_payload, caps["entry_bytes"])
+        for rel, f_info in sorted(files.items()):
+            if rel != payload and rel.startswith("payload/") and f_info.file_size > entry_limit:
                 raise Refused("file_too_large",
-                              f"the payload {payload!r} unpacks to {mib(info.file_size)}; "
-                              f"the limit is {mib(max_payload)}")
-            for rel, f_info in sorted(files.items()):
-                if rel != payload and rel.startswith("payload/") and f_info.file_size > max_payload:
-                    raise Refused("file_too_large",
-                                  f"{rel!r} unpacks to {mib(f_info.file_size)}; "
-                                  f"the limit is {mib(max_payload)}")
-            res["program"] = {"exec": m.exec, "path": payload, "bytes": info.file_size,
-                              "compressed_bytes": info.compress_size,
-                              "runtime": m.runtime, "adapter": m.adapter}
-        else:
-            for rel, f_info in sorted(files.items()):
-                if rel.startswith("payload/") and f_info.file_size > caps["entry_bytes"]:
-                    raise Refused("file_too_large",
-                                  f"{rel!r} unpacks to {mib(f_info.file_size)}; "
-                                  f"the limit is {mib(caps['entry_bytes'])}")
-            exe = m.exec[0]
-            what = f"the program {exe}"
-            info = files.get(exe)
-            if info is None:
-                raise Refused("bad_exec", f"{what} is a directory" if exe in dirs else
-                                          f"the cartridge has no {exe}, the program its manifest names")
-            if info.file_size > caps["program_bytes"]:
-                raise Refused("file_too_large", f"the program {exe!r} unpacks to {mib(info.file_size)}; "
-                                                f"the limit is {mib(caps['program_bytes'])}")
-            member = _Member(z, info, what)
-            try:
-                elf = mf.elf_info(member.read, info.file_size, what)
-            finally:
-                member.close()
-            res["program"] = {"exec": m.exec, "path": exe, "bytes": info.file_size,
-                              "compressed_bytes": info.compress_size, **elf}
-            if elf["interp"] != INTERP:
-                raise Refused("bad_elf", f"{what} asks for the loader {elf['interp'][:200]}; "
-                                         f"this console's is {INTERP}")
-            for rel, lib_info in sorted(files.items()):
-                if rel != exe and mf.is_bundled_lib(rel):
-                    lib_what = f"the library {rel}"
-                    lib_member = _Member(z, lib_info, lib_what)
-                    try:
-                        mf.check_shared_lib(lib_member.read, lib_info.file_size, lib_what)
-                    finally:
-                        lib_member.close()
+                              f"{rel!r} unpacks to {mib(f_info.file_size)}; "
+                              f"the limit is {mib(entry_limit)}")
+        m.check_files((rel, item.file_size) for rel, item in files.items())
+        res["program"] = {"path": payload, "bytes": info.file_size,
+                          "compressed_bytes": info.compress_size,
+                          "runtime": m.runtime, "adapter": m.adapter}
         meta["cover"] = _cover(obj, files, z, meta["notes"])
         if full:
             _inflate_all(z, progress)
@@ -736,8 +558,7 @@ def _fsync_path(path):
 def extract(path, dest, progress=None, metrics=None):
     """Unpack the cart at path, already validated, into dest, which mustn't
     exist (its parent must). Regular files and directories only, nothing
-    else is made: files 0755 when their zip mode has an exec bit or they're
-    the program (exec[0]), 0644 otherwise; directories 0755. Every file and
+    else is made. Files are 0644, directories 0755. Every file and
     directory is fsynced before it returns. The tree's rules are checked
     again on the way, and each file's CRC as it's read.
 
@@ -786,9 +607,7 @@ def extract(path, dest, progress=None, metrics=None):
             infos = z.infolist()
             files, dirs = _check_tree(infos)
             raw_man = _read_manifest(z, files, CAPS)
-            _check_untrusted_runtime(raw_man)
-            man = mf.Manifest(raw_man)
-            exe = None if man.is_builtin_runtime else man.exec[0]
+            mf.Manifest(raw_man)
             total = sum(i.file_size for i in files.values())
             os.mkdir(dest, 0o755)
             try:
@@ -803,7 +622,7 @@ def extract(path, dest, progress=None, metrics=None):
                     if i.filename.endswith("/"):
                         continue
                     name = i.filename
-                    mode = 0o755 if (i.external_attr >> 16) & 0o111 or name == exe else 0o644
+                    mode = 0o644
                     target = os.path.join(dest, *name.split("/"))
                     fd = timed("file_create_s", os.open, target,
                                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)

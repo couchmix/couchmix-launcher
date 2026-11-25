@@ -1,4 +1,4 @@
-# Console-owned built-in runtime adapters (docs/MILESTONE_022.md).
+# Console-owned Godot adapter.
 # Linked dynamically (and with 16 KiB PT_LOAD page alignment on aarch64 for Pi 5
 # + Radxa ROCK 5C) so couchmix-shim.so works unmodified.
 
@@ -11,63 +11,16 @@ ifeq ($(filter aarch64 arm64,$(ARCH)),$(ARCH))
 LDFLAGS_ALIGN := -Wl,-z,max-page-size=16384
 endif
 
-SDL2_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
-SDL2_LIBS := $(shell pkg-config --libs sdl2 2>/dev/null)
-GLES2_CFLAGS := $(shell pkg-config --cflags glesv2 2>/dev/null)
-GLES2_LIBS := $(shell pkg-config --libs glesv2 2>/dev/null)
-WPE_CFLAGS := $(shell pkg-config --cflags wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 wayland-server 2>/dev/null)
-WPE_LIBS := $(shell pkg-config --libs wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 wayland-server 2>/dev/null)
-
-ifeq ($(REQUIRE_FULL),1)
-ifeq ($(strip $(SDL2_LIBS)),)
-$(error REQUIRE_FULL=1: missing pkg-config sdl2 (install libsdl2-dev))
-endif
-ifeq ($(strip $(WPE_LIBS)),)
-$(error REQUIRE_FULL=1: missing pkg-config wpe-webkit-2.0 wpebackend-fdo-1.0 egl glesv2 wayland-server)
-endif
-endif
-
-# Full device and image builds install the complete inventory. Local builds
-# can still exercise the other adapters on machines without SDL2 headers.
-ALL_ADAPTERS := $(strip $(file <adapters.list))
-ADAPTERS := $(ALL_ADAPTERS)
-ifeq ($(strip $(SDL2_LIBS)),)
-ADAPTERS := $(filter-out couchmix-libretro,$(ADAPTERS))
-endif
-
-all: $(ADAPTERS)
-
-couchmix-libretro: couchmix_libretro.c libretro_abi.h
-	$(CC) $(CFLAGS) $(SDL2_CFLAGS) $(if $(GLES2_LIBS),-DHAVE_GLES2 $(GLES2_CFLAGS),) $(LDFLAGS_ALIGN) -o $@ $< $(SDL2_LIBS) $(if $(GLES2_LIBS),$(GLES2_LIBS),) -ldl -lm
-
-couchmix-tic80: couchmix_tic80.c
-	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
-
-couchmix-love: couchmix_love.c
-	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
-
-couchmix-web: couchmix_web.c
-	$(CC) $(CFLAGS) $(if $(and $(SDL2_LIBS),$(WPE_LIBS)),-DHAVE_WPE_WEBKIT $(SDL2_CFLAGS) $(WPE_CFLAGS),) $(LDFLAGS_ALIGN) -o $@ $< $(if $(and $(SDL2_LIBS),$(WPE_LIBS)),$(SDL2_LIBS) $(WPE_LIBS),) -lpthread
-
-couchmix-moonlight: couchmix_moonlight.c
-	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
+all: couchmix-godot
 
 couchmix-godot: couchmix_godot.c
 	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
 
-couchmix-ruffle: couchmix_ruffle.c
-	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
-
-couchmix-portmaster: couchmix_portmaster.c
-	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
-
 install: all
-	install -d "$(DESTDIR)/usr/lib/couchmix/runtimes/cores" "$(DESTDIR)/usr/lib/couchmix/runtimes/bin" "$(DESTDIR)/usr/lib/couchmix/runtimes/portmaster"
-	install -m 755 $(ADAPTERS) "$(DESTDIR)/usr/lib/couchmix/runtimes/"
-	install -m 644 portmaster/control.txt portmaster/mod_couchmix.txt "$(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/"
-	install -m 755 portmaster/pm_platform_helper portmaster/gptokeyb "$(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/"
+	install -d "$(DESTDIR)/usr/lib/couchmix/runtimes/bin"
+	install -m 755 couchmix-godot "$(DESTDIR)/usr/lib/couchmix/runtimes/"
 
 clean:
-	rm -f $(ALL_ADAPTERS)
+	rm -f couchmix-godot
 
 .PHONY: all install clean

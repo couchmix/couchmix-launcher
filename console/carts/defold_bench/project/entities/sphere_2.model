@@ -1,9 +1,0 @@
-mesh: "/assets/sphere.gltf"
-materials {
-  name: "default"
-  material: "/materials/lit3d.material"
-  textures {
-    sampler: "tex0"
-    texture: "/assets/pal_2.png"
-  }
-}

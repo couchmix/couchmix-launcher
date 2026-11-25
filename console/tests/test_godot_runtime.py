@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import io
 import platform
 import shutil
 import subprocess
@@ -34,13 +35,33 @@ PREFIX = "GODOT_PROBE "
 HEARTBEAT_DEADLINE = 2.0
 WARMUP = 10.0
 LAUNCH_DEADLINE = 30.0
-PROBE_TRANSITION_AFTER = WARMUP + 3
 PULSE_SOURCE = "couchmix_godot.monitor"
 SOFTWARE_VULKAN_NAMES = ("lavapipe", "llvmpipe", "softpipe", "software")
 BOARD_VULKAN_GPUS = {
     "pi5": ("v3d",),
     "rock5c": ("mali", "panfrost", "panvk"),
 }
+
+
+def sample_ppm(data, step=8):
+    """A binary PPM (P6, 8-bit), sampled every step pixels each way."""
+    fields, i = [], 0
+    while len(fields) < 4:  # P6, width, height, maxval; comments allowed
+        while data[i:i + 1].isspace():
+            i += 1
+        if data[i:i + 1] == b"#":
+            i = data.index(b"\n", i) + 1
+            continue
+        j = i
+        while not data[j:j + 1].isspace():
+            j += 1
+        fields.append(data[i:j])
+        i = j
+    i += 1
+    w, h = int(fields[1]), int(fields[2])
+    px = data[i:]
+    rows = [px[y * w * 3:(y + 1) * w * 3] for y in range(step // 2, h, step)]
+    return tuple(b"".join(row[c::3 * step] for row in rows) for c in range(3))
 
 
 def detect_console_board(release="/etc/couchmix-release", dt_compatible="/proc/device-tree/compatible"):
@@ -87,32 +108,17 @@ def read_probe_profile(cart):
     """Use the exported fixture's request, not the checkout's default renderer."""
     with zipfile.ZipFile(cart) as bundle:
         cart_manifest = json.loads(bundle.read("manifest.json"))
-        build = json.loads(bundle.read("gamebox-build.json"))
-    arguments = cart_manifest["exec"][1:]
-    if "--" in arguments:
-        arguments = arguments[:arguments.index("--")]
-
-    def option(name):
-        values = [arguments[index + 1] for index, value in enumerate(arguments[:-1]) if value == name]
-        if len(values) > 1:
-            raise ValueError(f"the probe manifest repeats {name}: {arguments}")
-        return values[0] if values else None
-
-    method, driver = option("--rendering-method"), option("--rendering-driver")
+        build = json.loads(bundle.read("payload/gamebox-build.json"))
+    man = manifest.Manifest(cart_manifest)
+    if man.payload != "payload/probe.pck":
+        raise ValueError("invalid probe payload")
+    method, driver = build["graphics"].split("/")
     if (method, driver) not in (("gl_compatibility", "opengl3_es"),
                                 ("gl_compatibility", "opengl3"),
                                 ("mobile", "vulkan"), ("forward_plus", "vulkan")):
         raise ValueError(f"unsupported or missing probe rendering profile: {method}/{driver}")
-    if build.get("graphics") != f"{method}/{driver}":
-        raise ValueError(f"manifest renderer {method}/{driver} disagrees with build metadata: {build}")
     thread_model = build.get("rendering_thread_model")
-    render_thread = option("--render-thread")
-    if driver == "vulkan" and (
-        thread_model not in (1, 2)
-        or render_thread not in (None, "safe", "separate")
-        or (thread_model == 1 and render_thread == "separate")
-        or (thread_model == 2 and render_thread == "safe")
-    ):
+    if driver == "vulkan" and thread_model not in (1, 2):
         raise ValueError("Vulkan qualification requires safe (model 1) or separate (model 2) thread_model")
     if driver == "vulkan" and build.get("fallback_to_opengl3") is not False:
         raise ValueError("the Vulkan fixture must disable fallback to OpenGL")
@@ -165,8 +171,8 @@ class GodotRuntime(unittest.TestCase):
         cart = os.environ.get("COUCHMIX_TEST_GODOT_CART")
         if not cart:
             raise unittest.SkipTest("set COUCHMIX_TEST_GODOT_CART, or use sim/run-godot-checks.sh")
-        if platform.system() != "Linux" or platform.machine() not in ("aarch64", "arm64"):
-            raise RuntimeError("the stock fixture requires native Linux ARM64")
+        if platform.system() != "Linux":
+            raise RuntimeError("the stock fixture requires the Linux jail")
         if not jail_works():
             raise RuntimeError("the native jail is unavailable; use sim/run-godot-checks.sh")
         for program in ("grim", "wlrctl", "parec", "pactl"):
@@ -180,16 +186,13 @@ class GodotRuntime(unittest.TestCase):
         cls.cart = Path(cart)
         cls.pin = json.loads((Path(CONSOLE) / "carts/godot/pin.json").read_text())
         cls.cart_manifest, cls.cart_build, cls.render_profile = read_probe_profile(cls.cart)
-        with zipfile.ZipFile(cls.cart) as bundle:
-            program = cls.cart_manifest["exec"][0]
-            with bundle.open(program) as binary:
-                def read(offset, count):
-                    binary.seek(offset)
-                    return binary.read(count)
-                cls.elf = manifest.elf_info(read, bundle.getinfo(program).file_size)
         cls.server = FaultServer().start()
         cls.addClassCleanup(cls.server.stop)
-        cls.server.put("/probe.cmx", cls.cart.read_bytes())
+        for mode in ("normal", "idle", "hang"):
+            blob = io.BytesIO(cls.cart.read_bytes())
+            with zipfile.ZipFile(blob, "a") as bundle:
+                bundle.writestr("payload/probe-mode.txt", mode)
+            cls.server.put(f"/probe-{mode}.cmx", blob.getvalue())
 
     def setUp(self):
         results = os.environ.get("COUCHMIX_GODOT_RESULTS")
@@ -200,15 +203,22 @@ class GodotRuntime(unittest.TestCase):
         self.scene_window_by_launch = {}
         self.startup_by_launch = {}
         (self.root / "fixture.json").write_text(json.dumps(self.cart_build, indent=2) + "\n")
-        self.sup = Supervisor(str(self.root), extra=(
+        self.sup = Supervisor(str(self.root), env={"COUCHMIX_RUNTIMES_DIR": os.environ.get(
+            "COUCHMIX_RUNTIMES_DIR", manifest.RUNTIMES_DIR)}, extra=(
             "--focus", "wlrctl", "--video-driver", "wayland",
             "--heartbeat-deadline", str(HEARTBEAT_DEADLINE), "--launch-deadline", str(LAUNCH_DEADLINE),
             "--quit-grace", "5", "--tasks-max", "64", "--memory-max", "1G"))
         self.addCleanup(self.cleanup)
         self.client = self.sup.start()
+        self.log_path = self.frames_path = None
+
+    def install(self, mode):
+        if mode == getattr(self, "installed_mode", None):
+            return
         mark = self.client.mark()
-        added = self.client.call("add", url=self.server.url("/probe.cmx"))
+        added = self.client.call("add", url=self.server.url(f"/probe-{mode}.cmx"))
         self.assertTrue(added["ok"], added)
+        self.installed_mode = mode
         self.gid = added["id"]
         downloaded = self.client.wait(
             lambda event: event.get("event") == "download" and event.get("id") == self.gid
@@ -312,15 +322,13 @@ class GodotRuntime(unittest.TestCase):
             if self.require_hardware_vulkan:
                 verify_hardware_vulkan(self, ready)
 
-    def launch(self, mode="normal", after=PROBE_TRANSITION_AFTER):
+    def launch(self, mode="normal"):
+        self.install(mode)
         mark = self.client.mark()
         launch_count = len(self.kind("launch"))
         self.log_path = self.frames_path = None
-        user_args = [f"--probe-mode={mode}", f"--probe-after={after}"]
-        if "--" not in self.cart_manifest["exec"]:
-            user_args.insert(0, "--")
         launch_started = time.monotonic()
-        reply = self.client.call("launch", game=self.gid, args=user_args)
+        reply = self.client.call("launch", game=self.gid)
         self.assertTrue(reply.get("ok"), reply)
         launch = self.until(lambda: self.kind("launch")[launch_count:], description="launch log")[-1]
         self.log_path = Path(launch["log"])
@@ -334,8 +342,7 @@ class GodotRuntime(unittest.TestCase):
         ready = self.until(lambda: self.records("ready"), timeout=LAUNCH_DEADLINE,
                            description="Godot ready log after cold initialization")[-1]
         startup = {"ready_s": round(time.monotonic() - launch_started, 3),
-                   "warmup_s": WARMUP, "heartbeat_deadline_s": HEARTBEAT_DEADLINE,
-                   "probe_transition_after_s": after}
+                   "warmup_s": WARMUP, "heartbeat_deadline_s": HEARTBEAT_DEADLINE}
         # The first presentation can be Godot's splash. Cold shader
         # compilation runs before normal scene processing and must use
         # the same warmup allowance as the production supervisor.
@@ -388,10 +395,6 @@ class GodotRuntime(unittest.TestCase):
         self.assertEqual(capture.returncode, 0, capture.stderr.decode(errors="replace"))
         # The sample helper ignores PPM headers/comments and returns RGB
         # planes at a regular grid. No image-analysis package is needed.
-        import sys
-        if str(Path(CONSOLE) / "bench") not in sys.path:
-            sys.path.insert(0, str(Path(CONSOLE) / "bench"))
-        from cart_sweep import sample_ppm
         return sample_ppm(path.read_bytes())
 
     def suspend(self):
@@ -429,8 +432,6 @@ class GodotRuntime(unittest.TestCase):
         return json.loads((Path(self.sup.save_path(self.gid)) / relative).read_text())
 
     def test_stock_graphics_audio_pause_resume_and_clean_saves(self):
-        direct = {"libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libvulkan.so.1"}
-        self.assertFalse(direct.intersection(self.elf["needed"]), self.elf)
         recording = Recording(self.root)
         self.addCleanup(recording.close)
         mark, ready = self.launch()
@@ -538,37 +539,6 @@ class GodotRuntime(unittest.TestCase):
             self.until(lambda: not any(Path(f"/proc/{pid}").exists() for key, pid in pids.items()
                                        if key in ("game", "jail", "bwrap") and pid),
                        description="all game processes to exit")
-
-
-class ProbeProfile(unittest.TestCase):
-    def make_cart(self, exec_args, thread_model=1, graphics="mobile/vulkan", fallback=False):
-        directory = tempfile.mkdtemp(prefix="godot-profile-")
-        self.addCleanup(shutil.rmtree, directory, True)
-        path = Path(directory) / "probe.cmx"
-        with zipfile.ZipFile(path, "w") as bundle:
-            bundle.writestr("manifest.json", json.dumps({"exec": exec_args}))
-            bundle.writestr("gamebox-build.json", json.dumps({
-                "graphics": graphics,
-                "rendering_thread_model": thread_model,
-                "fallback_to_opengl3": fallback,
-            }))
-        return path
-
-    def test_accepts_safe_and_separate_vulkan_thread_models(self):
-        base = ["bin/godot-probe", "--rendering-method", "mobile", "--rendering-driver", "vulkan"]
-        _, _, safe = read_probe_profile(self.make_cart(base, thread_model=1))
-        self.assertEqual(safe, {"method": "mobile", "driver": "vulkan", "thread_model": 1})
-        _, _, separate = read_probe_profile(self.make_cart(base + ["--render-thread", "separate"], thread_model=2))
-        self.assertEqual(separate, {"method": "mobile", "driver": "vulkan", "thread_model": 2})
-
-    def test_rejects_unsupported_or_mismatched_vulkan_thread_model(self):
-        base = ["bin/godot-probe", "--rendering-method", "mobile", "--rendering-driver", "vulkan"]
-        with self.assertRaises(ValueError):
-            read_probe_profile(self.make_cart(base, thread_model=0))
-        with self.assertRaises(ValueError):
-            read_probe_profile(self.make_cart(base + ["--render-thread", "separate"], thread_model=1))
-        with self.assertRaises(ValueError):
-            read_probe_profile(self.make_cart(base + ["--render-thread", "safe"], thread_model=2))
 
 
 class HardwareVulkanAdapterCheck(unittest.TestCase):

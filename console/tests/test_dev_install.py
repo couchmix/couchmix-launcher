@@ -19,7 +19,7 @@ class Install(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
         self.source = self.base / "game.cmx"
-        self.source.write_bytes(cart(files=[("assets/world.cmxbundle", b"chunk data")]))
+        self.source.write_bytes(cart(files=[("payload/level.pck", b"chunk data")]))
         self.trees = self.base / "dev-trees"
         self.events = []
 
@@ -31,13 +31,13 @@ class Install(unittest.TestCase):
     def test_reuse_uses_content_identity_and_does_not_rehash_or_rewrite_assets(self):
         _, root = self.prepare()
         key = dev_install.source_key(self.source)
-        before = Path(root, "assets/world.cmxbundle").stat()
+        before = Path(root, "payload/level.pck").stat()
         with mock.patch.object(validate, "sha256_file", side_effect=AssertionError("payload rescan")), \
                 mock.patch.object(validate, "extract", side_effect=AssertionError("asset rewrite")):
             result = self.prepare()
         self.assertEqual(result[1], root)
         self.assertEqual(self.events[-1]["asset_install_bytes"], 0)
-        self.assertEqual(Path(root, "assets/world.cmxbundle").stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(Path(root, "payload/level.pck").stat().st_mtime_ns, before.st_mtime_ns)
         record = json.loads(Path(dev_install.locator(str(self.trees), str(self.source))).read_text())
         self.assertEqual(record["sha256"], validate.sha256_file(self.source))
         self.assertEqual(record["source"], list(key))
@@ -46,7 +46,7 @@ class Install(unittest.TestCase):
         _, previous = self.prepare()
         locator = Path(dev_install.locator(str(self.trees), str(self.source)))
         committed = locator.read_bytes()
-        self.source.write_bytes(cart(files=[("assets/world.cmxbundle", b"new chunks")]))
+        self.source.write_bytes(cart(files=[("payload/level.pck", b"new chunks")]))
         calls = 0
         def interrupt(operation):
             nonlocal calls
@@ -57,10 +57,10 @@ class Install(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             self.prepare(interrupt)
         self.assertEqual(locator.read_bytes(), committed)
-        self.assertEqual(Path(previous, "assets/world.cmxbundle").read_bytes(), b"chunk data")
+        self.assertEqual(Path(previous, "payload/level.pck").read_bytes(), b"chunk data")
         self.assertEqual(list(self.trees.glob(".prepare-*")), [])
         _, recovered = self.prepare()
-        self.assertEqual(Path(recovered, "assets/world.cmxbundle").read_bytes(), b"new chunks")
+        self.assertEqual(Path(recovered, "payload/level.pck").read_bytes(), b"new chunks")
 
     def test_failed_parent_sync_cannot_turn_a_renamed_candidate_into_an_install(self):
         home = self.trees / ".installed-v1"
@@ -85,7 +85,7 @@ class Install(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             dev_install.checked_install(str(self.trees), digest)
         _, root = self.prepare()
-        self.assertEqual(Path(root, "assets/world.cmxbundle").read_bytes(), b"chunk data")
+        self.assertEqual(Path(root, "payload/level.pck").read_bytes(), b"chunk data")
         self.assertFalse(self.events[-1]["reused"])
         self.assertTrue((candidate / "published.json").is_file())
 
@@ -152,7 +152,7 @@ class Install(unittest.TestCase):
                     new.join(5)
         self.assertFalse(new.is_alive())
         self.assertNotIn("new", errors, errors)
-        self.assertEqual(Path(results["new"][1], "assets/world.cmxbundle").read_bytes(), b"chunk data")
+        self.assertEqual(Path(results["new"][1], "payload/level.pck").read_bytes(), b"chunk data")
         self.assertTrue((target / "published.json").is_file())
         self.assertFalse((target / "previous").exists())
 
@@ -223,7 +223,7 @@ class Install(unittest.TestCase):
                 if new.ident is not None:
                     new.join(5)
         self.assertIsInstance(errors.get("old"), InterruptedError)
-        self.assertEqual(Path(results["new"][1], "assets/world.cmxbundle").read_bytes(), b"chunk data")
+        self.assertEqual(Path(results["new"][1], "payload/level.pck").read_bytes(), b"chunk data")
 
     def test_reuse_rejects_a_directory_replaced_during_its_metadata_sync(self):
         _, root = self.prepare()
@@ -264,31 +264,30 @@ class Install(unittest.TestCase):
         _, previous = self.prepare()
         locator = Path(dev_install.locator(str(self.trees), str(self.source)))
         committed = locator.read_bytes()
-        self.source.write_bytes(cart(files=[("assets/world.cmxbundle", b"new chunks")]))
+        self.source.write_bytes(cart(files=[("payload/level.pck", b"new chunks")]))
         usage = type("Usage", (), {"free": 0})()
         with mock.patch.object(dev_install.shutil, "disk_usage", return_value=usage):
             with self.assertRaisesRegex(OSError, "not enough storage"):
                 self.prepare()
         self.assertEqual(locator.read_bytes(), committed)
-        self.assertEqual(Path(previous, "assets/world.cmxbundle").read_bytes(), b"chunk data")
+        self.assertEqual(Path(previous, "payload/level.pck").read_bytes(), b"chunk data")
 
     def test_modified_or_symlinked_bundle_cannot_reuse_a_receipt(self):
         _, root = self.prepare()
-        bundle = Path(root, "assets/world.cmxbundle")
+        bundle = Path(root, "payload/level.pck")
         bundle.write_bytes(b"bad chunks")
         self.assertIsNone(dev_install.reuse(str(self.trees), str(self.source), dev_install.source_key(self.source)))
         bundle.unlink()
         bundle.symlink_to(self.source)
         self.assertIsNone(dev_install.reuse(str(self.trees), str(self.source), dev_install.source_key(self.source)))
 
-    def test_bundles_are_stored_and_packing_streams_their_content(self):
+    def test_packed_assets_roundtrip_and_validate(self):
         tree = self.base / "cart"
-        put_tree(str(self.base), "cart", files=[("assets/world.cmxbundle", b"chunks" * 1000)])
+        put_tree(str(self.base), "cart", files=[("payload/level.pck", b"chunks" * 1000)])
         output = self.base / "packed.cmx"
         pack.pack(str(tree), str(output))
         with zipfile.ZipFile(output) as archive:
-            self.assertEqual(archive.getinfo("assets/world.cmxbundle").compress_type, zipfile.ZIP_STORED)
-            self.assertEqual(archive.read("assets/world.cmxbundle"), b"chunks" * 1000)
+            self.assertEqual(archive.read("payload/level.pck"), b"chunks" * 1000)
             self.assertTrue(validate.validate(output)["ok"])
 
     def test_concurrent_uncancelled_peer_adopts_newly_published_same_digest(self):
@@ -369,7 +368,7 @@ class Install(unittest.TestCase):
         v1 = self.source.read_bytes()
         _, root_v1 = self.prepare()
         stage = self.base / ".push-123.cmx.tmp"
-        v2 = cart(files=[("assets/world.cmxbundle", b"new v2 chunks")])
+        v2 = cart(files=[("payload/level.pck", b"new v2 chunks")])
         stage.write_bytes(v2)
 
         def promote():
@@ -396,12 +395,12 @@ class Install(unittest.TestCase):
         with mock.patch.object(validate, "extract", side_effect=AssertionError("unexpected extract")):
             _, recovered = self.prepare()
         self.assertEqual(recovered, root_v1)
-        self.assertEqual((Path(recovered) / "assets/world.cmxbundle").read_bytes(), b"chunk data")
+        self.assertEqual((Path(recovered) / "payload/level.pck").read_bytes(), b"chunk data")
 
     def test_failed_post_promote_for_new_cart_removes_uncommitted_target(self):
         brand_new = self.base / "brand-new.cmx"
         stage = self.base / ".push-new.cmx.tmp"
-        stage.write_bytes(cart(files=[("assets/world.cmxbundle", b"fresh")]))
+        stage.write_bytes(cart(files=[("payload/level.pck", b"fresh")]))
 
         def promote():
             dev_install.os.replace(stage, brand_new)

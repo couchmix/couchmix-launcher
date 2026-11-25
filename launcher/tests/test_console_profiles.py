@@ -398,7 +398,7 @@ class Form(ProfileBase):
 
     def test_edit_saves_the_name_and_avatar(self):
         c = self.join()
-        self.press(*TO_AVATAR, "confirm", "up", "up", "right", "confirm")
+        self.press(*TO_AVATAR, "confirm", "up", "right", "confirm")
         self.assertFalse(c.pmenu_view()["deletable"])
         self.assertEqual(c.pmenu_view()["before"], "Player 1")
         self.press(*(["x"] * 8))
@@ -426,7 +426,7 @@ class Delete(ProfileBase):
         if c.screen == "whos":
             self.press("confirm")
         self.press(*TO_AVATAR, "confirm")
-        self.press("up", "up", "right")
+        self.press("up", "right")
         return c
 
     def to_delete(self):
@@ -464,7 +464,7 @@ class Delete(ProfileBase):
         self.press("confirm")
         c.on_sup({"reply_to": "status", "ok": True, "state": "running", "game": "a1"})
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        self.press(*TO_AVATAR, "confirm", "up", "up", "right")
+        self.press(*TO_AVATAR, "confirm", "up", "right")
         self.assertFalse(c.pmenu_view()["deletable"])
 
     def test_a_refusal_is_said(self):

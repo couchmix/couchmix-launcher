@@ -1,17 +1,6 @@
 # The sim image plus systemd as PID 1, so the user units, per-game scopes,
 # restarts, and the reboot fallback can be exercised before a Pi exists.
 #
-# The checks need the launcher, so they run in m5-sim-systemd, the launcher's
-# image built on this one (../launcher/sim/Dockerfile). From console/:
-#
-#   docker build -t couchmix-sim -f sim/Dockerfile .
-#   docker build -t couchmix-sim-systemd -f sim/Dockerfile.systemd .
-#   docker build -t m5-sim-systemd --build-arg BASE=couchmix-sim-systemd --build-arg RUN_AS=root \
-#     -f ../launcher/sim/Dockerfile ../launcher
-#   docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
-#     -v "$PWD":/console -v "$PWD/../launcher":/launcher m5-sim-systemd
-#   docker exec -e COUCHMIX_LAUNCHER=/launcher cm-sd /console/sim/systemd-run-checks.sh
-#
 # tests/run-scope-tests.sh uses couchmix-sim-systemd itself.
 
 ARG BASE=couchmix-sim

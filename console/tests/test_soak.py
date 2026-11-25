@@ -308,7 +308,7 @@ class Disk(unittest.TestCase):
 
 
 class Plan(unittest.TestCase):
-    NAMES = soak.DEFAULT_CARTS
+    NAMES = ["one", "two", "three"]
 
     def test_the_same_seed_plays_the_same_games(self):
         a = [soak.plan_session(random.Random(7), self.NAMES, (20, 120)) for _ in range(1)]
@@ -389,10 +389,6 @@ class Carts(unittest.TestCase):
             self.cache_it(self.write_list("0" * 64))
         self.assertEqual(os.listdir(self.cache), [])
 
-    def test_a_port_not_built_says_how_to_build_it(self):
-        with self.assertRaisesRegex(RuntimeError, "bench/ports/build.py"):
-            self.cache_it(self.write_list(kind="port", file="thirdparty/fake.cmx"))
-
     def test_the_same_build_isnt_copied_again_and_a_new_one_is(self):
         lst = self.write_list()
         self.cache_it(lst)
@@ -411,17 +407,6 @@ class Carts(unittest.TestCase):
             f.write(b"ours")
         self.cache_it(self.write_list(self.sha), ["zz-ours"], dev)
         self.assertEqual(read(os.path.join(self.cache, "zz-ours.cmx")), b"ours")
-
-    def test_the_default_carts_are_the_lists_and_committed(self):
-        """The soak needs no port built: what it plays and churns are
-        committed carts the list names."""
-        listed = soak.load_list(os.path.join(os.path.dirname(soak.__file__), "carts.json"))
-        for name in soak.DEFAULT_CARTS + [soak.CHURN_CART]:
-            self.assertIn(name, listed)
-            self.assertNotEqual(listed[name]["kind"], "port", name)
-            self.assertTrue(os.path.isfile(soak.cart_file(listed[name], os.path.join(
-                os.path.dirname(soak.__file__), "carts.json"))), name)
-        self.assertNotIn(soak.CHURN_CART, soak.DEFAULT_CARTS)
 
     def test_the_server_serves_the_cache_and_the_churn_url(self):
         os.makedirs(os.path.join(self.tmp.name, "c"))
@@ -1033,7 +1018,7 @@ time.sleep(30)
     def test_clean_removes_the_soaks_games_only(self):
         path = os.path.join(self.tmp.name, "s.sock")
         sup = FakeSupervisor(path, state="idle", games={
-            "a": "http://127.0.0.1:8710/probe.cmx", "b": f"http://127.0.0.1:8710/churn/{soak.CHURN_CART}.cmx",
+            "a": "http://127.0.0.1:8710/probe.cmx", "b": "http://127.0.0.1:8710/churn/probe.cmx",
             "c": "https://github.com/x/y/releases/download/v1/probe.cmx", "d": "http://127.0.0.1:9000/z.cmx"})
         self.addCleanup(sup.close)
         with mock.patch("builtins.print"):

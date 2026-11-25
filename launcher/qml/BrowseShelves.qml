@@ -102,7 +102,7 @@ Item {
                         y: x
                         width: 55 * browse.u
                         height: width
-                        path: Theme.icons[({host:"cast",pair_pc:"add",store:"all",genre:"all",all:"all"})[entry.modelData.kind]] || ""
+                        path: Theme.icons[({genre:"all",all:"all"})[entry.modelData.kind]] || ""
                         color: parent.labelColor
                     }
                     Label {

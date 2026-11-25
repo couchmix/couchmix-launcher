@@ -280,19 +280,7 @@ class Backend(QObject):
     setuptvChanged, setuptv = view_property("setuptv", "QVariantMap")
     # Milestone 020: developer mode's screen.
     devmodeChanged, devmode = view_property("devmode", "QVariantMap")
-    # Milestone 022: itch.io browse, QR auth, and purchase/attribution modal.
-    itchChanged, itch = view_property("itch", "QVariantMap")
-    itchAuthChanged, itchAuth = view_property("itchAuth", "QVariantMap")
-    itchModalChanged, itchModal = view_property("itchModal", "QVariantMap")
-    # Milestone 023: Moonlight PC streaming pairing and browse screens.
-    moonlightPairChanged, moonlightPair = view_property("moonlightPair", "QVariantMap")
-    moonlightBrowseChanged, moonlightBrowse = view_property("moonlightBrowse", "QVariantMap")
-    # Milestone 024: catalog browser and QR LAN Drop.
-    catalogChanged, catalog = view_property("catalog", "QVariantMap")
     landropChanged, landrop = view_property("landrop", "QVariantMap")
-    # Milestone 025: GOG recipes and RetroAchievements toast.
-    gogChanged, gog = view_property("gog", "QVariantMap")
-    achievementToastChanged, achievementToast = view_property("achievementToast", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
@@ -324,15 +312,7 @@ class Backend(QObject):
         "setupwifi": LauncherMenus.setupwifi_view,
         "setuptv": LauncherMenus.setuptv_view,
         "devmode": LauncherMenus.devmode_view,
-        "itch": LauncherMenus.itch_view,
-        "itchAuth": LauncherMenus.itchauth_view,
-        "itchModal": LauncherMenus.itch_modal_view,
-        "catalog": LauncherMenus.catalog_view,
         "landrop": LauncherMenus.landrop_view,
-        "gog": LauncherMenus.gog_view,
-        "achievementToast": LauncherMenus.achievement_toast_view,
-        "moonlightPair": LauncherMenus.moonlight_pair_view,
-        "moonlightBrowse": LauncherMenus.moonlight_browse_view,
         "sleep": LauncherMenus.sleep_view,
         "picker": LauncherMenus.picker_view,
         "dialog": LauncherMenus.dialog_view,

@@ -3,13 +3,6 @@
 # in the image; developer mode adds the bench's extras there
 # (system/couchmix_system/devhelper.py, EXTRA_PACKAGES and RULES).
 
-step_carts() {
-  say "carts"
-  # The bench's and the sweep's dev carts.
-  cp "$CONSOLE"/carts/out/*.cmx "$CM/carts/"
-  ls -l "$CM/carts"
-}
-
 step_bench_extras() {
   say "uhid and hid-tools for the bench's fake Bluetooth pads"
   # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the

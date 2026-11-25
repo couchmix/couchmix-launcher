@@ -1,85 +1,22 @@
 # Packages (see lib.sh). The launcher's own (PySide6, Qt Quick) are in
 # launcher/packages.txt, which its install-pi.sh installs.
 
-# The couchmix-1 runtime (docs/MILESTONE_021.md, "The runtime"): the
-# libraries a cart's program may take for granted, at trixie's versions.
-# Anything else it needs it ships in its lib/.
+# Godot's Wayland, GPU, controller and audio libraries.
 PKGS_RUNTIME=(
-  libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0
-  libsdl3-0 libsdl3-image0 libsdl3-ttf0
-  libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers
-  libgl1 libopengl0 libglu1-mesa
-  # libpipewire-0.3-0t64 stays here even though games only receive pulse/native:
-  # libsdl3-0 and libopenal1 link against it at load time before falling back
-  # to PulseAudio.
-  libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0
-  # What GLFW links on Linux (Defold's engine, and ports built on it): X11
-  # even on Wayland, and OpenGL ES 1 beside 2. The console has the X11
-  # ones through Xwayland; libgles1 nothing else brings.
-  libx11-6 libxext6 libxi6 libgles1
+  libsdl3-0 libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 libvulkan1 mesa-vulkan-drivers
+  libgl1 libwayland-egl1 libasound2t64 libpulse0 libpipewire-0.3-0t64 libxkbcommon0
 )
-# Moonlight PC streaming runtime dependencies on Debian trixie arm64
-# (docs/MILESTONE_023.md): Qt6 Wayland/SVG/Quick/Network, FFmpeg/VAAPI/DRM,
-# Opus, OpenSSL (libssl3t64 + openssl CLI for pairing), and avahi-browse.
-# SDL2, SDL2_ttf, EGL, GLES2, Wayland-EGL, and PulseAudio are in PKGS_RUNTIME.
-PKGS_MOONLIGHT=(
-  openssl avahi-utils
-  libqt6core6t64 libqt6gui6 libqt6network6 libqt6qml6 libqt6quick6
-  libqt6quickcontrols2-6 libqt6svg6 qt6-svg-plugins libqt6waylandclient6
-  qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-templates
-  libavcodec61 libavutil59 libswscale8 libopus0 libssl3t64
-  libdrm2 libva2 libva-drm2 libva-wayland2
-)
-# Built-in open-source Phase 1 + Phase 2 runtime dependencies (docs/MILESTONE_022.md,
-# docs/MILESTONE_023.md). Strictly permissive/GPL cores only (no non-commercial cores).
-PKGS_RUNTIMES=(
-  libretro-mgba libretro-gambatte libretro-nestopia
-  libretro-bsnes-mercury-performance
-  love
-  libwpewebkit-2.0-1 libwpebackend-fdo-1.0-1
-  "${PKGS_MOONLIGHT[@]}"
-)
-# Optional Wave 1-4 open-source engines & tools packaged in Debian trixie arm64
-# main (docs/MILESTONE_024.md, docs/MILESTONE_025.md). Strictly DFSG/GPL/permissive
-# packages only — never non-free / non-commercial cores (e.g. genesisplusgx).
-# Checked with apt-cache show before install so builds work across mirrors.
-PKGS_RUNTIMES_OPTIONAL=(
-  scummvm
-  dosbox
-  innoextract
-  unzip
-)
-# The host-side transport, firewall and DNS worker for a game's private
-# network namespace. Games use ordinary sockets and need none of these.
-PKGS_NETWORK=(passt nftables libnftables1 python3-dnspython iproute2)
 # What the console runs on. The image has these.
 PKGS_CONSOLE=(
-  curl ca-certificates rsync
+  curl ca-certificates rsync iproute2 libsdl2-2.0-0
   labwc xwayland wlrctl wlr-randr wlopm grim wtype wayland-utils
   python3 python3-evdev python3-dbus-fast fonts-dejavu-core
   pipewire pipewire-pulse wireplumber pipewire-bin
   bluez mesa-utils-bin
   bubblewrap python3-seccomp
-  "${PKGS_NETWORK[@]}"
   "${PKGS_RUNTIME[@]}"
-  "${PKGS_RUNTIMES[@]}"
 )
-# What the console builds: the runner's shim (console/runner/shim.c),
-# console-owned built-in runtime hosts (console/runner/runtimes/),
-# native ARM64 TIC-80 (v1.4.1), and Moonlight-Qt (v6.1.0). The image builds
-# them, then removes what these brought in (image/customize.sh).
-PKGS_BUILD=(
-  make gcc g++ cmake git libc6-dev pkg-config
-  libsdl2-dev libsdl2-ttf-dev libegl-dev libgles-dev libwayland-dev
-  libwpewebkit-2.0-dev libwpebackend-fdo-1.0-dev
-  qmake6 qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland-dev
-  libavcodec-dev libavutil-dev libswscale-dev
-  libssl-dev libopus-dev libdrm-dev libva-dev
-  libxkbcommon-dev wayland-protocols
-)
-# Extra build-only tools for Radxa ROCK 5C's self-contained RKMPP/RGA/FFmpeg
-# hardware decode stack (stripped from the final image via BUILD_ONLY_LIST).
-PKGS_BUILD_ROCK5C=(meson ninja-build)
+PKGS_BUILD=(make gcc libc6-dev)
 # The bench's: not in the image, where developer mode adds them.
 PKGS_BENCH=(evtest iperf3 python3-venv)
 # Board-specific packages for Radxa ROCK 5C (GPT partitioning tools for
@@ -122,10 +59,8 @@ step_packages() {
     wait_for_devmode_extras
   fi
   local board_pkgs=()
-  local board_build_pkgs=()
   if [ "$(board)" = rock5c ]; then
     board_pkgs=("${PKGS_ROCK5C[@]}")
-    board_build_pkgs=("${PKGS_BUILD_ROCK5C[@]}")
     if [ ! -f /lib/firmware/arm/mali/arch10.8/mali_csffw.bin ] \
         && [ ! -f /usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin ]; then
       board_pkgs=(firmware-misc-nonfree "${board_pkgs[@]}")
@@ -147,26 +82,17 @@ PREF
     fi
   fi
   sudo apt-get "${APT_LOCK[@]}" update -qq
-  local optional_runtime_pkgs=()
-  local opt_pkg
-  for opt_pkg in "${PKGS_RUNTIMES_OPTIONAL[@]}"; do
-    if apt-cache show "$opt_pkg" > /dev/null 2>&1; then
-      optional_runtime_pkgs+=("$opt_pkg")
-    fi
-  done
   if live; then
     local bench=("${PKGS_BENCH[@]}")
     if image_console; then
       bench=()  # developer mode's extras, which off takes away
     fi
     sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
-      ${optional_runtime_pkgs[@]+"${optional_runtime_pkgs[@]}"} \
       ${board_pkgs[@]+"${board_pkgs[@]}"} "${PKGS_BUILD[@]}" \
-      ${board_build_pkgs[@]+"${board_build_pkgs[@]}"} ${bench[@]+"${bench[@]}"}
+      ${bench[@]+"${bench[@]}"}
     return
   fi
   apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
-    ${optional_runtime_pkgs[@]+"${optional_runtime_pkgs[@]}"} \
     ${board_pkgs[@]+"${board_pkgs[@]}"}
   # Anything apt would already take away is the base image's business:
   # kept as it is, so removing the build's packages takes nothing else.
@@ -178,8 +104,7 @@ PREF
   fi
   local before
   before=$(installed_packages)
-  apt-get install -y -qq --no-install-recommends "${PKGS_BUILD[@]}" \
-    ${board_build_pkgs[@]+"${board_build_pkgs[@]}"}
+  apt-get install -y -qq --no-install-recommends "${PKGS_BUILD[@]}"
   mkdir -p "$(dirname "$BUILD_ONLY_LIST")"
   comm -13 <(printf '%s\n' "$before") <(installed_packages) > "$BUILD_ONLY_LIST"
   echo "$(wc -l < "$BUILD_ONLY_LIST") packages for the build only"

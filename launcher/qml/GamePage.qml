@@ -69,28 +69,6 @@ Fader {
             TextMetrics { id: nameMetrics; font: gameName.font; text: gameName.text }
         }
 
-        Rectangle {
-            objectName: "streamBadge"
-            visible: (page.info.badge || "") !== ""
-            height: 40 * page.u
-            width: Math.min(parent.width, streamBadgeText.implicitWidth + 32 * page.u)
-            radius: 20 * page.u
-            color: Theme.glassRow
-
-            Text {
-                id: streamBadgeText
-                anchors.centerIn: parent
-                width: Math.min(implicitWidth, parent.width - 24 * page.u)
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: page.info.badge || ""
-                color: Theme.accent
-                font.family: Theme.sans
-                font.weight: Theme.semibold
-                font.pixelSize: 24 * page.u
-            }
-        }
-
         Item {
             id: stateLine
             readonly property bool marked: (page.status.icon || "") !== ""
@@ -240,40 +218,6 @@ Fader {
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
-                }
-            }
-        }
-
-        Column {
-            id: raBlock
-            objectName: "raProgress"
-            readonly property var ra: page.info.ra_progress || ({})
-            visible: (ra.total_count || 0) > 0
-            width: details.width
-            spacing: 10 * page.u
-            opacity: y + height <= details.room ? 1 : 0
-
-            Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: raBlock.ra.summary || ""
-                color: Theme.accent
-                font.family: Theme.sans
-                font.weight: Theme.semibold
-                font.pixelSize: 26 * page.u
-                elide: Text.ElideRight
-            }
-
-            Rectangle {
-                width: Math.min(parent.width, 520 * page.u)
-                height: 12 * page.u
-                radius: 6 * page.u
-                color: Theme.raised2
-                Rectangle {
-                    width: parent.width * Math.max(0, Math.min(1, raBlock.ra.fraction || 0))
-                    height: parent.height
-                    radius: parent.radius
-                    color: Theme.accent
                 }
             }
         }

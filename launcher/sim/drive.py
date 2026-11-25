@@ -6,16 +6,6 @@ checks it. Screenshots are grim's, of the whole 1920x1080 output.
            fake backend, with presses from a fake couchmix-input socket:
            every screen, screenshotted, in light or dark (--appearance,
            which run.sh starts the launcher in).
-  real     against the real supervisor, couchmix-input (no pads: no /dev)
-           and runner: start probe.cmx from home (keys through wtype),
-           then Home and Resume (A on it, or through the supervisor
-           socket), timing Home to the painted home screen and checking
-           nothing is drawn while the game is in front; Close game from
-           its Options.
-  systemd  under the user manager, with the unit from launcher/systemd
-           (after console/sim/systemd-run-checks.sh; init.sh's header has
-           the command): kill and restart, a restart while a game is in
-           front, and Home the moment one has drawn its first frame.
   design   against the fake's design seed: the screens the milestone 014
            mockups draw, in light and dark, each beside its mockup.
 
@@ -90,13 +80,6 @@ def typed_back(log_path, input_path):
         out.append(replay([r.get("action") for r in recs if r.get("kind") == "pad_button" and a < r["t"] < b]))
         out.append(replay([r.get("action") for r in inputs if r.get("kind") == "press" and a < r["t"] < b]))
     return out
-
-
-def pct(xs, p):
-    if not xs:
-        return None
-    xs = sorted(xs)
-    return xs[min(len(xs) - 1, int(round(p / 100 * (len(xs) - 1))))]
 
 
 class Client:
@@ -393,7 +376,7 @@ def screens(ctx):
     pad.press("back", 0.4)
     for g, name in ((starfield, "09-game-info-downloading"), (missing, "10-game-info-failed"),
                     (neon, "11-game-info-unplayable"), (longname, "12-game-info-long-name"),
-                    (lantern, "13-game-info-not-installed"), (blocks, "14-game-info-network")):
+                    (lantern, "13-game-info-not-installed"), (blocks, "14-game-info-coop")):
         to(("game", g))
         pad.press("start", 0.25)
         t = pad.press("confirm", 0.4)
@@ -429,7 +412,7 @@ def screens(ctx):
     ctx.check("add_opens", ctx.wait_log("screen", t, timeout=2, screen="add"))
     ctx.shot("17-add")
     url = "https://github.com/example/rocket/releases/download/v1.0/rocket.cmx"
-    for action in ("down", "down", "confirm"):
+    for action in ("down", "confirm"):
         pad.press(action, 0.1)
     for act in osk.plan(url)[:-1]:
         pad.press(act, 0.025)
@@ -442,7 +425,7 @@ def screens(ctx):
     ctx.check("b_goes_back_to_all_games", ctx.wait_log("screen", t, timeout=2, screen="all"))
     all_to(len(library()) + len(carts))
     pad.press("confirm", 0.4)
-    for action in ("down", "down", "confirm"):
+    for action in ("down", "confirm"):
         pad.press(action, 0.1)
     for act in osk.plan("ftp://example.com/x.cmx")[:-1]:
         pad.press(act, 0.025)
@@ -582,16 +565,15 @@ def screens(ctx):
     pad.press("back", 0.2)
     pad.press("down", 0.1)  # Controllers
     pad.press("down", 0.1)  # Network (milestone 018: network_part has its shots)
-    pad.press("down", 0.1)  # PC Streaming
     pad.press("down", 0.5)  # Storage
     ctx.shot("31-settings-storage")
     t = pad.press("down", 0.5)  # Time zone (decided 2026-10-08)
-    ctx.check("time_zone_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=6))
+    ctx.check("time_zone_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=5))
     ctx.shot("31-settings-timezone")
     pad.press("down", 0.5)  # About
     ctx.shot("32-settings-about")
     t = pad.press("down", 0.3)  # Power
-    ctx.check("power_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=8))
+    ctx.check("power_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=7))
     ctx.shot("33-settings-power")
     pad.press("confirm", 0.2)  # in, on Restart
     t = pad.press("confirm", 0.4)
@@ -683,23 +665,6 @@ def screens(ctx):
     ctx.check("painted_after_close", ctx.wait_log("painted", m, timeout=3, state="idle"))
     ctx.shot("43-home-after-close", 0.8)
 
-    # The network question, before a game that wants it is first played:
-    # Play offline records denial before starting.
-    time.sleep(0.5)
-    to(("game", blocks))
-    t = pad.press("confirm", 0.4)
-    ctx.check("network_question", ctx.wait_log("confirm_open", t, timeout=2, cmd="network"))
-    ctx.shot("44-dialog-network")
-    m = time.monotonic()
-    pad.press("right", 0.1)
-    pad.press("confirm", 0.1)  # Play offline
-    ok = sup.wait_state("running", m, 5)
-    rec = ((sup.call("game", id=blocks) or {}).get("game") or {})
-    ctx.check("play_offline_waits_for_choice", ok and rec.get("network") == "deny", rec.get("network"))
-    m = time.monotonic()
-    sup.call("quit")
-    sup.wait_state("idle", m, 8)
-
     # The starting screen: a game that takes a while to start.
     time.sleep(1.0)
     sup.call("fake", op="launch_seconds", seconds=4)
@@ -746,7 +711,7 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
     sup.call("fake", op="launch_seconds", seconds=6)
     to(("game", blocks))
     m = time.monotonic()
-    pad.press("confirm", 0.3)  # asked already: it starts
+    pad.press("confirm", 0.3)
     ctx.check("cancel_starting_screen_up", ctx.wait_log("launch_shown", m, timeout=4))
     ctx.shot("47-starting-b-cancel", 0.4)
     t = pad.press("back", 0.1)
@@ -892,7 +857,6 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     ctx.check("menu_with_two", ctx.wait_log("profile_menu_open", t, timeout=2, profiles=2))
     ctx.shot("61-profile-menu-two")
     pad.press("up", 0.1)
-    pad.press("up", 0.1)
     t = pad.press("right", 0.2)
     ctx.check("edit_profile_opens", ctx.wait_log("profile_form_open", t, timeout=2, id=sam, deletable=True))
     pad.press("down", 0.1)
@@ -973,7 +937,6 @@ def profiles_part(ctx, pad, sup, system, to, probe):
     for _ in range(3):
         pad.press("right", 0.2)
     pad.press("confirm", 0.2)
-    pad.press("up", 0.1)
     pad.press("up", 0.1)
     pad.press("right", 0.1)
     pad.press("down", 0.1)
@@ -1165,218 +1128,6 @@ def wtype(*keys):
         time.sleep(0.15)
 
 
-def real(ctx):
-    a = ctx.args
-    sup = Client(a.socket)
-    if not ctx.wait_log("first_content", 0, timeout=30):
-        sys.exit("no first frame with content")
-    # No pads here (no /dev), and couchmix-bt's fake is up: the pairing
-    # screen comes up by itself. Escape closes it, and it stays closed.
-    opened = ctx.wait_log("pair_open", 0, timeout=8, why="no_controller")
-    ctx.check("no_controller_opens_pairing", opened)
-    ctx.shot("r0-pairing-no-controller", 0.8)
-    m = time.monotonic()
-    wtype("Escape")
-    ctx.check("escape_closes_it", ctx.wait_log("pair_close", m, timeout=2))
-    time.sleep(1.5)
-    pid = ctx.launcher_pid()
-    ctx.summary["memory_at_start"] = ctx.memory(pid)
-    c0 = ctx.cpu_s(pid)
-    time.sleep(5)
-    ctx.summary["home_idle_5s_cpu_s"] = round(ctx.cpu_s(pid) - c0, 2)
-    ctx.check("pairing_stays_closed", not [e for e in ctx.events(m) if e["kind"] == "pair_open"])
-    ctx.shot("r1-home-dev-carts")
-    carts = (sup.call("list") or {}).get("carts") or []
-    games = (sup.call("library") or {}).get("games") or []
-    if "probe.cmx" not in carts:
-        sys.exit(f"no probe.cmx in {carts}")
-    idx = len(games) + carts.index("probe.cmx")  # home's row: the games, then the dev carts
-    # wtype can drop a key, so each move is checked against focus_moved.
-    at = 0
-    for _ in range(4 * idx + 4):
-        if at == idx:
-            break
-        m = time.monotonic()
-        wtype("Right")
-        e = ctx.wait_log("focus_moved", m, timeout=1.0, screen="home")
-        if e:
-            at = e["to"]
-    ctx.check("keyboard_moves_focus", at == idx, at)
-    m = time.monotonic()
-    wtype("Return")  # A on a game starts it
-    ctx.check("probe_runs", sup.wait_state("running", m, 20))
-    launch = ctx.wait_log("launch_sent", m, timeout=2)
-    ctx.summary["launch_sent_via"] = launch and launch.get("via")
-    time.sleep(2.0)
-    ctx.shot("r2-game-in-front")
-    c0 = ctx.cpu_s(pid)
-    time.sleep(5)
-    ctx.summary["hidden_5s_cpu_s"] = round(ctx.cpu_s(pid) - c0, 2)
-    lat, focus = [], []
-    for i in range(a.cycles):
-        m = time.monotonic()
-        sup.call("home", t=m)
-        p = ctx.wait_log("painted", m, timeout=3, state="paused")
-        if p:
-            lat.append(p["t"] - m)
-        if i == 0:
-            ctx.shot("r3-home-over-suspended-game", 0.5)
-        time.sleep(0.4)
-        m = time.monotonic()
-        if i % 2:
-            sup.call("resume", t=m)
-        else:
-            wtype("Return")  # A on the suspended game, first and focused
-        if not sup.wait_state("running", m, 3):
-            ctx.check("resume_cycle", False, i)
-            break
-        r = subprocess.run(["wlrctl", "toplevel", "find", "app_id:couchmix-game", "state:active"])
-        focus.append(r.returncode == 0)
-        time.sleep(0.5)
-        if i == 0:
-            ctx.shot("r4-resumed")
-    ms = lambda v: round(v * 1000, 1) if v is not None else None  # noqa: E731
-    ctx.summary["home_to_painted_ms"] = {"n": len(lat), "p50": ms(pct(lat, 50)), "p95": ms(pct(lat, 95)),
-                                         "max": ms(max(lat) if lat else None)}
-    ctx.check("home_painted_every_time", len(lat) == a.cycles, len(lat))
-    ctx.check("game_focused_after_resume", focus and all(focus))
-    m = time.monotonic()
-    sup.call("home", t=m)
-    ctx.wait_log("painted", m, timeout=3, state="paused")
-    time.sleep(0.3)
-    t = time.monotonic()
-    wtype("F3")  # Options (Start on a pad): Close game is first
-    ctx.check("options_open", ctx.wait_log("options_open", t, timeout=2))
-    wtype("Return")
-    ctx.check("close_game_quits", sup.wait_state("idle", m, 10))
-    ctx.check("painted_after_quit", ctx.wait_log("painted", m, timeout=3, state="idle"))
-    ctx.shot("r5-after-close", 0.8)
-    ctx.check("no_hidden_frames", ctx.hidden() == 0, ctx.hidden())
-    ctx.summary["memory_after"] = ctx.memory(pid)
-    ctx.summary["frames"] = [e for e in ctx.events() if e["kind"] == "frames"][-4:]
-
-
-def restart(ctx, content=True):
-    """Kill the unit; seconds to launcher_start, first_frame and (unless a
-    game is in front) first_content, the first frame with the library.
-    reset-failed first: five starts in a minute is the unit's start limit
-    (milestone 007, the reboot), and these kills are on purpose."""
-    subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-launcher.service"])
-    t = time.monotonic()
-    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", "couchmix-launcher.service"])
-    s = ctx.wait_log("launcher_start", t, timeout=15)
-    f = ctx.wait_log("first_frame", t, timeout=15)
-    c = ctx.wait_log("first_content", t, timeout=15 if content else 2)
-    r = lambda e: round(e["t"] - t, 3) if e else None  # noqa: E731
-    return {"launcher_start_s": r(s), "first_frame_s": r(f), "first_content_s": r(c)}
-
-
-def systemd(ctx):
-    """Under the user manager (console/sim/systemd-run-checks.sh has set it
-    up with launcher/systemd's unit): kill and restart, and a restart while
-    a game is in front, which must draw nothing over it and leave it focused."""
-    a = ctx.args
-    if not ctx.wait_log("first_frame", 0, timeout=20):
-        sys.exit("no first frame from couchmix-launcher.service")
-    apps = subprocess.run(["wlrctl", "toplevel", "list"], capture_output=True, text=True).stdout
-    ctx.check("app_id", "couchmix-launcher" in apps, apps.strip())
-    kills = [restart(ctx) for _ in range(3)]
-    ctx.summary["kill_restart"] = kills
-    ctx.check("restart_under_2s", all(k["first_content_s"] and k["first_content_s"] < 2 for k in kills),
-              [k["first_content_s"] for k in kills])
-    # Home's place comes back after a kill (milestone 006): two tiles
-    # right, then killed once launcher-state.json has it.
-    time.sleep(0.5)
-    m = time.monotonic()
-    wtype("Right", "Right")
-    moved = [e["to"] for e in ctx.events(m) if e["kind"] == "focus_moved" and e["screen"] == "home"]
-    time.sleep(1.0)
-    t = time.monotonic()
-    restart(ctx)
-    back = ctx.wait_log("place_restored", t, timeout=5)
-    ctx.check("place_kept_across_a_kill", moved and back and back["index"] == moved[-1],
-              {"moved_to": moved[-1] if moved else None, "restored": back and back["index"]})
-    sup = Client(a.socket)
-    m = time.monotonic()
-    sup.call("launch", cart="probe.cmx")
-    ctx.check("probe_runs", sup.wait_state("running", m, 20))
-    time.sleep(1)
-    t = time.monotonic()
-    k = restart(ctx, content=False)
-    time.sleep(1.5)
-    ctx.summary["restart_under_game"] = k
-    ctx.check("restarted_under_game", k["first_frame_s"] is not None, k)
-    ctx.check("nothing_drawn_over_the_game", k["first_content_s"] is None and ctx.hidden(t) == 0)
-    ctx.check("refocused_the_game", ctx.wait_log("refocus_game", t, timeout=1))
-    # The new launcher's window takes the focus as it maps: the game has it
-    # again only if refocus gave it back. With no launcher back, nothing
-    # took it, so that alone proves nothing.
-    r = subprocess.run(["wlrctl", "toplevel", "find", "app_id:couchmix-game", "state:active"])
-    ctx.check("game_kept_focus", k["first_frame_s"] is not None and r.returncode == 0)
-    ctx.shot("s1-after-restart-under-game")
-    m = time.monotonic()
-    sup.call("home", t=m)
-    p = ctx.wait_log("painted", m, timeout=3, state="paused")
-    ctx.check("home_after_restart", p, round((p["t"] - m) * 1000, 1) if p else None)
-    ctx.shot("s2-home-after-restart")
-    # Killed with the game suspended (milestone 014's review): home comes
-    # back with the game's tile first and focused, over the place kept
-    # above, and A on it resumes.
-    k = restart(ctx)
-    ctx.summary["restart_under_suspended_game"] = k
-    ctx.check("home_after_a_kill_while_suspended", k["first_content_s"] is not None and k["first_content_s"] < 2, k)
-    time.sleep(0.5)
-    ctx.shot("s2b-home-after-a-kill-while-suspended")
-    m = time.monotonic()
-    wtype("Return")
-    r = ctx.wait_log("resume_press", m, timeout=2)
-    ctx.check("a_resumes_after_the_kill", bool(r and r.get("source") == "tile" and sup.wait_state("running", m, 5)),
-              r and r.get("source"))
-    m = time.monotonic()
-    sup.call("force_quit")
-    ctx.check("back_to_the_library", sup.wait_state("idle", m, 10)
-              and ctx.wait_log("painted", m, timeout=3, state="idle"))
-    quick_home_after_restart(ctx, sup)
-
-
-def quick_home_after_restart(ctx, sup):
-    """Home the moment a launcher restarted under the game draws its first
-    frame. The launcher handed the focus back to the game with its own
-    wlrctl, which could land after the Home had raised the menu and put
-    the game over it, so the menu was gone and the next Resume froze
-    without a clear frame (milestone 010's soak). The supervisor does it
-    now, and not once the game is paused."""
-    sup.call("reset_failures", cart="probe.cmx")  # the force quits before count as failures
-    m = time.monotonic()
-    sup.call("launch", cart="probe.cmx")
-    if not sup.wait_state("running", m, 20):
-        return ctx.check("menu_kept_after_a_quick_home", False, "probe didn't run")
-    time.sleep(1)
-    subprocess.run(["systemctl", "--user", "reset-failed", "couchmix-launcher.service"])
-    t = time.monotonic()
-    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "KILL", "couchmix-launcher.service"])
-    first, deadline = None, t + 15
-    while first is None and time.monotonic() < deadline:
-        first = next((e for e in ctx.events(t) if e["kind"] == "first_frame"), None)
-        time.sleep(0.002)
-    h = time.monotonic()
-    sup.call("home", t=h)
-    painted = ctx.wait_log("painted", h, timeout=3, state="paused")
-    time.sleep(0.6)  # past any refocus still on its way
-    r = subprocess.run(["wlrctl", "toplevel", "find", "app_id:couchmix-launcher", "state:active"])
-    ctx.check("menu_kept_after_a_quick_home", first and painted and r.returncode == 0,
-              {"home_after_first_frame_ms": round((h - first["t"]) * 1000, 1) if first else None,
-               "launcher_active": r.returncode == 0})
-    ctx.shot("s3-quick-home-after-restart", 0)
-    m = time.monotonic()
-    sup.call("resume", t=m)
-    frozen = ctx.wait_log("frozen", m, timeout=2)
-    ctx.check("resume_after_it_freezes_on_a_clear_frame",
-              frozen and not [e for e in ctx.events(m) if e["kind"] == "freeze_without_clear_frame"],
-              frozen and frozen.get("clear_ms"))
-    sup.call("force_quit")
-
-
 MOCKS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "design", "shots")
 CLOCK = (1396, 38, 1566, 94)  # the top bar's time: the mockups say 7:42 PM
 # The top bar's avatar (and its ring): the active profile's since milestone
@@ -1384,7 +1135,7 @@ CLOCK = (1396, 38, 1566, 94)  # the top bar's time: the mockups say 7:42 PM
 AVATAR = (1562, 24, 1646, 108)
 
 
-def differs(shot, mock, stride=2, by=40):
+def differs(shot, mock, skip=(), stride=2, by=40):
     """The share of pixels (every stride-th each way) that differ by more
     than by in a channel, the clock and avatar left out, and a
     side-by-side of the two at half size with the difference, next to the
@@ -1401,10 +1152,11 @@ def differs(shot, mock, stride=2, by=40):
     pa, pb = bytes(a.constBits()), bytes(b.constBits())
     diff = QImage(w, h, QImage.Format.Format_RGB32)
     diff.fill(QColor("black"))
+    excluded = (CLOCK, AVATAR, *skip)
     bad = n = 0
     for y in range(0, h, stride):
         for x in range(0, w, stride):
-            if any(l <= x < r and t <= y < bo for l, t, r, bo in (CLOCK, AVATAR)):
+            if any(l <= x < r and t <= y < bo for l, t, r, bo in excluded):
                 continue
             i = y * line + 4 * x
             d = max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2]))
@@ -1425,7 +1177,7 @@ def differs(shot, mock, stride=2, by=40):
 # ink() weighs. differs() can't see a whole weight's change (milestone 014's
 # review found every word a step lighter than the mockups at 0.25-0.78%).
 INK = {
-    "settings": [(145, 307, 600, 452), (715, 192, 880, 227)],
+    "settings": [(715, 192, 880, 227)],
     "pairing": [(650, 225, 1270, 410)],
 }
 
@@ -1503,7 +1255,9 @@ def design(ctx):
     def shot(name, mock):
         ctx.shot(name, 0.8)
         screen, mode = name[2:].rsplit("-", 1)
-        share = differs(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"))
+        # The original Settings reference includes a retired section, which shifts its labels.
+        skip = ((120, 208, 600, 912),) if screen == "settings" else ()
+        share = differs(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"), skip=skip)
         ctx.summary.setdefault("differs", {})[name] = round(share, 4)
         ctx.check(f"{name}_matches_{mock}", share < 0.01, f"{share:.2%}")
         if screen in INK:
@@ -1595,7 +1349,7 @@ def design(ctx):
 def main():
     rt = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     p = argparse.ArgumentParser()
-    p.add_argument("mode", choices=["screens", "real", "systemd", "design"])
+    p.add_argument("mode", choices=["screens", "design"])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--input-socket", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--bt-socket", default=os.path.join(rt, "couchmix-bt.sock"))
@@ -1607,7 +1361,7 @@ def main():
                    help="screens: the appearance the launcher was started in")
     a = p.parse_args()
     ctx = Ctx(a)
-    {"screens": screens, "real": real, "systemd": systemd, "design": design}[a.mode](ctx)
+    {"screens": screens, "design": design}[a.mode](ctx)
     sys.exit(ctx.save())
 
 

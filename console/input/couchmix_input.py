@@ -1359,7 +1359,7 @@ class Service:
             if not opened:
                 continue
             gc, name, node, guide, has_home = opened
-            key = (node_key(node) if node else "") or f"sdl-{iid}"
+            key = (node_key(node, os.path.join(self.args_sys(), "class", "input")) if node else "") or f"sdl-{iid}"
             ctype, vendor, product = self.sdl.identity(gc)
             p = Pad(iid, gc, key, node, name, guide, has_home, layout_of(ctype, vendor))
             if node and p.layout == "nintendo":

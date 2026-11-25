@@ -7,7 +7,7 @@ import time
 import unittest
 
 from test_library_kit import SUPERVISOR, cart
-from test_library_supervisor import Base, ENDPOINT, net_cart
+from test_library_supervisor import Base
 
 
 class DevPreparation(Base):
@@ -145,7 +145,7 @@ mod.main()
         self.assertEqual(len([m for m in self.c.msgs[mark:] if m.get("reply_to") == "launch"]), 1)
 
     def test_cancel_detaches_a_blocked_worker_and_it_cannot_affect_a_new_launch(self):
-        self.dev_cart(data=cart(files=[("assets/version", b"old")]))
+        self.dev_cart(data=cart(files=[("payload/version", b"old")]))
         gate = self.hold()
         mark = self.c.mark()
         self.assertTrue(self.c.call("launch", cart="probe.cmx", async_prepare=True)["preparing"])
@@ -154,31 +154,31 @@ mod.main()
         self.assertEqual(self.ended(mark, timeout=2)["reason"], "cancelled")
         self.assertEqual(self.starts(), [])
         # A replacement can start while the cancelled worker is still stuck.
-        self.dev_cart(data=cart(files=[("assets/version", b"new")]))
+        self.dev_cart(data=cart(files=[("payload/version", b"new")]))
         new_mark = self.c.mark()
         self.assertTrue(self.c.call("launch", cart="probe.cmx", async_prepare=True)["preparing"])
         gate.unlink()
         self.running(new_mark)
         self.clean_staging()
-        self.assertEqual((self.tree() / "assets/version").read_bytes(), b"new")
+        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"new")
         self.assertEqual(len(self.starts()), 1)
         self.assertEqual(self.c.call("status")["state"], "running")
         self.assertEqual(self.c.events("terminated", new_mark), [])
 
     def test_changed_source_is_refused_and_preserves_the_previous_tree(self):
-        self.dev_cart(data=cart(files=[("assets/version", b"old")]))
+        self.dev_cart(data=cart(files=[("payload/version", b"old")]))
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark)
         self.c.call("quit")
         self.ended(mark)
-        candidate = cart(files=[("assets/version", b"candidate")])
+        candidate = cart(files=[("payload/version", b"candidate")])
         self.dev_cart(data=candidate)
         gate = self.hold()
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.entered()
-        self.dev_cart(data=cart(files=[("assets/version", b"changed again")]))
+        self.dev_cart(data=cart(files=[("payload/version", b"changed again")]))
         gate.unlink()
         rejected = self.c.wait_event("rejected", mark, 5)
         self.assertIsNotNone(rejected, self.sup.output())
@@ -187,7 +187,7 @@ mod.main()
         # Idle precedes Borrower.close, which can create retirement trash after
         # the preparation staging directory has already disappeared.
         self.clean_staging(retired_sha=hashlib.sha256(candidate).hexdigest())
-        self.assertEqual((self.tree() / "assets/version").read_bytes(), b"old")
+        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"old")
         self.assertEqual(len(self.starts()), 1)
 
     def test_cached_relaunch_reuses_installed_content_through_the_worker(self):
@@ -210,11 +210,11 @@ mod.main()
         gate.unlink()
 
     def test_slow_cached_metadata_keeps_status_and_cancel_responsive(self):
-        self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))
+        self.dev_cart(data=cart(files=[("payload/level.pck", b"bundled content")]))
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark)
-        bundle = self.tree() / "assets/world.cmxbundle"
+        bundle = self.tree() / "payload/level.pck"
         before = bundle.stat()
         self.c.call("quit")
         self.ended(mark)
@@ -239,12 +239,12 @@ mod.main()
         self.assertEqual(len(self.starts()), 1)
 
     def test_supervisor_restart_reuses_a_durable_install_without_extracting(self):
-        self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))
+        self.dev_cart(data=cart(files=[("payload/level.pck", b"bundled content")]))
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark)
         installed = self.tree()
-        before = (installed / "assets/world.cmxbundle").stat()
+        before = (installed / "payload/level.pck").stat()
         self.c.call("quit")
         self.ended(mark)
         self.sup.kill()
@@ -253,7 +253,7 @@ mod.main()
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark)
-        after = (installed / "assets/world.cmxbundle").stat()
+        after = (installed / "payload/level.pck").stat()
         self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_ctime_ns),
                          (after.st_ino, after.st_mtime_ns, after.st_ctime_ns))
         self.assertFalse((Path(self.root) / "entered-extract-probe.cmx").exists())
@@ -263,11 +263,11 @@ mod.main()
         gate.unlink()
 
     def test_warm_launch_repairs_a_missing_bundle_before_starting(self):
-        self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))
+        self.dev_cart(data=cart(files=[("payload/level.pck", b"bundled content")]))
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark)
-        bundle = self.tree() / "assets/world.cmxbundle"
+        bundle = self.tree() / "payload/level.pck"
         self.c.call("quit")
         self.ended(mark)
         bundle.unlink()
@@ -281,11 +281,11 @@ mod.main()
         self.assertEqual(bundle.read_bytes(), b"bundled content")
 
     def test_missing_installed_bundle_requires_reinstallation(self):
-        self.dev_cart(data=cart(files=[("assets/world.cmxbundle", b"bundled content")]))
+        self.dev_cart(data=cart(files=[("payload/level.pck", b"bundled content")]))
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark)
-        bundle = self.tree() / "assets/world.cmxbundle"
+        bundle = self.tree() / "payload/level.pck"
         self.c.call("quit")
         self.ended(mark)
         self.sup.kill()
@@ -298,12 +298,12 @@ mod.main()
         phases = [row["phase"] for row in self.sup.events() if row["kind"] == "dev_install"]
         self.assertEqual(phases.count("installed"), 2)
 
-    def test_restart_of_a_changed_archive_prepares_it_and_retains_arguments(self):
-        self.dev_cart(data=cart(files=[("assets/version", b"old")]))
+    def test_restart_of_a_changed_archive_prepares_it(self):
+        self.dev_cart(data=cart(files=[("payload/version", b"old")]))
         mark = self.c.mark()
-        self.c.call("launch", cart="probe.cmx", async_prepare=True, args=["--level", "2"])
+        self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark)
-        self.dev_cart(data=cart(files=[("assets/version", b"new")]))
+        self.dev_cart(data=cart(files=[("payload/version", b"new")]))
         gate = self.hold()
         mark = self.c.mark()
         reply = self.c.call("restart")
@@ -311,24 +311,8 @@ mod.main()
         self.entered()
         gate.unlink()
         self.running(mark)
-        self.assertEqual((self.tree() / "assets/version").read_bytes(), b"new")
+        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"new")
         self.assertEqual(len(self.starts()), 2)
-        self.assertEqual(self.starts()[-1]["cmd"][-2:], ["--level", "2"])
-
-    def test_async_preparation_preserves_final_manifest_network_grant_checks(self):
-        for index, (grant, reason) in enumerate((
-                ([{**ENDPOINT, "host": "other.example.com"}], "policy_changed"),
-                ([{**ENDPOINT, "port": "invalid"}], "bad_network_grant"))):
-            name = "policy-%d.cmx" % index
-            self.dev_cart(name, net_cart("scores.example.com"))
-            mark = self.c.mark()
-            reply = self.c.call("launch", cart=name, async_prepare=True, network_grant=grant)
-            self.assertTrue(reply["ok"] and reply["preparing"], reply)
-            rejected = self.c.wait_event("rejected", mark, 5)
-            self.assertIsNotNone(rejected, self.sup.output())
-            self.assertEqual(rejected["reason"], reason)
-            self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="idle"))
-        self.assertEqual(self.starts(), [])
 
     def test_pads_ready_during_preparation_are_used_by_the_existing_start_flow(self):
         self.dev_cart()
@@ -454,7 +438,7 @@ mod.main()
         return path, hashlib.sha256(data).hexdigest()
 
     def test_prepare_dev_cart_staged_installs_without_launching_and_play_reuses(self):
-        data = cart(files=[("assets/world.cmxbundle", b"reef world v1")])
+        data = cart(files=[("payload/level.pck", b"reef world v1")])
         staged_path, sha = self.stage_cart(data)
         mark = self.c.mark()
         reply = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_path.name,
@@ -485,7 +469,7 @@ mod.main()
         gate.unlink()
 
     def test_prepare_dev_cart_identical_repeat_and_changed_detection(self):
-        data = cart(files=[("assets/world.cmxbundle", b"reef world v1")])
+        data = cart(files=[("payload/level.pck", b"reef world v1")])
         staged_path, sha = self.stage_cart(data)
         reply = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_path.name,
                             expected_sha256=sha, timeout=10)
@@ -506,7 +490,7 @@ mod.main()
         self.assertTrue(changed["ok"] and not changed["ready"] and changed["need_upload"], changed)
 
     def test_prepare_dev_cart_failed_update_keeps_previous_version_playable(self):
-        v1 = cart(files=[("assets/version", b"v1")])
+        v1 = cart(files=[("payload/version", b"v1")])
         staged_v1, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
         r1 = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_v1.name,
                          expected_sha256=sha_v1, timeout=10)
@@ -521,7 +505,7 @@ mod.main()
         self.assertEqual(r_bad["reason"], "malformed")
         self.assertFalse(staged_bad.exists(), "failed staged upload must be cleaned up")
         self.assertEqual((Path(self.root) / "carts/probe.cmx").read_bytes(), v1)
-        self.assertEqual((self.tree() / "assets/version").read_bytes(), b"v1")
+        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"v1")
 
         # Previous version launches cleanly with reuse and no extraction.
         gate = self.hold()
@@ -529,11 +513,11 @@ mod.main()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark)
         self.assertFalse((Path(self.root) / "entered-extract-probe.cmx").exists())
-        self.assertEqual((self.tree() / "assets/version").read_bytes(), b"v1")
+        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"v1")
         gate.unlink()
 
     def test_prepare_dev_cart_while_old_version_running_keeps_session_and_retires_on_exit(self):
-        v1 = cart(files=[("assets/version", b"v1")])
+        v1 = cart(files=[("payload/version", b"v1")])
         staged_v1, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
         self.assertTrue(self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_v1.name,
                                     expected_sha256=sha_v1, timeout=10)["ok"])
@@ -543,15 +527,15 @@ mod.main()
         self.running(mark)
 
         # Push v2 while v1 is actively running.
-        v2 = cart(files=[("assets/version", b"v2")])
+        v2 = cart(files=[("payload/version", b"v2")])
         staged_v2, sha_v2 = self.stage_cart(v2, ".push-v2.cmx.tmp")
         r2 = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_v2.name,
                          expected_sha256=sha_v2, timeout=10)
         self.assertTrue(r2["ok"] and r2["ready"], r2)
         self.assertEqual(self.c.call("status")["state"], "running")
         self.assertTrue(v1_tree.is_dir(), "active game's tree must stay alive while it runs")
-        self.assertEqual((v1_tree / "assets/version").read_bytes(), b"v1")
-        self.assertEqual((self.tree() / "assets/version").read_bytes(), b"v2")
+        self.assertEqual((v1_tree / "payload/version").read_bytes(), b"v1")
+        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"v2")
 
         # Once the old session ends, v1's tree is retired automatically and next Play runs v2 via reuse.
         self.c.call("quit")
@@ -564,15 +548,15 @@ mod.main()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
         self.running(mark2)
         self.assertFalse((Path(self.root) / "entered-extract-probe.cmx").exists())
-        self.assertEqual((self.tree() / "assets/version").read_bytes(), b"v2")
+        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"v2")
         gate.unlink()
 
     def test_prepare_dev_cart_disconnect_cancels_and_cleans_staged(self):
-        v1 = cart(files=[("assets/version", b"v1")])
+        v1 = cart(files=[("payload/version", b"v1")])
         staged_v1, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
         self.assertTrue(self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_v1.name,
                                     expected_sha256=sha_v1, timeout=10)["ok"])
-        v2 = cart(files=[("assets/version", b"v2")])
+        v2 = cart(files=[("payload/version", b"v2")])
         staged_v2, sha_v2 = self.stage_cart(v2, ".push-cancel.cmx.tmp")
         gate = self.hold("extract", staged_v2.name)
         client2 = self.sup.client()
@@ -592,7 +576,7 @@ mod.main()
         self.assertFalse(staged_v2.exists())
         self.clean_staging()
         self.assertEqual((Path(self.root) / "carts/probe.cmx").read_bytes(), v1)
-        self.assertEqual((self.tree() / "assets/version").read_bytes(), b"v1")
+        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"v1")
 
     def test_prepare_dev_cart_rejects_invalid_staged_and_reaps_stale_on_startup(self):
         self.dev_cart()
@@ -656,7 +640,7 @@ mod.main()
         local_dir = Path(self.root) / "local-carts"
         local_dir.mkdir()
         cart_file = local_dir / "reefraff.cmx"
-        v1 = cart(files=[("assets/world.cmxbundle", b"reef v1")])
+        v1 = cart(files=[("payload/level.pck", b"reef v1")])
         cart_file.write_bytes(v1)
         lines = []
 
@@ -687,7 +671,7 @@ mod.main()
             self.assertIn("(already installed)", lines[-1])
 
             # 4. Push v2 while v1 is running keeps v1 alive, then next Play runs v2 via reuse.
-            v2 = cart(files=[("assets/world.cmxbundle", b"reef v2")])
+            v2 = cart(files=[("payload/level.pck", b"reef v2")])
             cart_file.write_bytes(v2)
             cmdev.cmd_push(argparse.Namespace(cart=str(cart_file), launch=False), LocalTarget(), None)
             self.assertEqual(self.c.call("status")["state"], "running")
@@ -706,7 +690,7 @@ mod.main()
             self.c.call("launch", cart="reefraff.cmx", async_prepare=True)
             self.running(mark2)
             self.assertFalse((Path(self.root) / "entered-extract-reefraff.cmx").exists())
-            self.assertEqual((self.tree() / "assets/world.cmxbundle").read_bytes(), b"reef v2")
+            self.assertEqual((self.tree() / "payload/level.pck").read_bytes(), b"reef v2")
             gate2.unlink()
 
 

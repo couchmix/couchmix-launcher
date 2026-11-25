@@ -32,12 +32,7 @@ removed mid-download has no directory to install into.
 
 A big cart (--precheck-from) from a server that takes Range requests is
 checked before its body comes: validate's quick check, reading only the
-archive's directory, its manifest and the program's ELF header, program
-headers and dynamic section from the server (precheck). A refusal on the
-cart's own rules (an x86 or static program, a runtime this console
-doesn't have, a file over its cap, ...) then comes before hours of
-downloading, not after. Damage is left to verify, which reads the real
-file.
+archive directory and manifest. Unsupported carts can be refused before the full download.
 
 Verifying is a pass over the whole file (two for a resumed download, whose
 hash starts there), then the unpacking, counted as one more: on the Pi's
@@ -79,9 +74,7 @@ import io
 import ipaddress
 import json
 import os
-import posixpath
 import re
-import shlex
 import shutil
 import signal
 import socket
@@ -95,25 +88,18 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import itch_archive, urls, validate  # noqa: E402
+from library import urls, validate  # noqa: E402
 
 _CANONICAL_URI_RE = re.compile(
-    r"^(?:hh|tic80|portmaster|landrop|gog)://[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    r"^landrop://[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 )
-_MD_DOC_NAME_RE = re.compile(
-    r"(^|[^a-z0-9])(readme|changelog|changes|license|licence|manual|credits|notes|guide|faq|todo|contributing|history|notice)([^a-z0-9]|$)",
-    re.I,
-)
-_DREAMCAST_HINT_RE = re.compile(r"(^|[^a-z0-9])(dreamcast|dc|gdi)([^a-z0-9]|$)", re.I)
-_SWF_MAGICS = (b"FWS", b"CWS", b"ZWS")
-_CATALOG_SOURCE_KINDS = frozenset(("homebrew_hub", "tic80_surf", "portmaster", "gog"))
 
 
 def is_canonical_uri(value):
     """Return True if value is a canonical non-HTTP identity URI."""
     if not isinstance(value, str) or ".." in value:
         return False
-    return urls.is_itch_uri(value) or _CANONICAL_URI_RE.fullmatch(value) is not None
+    return _CANONICAL_URI_RE.fullmatch(value) is not None
 
 MiB = 1 << 20
 USER_AGENT = "Couchmix-console/0.3 (+couchmix_fetch)"
@@ -156,12 +142,10 @@ PRECHECK_BLOCK = 256 * 1024
 # that before the download, and verify decides it on the file itself.
 PRECHECK_REFUSES = {
     "too_large", "file_too_large", "zip_ambiguous", "zip_unsupported", "bad_tree", "format_unsupported",
-    "runtime_unsupported", "bad_exec", "bad_env", "save_too_large", "bad_elf", "static_binary", "no_present",
+    "runtime_unsupported", "bad_exec", "bad_env", "save_too_large",
 }
 
-# Verifying's pace while a game is in front (--slow-rate's default): see
-# docs/MILESTONE_003.md, measured on the Pi. Whether one is, is looked at
-# this often (seconds).
+# Throttle disk reads while a game is in front. PACE_LOOK is in seconds.
 SLOW_RATE = 8 * MiB
 PACE_LOOK = 0.25
 
@@ -325,9 +309,7 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         self.log.append(newurl)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
-            # Strip Authorization and Cookie headers on cross-host/scheme/port
-            # redirects (verified live: itch.io 302 -> Cloudflare R2 returns
-            # 400 Missing x-amz-content-sha256 if Bearer auth is forwarded).
+            # Keep credentials on their original scheme, host and port.
             old_u = urllib.parse.urlsplit(req.full_url)
             new_u = urllib.parse.urlsplit(new.full_url)
             if (old_u.scheme.lower(), (old_u.hostname or "").lower(), old_u.port) != (
@@ -576,23 +558,9 @@ def content_range(value):
 # ─── the download ─────────────────────────────────────────────────────────
 
 class Fetch:
-    def __init__(self, a, job=None):
+    def __init__(self, a):
         self.a = a
-        self.job = job if isinstance(job, dict) else {}
-        self.identity_url = self.job.get("identity_url") or a.url
-        self.url = self.job.get("download_url") or a.url
-        self.extra_headers = dict(self.job.get("headers") or {})
-        self.source = dict(self.job.get("source") or {})
-        self.game_meta = dict(self.job.get("game_meta") or {})
-        self.source_kind = str(self.source.get("kind") or "url")
-        self.is_itch = self.source_kind == "itch"
-        self.is_catalog_job = self.source_kind in _CATALOG_SOURCE_KINDS
-        self.is_gog_bridge = bool(self.job.get("gog_bridge"))
-        self.is_wrapped_job = (not self.is_gog_bridge) and (
-            self.is_itch or self.is_catalog_job or bool(self.job.get("wrap"))
-        )
-        self.allow_web = bool(self.job.get("allow_web", False))
-        self.update = bool(self.job.get("update", False))
+        self.url = a.url
         self.host = urllib.parse.urlsplit(self.url).hostname or "?"
         self.part = os.path.join(a.downloads, a.id + ".part")
         self.side = os.path.join(a.downloads, a.id + ".json")
@@ -627,12 +595,6 @@ class Fetch:
         self.slow = False
         self.slow_seen = None
         self.pace_mark = None
-
-    def _safe_url(self, u):
-        return urls.redact_url(u) if self.source_kind in ("itch", "gog") else u
-
-    def _safe_hops(self):
-        return [self._safe_url(u) for u in self.hops]
 
     # progress, the stall clock and the rate all hang off this
     def progress(self, force=False):
@@ -694,7 +656,6 @@ class Fetch:
         self.phase = "connecting"
         self.last_progress = time.monotonic()
         headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*"}
-        headers.update(self.extra_headers)
         if have:
             headers["Range"] = f"bytes={have}-"
             headers["If-Range"] = sc.get("etag") or sc["last_modified"]
@@ -705,14 +666,6 @@ class Fetch:
         except urllib.error.HTTPError as e:
             if e.code == 416:
                 return e
-            if self.is_itch and e.code in (400, 403, 404, 410, 451):
-                try:
-                    raw = e.read(1024).decode("utf-8", "replace")
-                except OSError:
-                    raw = ""
-                low = raw.lower()
-                if "suspend" in low or "quarantine" in low or "unavailable" in low:
-                    raise Fail("not_found", "this upload is currently unavailable on itch.io") from None
             raise classify_http(e.code, e.headers, self.current_host(), len(self.hops)) from None
         except RedirectRefused as e:
             raise classify_os(e, self.current_host(), False) from None
@@ -730,7 +683,6 @@ class Fetch:
         self.last_progress = time.monotonic()
         headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*",
                    "Range": f"bytes={start}-{end - 1}", "If-Range": validator}
-        headers.update(self.extra_headers)
         req = urllib.request.Request(self.url, headers=headers)
         try:
             resp = build_opener([], allow_private=self.allow_private).open(req, timeout=self.a.stall)
@@ -807,12 +759,9 @@ class Fetch:
 
             sc = self.load_sidecar()
             have = os.path.getsize(self.part) if os.path.exists(self.part) else 0
-            expected_side_url = self.identity_url if self.is_wrapped_job else self.url
+            expected_side_url = self.url
             if have and not (sc and sc.get("url") == expected_side_url and (sc.get("etag") or sc.get("last_modified"))):
                 self.discard()  # can't resume safely without a validator
-                have, sc = 0, None
-            if have and self.is_itch and sc.get("upload_id") != self.source.get("upload_id"):
-                self.discard()  # a different upload of the same game has a different byte stream
                 have, sc = 0, None
             if have and sc.get("total") is not None and have > sc["total"]:
                 self.discard()
@@ -839,20 +788,19 @@ class Fetch:
         if not self.hops:
             self.hops = list(prior_hops)
         else:
-            cur_safe = {self._safe_url(u) for u in self.hops}
-            self.hops = [u for u in prior_hops if self._safe_url(u) not in cur_safe] + list(self.hops)
+            cur_safe = set(self.hops)
+            self.hops = [u for u in prior_hops if u not in cur_safe] + list(self.hops)
         if self.final_url == self.url and isinstance(sc.get("final_url"), str) and sc["final_url"]:
             self.final_url = sc["final_url"]
 
     def write_sidecar(self, started=None):
         write_json_atomic(self.side, {
-            "url": self.identity_url if self.is_wrapped_job else self.url,
-            **({"upload_id": self.source.get("upload_id")} if self.is_itch else {}),
+            "url": self.url,
             "etag": self.etag,
             "last_modified": self.last_modified,
             "total": self.total,
-            "final_url": self._safe_url(self.final_url),
-            "redirects": self._safe_hops(),
+            "final_url": self.final_url,
+            "redirects": list(self.hops),
             "insecure": self.insecure(),
             "started": started if isinstance(started, (int, float)) else time.time(),
         })
@@ -920,7 +868,7 @@ class Fetch:
                        size=self.total)
         self.check_space((self.total - have) if self.total is not None else None)
 
-        if (code == 200 and not self.prechecked and not self.is_wrapped_job and not self.is_gog_bridge
+        if (code == 200 and not self.prechecked
                 and self.total is not None and self.total >= self.a.precheck_from
                 and (self.etag or self.last_modified)
                 and "bytes" in (h.get("Accept-Ranges") or "").lower()):
@@ -933,8 +881,8 @@ class Fetch:
 
         if not have:
             self.write_sidecar()
-        elif sc and (self._safe_hops() != sc.get("redirects") or self.insecure() != bool(sc.get("insecure"))
-                     or self._safe_url(self.final_url) != sc.get("final_url")):
+        elif sc and (list(self.hops) != sc.get("redirects") or self.insecure() != bool(sc.get("insecure"))
+                     or self.final_url != sc.get("final_url")):
             self.write_sidecar(started=sc.get("started"))
         # A resumed download is hashed whole at verify instead: hashing the
         # part here, with the server's answer waiting and nothing for the
@@ -1003,12 +951,6 @@ class Fetch:
         return self.verify(hasher.hexdigest() if hasher else None)
 
     def sniff(self, head, ctype):
-        if self.is_wrapped_job or self.is_gog_bridge:
-            # Non-.cmx uploads (raw ROMs, .tic, .swf, .pck, PortMaster zips, GOG installers) don't always
-            # start with PK\x03\x04; still reject HTML error pages immediately.
-            if "html" in ctype or head.lstrip()[:1] == b"<":
-                raise Fail("not_a_cart", "this address is a web page, not a game upload", hint="web_page")
-            return
         if head[:4] == validate.ZIP_MAGIC:
             return
         if "html" in ctype or head.lstrip()[:1] == b"<":
@@ -1045,121 +987,47 @@ class Fetch:
             time.sleep(min(ahead, 1.0))
 
     def _commit_root(self, res, size, sha):
-        """Atomically publish root.part -> root (supporting crash-safe in-place
-        updates) and write installed.json, then clean up downloads/<id>.part."""
+        """Publish the tree and its installation receipt before discarding the download."""
         self.committing = True
         self.phase = "committing"
-        old_backup = None
-        swapped = False
-        receipt_replaced = False
         installed_new = self.installed + ".new"
         installed_payload = {
             "version": 1,
-            "url": self.identity_url if self.is_wrapped_job else self.url,
+            "url": self.url,
             "size": size,
             "sha256": sha,
             "etag": self.etag,
             "last_modified": self.last_modified,
-            "final_url": self._safe_url(self.final_url),
-            "redirects": self._safe_hops(),
+            "final_url": self.final_url,
+            "redirects": list(self.hops),
             "insecure": self.insecure(),
             "installed_at": time.time(),
-            "source": self.source if self.is_wrapped_job else {"kind": "url"},
+            "source": {"kind": "url"},
             "validation": res,
         }
-
-        def rollback_if_safe():
-            if receipt_replaced:
-                return
-            if not swapped:
-                if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
-                    try:
-                        os.rename(old_backup, self.root)
-                        fsync_dir(self.dest_dir)
-                    except OSError:
-                        return  # keep evidence for recovery
-                unlink(installed_new)
-                return
-            # root_part was already renamed to root, but installed.json was NOT
-            # replaced yet. Only unlink installed_new if we successfully roll back
-            # root -> root_part and old_backup -> root; otherwise preserve BOTH
-            # installed_new and old_backup so store.clear_half_install() can
-            # deterministically complete or roll back the pair!
-            if old_backup and os.path.lexists(old_backup):
-                try:
-                    os.rename(self.root, self.root_part)
-                    os.rename(old_backup, self.root)
-                    fsync_dir(self.dest_dir)
-                    unlink(installed_new)
-                except OSError:
-                    pass
 
         try:
             # Stage installed.json.new before touching the live tree so ENOSPC
             # or serialization errors never leave self.root swapped without metadata.
             write_json_atomic(installed_new, installed_payload, sync=True)
             if os.path.lexists(self.root):
-                if self.update:
-                    old_backup = os.path.join(self.dest_dir, f".root-old-{time.time_ns()}")
-                    os.rename(self.root, old_backup)
-                elif os.path.exists(self.installed):
+                if os.path.exists(self.installed):
                     raise Fail("interrupted", "the game is installed already")
                 else:
                     shutil.rmtree(self.root)
             os.rename(self.root_part, self.root)
-            swapped = True
             fsync_dir(self.dest_dir)
             os.replace(installed_new, self.installed)
-            receipt_replaced = True
             fsync_dir(self.dest_dir)
-            if old_backup and os.path.lexists(old_backup):
-                shutil.rmtree(old_backup, ignore_errors=True)
             unlink(self.part)
             unlink(self.side)
             fsync_dir(self.a.downloads)
         except FileNotFoundError:
-            rollback_if_safe()
             raise Fail("interrupted", "the game was removed from the library during the download") from None
         except OSError as e:
-            rollback_if_safe()
             if e.errno == errno.ENOSPC:
                 raise Fail("no_space", "the disk filled up while installing", keep_part=True) from None
             raise
-        except Exception:
-            rollback_if_safe()
-            raise
-
-    def _wrap_payload(self, size, sha, base, to_check):
-        """Locally wrap an itch.io / catalog ROM, .tic, .love, .swf, .pck,
-        Godot desktop zip, HTML5 zip, or PortMaster zip into library/<id>/root.part/
-        with a console-generated manifest.json."""
-        span = max(1, to_check - base)
-
-        def wrapping(done, total):
-            step = (done * span // total) if total else span
-            self.check_progress(min(to_check, base + step), to_check)
-
-        res = wrap_local_payload(
-            self.part,
-            self.root_part,
-            identity_url=self.identity_url,
-            filename=str(self.source.get("filename") or ""),
-            source=self.source,
-            game_meta=self.game_meta,
-            caps=self.caps,
-            reserve_bytes=self.a.reserve,
-            allow_web=self.allow_web,
-            scratch_dir=self.a.downloads,
-            scratch_id=self.a.id,
-            progress=wrapping,
-        )
-        # Keep source adapter aligned with auto-detected Godot version
-        detected_adapter = (res.get("meta") or {}).get("adapter")
-        if detected_adapter and self.source.get("adapter") != detected_adapter:
-            self.source["adapter"] = detected_adapter
-        self.check_progress(to_check, to_check, force=True)
-        self._commit_root(res, size, sha)
-        return res
 
     def verify(self, sha):
         """sha is None when the download didn't hash it as it came (a
@@ -1176,44 +1044,14 @@ class Fetch:
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
 
-        if self.is_gog_bridge:
-            from runner import manifest as mf
-            max_cap = mf.max_payload_bytes("couchmix-portmaster", "portmaster")
-            if size <= 0:
-                raise Fail("invalid_cart", "the downloaded GOG bridge archive is empty", reason="bad_exec")
-            if size > max_cap:
-                raise Fail(
-                    "too_large",
-                    f"the GOG archive is {validate.mib(size)}; the limit is {validate.mib(max_cap)}",
-                )
-            self.check_progress(to_check, to_check, force=True)
-            finish("bridged_ready", archive_path=self.part, size=self.got, sha256=sha, etag=self.etag,
-                   last_modified=self.last_modified, final_url=self._safe_url(self.final_url),
-                   redirects=self._safe_hops(), insecure=self.insecure())
-            return 0
-
-        is_direct_cmx = (
-            self.source.get("adapter") in ("couchmix-1", "cmx")
-            and str(self.source.get("filename") or "").lower().endswith(".cmx")
-        )
-        if self.is_wrapped_job and not is_direct_cmx:
-            res = self._wrap_payload(size, sha, hashed, to_check)
-            extra = {}
-            if "byod_missing" in res:
-                extra["byod_missing"] = res["byod_missing"]
-            finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
-                   final_url=self._safe_url(self.final_url), redirects=self._safe_hops(),
-                   insecure=self.insecure(), validation=res, **extra)
-            return 0
-
-        res = validate.validate(self.part, url=self.identity_url if self.is_wrapped_job else self.url,
+        res = validate.validate(self.part, url=self.url,
                                 caps=self.caps, progress=checked)
         if not res["ok"]:
             raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
         self.check_progress(hashed + size, to_check, force=True)
         self.install(res, size, sha, hashed + size, to_check)
         finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
-               final_url=self._safe_url(self.final_url), redirects=self._safe_hops(),
+               final_url=self.final_url, redirects=list(self.hops),
                insecure=self.insecure(), validation=res)
         return 0
 
@@ -1224,7 +1062,7 @@ class Fetch:
         unpacks leaves the part to resume from; from the rename on, a
         SIGTERM is noted and ignored, so "cancelled" never describes an
         installed cart."""
-        if os.path.lexists(self.root) and not self.update:
+        if os.path.lexists(self.root):
             if os.path.exists(self.installed):
                 raise Fail("interrupted", "the game is installed already")
             shutil.rmtree(self.root)  # a worker's, cut off before its installed.json
@@ -1270,1053 +1108,6 @@ class Fetch:
         )
 
 
-def _validate_love_archive_file(path, caps):
-    """Validate a .love archive (direct or extracted from a zip) for zip
-    safety, symlink rules, zip-bomb caps, and a top-level main.lua."""
-    src = validate._File(path)
-    try:
-        z, _, _total = validate._check_zip(src, caps)
-        try:
-            zfiles, _ = validate._check_tree(z.infolist())
-            if not any(k.lower() == "main.lua" for k in zfiles):
-                raise validate.Refused("invalid_cart", "this .love archive has no main.lua")
-            validate._inflate_all(z)
-        finally:
-            z.close()
-    except validate.Refused as r:
-        raise Fail("invalid_cart", r.detail, reason=r.reason) from None
-
-
-def _safe_payload_name(filename, fallback):
-    base = os.path.basename(str(filename or "").replace("\\", "/")).strip()
-    cleaned = "".join(c if (c.isascii() and (c.isalnum() or c in "._-")) else "_" for c in base)
-    cleaned = cleaned.lstrip(".")
-    return cleaned[:120] if cleaned else fallback
-
-
-def _validate_dosz_archive_file(path, caps, max_bytes):
-    """Validate a .dosz archive (direct or extracted from a zip) for zip safety,
-    symlink/traversal rejection, encryption rejection, and per-adapter byte cap."""
-    dosz_caps = dict(caps)
-    dosz_caps["entry_bytes"] = max(dosz_caps.get("entry_bytes", 0), max_bytes)
-    src = validate._File(path)
-    try:
-        z, _, unpacked_total = validate._check_zip(src, dosz_caps)
-        try:
-            validate._check_tree(z.infolist())
-            if unpacked_total > max_bytes:
-                raise Fail("too_large", f"DOSBox archive unpacks to {validate.mib(unpacked_total)}; the limit is {validate.mib(max_bytes)}")
-            validate._inflate_all(z)
-        finally:
-            z.close()
-    except validate.Refused as r:
-        raise Fail("invalid_cart", r.detail, reason=r.reason) from None
-
-
-def _resolve_chd_adapter(fname, wanted_adapter):
-    if wanted_adapter in ("libretro-ps1", "libretro-dreamcast"):
-        return wanted_adapter
-    if _DREAMCAST_HINT_RE.search(os.path.basename(str(fname or ""))):
-        return "libretro-dreamcast"
-    return "libretro-ps1"
-
-
-def _copy_file_with_progress(src_f, dst_f, *, total=0, done_base=0, progress=None):
-    """Stream src_f -> dst_f in MiB chunks while invoking progress(done, total)."""
-    copied = 0
-    while True:
-        chunk = src_f.read(MiB)
-        if not chunk:
-            break
-        dst_f.write(chunk)
-        copied += len(chunk)
-        if progress:
-            progress(done_base + copied, total)
-    return copied
-
-
-def _move_or_copy_file(src_path, dst_path, *, move_src=False, total=0, progress=None):
-    """Move src_path to dst_path atomically when move_src=True (EXDEV fallback to copy)."""
-    if move_src:
-        try:
-            os.replace(src_path, dst_path)
-            os.chmod(dst_path, 0o644)
-            validate._fsync_path(dst_path)
-            if progress:
-                progress(total, total)
-            return
-        except OSError as e:
-            if e.errno != errno.EXDEV:
-                raise
-    with open(src_path, "rb") as src_f, open(dst_path, "wb") as dst_f:
-        _copy_file_with_progress(src_f, dst_f, total=total, progress=progress)
-        dst_f.flush()
-        os.fsync(dst_f.fileno())
-    os.chmod(dst_path, 0o644)
-    if move_src:
-        unlink(src_path)
-
-
-_CUE_FILE_REF_RE = re.compile(r'(?im)^\s*FILE\s+(?:"([^"]+)"|(\S+))')
-
-
-def _validate_disc_sheet_references(payload_dir, sheet_rel, _seen=None):
-    """Validate that every track/disc referenced by a .cue, .gdi, or .m3u sheet
-    exists as a regular non-symlink file inside payload_dir (no path traversal)."""
-    from runner import manifest as mf
-
-    seen = set() if _seen is None else _seen
-    norm_sheet = posixpath.normpath(sheet_rel.replace("\\", "/"))
-    if norm_sheet in seen:
-        return
-    seen.add(norm_sheet)
-
-    payload_real = os.path.realpath(payload_dir)
-    sheet_abs = os.path.abspath(os.path.join(payload_real, *norm_sheet.split("/")))
-    if os.path.commonpath([payload_real, sheet_abs]) != payload_real or os.path.islink(sheet_abs) or not os.path.isfile(sheet_abs):
-        raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} is missing or invalid", reason="bad_exec")
-
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(sheet_abs, flags)
-        with os.fdopen(fd, "rb") as f:
-            raw = f.read(256 * 1024)
-    except OSError as e:
-        raise Fail("invalid_cart", f"cannot read disc sheet {sheet_rel!r}: {e.strerror}", reason="bad_exec") from None
-    text = raw.decode("utf-8", errors="replace")
-    sheet_dir = posixpath.dirname(norm_sheet)
-    low = norm_sheet.lower()
-    refs = []
-
-    if low.endswith(".cue"):
-        for m in _CUE_FILE_REF_RE.finditer(text):
-            ref = (m.group(1) or m.group(2) or "").strip()
-            if ref:
-                refs.append(ref)
-        if not refs:
-            raise Fail("invalid_cart", f".cue sheet {sheet_rel!r} has no FILE entries", reason="bad_exec")
-    elif low.endswith(".gdi"):
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        if len(lines) < 2:
-            raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} has no track entries", reason="bad_exec")
-        try:
-            track_count = int(lines[0])
-        except ValueError:
-            raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} has invalid track count header", reason="bad_exec") from None
-        if track_count <= 0:
-            raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} declares zero tracks", reason="bad_exec")
-        for ln in lines[1:]:
-            try:
-                toks = shlex.split(ln)
-            except ValueError:
-                toks = ln.split()
-            if len(toks) < 6:
-                raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} has malformed track line", reason="bad_exec")
-            refs.append(toks[4])
-        if not refs:
-            raise Fail("invalid_cart", f".gdi sheet {sheet_rel!r} has no track entries", reason="bad_exec")
-    elif low.endswith(".m3u"):
-        for ln in text.splitlines():
-            s = ln.strip()
-            if not s or s.startswith("#"):
-                continue
-            refs.append(s)
-        if not refs:
-            raise Fail("invalid_cart", f".m3u playlist {sheet_rel!r} has no disc entries", reason="bad_exec")
-
-    for ref in refs:
-        if "\0" in ref or ref.startswith(("/", "\\")) or (len(ref) >= 2 and ref[1] == ":"):
-            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} has unsafe track reference {ref!r}", reason="bad_exec")
-        ref_posix = ref.replace("\\", "/")
-        if any(part == ".." for part in ref_posix.split("/")):
-            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} track reference {ref!r} escapes payload", reason="bad_exec")
-        cand_rel = posixpath.normpath(posixpath.join(sheet_dir, ref_posix) if sheet_dir else ref_posix)
-        if not mf.path_inside(cand_rel):
-            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} track reference {ref!r} escapes payload", reason="bad_exec")
-        cand_abs = os.path.abspath(os.path.join(payload_real, *cand_rel.split("/")))
-        if os.path.commonpath([payload_real, os.path.realpath(cand_abs)]) != payload_real:
-            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} track reference {ref!r} escapes payload", reason="bad_exec")
-        if os.path.islink(cand_abs) or not os.path.isfile(cand_abs):
-            raise Fail("invalid_cart", f"disc sheet {sheet_rel!r} references missing track {ref!r}", reason="bad_exec")
-        if low.endswith(".m3u") and cand_rel.lower().endswith((".cue", ".gdi", ".m3u")):
-            _validate_disc_sheet_references(payload_dir, cand_rel, _seen=seen)
-
-
-def _extract_zip_tree_safe(
-    z,
-    zfiles,
-    real_files,
-    payload_dir,
-    strip_prefix="",
-    *,
-    allow_exec=False,
-    progress=None,
-    done_base=0,
-    total_bytes=None,
-):
-    """Safely extract validated ZIP members into payload_dir with O_NOFOLLOW and fsync."""
-    from runner import manifest as mf
-
-    os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-    extracted_rels = []
-    created_dirs = set()
-    written = 0
-    report_total = total_bytes if total_bytes is not None else max(1, sum(zfiles[p].file_size for p in real_files))
-    for p in sorted(real_files):
-        rel = p[len(strip_prefix):] if strip_prefix and p.startswith(strip_prefix) else p
-        if not mf.path_inside(rel):
-            raise Fail("invalid_cart", f"bad path {p!r} inside archive", reason="bad_tree")
-        dst = os.path.join(payload_dir, *rel.split("/"))
-        parent_dir = os.path.dirname(dst)
-        os.makedirs(parent_dir, mode=0o755, exist_ok=True)
-        if parent_dir != payload_dir:
-            created_dirs.add(parent_dir)
-        info = zfiles[p]
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        fd = os.open(dst, flags, 0o600)
-        with os.fdopen(fd, "wb") as wf, z.open(info) as rf:
-            _copy_file_with_progress(
-                rf,
-                wf,
-                total=report_total,
-                done_base=done_base + written,
-                progress=progress,
-            )
-            wf.flush()
-            os.fsync(wf.fileno())
-        mode = 0o755 if (allow_exec and (rel.lower().endswith(".sh") or ((info.external_attr >> 16) & 0o111))) else 0o644
-        os.chmod(dst, mode)
-        extracted_rels.append(rel)
-        written += info.file_size
-    for d in sorted(created_dirs, reverse=True):
-        validate._fsync_path(d)
-    return extracted_rels, written
-
-
-def wrap_local_payload(
-    src_path,
-    dest_root_part,
-    *,
-    identity_url,
-    filename="",
-    source=None,
-    game_meta=None,
-    caps=None,
-    reserve_bytes=0,
-    allow_web=False,
-    scratch_dir=None,
-    scratch_id="local",
-    progress=None,
-    move_src=False,
-):
-    """Safely wrap a local ROM, disc image, .tic, .love, .swf, .pck, Godot
-    desktop .zip, HTML5 .zip, Arcade .zip, ScummVM/DOSBox package, GOG recipe,
-    or PortMaster .zip into dest_root_part/ with a validated console-generated
-    manifest.json.
-
-    Shared by both fetch.py downloads (itch.io / Homebrew Hub / TIC-80 Surf /
-    PortMaster / GOG) and store.py local QR LAN Drop installs so every security
-    cap (zip bombs, symlinks, path traversal, per-adapter payload caps, manifest
-    validation) is enforced in one place.
-    """
-    from runner import manifest as mf
-
-    if os.path.islink(src_path):
-        raise Fail("invalid_cart", "refused symlink payload file", reason="bad_tree")
-
-    source = dict(source or {})
-    game_meta = dict(game_meta or {})
-    caps = {**validate.CAPS, **(caps or {})}
-    size = os.path.getsize(src_path)
-    fname = str(filename or source.get("filename") or os.path.basename(src_path) or "")
-    low = fname.lower()
-    wanted_adapter = source.get("adapter")
-    wanted_runtime = source.get("runtime")
-    godot_extract = bool(source.get("godot_extract"))
-    version_info = source.get("version") if isinstance(source.get("version"), dict) else {}
-    wanted_member = version_info.get("member") if isinstance(version_info.get("member"), str) else None
-    t0 = time.monotonic()
-    dest_parent = os.path.dirname(os.path.abspath(dest_root_part))
-
-    ext_map = {
-        ".gba": ("couchmix-libretro", "libretro-gba"),
-        ".gbc": ("couchmix-libretro", "libretro-gbc"),
-        ".gb": ("couchmix-libretro", "libretro-gb"),
-        ".nes": ("couchmix-libretro", "libretro-nes"),
-        ".sfc": ("couchmix-libretro", "libretro-snes"),
-        ".smc": ("couchmix-libretro", "libretro-snes"),
-        ".md": ("couchmix-libretro", "libretro-genesis"),
-        ".gen": ("couchmix-libretro", "libretro-genesis"),
-        ".smd": ("couchmix-libretro", "libretro-genesis"),
-        ".bin": ("couchmix-libretro", "libretro-genesis"),
-        ".fba": ("couchmix-libretro", "libretro-arcade"),
-        ".chd": ("couchmix-libretro", "libretro-ps1"),
-        ".pbp": ("couchmix-libretro", "libretro-ps1"),
-        ".cue": ("couchmix-libretro", "libretro-ps1"),
-        ".m3u": ("couchmix-libretro", "libretro-ps1"),
-        ".iso": ("couchmix-libretro", "libretro-ps1"),
-        ".z64": ("couchmix-libretro", "libretro-n64"),
-        ".n64": ("couchmix-libretro", "libretro-n64"),
-        ".v64": ("couchmix-libretro", "libretro-n64"),
-        ".cdi": ("couchmix-libretro", "libretro-dreamcast"),
-        ".gdi": ("couchmix-libretro", "libretro-dreamcast"),
-        ".scummvm": ("couchmix-libretro", "libretro-scummvm"),
-        ".dosz": ("couchmix-libretro", "libretro-dosbox"),
-        ".conf": ("couchmix-libretro", "libretro-dosbox"),
-        ".tic": ("couchmix-tic80", "tic80"),
-        ".love": ("couchmix-love", "love"),
-        ".swf": ("couchmix-ruffle", "ruffle-swf"),
-        ".pck": ("couchmix-godot", "godot-4"),
-    }
-    adapter_direct_map = {
-        "libretro-gba": (".gba", "couchmix-libretro"),
-        "libretro-gbc": (".gbc", "couchmix-libretro"),
-        "libretro-gb": (".gb", "couchmix-libretro"),
-        "libretro-nes": (".nes", "couchmix-libretro"),
-        "libretro-snes": (".sfc", "couchmix-libretro"),
-        "libretro-genesis": (".md", "couchmix-libretro"),
-        "libretro-ps1": (".chd", "couchmix-libretro"),
-        "libretro-n64": (".z64", "couchmix-libretro"),
-        "libretro-dreamcast": (".chd", "couchmix-libretro"),
-        "libretro-scummvm": (".scummvm", "couchmix-libretro"),
-        "libretro-dosbox": (".dosz", "couchmix-libretro"),
-        "tic80": (".tic", "couchmix-tic80"),
-        "love": (".love", "couchmix-love"),
-        "ruffle-swf": (".swf", "couchmix-ruffle"),
-        "godot-4": (".pck", "couchmix-godot"),
-    }
-
-    def check_dest_space(need_bytes):
-        if reserve_bytes > 0:
-            free = free_bytes(dest_parent)
-            if free < need_bytes + reserve_bytes:
-                raise Fail(
-                    "no_space",
-                    f"needs {validate.mib(need_bytes + reserve_bytes)}; {validate.mib(free)} is free",
-                    keep_part=True,
-                    free=free,
-                    need=need_bytes + reserve_bytes,
-                )
-
-    def build_manifest(runtime, adapter, payload_rel, keymap=None):
-        players = game_meta.get("players")
-        if not (isinstance(players, int) and not isinstance(players, bool) and 1 <= players <= 8):
-            players = 1
-        obj = {
-            "couchmix": mf.FORMAT,
-            "name": urls.display_text(str(game_meta.get("name") or fname or "Untitled game"), 100),
-            "runtime": runtime,
-            "adapter": adapter,
-            "payload": payload_rel,
-            "players": players,
-            "net": {"endpoints": []},
-        }
-        if game_meta.get("creator"):
-            obj["creator"] = urls.display_text(str(game_meta["creator"]), 100)
-        if game_meta.get("description"):
-            obj["description"] = str(game_meta["description"])[:1000]
-        if game_meta.get("version"):
-            obj["version"] = urls.display_text(str(game_meta["version"]), 40)
-        if runtime == "couchmix-ruffle":
-            km = keymap if isinstance(keymap, str) and keymap in mf.WEB_KEYMAP_PRESETS else "arrows-space"
-            obj["keymap"] = km
-        elif runtime == "couchmix-web" and isinstance(keymap, str) and keymap in mf.WEB_KEYMAP_PRESETS:
-            obj["keymap"] = keymap
-        return obj
-
-    def write_manifest_and_sync(manifest_obj, file_count, unpacked_bytes, byod_missing=None):
-        allow_internal = (
-            manifest_obj.get("runtime") == "couchmix-portmaster"
-            and source.get("kind") == "portmaster"
-        )
-        man = mf.Manifest(manifest_obj, allow_internal_runtime=allow_internal)
-        mpath = os.path.join(dest_root_part, "manifest.json")
-        with open(mpath, "w", encoding="utf-8") as f:
-            json.dump(manifest_obj, f, indent=1, sort_keys=True)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        validate._fsync_path(os.path.join(dest_root_part, "payload"))
-        validate._fsync_path(dest_root_part)
-        page = validate.page_meta(manifest_obj, identity_url)
-        page["runtime"] = man.runtime
-        page["adapter"] = man.adapter
-        page["save_max"] = man.save_max
-        page["endpoints"] = []
-        page["network_policy_hash"] = man.network_policy_hash
-        out = {
-            "ok": True,
-            "reason": None,
-            "detail": None,
-            "size": size,
-            "full": True,
-            "took_s": round(time.monotonic() - t0, 4),
-            "manifest": manifest_obj,
-            "meta": page,
-            "program": {
-                "exec": man.exec,
-                "path": man.payload,
-                "bytes": unpacked_bytes,
-                "compressed_bytes": size,
-                "runtime": man.runtime,
-                "adapter": man.adapter,
-            },
-            "save_max": man.save_max,
-            "runtime": man.runtime,
-            "files": file_count + 1,
-            "unpacked_total": unpacked_bytes,
-        }
-        if byod_missing is not None:
-            out["byod_missing"] = list(byod_missing)
-        return out
-
-    try:
-        # Case 0: Curated GOG native ARM64 recipe (ScummVM / DOSBox-Pure)
-        if source.get("kind") == "gog":
-            from library import gog as gog_mod
-
-            recipe = source.get("recipe")
-            if not (isinstance(recipe, dict) and recipe.get("recipe_kind")):
-                prod_id = source.get("product_id")
-                try:
-                    recipe = gog_mod.GOG_RECIPES.get(int(prod_id)) if prod_id is not None else None
-                except (TypeError, ValueError):
-                    recipe = None
-            if not isinstance(recipe, dict):
-                raise Fail("invalid_cart", "missing or unsupported GOG native recipe", reason="runtime_unsupported")
-            rkind = str(recipe.get("recipe_kind") or "").strip().lower()
-            if rkind == "scummvm":
-                runtime, adapter = "couchmix-libretro", "libretro-scummvm"
-            elif rkind == "dosbox":
-                runtime, adapter = "couchmix-libretro", "libretro-dosbox"
-            else:
-                raise Fail(
-                    "invalid_cart",
-                    f"GOG recipe kind {rkind!r} cannot be wrapped as a standalone cartridge",
-                    reason="bad_exec",
-                )
-            max_cap = mf.max_payload_bytes(runtime, adapter)
-            if size <= 0:
-                raise Fail("invalid_cart", "the downloaded GOG archive is empty", reason="bad_exec")
-            if size > max_cap:
-                raise Fail(
-                    "too_large",
-                    f"the game is {validate.mib(size)}; the limit is {validate.mib(max_cap)}",
-                )
-            check_dest_space(size)
-            payload_dir = os.path.join(dest_root_part, "payload")
-            os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-            try:
-                ext_res = gog_mod.extract_gog_recipe_payload(src_path, recipe, payload_dir, max_bytes=max_cap)
-            except gog_mod.GogError as e:
-                if e.code == "archive_too_large":
-                    raise Fail("too_large", e.detail) from None
-                if e.code == "unsafe_archive":
-                    raise Fail("invalid_cart", e.detail, reason="bad_tree") from None
-                raise Fail("invalid_cart", e.detail, reason="bad_exec") from None
-
-            file_count = 0
-            unpacked_bytes = 0
-            dirs_to_sync = []
-            for dirpath, dirnames, filenames in os.walk(payload_dir, followlinks=False):
-                for d in dirnames:
-                    full_d = os.path.join(dirpath, d)
-                    if os.path.islink(full_d):
-                        raise Fail("invalid_cart", f"refused symlink directory in GOG payload: {d!r}", reason="bad_tree")
-                    os.chmod(full_d, 0o755)
-                    dirs_to_sync.append(full_d)
-                for fn in filenames:
-                    full_f = os.path.join(dirpath, fn)
-                    st = os.lstat(full_f)
-                    if os.path.islink(full_f):
-                        raise Fail("invalid_cart", f"refused symlink file in GOG payload: {fn!r}", reason="bad_tree")
-                    os.chmod(full_f, 0o644)
-                    validate._fsync_path(full_f)
-                    file_count += 1
-                    unpacked_bytes += st.st_size
-                    if progress:
-                        progress(unpacked_bytes, max(unpacked_bytes, size))
-            for d in sorted(dirs_to_sync, reverse=True):
-                validate._fsync_path(d)
-            if unpacked_bytes > max_cap:
-                raise Fail(
-                    "too_large",
-                    f"GOG payload unpacks to {validate.mib(unpacked_bytes)}; the limit is {validate.mib(max_cap)}",
-                )
-            manifest_obj = build_manifest(runtime, adapter, ext_res["payload"])
-            return write_manifest_and_sync(manifest_obj, file_count, unpacked_bytes)
-
-        # Case 1: direct non-zip file (ROM, disc image, .tic, .love, .swf, .pck, .dosz),
-        # including magic-sniffed extensionless drops when wanted_adapter is provided.
-        direct_match = next(((ext, rt, ad) for ext, (rt, ad) in ext_map.items() if low.endswith(ext)), None)
-        if (
-            direct_match is None
-            and wanted_adapter in adapter_direct_map
-            and not low.endswith(".zip")
-            and not godot_extract
-        ):
-            with open(src_path, "rb") as _hf:
-                _magic = _hf.read(4)
-            if _magic != b"PK\x03\x04" or wanted_adapter in ("love", "libretro-dosbox"):
-                _ext, _rt = adapter_direct_map[wanted_adapter]
-                direct_match = (_ext, _rt, wanted_adapter)
-        if direct_match is not None:
-            ext, runtime, adapter = direct_match
-            if ext in (".cue", ".gdi", ".m3u"):
-                raise Fail(
-                    "invalid_cart",
-                    f"bare {ext} disc sheet requires its track files packaged together in a .zip archive",
-                    reason="bad_exec",
-                )
-            if ext == ".chd":
-                adapter = _resolve_chd_adapter(fname, wanted_adapter)
-            if ext == ".md":
-                if low.endswith(".md") and _MD_DOC_NAME_RE.search(low):
-                    raise Fail("invalid_cart", "Markdown documentation file is not a Sega Genesis ROM", reason="bad_exec")
-                with open(src_path, "rb") as f:
-                    head = f.read(0x120)
-                if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
-                    raise Fail("invalid_cart", "not a valid Sega Genesis ROM", reason="bad_exec")
-            if ext == ".nes" and not low.endswith(".nes"):
-                with open(src_path, "rb") as f:
-                    head = f.read(4)
-                if head != b"NES\x1a":
-                    raise Fail("invalid_cart", "not a valid iNES ROM", reason="bad_exec")
-            if ext == ".bin" and wanted_adapter != "libretro-genesis":
-                with open(src_path, "rb") as f:
-                    head = f.read(0x120)
-                if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
-                    raise Fail("invalid_cart", "not a valid Sega Genesis .bin ROM", reason="bad_exec")
-            if size <= 0:
-                raise Fail("invalid_cart", "the downloaded file is empty", reason="bad_exec")
-            max_cap = mf.max_payload_bytes(runtime, adapter)
-            if ext == ".swf":
-                with open(src_path, "rb") as f:
-                    head = f.read(16)
-                if len(head) < 8 or head[:3] not in _SWF_MAGICS:
-                    raise Fail("invalid_cart", "not a valid Flash .swf file", reason="bad_exec")
-            elif ext == ".pck":
-                with open(src_path, "rb") as f:
-                    head = f.read(32)
-                detected_adapter, _ver = mf.detect_godot_pck_version(head)
-                if detected_adapter is None:
-                    raise Fail(
-                        "invalid_cart",
-                        "unsupported or invalid Godot .pck file (only Godot 4 is supported)",
-                        reason="runtime_unsupported",
-                    )
-                adapter = detected_adapter
-                max_cap = mf.max_payload_bytes(runtime, adapter)
-            elif ext == ".love":
-                _validate_love_archive_file(src_path, caps)
-            elif ext == ".dosz":
-                _validate_dosz_archive_file(src_path, caps, max_cap)
-
-            if size > max_cap:
-                raise Fail(
-                    "too_large",
-                    f"the game is {validate.mib(size)}; the limit is {validate.mib(max_cap)}",
-                )
-            check_dest_space(size)
-
-            safe_name = _safe_payload_name(fname, "game" + ext)
-            if not safe_name.lower().endswith(ext):
-                safe_name += ext
-            payload_rel = f"payload/{safe_name}"
-            payload_dir = os.path.join(dest_root_part, "payload")
-            os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-            dst = os.path.join(payload_dir, safe_name)
-            _move_or_copy_file(src_path, dst, move_src=move_src, total=size, progress=progress)
-            manifest_obj = build_manifest(runtime, adapter, payload_rel, keymap=game_meta.get("keymap"))
-            return write_manifest_and_sync(manifest_obj, 1, size)
-
-        # Case 2: .zip archive — safely inspect and extract
-        zip_caps = dict(caps)
-        rt_hint = wanted_runtime
-        if not rt_hint and wanted_adapter:
-            for r_name, r_spec in mf.RUNTIME_ADAPTERS.items():
-                if wanted_adapter in r_spec["adapters"]:
-                    rt_hint = r_name
-                    break
-        if rt_hint:
-            rt_max = mf.max_payload_bytes(rt_hint, wanted_adapter)
-            if rt_max:
-                zip_caps["entry_bytes"] = max(zip_caps["entry_bytes"], rt_max)
-        elif godot_extract:
-            rt_max = mf.max_payload_bytes("couchmix-godot", None)
-            if rt_max:
-                zip_caps["entry_bytes"] = max(zip_caps["entry_bytes"], rt_max)
-
-        src = validate._File(src_path)
-        try:
-            z, _, unpacked_total = validate._check_zip(src, zip_caps)
-        except validate.Refused as r:
-            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
-        try:
-            zfiles, _ = validate._check_tree(z.infolist())
-            total_work = max(1, unpacked_total * 2)
-
-            def _inflate_prog(done, _tot):
-                if progress:
-                    progress(min(unpacked_total, done), total_work)
-
-            validate._inflate_all(z, progress=_inflate_prog if progress else None)
-
-            real_files = [
-                p for p in zfiles
-                if not p.lower().startswith("__macosx/") and os.path.basename(p) != ".DS_Store"
-            ]
-
-            def _extract_scummvm():
-                max_cap = mf.max_payload_bytes("couchmix-libretro", "libretro-scummvm")
-                if not real_files:
-                    raise Fail("invalid_cart", "ScummVM archive is empty", reason="bad_tree")
-                if unpacked_total > max_cap:
-                    raise Fail("too_large", f"ScummVM archive unpacks to {validate.mib(unpacked_total)}; the limit is {validate.mib(max_cap)}")
-                check_dest_space(unpacked_total + len(real_files) * BLOCK)
-
-                strip_prefix = ""
-                top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
-                if len(top_dirs) == 1 and all("/" in p for p in real_files):
-                    strip_prefix = next(iter(top_dirs)) + "/"
-
-                payload_dir = os.path.join(dest_root_part, "payload")
-                extracted_rels, written = _extract_zip_tree_safe(
-                    z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
-                    progress=progress, done_base=unpacked_total, total_bytes=total_work,
-                )
-                scumm_rels = [r for r in extracted_rels if r.lower().endswith(".scummvm")]
-                if scumm_rels:
-                    scumm_rels.sort(key=lambda r: (r.count("/"), r.casefold()))
-                    entry_rel = scumm_rels[0]
-                elif source.get("scummvm_id"):
-                    sid = str(source["scummvm_id"]).strip()
-                    if not re.fullmatch(r"[A-Za-z0-9:_-]{1,64}", sid):
-                        raise Fail("invalid_cart", f"invalid scummvm_id {sid!r}", reason="bad_exec")
-                    marker = _safe_payload_name(source.get("slug") or fname, "game") + ".scummvm"
-                    mpath = os.path.join(payload_dir, marker)
-                    with open(mpath, "w", encoding="utf-8") as mf_f:
-                        mf_f.write(f"{sid}\n")
-                        mf_f.flush()
-                        os.fsync(mf_f.fileno())
-                    os.chmod(mpath, 0o644)
-                    extracted_rels.append(marker)
-                    written += len(sid) + 1
-                    entry_rel = marker
-                else:
-                    raise Fail("invalid_cart", "ScummVM archive has no .scummvm entry file", reason="bad_exec")
-
-                manifest_obj = build_manifest("couchmix-libretro", "libretro-scummvm", f"payload/{entry_rel}")
-                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
-
-            def _extract_dosbox(dosz_entries):
-                max_cap = mf.max_payload_bytes("couchmix-libretro", "libretro-dosbox")
-                if not real_files:
-                    raise Fail("invalid_cart", "DOSBox archive is empty", reason="bad_tree")
-                if len(dosz_entries) == 1 and len(real_files) == 1:
-                    p = dosz_entries[0]
-                    info = zfiles[p]
-                    if info.file_size <= 0 or info.file_size > max_cap:
-                        raise Fail("file_too_large", f"{p!r} exceeds the libretro-dosbox size cap")
-                    check_dest_space(info.file_size)
-                    safe_name = _safe_payload_name(p, "game.dosz")
-                    if not safe_name.lower().endswith(".dosz"):
-                        safe_name += ".dosz"
-                    payload_dir = os.path.join(dest_root_part, "payload")
-                    os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                    dst = os.path.join(payload_dir, safe_name)
-                    with z.open(info) as rf, open(dst, "wb") as wf:
-                        _copy_file_with_progress(rf, wf, total=total_work, done_base=unpacked_total, progress=progress)
-                        wf.flush()
-                        os.fsync(wf.fileno())
-                    os.chmod(dst, 0o644)
-                    try:
-                        _validate_dosz_archive_file(dst, caps, max_cap)
-                    except Exception:
-                        unlink(dst)
-                        raise
-                    manifest_obj = build_manifest("couchmix-libretro", "libretro-dosbox", f"payload/{safe_name}")
-                    return write_manifest_and_sync(manifest_obj, 1, info.file_size)
-
-                if size <= 0 or size > max_cap or unpacked_total > max_cap:
-                    raise Fail("too_large", f"DOSBox archive exceeds the {validate.mib(max_cap)} limit")
-                check_dest_space(size)
-                safe_name = _safe_payload_name(fname, "game.zip")
-                if not safe_name.lower().endswith((".zip", ".dosz")):
-                    safe_name += ".zip"
-                payload_dir = os.path.join(dest_root_part, "payload")
-                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                dst = os.path.join(payload_dir, safe_name)
-                _move_or_copy_file(src_path, dst, move_src=move_src, total=total_work, progress=progress)
-                manifest_obj = build_manifest("couchmix-libretro", "libretro-dosbox", f"payload/{safe_name}")
-                return write_manifest_and_sync(manifest_obj, 1, size)
-
-            def _extract_disc(disc_sheets):
-                has_gdi = any(p.lower().endswith(".gdi") for p in disc_sheets)
-                disc_adapter = (
-                    wanted_adapter
-                    if wanted_adapter in ("libretro-ps1", "libretro-dreamcast")
-                    else ("libretro-dreamcast" if has_gdi else "libretro-ps1")
-                )
-                max_cap = mf.max_payload_bytes("couchmix-libretro", disc_adapter)
-                if unpacked_total > max_cap:
-                    raise Fail("too_large", f"disc archive unpacks to {validate.mib(unpacked_total)}; the limit is {validate.mib(max_cap)}")
-                check_dest_space(unpacked_total + len(real_files) * BLOCK)
-
-                strip_prefix = ""
-                top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
-                if len(top_dirs) == 1 and all("/" in p for p in real_files):
-                    strip_prefix = next(iter(top_dirs)) + "/"
-
-                payload_dir = os.path.join(dest_root_part, "payload")
-                extracted_rels, written = _extract_zip_tree_safe(
-                    z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
-                    progress=progress, done_base=unpacked_total, total_bytes=total_work,
-                )
-                target_exts = (".m3u", ".gdi", ".cue") if disc_adapter == "libretro-dreamcast" else (".m3u", ".cue")
-                sheets = [r for r in extracted_rels if r.lower().endswith(target_exts)]
-                if not sheets:
-                    raise Fail("invalid_cart", f"disc archive has no {'/'.join(target_exts)} entry", reason="bad_exec")
-                sheets.sort(key=lambda r: (0 if r.lower().endswith(".m3u") else 1, r.count("/"), r.casefold()))
-                _validate_disc_sheet_references(payload_dir, sheets[0])
-                manifest_obj = build_manifest("couchmix-libretro", disc_adapter, f"payload/{sheets[0]}")
-                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
-
-            def _extract_godot_pck(pck_entries):
-                if not pck_entries:
-                    raise Fail("invalid_cart", "no Godot .pck file found in archive", reason="bad_exec")
-                p, info = max(pck_entries, key=lambda x: x[1].file_size)
-                max_cap = mf.max_payload_bytes("couchmix-godot", None)
-                if info.file_size <= 0 or info.file_size > max_cap:
-                    raise Fail("file_too_large", f"{p!r} exceeds the couchmix-godot size cap")
-                with z.open(info) as rf:
-                    head = rf.read(32)
-                detected_adapter, _ver = mf.detect_godot_pck_version(head)
-                if detected_adapter is None:
-                    raise Fail(
-                        "invalid_cart",
-                        "unsupported or invalid Godot .pck header (only Godot 4 is supported)",
-                        reason="runtime_unsupported",
-                    )
-                check_dest_space(info.file_size)
-                safe_name = _safe_payload_name(p, "game.pck")
-                if not safe_name.lower().endswith(".pck"):
-                    safe_name += ".pck"
-                payload_dir = os.path.join(dest_root_part, "payload")
-                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                dst = os.path.join(payload_dir, safe_name)
-                with z.open(info) as rf, open(dst, "wb") as wf:
-                    _copy_file_with_progress(rf, wf, total=total_work, done_base=unpacked_total, progress=progress)
-                    wf.flush()
-                    os.fsync(wf.fileno())
-                os.chmod(dst, 0o644)
-                manifest_obj = build_manifest("couchmix-godot", detected_adapter, f"payload/{safe_name}")
-                return write_manifest_and_sync(manifest_obj, 1, info.file_size)
-
-            def _extract_single_member(p, info, ext, runtime, adapter):
-                max_cap = mf.max_payload_bytes(runtime, adapter)
-                if info.file_size <= 0 or info.file_size > max_cap:
-                    raise Fail("file_too_large", f"{p!r} exceeds the {adapter or runtime} size cap")
-                if ext == ".swf":
-                    with z.open(info) as rf:
-                        head = rf.read(16)
-                    if len(head) < 8 or head[:3] not in _SWF_MAGICS:
-                        raise Fail("invalid_cart", "not a valid Flash .swf file", reason="bad_exec")
-                elif ext == ".pck":
-                    with z.open(info) as rf:
-                        head = rf.read(32)
-                    detected_adapter, _ver = mf.detect_godot_pck_version(head)
-                    if detected_adapter is None:
-                        raise Fail(
-                            "invalid_cart",
-                            "unsupported or invalid Godot .pck header (only Godot 4 is supported)",
-                            reason="runtime_unsupported",
-                        )
-                    adapter = detected_adapter
-                    max_cap = mf.max_payload_bytes(runtime, adapter)
-                check_dest_space(info.file_size)
-                safe_name = _safe_payload_name(p, "game" + ext)
-                if not safe_name.lower().endswith(ext):
-                    safe_name += ext
-                payload_dir = os.path.join(dest_root_part, "payload")
-                os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                dst = os.path.join(payload_dir, safe_name)
-                with z.open(info) as rf, open(dst, "wb") as wf:
-                    _copy_file_with_progress(rf, wf, total=total_work, done_base=unpacked_total, progress=progress)
-                    wf.flush()
-                    os.fsync(wf.fileno())
-                os.chmod(dst, 0o644)
-                if ext == ".love":
-                    try:
-                        _validate_love_archive_file(dst, caps)
-                    except Exception:
-                        unlink(dst)
-                        raise
-                manifest_obj = build_manifest(runtime, adapter, f"payload/{safe_name}", keymap=game_meta.get("keymap"))
-                return write_manifest_and_sync(manifest_obj, 1, info.file_size)
-
-            def _try_extract_html5():
-                if not allow_web:
-                    return None
-                web_files = [p for p in zfiles if not p.lower().startswith("__macosx/")]
-                html_entry = itch_archive.web_entry(web_files)
-                if html_entry is None:
-                    return None
-                strip_prefix = html_entry[:-len("index.html")]
-                max_cap = mf.max_payload_bytes("couchmix-web", "web-html5")
-                if unpacked_total > max_cap:
-                    raise Fail("too_large", "HTML5 upload exceeds the web runtime size cap")
-                check_dest_space(unpacked_total + len(web_files) * BLOCK)
-                payload_dir = os.path.join(dest_root_part, "payload")
-                extracted_rels, written = _extract_zip_tree_safe(
-                    z, zfiles, web_files, payload_dir, strip_prefix=strip_prefix, allow_exec=False,
-                    progress=progress, done_base=unpacked_total, total_bytes=total_work,
-                )
-                keymap = game_meta.get("keymap")
-                manifest_obj = build_manifest("couchmix-web", "web-html5", "payload/index.html", keymap=keymap)
-                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written)
-
-            # 2a. Explicit PortMaster zip archive (console-owned portmaster source only!)
-            if wanted_adapter == "portmaster" or wanted_runtime == "couchmix-portmaster":
-                if source.get("kind") != "portmaster":
-                    raise Fail(
-                        "invalid_cart",
-                        "couchmix-portmaster is reserved for PortMaster catalog installs",
-                        reason="runtime_unsupported",
-                    )
-                max_cap = mf.max_payload_bytes("couchmix-portmaster", "portmaster")
-                if not real_files:
-                    raise Fail("invalid_cart", "PortMaster archive is empty", reason="bad_tree")
-                if unpacked_total > max_cap:
-                    raise Fail("too_large", "PortMaster upload exceeds the portmaster size cap")
-                check_dest_space(unpacked_total + len(real_files) * BLOCK)
-
-                strip_prefix = ""
-                top_dirs = {p.split("/", 1)[0] for p in real_files if "/" in p}
-                if len(top_dirs) == 1 and all("/" in p for p in real_files):
-                    cand_prefix = next(iter(top_dirs)) + "/"
-                    stripped_rels = [p[len(cand_prefix):] for p in real_files]
-                    if any(r.lower().endswith(".sh") or os.path.basename(r).lower() == "port.json" for r in stripped_rels):
-                        strip_prefix = cand_prefix
-
-                payload_dir = os.path.join(dest_root_part, "payload")
-                extracted_rels, written = _extract_zip_tree_safe(
-                    z, zfiles, real_files, payload_dir, strip_prefix=strip_prefix, allow_exec=True,
-                    progress=progress, done_base=unpacked_total, total_bytes=total_work,
-                )
-
-                slug_hint = str(source.get("slug") or source.get("item_id") or "").strip().lower()
-                sh_files = [r for r in extracted_rels if r.lower().endswith(".sh")]
-                port_jsons = [r for r in extracted_rels if os.path.basename(r).lower() == "port.json"]
-                entry_rel = None
-                if sh_files:
-                    sh_files.sort(
-                        key=lambda r: (
-                            r.count("/"),
-                            0 if slug_hint and os.path.splitext(os.path.basename(r))[0].lower() == slug_hint else 1,
-                            r.casefold(),
-                        )
-                    )
-                    entry_rel = sh_files[0]
-                elif port_jsons:
-                    port_jsons.sort(key=lambda r: (r.count("/"), r.casefold()))
-                    entry_rel = port_jsons[0]
-                if entry_rel is None:
-                    raise Fail("invalid_cart", "PortMaster archive has no .sh launcher or port.json", reason="bad_exec")
-
-                req_files = list(source.get("required_files") or game_meta.get("required_files") or [])
-                byod_missing = []
-                if req_files:
-                    from library import portmaster as pm_mod
-                    chk = pm_mod.check_byod_assets(payload_dir, req_files)
-                    byod_missing = list(chk["missing"])
-
-                manifest_obj = build_manifest("couchmix-portmaster", "portmaster", f"payload/{entry_rel}")
-                return write_manifest_and_sync(manifest_obj, len(extracted_rels), written, byod_missing=byod_missing)
-
-            # 2b. Explicit version.member selection (e.g. itch.io multi-ROM version picker)
-            if wanted_member:
-                info = zfiles.get(wanted_member)
-                if info is None:
-                    raise Fail("invalid_cart", f"selected file {wanted_member!r} was not found in this archive", reason="bad_exec")
-                ml = wanted_member.lower()
-                mem_match = next(((ext, rt, ad) for ext, (rt, ad) in ext_map.items() if ml.endswith(ext)), None)
-                if mem_match is None:
-                    raise Fail("invalid_cart", f"selected file {wanted_member!r} is not a supported format", reason="bad_exec")
-                ext, rt, ad = mem_match
-                if ext == ".md":
-                    if _MD_DOC_NAME_RE.search(ml):
-                        raise Fail("invalid_cart", "Markdown documentation file is not a Sega Genesis ROM", reason="bad_exec")
-                    with z.open(info) as rf:
-                        head = rf.read(0x120)
-                    if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
-                        raise Fail("invalid_cart", "not a valid Sega Genesis ROM", reason="bad_exec")
-                if ext == ".chd":
-                    ad = _resolve_chd_adapter(wanted_member, wanted_adapter)
-                return _extract_single_member(wanted_member, info, ext, rt, ad)
-
-            # 2c. Explicit adapter requests (when caller specifically requested one)
-            if wanted_adapter == "libretro-scummvm":
-                return _extract_scummvm()
-
-            dosz_entries = [p for p in real_files if p.lower().endswith(".dosz")]
-            conf_entries = [p for p in real_files if p.lower().endswith(".conf")]
-            if wanted_adapter == "libretro-dosbox":
-                return _extract_dosbox(dosz_entries)
-
-            disc_sheets = [p for p in real_files if p.lower().endswith((".m3u", ".cue", ".gdi"))]
-            if wanted_adapter in ("libretro-ps1", "libretro-dreamcast") and disc_sheets:
-                return _extract_disc(disc_sheets)
-
-            pck_entries = [
-                (p, info) for p, info in zfiles.items()
-                if p.lower().endswith(".pck") and not p.lower().startswith("__macosx/")
-            ]
-            if godot_extract or wanted_runtime == "couchmix-godot" or wanted_adapter in ("godot-3", "godot-4"):
-                return _extract_godot_pck(pck_entries)
-
-            if wanted_adapter == "libretro-arcade":
-                fba_entries = [p for p in zfiles if p.lower().endswith(".fba") and not p.lower().startswith("__macosx/")]
-                if len(fba_entries) != 1:
-                    max_cap = mf.max_payload_bytes("couchmix-libretro", "libretro-arcade")
-                    if size <= 0 or size > max_cap:
-                        raise Fail("too_large", f"arcade archive exceeds the {validate.mib(max_cap)} limit")
-                    check_dest_space(size)
-                    safe_name = _safe_payload_name(fname, "game.zip")
-                    if not safe_name.lower().endswith(".zip"):
-                        safe_name += ".zip"
-                    payload_dir = os.path.join(dest_root_part, "payload")
-                    os.makedirs(payload_dir, mode=0o755, exist_ok=True)
-                    dst = os.path.join(payload_dir, safe_name)
-                    _move_or_copy_file(src_path, dst, move_src=move_src, total=total_work, progress=progress)
-                    manifest_obj = build_manifest("couchmix-libretro", "libretro-arcade", f"payload/{safe_name}")
-                    return write_manifest_and_sync(manifest_obj, 1, size)
-
-            if wanted_adapter == "web-html5":
-                html_res = _try_extract_html5()
-                if html_res is not None:
-                    return html_res
-                raise Fail("invalid_cart", "this archive doesn't contain an index.html entry", reason="bad_tree")
-
-            # 2d. Generic zip-inspect / single-ROM precedence (matches origin/main):
-            #     1) nested .cmx -> 2) single ROM/.tic/.love -> 3) HTML5 index.html ->
-            #     4) new multi-file/Wave detectors (Godot .pck, Ruffle .swf, disc sheets, ScummVM, DOSBox)
-            if wanted_adapter in (None, "", "zip-inspect", "couchmix-1", "cmx"):
-                cmx_entries = [p for p in zfiles if p.lower().endswith(".cmx")]
-                if len(cmx_entries) == 1:
-                    inner = os.path.join(scratch_dir or dest_parent, f"{scratch_id}.inner.cmx")
-                    try:
-                        with z.open(zfiles[cmx_entries[0]]) as rf, open(inner, "wb") as wf:
-                            _copy_file_with_progress(rf, wf, total=total_work, done_base=unpacked_total, progress=progress)
-                        inner_res = validate.validate(inner, url=identity_url, caps=caps)
-                        if not inner_res["ok"]:
-                            raise Fail("invalid_cart", inner_res["detail"], reason=inner_res["reason"], validation=inner_res)
-                        validate.extract(inner, dest_root_part)
-                        return inner_res
-                    finally:
-                        unlink(inner)
-
-            _multi_file_exts = frozenset((".pck", ".scummvm", ".dosz", ".conf", ".cue", ".m3u", ".gdi"))
-            _defer_swf = wanted_adapter in (None, "", "zip-inspect")
-            matches = []
-            for p, info in zfiles.items():
-                pl = p.lower()
-                if "__macosx/" in pl:
-                    continue
-                for ext, (rt, ad) in ext_map.items():
-                    if ext in _multi_file_exts:
-                        continue
-                    if _defer_swf and ext == ".swf":
-                        continue
-                    if not pl.endswith(ext):
-                        continue
-                    if ext == ".bin" and wanted_adapter != "libretro-genesis":
-                        continue
-                    if ext == ".md":
-                        if _MD_DOC_NAME_RE.search(pl):
-                            continue
-                        with z.open(info) as rf:
-                            head = rf.read(0x120)
-                        if len(head) < 0x110 or b"SEGA" not in head[0x100:0x110]:
-                            continue
-                    if ext == ".chd":
-                        ad = _resolve_chd_adapter(p, wanted_adapter)
-                    matches.append((p, info, ext, rt, ad))
-                    break
-            if len(matches) > 1:
-                direct_paths = [
-                    m[0] for m in matches
-                    if posixpath.splitext(m[0].lower())[1] in itch_archive.DIRECT_EXTENSIONS
-                ]
-                if direct_paths:
-                    chosen = itch_archive.native_member(
-                        direct_paths,
-                        fname,
-                        wanted_adapter=wanted_adapter if wanted_adapter not in (None, "", "zip-inspect") else None,
-                    )
-                    if chosen is not None:
-                        matches = [m for m in matches if m[0] == chosen]
-                if len(matches) > 1 and wanted_adapter not in (None, "", "zip-inspect"):
-                    by_ad = [m for m in matches if m[4] == wanted_adapter]
-                    if len(by_ad) == 1:
-                        matches = by_ad
-                if len(matches) > 1 and len({m[4] for m in matches}) == 1 and matches[0][4].startswith("libretro-"):
-                    stem = posixpath.splitext(posixpath.basename(fname.lower()))[0]
-                    named = [
-                        m for m in matches
-                        if posixpath.basename(m[0].lower()) == stem
-                        or posixpath.splitext(posixpath.basename(m[0].lower()))[0] == stem
-                    ]
-                    if len(named) == 1:
-                        matches = named
-                if len(matches) > 1 and {m[2] for m in matches} <= {".gb", ".gbc"}:
-                    gbc = [m for m in matches if m[2] == ".gbc"]
-                    if len(gbc) == 1:
-                        matches = gbc
-            if len(matches) == 1:
-                p, info, ext, runtime, adapter = matches[0]
-                return _extract_single_member(p, info, ext, runtime, adapter)
-
-            # 2e. HTML5 web zip (index.html at root or one top-level directory deep)
-            html_res = _try_extract_html5()
-            if html_res is not None:
-                return html_res
-
-            # 2f. Wave 1-4 multi-file / auxiliary auto-detectors AFTER nested .cmx / single ROM / HTML5
-            if wanted_adapter in (None, "", "zip-inspect"):
-                if pck_entries:
-                    return _extract_godot_pck(pck_entries)
-                swf_entries = [
-                    (p, zfiles[p]) for p in real_files if p.lower().endswith(".swf")
-                ]
-                if len(swf_entries) == 1:
-                    p, info = swf_entries[0]
-                    return _extract_single_member(p, info, ".swf", "couchmix-ruffle", "ruffle-swf")
-                if disc_sheets:
-                    return _extract_disc(disc_sheets)
-                scummvm_entries = [p for p in real_files if p.lower().endswith(".scummvm")]
-                if scummvm_entries:
-                    return _extract_scummvm()
-                if dosz_entries or conf_entries:
-                    return _extract_dosbox(dosz_entries)
-
-            raise Fail("invalid_cart", "this archive doesn't contain a supported Couchmix game", reason="bad_tree")
-        except validate.Refused as r:
-            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
-        finally:
-            z.close()
-    except validate.Refused as r:
-        if os.path.lexists(dest_root_part):
-            shutil.rmtree(dest_root_part, ignore_errors=True)
-        raise Fail("invalid_cart", r.detail, reason=r.reason) from None
-    except BaseException:
-        if os.path.lexists(dest_root_part):
-            shutil.rmtree(dest_root_part, ignore_errors=True)
-        raise
-
-
 def _parse_caps(raw):
     try:
         val = json.loads(raw)
@@ -2329,9 +1120,7 @@ def _parse_caps(raw):
 
 def main():
     p = argparse.ArgumentParser(description="Download, validate and install one cart.")
-    p.add_argument("--url", default=None, help="the game's normalized URL")
-    p.add_argument("--job-stdin", action="store_true",
-                   help="read download job JSON (including auth headers) from stdin instead of --url")
+    p.add_argument("--url", required=True, help="the game's normalized URL")
     p.add_argument("--id", required=True)
     p.add_argument("--library", required=True)
     p.add_argument("--downloads", required=True)
@@ -2351,27 +1140,10 @@ def main():
     p.add_argument("--allow-private", action="store_true",
                    help="allow loopback and private peer addresses (tests only)")
     a = p.parse_args()
-    job = None
-    if a.job_stdin:
-        try:
-            job = json.loads(sys.stdin.read())
-        except (OSError, ValueError) as e:
-            p.error(f"invalid job JSON: {e}")
-        if not isinstance(job, dict) or not job.get("identity_url") or not job.get("download_url"):
-            p.error("job JSON must provide identity_url and download_url")
-        ident = job["identity_url"]
-        if urls.game_id(ident) != a.id:
-            p.error("identity_url does not match --id")
-        if not is_canonical_uri(ident) and urls.normalize(ident) != ident:
-            p.error("identity_url must be normalized or a canonical source URI")
-        urls.normalize(job["download_url"])
-    else:
-        if not a.url:
-            p.error("--url is required unless --job-stdin is used")
-        if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
-            p.error("--url must be normalized and --id must be its id")
+    if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
+        p.error("--url must be normalized and --id must be its id")
 
-    fx = Fetch(a, job=job)
+    fx = Fetch(a)
 
     def on_term(*_):
         # Not while installing (so "cancelled" never describes an installed

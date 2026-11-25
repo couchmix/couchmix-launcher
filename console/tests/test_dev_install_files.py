@@ -17,12 +17,12 @@ class RequiredFiles(unittest.TestCase):
         self.base = Path(self.temporary.name)
         self.source = self.base / "game.cmx"
         self.contents = {
-            "assets/world.cmxbundle": b"bundled content",
-            "assets/world.cmxworld": b"world catalog",
-            "assets/game.cmxgame": b"game package",
-            "lib/libhelper.so": b"shared library",
+            "payload/level.pck": b"bundled content",
+            "payload/world.tres": b"world catalog",
+            "payload/game.tscn": b"game package",
+            "payload/music.ogg": b"sound data",
         }
-        self.source.write_bytes(cart(files=[("assets/", b""), *self.contents.items()]))
+        self.source.write_bytes(cart(files=[("payload/", b""), *self.contents.items()]))
         self.trees = self.base / "dev-trees"
         self.events = []
 
@@ -35,7 +35,7 @@ class RequiredFiles(unittest.TestCase):
     def test_missing_world_catalog_or_game_package_repairs_the_same_digest_install(self):
         _, root = self.prepare()
         digest = validate.sha256_file(self.source)
-        for name in ("assets/world.cmxworld", "assets/game.cmxgame"):
+        for name in ("payload/world.tres", "payload/game.tscn"):
             with self.subTest(file=name):
                 cached = dev_install.cache_files(root)
                 Path(root, name).unlink()
@@ -48,14 +48,14 @@ class RequiredFiles(unittest.TestCase):
                 self.assertEqual(validate.sha256_file(self.source), digest)
                 self.assertFalse(self.events[-1]["reused"])
 
-    def test_changed_library_repairs_after_archive_freshness_changes(self):
+    def test_changed_asset_repairs_after_archive_freshness_changes(self):
         _, root = self.prepare()
         digest = validate.sha256_file(self.source)
-        name = "lib/libhelper.so"
+        name = "payload/music.ogg"
         installed = Path(root, name)
         original = installed.stat()
         cached = dev_install.cache_files(root)
-        installed.write_bytes(b"broken library")
+        installed.write_bytes(b"broken audio")
         os.utime(installed, ns=(original.st_atime_ns, original.st_mtime_ns))
         self.assertFalse(dev_install.cache_valid(cached))
         self.source.touch()
@@ -67,9 +67,9 @@ class RequiredFiles(unittest.TestCase):
     def test_relocated_parent_symlink_invalidates_cache_without_changing_leaf_metadata(self):
         _, root = self.prepare()
         cache = dev_install.cache_files(root)
-        catalog = Path(root, "assets/world.cmxworld")
+        catalog = Path(root, "payload/world.tres")
         original = dev_install.fingerprint(catalog)
-        assets = Path(root, "assets")
+        assets = Path(root, "payload")
         moved = self.base / "relocated-assets"
         assets.rename(moved)
         assets.symlink_to(moved, target_is_directory=True)
@@ -78,22 +78,22 @@ class RequiredFiles(unittest.TestCase):
         self.assertIsNone(dev_install.reuse(
             str(self.trees), str(self.source), dev_install.source_key(self.source)))
         _, repaired = self.prepare()
-        self.assertFalse(Path(repaired, "assets").is_symlink())
-        self.assertEqual(Path(repaired, "assets/world.cmxworld").read_bytes(), self.contents["assets/world.cmxworld"])
+        self.assertFalse(Path(repaired, "payload").is_symlink())
+        self.assertEqual(Path(repaired, "payload/world.tres").read_bytes(), self.contents["payload/world.tres"])
         self.assertFalse(self.events[-1]["reused"])
 
     def test_incomplete_old_receipt_requires_repair(self):
         _, root = self.prepare()
         receipt_path = Path(root).parent / "installed.json"
         receipt = json.loads(receipt_path.read_text())
-        receipt["required"].pop("assets/game.cmxgame")
+        receipt["required"].pop("payload/game.tscn")
         receipt_path.write_text(json.dumps(receipt))
         self.assertIsNone(dev_install.reuse(
             str(self.trees), str(self.source), dev_install.source_key(self.source)))
         _, repaired = self.prepare()
         restored = json.loads((Path(repaired).parent / "installed.json").read_text())
         self.assertEqual(len(restored["required"]), restored["validation"]["files"])
-        self.assertIn("assets/game.cmxgame", restored["required"])
+        self.assertIn("payload/game.tscn", restored["required"])
         self.assertFalse(self.events[-1]["reused"])
 
 

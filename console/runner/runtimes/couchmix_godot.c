@@ -3,12 +3,9 @@
  *
  * Validates --adapter godot-4 and that the .pck path is strictly inside
  * /app/payload/ without traversal (rejecting '.' and '..' path segments),
- * locates the pinned console-owned ARM64 export template from strict
- * allowlisted system paths, points HOME/XDG_DATA_HOME/XDG_CONFIG_HOME at
- * /save, and execs the template with --display-driver wayland --main-pack
- * <payload> --fullscreen while preserving LD_PRELOAD.
- *
- * Godot 3 is intentionally unsupported because the console jail is Wayland-only.
+ * points HOME/XDG_DATA_HOME/XDG_CONFIG_HOME at /save, and execs the pinned
+ * console-owned template in fullscreen Wayland mode. The jail pairs the
+ * template and validated PCK under a common basename.
  */
 
 #define _GNU_SOURCE
@@ -123,16 +120,8 @@ static const char *find_template(void) {
     if (access(COUCHMIX_GODOT4_BIN, X_OK) == 0) return COUCHMIX_GODOT4_BIN;
     return NULL;
 #else
-    static const char *GODOT4_CANDIDATES[] = {
-        "/usr/lib/couchmix/runtimes/bin/godot4-template",
-        "/usr/bin/godot4-template",
-        "/usr/local/bin/godot4-template",
-        NULL
-    };
-    for (int i = 0; GODOT4_CANDIDATES[i]; i++) {
-        if (access(GODOT4_CANDIDATES[i], X_OK) == 0) return GODOT4_CANDIDATES[i];
-    }
-    return NULL;
+    const char *template = "/run/couchmix/game/game";
+    return access(template, X_OK) == 0 ? template : NULL;
 #endif
 }
 
@@ -178,8 +167,6 @@ int main(int argc, char **argv) {
         (char *)bin,
         "--display-driver",
         "wayland",
-        "--main-pack",
-        (char *)payload,
         "--fullscreen",
         NULL
     };

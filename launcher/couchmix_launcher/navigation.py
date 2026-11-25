@@ -3,13 +3,11 @@ from . import library_ui as lib, osk
 from .console import Console
 
 TABS = ("home", "library", "search", "avatar", "gear")
-SHELVES = ("Continue Playing", "Featured Picks", "Couch Co-op", "Old School Classics",
-           "Indie Gems & Quick Play", "PC Streaming", "Your Libraries", "Browse by Genre")
+SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Browse by Genre")
 GENRES = ("Arcade", "Adventure", "Puzzle", "Action", "Racing", "Platformer")
 
 
 def game_tags(rec):
-    # Catalog listings can carry itch-style named tags as well as strings.
     tags = set()
     for field in ("tags", "genres"):
         values = rec.get(field)
@@ -38,6 +36,11 @@ class LauncherMenus(Console):
         self.first_shelf = self.shelf = self.item_index = 0
         super().to_home()
 
+    def on_sup(self, msg):
+        super().on_sup(msg)
+        if self.screen == "shelves" and not (self.games or self.carts):
+            self.to_home()
+
     def press_bar(self, action):
         if action in ("left", "right"):
             i = TABS.index(self.bar)
@@ -58,19 +61,7 @@ class LauncherMenus(Console):
         elif self.bar not in ("home", "search"):
             super().press_bar(action)
 
-    def load_catalogs(self):
-        if self.has_library and self.sup.up:
-            for tab in self.catalog_games:
-                self.fetch_catalog_tab(catalog=tab)
-
-    def on_library(self, msg):
-        first = not self.has_library
-        super().on_library(msg)
-        if first and self.has_library:
-            self.load_catalogs()
-
     def start_search(self, genre=""):
-        self.load_catalogs()
         self.search_genre = genre
         self.search_field = not genre
         self.editing_search = False
@@ -78,52 +69,22 @@ class LauncherMenus(Console):
         self.item_index = 0
         self.set_screen("search")
 
-    def catalog_entries(self):
-        sources = [(tab, games) for tab, games in self.catalog_games.items()]
-        sources += [("itch", self.itch_lib_games), ("gog", self.gog_games)]
-        sources.extend(("itch", group.get("games", [])) for group in self.itch_picks)
-        seen = {r["id"] for r in self.games}
-        entries = []
-        for source, games in sources:
-            for game in games:
-                gid = str(game.get("id") or game.get("item_id") or game.get("title") or "")
-                if gid and gid not in seen:
-                    seen.add(gid)
-                    entries.append((("listing", source, gid), game))
-        return entries
-
     def entries(self, shelf):
         games = self.game_items()
         if self.screen == "search":
             if self.search_keys.text or self.search_genre:
-                return [(k, r) for k, r in games + self.catalog_entries() if r and
+                return [(k, r) for k, r in games if r and
                         self.search_keys.text.casefold() in (r.get("title") or lib.display_name(r)).casefold() and
                         (not self.search_genre or self.search_genre.casefold() in game_tags(r))]
-            shelf = 7
+            shelf = 3
         if shelf == 0:
             return self.row_items()
-        if shelf == 5:
-            connected = [(("host", h["uuid"]), {"name": h.get("name") or "PC"}) for h in self.ml_hosts if h.get("uuid")]
-            streams = [(k, r) for k, r in games if lib.is_moonlight(r)]
-            return connected + streams + [(("pair_pc",), {"name": "Pair a PC"})]
-        if shelf == 6:
-            return [(("store", s), {"name": s}) for s in ("itch.io", "GOG.com")]
-        if shelf == 7:
+        if shelf == 3:
             return [(("genre", g), {"name": g}) for g in GENRES]
         if shelf == 2:
-            return [(k, r) for k, r in games if r and not lib.is_moonlight(r)
+            return [(k, r) for k, r in games if r
                     and isinstance(r.get("players"), int) and r["players"] > 1]
-        if shelf == 3:
-            return [(k, r) for k, r in games if r and (
-                r.get("runtime") == "couchmix-libretro" or game_tags(r) & {"retro", "arcade", "puzzle"}
-            )]
-        if shelf == 4:
-            return [(k, r) for k, r in games if r and (
-                r.get("runtime") == "couchmix-tic80"
-                or (isinstance(r.get("source"), dict) and r["source"].get("kind") == "homebrew_hub")
-                or game_tags(r) & {"indie", "casual", "quick-play", "quick play"}
-            )]
-        return self.catalog_entries() + games
+        return games
 
     def tile(self, key, rec):
         t = super().tile(key, rec)
@@ -131,8 +92,6 @@ class LauncherMenus(Console):
             t["name"] = "Add your own games"
         if t["badge"] == "Not installed":
             t.update(brief="", icon="busy")
-        elif rec and lib.is_moonlight(rec) and not t["badge"]:
-            t.update(badge="Stream", brief="", icon="cast")
         return t
 
     def cards(self, entries):
@@ -140,10 +99,6 @@ class LauncherMenus(Console):
         for key, rec in entries:
             if key[0] in ("cart", "game", "all"):
                 cards.append(self.tile(key, rec))
-            elif key[0] == "listing":
-                cards.append(dict(kind="game", name=rec.get("title") or rec.get("name") or key[-1],
-                                  cover=self._tile_cover(rec, key[-1]), badge="Download",
-                                  icon="busy", brief=""))
             else:
                 cards.append({"kind": key[0], "name": rec["name"]})
         return cards
@@ -154,7 +109,8 @@ class LauncherMenus(Console):
             current = 0 if self.screen == "home" else self.shelf
             self.first_shelf = max(current - 1, min(self.first_shelf, current))
             rows = []
-            for i, title in enumerate(SHELVES):
+            shelves = SHELVES if self.games or self.carts else SHELVES[:1]
+            for i, title in enumerate(shelves):
                 entries = self.entries(i)
                 selected = view["focus"] if i == 0 else self.item_index if i == current else self.shelf_positions.get(i, 0)
                 selected = min(selected, max(0, len(entries) - 1))
@@ -176,7 +132,7 @@ class LauncherMenus(Console):
 
     def press_home(self, action):
         if self.screen not in ("shelves", "search"):
-            if self.screen == "home" and not self.bar and action == "down":
+            if self.screen == "home" and not self.bar and action == "down" and (self.games or self.carts):
                 self.shelf = 1
                 self.item_index = self.shelf_positions.get(1, 0)
                 return self.set_screen("shelves")
@@ -217,37 +173,16 @@ class LauncherMenus(Console):
             self.item_index = self.shelf_positions.get(self.shelf, 0)
             if not self.shelf:
                 self.set_screen("home")
-            elif self.shelf == 5:
-                self.refresh_moonlight_hosts()
 
     def select_entry(self, key, rec):
         kind = key[0]
         if kind == "game":
             self.page_from = self.screen
             self.open_game(key[1])
-        elif kind == "listing":
-            origin = self.screen
-            source = key[1]
-            if source == "itch":
-                self.open_itch_game(rec)
-            elif source == "gog":
-                self.open_gog_game(rec)
-            else:
-                self.open_catalog_game(rec)
-            self.page_from = origin
         elif kind == "cart":
             self.choose(key)
         elif kind == "genre":
             self.start_search(key[1])
-        elif kind == "store":
-            if key[1] == "itch.io":
-                self.open_itch_browse(back_to="home")
-            else:
-                self.open_gog_browse(back_to="home")
-        elif kind == "host":
-            self.open_moonlight_browse(key[1], back_to="home")
-        elif kind == "pair_pc":
-            self.open_moonlight_pair(back_to="home")
 
     def typing(self):
         if self.screen == "search" and self.search_field and not self.browsing_tabs:

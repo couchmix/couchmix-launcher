@@ -4,12 +4,11 @@
   couchmix-dev init [--build CMD] [--cart PATH] [--watch GLOB]... [--name NAME]
   couchmix-dev up [--no-open]          start the sim console (Docker), show it
   couchmix-dev down                    stop it (the running game saves first)
-  couchmix-dev run [--watch] [--reset-save] [--allow-network HOST:PORT/PROTO]...
+  couchmix-dev run [--watch] [--reset-save]
                                        build, copy the cart over, play it; with
                                        --watch, rebuild and restart on every edit
   couchmix-dev logs [-n N] [--no-follow]   the game's log, followed
   couchmix-dev stats [--once] [--json]     fps, frame time, memory, size drawn at
-  couchmix-dev check [--only NAMES]        the bench's malformed, hang, Home checks
   couchmix-dev push CART [--launch]        copy any cart (a .cmx, or a tree to
                                        pack) over, and play it
   couchmix-dev enroll CODE [--key PUB] [--host HOST]
@@ -29,17 +28,12 @@ A project is a directory with a couchmix-dev.json, which init writes:
    "watch": ["src/**/*", "build.sh"]}
 
 The build runs here on the Mac, in the project's directory, with the
-project's own toolchain (for a native game, the sim image: README.md). The
+project's own toolchain. The
 cart is a .cmx, or a directory with a manifest.json (a tree), which is
 packed into one as couchmix-pack does before each copy. It becomes
 ~/couchmix/carts/<name>.cmx on the console and runs as a dev cart: its saves
 are saves/<profile>/dev-<name>/, the active profile's (milestone 017), kept
 between runs unless --reset-save (which moves them to dev-<name>.reset).
-Dev carts are offline by default. For run or push --launch, repeat
---allow-network HOST:PORT/PROTO for every endpoint in the cart's manifest
-(for example --allow-network api.example.com:443/tcp). Grants last for
-that invocation, including its watch rebuilds; they aren't project settings.
-
 The sim is a container (dev/Dockerfile: labwc, the supervisor, the launcher
 and the runner, as on the Pi) with VNC on the Mac's loopback; up opens it in
 Screen Sharing. The Pi is reached over ssh, as console/pi/deploy.sh does; the
@@ -90,13 +84,9 @@ BASE_IMAGES = [
 CART_EXT = ".cmx"
 # What a container needs for bwrap's jail: user namespaces (Docker's seccomp
 # profile refuses them) and a /proc it may mount again (Docker masks paths in
-# its own). TUN lets the network helper create a TAP inside a game's private
-# namespace. No host network capability or other devices are exposed.
+# its own).
 JAIL_OPTS = ("--security-opt", "seccomp=unconfined", "--security-opt", "systempaths=unconfined",
-             "--security-opt", "apparmor=unconfined", "--device", "/dev/net/tun")
-# The bench's checks that need no pad, and the carts they launch.
-CHECKS = "malformed,hang,home_resume_coop"
-CHECK_CARTS = ("probe.cmx", "hang.cmx")
+             "--security-opt", "apparmor=unconfined")
 LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
 PREPARE_WAIT = 120.0  # only an acknowledged new dev archive's preparation
 RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
@@ -594,29 +584,6 @@ while follow:
     time.sleep(0.2)
 '''
 
-# Runs a command there, and stops it when the Mac end goes (see FOLLOW).
-GUARD = r'''
-import os, signal, subprocess, sys, threading
-
-p = subprocess.Popen(sys.argv[1:], start_new_session=True)
-
-
-def gone():
-    try:
-        sys.stdin.buffer.read()
-    finally:
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except OSError:
-            pass
-
-
-threading.Thread(target=gone, daemon=True).start()
-# Not sys.exit: shutting down with gone() blocked reading stdin is fatal.
-os._exit(p.wait())
-'''
-
-
 # ─── Targets ──────────────────────────────────────────────────────────────
 
 
@@ -902,7 +869,7 @@ class Agent:
 def remote(target, script, *args):
     """Runs a script there with this terminal's output, until it ends or
     ^C. Its stdin stays open meanwhile: closing it is how it learns we've
-    gone (see FOLLOW and GUARD)."""
+    gone (see FOLLOW)."""
     p = subprocess.Popen(target.python(script, *args), stdin=subprocess.PIPE)
     try:
         return p.wait()
@@ -950,35 +917,11 @@ def save_aside(agent, save):
         say(f"the old save is {moved['to']} now")
 
 
-def grant_endpoint(value):
-    console = os.path.join(REPO, "console")
-    if console not in sys.path:
-        sys.path.insert(0, console)
-    from runner import network_grant, network_policy
-    try:
-        return network_grant.endpoint(value)
-    except network_policy.PolicyError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
-
-
-def canonical_grant(endpoints):
-    console = os.path.join(REPO, "console")
-    if console not in sys.path:
-        sys.path.insert(0, console)
-    from runner import network_grant, network_policy
-    try:
-        return network_grant.canonical(endpoints or [])
-    except network_policy.PolicyError as error:
-        raise Fail(str(error)) from None
-
-
-def play(agent, cart, network_grant=None):
+def play(agent, cart):
     """Puts cart (already in the console's carts) in front, and returns
     (how, seconds from the launch command to its first frame). Whatever is
     running is quit first, as Quit does (it saves); if that was this cart,
-    how is "restarted". It's then launched fresh with this invocation's
-    grant. Raises Fail with the supervisor's reason if it doesn't start."""
-    grant = canonical_grant(network_grant)
+    how is "restarted". Raises Fail with the supervisor's reason if it doesn't start."""
     # A developer's cart fails a lot; the supervisor's three-in-a-row
     # block is for players.
     agent.sup("reset_failures", cart=cart)
@@ -986,11 +929,8 @@ def play(agent, cart, network_grant=None):
     restarted = st.get("state") in ("running", "paused") and st.get("cart") == cart
     if st.get("state") != "idle":
         stop_game(agent)
-    # Always launch with this invocation's grant. A generic restart can
-    # retain an earlier invocation's permission, including when this one
-    # deliberately omits --allow-network.
     t0, mark = time.monotonic(), agent.mark()
-    r = agent.sup("launch", cart=cart, network_grant=grant, async_prepare=True)
+    r = agent.sup("launch", cart=cart, async_prepare=True)
     if not r.get("ok"):
         raise Fail(f"{cart} was refused: {refusal(r)}")
 
@@ -1080,13 +1020,13 @@ class Project:
 
     def built(self):
         """The watched file the build writes, which mustn't start another
-        build: the .cmx, or the tree's program (its manifest's exec)."""
+        build: the .cmx, or the tree's Godot payload."""
         cart = os.path.relpath(self.cart, self.dir)
         if not self.tree:
             return cart
         try:
             with open(os.path.join(self.cart, "manifest.json"), "rb") as f:
-                prog = json.loads(f.read())["exec"][0]
+                prog = json.loads(f.read())["payload"]
             return os.path.normpath(os.path.join(cart, prog))
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return None
@@ -1212,12 +1152,6 @@ def have_image(name):
     return subprocess.run(["docker", "image", "inspect", name], capture_output=True).returncode == 0
 
 
-def rebuild_bases():
-    """The commands that build the base images again, as build_images does."""
-    return "; ".join(f"docker build -t {n} -f {f}" + (f" --build-arg BASE={b}" if b else "") + f" {c}"
-                     for n, f, c, b in BASE_IMAGES)
-
-
 def build_images(sim):
     """The dev image from this checkout, and what it's built on if missing.
     A rebuild with nothing changed takes about half a second, so it's
@@ -1227,12 +1161,10 @@ def build_images(sim):
             return
         raise Fail(f"no {sim.image} image, and no Couchmix Launcher checkout at {REPO} to build one from")
     for name, dockerfile, context, base in BASE_IMAGES:
-        if not have_image(name):
-            say(f"building {name} (once; it takes a few minutes)")
-            r = subprocess.run(["docker", "build", "-t", name, "-f", os.path.join(REPO, dockerfile)]
-                               + (["--build-arg", f"BASE={base}"] if base else []) + [os.path.join(REPO, context)])
-            if r.returncode != 0:
-                raise Fail(f"building {name} failed")
+        r = subprocess.run(["docker", "build", "-t", name, "-f", os.path.join(REPO, dockerfile)]
+                           + (["--build-arg", f"BASE={base}"] if base else []) + [os.path.join(REPO, context)])
+        if r.returncode != 0:
+            raise Fail(f"building {name} failed")
     try:
         rev = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty", "--abbrev=12"],
                              capture_output=True, text=True).stdout.strip()
@@ -1303,12 +1235,6 @@ def cmd_up(args, target, project):
                 raise Fail(f"the console didn't come up within 60 s (docker logs {target.container})")
             time.sleep(0.2)
         say(f"up: {url} (keyboard: arrows, Enter; F1 or Escape is Home; in a game Z is A, X is B)")
-    # couchmix-sim is built once. One from before milestone 021 has no
-    # bubblewrap, so no game starts: say how to build it again.
-    if subprocess.run(["docker", "exec", target.container, "test", "-x", "/usr/bin/bwrap"],
-                      capture_output=True).returncode != 0:
-        say(f"its couchmix-sim image is from before the runner's jail (it has no bubblewrap), so games "
-            f"won't start. From {REPO}: {rebuild_bases()}; then couchmix-dev down and up")
     if sys.platform == "darwin" and not args.no_open:
         subprocess.run(["open", url])
 
@@ -1328,23 +1254,22 @@ def cmd_down(args, target, project):
 def cmd_run(args, target, project):
     if not project:
         raise Fail(f"no {PROJECT_FILE} here or above: couchmix-dev init")
-    grant = canonical_grant(getattr(args, "allow_network", []))
     target.ready()
     agent = Agent(target)
     try:
         # Before the first build: an edit saved while it runs is a change.
         base = project.scan() if args.watch else None
         say(f"building {project.name}..." if project.build_cmd else f"pushing {project.cart}")
-        ok, last, reset = cycle(agent, project, None, args.reset_save, args.verbose, network_grant=grant)
+        ok, last, reset = cycle(agent, project, None, args.reset_save, args.verbose)
         if args.watch:
-            watch(agent, project, last, base, reset, args.verbose, network_grant=grant)
+            watch(agent, project, last, base, reset, args.verbose)
         elif not ok:
             sys.exit(1)
     finally:
         agent.close()
 
 
-def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None, network_grant=None):
+def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None):
     """Builds (or takes build, a build's result), and if that works copies
     the cart over and puts it in front (a restart if it's running: the
     save is written first). A failed build leaves the game alone. Says
@@ -1368,7 +1293,7 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         say(f"{stamp()} {e}{keeps}")
         return False, last, reset_save
     try:
-        return send(agent, project, src, last, reset_save, built, keeps, t_change, network_grant)
+        return send(agent, project, src, last, reset_save, built, keeps, t_change)
     finally:
         if tmp:
             shutil.rmtree(tmp, True)
@@ -1436,7 +1361,7 @@ def install_cart(agent, name, src, digest=None):
                 pass
 
 
-def send(agent, project, src, last, reset_save, built, keeps, t_change, network_grant=None):
+def send(agent, project, src, last, reset_save, built, keeps, t_change):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
     try:
@@ -1464,7 +1389,7 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, network_
         if reset_save:
             save_aside(agent, project.save)
             reset_save = False
-        how, start = play(agent, project.console_cart, network_grant)
+        how, start = play(agent, project.console_cart)
     except Fail as e:
         say(f"{stamp()} {e}")
         return False, None, reset_save
@@ -1483,7 +1408,7 @@ def file_digest(path):
     return h.hexdigest()
 
 
-def watch(agent, project, last, base=None, reset_save=False, verbose=False, network_grant=None):
+def watch(agent, project, last, base=None, reset_save=False, verbose=False):
     """Polls the watched files, and runs a cycle on each change. base is
     the watched files as the last build began (default: as they are now),
     and reset_save a --reset-save still to do."""
@@ -1520,7 +1445,7 @@ def watch(agent, project, last, base=None, reset_save=False, verbose=False, netw
             snap = project.scan(outputs)
         during_last = during
         base = snap  # an edit made during the build starts another
-        _, last, reset_save = cycle(agent, project, last, reset_save, verbose, t_change, build, network_grant)
+        _, last, reset_save = cycle(agent, project, last, reset_save, verbose, t_change, build)
         mark = agent.mark()
 
 
@@ -1541,9 +1466,6 @@ def report(agent, project, mark):
 
 
 def cmd_push(args, target, project):
-    if getattr(args, "allow_network", []) and not args.launch:
-        raise Fail("--allow-network requires --launch; a copied cart has no standing network grant")
-    args.allow_network = canonical_grant(getattr(args, "allow_network", []))
     target.ready()
     src, tmp = args.cart, None
     if os.path.isdir(src):
@@ -1583,7 +1505,7 @@ def push(args, target, src):
             note = " (installed)"
         say(f"pushed {name} ({size} bytes) to {target}{note}")
         if args.launch:
-            how, took = play(agent, name, getattr(args, "allow_network", []))
+            how, took = play(agent, name)
             say(f"{name} {how}: first frame {took:.2f} s later")
     finally:
         agent.close()
@@ -1651,52 +1573,6 @@ def cmd_stats(args, target, project):
             say("")
     finally:
         agent.close()
-
-
-def cmd_check(args, target, project):
-    target.ready()
-    agent = Agent(target)
-    added = []
-    st = {}
-    try:
-        home = agent.hello["home"]
-        bench = f"{home}/couchmix-console/bench/couchmix_bench.py"
-        st = agent.sup("status")
-        if st.get("state") != "idle":
-            say(f"quitting {st.get('cart') or st.get('game')} first (it saves)")
-            stop_game(agent)
-        have = agent.op("ls", path="carts")["names"]
-        for c in CHECK_CARTS:
-            if c not in have:
-                path = os.path.join(REPO, "console", "carts", "out", c)
-                if not os.path.isfile(path):
-                    raise Fail(f"no {os.path.relpath(path, REPO)} in {REPO}: build the test carts first")
-                agent.put("carts/" + c, src=path)
-                added.append(c)
-        # Each hang counts as a failure, and three in a row block the cart.
-        agent.sup("reset_failures", cart="hang.cmx")
-        # The bench waits while someone else holds the console's claim
-        # (console/pi/claim.sh): COUCHMIX_WHO here is your name on it.
-        who = os.environ.get("COUCHMIX_WHO")
-        rc = remote(target, GUARD, "python3", bench, "checks", "--pad", "none", "--only", args.only,
-                    "--no-screenshots", "--carts", f"{home}/couchmix/carts", "--results", f"{home}/couchmix/results",
-                    *(["--who", who] if who else []))
-    finally:
-        try:
-            agent.sup("reset_failures", cart="hang.cmx")
-            # The bench's Home checks set the supervisor's pause mode and
-            # leave it: put back the console's, so Home pauses a game as
-            # it did before (sigstop is the bench's comparison, not the
-            # console's).
-            if st.get("pause_mode"):
-                agent.sup("set_pause_mode", mode=st["pause_mode"])
-            for c in added:
-                agent.op("rm", path="carts/" + c)
-            if added:
-                agent.sup("carts_changed")
-        finally:
-            agent.close()
-    sys.exit(rc)
 
 
 # ─── enroll: a key to a console in developer mode ─────────────────────────
@@ -2031,8 +1907,6 @@ def main(argv=None):
     s.add_argument("--watch", action="store_true", help="then rebuild and restart on every change")
     s.add_argument("--reset-save", action="store_true", help="start without the save (it's moved aside)")
     s.add_argument("-v", "--verbose", action="store_true", help="show the build's output when it works too")
-    s.add_argument("--allow-network", action="append", type=grant_endpoint, default=[], metavar="HOST:PORT/PROTO",
-                   help="grant one declared endpoint for this run and its watch rebuilds; repeat for all endpoints")
     s.set_defaults(fn=cmd_run)
 
     s = sub.add_parser("logs", parents=[common], help="the game's log, followed")
@@ -2046,15 +1920,9 @@ def main(argv=None):
     s.add_argument("--window", type=float, default=5.0, help="seconds of frames each reading covers")
     s.set_defaults(fn=cmd_stats)
 
-    s = sub.add_parser("check", parents=[common], help="the bench's malformed-cart, hang and Home checks")
-    s.add_argument("--only", default=CHECKS, help=f"bench checks to run (default {CHECKS})")
-    s.set_defaults(fn=cmd_check)
-
     s = sub.add_parser("push", parents=[common], help="copy a cart to the console")
     s.add_argument("cart", help="a .cmx, or a directory with a manifest.json (packed first)")
     s.add_argument("--launch", action="store_true", help="and play it")
-    s.add_argument("--allow-network", action="append", type=grant_endpoint, default=[], metavar="HOST:PORT/PROTO",
-                   help="with --launch, grant one declared endpoint; repeat for all endpoints (default: offline)")
     s.set_defaults(fn=cmd_push)
 
     s = sub.add_parser("enroll", help="your SSH key to a console in developer mode, with the code on its TV")

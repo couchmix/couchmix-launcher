@@ -4,11 +4,7 @@
 !console/library
 !console/input
 !console/runner
-!console/bench
-!console/carts/out
 !console/pi/labwc/environment
-!console/pi/claim.py
-!console/pi/steps/packages.sh
 !launcher/couchmix_launcher
 !launcher/qml
 !launcher/fonts

@@ -9,7 +9,6 @@ import shutil
 import signal
 import socket
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -21,69 +20,13 @@ from pathlib import Path
 from unittest import mock
 
 import test_library_kit  # noqa: F401 -- puts console/ on sys.path
-from test_library_kit import DEFAULT_MANIFEST, cart, elf, x86_program
+from test_library_kit import DEFAULT_MANIFEST, cart, pck
 from test_library_supervisor import load_supervisor
 
 from library import dev_install, dev_retirement, fetch, store, urls, validate
 from runner import manifest as cartmanifest
 
 sup_mod = load_supervisor()
-
-
-def shared_lib_elf(*, machine=cartmanifest.MACHINE, align=0x4000):
-    """Minimal 64-bit little-endian ET_DYN ELF with two PT_LOAD segments."""
-    ehdr_size = 64
-    phentsize = 56
-    phnum = 2
-    ehdr = struct.pack(
-        "<4sBBBBB7sHHIQQQIHHHHHH",
-        b"\x7fELF",
-        2,  # ELFCLASS64
-        1,  # ELFDATA2LSB
-        1,  # EV_CURRENT
-        0,
-        0,
-        b"\x00" * 7,
-        3,  # ET_DYN
-        machine,
-        1,
-        0,
-        ehdr_size,
-        0,
-        0,
-        ehdr_size,
-        phentsize,
-        phnum,
-        0,
-        0,
-        0,
-    )
-    ph0 = struct.pack(
-        "<IIQQQQQQ",
-        1,  # PT_LOAD
-        5,  # PF_R | PF_X
-        0,
-        0,
-        0,
-        0x200,
-        0x200,
-        align,
-    )
-    ph1 = struct.pack(
-        "<IIQQQQQQ",
-        1,  # PT_LOAD
-        6,  # PF_R | PF_W
-        align,
-        align,
-        align,
-        0x100,
-        0x100,
-        align,
-    )
-    blob = bytearray(ehdr + ph0 + ph1)
-    if len(blob) < align + 0x100:
-        blob.extend(b"\x00" * (align + 0x100 - len(blob)))
-    return bytes(blob)
 
 
 class FakeHTTPResponse(io.BytesIO):
@@ -459,7 +402,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             "probe.cmx", None, "default", "probe",
             os.path.join(self.saves, "default", "dev-probe"),
             os.path.join(self.library, "caches", "dev-probe"),
-            {"cart": "probe.cmx", "extra_args": [], "game": None, "profile": "default", "network_grant": None},
+            {"cart": "probe.cmx", "extra_args": [], "game": None, "profile": "default"},
         )
         g.proc = types.SimpleNamespace(pid=5001, returncode=0, poll=lambda: 0)
         g.pid = 5001
@@ -569,7 +512,7 @@ class SupervisorHardeningTests(unittest.TestCase):
 
         g = self.sup.new_game(
             "rapid.cmx", None, "default", "rapid", save_dir, None,
-            {"cart": "rapid.cmx", "extra_args": [], "game": None, "profile": "default", "network_grant": None},
+            {"cart": "rapid.cmx", "extra_args": [], "game": None, "profile": "default"},
         )
         g.save_dir = save_dir
         g.saves = sup_mod.SaveWatch(save_dir, 1024)  # 1 KiB quota; slot1.dat is settled at launch!
@@ -595,9 +538,9 @@ class SupervisorHardeningTests(unittest.TestCase):
 
     def test_dev_cart_traversal_symlinks_and_shared_lib_validation(self):
         outside_dir = os.path.join(self.tmp, "outside-cart")
-        os.makedirs(os.path.join(outside_dir, "bin"), exist_ok=True)
+        os.makedirs(os.path.join(outside_dir, "payload"), exist_ok=True)
         Path(outside_dir, "manifest.json").write_text(json.dumps(DEFAULT_MANIFEST))
-        Path(outside_dir, "bin", "game").write_bytes(elf())
+        Path(outside_dir, "payload", "game.pck").write_bytes(pck())
         os.symlink(outside_dir, os.path.join(self.carts, "linked_dir"))
 
         outside_cmx = os.path.join(self.tmp, "outside.cmx")
@@ -623,42 +566,11 @@ class SupervisorHardeningTests(unittest.TestCase):
         self.assertEqual(self.sup.handle(None, {"cmd": "list"})["carts"], [])
         os.makedirs(self.carts, exist_ok=True)
 
-        # Directory dev cart shared library checks (manifest.check_shared_lib):
-        tree = os.path.join(self.carts, "goodtree")
-        os.makedirs(os.path.join(tree, "bin"), exist_ok=True)
-        os.makedirs(os.path.join(tree, "lib"), exist_ok=True)
-        Path(tree, "manifest.json").write_text(json.dumps(DEFAULT_MANIFEST))
-        Path(tree, "bin", "game").write_bytes(elf())
-        Path(tree, "lib", "libok.so.1").write_bytes(shared_lib_elf())
-        _, ok_tree, problem = self.sup.check_dev_cart("goodtree", tree)
-        self.assertEqual(ok_tree, tree)
-        self.assertIsNone(problem)
-
-        # Wrong-architecture .so in lib/ is rejected!
-        Path(tree, "lib", "libbad.so").write_bytes(x86_program())
-        _, bad_tree, problem = self.sup.check_dev_cart("goodtree", tree)
-        self.assertIsNone(bad_tree)
-        self.assertEqual(problem[0], "bad_elf")
-
-        # 4 KiB-aligned .so in lib/ is rejected!
-        Path(tree, "lib", "libbad.so").write_bytes(shared_lib_elf(align=0x1000))
-        _, bad_tree, problem = self.sup.check_dev_cart("goodtree", tree)
-        self.assertIsNone(bad_tree)
-        self.assertEqual(problem[0], "bad_elf")
-        os.unlink(os.path.join(tree, "lib", "libbad.so"))
-
-        # Symlink inside lib/ is rejected and outside target remains untouched!
-        os.symlink(outside_cmx, os.path.join(tree, "lib", "liblink.so"))
-        _, bad_tree, problem = self.sup.check_dev_cart("goodtree", tree)
-        self.assertIsNone(bad_tree)
-        self.assertEqual(problem[0], "bad_tree")
-        self.assertTrue(os.path.isfile(outside_cmx))
-
     def test_launch_extra_args_set_pads_and_pad_lost_validation(self):
         tree = os.path.join(self.carts, "argtree")
-        os.makedirs(os.path.join(tree, "bin"), exist_ok=True)
+        os.makedirs(os.path.join(tree, "payload"), exist_ok=True)
         Path(tree, "manifest.json").write_text(json.dumps(DEFAULT_MANIFEST))
-        Path(tree, "bin", "game").write_bytes(elf())
+        Path(tree, "payload", "game.pck").write_bytes(pck())
 
         bad_arg_cases = [
             "not-a-list",
@@ -666,9 +578,6 @@ class SupervisorHardeningTests(unittest.TestCase):
             None,
             [123],
             ["bad\x00arg"],
-            ["x" * (cartmanifest.MAX_ARG_LEN + 1)],
-            ["a"] * (cartmanifest.MAX_ARGS + 1),
-            ["a"] * cartmanifest.MAX_ARGS,  # len(man.exec) + 64 > MAX_ARGS
             ["--script-budget-profile"],
             ["--script-budget-profile=unlimited"],
         ]
@@ -719,9 +628,9 @@ class SupervisorHardeningTests(unittest.TestCase):
 
     def test_spawn_game_passes_devnull_stdin_and_closes_fds_on_popen_exception(self):
         tree = os.path.join(self.carts, "spawntree")
-        os.makedirs(os.path.join(tree, "bin"), exist_ok=True)
+        os.makedirs(os.path.join(tree, "payload"), exist_ok=True)
         Path(tree, "manifest.json").write_text(json.dumps(DEFAULT_MANIFEST))
-        Path(tree, "bin", "game").write_bytes(elf())
+        Path(tree, "payload", "game.pck").write_bytes(pck())
         man = cartmanifest.Manifest(DEFAULT_MANIFEST)
         save_dir = os.path.join(self.saves, "default", "dev-spawntree")
         cache_dir = os.path.join(self.library, "caches", "dev-spawntree")

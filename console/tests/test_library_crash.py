@@ -58,7 +58,7 @@ def big(size):
         h = hashlib.sha256(h).digest()
         blob += h * 32
     return cart(manifest={**DEFAULT_MANIFEST, "name": "Crash Test"},
-                files=[("assets/blob.bin", bytes(blob[:size])), ("assets/small.txt", b"a small file\n" * 40)],
+                files=[("payload/blob.bin", bytes(blob[:size])), ("payload/small.txt", b"a small file\n" * 40)],
                 compression=zipfile.ZIP_STORED)
 
 

@@ -1,4 +1,0 @@
-tile_set: "/assets/overdraw.atlas"
-default_animation: "glow_0"
-material: "/builtins/materials/sprite.material"
-blend_mode: BLEND_MODE_ALPHA

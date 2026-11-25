@@ -35,7 +35,7 @@ Item {
     // Something to choose is on screen: dialogs, the power menu and toasts
     // go only over it.
     readonly property bool screens: look === "content"
-    readonly property bool modalOpen: picker.visible || dialog.visible || power.visible || itchModal.visible
+    readonly property bool modalOpen: picker.visible || dialog.visible || power.visible
     readonly property bool shelfHome: screen === "home" && !profilePage
     readonly property bool browsePage: shelfHome || ["shelves", "search"].includes(root.screen)
     readonly property bool profilePage: screen === "home" && (backend.pmenu.rows || []).length > 0
@@ -104,10 +104,7 @@ Item {
                      || root.screen === "profile" || root.screen === "whos"
                      || root.screen === "wifipass" || root.screen === "wifijoin"
                      || root.screen === "setupwifi" || root.screen === "setuptv"
-                     || root.screen === "devmode" || root.screen === "itch"
-                     || root.screen === "itchauth" || root.screen === "catalog"
-                     || root.screen === "landrop" || root.screen === "gog"
-                     || root.screen === "moonlight_pair" || root.screen === "moonlight_browse"
+                     || root.screen === "devmode" || root.screen === "landrop"
             heading: root.screen === "search" ? "Search" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
@@ -150,18 +147,7 @@ Item {
         SetupTv { anchors.fill: parent; active: root.screen === "setuptv" }
         // Milestone 020: developer mode, from Settings > About.
         DevMode { anchors.fill: parent; active: root.screen === "devmode" }
-        // Milestone 022: itch.io browse and QR account linking.
-        ItchBrowse { anchors.fill: parent; active: root.screen === "itch" }
-        ItchAuth { anchors.fill: parent; active: root.screen === "itchauth" }
-        // Milestone 023: Moonlight PC streaming pair & browse screens.
-        MoonlightPair { anchors.fill: parent; active: root.screen === "moonlight_pair" }
-        MoonlightBrowse { anchors.fill: parent; active: root.screen === "moonlight_browse" }
-        // Milestone 024: catalog browser and QR LAN Drop.
-        CatalogBrowse { anchors.fill: parent; active: root.screen === "catalog" }
         LanDrop { anchors.fill: parent; active: root.screen === "landrop" }
-        // Milestone 025: GOG native recipes.
-        GogBrowse { anchors.fill: parent; active: root.screen === "gog" }
-
     }
 
     Launching {
@@ -183,12 +169,6 @@ Item {
         shown: root.screens && backend.dialog.kind !== undefined
     }
 
-    ItchModal {
-        id: itchModal
-        anchors.fill: parent
-        shown: root.screens && (backend.itchModal.kind || "") !== ""
-    }
-
     // The power menu, and the screen while the console restarts or shuts
     // down.
     Power {
@@ -200,10 +180,6 @@ Item {
     Toast {
         leftLimit: bar.visible && bar.buttons && !bar.step ? bar.navRight + 20 * root.u : 0
         rightLimit: bar.visible && !bar.step ? bar.clockLeft - 20 * root.u : root.width
-        shown: root.screens
-    }
-
-    AchievementToast {
         shown: root.screens
     }
 

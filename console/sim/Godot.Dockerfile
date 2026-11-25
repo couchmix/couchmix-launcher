@@ -1,5 +1,5 @@
-# Dedicated native Godot integration image. The engine remains the stock
-# export in the fixture; these packages provide an isolated sound server
+# Dedicated native Godot integration image. The base image provides the pinned engine.
+# These packages provide an isolated sound server
 # and its recorder, which the ordinary sim deliberately omits. Explicit
 # Vulkan packages provide lavapipe for Mobile and Forward+ qualification.
 #

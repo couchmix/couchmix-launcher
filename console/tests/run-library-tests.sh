@@ -2,8 +2,7 @@
 # Run the library tests in the couchmix-sim container: URL identity, the
 # validator, the fetch worker against the fault server, the store's writer
 # thread, the supervisor's library protocol and games (with the real jail
-# too), crash injection, and the storefront, catalog, LAN Drop, Moonlight PC
-# streaming, achievement, and built-in runtime integrations. From console/:
+# too), crash injection, and LAN Drop. From console/:
 #
 #   tests/run-library-tests.sh                           all of them
 #   tests/run-library-tests.sh test_library_fetch.Cancel one class
@@ -23,20 +22,24 @@ set -e
 cd "$(dirname "$0")/.."
 [ $# -eq 0 ] && set -- test_library_urls test_library_validator test_library_fetch \
   test_library_store test_library_supervisor test_dev_install test_dev_install_files \
-  test_dev_install_retirement test_dev_preparation test_supervisor_network test_library_crash \
-  test_itch test_moonlight test_catalogs test_lan_drop test_ra_gog test_wave12_store test_wave34_store \
-  test_wave12_runtimes test_wave34_runtimes
+  test_dev_install_retirement test_dev_preparation test_library_crash test_lan_drop
 exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" --network none -u root \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
   --tmpfs /small:rw,size=16m,mode=1777 --memory=2g \
-  -v "$PWD":/console:ro \
+  -v "$PWD/..":/repo:ro \
   -e CRASH_LOOPS -e CRASH_WORKER_LOOPS -e CRASH_SUPERVISOR_LOOPS -e CRASH_GAME_LOOPS \
   -e CRASH_SEED -e COUCHMIX_TEST_VERBOSE \
-  "${COUCHMIX_SIM_IMAGE:-couchmix-sim}" sh -c '
+  "${COUCHMIX_SIM_IMAGE:-couchmix-sim}" sh -ec '
     printf "nameserver 127.0.0.1\noptions timeout:30 attempts:1\n" > /etc/resolv.conf
-    python3 -B /console/tests/fault_server.py dns > /tmp/dns.log 2>&1 &
+    mkdir -p /tmp/cmx-tests
+    cp -R /repo/console /tmp/cmx-tests/
+    ln -s /repo/dev /tmp/cmx-tests/dev
+    chown -R couch /tmp/cmx-tests/console
+    export COUCHMIX_RUNTIMES_DIR=/tmp/cmx-tests/console/tests/fixtures/runtimes
+    runuser -u couch -- make -Bs -C /tmp/cmx-tests/console/tests/fixtures runtimes
+    python3 -B /tmp/cmx-tests/console/tests/fault_server.py dns > /tmp/dns.log 2>&1 &
     for _ in $(seq 1 50); do grep -q "fake dns" /tmp/dns.log 2>/dev/null && break; sleep 0.1; done
-    cd /console/tests
+    cd /tmp/cmx-tests/console/tests
     exec runuser -u couch -- env HOME=/home/couch PYTHONDONTWRITEBYTECODE=1 \
       COUCHMIX_TEST_DNS=1 COUCHMIX_TEST_NONET=1 COUCHMIX_TEST_SMALLFS=/small \
       CRASH_LOOPS="$CRASH_LOOPS" CRASH_WORKER_LOOPS="$CRASH_WORKER_LOOPS" \

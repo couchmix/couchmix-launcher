@@ -1,20 +1,4 @@
-"""couchmix-run: a cart in the jail, from a shell (docs/MILESTONE_021.md).
-
-  python3 -m runner.run CART [--save-dir DIR] [--cache-dir DIR] [--fullscreen] [--print]
-      [--allow-network HOST:PORT/PROTO]...                           (from console/)
-
-CART is a cart's tree (manifest.json and its program) or a .cmx, which is
-unpacked to a temporary directory first. The game's heartbeat goes to
-COUCHMIX_HEARTBEAT_FD when that's set (a fd this process inherited), as the
-supervisor's does. SIGUSR1 pauses the game and SIGUSR2 resumes it, through
-the shim; SIGTERM and SIGINT quit it (SIGTERM to the game, which saves).
-Exits with the game's exit code, or dies of the signal that killed it.
-
-The supervisor doesn't use this: it builds the same jail (jail.Jail) and
-runs bwrap itself. This is for tests, tools and developers.
-Networking is off unless every manifest endpoint is explicitly granted
-for this invocation. Games use normal sockets; there are no proxy settings.
-"""
+"""Run a Godot cart through the console-owned adapter inside the offline jail."""
 
 import argparse
 import os
@@ -31,10 +15,10 @@ import zipfile
 import zlib
 
 try:
-    from runner import jail, manifest, network_grant, network_policy
+    from runner import jail, manifest
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from runner import jail, manifest, network_grant, network_policy
+    from runner import jail, manifest
 
 MiB = 1 << 20
 GiB = 1 << 30
@@ -114,44 +98,10 @@ def read_manifest(root):
     return manifest.Manifest(manifest.loads(raw))
 
 
-def check_bundled_libs(root, man):
-    """Validate every bundled lib/*.so* in root with manifest.check_shared_lib."""
-    lib_root = os.path.join(root, "lib")
-    try:
-        st_lib = os.lstat(lib_root)
-    except FileNotFoundError:
-        return
-    if stat.S_ISLNK(st_lib.st_mode) or not stat.S_ISDIR(st_lib.st_mode):
-        raise manifest.Refused("bad_tree", "lib isn't a directory")
-    for dirpath, dirnames, filenames in os.walk(lib_root, followlinks=False):
-        for d in list(dirnames):
-            full_d = os.path.join(dirpath, d)
-            if os.path.islink(full_d):
-                rel_d = os.path.relpath(full_d, root).replace(os.sep, "/")
-                raise manifest.Refused("bad_tree", f"{rel_d} is a symlink")
-        dirnames.sort()
-        for fn in sorted(filenames):
-            full = os.path.join(dirpath, fn)
-            rel = os.path.relpath(full, root).replace(os.sep, "/")
-            st = os.lstat(full)
-            if stat.S_ISLNK(st.st_mode):
-                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
-            if not stat.S_ISREG(st.st_mode):
-                raise manifest.Refused("bad_tree", f"{rel} isn't a regular file")
-            if rel != man.exec[0] and manifest.is_bundled_lib(rel):
-                fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-                try:
-                    fstat = os.fstat(fd)
-                    manifest.check_shared_lib(lambda off, n, _fd=fd: os.pread(_fd, n, off),
-                                              fstat.st_size, f"the library {rel}")
-                finally:
-                    os.close(fd)
-
-
 def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
-           max_entry_bytes=ENTRY_MAX_BYTES, max_total_bytes=TOTAL_MAX_BYTES,
+           max_entry_bytes=None, max_total_bytes=TOTAL_MAX_BYTES,
            max_directory_bytes=DIRECTORY_MAX_BYTES):
-    """A .cmx into dest: archive caps, manifest cap, and bundled shared libraries enforced."""
+    """A .cmx into dest: archive and manifest caps enforced."""
     archive_size = os.path.getsize(cmx)
     if archive_size > max_cart_bytes:
         raise manifest.Refused("too_large", f"the cartridge is over {max_cart_bytes} bytes")
@@ -180,9 +130,10 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
             if zi.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                 raise manifest.Refused("zip_unsupported",
                                        f"{zi.filename!r} uses unsupported compression method {zi.compress_type}")
-            if zi.file_size > max_entry_bytes:
+            entry_cap = manifest.PAYLOAD_MAX if max_entry_bytes is None else max_entry_bytes
+            if zi.file_size > entry_cap:
                 raise manifest.Refused("file_too_large",
-                                       f"{zi.filename!r} unpacks to {zi.file_size} bytes; the limit is {max_entry_bytes}")
+                                       f"{zi.filename!r} unpacks to {zi.file_size} bytes; the limit is {entry_cap}")
             declared_total += zi.file_size
             if declared_total > max_total_bytes:
                 raise manifest.Refused("too_large",
@@ -226,6 +177,7 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
         except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
             raise manifest.Refused("zip_damaged", f"manifest.json can't be read ({e})") from None
         man = manifest.Manifest(manifest.loads(man_raw))
+        man.check_files((rel, zi.file_size) for rel, zi in files.items())
 
         for d in sorted(dirs):
             os.makedirs(os.path.join(dest, *d.split("/")), mode=0o755, exist_ok=True)
@@ -234,8 +186,12 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
             if zi.filename.endswith("/"):
                 continue
             rel = zi.filename
-            mode = zi.external_attr >> 16
-            fmode = 0o755 if (mode & 0o111) or rel == man.exec[0] else 0o644
+            if max_entry_bytes is None:
+                entry_cap = manifest.PAYLOAD_MAX if rel == man.payload else ENTRY_MAX_BYTES
+            else:
+                entry_cap = max_entry_bytes
+            if zi.file_size > entry_cap:
+                raise manifest.Refused("file_too_large", f"{rel!r} exceeds the {entry_cap} byte file limit")
             path = os.path.join(dest, *rel.split("/"))
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             with os.fdopen(fd, "wb") as out:
@@ -246,7 +202,7 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
                             step = min(
                                 MiB,
                                 zi.file_size - entry_written + 1,
-                                max_entry_bytes - entry_written + 1,
+                                entry_cap - entry_written + 1,
                                 max_total_bytes - total_written + 1,
                             )
                             chunk = src.read(max(1, step))
@@ -254,9 +210,9 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
                                 break
                             entry_written += len(chunk)
                             total_written += len(chunk)
-                            if entry_written > max_entry_bytes:
+                            if entry_written > entry_cap:
                                 raise manifest.Refused("file_too_large",
-                                                       f"{rel!r} unpacks to over {max_entry_bytes} bytes")
+                                                       f"{rel!r} unpacks to over {entry_cap} bytes")
                             if total_written > max_total_bytes:
                                 raise manifest.Refused("too_large",
                                                        f"the cartridge unpacks to over {max_total_bytes} bytes")
@@ -275,23 +231,15 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
                     raise manifest.Refused("zip_damaged",
                                            f"{rel!r} in the cartridge is shorter than its declared size")
                 out.flush()
-                os.fchmod(out.fileno(), fmode)
-        check_bundled_libs(dest, man)
+                os.fchmod(out.fileno(), 0o644)
         return man
-
-
-def grant_endpoint(value):
-    try:
-        return network_grant.endpoint(value)
-    except network_policy.PolicyError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 def kill_jail(proc, j):
     """Kill this launch's namespace init and private process group.
 
     Killing only the outer bwrap process can leave its namespace init
-    behind, including while it is waiting on the network startup barrier.
+    behind.
     The process group belongs to this launch because Popen creates a new
     session. The namespace init also takes descendants that changed groups.
     """
@@ -317,12 +265,10 @@ def main(argv=None):
                                        "cache is in the jail's /tmp)")
     p.add_argument("--fullscreen", action="store_true")
     p.add_argument("--print", action="store_true", help="print the bwrap command and exit")
-    p.add_argument("--allow-network", action="append", type=grant_endpoint, default=[], metavar="HOST:PORT/PROTO",
-                   help="grant one declared endpoint for this run; repeat for all endpoints (default: offline)")
     a = p.parse_args(argv)
 
     tmp = tempfile.mkdtemp(prefix="couchmix-run-")
-    j = proc = session = None
+    j = proc = None
     ctl_r = ctl_w = None
     handlers = {}
     try:
@@ -333,8 +279,6 @@ def main(argv=None):
             man = unpack(a.cart, root)
         else:
             man = read_manifest(root)
-            check_bundled_libs(root, man)
-        enabled = network_grant.matches_manifest(a.allow_network, man.endpoints)
         jail.check_program(root, man)
         save = a.save_dir or os.path.join(tmp, "save")
         os.makedirs(save, exist_ok=True)
@@ -343,7 +287,7 @@ def main(argv=None):
         if a.cache_dir:
             os.makedirs(a.cache_dir, exist_ok=True)
         j = jail.Jail(root, save, man, heartbeat_fd=int(hb) if hb else None, control_fd=ctl_r,
-                      fullscreen=a.fullscreen, cache_dir=a.cache_dir, network=enabled)
+                      fullscreen=a.fullscreen, cache_dir=a.cache_dir)
         args, fds = j.build()
         if a.print:
             print(" ".join(args))
@@ -367,7 +311,7 @@ def main(argv=None):
                     gp = pid()
                     if gp:
                         os.kill(gp, signal.SIGTERM)
-                    else:  # still behind the startup barrier
+                    else:
                         kill_jail(proc, j)
             except OSError:
                 pass
@@ -378,52 +322,30 @@ def main(argv=None):
         ctl_r = None
         for s in (signal.SIGUSR1, signal.SIGUSR2, signal.SIGTERM, signal.SIGINT):
             handlers[s] = signal.signal(s, relay)
-        if enabled:
-            try:
-                from runner.network import NetworkSession
-                child = j.read_info(timeout=2)
-                if child is None:
-                    raise RuntimeError("the jail didn't report its network namespace")
-                session = NetworkSession(child, man.endpoints, namespace_ids=j.namespace_ids)
-                session.start(timeout=10)
-                if proc.poll() is not None:
-                    raise RuntimeError("the jail exited during network setup")
-                j.release_network()
-            except Exception as error:
-                print(f"couchmix-run: refused network_setup_failed: {error}", file=sys.stderr)
-                return 64
         while True:
             try:
                 rc = proc.wait()
                 break
             except InterruptedError:
                 continue
-    except (manifest.Refused, network_policy.PolicyError, OSError, RuntimeError) as error:
-        reason = getattr(error, "reason", "network_grant_mismatch" if isinstance(error, network_policy.PolicyError)
-                         else "jail_failed" if j is not None else "bad_tree")
+    except (manifest.Refused, OSError, RuntimeError) as error:
+        reason = getattr(error, "reason", "jail_failed" if j is not None else "bad_tree")
         print(f"couchmix-run: refused {reason}: {getattr(error, 'detail', error)}", file=sys.stderr)
         return 64
     finally:
-        # bwrap treats EOF on its barrier as permission to run. Kill and
-        # reap a failed launch before releasing any of the jail's fds.
-        # Even a normal outer exit can leave descendants in its group.
         try:
             if proc is not None:
                 kill_jail(proc, j)
                 proc.wait()
         finally:
-            try:
-                if session is not None:
-                    session.close()
-            finally:
-                if j is not None:
-                    j.release()
-                for fd in (ctl_r, ctl_w):
-                    if fd is not None:
-                        os.close(fd)
-                for signum, previous in handlers.items():
-                    signal.signal(signum, previous)
-                shutil.rmtree(tmp, ignore_errors=True)
+            if j is not None:
+                j.release()
+            for fd in (ctl_r, ctl_w):
+                if fd is not None:
+                    os.close(fd)
+            for signum, previous in handlers.items():
+                signal.signal(signum, previous)
+            shutil.rmtree(tmp, ignore_errors=True)
     return exit_like(rc)
 
 

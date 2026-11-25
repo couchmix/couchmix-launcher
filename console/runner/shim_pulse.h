@@ -5,10 +5,6 @@
  * opens audio, only when COUCHMIX_HEARTBEAT_FD is present. */
 void cm_pulse_enable(int enabled);
 
-/* Live-stream mode (COUCHMIX_LIVE_STREAM=1): when paused, ramp audio down
- * to silence and continue writing silence without blocking the producer. */
-void cm_pulse_set_live_stream(int live);
-
 /* Called outside the shim's state lock. This changes only our state; all
  * PulseAudio calls remain on the game's audio producer thread. */
 void cm_pulse_pause(int pause, int quit);

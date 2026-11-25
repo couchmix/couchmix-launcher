@@ -309,7 +309,6 @@ class KillDeadlineTests(unittest.TestCase):
         )
         self.game.proc, self.game.pid, self.game.game_pid = object(), 100, 101
         self.game.game_start_ticks = 42
-        self.game.network_cancel.set()
         self.sup.game = self.game
         self.sup.args = types.SimpleNamespace(pause="coop")
         self.sup.to_game = mock.Mock()
