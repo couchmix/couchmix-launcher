@@ -679,7 +679,8 @@ class CloudAccountStore:
         if os.path.islink(pdir) or not os.path.isdir(pdir):
             return False
         try:
-            return any(True for _ in os.scandir(pdir))
+            with os.scandir(pdir) as it:
+                return any(True for _ in it)
         except OSError:
             return False
 

@@ -1221,24 +1221,21 @@ class IdentifyWave3Tests(unittest.TestCase):
         self.assertEqual(pbp["adapter"], "libretro-ps1")
         self.assertFalse(identify.identify_file(self._write("fake.pbp", b"BAD_PBP"))["supported"])
 
-        cue = identify.identify_file(self._write("disc1.cue", b'FILE "disc1.bin" BINARY\n'))
-        self.assertTrue(cue["supported"])
-        self.assertEqual(cue["adapter"], "libretro-ps1")
-        m3u = identify.identify_file(self._write("ff7.m3u", b"disc1.chd\ndisc2.chd\n"))
-        self.assertTrue(m3u["supported"])
-        self.assertEqual(m3u["adapter"], "libretro-ps1")
+        # Loose multi-file sheets/markers must be refused with zip guidance (#89)
+        for loose_name, loose_bytes in (
+            ("disc1.cue", b'FILE "disc1.bin" BINARY\n'),
+            ("ff7.m3u", b"disc1.chd\ndisc2.chd\n"),
+            ("shenmue.gdi", b"3\n1 0 4 2352 track01.bin 0\n"),
+            ("beneath_a_steel_sky.scummvm", b"sky\n"),
+            ("doom_dosbox.conf", b"[autoexec]\nDOOM.EXE\n"),
+        ):
+            loose = identify.identify_file(self._write(loose_name, loose_bytes))
+            self.assertFalse(loose["supported"], loose_name)
+            self.assertIn("single .zip archive", loose["reason"])
 
         cdi = identify.identify_file(self._write("jet_set.cdi", b"\x00" * 64))
         self.assertTrue(cdi["supported"])
         self.assertEqual(cdi["adapter"], "libretro-dreamcast")
-        gdi = identify.identify_file(self._write("shenmue.gdi", b"3\n1 0 4 2352 track01.bin 0\n"))
-        self.assertTrue(gdi["supported"])
-        self.assertEqual(gdi["adapter"], "libretro-dreamcast")
-
-        scumm = identify.identify_file(self._write("beneath_a_steel_sky.scummvm", b"sky\n"))
-        self.assertTrue(scumm["supported"])
-        self.assertEqual(scumm["adapter"], "libretro-scummvm")
-        self.assertEqual(scumm["label"], "ScummVM")
 
         dosz = identify.identify_file(self._write("tyrian.dosz", _zip_bytes({"TYRIAN.EXE": b"MZ"})))
         self.assertTrue(dosz["supported"])
@@ -1248,20 +1245,21 @@ class IdentifyWave3Tests(unittest.TestCase):
         bad_dosz = identify.identify_file(self._write("fake.dosz", b"NOT_A_ZIP"))
         self.assertFalse(bad_dosz["supported"])
 
-        iso = identify.identify_file(self._write("Crash_Bandicoot.iso", b"\x00" * 64))
-        self.assertTrue(iso["supported"])
+        # PS1 ISO requires valid ISO9660 PVD with PLAYSTATION system identifier (#86)
+        ps1_iso = bytearray(0x8000 + 2048)
+        ps1_iso[0x8000:0x8007] = b"\x01CD001\x01"
+        ps1_iso[0x8008:0x8008 + 11] = b"PLAYSTATION"
+        iso = identify.identify_file(self._write("Crash_Bandicoot.iso", bytes(ps1_iso)))
+        self.assertTrue(iso["supported"], iso)
         self.assertEqual(iso["runtime"], "couchmix-libretro")
         self.assertEqual(iso["adapter"], "libretro-ps1")
         self.assertEqual(iso["label"], "PS1")
         self.assertIn("Sony%20-%20PlayStation/Named_Boxarts/", iso["cover_url"])
 
-        conf = identify.identify_file(self._write("doom_dosbox.conf", b"[autoexec]\nDOOM.EXE\n"))
-        self.assertTrue(conf["supported"])
-        self.assertEqual(conf["runtime"], "couchmix-libretro")
-        self.assertEqual(conf["adapter"], "libretro-dosbox")
-        self.assertEqual(conf["label"], "DOS")
-
     def test_zipped_wave3_formats_in_generic_zip(self):
+        ps1_iso = bytearray(0x8000 + 2048)
+        ps1_iso[0x8000:0x8007] = b"\x01CD001\x01"
+        ps1_iso[0x8008:0x8008 + 11] = b"PLAYSTATION"
         cases = [
             (
                 "monkey_scumm.zip",
@@ -1307,13 +1305,13 @@ class IdentifyWave3Tests(unittest.TestCase):
             ),
             (
                 "ff7_m3u.zip",
-                {"ff7.m3u": b"disc1.chd\n", "disc1.bin": b"\x00" * 32},
+                {"ff7.m3u": b"disc1.chd\n", "disc1.chd": b"MComprHD" + b"\x00" * 64},
                 "libretro-ps1",
                 "PS1",
             ),
             (
                 "crash_iso.zip",
-                {"crash.iso": b"\x00" * 64},
+                {"crash.iso": bytes(ps1_iso)},
                 "libretro-ps1",
                 "PS1",
             ),
