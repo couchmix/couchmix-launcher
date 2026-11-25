@@ -3565,16 +3565,6 @@ class LaunchLoad(Base):
         self.assertEqual(self.game(gid)["failures"], 0)
 
 
-class ThreadsOf(unittest.TestCase):
-    def test_gone_already(self):
-        spec = importlib.util.spec_from_file_location("couchmix_supervisor", SUPERVISOR)
-        sup = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sup)
-        p = subprocess.Popen(["true"])
-        p.wait()
-        self.assertIsNone(sup.threads_of(p.pid))
-
-
 class RaiseHold(Base):
     """hold_raise: the launcher's starting screen is over the game's window,
     which maps below it, so the game is raised only once the launcher says
@@ -4994,7 +4984,7 @@ class Logs(Base):
     def test_frames_rotate_and_events_rotate(self):
         gid = self.install("/game.cmx")
         for i in range(400):
-            self.c.call("mark", name="padding", n=i, pad="p" * 100)
+            self.c.call("status", name="padding", n=i, pad="p" * 100)
         self.sup.sync_log()  # the log's thread has written them all
         res = self.sup.dirs["results"]
         self.assertTrue(os.path.exists(os.path.join(res, "events.jsonl.1")))

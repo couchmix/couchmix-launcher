@@ -1399,7 +1399,6 @@ class MoonlightCoreTests(unittest.TestCase):
             self.assertEqual(_classify("", -11, "crashed", "signal SIGSEGV"), (None, False))
             self.assertEqual(_classify("", 139, "crashed", "signal SIGSEGV"), (None, False))
             self.assertEqual(_classify("", 137, "oom", "killed at MemoryMax"), (None, False))
-            self.assertEqual(_classify("", -9, "hang", "no frames"), (None, False))
             self.assertEqual(_classify("", 1, "tasks_max", "refused"), (None, False))
             self.assertEqual(_classify("", -9, "quit_timeout", "timed out"), (None, False))
             self.assertEqual(_classify("", -9, "launch_timeout", "timed out"), (None, False))

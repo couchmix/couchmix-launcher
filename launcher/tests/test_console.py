@@ -490,7 +490,7 @@ class Options(Base):
         c.on_sup({"event": "state", "state": "paused", "cart": "probe.cmx"})
         self.press("start")
         self.assertEqual(c.options_view()["items"], ["Close game"])
-        c.on_sup({"event": "terminated", "cart": "probe.cmx", "reason": "hang"})
+        c.on_sup({"event": "terminated", "cart": "probe.cmx", "reason": "crashed"})
         c.on_sup({"event": "state", "state": "idle"})
         self.assertIsNone(c.opts)
         i = c.row_index()
@@ -1581,11 +1581,11 @@ class Suspend(Base):
 
     def test_the_game_ending_while_suspended(self):
         c = self.suspended()
-        c.on_sup({"event": "terminated", "game": "e5", "reason": "hang", "detail": "no heartbeat while paused"})
+        c.on_sup({"event": "terminated", "game": "e5", "reason": "crashed", "detail": "signal SIGSEGV"})
         c.on_sup({"event": "state", "state": "idle"})
         self.assertEqual((c.look(), c.screen), ("content", "home"))
         self.assertNotIn("Suspended", [t["badge"] for t in c.all_tiles()])
-        self.assertEqual(c.toasts_said[-1], "Echo stopped responding. (no heartbeat while paused)")
+        self.assertEqual(c.toasts_said[-1], "Echo crashed. (signal SIGSEGV)")
 
 
 class HomeButton(Base):

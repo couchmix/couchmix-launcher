@@ -94,12 +94,11 @@ Commands (client -> supervisor):
                                        which makes a game's pads and says
                                        pads_ready
   {"cmd": "reset_failures", "cart": "x.cmx"} or {"game": id}
-  {"cmd": "mark", "name": "...", ...}  write a marker into the event log
   {"cmd": "set_pause_mode", "mode": "sigstop|coop"}  for the bench
 
 Library commands (milestone 003+; see library/store.py and LIBRARY_COMMANDS,
-including Home shelves, itch.io, GOG, Homebrew Hub, TIC-80 Surf, PortMaster
-BYOD, QR LAN Drop, Moonlight PC streaming, and RetroAchievements):
+including itch.io, GOG, Homebrew Hub, TIC-80 Surf, PortMaster BYOD, QR LAN
+Drop, Moonlight PC streaming, and RetroAchievements):
   {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the download
   {"cmd": "library"}                   every game: id, name, state, size,
                                        has_save, last_played, playtime_s,
@@ -178,8 +177,16 @@ Events (supervisor -> every client):
                                        running game auto-paused on DRM display loss
   {"event": "saved", "game": ..., "cart": ..., "frame": null}   a change in the
       game's save directory has settled
-  (plus integration events: moonlight_pair, moonlight_waking, lan_drop,
-   itch_auth, gog_auth, ra; see library/store.py)
+  {"event": "game_pid", "cart": ..., "pid": ..., "unit": ..., ...}
+                                       the game's pids, once it has started
+  {"event": "kill", "cart": ..., "reason": ..., "detail": ..., "sig": ...}
+                                       a game was sent a signal to end it
+  {"event": "scope_cleanup_failed", "cart": ..., "unit": ...}
+  {"event": "moonlight_waking", "game_id": ..., "host_uuid": ..., "state": ...}
+                                       a Moonlight host's wake: waking,
+                                       online, cancelled or timeout
+  (plus integration events from library/store.py: moonlight_pair, lan_drop,
+   lan_drop_auth, itch_auth, gog_auth, ra_auth, achievement_unlocked)
 
 "cart" in game events is the dev cart's file name, or the game's id.
 terminated's reason is "cancelled" for a launch cancelled by quit.
@@ -214,8 +221,7 @@ waits for a sync; what a game saves as it quits is synced before
 terminated goes out, or --save-sync-wait seconds after it exits if the
 card is slower (save_sync_late), and the sync goes on. A game that has
 exited is left alone while it waits (game.exited): no watchdog, no
-quit timer, no kill, so its own Quit isn't a hang and a Close game it
-obeyed isn't a quit_timeout.
+quit timer, no kill, so a Close game it obeyed isn't a quit_timeout.
 
 Pads before the game (milestone 021): a game's pads are couchmix-input's
 clones, which it makes when the state goes to launching, and a game that
@@ -297,9 +303,9 @@ comes back; a running game with no display for --display-loss-pause seconds is
 paused (display_loss_pause in events.jsonl), escalating via
 --coop-pause-fallback if blocked waiting on a Wayland output.
 
-Repeated failures: --max-failures abnormal exits in a row (a crash, trap,
-hang, OOM kill, tasks_max, save_too_large, cache_too_large, launch timeout
-or force quit;
+Repeated failures: --max-failures abnormal exits in a row (a crash, OOM
+kill, tasks_max, save_too_large, cache_too_large, launch timeout or force
+quit;
 not the runner's refusals, which make a game unplayable, nor jail_failed,
 bwrap unable to build the jail, which is the console's trouble and not the
 game's) and the game or dev cart is
@@ -363,7 +369,6 @@ from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner import network_policy  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  # noqa: E402
-from runner.diagnostics import threads_of as threads_of  # noqa: E402
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
                     "uninstall", "remove",
@@ -926,7 +931,6 @@ class Game:
         self.ra_ram_temp = False
         self.ra_thread = None
         self.native_scale = None
-        self.stream_disconnect_reason = None
         self.network_lock = threading.Lock()
         self.network_cancel = threading.Event()
         self.network_starting = False
@@ -1021,7 +1025,6 @@ class Supervisor:
         if args.dev_trees is None:
             args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
         self.library = store.Library(self)
-        self.last_stream_disconnect = None
         self.dev_checks = {}  # dev cart path -> (source stat identity, validation, unpacked tree)
         self.dev_prepares = {}  # dev cart name -> active background prepare_dev_cart state
         dev_install.set_retirement(args.dev_trees, self.retire_dev_install,
@@ -1332,9 +1335,7 @@ class Supervisor:
             raise RuntimeError("uncached dev cart must be prepared off the supervisor loop")
         info = {"bytes": res["size"], "validation": {"reason": res["reason"], "took_s": res["took_s"]}}
         if not res["ok"]:
-            # The reasons the milestone 001/002 bench knows, kept.
-            reason = {"too_large": "cart_too_large", "file_too_large": "cart_too_large"}.get(
-                res["reason"], res["reason"] if res["reason"] in DEV_REASONS else "malformed")
+            reason = self._dev_refusal_reason(res["reason"])
             return info, None, (reason, res["detail"])
         return info, tree, None
 
@@ -1382,6 +1383,7 @@ class Supervisor:
 
     @staticmethod
     def _dev_refusal_reason(reason):
+        # The reasons the milestone 001/002 bench knows, kept.
         return {"too_large": "cart_too_large", "file_too_large": "cart_too_large"}.get(
             reason, reason if reason in DEV_REASONS else "malformed")
 
@@ -2149,14 +2151,6 @@ class Supervisor:
                         self.game_ended(game, None)
                     else:
                         reconnectable = reason == "host_unreachable"
-                        self.last_stream_disconnect = moonlight.redact({
-                            "game_id": game.game_id,
-                            "host_uuid": host.get("uuid"),
-                            "host_name": host.get("name"),
-                            "reason": reason,
-                            "reconnectable": reconnectable,
-                            "at": time.time(),
-                        }, redact_hosts=True)
                         r = self.reject(
                             game.cart,
                             game.game_id,
@@ -2941,9 +2935,7 @@ class Supervisor:
 
     def game_save_dir(self, gid, profile):
         """A library game's save directory: the store's, <saves>/<profile>/<id>/."""
-        if hasattr(self.library, "save_dir"):
-            return self.library.save_dir(gid, profile)
-        return os.path.splitext(self.library.save_path(gid, profile))[0]
+        return self.library.save_dir(gid, profile)
 
     def find_game(self, game):
         """The game's pid outside the jail, from bwrap's info fd: the pid
@@ -3454,7 +3446,8 @@ class Supervisor:
         far it has got instead of sending frames. Life only if the bytes moved: more of
         the same load, or a new load with some in. One that doesn't move
         leaves last_beat alone, so a load that stalls (or a runner that
-        sends the same line forever) is a hang at the usual deadline."""
+        sends the same line forever) is a launch_timeout at the usual
+        --launch-deadline."""
         last = game.load
         if last is None or load != last[0]:
             moved = done > 0
@@ -3731,8 +3724,8 @@ class Supervisor:
         # that takes longer than --save-sync-wait doesn't hold the console:
         # the sync goes on, and the game is over. Meanwhile it's still
         # self.game, but gone (game.exited): the watchdog, a quit's timer
-        # and kill_game leave it be, so a game that quit on its own isn't
-        # a hang, nor a Close game it obeyed a quit_timeout.
+        # and kill_game leave it be, so a Close game it obeyed isn't a
+        # quit_timeout.
         t0 = time.monotonic()
         for t in (game.save_thread, game.sync_thread):
             if t is not None:
@@ -3830,7 +3823,7 @@ class Supervisor:
             return "clean_disconnect", False
 
         # 2. Supervisor/signal failures BEFORE any log substring matching.
-        if reason in ("oom", "hang", "tasks_max", "quit_timeout", "launch_timeout"):
+        if reason in ("oom", "tasks_max", "quit_timeout", "launch_timeout"):
             return None, False
         if rc is not None and (rc < 0 or rc > 128):
             return None, False
@@ -3905,13 +3898,6 @@ class Supervisor:
         #    stay real failures and count toward consecutive failures.
         return None, False
 
-    def get_stream_diagnostics(self):
-        """Return redacted last-session stream disconnect diagnostics."""
-        diag = getattr(self, "last_stream_disconnect", None)
-        if not diag:
-            return None
-        return moonlight.redact(diag, redact_hosts=True)
-
     def game_ended(self, game, rc):
         """The end of a launch: its count, its record, terminated, and then
         idle or a restart's relaunch. rc is bwrap's, or None for a launch
@@ -3934,20 +3920,9 @@ class Supervisor:
             stream_non_failure = False
             if is_stream:
                 disc_reason, reconnectable = self.classify_stream_disconnect(game, rc, reason, detail)
-                game.stream_disconnect_reason = disc_reason
                 host_obj = getattr(game, "moonlight_host", None) or {}
                 rec_src = ((self.library.games.get(game.game_id) or {}).get("source") or {}) if game.game_id else {}
                 host_name = host_obj.get("name") or rec_src.get("host_name") or ""
-                host_uuid = host_obj.get("uuid") or rec_src.get("host_uuid") or ""
-                self.last_stream_disconnect = moonlight.redact({
-                    "game_id": game.game_id,
-                    "host_uuid": host_uuid,
-                    "host_name": host_name,
-                    "reason": disc_reason or reason,
-                    "reconnectable": reconnectable,
-                    "detail": detail,
-                    "at": time.time(),
-                }, redact_hosts=True)
                 stream_fields = {
                     "stream_disconnect_reason": disc_reason,
                     "reconnectable": reconnectable,
@@ -4223,8 +4198,8 @@ class Supervisor:
             # One that has exited is still self.game while wait_game syncs
             # what it saved as it quit (--save-sync-wait): how it ended is
             # settled (its exit, or the kill already under way), and there's
-            # nothing left to signal. Not a hang, a quit_timeout or a force
-            # quit, which would count against it.
+            # nothing left to signal. Not a quit_timeout or a force quit,
+            # which would count against it.
             return
         game.kill_reason, game.kill_detail = reason, detail
         if not game.network_cancel.is_set():
@@ -4251,7 +4226,7 @@ class Supervisor:
                 )
                 self.game_ended(game, None)
             return
-        capture = reason in ("quit_timeout", "hang", "launch_timeout", "tasks_max") or (
+        capture = reason in ("quit_timeout", "launch_timeout", "tasks_max") or (
             reason in ("cancelled", "quit") and sig == signal.SIGKILL
         )
         if sig == signal.SIGTERM and game.term_at is None:
@@ -4425,7 +4400,6 @@ class Supervisor:
             game.paused_at = None
             game.sigstop_fallback = False
             game.suspended = False
-            game.last_beat = time.monotonic()  # the watchdog restarts from now
             self.display_lost_since = None
             self.events.write("resume", mode=self.args.pause, t_press=t_press)
             self.set_state("running")
@@ -4546,7 +4520,7 @@ class Supervisor:
         may wait forever for it (Mesa's disk cache, a library's workers) or
         play on without SDL's audio thread (milestone 011); and the limit
         has room for several times what any game uses, so it's in trouble. End it now, with the reason, not at
-        the launch deadline or the heartbeat's as a hang. SIGTERM first, so
+        the launch deadline as a launch_timeout. SIGTERM first, so
         it saves if it can, as Quit does; the watchdog sends SIGKILL after
         --quit-grace, or as a quit waits for a load (quit_by), keeping the
         reason. No timer thread: without a scope
@@ -4936,7 +4910,6 @@ class Supervisor:
                 "profile": self.library.active,
                 "drawn": g.drawn if g else None,
                 "scope_cleanup_error": g.scope_cleanup_error if g else None,
-                "last_stream_disconnect": self.get_stream_diagnostics(),
             }
         if cmd == "pad_lost":
             return self.pad_lost(msg.get("key"), msg.get("why"), msg.get("t"), msg.get("slot"))
@@ -4962,8 +4935,6 @@ class Supervisor:
             if isinstance(key, str):
                 self.failures.pop(key, None)
                 self.save_failures(key)
-            return {"ok": True}
-        if cmd == "mark":
             return {"ok": True}
         if cmd == "sync":
             # Answered from the writers' threads, so the loop doesn't wait:
@@ -5197,7 +5168,7 @@ def arg_parser():
                    help="the longest a game's end waits for its last save to be synced before terminated")
     p.add_argument("--load-deadline", type=float, default=30.0,
                    help="the longest a game may go without a frame while its loads' bytes move: past it, "
-                        "a hang; a quit waits for a load no longer (milestone 019)")
+                        "a launch_timeout; a quit waits for a load no longer (milestone 019)")
     p.add_argument("--drm", default="/sys/class/drm",
                    help="sysfs DRM class directory to check connector status (empty disables checks)")
     p.add_argument("--display-loss-pause", type=float, default=5.0,
@@ -5231,8 +5202,6 @@ def install_sigterm_handler(sup):
 
 def main():
     args = arg_parser().parse_args()
-    if args.dev_trees is None:
-        args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
     slow_fsync_for_tests()
     # Tests only: each log append waits while this file exists, like one on
     # the Pi's SD card behind a big synced write (JsonLog).

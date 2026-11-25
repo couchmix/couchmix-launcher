@@ -807,7 +807,7 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         finally:
             lib.close()
 
-    def test_supervisor_wire_protocol_and_stream_only_saves(self):
+    def test_supervisor_wire_protocol(self):
         expected_all = (
             "ra_status", "ra_sign_out", "ra_game_progress",
             "gog_status", "gog_auth_start", "gog_auth_cancel", "gog_sign_out",
@@ -840,13 +840,6 @@ class Wave34StoreIntegrationTests(unittest.TestCase):
         logged = "\n".join(ev_log.lines)
         self.assertNotIn("top-secret-ra-password", logged)
         self.assertNotIn("tok-secret", logged)
-
-        # 4. Verify Supervisor.sync_saves() is a no-op for streamed games with no local save watcher
-        sync_events = DummyEvents()
-        fake_sync_sup = types.SimpleNamespace(events=sync_events)
-        g_stream = couchmix_supervisor.Game("moonlight-tile", "/tmp/l.log", "/tmp/l.frames", game_id="abcd1234abcd1234", man=types.SimpleNamespace(save_max=0))
-        couchmix_supervisor.Supervisor.sync_saves(fake_sync_sup, g_stream)
-        self.assertEqual(sync_events.lines, [])
 
     def test_lan_companion_auth_mode_ra_and_gog(self):
         """#29, #36, #37, #43, #49, #50, #68, #70: token-gated LAN companion auth for RA & GOG."""

@@ -708,7 +708,7 @@ class Library:
                 "installed_at": None, "validation": None, "error": None,
                 "unplayable": None, "partial": None, "played": {},
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None,
-                "save_size": None, "save_locked": None,
+                "save_size": None,
                 "network": None, "network_grant_hash": None,
                 "network_policy_hash": network_policy.policy_hash([]),
                 "failures": 0, "launch_pending": False}
@@ -4888,16 +4888,12 @@ class Library:
         return {"got": got, "total": total}
 
     # ── after a game runs ──
-    def record_run(self, gid, started_wall, ran_s, reason, detail, rc, memory_peak, save_locked=None,
-                   tasks_peak=None):
+    def record_run(self, gid, started_wall, ran_s, reason, detail, rc, memory_peak, tasks_peak=None):
         rec = self.games.get(gid)
         if not rec:
             return
         rec["last_run"] = {"started": started_wall, "ran_s": round(ran_s, 2), "reason": reason,
                            "detail": detail, "rc": rc, "memory_peak": memory_peak, "tasks_peak": tasks_peak}
-        # The runner played the last session without saving (see
-        # Supervisor.save_locked): the game page can say progress isn't kept.
-        rec["save_locked"] = {"detail": save_locked, "at": time.time()} if save_locked else None
         if memory_peak:
             rec["memory_peak_max"] = max(rec.get("memory_peak_max") or 0, memory_peak)
         if tasks_peak:  # the most tasks it has had at once, for TasksMax (milestone 011)
