@@ -5,14 +5,20 @@ from .console import Console
 TABS = ("home", "library", "search", "avatar", "gear")
 SHELVES = ("Continue Playing", "Featured Picks", "Couch Co-op", "Old School Classics",
            "Indie Gems & Quick Play", "PC Streaming", "Your Libraries", "Browse by Genre")
-GENRES = {
-    "Arcade": ("breakout", "planetoid", "exolon", "sub-strike"),
-    "Adventure": ("mansion", "pathfinder", "pixelcrypt", "lantern-keep"),
-    "Puzzle": ("blocks4", "columns", "blocks-party"),
-    "Action": ("unit-4", "knights", "exolon"),
-    "Racing": ("neon-drift", "starfield-racer"),
-    "Platformer": ("snowline", "pixelcrypt"),
-}
+GENRES = ("Arcade", "Adventure", "Puzzle", "Action", "Racing", "Platformer")
+
+
+def game_tags(rec):
+    # Catalog listings can carry itch-style named tags as well as strings.
+    tags = set()
+    for field in ("tags", "genres"):
+        values = rec.get(field)
+        if isinstance(values, list):
+            for value in values:
+                name = value.get("name") if isinstance(value, dict) else value
+                if isinstance(name, str):
+                    tags.add(name.strip().casefold())
+    return tags
 
 
 class LauncherMenus(Console):
@@ -21,8 +27,6 @@ class LauncherMenus(Console):
         self.shelf_positions = {}
         self.shelf = 0
         self.item_index = 0
-        self.library_filter = "All games"
-        self.library_sort = "Recently played"
         self.search_genre = ""
         self.search_keys = osk.Keyboard("", names=True)
         self.search_keys.max_len = 80
@@ -54,8 +58,7 @@ class LauncherMenus(Console):
     def load_catalogs(self):
         if self.has_library and self.sup.up:
             for tab in self.catalog_games:
-                if not self.catalog_loading.get(tab):
-                    self.fetch_catalog_tab(catalog=tab)
+                self.fetch_catalog_tab(catalog=tab)
 
     def on_library(self, msg):
         first = not self.has_library
@@ -71,34 +74,6 @@ class LauncherMenus(Console):
         self.search_keys.clear()
         self.item_index = 0
         self.set_screen("search")
-
-    def all_items(self):
-        games = self.game_items()
-        if self.library_filter == "Streamed":
-            games = [(k, r) for k, r in games if r and lib.is_moonlight(r)]
-        elif self.library_filter == "Installed":
-            games = [(k, r) for k, r in games if not r or
-                     (r.get("state") == "installed" and not lib.is_moonlight(r))]
-        if self.library_sort == "A–Z":
-            games.sort(key=lambda item: (lib.display_name(item[1]) if item[1] else item[0][-1]).casefold())
-        elif self.library_sort == "Most played":
-            games.sort(key=lambda item: (item[1] or {}).get("playtime_s") or 0, reverse=True)
-        return games + ([(("add",), None)] if self.has_library else [])
-
-    def all_actions(self):
-        return []
-
-    def press_all(self, action):
-        if action == "x":
-            filters = ("All games", "Installed", "Streamed")
-            self.library_filter = filters[(filters.index(self.library_filter) + 1) % len(filters)]
-        elif action == "y":
-            sorts = ("Recently played", "A–Z", "Most played")
-            self.library_sort = sorts[(sorts.index(self.library_sort) + 1) % len(sorts)]
-        else:
-            return super().press_all(action)
-        self.all_key = None
-        self.all_idx = self.all_row = 0
 
     def catalog_entries(self):
         sources = [(tab, games) for tab, games in self.catalog_games.items()]
@@ -120,7 +95,7 @@ class LauncherMenus(Console):
             if self.search_keys.text or self.search_genre:
                 return [(k, r) for k, r in games + self.catalog_entries() if r and
                         self.search_keys.text.casefold() in (r.get("title") or lib.display_name(r)).casefold() and
-                        (not self.search_genre or self.matches_genre(r, self.search_genre))]
+                        (not self.search_genre or self.search_genre.casefold() in game_tags(r))]
             shelf = 7
         if shelf == 0:
             return self.row_items()
@@ -133,21 +108,19 @@ class LauncherMenus(Console):
         if shelf == 7:
             return [(("genre", g), {"name": g}) for g in GENRES]
         if shelf == 2:
-            return [(k, r) for k, r in games if r and isinstance(r.get("players"), int) and r["players"] > 1]
+            return [(k, r) for k, r in games if r and not lib.is_moonlight(r)
+                    and isinstance(r.get("players"), int) and r["players"] > 1]
         if shelf == 3:
-            return [(k, r) for k, r in games if r and any(self.matches_genre(r, g) for g in ("Arcade", "Puzzle"))]
+            return [(k, r) for k, r in games if r and (
+                r.get("runtime") == "couchmix-libretro" or game_tags(r) & {"retro", "arcade", "puzzle"}
+            )]
         if shelf == 4:
-            return [(k, r) for k, r in games if r and k[-1] in ("pixelcrypt", "snowline", "planetoid", "blocks4")]
-        picks = self.catalog_entries()
-        if picks:
-            return picks + games
-        featured = {"mansion", "pathfinder", "exolon"}
-        return sorted(games, key=lambda item: (item[0][-1] not in featured, item[0][-1]))
-
-    @staticmethod
-    def matches_genre(rec, genre):
-        tags = rec.get("genres") or rec.get("tags") or []
-        return rec.get("id") in GENRES.get(genre, ()) or genre.casefold() in [str(t).casefold() for t in tags]
+            return [(k, r) for k, r in games if r and (
+                r.get("runtime") == "couchmix-tic80"
+                or (isinstance(r.get("source"), dict) and r["source"].get("kind") == "homebrew_hub")
+                or game_tags(r) & {"indie", "casual", "quick-play", "quick play"}
+            )]
+        return self.catalog_entries() + games
 
     def tile(self, key, rec):
         t = super().tile(key, rec)
@@ -308,8 +281,3 @@ class LauncherMenus(Console):
             kb.toggle_shift()
         self.search_genre = ""
         self.item_index = 0
-
-    def hints_for(self):
-        if self.look() == "content" and self.screen in ("home", "shelves", "all", "search", "settings", "profile"):
-            return []
-        return super().hints_for()

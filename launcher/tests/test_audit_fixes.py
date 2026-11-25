@@ -102,9 +102,6 @@ class QmlHardeningAndFixesTest(unittest.TestCase):
             with open(os.path.join(LAUNCHER_DIR, "qml", name), encoding="utf-8") as f:
                 return _strip_qml_comments(f.read())
 
-        home_qml = read_qml("Home.qml")
-        self.assertIn("menuOpen && opts.index !== undefined ? opts.index", home_qml)
-
         all_qml = read_qml("AllGames.qml")
         self.assertIn("menuOpen && opts.index !== undefined ? opts.index", all_qml)
 
@@ -533,8 +530,10 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
 
         class FakeLS:
-            def __init__(self, path, on_msg, on_up=None, on_down=None, parent=None):
+            def __init__(self, path, on_msg, on_up=None, on_down=None, parent=None, *,
+                         line_max=sockets.LINE_MAX):
                 self.path = path
+                self.line_max = line_max
                 self.up = True
                 self.closed = False
 
@@ -554,6 +553,9 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
         )
         with mock.patch.object(backend, "LineSocket", FakeLS):
             b = backend.Backend(args, lambda *_a, **_k: None, power=True)
+            self.assertEqual(b.sup.line_max, sockets.SUPERVISOR_LINE_MAX)
+            for channel in (b.inp, b.bt, b.system):
+                self.assertEqual(channel.line_max, sockets.LINE_MAX)
             b.look_ = "content"
             b.console.sleep = "awake"
             b.console.on_system({"event": "devmode", "devmode": {"available": True, "on": False}})

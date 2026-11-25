@@ -115,7 +115,6 @@ class SettingsScreen(SystemBase):
                          [("picker", "Automatic", "1920 × 1080 at 60 Hz", False)])
         self.assertEqual(modes["more"], "")
         self.assertFalse(any(r["focused"] for g in v["groups"] for r in g["rows"]))
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
 
     def test_a_and_right_go_in_b_and_left_come_out(self):
         c = self.settings()
@@ -150,7 +149,6 @@ class SettingsScreen(SystemBase):
         c = self.settings()
         self.to("controllers")
         self.assertEqual(self.bt.cmds()[-1], "list", "the paired pads, as they are now")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
         self.assertEqual(self.focused(), "Pair a controller")
         self.press("confirm")
@@ -164,13 +162,11 @@ class SettingsScreen(SystemBase):
         self.to("sound")
         self.assertEqual(self.rows(), {"Volume": "80%", "Mute": "", "Built-in Audio Digital Stereo (HDMI)": ""})
         self.press("confirm")
-        self.assertEqual(c.hints(), [("B", "Back"), ("←→", "Volume")])
         self.press("right", "right", "left", "confirm")
         self.assertEqual(self.system.sent[-3:], [{"cmd": "volume", "step": 1}, {"cmd": "volume", "step": 1},
                                                  {"cmd": "volume", "step": -1}])
         self.assertTrue(c.pane, "left on the volume turns it down, and stays")
         self.press("down")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
         self.assertEqual(self.system.sent[-1], {"cmd": "mute"})
         c.on_system(system_state(volume=85, muted=True))
@@ -202,12 +198,10 @@ class SettingsScreen(SystemBase):
         self.assertEqual(lines["Uptime"], "1 day, 2 hours")
         self.assertEqual(lines["Temperature"], "57 °C")
         self.assertEqual(lines["Throttled"], "Not now. Since it started: under-voltage, throttled")
-        self.assertEqual(c.hints(), [("B", "Back")], "nothing to choose")
         # A goes in, on the version line: developer mode's hidden way in
         # (milestone 020, test_console_devmode), so its A isn't a hint.
         self.press("confirm")
         self.assertEqual((c.pane, self.focused()), (True, "Launcher"))
-        self.assertEqual(c.hints(), [("B", "Back")])
         self.press("down")
         self.assertEqual(self.focused(), "Launcher", "the only row that takes the focus")
         self.assertEqual(Console.throttle_text({"now": ["under-voltage"], "since_boot": []}), "Yes: under-voltage")
@@ -275,7 +269,6 @@ class SettingsScreen(SystemBase):
         self.assertEqual(self.rows(2), {"Automatic": ""}, "room selection is available offline")
         self.to("sound")
         self.assertEqual(c.settings_view()["groups"][0]["note"], NO_SYSTEM)
-        self.assertEqual(c.hints(), [("B", "Back")])
         self.to("power", "Restart")
         self.press("confirm", "left", "confirm")
         self.assertEqual(c.toasts_said[-1], NO_SYSTEM)
@@ -307,7 +300,6 @@ class DisplayModes(SystemBase):
                          [("Automatic", "1920 × 1080 at 60 Hz", True, True), ("3840 × 2160 at 30 Hz", "", False, False),
                           ("4096 × 2160 at 24 Hz", "", False, False)])
         self.assertEqual((len(v["rows"]), v["more"]), (7, "1–7 of 39"), "the 4K30 TV's 39, 1080p60 as Automatic")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         for _ in range(8):
             self.press("down")
             c.picker_view()  # as the backend does after each press: the window follows
@@ -330,7 +322,6 @@ class DisplayModes(SystemBase):
         self.to("display", "Automatic")
         self.press("confirm")
         self.pick("1280 × 720 at 60 Hz")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
         self.assertEqual(self.system.last("set_mode"),
                          {"cmd": "set_mode", "mode": "1280x720@60000", "output": "HDMI-A-1"})
@@ -340,7 +331,6 @@ class DisplayModes(SystemBase):
         self.assertEqual((d["kind"], d["title"], d["yes"], d["no"], d["focus"]),
                          ("keep", "Keep this display mode?", "Keep", "Go back", "yes"))
         self.assertEqual(d["body"], "1280 × 720 at 60 Hz. If you don't answer, it goes back in 15 s.")
-        self.assertEqual(c.hints(), [("B", "Go back"), ("A", "Select")])
         self.advance(5)
         self.assertIn("goes back in 10 s", c.dialog_view()["body"])
         self.press("down")  # nothing but left, right, A and B
@@ -435,8 +425,6 @@ class PowerMenu(SystemBase):
         self.assertTrue(c.power_menu)
         v = c.power_view()
         self.assertEqual((v["title"], v["items"], v["focus"]), ("Power", ["Restart", "Shut down", "Cancel"], 2))
-        self.assertEqual(v["hints"], [["B", "Cancel"], ["A", "Select"]])
-        self.assertEqual(c.hints(), [], "the menu shows its own")
         self.assertEqual(self.kinds("power_menu")[-1]["why"], "power_button")
         self.press("confirm")  # Cancel
         self.assertEqual((c.power_menu, c.power_ask, c.dialog_view()), (False, None, {}))
@@ -630,7 +618,6 @@ class PowerMenu(SystemBase):
         d = c.dialog_view()
         self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]),
                          ("Restart the console?", "Restart", "Cancel", "no"))
-        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
         self.press("confirm")  # Cancel
         self.assertEqual((c.power_ask, c.dialog_view(), c.screen), (None, {}, "settings"))
         self.assertEqual(self.kinds("power_cancel")[-1]["why"], "confirm")
@@ -694,7 +681,6 @@ class Restarting(SystemBase):
         self.assertEqual(c.screen, "settings", "nothing to choose now")
         c.on_system(system_state(power={"action": "reboot", "state": "going", "detail": None}))
         self.assertTrue(c.power_view()["going"])
-        self.assertEqual(c.hints(), [])
 
     def test_a_game_saved_first(self):
         """Asked over SSH while a game runs: the screen says so once the
@@ -797,8 +783,8 @@ class OddMessages(SystemBase):
             for row in range(len(SECTIONS)):
                 for pane in (False, True):
                     c.set_sel, c.pane = row, pane
-                    json.dumps([c.settings_view(), c.hints()])
-            json.dumps([c.dialog_view(), c.power_view(), c.hints(), c.row_tiles()])
+                    json.dumps(c.settings_view())
+            json.dumps([c.dialog_view(), c.power_view()])
         self.assertIsNone(c.powering)
         c.set_sel, c.pane = 0, False
         self.press("confirm", "confirm")
@@ -880,8 +866,7 @@ class Place(Base):
         c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
         self.assertEqual((c.look(), c.screen, c.room_scene()), ("content", "home", "late-night"))
         self.assertEqual((c.row_items()[0][0], c.row_index(), c.bar), (("game", "g07"), 0, None))
-        self.assertEqual(c.row_tiles()[0]["badge"], "Suspended")
-        self.assertEqual(c.hints()[-1], ("A", "Resume"))
+        self.assertEqual(c.tile(*c.row_items()[0])["badge"], "Suspended")
         self.assertEqual(c.pairing_view(), {}, "its pad is here: no pairing screen")
         self.press("confirm")
         self.assertEqual(self.sup.last("resume")["cmd"], "resume")

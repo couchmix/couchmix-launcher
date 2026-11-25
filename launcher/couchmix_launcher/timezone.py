@@ -31,7 +31,6 @@ from .netsetup import initial
 ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}")
 ZONES_AGAIN_S = 5.0  # the picker's list, asked again this often until couchmix-system answers
 TZ_FAILED = "The console couldn't change its time zone. Try again in a moment."
-TZ_HINTS = [("B", "Back"), ("LB/RB", "Letters"), ("A", "Select")]
 
 
 def clean_tz(d, safe):

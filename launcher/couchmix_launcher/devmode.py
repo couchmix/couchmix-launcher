@@ -384,16 +384,3 @@ class DevModeScreen:
             rows.append({"label": "Bench tools", "detail": EXTRAS[x],
                          "tone": "coral" if x == "failed" else "muted" if x in ("installing", "none") else ""})
         return rows
-
-    def devmode_hints(self):
-        st = self.devmode_state()
-        buttons, _ = self.devmode_buttons()
-        if st == "confirm":
-            return [("B", "Don't add"), ("A", "Select")]
-        if st in ("code", "ended"):
-            return [("B", "Done"), ("A", "Select")] if len(buttons) > 1 else [("A", "Done")]
-        if not buttons:
-            return [("B", "Back")]
-        if len(buttons) == 1:
-            return [("A", buttons[0][1])]
-        return [("B", "Back"), ("A", "Select")]

@@ -8,8 +8,8 @@ LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LAUNCHER not in sys.path:
     sys.path.insert(0, LAUNCHER)
 
+from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from couchmix_launcher import qr  # noqa: E402
-from couchmix_launcher.console import Console  # noqa: E402
 
 
 class FakeSock:
@@ -219,7 +219,7 @@ class ConsoleItchUiTests(unittest.TestCase):
         sup, inp, bt = FakeSock(), FakeSock(), FakeSock()
         clock = FakeClock()
         logs = []
-        c = Console(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock)
+        c = LauncherMenus(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock)
         c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
         c.on_sup({"reply_to": "library", "ok": True, "games": []})
         c.on_sup({"reply_to": "profiles", "ok": True, "active": "default",
@@ -264,9 +264,10 @@ class ConsoleItchUiTests(unittest.TestCase):
         c, sup, clock = self.make_console()
         c.on_sup({"reply_to": "itch_status", "ok": True, "linked": True,
                   "user": {"id": 42, "username": "couchplayer"}})
-        # Open All Games -> Y opens Browse itch.io
-        c.open_all()
-        c.press("y", "pad")
+        # Open itch.io from the Your Libraries shelf.
+        for _ in range(6):
+            c.press("down", "pad")
+        c.press("confirm", "pad")
         self.assertEqual(c.screen, "itch")
         self.assertIsNotNone(sup.last("itch_picks"))
 

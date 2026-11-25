@@ -49,6 +49,7 @@ Fader {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 5 * kbs.u
                     Text {
+                        textFormat: Text.PlainText
                         text: modelData.label
                         font.family: Theme.sans
                         font.weight: Theme.semibold
@@ -56,6 +57,7 @@ Fader {
                         color: sourceRow.labelColor
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: modelData.detail
                         font.family: Theme.sans
                         font.weight: Theme.medium

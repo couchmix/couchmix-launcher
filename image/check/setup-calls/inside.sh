@@ -53,8 +53,12 @@ mkdir -p "$H/couchmix/lib" /usr/lib/couchmix/runtimes/bin /usr/lib/couchmix/runt
 touch "$H/couchmix/lib/couchmix-shim.so"
 cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/shim_pulse.c" "$H/couchmix-console/runner/shim_pulse.h" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
   > "$H/couchmix/lib/couchmix-shim.stamp"
-(cat "$H/couchmix-console/runner/runtimes/Makefile" "$H/couchmix-console/runner/runtimes/"*.c "$H/couchmix-console/runner/runtimes/"*.h 2>/dev/null; printf '\n') | sha256sum | cut -d' ' -f1 \
-  > "$H/couchmix/lib/couchmix-runtimes.stamp"
+. "$H/couchmix-console/pi/steps/runner.sh"
+src="$H/couchmix-console/runner/runtimes"
+runner_adapters_stamp "$src" > "$H/couchmix/lib/couchmix-runtimes.stamp"
+while IFS= read -r adapter; do
+  install -m 755 /dev/null "/usr/lib/couchmix/runtimes/$adapter"
+done < "$src/adapters.list"
 touch /usr/lib/couchmix/runtimes/bin/tic80 /usr/lib/couchmix/runtimes/bin/moonlight-qt
 chmod 755 /usr/lib/couchmix/runtimes/bin/tic80 /usr/lib/couchmix/runtimes/bin/moonlight-qt
 echo "v1.4.1:b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9:sdl2-sys-16k-v1" > "$H/couchmix/lib/couchmix-tic80.stamp"

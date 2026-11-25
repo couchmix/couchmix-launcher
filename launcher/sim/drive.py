@@ -1378,18 +1378,9 @@ CLOCK = (1396, 38, 1566, 94)  # the top bar's time: the mockups say 7:42 PM
 AVATAR = (1562, 24, 1646, 108)
 
 
-# What milestone 015 changed on purpose, left out of the comparison:
-# Display's TV mode is one row now (a picker has the modes), with
-# the room background under it, so the pane at the right isn't the mockup's; and
-# the pairing screen's looking row is as tall as a pad's, which moves Done
-# down. Milestone 018 put Network after Controllers: the sections from it
-# down are a row lower than the mockup's.
-SKIP = {"settings": [(700, 250, 1920, 960), (100, 540, 700, 960)], "pairing": [(480, 570, 1440, 830)]}
-
-
-def differs(shot, mock, stride=2, by=40, skip=()):
+def differs(shot, mock, stride=2, by=40):
     """The share of pixels (every stride-th each way) that differ by more
-    than by in a channel, the clock, the avatar and the skip boxes left out, and a
+    than by in a channel, the clock and avatar left out, and a
     side-by-side of the two at half size with the difference, next to the
     shot."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1407,7 +1398,7 @@ def differs(shot, mock, stride=2, by=40, skip=()):
     bad = n = 0
     for y in range(0, h, stride):
         for x in range(0, w, stride):
-            if any(l <= x < r and t <= y < bo for l, t, r, bo in (CLOCK, AVATAR) + tuple(skip)):
+            if any(l <= x < r and t <= y < bo for l, t, r, bo in (CLOCK, AVATAR)):
                 continue
             i = y * line + 4 * x
             d = max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2]))
@@ -1428,9 +1419,6 @@ def differs(shot, mock, stride=2, by=40, skip=()):
 # ink() weighs. differs() can't see a whole weight's change (milestone 014's
 # review found every word a step lighter than the mockups at 0.25-0.78%).
 INK = {
-    "home": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],  # the hints' words
-    "suspended": [(1528, 980, 1640, 1032), (1730, 980, 1805, 1032)],
-    "all": [(115, 100, 335, 160), (1510, 192, 1805, 235), (1565, 980, 1805, 1032)],
     "settings": [(145, 307, 600, 452), (715, 192, 880, 227)],
     "pairing": [(650, 225, 1270, 410)],
 }
@@ -1509,8 +1497,7 @@ def design(ctx):
     def shot(name, mock):
         ctx.shot(name, 0.8)
         screen, mode = name[2:].rsplit("-", 1)
-        share = differs(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"),
-                        skip=SKIP.get(screen, ()))
+        share = differs(os.path.join(a.out, name + ".png"), os.path.join(MOCKS, mock + ".png"))
         ctx.summary.setdefault("differs", {})[name] = round(share, 4)
         ctx.check(f"{name}_matches_{mock}", share < 0.01, f"{share:.2%}")
         if screen in INK:
@@ -1521,10 +1508,10 @@ def design(ctx):
             ctx.check(f"{name}_weight_of_{mock}", 0.9 <= k <= 1.1, f"{k:.0%} of its ink")
 
     def settings():
-        """Open Settings from the Library carousel."""
+        """Open Settings from the Home shelf via the header."""
         pad.press("up", 0.2)
-        pad.press("right", 0.2)
-        pad.press("right", 0.2)
+        for _ in range(4):
+            pad.press("right", 0.2)
         pad.press("confirm", 0.4)
 
     def look(mode):

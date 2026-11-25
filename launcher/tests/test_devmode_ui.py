@@ -4,7 +4,7 @@ test_network_ui): the version line's presses from the pad, the Developer
 mode screen off, turning on, showing a code, a key sent with it over TCP
 on the TV with its fingerprint for Add key, then added, on, Turn off's question, a code run out, a console set up by
 setup.sh, and one without developer mode, in light and dark, each on the
-window, clear of the hints and readable; and Settings saying it's on.
+window and readable, and Settings saying it's on.
 
 Against the fake library supervisor's design seed, couchmix-bt's fake,
 and the real couchmix-system, its devmode.py over the real root helper's
@@ -135,8 +135,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.look("light")
 
     def checked(self, name):
-        """The screen's page on the window, under the top bar, clear of
-        the hints, and every word readable."""
+        """The page fits below the top bar and its text stays readable."""
         def check(mode):
             self.draw()
             w, h = self.view.width(), self.view.height()
@@ -174,7 +173,7 @@ class DevModeScreens(Driver, unittest.TestCase):
     def to_about(self):
         la = self.la
         self.tap("up")
-        self.tap("right", 2)
+        self.tap("right", 4)
         self.tap("a")
         self.assertEqual(la.screen, "settings")
         self.tap("down", [s for s, _ in console.SECTIONS].index("about"))
@@ -209,8 +208,7 @@ class DevModeScreens(Driver, unittest.TestCase):
     def test_from_off_to_a_key_and_back_off(self):
         la = self.ready()
         self.to_about()
-        self.both("settings-about-devmode-off", lambda m: self.assertEqual(
-            self.backend.views["hints"], [["B", "Back"]]))
+        self.both("settings-about-devmode-off", lambda m: self.assertTrue(self.item("setPane").isVisible()))
         self.seven()
         self.assertFalse(self.backend.views["toast"].startswith("Press A"), "the count-down is gone")
         self.assertEqual(self.backend.views["devmode"]["buttons"], ["Turn on", "Cancel"])
@@ -296,7 +294,6 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertEqual(sections["About"], "Developer mode on")
         self.both("settings-about-devmode-on")
         self.tap("a")
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Developer mode"]])
         self.tap("a")  # once: it's on
         self.assertTrue(self.pump(lambda: la.screen == "devmode"))
         v = self.backend.views["devmode"]

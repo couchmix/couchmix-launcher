@@ -10,13 +10,12 @@ import json
 import os
 import re
 import sys
-import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from couchmix_launcher import brand, covers, theme  # noqa: E402
+from couchmix_launcher import covers, theme  # noqa: E402
 
 with open(os.path.join(HERE, "design_reference.json")) as f:
     REF = json.load(f)
@@ -186,33 +185,6 @@ class Covers(unittest.TestCase):
             for s in covers.cover(f"g{i}")["shapes"]:
                 self.assertGreaterEqual(min(s["x"], s["y"]), 0)
                 self.assertLessEqual(max(s["x"] + s["w"], s["y"] + s["h"]), 400)
-
-
-class Wordmark(unittest.TestCase):
-    """The user's SVGs, as brand.py reads them to draw the wordmark."""
-
-    def test_both_read(self):
-        for name, fill in (("couchmix-wordmark.svg", "#17191d"), ("couchmix-wordmark-white.svg", "#ffffff")):
-            svg = brand.read_svg(os.path.join(brand.ASSETS, name))
-            self.assertEqual(svg["box"], (-2, -2, 925, 163))
-            self.assertEqual([(p["fill"], p["evenodd"]) for p in svg["paths"]], [(fill, True)])
-            ops = svg["paths"][0]["ops"]
-            self.assertEqual(ops[0][0], "M")
-            self.assertGreater(len(ops), 50)
-            self.assertTrue(all(len(n) == {"M": 2, "L": 2, "C": 6, "Z": 0}[c] for c, n in ops))
-
-    def test_the_same_as_docs_brand(self):
-        docs = os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "brand")
-        for name in ("couchmix-wordmark.svg", "couchmix-wordmark-white.svg"):
-            with open(os.path.join(docs, name)) as a, open(os.path.join(brand.ASSETS, name)) as b:
-                self.assertEqual(a.read(), b.read(), name)
-
-    def test_what_it_cant_draw_it_says(self):
-        path = os.path.join(tempfile.mkdtemp(), "x.svg")
-        with open(path, "w") as f:
-            f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0 Q1 1 2 2"/></svg>')
-        with self.assertRaises(ValueError):
-            brand.read_svg(path)
 
 
 if __name__ == "__main__":

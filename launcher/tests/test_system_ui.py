@@ -48,7 +48,6 @@ def design_tv():
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Screens(Driver, unittest.TestCase):
-    CLOCK = (1460, 34, 1634, 98)  # it says the time
     MOST = 0.01  # of pixels that may differ from a mockup by more than 40 in a channel
 
     def setUp(self):
@@ -94,12 +93,12 @@ class Screens(Driver, unittest.TestCase):
         self.la.toast_queue.clear()
         self.la.toast = None
 
-    def matches(self, mock, name, skip=()):
-        img = self.draw_still()
+    def matches(self, mock, name):
+        img = self.reference_frame()
         if self.shots:
             os.makedirs(self.shots, exist_ok=True)
             img.save(os.path.join(self.shots, name + ".png"))
-        share = self.differs(img, os.path.join(MOCKS, mock + ".png"), skip=(self.CLOCK,) + tuple(skip))
+        share = self.differs(img, os.path.join(MOCKS, mock + ".png"))
         self.assertLess(share, self.MOST, f"{name}: {share:.2%} of it differs from {mock}")
         return share
 
@@ -144,28 +143,16 @@ class Screens(Driver, unittest.TestCase):
 
     # ── against the mockups ──
     def test_settings_and_pairing_match_their_mockups(self):
-        """Settings on Display and Connect a controller with the Pro
-        Controller connected, in light and dark, each within 1% of its
-        mockup, but for what milestone 015 changed on purpose: Display's
-        TV mode is one row now, with the room background choice below (the pane at the
-        right is left out, and since milestone 018 the sections from Network
-        down), and the pairing screen's looking row is as tall
-        as a pad's, which moves Done down."""
+        """Compare Settings and an active pairing session in both room palettes."""
         la = self.ready()
         self.open_settings()
         v = la.settings_view()
         self.assertEqual([(r["label"], r["detail"]) for r in v["groups"][0]["rows"]],
                          [("Automatic", "1920 × 1080 at 60 Hz")])
         self.assertIn({"label": "Storage", "detail": "41.2 GB free"}, v["sections"])
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
-        pane = (700, 250, 1920, 960)
-        # Network comes after Controllers (milestone 018), PC Streaming after
-        # Network (milestone 023), and Time zone after Storage (2026-10-08):
-        # the sections below Controllers move down, and are left out too.
-        below = (100, 540, 700, 1080)
         for mode in ("light", "dark"):
             self.look(mode)
-            self.matches(f"G-Settings-{mode}", f"design-settings-{mode}", skip=(pane, below))
+            self.matches(f"G-Settings-{mode}", f"design-settings-{mode}")
         self.look("light")
         self.to_section("controllers")
         self.tap("a")  # among its settings: Pair a controller
@@ -174,16 +161,14 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.pair_session and la.pair_session["id"] and self.bt.session))
         self.assertEqual(self.backend.views["pairing"]["pads"],
                          [{"label": "Pro Controller", "player": "Player 1", "status": "", "tone": "ok"}])
-        self.assertEqual(self.backend.views["hints"], [["B", "Done"]])
         self.assertIn("pairing", self.backend.anims, "the spinner turns while it looks")
         looking = self.box(self.item("pairLooking"))
         rows = [self.box(it) for it in self.item("pairRows").childItems() if it.objectName() == "pairRow"]
         self.assertEqual(round(looking[3] - looking[1]), round(rows[0][3] - rows[0][1]),
                          "the looking row is as tall as a pad's")
-        moved = (looking[0], looking[1] - 2, looking[2], self.box(self.item("pairDone"))[3] + 32)
         for mode in ("light", "dark"):
             self.look(mode)
-            self.matches(f"G-Pairing-{mode}", f"design-pairing-{mode}", skip=(moved,))
+            self.matches(f"G-Pairing-{mode}", f"design-pairing-{mode}")
         self.look("light")
         self.tap("b")
         self.assertEqual((la.screen, la.section(), la.pane), ("settings", "controllers", True))
@@ -212,7 +197,6 @@ class Screens(Driver, unittest.TestCase):
         self.to_section("sound")
         self.both("settings-sound")
         self.tap("a")
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["←→", "Volume"]])
         self.tap("right")
         self.assertTrue(self.pump(lambda: la.sys["sound"]["volume"] == 85))
         self.both("settings-sound-in")
@@ -232,11 +216,9 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-controllers")
         self.tap("a")
         self.tap("down", 2)
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]], "Test and Forget")
         self.both("settings-controllers-in", lambda m: (self.on_screen("setPane"), self.readable("setPane")))
         self.tap("b")
         self.to_section("storage")
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"]], "nothing to choose")
         self.both("settings-storage", lambda m: self.on_screen("setPane"))
         self.tap("a")
         self.assertFalse(la.pane)
@@ -280,7 +262,6 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(has_enlarged_row("picker"))
         v = self.backend.views["picker"]
         self.assertEqual((len(v["rows"]), v["more"]), (7, f"1–7 of {len(la.output()['modes'])}"))
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Select"]])
         self.assert_item_absent("hints")
         self.both("settings-display-picker", lambda m: (self.inside("picker"), self.readable("picker")))
         self.tap("down", 9)
@@ -338,7 +319,6 @@ class Screens(Driver, unittest.TestCase):
         self.tap("down")
         self.tap("a")
         self.assertEqual(la.screen, "order")
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"]])
         self.assertFalse(self.item("orderDone").isVisible(), "no Done until every pad has pressed (milestone 018)")
         self.both("order", lambda m: (self.on_screen("orderPage"), self.readable("orderPage"),
                                       self.fits_under_the_bar("orderPage")))
@@ -349,7 +329,6 @@ class Screens(Driver, unittest.TestCase):
         self.assertFalse(self.item("orderDone").isVisible())
         self.input({"event": "press", "action": "confirm", "slot": 0, "key": PRO.lower(), "repeat": False})
         self.assertTrue(self.item("orderDone").isVisible(), "every pad has pressed: Done")
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"], ["A", "Done"]])
         self.both("order-done", lambda m: self.readable("orderPage"))
         self.tap("b")
         self.assertEqual((la.screen, la.pane_key), ("settings", ("order",)))
@@ -376,7 +355,6 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
         self.assert_item_absent("dialogHints")
-        self.assertEqual(self.backend.views["hints"], [["B", "Cancel"], ["A", "Select"]])
         self.assertEqual(self.backend.views["dialog"]["focus"], "no")
         self.both("dialog-forget", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928),
                                               self.left_of("dialogYes", "dialogNo")))
@@ -627,7 +605,6 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.backend.look_ == "launching", timeout=4))
         self.assertEqual(self.item("launchTitle").property("text"), "Starting Breakout...")
         self.assertTrue(self.item("launchCover").isVisible())
-        self.assertEqual(self.backend.views["hints"], [["B", "Cancel"]])
         def check_launch(mode):
             backdrop = self.item("gameBackdrop")
             self.assertTrue(backdrop.isVisible())
@@ -671,10 +648,11 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(self.backend.views["theme"]["light"])
         self.assertTrue(room.property("source").toString().endswith("/menu/dawn.jpg"))
         self.tap("b", 3)
-        self.assertFalse(room.isVisible())
-        self.tap("right", len(la.row_items()) - 1)
-        self.assertTrue(room.isVisible())
-        self.assertTrue(room.property("source").toString().endswith("/home/dawn.jpg"))
+        self.assertEqual(la.screen, "home")
+        for action in ("right", "down"):
+            self.tap(action)
+            self.assertTrue(room.isVisible())
+            self.assertTrue(room.property("source").toString().endswith("/menu/dawn.jpg"))
 
     def test_screen_off_after(self):
         la = self.ready()
@@ -709,7 +687,6 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-pad-menu", lambda m: (self.inside("picker"), self.readable("picker")))
         self.tap("a")
         self.assertEqual(la.screen, "padtest")
-        self.assertEqual(self.backend.views["hints"], [], "its own hint: Hold B to leave (milestone 018)")
         self.assertFalse(self.item("testHold").isVisible())
         self.both("padtest", lambda m: (self.on_screen("testPage"), self.readable("testPage"),
                                         self.fits_under_the_bar("testPage")))

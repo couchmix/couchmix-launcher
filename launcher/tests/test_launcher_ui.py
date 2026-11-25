@@ -379,12 +379,10 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "paused" and self.logged("painted")
                                   and self.logged("painted")[-1]["state"] == "paused"))
         self.assertEqual((self.backend.look_, la.screen), ("content", "home"))
-        tile = self.backend.row_.rows[0]
+        tile = self.shelf_cards()[0]
         self.assertEqual((tile["name"], tile["badge"]), ("Hello GL", "Suspended"))
-        self.assertEqual(self.backend.views["home"], {
-            "focus": 0, "bar": "", "ring": True, "backdrop": "hello-gl.jpg",
-        })
-        self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Resume"]])
+        self.assertEqual(self.backend.views["home"]["focus"], 0)
+        self.assertTrue(self.backend.views["home"]["ring"])
         self.shot("home-suspended")
         self.tap("right")
         self.assertEqual(self.backend.views["home"]["focus"], 1)
@@ -398,7 +396,7 @@ class Headless(Driver, unittest.TestCase):
         self.shot("options-suspended")
         self.tap("a")  # Close game
         self.assertTrue(self.pump(lambda: la.state == "idle" and la.look() == "content", timeout=8))
-        self.assertEqual(self.backend.row_.rows[la.row_index()]["badge"], "")
+        self.assertEqual(self.shelf_cards()[la.row_index()]["badge"], "")
         self.assertEqual(self.logged("hidden_frame"), [])
 
     def test_a_restart_from_elsewhere_draws_nothing(self):
@@ -601,29 +599,25 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(gate.held, set())
 
     def test_home_and_resume_rebuild_nothing(self):
-        """Home and Resume over a game that isn't first on home: its tile
-        moves to the front once, and the row is never rebuilt. Nothing is
-        handed to QML while the game is in front, even with "running" in
-        before the clear frame. Rebuilt there and again at Home, the grid
-        kept the UI thread from the menu for 100 ms on the Pi."""
+        """A paused game leads Continue Playing. Library moves its existing
+        tile once, and a running game receives no QML updates."""
         la = self.ready()
         b = self.backend
         game = la.games[-1]["id"]
-        self.assertNotEqual(b.row_.rows[0]["key"], f"game:{game}")
+        self.assertNotEqual(self.shelf_cards()[0]["key"], f"game:{game}")
         self.fake.args.play_seconds = 30
         self.fake_call({"cmd": "launch", "game": game})
         self.assertTrue(self.pump(lambda: la.state == "running" and b.frozen_))
         resets, moves, handed = [], [], []
-        for model in (b.row_, b.all_):
-            model.modelReset.connect(lambda: resets.append(la.state))
-        b.row_.rowsMoved.connect(lambda *a: moves.append(la.state))
+        b.all_.modelReset.connect(lambda: resets.append(la.state))
+        b.all_.rowsMoved.connect(lambda *a: moves.append(la.state))
         for name in b.VIEWS:
             getattr(b, name + "Changed").connect(lambda n=name: handed.append((n, la.state)))
         moved = []
         for _ in range(2):
             self.fake_call({"cmd": "home"})
             self.assertTrue(self.pump(lambda: la.state == "paused" and b.look_ == "content" and not b.frozen_))
-            self.assertEqual((b.row_.rows[0]["key"], b.row_.rows[0]["badge"]), (f"game:{game}", "Suspended"))
+            self.assertEqual((self.shelf_cards()[0]["key"], self.shelf_cards()[0]["badge"]), (f"game:{game}", "Suspended"))
             moved.append(len(moves))
             # Resume, and the supervisor's "running" in before a frame is drawn.
             send = la.sup.send
@@ -646,12 +640,8 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(resets, [])
 
     def test_home_over_a_game_off_the_row_rebuilds_nothing(self):
-        """Home over a game that isn't on home's row (past its twelve, as a
-        dev cart is in a big library): its tile comes in at the front and
-        the twelfth goes, one insert and one remove, and every other tile
-        stays. A rebuilt row recreated every tile and its cover: 40-65 ms
-        of the first Home after each start on the Pi. Closing the game
-        puts the row back the same way."""
+        """Suspending an off-shelf cart brings it to the front of Continue
+        Playing, reusing the visible delegates. Closing restores the shelf."""
         carts = os.path.join(self.tmp, "carts")
         os.makedirs(carts)
         for i in range(6):
@@ -665,25 +655,18 @@ class Headless(Driver, unittest.TestCase):
         self.fake.args.play_seconds = 30
         self.fake_call({"cmd": "launch", "cart": off[1]})
         self.assertTrue(self.pump(lambda: la.state == "running" and b.frozen_))
-        changes = []
-        b.row_.modelReset.connect(lambda: changes.append("reset"))
-        b.row_.rowsInserted.connect(lambda *a: changes.append("insert"))
-        b.row_.rowsRemoved.connect(lambda *a: changes.append("remove"))
         before = self.continue_playing_tiles()
         self.fake_call({"cmd": "home"})
         self.assertTrue(self.pump(lambda: la.state == "paused" and b.look_ == "content" and not b.frozen_))
-        self.assertEqual(sorted(changes), ["insert", "remove"])
-        self.assertEqual([r["key"] for r in b.row_.rows], [":".join(k) for k, _ in la.row_items()])
-        self.assertEqual((b.row_.rows[0]["key"], b.row_.rows[0]["badge"]), (":".join(off), "Suspended"))
+        self.assertEqual([r["key"] for r in self.shelf_cards()], [":".join(k) for k, _ in la.row_items()[:6]])
+        self.assertEqual((self.shelf_cards()[0]["key"], self.shelf_cards()[0]["badge"]), (":".join(off), "Suspended"))
         after = self.continue_playing_tiles()
-        self.assertEqual(after[0].property("name"), b.row_.rows[0]["name"])
+        self.assertEqual(after[0].property("name"), self.shelf_cards()[0]["name"])
         self.assertEqual(before, after, "the visible shelf slots keep their delegates")
         self.shot("home-suspended-off-the-row")
-        changes.clear()
         self.fake_call({"cmd": "force_quit"})
         self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
-        self.assertEqual(sorted(changes), ["insert", "remove"])
-        self.assertEqual([r["key"] for r in b.row_.rows], [":".join(k) for k in on_row])
+        self.assertEqual([r["key"] for r in self.shelf_cards()], [":".join(k) for k in on_row[:6]])
 
     def test_toasts_come_and_go(self):
         self.ready()
@@ -694,9 +677,10 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "", timeout=6))
 
     def test_nav_pills_keep_their_gap_when_focus_reverses_mid_slide(self):
-        self.ready()
+        la = self.ready()
         self.tap("up")
-        self.tap("right")
+        self.tap("right", 3)
+        self.assertEqual(la.bar, "avatar")
         self.draw()
         clock, library, avatar, gear = [self.item(name) for name in ("clock", "library", "avatar", "gear")]
         heading, divider, first = (self.box(self.item(name)) for name in ("pageHeading", "headerDivider", "library"))
@@ -1013,14 +997,14 @@ class Headless(Driver, unittest.TestCase):
         self.tap("b")
         self.assertFalse(self.item("powerMenu").isVisible())
 
-    def test_a_playstation_pads_buttons_in_the_hints(self):
+    def test_bluetooth_prompt_on_home_with_a_playstation_pad(self):
         la = self.ready()
         self.input({"event": "pads", "pads": [dict(self.PAD, layout="playstation")]})
         self.tap("right")
-        self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["×", "Start"]])
         self.shot("home-playstation")
         self.backend.wrap(la.on_bt)({"event": "prompt", "id": 4, "request": "authorize_service",
                                      "address": "1C:A0:B8:00:00:01", "name": "Wireless Controller"})
+        self.assertEqual(self.backend.views["dialog"]["kind"], "prompt")
         self.shot("prompt-playstation")
         self.backend.wrap(la.on_bt)({"event": "prompt_closed", "id": 4})
 
@@ -1059,7 +1043,7 @@ class Headless(Driver, unittest.TestCase):
     def test_long_text_fits_at_1080p(self):
         """Names, addresses and notes as long as the sockets allow, four
         players, and more paired pads than the screen has rows: nothing runs
-        off the screen or under the button hints."""
+        off the screen."""
         la = self.ready()
         long = "Super Ultra Mega Extreme Championship Edition Wireless Controller XL"
 
@@ -1153,12 +1137,12 @@ class Headless(Driver, unittest.TestCase):
         self.sup_msg({"event": "download", "id": "nope", "state": "installed"})
         self.assertTrue(self.pump(lambda: self.backend.views.get("toast") == "The game is ready to play."))
         self.assertEqual([e["where"] for e in self.logged("error")], ["handler"])
-        la.hints = lambda: 1 / 0
+        la.all_tiles = lambda: 1 / 0
         self.tap("right")
         self.assertEqual(self.backend.views["home"]["focus"], 1)
         self.tap("right")
         self.assertEqual(self.backend.views["home"]["focus"], 2)
-        self.assertEqual([e["where"] for e in self.logged("error")], ["handler", "hints"])
+        self.assertEqual([e["where"] for e in self.logged("error")], ["handler", "all_tiles"])
 
     def test_the_power_button_is_watched_from_the_first_frame(self):
         """Its scan, systemd-inhibit and python3-evdev's import (which pulls
@@ -1448,15 +1432,9 @@ class Headless(Driver, unittest.TestCase):
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Design(Driver, unittest.TestCase):
-    """Home, a suspended game and its Options menu against the mockups'
-    screenshots (docs/design/shots), in light and dark: the launcher
-    against the fake's design seed, the mockups' own library (their ids,
-    so their covers), on a Nintendo pad as the mockups draw its +. What's
-    left is the clock, which says the time, and the edges of shapes and
-    letters, drawn by Qt here and by Chrome there."""
+    """Compare the shelf UI with its Qt references in Midday and Late night."""
 
     MOCKS = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots")
-    CLOCK = ((1460, 34, 1634, 98),)
     MOST = 0.01  # of pixels that may differ by more than 40 in a channel
 
     def setUp(self):
@@ -1467,10 +1445,10 @@ class Design(Driver, unittest.TestCase):
         self.assertEqual(self.qml_warnings(), [])
 
     def matches(self, mock, name):
-        img = self.draw_still()
+        img = self.reference_frame()
         if self.shots:
             img.save(os.path.join(self.shots, name + ".png"))
-        share = self.differs(img, os.path.join(self.MOCKS, mock + ".png"), skip=self.CLOCK)
+        share = self.differs(img, os.path.join(self.MOCKS, mock + ".png"))
         self.assertLess(share, self.MOST, f"{name}: {share:.2%} of it differs from {mock}")
 
     def test_home_suspended_and_options_in_both_modes(self):

@@ -15,11 +15,11 @@ LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LAUNCHER not in sys.path:
     sys.path.insert(0, LAUNCHER)
 
+from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from couchmix_launcher import backend as launcher_backend  # noqa: E402
 from couchmix_launcher import catalog_ui  # noqa: E402
 from couchmix_launcher import itch_ui  # noqa: E402
 from couchmix_launcher import wave34_ui  # noqa: E402
-from couchmix_launcher.console import Console  # noqa: E402
 
 
 class FakeSock:
@@ -82,7 +82,7 @@ class ConsoleWave34Tests(unittest.TestCase):
         sup, inp, bt = FakeSock(), FakeSock(), FakeSock()
         clock = FakeClock()
         logs = []
-        c = Console(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock)
+        c = LauncherMenus(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock)
         c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
         c.on_sup({"reply_to": "library", "ok": True, "games": list(games or [])})
         c.on_sup({"reply_to": "profiles", "ok": True, "active": "default",
@@ -96,19 +96,9 @@ class ConsoleWave34Tests(unittest.TestCase):
             self.assertTrue(hasattr(launcher_backend.Backend, name))
             self.assertTrue(hasattr(launcher_backend.Backend, name + "Changed"))
 
-    def test_all_games_extra_action_shortcuts_preserve_wave12_actions(self):
+    def test_catalog_and_gog_navigation_from_library(self):
         c, sup, _ = self.make_console()
         c.open_all()
-        av = c.all_view()
-        self.assertEqual([a["label"] for a in av["actions"]],
-                         ["Discover Catalogs", "Drop from Phone / PC", "Browse itch.io"])
-        self.assertEqual([a["label"] for a in av["extra_actions"]],
-                         [])
-        all_glyphs = [a["glyph"] for a in av["actions"] + av["extra_actions"]]
-        for bogus in ("LT", "L2", "ZL"):
-            self.assertNotIn(bogus, all_glyphs)
-        self.assertIn(av["actions"][0]["glyph"], ("View", "Create", "−", "Select"))
-
         # Bogus LT does nothing on AllGames
         c.press("lt", "pad")
         self.assertEqual(c.screen, "all")

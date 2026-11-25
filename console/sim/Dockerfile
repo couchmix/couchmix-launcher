@@ -37,8 +37,7 @@ COPY runner/shim.c runner/shim_pulse.c runner/shim_pulse.h runner/Makefile /buil
 RUN make -C /build/shim couchmix-shim.so \
     && install -D -m 644 /build/shim/couchmix-shim.so /usr/local/lib/couchmix/couchmix-shim.so
 COPY runner/runtimes/ /build/runtimes/
-RUN make -C /build/runtimes REQUIRE_FULL=1 all install \
-    && install -d -m 755 /usr/lib/couchmix/runtimes/cores /usr/lib/couchmix/runtimes/bin
+RUN make -C /build/runtimes REQUIRE_FULL=1 install
 
 # Build pinned TIC-80 v1.4.1 against system SDL2 (matching console/pi/steps/runner.sh)
 RUN bash -euo pipefail -c '\

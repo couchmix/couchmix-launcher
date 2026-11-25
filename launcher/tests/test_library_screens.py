@@ -3,7 +3,7 @@
 All games against its mockup (docs/design/shots/G-AllGames-*) in light and
 dark, and Game info and Add a game, which have no mockup of their own,
 drawn in both modes and checked for what they show and where: nothing off
-the screen or under the hints, the focus where the console says.
+the screen, the focus where the console says.
 
 Needs PySide6: in the sim, from the repo root,
 
@@ -74,7 +74,7 @@ class Base(Driver):
         s.close()
 
     def on_screen(self, name, size=(1920, 1080)):
-        """What item name draws is on the screen and not under the hints."""
+        """The named item and its children fit on the screen."""
         self.draw()
 
         drawn = self.drawn(self.item(name))
@@ -112,14 +112,11 @@ class Design(Base, unittest.TestCase):
                          [*(lib.display_name(g) for g in la.games), "Add your own games"])
         snow = next(t for t in self.backend.all_.rows if t["key"] == "game:snowline")
         self.assertEqual((snow["brief"], snow["tone"], snow["icon"], snow["progress"]), ("", "sky", "busy", 0.35))
-        self.assertEqual(la.hints(), [])
-        self.view.resize(1280, 720)
         for mode in MODES:
             self.look(mode)
-            frame = self.draw_still()
-            if mode == "light":
-                reference = os.path.join(os.path.dirname(CONSOLE), "docs/design/menu-prototype/shots/library.png")
-                self.assertLess(self.differs(frame, reference), 0.05)
+            frame = self.reference_frame()
+            reference = os.path.join(os.path.dirname(CONSOLE), "docs", "design", "shots", f"G-AllGames-{mode}.png")
+            self.assertLess(self.differs(frame, reference), 0.01, mode)
             self.assertTrue(self.item("mainPaneGlass").isVisible())
             self.assert_item_absent("hints")
             self.shot(f"design-all-{mode}")
@@ -266,7 +263,7 @@ class GameInfo(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "save" in (la.page_rec or {})))  # the full record
         return gid
 
-    def test_icon_cover_and_action_ink_share_a_left_edge(self):
+    def test_header_cover_and_actions_share_a_left_edge(self):
         self.start(seed="design")
         self.open("Mansion")
         self.look("light")
@@ -279,7 +276,8 @@ class GameInfo(Base, unittest.TestCase):
                 self.assertEqual(cover_left, frame.width() // 16)
                 buttons = self.under("buttons", "pageButton")
                 self.assertEqual(len(buttons), 2)
-                for item in [self.item("library"), *buttons]:
+                self.assertEqual(round(self.box(self.item("homeTab"))[0]), cover_left)
+                for item in buttons:
                     _, top, _, bottom = self.box(item)
                     # Scan nearby columns for the first visible stroke, including
                     # the side bearing of the glyph and the live focus transform.
@@ -315,7 +313,7 @@ class GameInfo(Base, unittest.TestCase):
     def test_every_state_in_both_modes(self):
         """Installed, asking for the network, downloading, failed, can't be
         played, not installed with a save, and a name too long to fit:
-        only the facts there are, every button, nothing under the hints."""
+        only the available facts and every button in view."""
         la = self.start()
         for name in ("Probe", "Blocks Party", "starfield", "missing", "Neon Drift", "Lantern Keep",
                      "The Extraordinarily"):
@@ -439,7 +437,7 @@ class AddGame(Base, unittest.TestCase):
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class At720p(Base, unittest.TestCase):
     """A TV in 720p: the same screens, scaled, still on the screen and
-    clear of the hints."""
+    fully on screen."""
 
     def test_the_three_screens(self):
         la = self.start()

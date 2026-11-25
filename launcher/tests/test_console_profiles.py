@@ -84,7 +84,6 @@ class OneProfile(ProfileBase):
         c = self.join()
         self.assertEqual((c.screen, c.whos, c.dialog_view()), ("home", None, {}))
         self.assertTrue(os.path.exists(self.boot), "this boot has been looked at")
-        self.assertEqual(c.hints(), [("≡", "Options"), ("A", "Start")])
 
     def test_nothing_asks_after_the_screen_was_off(self):
         c = self.join()
@@ -97,13 +96,11 @@ class OneProfile(ProfileBase):
     def test_the_avatar_opens_the_menu(self):
         c = self.join()
         self.press("up", "right")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
         v = c.pmenu_view()
         self.assertEqual([(r["kind"], r["label"], r["check"]) for r in v["rows"]],
                          [("profile", "Player 1", True), ("add", "Add profile", False)])
         self.assertEqual(v["focus"], 0)
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm", "confirm")  # Select the player already active
         self.assertEqual((c.pmenu, c.screen, self.sup.last("set_profile")), (None, "home", None))
         self.press("up", "right", "confirm", "back")
@@ -117,7 +114,6 @@ class OneProfile(ProfileBase):
         self.assertIs(c.has_profiles, False)
         self.assertEqual(c.toasts_said, [], "not news")
         self.press("up", "right")
-        self.assertEqual(c.hints(), [("B", "Back")])
         self.press("confirm")
         self.assertEqual((c.pmenu, c.header_view()), (None, {"initial": "C", "tabFocus": "avatar"}))
 
@@ -130,7 +126,6 @@ class WhosPlaying(ProfileBase):
         self.assertEqual((v["title"], v["focus"]), ("Who's playing?", 1))
         self.assertEqual([(p["name"], p["art"], p["active"]) for p in v["profiles"]],
                          [("Player 1", "Fox", False), ("Sam", "Robot", True)])
-        self.assertEqual(c.hints(), [("A", "Select")])
         self.press("back", "up", "down", "start")
         self.assertEqual(c.screen, "whos", "someone has to say")
         self.press("confirm")  # one A carries on
@@ -193,7 +188,7 @@ class WhosPlaying(ProfileBase):
         self.press("confirm")  # Close and switch
         self.assertEqual(self.sup.last("quit")["cmd"], "quit")
         self.assertIsNone(self.sup.last("set_profile"), "not while the game is there")
-        self.assertEqual(c.row_tiles()[0]["badge"], "Closing...")
+        self.assertEqual(c.tile(*c.row_items()[0])["badge"], "Closing...")
         c.on_sup({"event": "state", "state": "idle"})
         self.assertEqual(self.sup.last("set_profile"), {"cmd": "set_profile", "id": "p1"})
         self.switch_to(TWO, "p1")
@@ -206,7 +201,6 @@ class WhosPlaying(ProfileBase):
         c.open_whos("wake")
         self.press("confirm")
         self.assertEqual((c.screen, c.row_items()[c.row_index()][0]), ("home", ("game", "a1")))
-        self.assertEqual(c.hints()[-1], ("A", "Resume"))
 
     def test_the_pairing_screen_first_then_who(self):
         c = self.connect()
@@ -340,7 +334,6 @@ class Form(ProfileBase):
         self.assertEqual(c.pform.kb.text, "Sam", "a capital, then small letters")
         while c.pform.area != "avatar":
             self.press("up", "right")
-        self.assertEqual(c.hints()[-1], ("A", "Select"))
         self.press("start")
         self.assertEqual(self.sup.last("add_profile"), {"cmd": "add_profile", "name": "Sam",
                                                        "avatar": c.pform.avatar})
@@ -367,7 +360,6 @@ class Form(ProfileBase):
         self.assertEqual(f.area, "avatar")
         self.press("up")
         self.assertEqual((f.area, c.pform_view()["row"]), ("field", -1))
-        self.assertEqual(c.hints()[-1], ("A", "Add"))
         self.press("up")
         self.assertEqual((f.area, f.kb.row), ("keys", len(osk.NAMES) - 1), "round to the bottom row")
         self.assertEqual(f.kb.focused().label, "Shift")

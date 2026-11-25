@@ -77,7 +77,6 @@ class Section(TzBase):
                          [("picker", "London", "United Kingdom")])
         self.assertEqual(g[0]["note"], "The console looks up its time zone the first time it's online, or you can "
                                        "choose it here.")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
 
     def test_how_it_came_to_be(self):
         c = self.to_tz()
@@ -117,13 +116,11 @@ class Pickers(TzBase):
         self.assertEqual(self.picker(), ("Time zone", ["Americas"], ["Americas"]), "on the region in use")
         v = c.picker_view()
         self.assertEqual([r["label"] for r in v["rows"]], ["Americas", "Asia", "Europe"])
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
         v = c.picker_view()
         self.assertEqual((v["title"], v["more"]), ("Americas", f"4–{3 + PICKER_SHOWN} of 10"))
         self.assertEqual(self.picker()[1:], (["Los Angeles"], ["Los Angeles"]), "on the zone in use, ticked")
         self.assertEqual(next(r["detail"] for r in v["rows"] if r["focused"]), "United States")
-        self.assertEqual(c.hints(), timezone.TZ_HINTS)
         self.press("down", "down")
         self.assertEqual(self.picker()[1], ["New York"])
         self.press("confirm")

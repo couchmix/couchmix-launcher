@@ -94,6 +94,8 @@ from runner import network_policy
 
 GAME_STATES = ("downloading", "installed", "needs_data", "failed", "not_installed", "unplayable")
 CATALOG_KINDS = ("portmaster", "homebrew_hub", "tic80_surf")
+# Leave room for the JSON reply envelope inside the launcher's 1 MiB frame.
+CATALOG_PAGE_BYTES = 512 * 1024
 NON_URL_SOURCE_KINDS = frozenset((
     "itch", "homebrew_hub", "tic80_surf", "portmaster", "lan_drop",
     "gog",
@@ -105,6 +107,30 @@ KILL_GRACE = 3.0
 PROFILE_MAX = 8
 PROFILE_AVATARS = 32  # stable catalogue indices shared with the launcher
 PROFILE_NAME_MAX = 16
+
+
+def game_tags(*records):
+    """Bound the publisher-supplied genres and tags sent in library listings."""
+    tags = []
+    for metadata in records:
+        if not isinstance(metadata, dict):
+            continue
+        for field in ("tags", "genres"):
+            values = metadata.get(field)
+            if not isinstance(values, list):
+                continue
+            for value in values:
+                name = value.get("name") if isinstance(value, dict) else value
+                if not isinstance(name, str):
+                    continue
+                tag = urls.display_text(name.casefold(), 32)
+                if tag and tag not in tags:
+                    tags.append(tag)
+                    if len(tags) == 12:
+                        return tags
+    return tags
+
+
 def save_files(path):
     """(files, bytes, newest mtime) under a save directory; (0, 0, None)
     for none."""
@@ -494,6 +520,7 @@ class Library:
             "tic80_surf": self.tic80_surf_client,
             "portmaster": self.portmaster_client,
         }
+        self._catalog_pages = collections.OrderedDict()
         self.ra_accounts = retroachievements.RetroAchievementsAccountStore(self.accounts_root)
         self.ra_client = retroachievements.RetroAchievementsClient(
             base_url=None,
@@ -754,7 +781,10 @@ class Library:
         gid = rec["id"]
         save = self.save_status(gid)
         played = self.played_by(rec)
+        source = rec.get("source") or {"kind": "url"}
+        manifest = (rec.get("validation") or {}).get("manifest")
         out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
+               "players": rec.get("players"), "tags": game_tags(source, manifest),
                "has_save": save["state"] == "saved", "last_saved": save["last_saved"],
                "last_played": played.get("last_played"), "playtime_s": self.playtime(gid),
                "play_count": played.get("play_count") or 0, "added": rec["added"],
@@ -767,7 +797,7 @@ class Library:
                "online_only": bool(rec.get("online_only")),
                "no_local_saves": bool(rec.get("no_local_saves")),
                "stream_preset": rec.get("stream_preset"),
-               "source": rec.get("source") or {"kind": "url"},
+               "source": source,
                "cover_file": rec.get("cover_file"),
                "update_available": rec.get("update_available"),
                "byod_missing": list(rec.get("byod_missing") or []),
@@ -1722,6 +1752,7 @@ class Library:
             "godot_extract": bool(chosen.get("godot_extract")),
             "updated_at": chosen.get("updated_at"),
             "md5_hash": chosen.get("md5_hash"),
+            "tags": game_tags(game),
         }
         if version:
             source["version"] = version
@@ -2066,6 +2097,59 @@ class Library:
         if meta.get("byod_instructions") is not None:
             rec["byod_instructions"] = str(meta["byod_instructions"] or "")
 
+    def _catalog_listing(self, catalog, client, category, force):
+        raw_games = client.list_games(force=force, category=category)
+        with self.sup.lock:
+            # Earlier installs kept the source ID but discarded its catalog tags.
+            restored = False
+            for game in raw_games:
+                rec = self.games.get(game.get("id"))
+                source = rec.get("source") if rec else None
+                if isinstance(source, dict) and source.get("kind") == catalog and "tags" not in source:
+                    rec["source"] = {**source, "tags": game_tags(game)}
+                    self.write(rec)
+                    restored = True
+            if restored:
+                self.changed()
+            snap = {gid: dict(r) for gid, r in self.games.items()}
+        return [self._annotate_catalog_game(g, snap) for g in raw_games]
+
+    def _catalog_page(self, catalog, msg, games=None):
+        cursor = msg["cursor"]
+        token = msg.get("snapshot")
+        if games is not None:
+            pages = [[]]
+            size = 0
+            for game in games:
+                # json.dumps uses ASCII escapes, just like Supervisor.reply.
+                entry_bytes = len(json.dumps(game)) + 2
+                if entry_bytes > CATALOG_PAGE_BYTES:
+                    return {"ok": False, "catalog": catalog, "error": "catalog_entry_too_large"}
+                if size + entry_bytes > CATALOG_PAGE_BYTES:
+                    pages.append([])
+                    size = 0
+                pages[-1].append(game)
+                size += entry_bytes
+            token = secrets.token_hex(12)
+            if len(pages) > 1:
+                with self.sup.lock:
+                    # Each client reads the same ordered records through a refresh.
+                    # Bound abandoned reads even when the client disconnects.
+                    self._catalog_pages[token] = (catalog, pages)
+                    if len(self._catalog_pages) > 8:
+                        self._catalog_pages.popitem(last=False)
+        else:
+            with self.sup.lock:
+                saved = self._catalog_pages.get(token) if isinstance(token, str) else None
+                if saved is None or saved[0] != catalog or cursor >= len(saved[1]):
+                    return {"ok": False, "catalog": catalog, "error": "bad_cursor"}
+                pages = saved[1]
+                self._catalog_pages.move_to_end(token)
+                if cursor == len(pages) - 1:
+                    del self._catalog_pages[token]
+        return {"ok": True, "catalog": catalog, "games": pages[cursor], "snapshot": token,
+                "cursor": cursor, "next_cursor": cursor + 1 if cursor + 1 < len(pages) else None}
+
     def cmd_catalog_list(self, msg, reply=None):
         catalog, client = self._catalog_client(msg.get("catalog"))
         if client is None:
@@ -2075,14 +2159,20 @@ class Library:
 
         def work():
             try:
-                raw_games = client.list_games(force=force, category=category)
-                with self.sup.lock:
-                    snap = {gid: dict(r) for gid, r in self.games.items()}
-                games_out = [self._annotate_catalog_game(g, snap) for g in raw_games]
-                res = {"ok": True, "catalog": catalog, "games": games_out}
+                cursor = msg.get("cursor", 0)
+                if type(cursor) is not int or cursor < 0:
+                    res = {"ok": False, "catalog": catalog, "error": "bad_cursor"}
+                elif cursor:
+                    res = self._catalog_page(catalog, msg)
+                else:
+                    games = self._catalog_listing(catalog, client, category, force)
+                    if "cursor" in msg:
+                        res = self._catalog_page(catalog, msg, games)
+                    else:
+                        res = {"ok": True, "catalog": catalog, "games": games}
             except Exception as e:  # noqa: BLE001
                 self.sup.events.write("catalog_cmd_failed", cmd="catalog_list", catalog=catalog, error=str(e))
-                res = {"ok": False, "error": "internal_error", "detail": str(e)}
+                res = {"ok": False, "catalog": catalog, "error": "internal_error", "detail": str(e)}
             if reply:
                 reply(res)
             return res
@@ -2200,6 +2290,7 @@ class Library:
                         "updated_at": game.get("updated_at"),
                     }
 
+                source["tags"] = game_tags(game)
                 job = {
                     "identity_url": ident,
                     "download_url": dl_url,

@@ -218,7 +218,7 @@ class TimeZone(Driver, unittest.TestCase):
     def to_section(self):
         la = self.la
         self.tap("up")
-        self.tap("right", 2)
+        self.tap("right", 4)
         self.tap("a")
         self.assertEqual(la.screen, "settings")
         self.tap("down", [s for s, _ in console.SECTIONS].index("timezone"))
@@ -257,7 +257,6 @@ class TimeZone(Driver, unittest.TestCase):
         p = self.backend.views["picker"]
         self.assertEqual(p["title"], "Asia")
         self.assertRegex(p["more"], r"^1–7 of \d+$")
-        self.assertEqual(self.backend.views["hints"][1][1], "Letters")
         for _ in range(40):
             if (self.focused() or "").startswith("T"):
                 break

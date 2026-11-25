@@ -153,7 +153,7 @@ from . import osk
 from .navigation import LauncherMenus
 from .console import GAME_FRONT, SCREENS, default_socket, runtime_dir
 from .power import PowerButton
-from .sockets import LineSocket
+from .sockets import LineSocket, SUPERVISOR_LINE_MAX
 
 LAUNCH_FALLBACK_MS = 150  # send launch even if the clearing frame never comes
 # A clear frame that hasn't come this long after the game went in front:
@@ -183,14 +183,9 @@ GAME_APP_ID = "couchmix-game"
 
 
 class Tiles(QAbstractListModel):
-    """Home's row or All games' grid, for QML's Repeater. Tiles that come
-    and go are inserted and removed, and the same tiles in another order
-    (the suspended game comes first) are moved, so focus and animations
-    survive, and so do the other tiles: a reset recreates every tile and
-    its cover, about 25 ms in the sim and 40-100 ms on the Pi. The order
-    changes on every Home and Resume, and the set too when the suspended
-    game wasn't on home's row (past its twelve). Reset only from empty, or
-    when most of it changes."""
+    """Library grid model. Insert, remove and move individual tiles so the
+    grid keeps its delegates and cover images across filter, sort and
+    play-state changes. Reset the model when most of the library changes."""
 
     ROLES = ("kind", "name", "badge", "brief", "tone", "icon", "progress", "cover")
 
@@ -305,7 +300,6 @@ class Backend(QObject):
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
     launchChanged, launch = view_property("launch", "QVariantMap")
-    hintsChanged, hints = view_property("hints", "QVariantList")
     toastChanged, toast = view_property("toast", str)
     toastQuietChanged, toastQuiet = view_property("toastQuiet", bool)
     settingsChanged, settings = view_property("settings", "QVariantMap")
@@ -346,7 +340,6 @@ class Backend(QObject):
         "picker": LauncherMenus.picker_view,
         "dialog": LauncherMenus.dialog_view,
         "launch": LauncherMenus.launch_view,
-        "hints": lambda c: [list(h) for h in c.hints()],
         # Before toast: Toast.qml reads it when the text changes.
         "toastQuiet": lambda c: c.toast in c.quiet,
         "toast": lambda c: c.toast or "",
@@ -374,7 +367,6 @@ class Backend(QObject):
         self.pending_paint = None  # the state whose first frame to log as painted
         self.anims = {}
         self.errors_logged = set()
-        self.row_ = Tiles(self)  # home's row
         self.all_ = Tiles(self)  # All games
         self.launch_armed = None
         self.launch_timer = QTimer(self)
@@ -412,7 +404,7 @@ class Backend(QObject):
         self.toast_gap = False
         self.toast_timed = None  # the toast the timer runs for
         self.sup = LineSocket(args.socket, self.wrap(self.on_sup), self.wrap(self.on_sup_up),
-                              self.wrap(lambda: self.console.on_sup_down()), parent=self)
+                              self.wrap(lambda: self.console.on_sup_down()), parent=self, line_max=SUPERVISOR_LINE_MAX)
         self.inp = LineSocket(args.input_socket, self.wrap(lambda m: self.console.on_input(m)),
                               self.wrap(lambda: self.console.on_input_up()),
                               self.wrap(lambda: self.console.on_input_down()), parent=self)
@@ -627,17 +619,13 @@ class Backend(QObject):
         """Each view on its own: one that raises keeps its last value, and
         the rest still update."""
         c = self.console
-        for name, model, fn in (("row", self.row_, c.row_tiles), ("all", self.all_, c.all_tiles)):
-            try:
-                model.set_rows(fn())
-            except Exception as e:  # noqa: BLE001
-                self.error(name + "_tiles", e)
+        try:
+            self.all_.set_rows(c.all_tiles())
+        except Exception as e:  # noqa: BLE001
+            self.error("all_tiles", e)
         for name, fn in self.VIEWS.items():
             try:
                 v = fn(c)
-                if name == "home":
-                    rows = self.row_.rows
-                    v["backdrop"] = rows[v["focus"]]["cover"].get("backdrop", "") if rows else ""
             except Exception as e:  # noqa: BLE001
                 self.error(name, e)
                 continue
@@ -648,7 +636,6 @@ class Backend(QObject):
     # ── properties and slots for QML ──
     look = Property(str, lambda self: self.look_, notify=lookChanged)
     frozen = Property(bool, lambda self: self.frozen_, notify=frozenChanged)
-    rowTiles = Property(QObject, lambda self: self.row_, constant=True)
     allTiles = Property(QObject, lambda self: self.all_, constant=True)
 
     def _kb_layout(self):

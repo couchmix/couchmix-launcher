@@ -212,10 +212,10 @@ class Steps(unittest.TestCase):
         self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", runner)
         custom = read("image", "customize.sh")
         self.assertIn("RUNTIME=couchmix-1", custom, "recorded in /etc/couchmix-release")
-        self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", custom)
+        self.assertIn("bin/tic80", custom)
         self.assertIn("libWPEWebKit-2", custom)
         check_src = read("image", "check", "check_rootfs.py")
-        self.assertIn("/usr/lib/couchmix/runtimes/bin/tic80", check_src)
+        self.assertIn("bin/tic80", check_src)
         self.assertIn("libWPEWebKit-2", check_src)
         sim_df = read("console", "sim", "Dockerfile")
         self.assertIn("REQUIRE_FULL=1", sim_df)
@@ -224,6 +224,27 @@ class Steps(unittest.TestCase):
         packages = read("console", "pi", "steps", "packages.sh")
         for pkg in ("bubblewrap", "python3-seccomp", "libsdl2-2.0-0", "libsdl3-0", "cmake", "g++"):
             self.assertIn(pkg, packages)
+
+    def test_adapter_inventory_and_cached_install_upgrade(self):
+        src = os.path.join(REPO, "console/runner/runtimes")
+        adapters = read(src, "adapters.list").splitlines()
+        with mock.patch.object(sys, "path", [os.path.join(REPO, "console"), *sys.path]):
+            from runner.manifest import RUNTIME_ADAPTERS
+        self.assertCountEqual(adapters, {rt["binary"] for rt in RUNTIME_ADAPTERS.values()})
+
+        with tempfile.TemporaryDirectory() as dst:
+            for binary in adapters + ["couchmix-chiaki", "couchmix-cloud", "other-engine"]:
+                path = os.path.join(dst, binary)
+                open(path, "wb").close()
+                os.chmod(path, 0o755)
+            subprocess.run(["bash", "-euc", """
+                . "$1/runner.sh"
+                live() { return 1; }
+                runner_adapters_stamp "$2" > "$3/stamp"
+                runner_install_adapters "$2" "$3" "$3/stamp"
+                runner_install_adapters "$2" "$3" "$3/stamp"
+            """, "bash", STEPS, src, dst], check=True, capture_output=True)
+            self.assertCountEqual(os.listdir(dst), adapters + ["other-engine", "stamp"])
 
 
 class Layout(unittest.TestCase):
@@ -359,7 +380,6 @@ class Pins(unittest.TestCase):
         self.assertTrue(pi_url.startswith("https://downloads.raspberrypi.com/raspios_lite_arm64/images/"), pi_url)
         self.assertRegex(pi_url, r"/\d{4}-\d{2}-\d{2}-raspios-trixie-arm64-lite\.img\.xz$")
         self.assertRegex(pi_sha, r"^[0-9a-f]{64}$")
-        self.assertIn("PART_TABLE=mbr\n", pi5)
         self.assertIn("BOOT_MNT=/boot/firmware\n", pi5)
 
         rock5c = read("image", "boards", "rock5c.conf")
@@ -368,10 +388,8 @@ class Pins(unittest.TestCase):
         self.assertTrue(rk_url.startswith("https://dl.armbian.com/rock-5c/"), rk_url)
         self.assertRegex(rk_url, r"_Rock-5c_trixie_vendor_[\d.]+_minimal\.img\.xz$")
         self.assertRegex(rk_sha, r"^[0-9a-f]{64}$")
-        self.assertIn("PART_TABLE=gpt\n", rock5c)
         self.assertIn("BOOT_MNT=/boot\n", rock5c)
         self.assertIn("MIN_FIRST_SECTOR=32768\n", rock5c)
-        self.assertIn("gdisk cloud-guest-utils", rock5c)
 
 
 class ImageMode(unittest.TestCase):
@@ -715,7 +733,6 @@ class MoonlightAndRockchipPackaging(unittest.TestCase):
         self.assertIn("runner_install_tree_atomic() {", runner)
         self.assertIn('mv -f "$dst_dir/$rel.new" "$dst_dir/$rel"', runner)
         self.assertIn('ln -sfn "$target" "$dst_dir/$rel"', runner)
-        self.assertEqual(runner.count('runner_install_tree_atomic "'), 3)
         self.assertNotIn("cp -a", code_lines)
 
         # Phase 2 ROCK 5C hardware decode stack (mpp, librga, ffmpeg-rockchip 7.1)
@@ -889,8 +906,7 @@ class MoonlightAndRockchipPackaging(unittest.TestCase):
     def test_customize_verifies_moonlight_rock5c_libs_cma_and_source_offers(self):
         custom = read("image", "customize.sh")
         for needle in (
-            "/usr/lib/couchmix/runtimes/couchmix-moonlight",
-            "/usr/lib/couchmix/runtimes/bin/moonlight-qt",
+            "bin/moonlight-qt",
             "librockchip_mpp librga libavcodec libavutil libswscale",
             "/usr/lib/couchmix/runtimes/lib/libavcodec",
             "source-offers.tsv",
@@ -903,7 +919,7 @@ class MoonlightAndRockchipPackaging(unittest.TestCase):
 
     def _make_fake_rootfs(self, board, extraargs="cgroup_enable=memory video=HDMI-A-1:1920x1080@60 cma=256M quiet",
                           include_moonlight=True, include_rk_libs=True, include_offers=True,
-                          leaked_build_pkgs=(), missing_pkgs=()):
+                          leaked_build_pkgs=(), missing_pkgs=(), missing_adapters=()):
         tmp = tempfile.mkdtemp(prefix=f"m23-rootfs-{board}-")
         self.addCleanup(shutil.rmtree, tmp)
         root = os.path.join(tmp, "root")
@@ -937,19 +953,15 @@ class MoonlightAndRockchipPackaging(unittest.TestCase):
             f.write("root:x:0:\npolkitd:x:999:\n")
         with open(os.path.join(root, "home/couchmix/couchmix/lib/couchmix-shim.so"), "wb") as f:
             f.write(b"\x7fELF")
-        rt_bins = [
-            "usr/lib/couchmix/runtimes/couchmix-libretro",
-            "usr/lib/couchmix/runtimes/couchmix-tic80",
-            "usr/lib/couchmix/runtimes/couchmix-love",
-            "usr/lib/couchmix/runtimes/couchmix-web",
-            "usr/lib/couchmix/runtimes/bin/tic80",
-        ]
+        adapters = read("console", "runner", "runtimes", "adapters.list").splitlines()
+        binaries = [name for name in adapters if name not in missing_adapters]
+        binaries.append("bin/tic80")
         if include_moonlight:
-            rt_bins += [
-                "usr/lib/couchmix/runtimes/couchmix-moonlight",
-                "usr/lib/couchmix/runtimes/bin/moonlight-qt",
-            ]
-        for rel in rt_bins:
+            binaries.append("bin/moonlight-qt")
+        else:
+            binaries.remove("couchmix-moonlight")
+        for binary in binaries:
+            rel = f"usr/lib/couchmix/runtimes/{binary}"
             p = os.path.join(root, rel)
             with open(p, "wb") as f:
                 f.write(b"\x7fELF")
@@ -1098,8 +1110,12 @@ class MoonlightAndRockchipPackaging(unittest.TestCase):
             extraargs="cgroup_enable=memory video=HDMI-A-1:1920x1080@60 cma=256M cma=512M quiet",
             leaked_build_pkgs=("qmake6", "meson", "qt6-base-dev"),
             missing_pkgs=("qt6-svg-plugins",),
+            missing_adapters=("couchmix-godot", "couchmix-ruffle", "couchmix-portmaster"),
         )
         for fail_key in (
+            "built-in runtime /usr/lib/couchmix/runtimes/couchmix-godot present",
+            "built-in runtime /usr/lib/couchmix/runtimes/couchmix-ruffle present",
+            "built-in runtime /usr/lib/couchmix/runtimes/couchmix-portmaster present",
             "moonlight-qt links private ROCK 5C ffmpeg-rockchip via RPATH",
             "ROCK 5C hardware decode library librockchip_mpp present",
             "source-offer metadata moonlight-qt (GPL-3.0)",

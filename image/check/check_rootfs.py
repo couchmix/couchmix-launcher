@@ -373,13 +373,10 @@ def check_code(img, repo, board):
     r = img.run("ldd", f"{HOME}/couchmix/lib/couchmix-shim.so")
     missing = [l.strip() for l in r.stdout.splitlines() if "not found" in l]
     check("the shim's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
-    for rt_bin in ("/usr/lib/couchmix/runtimes/couchmix-libretro",
-                   "/usr/lib/couchmix/runtimes/couchmix-tic80",
-                   "/usr/lib/couchmix/runtimes/couchmix-love",
-                   "/usr/lib/couchmix/runtimes/couchmix-web",
-                   "/usr/lib/couchmix/runtimes/couchmix-moonlight",
-                   "/usr/lib/couchmix/runtimes/bin/tic80",
-                   "/usr/lib/couchmix/runtimes/bin/moonlight-qt"):
+    with open(os.path.join(repo, "console/runner/runtimes/adapters.list")) as f:
+        adapters = f.read().splitlines()
+    for binary in [*adapters, "bin/tic80", "bin/moonlight-qt"]:
+        rt_bin = f"/usr/lib/couchmix/runtimes/{binary}"
         host_bin = img.p(rt_bin)
         ok_bin = os.path.isfile(host_bin) and os.access(host_bin, os.X_OK)
         check(f"built-in runtime {rt_bin} present", ok_bin)

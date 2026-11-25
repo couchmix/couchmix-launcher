@@ -198,11 +198,21 @@ class Driver:
         finally:
             root.setProperty("focusPulseAmount", amount)
 
+    def reference_frame(self):
+        """Capture a settled reference at a fixed focus scale and clock time."""
+        self.view.rootObject().setProperty("focusPulseAmount", 0.0)
+        self.pump(timeout=0.4)
+        self.item("clock").setProperty("text", "7:42 PM")
+        return self.view.grabWindow()
+
     def shot(self, name):
         img = self.draw()
         if self.shots:
             os.makedirs(self.shots, exist_ok=True)
             img.save(os.path.join(self.shots, name + ".png"))
+
+    def shelf_cards(self):
+        return self.backend.views["home"]["browse"]["rows"][0]["cards"]
 
     def continue_playing_tiles(self):
         feed = self.item("homeShelfFeed")

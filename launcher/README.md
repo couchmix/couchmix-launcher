@@ -17,7 +17,6 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/devmode.py` | Developer mode (milestone 020): the version line's presses, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | The time zone (decided 2026-10-08): Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), the zone under the setup's last step, mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
-| `couchmix_launcher/brand.py` | SVG parsing and rendering for the bundled brand assets. |
 | `assets/covers/` | Illustrated jackets for the design and demo game libraries. The light and dark subfolders hold pre-rendered soft-focus backdrops. The glass subfolder holds blurred art that receives the current pane tint at draw time. Regenerate them with `python3 sim/build_backdrops.py` (Pillow). Other titles use their generated cover. |
 | `qml/` | The screens: home, All games, Game info, Add a game, Settings and its pickers (the TV mode, Screen off after, a pad's Test and Forget), pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
@@ -25,7 +24,7 @@ image in this repository. See the [repository overview](../README.md).
 | `sim/` | The Docker image (`m5-sim`) and a headless run under labwc that screenshots every screen. |
 | `tests/` | Unit tests for the Console, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
 
-The room behind setup, menus and home tiles without backdrop art follows the console’s local clock. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
+The room behind setup, Home shelves, Library and Search follows the console’s local clock. Game details and the launch screen use the game’s backdrop when available. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
 
 ## Tests
 
@@ -62,10 +61,10 @@ use the real couchmix-system from `../system`. `test_theme` checks the
 colours and covers against the
 mockups' own (`tests/design_reference.json`, made from `docs/design` by
 `tests/design_reference.js` with node), and `test_launcher_ui`'s `Design`
-compares home, a suspended game and its Options menu with the mockups'
-screenshots, in light and dark. `test_library_screens` does the same for
+compares Home shelves, a suspended game and its Options menu with the Qt
+screenshot references, in light and dark. `test_library_screens` does the same for
 All games, and draws Game info and Add a game (no mockups of their own)
-in both, checking what they show and that nothing runs under the hints.
+in both, checking their content and screen bounds.
 `test_system_ui` does the same for Settings and the pairing screen, and
 draws every Settings section, every dialog, the power menu, toasts and the
 starting screen in both.
@@ -333,8 +332,15 @@ On the starting screen, B cancels: the supervisor stops the launch as
 Close game does (it doesn't count toward the failure block), and the
 screens come back as they were.
 
-All games is the whole library, six across, then Add a game, two whole
-rows in view and the top quarter of the next, so it's plain there's more.
+Home builds its collections from library metadata. Couch Co-op uses local games
+that support two or more players. Old School Classics includes Libretro games and
+titles tagged retro, arcade, or puzzle. Indie Gems & Quick Play includes TIC-80
+games, Homebrew Hub titles, and games tagged indie, casual, or quick play. Browse
+by Genre searches both the library and catalogs using their genre tags.
+
+Library shows six games per row, with Add your own games at the end. X cycles
+through All games, Installed, and Streamed. Y cycles through Recently played,
+A–Z, and Most played. The selected filter and sort appear above the grid.
 Game info, laid out as Settings, has the game's buttons down the left
 (what A on its tile does: Play, Download or Pause download; then the
 network permission, Delete, Clear save data; for the suspended game,
@@ -353,8 +359,8 @@ its current connections.
 A is the button that confirms and B the one that goes back, by their
 labels: on a Nintendo pad (an 8BitDo in Switch mode is one) A is the right
 button, on Xbox and PlayStation pads the bottom one (couchmix-input maps
-them). The hints and dialogs name the buttons of the pad pressed last, so a
-PlayStation pad's say × and ○.
+them). The on-screen instructions use the labels of the pad pressed last,
+including × and ○ for PlayStation.
 
 Pads pair on the pairing screen (Settings > Controllers > Pair a controller), which
 pairs every pad put in pairing mode while it's up and lists each with its

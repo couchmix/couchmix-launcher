@@ -80,7 +80,7 @@ class CatalogMixin:
         self.catalog_from = "all"
         self.catalog_games = {tid: [] for tid in CATALOG_TAB_IDS}
         self.catalog_loaded = {tid: False for tid in CATALOG_TAB_IDS}
-        self.catalog_loading = {tid: False for tid in CATALOG_TAB_IDS}
+        self.catalog_pending = {}
         self.catalog_error = {tid: None for tid in CATALOG_TAB_IDS}
         self.catalog_sel = 0
         self.catalog_row = 0
@@ -92,8 +92,9 @@ class CatalogMixin:
         self.landrop_state = _empty_landrop()
 
     def on_catalog_sup_down(self):
+        self.catalog_pending.clear()
         for tid in CATALOG_TAB_IDS:
-            self.catalog_loading[tid] = False
+            self.catalog_loaded[tid] = False
         self.catalog_preview_loading = False
         self.catalog_adding = False
         if self.landrop_state.get("active") or self.landrop_state.get("starting"):
@@ -139,12 +140,19 @@ class CatalogMixin:
 
     def fetch_catalog_tab(self, force=False, catalog=None):
         cat = catalog if catalog in CATALOG_TAB_IDS else self.catalog_tab
-        if not force and self.catalog_loaded.get(cat):
+        if cat in self.catalog_pending or (not force and self.catalog_loaded[cat]):
             return
-        self.catalog_loading[cat] = True
+        self.catalog_pending[cat] = {"cursor": 0, "snapshot": None, "games": []}
         self.catalog_error[cat] = None
-        if not self.sup.send(cmd="catalog_list", catalog=cat, force=bool(force), category=None):
-            self.catalog_loading[cat] = False
+        self.request_catalog_page(cat, force)
+
+    def request_catalog_page(self, cat, force=False):
+        pending = self.catalog_pending[cat]
+        args = {"cursor": pending["cursor"]}
+        if pending["snapshot"] is not None:
+            args["snapshot"] = pending["snapshot"]
+        if not self.sup.send(cmd="catalog_list", catalog=cat, force=force, category=None, **args):
+            del self.catalog_pending[cat]
             self.catalog_error[cat] = "The console isn't answering."
 
     def catalog_active_games(self):
@@ -191,8 +199,11 @@ class CatalogMixin:
             return
         else:
             return
-        self.catalog_sel = j
-        r = j // CATALOG_COLS
+        self.select_catalog_index(j)
+
+    def select_catalog_index(self, index):
+        self.catalog_sel = index
+        r = index // CATALOG_COLS
         if r < self.catalog_row:
             self.catalog_row = r
         elif r >= self.catalog_row + 2:
@@ -249,7 +260,7 @@ class CatalogMixin:
             "tab": tab,
             "tabs": [{"id": tid, "label": label} for tid, label in CATALOG_TABS],
             "tabs_focused": bool(self.catalog_tabs_focused),
-            "loading": bool(self.catalog_loading.get(tab)),
+            "loading": tab in self.catalog_pending,
             "error": self.safe_text(self.catalog_error.get(tab) or "", 300),
             "focus": sel,
             "row": self.catalog_row,
@@ -521,6 +532,54 @@ class CatalogMixin:
             "error": self.safe_text(st.get("error") or "", 300),
         }
 
+    def on_catalog_page(self, msg):
+        cat = msg.get("catalog")
+        if cat not in CATALOG_TAB_IDS:
+            # A supervisor predating catalogs returns just "unknown command".
+            if not msg.get("ok"):
+                for tab in self.catalog_pending:
+                    self.catalog_error[tab] = msg.get("error") or "Couldn't load the catalog."
+                self.catalog_pending.clear()
+            return
+        pending = self.catalog_pending.get(cat)
+        if pending is None:
+            return
+        if not msg.get("ok"):
+            del self.catalog_pending[cat]
+            self.catalog_error[cat] = msg.get("detail") or msg.get("error") or f"Couldn't load {CATALOG_TAB_LABELS[cat]}."
+            return
+
+        # Older supervisors return a complete list without paging fields.
+        cursor = msg.get("cursor", 0)
+        if cursor != pending["cursor"]:
+            return
+        snapshot = msg.get("snapshot")
+        if pending["snapshot"] is not None and snapshot != pending["snapshot"]:
+            return
+        games = pending["games"]
+        page = [g for g in (msg.get("games") or []) if isinstance(g, dict)]
+        games.extend(page)
+        next_cursor = msg.get("next_cursor")
+        if next_cursor is not None:
+            if not page or type(next_cursor) is not int or next_cursor != cursor + 1 or not isinstance(snapshot, str):
+                self.catalog_error[cat] = "Couldn't read the next catalog page."
+                del self.catalog_pending[cat]
+                return
+            pending.update(cursor=next_cursor, snapshot=snapshot)
+            self.request_catalog_page(cat)
+            return
+
+        if cat == self.catalog_tab:
+            old = self.catalog_games[cat]
+            index = min(self.catalog_sel, max(0, len(games) - 1))
+            if self.catalog_sel < len(old):
+                selected = old[self.catalog_sel].get("item_id")
+                index = next((i for i, g in enumerate(games) if g.get("item_id") == selected), index)
+            self.select_catalog_index(index)
+        self.catalog_games[cat] = games
+        self.catalog_loaded[cat] = True
+        del self.catalog_pending[cat]
+
     # ── Supervisor reply/event handlers ──
     def on_catalog_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
@@ -532,16 +591,7 @@ class CatalogMixin:
             return True
 
         if rt == "catalog_list":
-            cat = msg.get("catalog") if msg.get("catalog") in CATALOG_TAB_IDS else self.catalog_tab
-            self.catalog_loading[cat] = False
-            if msg.get("ok"):
-                games = [g for g in (msg.get("games") or []) if isinstance(g, dict)]
-                self.catalog_games[cat] = games
-                self.catalog_loaded[cat] = True
-                self.catalog_error[cat] = None
-            else:
-                label = CATALOG_TAB_LABELS.get(cat, "catalog")
-                self.catalog_error[cat] = msg.get("detail") or msg.get("error") or f"Couldn't load {label}."
+            self.on_catalog_page(msg)
             return True
 
         if rt == "catalog_game_info":

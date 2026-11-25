@@ -408,12 +408,21 @@ class Wave12StoreIntegrationTests(unittest.TestCase):
             self.assertEqual(rec_tic["normalized_url"], "tic80://9001")
             self.assertIsNone(lib.check_installed(r_tic["id"]))
 
-            # Reconcile reload preserves canonical hh:// and tic80:// records
+            # Model a Homebrew Hub install made before tags were saved.
+            del lib.games[r_hh["id"]]["source"]["tags"]
+            lib.write(lib.games[r_hh["id"]])
             lib.writer.flush(timeout=5.0)
             lib2 = store.Library(sup)
+            self.addCleanup(lib2.close)
             lib2.reconcile()
             self.assertEqual(lib2.games[r_hh["id"]]["state"], "installed")
             self.assertEqual(lib2.games[r_tic["id"]]["state"], "installed")
+            self.assertEqual(lib2.summary(lib2.games[r_hh["id"]])["tags"], [])
+            self.assertTrue(lib2.cmd_catalog_list({"catalog": "homebrew_hub"})["ok"])
+            summaries = {g["id"]: g for g in lib2.cmd_library({})["games"]}
+            self.assertIn("puzzle", summaries[r_hh["id"]]["tags"])
+            self.assertIn("racing", summaries[r_tic["id"]]["tags"])
+            self.assertEqual(summaries[r_tic["id"]]["players"], 2)
         finally:
             lib.close()
 

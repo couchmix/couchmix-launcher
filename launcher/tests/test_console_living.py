@@ -381,11 +381,9 @@ class CancelLaunch(LivingBase):
     def test_b_cancels(self):
         c = self.connect()
         self.start()
-        self.assertEqual(c.hints(), [("B", "Cancel")])
         self.pad("back")
         self.assertEqual(self.sup.last("quit")["cmd"], "quit")
         self.assertEqual((c.look(), c.screen, c.row_index()), ("content", "home", 0))
-        self.assertEqual(c.hints(), [], "nothing to press until it's gone")
         self.press("right")
         self.assertEqual(c.row_index(), 0)
         c.on_sup({"event": "terminated", "game": "a1", "cart": "a1", "reason": "cancelled"})
@@ -494,7 +492,6 @@ class PadTest(LivingBase):
                  "pads": [{"address": "AA:00", "name": "Pro Controller", "connected": True}]})
         c.open_settings("controllers")
         self.press("confirm", "down", "down")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
         return c
 
@@ -528,7 +525,6 @@ class PadTest(LivingBase):
         self.assertEqual(len(self.kinds("test_input")), 1, "logged only as what it shows changes")
         # No Rumble button (milestone 018): the triggers drive the motors,
         # in couchmix-input. The screen draws its own hint, Hold B to leave.
-        self.assertEqual(c.hints(), [])
         self.assertEqual(v["motors"], "Pull ZL and ZR to feel each motor.")
         self.assertEqual(c.padtest_view()["hold"], {"before": "Hold", "button": "B", "after": "to leave",
                                                     "held": False, "ms": 2000})

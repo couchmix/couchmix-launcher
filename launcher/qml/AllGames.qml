@@ -38,6 +38,19 @@ Fader {
 
     readonly property alias surfaceItem: surface
 
+    Text {
+        objectName: "librarySelection"
+        anchors.right: parent.right
+        anchors.rightMargin: all.edge
+        y: root.pagePaneTop - height - 12 * all.u
+        text: (backend.allGames.filter || "") + "  ·  " + (backend.allGames.sort || "")
+        textFormat: Text.PlainText
+        color: Theme.text
+        font.family: Theme.sans
+        font.weight: Theme.semibold
+        font.pixelSize: 24 * all.u
+    }
+
     WidePane {
         id: surface
         sharedGlass: true

@@ -31,7 +31,8 @@ check that produced them.
 
 ## What ran
 
-On Milestones 023–025 (2026-11-24, after migrating game networking from
+The following counts were recorded at `7fb0255`, before the Moonlight-only change removed
+`test_streaming.py`. On Milestones 023–025 (2026-11-24, after migrating game networking from
 `slirp4netns` to `pasta` / `passt` and merging Moonlight PC streaming plus
 Wave 1–4 integrations), offline unit, supervisor, image-pipeline, and
 headless PySide6 QML suites passed in the dev container (264 tests across

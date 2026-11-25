@@ -118,21 +118,32 @@ def pretty(url):
 # The games the milestone 014 mockups draw (docs/design/), recently played
 # first, with the mockups' ids (the name, lowercased and dashed), so their
 # covers come out the same: for comparing the launcher with them.
-DESIGN = ["Breakout", "Planetoid", "Snowline", "Mansion", "Pathfinder", "Exolon", "Pixelcrypt", "Sub Strike",
-          "Unit 4", "Blocks4", "Columns"]
+DESIGN = [
+    ("Breakout", 1, ["arcade"]),
+    ("Planetoid", 1, ["arcade", "indie"]),
+    ("Snowline", 1, ["platformer", "indie"]),
+    ("Mansion", 1, ["adventure"]),
+    ("Pathfinder", 1, ["adventure"]),
+    ("Exolon", 1, ["arcade", "action"]),
+    ("Pixelcrypt", 1, ["platformer", "indie"]),
+    ("Sub Strike", 1, ["arcade"]),
+    ("Unit 4", 2, ["action"]),
+    ("Blocks4", 2, ["puzzle", "casual"]),
+    ("Columns", 2, ["puzzle"]),
+]
 
 
 def design_seed(now):
     """The mockups' library: every game installed but Snowline, which
     stays at 35% downloaded."""
     out = {}
-    for i, name in enumerate(DESIGN):
+    for i, (name, players, tags) in enumerate(DESIGN):
         gid = re.sub(r"\s+", "-", name.lower())
         url = f"https://design.example/{gid}.cmx"
         g = dict(id=gid, bundled_art=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
-                 players=1, endpoints=[], network=None, state="installed", has_cart=True,
+                 players=players, tags=tags, endpoints=[], network=None, state="installed", has_cart=True,
                  added=now - 30 * 86400, last_played=now - 60 * (i + 1))
-        g["manifest"] = manifest_of(name, "1.0", 1)
+        g["manifest"] = manifest_of(name, "1.0", players)
         if name == "Snowline":
             g.update(state="downloading", has_cart=False,
                      _plan={"speed": 0, "total": 20_000_000, "got": 7_000_000})
@@ -269,7 +280,7 @@ class Fake:
 
     def summary(self, g):
         self.network_fields(g)
-        keep = ("id", "bundled_art", "url", "name", "state", "size", "added", "error", "unplayable",
+        keep = ("id", "bundled_art", "url", "name", "state", "size", "added", "players", "tags", "error", "unplayable",
                 "endpoints", "network", "network_policy_hash", "network_grant_hash", "partial")
         out = {k: g[k] for k in keep if k in g}
         p = self.mine(g)

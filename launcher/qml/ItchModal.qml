@@ -97,6 +97,7 @@ Item {
             id: heading
             x: versionsPanel.padding
             y: versionsPanel.padding
+            textFormat: Text.PlainText
             text: "Choose a version"
             color: Theme.text
             font.family: Theme.sans

@@ -172,7 +172,7 @@ class Network(Driver, unittest.TestCase):
     def to_network(self):
         la = self.la
         self.tap("up")
-        self.tap("right", 2)
+        self.tap("right", 4)
         self.tap("a")
         self.assertEqual(la.screen, "settings")
         self.tap("down", [s for s, _ in console.SECTIONS].index("network"))
@@ -254,7 +254,6 @@ class Network(Driver, unittest.TestCase):
                          ("Couldn't join Neighbours 5G", "That password didn't work. Back on Couchmix Home.",
                           "Try again"))
         self.both("wifi-wrong-password", lambda m: self.readable("joinPage", self.panel_fill))
-        self.assertEqual(self.backend.views["hints"], [["B", "Done"], ["A", "Try again"]])
         self.tap("b")
         self.assertEqual(la.screen, "settings")
         self.netsys.svc.log_f.flush()  # all it logged of the join
@@ -280,7 +279,6 @@ class Network(Driver, unittest.TestCase):
                                   timeout=10))
         v = self.backend.views["wifijoin"]
         self.assertEqual((v["line"], v["done"]), ("That password didn't work. Going back to Couchmix Home...", False))
-        self.assertEqual(self.backend.views["hints"], [["B", "Back"]])
         self.both("wifi-going-back", lambda m: (self.on_screen("joinPage"), self.readable("joinPage", self.panel_fill)))
         self.assertTrue(self.pump(lambda: "Still trying" in self.backend.views["wifijoin"].get("line", ""), timeout=10))
         self.both("wifi-still-trying", lambda m: self.readable("joinPage", self.panel_fill))
@@ -355,7 +353,7 @@ class Network(Driver, unittest.TestCase):
         self.draw()
         keys = [it.property("text") for it, _ in self.drawn(self.item("profileKeys"))
                 if it.inherits("QQuickText")]
-        self.assertIn("Next", keys, "the Done key reads Next, as the hints do")
+        self.assertIn("Next", keys, "the setup keyboard labels its Done key Next")
         self.assertNotIn("Done", keys)
         self.both("setup-3-profile", lambda m: self.on_screen("profileKeys"))
         self.tap("start")
@@ -424,8 +422,6 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual(len(self.rows()), 5)
         self.assertRegex(v["more"], r"^1–4 of \d+ countries$")
         self.assertEqual(self.item("setupWifiTitle").property("text"), "Choose your country")
-        hints = [h[1] for h in self.backend.views["hints"]]
-        self.assertIn("Letters", hints)
         self.both("setup-2-country", lambda m: (self.on_screen("setupWifiPage"),
                                                 self.readable("setupWifiPage", self.panel_fill)))
         # Round to the United States, RB to the Cs, then down to Canada.

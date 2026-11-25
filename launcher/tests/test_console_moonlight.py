@@ -15,9 +15,10 @@ LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LAUNCHER not in sys.path:
     sys.path.insert(0, LAUNCHER)
 
+from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import moonlight_ui  # noqa: E402
-from couchmix_launcher.console import SECTIONS, Console  # noqa: E402
+from couchmix_launcher.console import SECTIONS  # noqa: E402
 
 
 class FakeSock:
@@ -114,7 +115,7 @@ class ConsoleMoonlightTests(unittest.TestCase):
         sup, inp, bt, sys_sock = FakeSock(), FakeSock(), FakeSock(), FakeSock()
         clock = FakeClock()
         logs = []
-        c = Console(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock, system=sys_sock)
+        c = LauncherMenus(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock, system=sys_sock)
         c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
         c.on_sup({"reply_to": "library", "ok": True, "games": [dict(g) for g in games]})
         c.on_sup({"reply_to": "profiles", "ok": True, "active": "default",
@@ -135,13 +136,10 @@ class ConsoleMoonlightTests(unittest.TestCase):
         c.press("back", "pad0")
         self.assertEqual(c.screen, "home")
 
-        # All Games X also goes to MoonlightPair when unpaired
         c.open_all()
-        sup.sent.clear()
         c.press("x", "pad0")
-        self.assertEqual(c.screen, "moonlight_pair")
-        c.press("back", "pad0")
-        self.assertEqual(c.screen, "all")
+        self.assertEqual((c.screen, c.all_view()["filter"]), ("all", "Installed"))
+        c.to_home()
 
         # Once a PC is paired, Stream from PC goes directly to MoonlightBrowse
         c.on_sup({"reply_to": "moonlight_hosts", "ok": True, "hosts": [dict(HOST_1)]})
@@ -150,7 +148,7 @@ class ConsoleMoonlightTests(unittest.TestCase):
         self.assertEqual(c.screen, "moonlight_browse")
         self.assertEqual(sup.last("moonlight_apps")["host_uuid"], HOST_1["uuid"])
         c.press("back", "pad0")
-        self.assertEqual(c.screen, "all")
+        self.assertEqual(c.screen, "home")
 
         # Settings > PC Streaming section exists and reports paired PC count
         self.assertIn(("moonlight", "PC Streaming"), SECTIONS)
@@ -317,11 +315,8 @@ class ConsoleMoonlightTests(unittest.TestCase):
         self.assertEqual(c.moonlight_browse_view()["apps"][0]["badge"], "")
         self.assertIsNone(c.game_rec("ml_steam"))
 
-        # Move to Hades (unpinned, running) -> hints show Resume & Pin
+        # Move to Hades (unpinned, running).
         c.press("right", "pad0")
-        hints = dict((w, b) for b, w in c.hints())
-        self.assertIn("Resume", hints)
-        self.assertIn("Pin", hints)
 
         # Pin Hades with X
         sup.sent.clear()
@@ -417,7 +412,7 @@ class ConsoleMoonlightTests(unittest.TestCase):
         c.on_sup({"event": "state", "state": "running", "game": "ml_steam"})
         c.on_sup({"event": "state", "state": "paused", "game": "ml_steam"})
         self.assertEqual(c.screen, "home")
-        self.assertEqual(c.row_tiles()[0]["badge"], "Streaming")
+        self.assertEqual(c.home_view()["browse"]["rows"][0]["cards"][0]["badge"], "Streaming")
 
         # Open Home Options overlay
         c.press("start", "pad0")
@@ -472,7 +467,6 @@ class ConsoleMoonlightTests(unittest.TestCase):
         self.assertEqual(lv["title"], "Waking Office Rig...")
         self.assertAlmostEqual(lv["progress"], 0.2)
         self.assertTrue(lv["waking"])
-        self.assertEqual(c.hints(), [("B", "Cancel")])
 
         # Cancel WoL with B sends quit and returns to content
         sup.sent.clear()
@@ -697,11 +691,11 @@ class ConsoleMoonlightTests(unittest.TestCase):
             self.assertNotIn(reason, c.toasts_said[-1])
             self.assertIn("Living Room PC", c.toasts_said[-1])
 
-    # ── 11. open_moonlight auto-routes to Browse & Home/All Games X hint ──
-    def test_open_moonlight_auto_routes_to_browse_and_shows_x_hint(self):
+    # ── 11. open_moonlight auto-routes to Browse ──
+    def test_open_moonlight_auto_routes_to_browse(self):
         sup, inp, bt, sys_sock = FakeSock(), FakeSock(), FakeSock(), FakeSock()
         clock = FakeClock()
-        c = Console(sup, inp, bt, lambda *a, **kw: None, clock.timer, clock=clock, system=sys_sock)
+        c = LauncherMenus(sup, inp, bt, lambda *a, **kw: None, clock.timer, clock=clock, system=sys_sock)
         c.on_sup_up()
         self.assertIn("moonlight_hosts", sup.cmds())
         c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
@@ -722,12 +716,9 @@ class ConsoleMoonlightTests(unittest.TestCase):
         self.assertEqual(c.ml_browse_from, "home")
         self.assertFalse(c.ml_auto_route_browse)
 
-        # Back to Home & All Games: X Stream from PC hint is visible once Moonlight hosts loaded
+        # Back returns to the originating screen.
         c.press("back", "pad0")
         self.assertEqual(c.screen, "home")
-        self.assertIn(("X", "Stream from PC"), c.hints())
-        c.open_all()
-        self.assertIn(("X", "Stream from PC"), c.hints())
 
     # ── 12. Game Page Quit PC Game when running remotely after Disconnect ──
     def test_game_page_quit_pc_game_when_running_remotely(self):
@@ -870,12 +861,11 @@ class ConsoleMoonlightEndToEndTests(unittest.TestCase):
         sup_sock = _SupervisorAdapterSock(self.sup, on_broadcast=on_bcast)
         inp, bt, sys_sock = FakeSock(), FakeSock(), FakeSock()
         clock = FakeClock()
-        c = Console(sup_sock, inp, bt, lambda *a, **kw: None, clock.timer, clock=clock, system=sys_sock)
+        c = LauncherMenus(sup_sock, inp, bt, lambda *a, **kw: None, clock.timer, clock=clock, system=sys_sock)
         c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad"}]})
         c.on_sup_up()
         sup_sock.drain(c)
         self.assertTrue(c.ml_hosts_loaded)
-        self.assertIn(("X", "Stream from PC"), c.hints())
 
         # 1. Discover fake Sunshine PC -> pair via discovered row (proves http_port works end-to-end!) -> pin Steam
         escaped_name = self.sunshine.hostname.replace(" ", r"\032")

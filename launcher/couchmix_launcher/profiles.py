@@ -108,16 +108,6 @@ class Form:
             return None
         return self.kb.press()
 
-    def a_does(self):
-        """What A does here, for the hints."""
-        if self.area == "field" or (self.area == "keys" and self.kb.focused().action == osk.DONE):
-            return "Save" if self.pid else "Add"
-        if self.area in ("avatar", "delete"):
-            # Not "Delete": X Delete is a letter's, in the same hints (milestone 018).
-            return "Delete profile" if self.area == "delete" else "Select"
-        return "Type"
-
-
 def plan(name):
     """Controller presses to type a name on a fresh Add profile form."""
     f, out = Form(), []

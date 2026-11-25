@@ -21,6 +21,7 @@ from couchmix_launcher import covers  # noqa: E402
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher.console import COLS, HOME_MAX, PAIR_LINE, TOASTS_KEPT, Console, safe  # noqa: E402
+from couchmix_launcher.navigation import LauncherMenus
 from couchmix_launcher.log import Log  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -65,12 +66,14 @@ GAMES = [
 
 
 class Base(unittest.TestCase):
+    console_class = Console
+
     def setUp(self):
         self.sup, self.inp, self.bt = Sock(), Sock(), Sock()
         self.logged = []
         self.timers = []
         self.clock = Clock()
-        self.c = Console(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock)
+        self.c = self.console_class(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock)
 
     def log(self, kind, **fields):
         self.logged.append({"kind": kind, **fields})
@@ -137,13 +140,18 @@ def keys(items):
 
 
 class Home(Base):
-    """Home's row: recently played first, then All games; up to the top bar."""
+    """Continue Playing, the Home shelves and the header tabs."""
+
+    console_class = LauncherMenus
 
     def test_recently_played_first_then_all_games(self):
         c = self.connect(carts=["probe.cmx"])
         self.assertEqual(keys(c.row_items()), [("game", "a1"), ("game", "c3"), ("game", "b2"), ("game", "d4"),
                                                ("cart", "probe.cmx"), ("all",)])
-        tiles = {t["key"]: t for t in c.row_tiles()}
+        home = c.home_view()
+        row = home["browse"]["rows"][0]
+        self.assertEqual((row["title"], row["index"]), ("Continue Playing", 0))
+        tiles = {tile["key"]: tile for tile in row["cards"]}
         self.assertEqual(tiles["game:a1"]["badge"], "", "installed says nothing")
         self.assertEqual((tiles["game:b2"]["badge"], tiles["game:b2"]["tone"]), ("Not installed", "muted"))
         self.assertEqual((tiles["game:d4"]["badge"], tiles["game:d4"]["tone"]), ("Download failed", "coral"))
@@ -152,7 +160,7 @@ class Home(Base):
         self.assertEqual(tiles["cart:probe.cmx"]["name"], "Probe")
         self.assertEqual(tiles["game:a1"]["cover"], covers.cover("a1"), "the mockups' cover for its id")
         self.assertEqual(c.row_index(), 0)
-        self.assertEqual(c.home_view(), {"focus": 0, "bar": "", "ring": True})
+        self.assertEqual((home["focus"], home["bar"], home["ring"]), (0, "", True))
 
     def test_the_row_holds_twelve_games(self):
         games = [game(f"g{i:02}", f"Game {i}", last_played=NOW - i) for i in range(15)]
@@ -173,7 +181,9 @@ class Home(Base):
         self.press("right", "right", "right", "right")
         self.assertEqual(c.row_items()[c.row_index()][0], ("all",))
         self.press("down")
-        self.assertEqual(c.row_index(), 4, "nothing under the row")
+        self.assertEqual((c.screen, c.shelf), ("shelves", 1))
+        self.press("up")
+        self.assertEqual((c.screen, c.row_index()), ("home", 4))
 
     def test_focus_follows_the_game_when_the_order_changes(self):
         c = self.connect()
@@ -188,7 +198,6 @@ class Home(Base):
     def test_empty_library(self):
         c = self.connect(games=[])
         self.assertEqual(keys(c.row_items()), [("all",)])
-        self.assertEqual(c.hints(), [("A", "Select")])
         self.press("confirm")
         self.assertEqual((c.screen, keys(c.all_items())), ("all", [("add",)]))
         self.press("confirm")
@@ -218,16 +227,17 @@ class Home(Base):
     def test_up_to_the_top_bar_and_the_gear_opens_settings(self):
         c = self.connect()
         self.press("right", "up")
-        self.assertEqual(c.home_view(), {"focus": 1, "bar": "library", "ring": False})
-        self.press("right")
-        self.assertEqual(c.hints(), [("B", "Back")])
+        self.assertEqual((c.row_index(), c.bar, c.home_view()["ring"]), (1, "home", False))
+        self.press("left")
+        self.assertEqual(c.bar, "home")
+        self.press("right", "right", "right")
         self.press("confirm")  # the profile: nothing to open yet
         self.assertEqual((c.screen, self.kinds("avatar_press")[-1]["kind"]), ("home", "avatar_press"))
         self.press("left")
-        self.assertEqual(c.bar, "library")
+        self.assertEqual(c.bar, "search")
         self.press("left")
         self.assertEqual((c.screen, c.browsing_tabs), ("home", True))
-        self.assertEqual((c.bar, c.hints()), ("library", [("B", "Back"), ("A", "Select")]))
+        self.assertEqual(c.bar, "library")
         self.press("confirm")
         self.assertEqual(c.screen, "all")
         self.press("back")
@@ -236,8 +246,8 @@ class Home(Base):
         self.assertEqual((c.screen, c.browsing_tabs), ("all", True))
         self.press("down")
         self.assertEqual((c.screen, c.browsing_tabs), ("all", False))
-        self.press("up", "right", "right")
-        self.assertEqual((c.bar, c.hints()), ("gear", [("B", "Back"), ("A", "Select")]))
+        self.press("up", "right", "right", "right")
+        self.assertEqual(c.bar, "gear")
         self.press("right")
         self.assertEqual(c.bar, "gear")
         self.press("confirm")
@@ -245,9 +255,9 @@ class Home(Base):
         self.press("back")
         self.assertEqual((c.screen, c.bar), ("settings", "gear"), "back on the gear")
         self.press("back")
-        self.assertEqual(c.home_view(), {"focus": 1, "bar": "", "ring": True})
+        self.assertEqual((c.screen, c.row_index(), c.bar, c.home_view()["ring"]), ("home", 1, None, True))
         self.press("up")
-        self.assertEqual(c.bar, "library", "up from the carousel always focuses Library")
+        self.assertEqual(c.bar, "home")
         self.press("back")
         self.assertIsNone(c.bar)
 
@@ -266,7 +276,6 @@ class APlays(Base):
 
     def test_installed_starts(self):
         c = self.at("a1")
-        self.assertEqual(c.hints(), [("≡", "Options"), ("A", "Start")])
         self.press("confirm")
         self.assertEqual(c.launch_cmd, {"cmd": "launch", "game": "a1"})
         self.assertEqual(c.look(), "clear")
@@ -275,14 +284,12 @@ class APlays(Base):
 
     def test_not_installed_downloads(self):
         c = self.at("b2")
-        self.assertEqual(c.hints()[-1], ("A", "Download"))
         self.press("confirm")
         self.assertEqual(self.sup.last("download"), {"cmd": "download", "id": "b2"})
         self.assertEqual(c.screen, "home")
         c.on_sup({"event": "download", "id": "b2", "state": "downloading", "got": 35, "total": 100})
-        t = next(t for t in c.row_tiles() if t["key"] == "game:b2")
+        t = next(t for t in c.all_tiles() if t["key"] == "game:b2")
         self.assertEqual((t["badge"], t["brief"], t["progress"]), ("Downloading 35%", "", 0.35))
-        self.assertEqual(c.hints()[-1], ("A", "Game info"))
         c.on_sup({"event": "download", "id": "b2", "state": "installed"})
         self.assertEqual(c.toasts_said[-1], "Beta is ready to play.")
 
@@ -300,9 +307,8 @@ class APlays(Base):
     def test_cant_be_played_opens_game_info(self):
         c = self.at("u6", games=GAMES + [game("u6", "Upsilon", state="unplayable", last_played=NOW,
                                               unplayable={"reason": "runtime_unsupported"})])
-        t = next(t for t in c.row_tiles() if t["key"] == "game:u6")
+        t = next(t for t in c.all_tiles() if t["key"] == "game:u6")
         self.assertEqual((t["badge"], t["tone"]), ("Can't be played", "coral"))
-        self.assertEqual(c.hints()[-1], ("A", "Game info"))
         self.press("confirm")
         self.assertEqual((c.screen, c.page), ("game", "u6"))
         self.assertEqual(c.page_status_view()["status"], lib.UNPLAYABLE["runtime_unsupported"])
@@ -326,7 +332,6 @@ class APlays(Base):
         c = self.at("a1")
         c.on_sup({"event": "rejected", "game": "a1", "reason": "repeated_failures"})
         self.assertEqual(c.toasts_said[-1], "Alpha keeps failing. Choose Play anyway to try again.")
-        self.assertEqual(c.hints()[-1], ("A", "Game info"))
         self.press("confirm")
         self.assertEqual((c.screen, c.page_view()["actions"][0]), ("game", "Play anyway"))
         self.assertIn("blocked", c.page_status_view()["status"])
@@ -337,6 +342,8 @@ class APlays(Base):
 
 class Options(Base):
     """Options (Start: +, Menu, Options) on a tile: a menu beside it."""
+
+    console_class = LauncherMenus
 
     def menu(self):
         return [label for label, _ in self.c.option_items(self.c.opts["key"])] if self.c.opts else None
@@ -366,7 +373,6 @@ class Options(Base):
         self.assertEqual(c.options_view(), {"on": "home", "index": 1, "focus": 0,
                                             "items": ["Game info", "Pause download", "Delete"]})
         self.assertEqual(c.home_view()["ring"], False, "no ring on the tile while its menu is open")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.assertEqual(self.kinds("options_open")[-1]["key"], ["game", "c3"])
 
     def test_up_and_down_then_b_or_options_closes_it(self):
@@ -393,7 +399,6 @@ class Options(Base):
         self.assertEqual((d["kind"], d["title"], d["yes"], d["no"], d["focus"]),
                          ("confirm", "Delete Alpha?", "Delete", "Cancel", "no"))
         self.assertEqual(d["body"], "Its save data is kept, so adding it again picks up where you left off.")
-        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
         self.press("confirm")
         self.assertEqual(c.dialog_view(), {}, "A on Cancel")
         self.press("start", "down", "confirm", "back")
@@ -451,18 +456,11 @@ class Options(Base):
     def test_a_dev_cart_has_none_unless_it_is_suspended(self):
         c = self.connect(carts=["probe.cmx"])
         c.row_key = ("cart", "probe.cmx")
-        self.assertEqual(c.hints(), [("A", "Start")])
         self.press("start")
         self.assertIsNone(c.opts)
         self.press("right")  # All games: no menu either
         self.press("start")
         self.assertIsNone(c.opts)
-
-    def test_the_button_is_named_as_on_the_pad(self):
-        c = self.connect()
-        for layout, name in (("nintendo", "+"), ("xbox", "≡"), ("playstation", "≡"), ("generic", "Start")):
-            c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "Pad", "layout": layout}]})
-            self.assertEqual(c.hints()[0], (name, "Options"), layout)
 
     def test_a_removed_game_takes_its_menu(self):
         c = self.open("a1")
@@ -477,7 +475,6 @@ class Options(Base):
         c.on_sup({"event": "library_changed"})
         c.on_sup({"reply_to": "library", "ok": True, "games": [dict(g) for g in GAMES[1:]]})
         self.assertEqual((c.opts, c.options_view(), c.home_view()["ring"]), (None, {}, True))
-        self.assertEqual(c.hints_for(), c.tile_hints(c.row_items()[0][0], []), "the tile's, not the menu's")
         self.press("right")
         self.assertEqual(c.row_index(), 1)
         self.assertNotIn("game", self.sup.cmds())
@@ -492,7 +489,6 @@ class Options(Base):
         c.on_sup({"event": "terminated", "cart": "probe.cmx", "reason": "hang"})
         c.on_sup({"event": "state", "state": "idle"})
         self.assertIsNone(c.opts)
-        self.assertEqual(c.hints(), [("A", "Start")])
         i = c.row_index()
         self.press("right")
         self.assertEqual(c.row_index(), i + 1, "the press moves along the row")
@@ -500,6 +496,8 @@ class Options(Base):
 
 class AllGames(Base):
     """All games: every game as a grid six across, then Add a game."""
+
+    console_class = LauncherMenus
 
     def open(self, n=9, **kw):
         games = [game(f"g{i}", f"Game {i}", last_played=NOW - i) for i in range(n)]
@@ -511,7 +509,6 @@ class AllGames(Base):
 
     def test_the_grid_moves(self):
         c = self.open()  # 9 games and Add a game: rows of six and four
-        self.assertEqual(c.hints(), [("≡", "Options"), ("B", "Back"), ("A", "Start")])
         self.press("left", "up")
         self.assertEqual((c.bar, c.browsing_tabs), ("library", True))
         self.press("down")
@@ -529,7 +526,6 @@ class AllGames(Base):
         c = self.open()
         self.press("right", "right", "right", "right", "right", "down")
         self.assertEqual(c.all_items()[c.all_index()][0], ("add",), "the last tile, under the end of the row")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
 
     def test_two_rows_show_and_it_scrolls_a_row_at_a_time(self):
         c = self.open(n=20)
@@ -602,7 +598,6 @@ class GameInfo(Base):
         self.assertEqual(v["actions"], ["Play", "Delete", "Clear save data"])
         self.assertEqual(v["focus"], 0)
         self.assertEqual(st["progress"], -2.0)
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
 
     def test_facts_it_doesnt_have_are_left_out(self):
         """Never downloaded: nothing from the manifest is known, and no
@@ -657,7 +652,7 @@ class GameInfo(Base):
         c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 25, "total": 100})
         self.assertEqual(c.page_status_view()["progress"], 0.25)
         self.assertEqual(c.page_view(), page, "progress alone leaves the rest of the page as it was")
-        self.assertEqual(next(t for t in c.row_tiles() if t["key"] == "game:c3")["progress"], 0.25)
+        self.assertEqual(next(t for t in c.all_tiles() if t["key"] == "game:c3")["progress"], 0.25)
 
     def test_clear_save_data_asks_first(self):
         c = self.open("a1")
@@ -886,7 +881,6 @@ class Network(Base):
                          ("network", "Allow connections", "Play offline"))
         self.assertIn("scores.example:443 (TCP)", d["body"])
         self.assertIn("chat.example:8000 (UDP)", d["body"])
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
         self.sent_choice(True)
         self.assertTrue(c.dialog_view()["waiting"])
@@ -991,7 +985,6 @@ class Network(Base):
             self.press("down")
         for endpoint in endpoints:
             self.assertTrue(any(f'{endpoint["host"]}:{endpoint["port"]} (UDP)' in body for body in bodies))
-        self.assertIn(("Up/Down", "Connections"), c.hints())
         self.assertIsNone(self.sup.last("set_network"))
 
     def test_play_anyway_asks_too(self):
@@ -1239,7 +1232,6 @@ class Launching(Base):
         c.on_sup({"event": "state", "state": "idle"})
         self.assertEqual((c.look(), c.screen, c.row_index()), ("content", "home", 0))
         self.assertEqual(c.toasts_said, ["Alpha took too long to start. (no frame within 15.0s)"])
-        self.assertEqual(c.hints()[-1], ("A", "Start"))
 
     def test_no_supervisor_no_launch(self):
         c = self.connect()
@@ -1267,11 +1259,10 @@ class Suspend(Base):
         self.assertEqual((c.look(), c.screen), ("content", "home"))
         self.assertEqual(c.row_items()[0][0], ("game", "e5"))
         self.assertEqual(c.row_index(), 0, "focused")
-        tile = c.row_tiles()[0]
+        tile = c.tile(*c.row_items()[0])
         self.assertEqual((tile["name"], tile["badge"], tile["icon"], tile["tone"]),
                          ("Echo", "Suspended", "pause", "text"))
-        self.assertEqual([t["badge"] for t in c.row_tiles()].count("Suspended"), 1)
-        self.assertEqual(c.hints(), [("≡", "Options"), ("A", "Resume")])
+        self.assertEqual([t["badge"] for t in c.all_tiles()].count("Suspended"), 1)
         # Not suspended any more: back in its usual place.
         c.on_sup({"event": "state", "state": "running", "game": "e5"})
         self.assertEqual(c.row_items()[1][0], ("game", "e5"))
@@ -1320,13 +1311,12 @@ class Suspend(Base):
         self.assertEqual(self.sup.last("quit")["cmd"], "quit")
         self.assertEqual(self.kinds("close_press")[-1]["game"], "e5")
         self.assertIsNone(c.opts)
-        self.assertEqual((c.row_tiles()[0]["badge"], c.hints()), ("Closing...", []))
+        self.assertEqual(c.tile(*c.row_items()[0])["badge"], "Closing...")
         c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
         c.on_sup({"event": "state", "state": "idle"})
         self.assertEqual((c.look(), c.screen), ("content", "home"))
         self.assertEqual(c.row_items()[c.row_index()][0], ("game", "e5"), "still on its tile")
-        self.assertEqual(c.row_tiles()[c.row_index()]["badge"], "")
-        self.assertEqual(c.hints()[-1], ("A", "Start"))
+        self.assertEqual(c.tile(*c.row_items()[c.row_index()])["badge"], "")
         self.assertEqual(c.toasts_said, [])
 
     def test_only_what_works_on_a_running_game(self):
@@ -1338,7 +1328,6 @@ class Suspend(Base):
         self.assertEqual((c.screen, c.page), ("game", "e5"))
         self.assertEqual([label for label, _ in c.page_actions()], ["Resume"])
         self.assertEqual(c.page_status_view()["status"], "Suspended.")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("down", "confirm")
         self.assertEqual(self.sup.cmds()[-1], "resume")
         for cmd in ("uninstall", "remove", "clear_save", "set_network"):
@@ -1361,7 +1350,7 @@ class Suspend(Base):
         c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "sent": "resume"})
         c.on_sup({"reply_to": "resume", "ok": False, "error": "the game is closing (quit)"})
         self.assertEqual((c.look(), c.resume_pending, c.screen), ("content", False, "home"))
-        self.assertEqual(c.row_tiles()[0]["badge"], "Closing...")
+        self.assertEqual(c.tile(*c.row_items()[0])["badge"], "Closing...")
         c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
         c.on_sup({"event": "state", "state": "idle"})
         self.assertFalse(c.closing)
@@ -1383,7 +1372,7 @@ class Suspend(Base):
         c = self.suspended()
         self.press("right", "confirm", "confirm")
         self.assertEqual(c.switch, ("game", "a1"))
-        self.assertEqual((c.row_tiles()[0]["badge"], c.hints()), ("Closing...", []))
+        self.assertEqual(c.tile(*c.row_items()[0])["badge"], "Closing...")
         c.on_input({"event": "press", "action": "home", "slot": 0, "key": "p0", "sent": "resume"})
         self.assertEqual((c.look(), c.switch), ("content", ("game", "a1")))
         c.on_sup({"event": "terminated", "game": "e5", "reason": "quit"})
@@ -1456,7 +1445,6 @@ class Suspend(Base):
         c = self.suspended()
         self.press("right")  # Alpha, second now
         self.assertEqual(c.row_items()[c.row_index()][0], ("game", "a1"))
-        self.assertEqual(c.hints()[-1], ("A", "Start"))
         self.press("confirm")
         self.assertEqual(c.dialog_view()["title"], "Close Echo and start Alpha?")
         self.assertEqual((c.dialog_view()["yes"], c.dialog_view()["no"]), ("Close and start", "Cancel"))
@@ -1547,7 +1535,7 @@ class Suspend(Base):
     def test_a_suspended_dev_cart(self):
         c = self.suspended(gid=None, carts=["hang.cmx", "probe.cmx"], cart="probe.cmx")
         self.assertEqual(c.row_items()[0][0], ("cart", "probe.cmx"))
-        self.assertEqual(c.row_tiles()[0]["badge"], "Suspended")
+        self.assertEqual(c.tile(*c.row_items()[0])["badge"], "Suspended")
         self.press("start")
         self.assertEqual(c.options_view()["items"], ["Close game"])
         self.press("back")
@@ -1589,7 +1577,7 @@ class Suspend(Base):
         c.on_sup({"event": "terminated", "game": "e5", "reason": "hang", "detail": "no heartbeat while paused"})
         c.on_sup({"event": "state", "state": "idle"})
         self.assertEqual((c.look(), c.screen), ("content", "home"))
-        self.assertNotIn("Suspended", [t["badge"] for t in c.row_tiles()])
+        self.assertNotIn("Suspended", [t["badge"] for t in c.all_tiles()])
         self.assertEqual(c.toasts_said[-1], "Echo stopped responding. (no heartbeat while paused)")
 
 
@@ -1780,12 +1768,10 @@ class Controllers(Base):
         c = self.open()
         c.on_input({"event": "pads", "pads": []})  # no pad by cable: the DualSense is first
         self.press("confirm", "down")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Forget")])
         self.press("confirm")
         d = c.dialog_view()
         self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]), ("Forget DualSense?", "Forget", "Cancel", "no"),
                          "it has to be paired again: the focus starts on Cancel")
-        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
         self.press("back")
         self.assertEqual((c.dialog_view(), self.bt.last("forget")), ({}, None))
         self.press("confirm", "confirm")
@@ -1803,7 +1789,6 @@ class Controllers(Base):
         c = self.open()
         c.on_bt({"reply_to": "list", "ok": True, "pads": []})
         self.press("confirm", "down", "down")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Test")])
         self.press("confirm")
         self.assertEqual((c.dialog_view(), c.picker_view(), c.screen), ({}, {}, "padtest"))
         self.assertEqual(self.inp.last("test_pad"), {"cmd": "test_pad", "key": "p0"})
@@ -1872,7 +1857,6 @@ class Pairing(Base):
         self.assertEqual((v["title"], v["line"], v["status"], v["tone"], v["active"], v["done"]),
                          ("Connect a controller", PAIR_LINE, "Looking for controllers", "busy", True, "Done"))
         self.assertEqual(c.pairing_view()["pads"], [{"label": "Pad", "player": "Player 1", "status": "", "tone": "ok"}])
-        self.assertEqual(c.hints(), [("B", "Done")])
         self.ev("pairing", "E4:17:D8:00:00:01", "Pro Controller", rssi=-80)
         self.assertEqual(self.rows()[1], ("Pro Controller", "Pairing..."))
         self.ev("paired", "E4:17:D8:00:00:01", "Pro Controller", bonded=True)
@@ -1926,7 +1910,6 @@ class Pairing(Base):
         c = self.open()
         c.on_bt({"event": "prompt", "id": 4, "request": "confirmation", "address": "1C:00", "name": "DualShock"})
         self.assertEqual((c.dialog_view()["title"], c.dialog_view()["yes"]), ("Pair DualShock?", "Pair"))
-        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
         self.press("confirm")
         self.assertEqual(self.bt.last("answer"), {"cmd": "answer", "id": 4, "accept": True})
         self.assertEqual(c.screen, "pairing", "the answer isn't the screen's Done")
@@ -2512,7 +2495,6 @@ class Dialogs(Base):
         d = c.dialog_view()
         self.assertEqual((d["title"], d["yes"], d["no"], d["focus"]),
                          ("Close Alpha and start Epsilon?", "Close and start", "Cancel", "yes"))
-        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
         self.press("right", "right")
         self.assertEqual(c.dialog_view()["focus"], "no")
         self.press("confirm")
@@ -2547,18 +2529,12 @@ class Dialogs(Base):
         self.assertEqual(starts, {"remove": "no", "clear_save": "no", "forget": "no", "network": "yes",
                                   "reboot": "no", "poweroff": "no", "prompt": "yes"})
 
-    def test_the_power_menu_over_a_dialog_shows_its_own_hints(self):
-        """The power button over a question: the menu takes the presses and
-        has its own hints, so the screen's bar names nothing of the dialog
-        under it. A BlueZ prompt over the menu has the bar again."""
+    def test_bluetooth_prompt_takes_input_over_power_menu_and_network_dialog(self):
         c = self.connect()
         c.confirm = {"cmd": "network", "id": "a1", "name": "Alpha", "endpoints": NET_ENDPOINTS, "launch": {}}
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         c.power_pressed()
         self.assertTrue(c.power_menu)
-        self.assertEqual(c.hints(), [])
         c.on_bt({"event": "prompt", "id": 1, "request": "confirmation", "address": "1C:00"})
-        self.assertEqual(c.hints(), [("B", "Cancel"), ("A", "Select")])
         self.press("confirm")
         self.assertEqual((self.bt.last("answer")["accept"], c.power_menu), (True, True))
         self.press("back")
@@ -2613,7 +2589,6 @@ class PlayerOrder(Base):
                          "no Done until every pad has pressed")
         self.assertEqual(self.rows(), [("Pro Controller", "Player 1", "Press A"), ("DualSense", "Player 2", "Press ×"),
                                        ("Xbox Controller", "Player 3", "Press A")], "each names its own A")
-        self.assertEqual(c.hints(), [("B", "Back")])
         self.tap("p2")
         self.assertEqual(self.inp.last("set_slots"), {"cmd": "set_slots", "slots": {"0": "p2", "1": "p0", "2": "p1"}})
         self.assertEqual(self.rows(), [("Xbox Controller", "Player 1", ""), ("Pro Controller", "Player 2", "Press A"),
@@ -2638,7 +2613,6 @@ class PlayerOrder(Base):
         self.tap("p0")
         self.assertEqual(self.inp.last("set_slots")["slots"], {"0": "p2", "1": "p1", "2": "p0"})
         self.assertEqual(c.order_view()["done"], "Done")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Done")])
         self.tap("p1")
         self.assertEqual((c.screen, c.section(), c.pane_key), ("settings", "controllers", ("order",)))
         self.assertEqual(self.inp.cmds().count("set_slots"), 3, "nothing more to send")
@@ -2742,7 +2716,7 @@ class PlayerOrder(Base):
 
 
 class ButtonNames(Base):
-    """The hints name the buttons of the pad in use (couchmix-input says
+    """Instructions name the buttons of the pad in use (couchmix-input says
     each pad's layout). A Nintendo pad's A confirms, as couchmix-input
     maps it, so A is A there too."""
 
@@ -2760,37 +2734,34 @@ class ButtonNames(Base):
 
     def test_player_ones_until_another_pad_presses(self):
         c = self.c
-        self.assertEqual(c.hints(), [("≡", "Options"), ("A", "Start")])
+        self.assertEqual(c.glyph("A"), "A")
         self.pad("ps", "left")
-        self.assertEqual(c.hints(), [("≡", "Options"), ("×", "Start")])
+        self.assertEqual(c.glyph("A"), "×")
         self.pad("ns", "left")
-        self.assertEqual(c.hints()[0], ("+", "Options"))
+        self.assertEqual(c.pad_layout(), "nintendo")
         c.open_all()
         c.all_key = ("add",)
         self.pad("ns", "confirm")
-        self.assertEqual(c.hints(), [])
         self.pad("ns", "down")
         self.pad("ns", "down")
         self.pad("ps", "confirm")
         self.assertTrue(c.typing())
-        self.assertEqual(c.hints(), [])
         self.pad("xb", "back")
-        c.on_sup({"event": "state", "state": "paused", "game": "a1"})
-        self.assertEqual(c.hints(), [("≡", "Options"), ("A", "Resume")])
+        self.assertEqual(c.pad_layout(), "xbox")
 
     def test_the_keyboard_keeps_the_last_pads(self):
         c = self.c
         self.pad("ps")
         c.press("right", "keyboard")
-        self.assertEqual(c.hints()[-1][0], "×")
+        self.assertEqual(c.glyph("A"), "×")
 
     def test_a_pad_that_goes_hands_over_to_player_one(self):
         c = self.c
         self.pad("ps")
         c.on_input({"event": "pads", "pads": [dict(p) for p in self.PADS[:2]]})
-        self.assertEqual(c.hints()[-1][0], "A")
+        self.assertEqual(c.glyph("A"), "A")
         c.on_input({"event": "pads", "pads": [{"key": "x", "slot": 0, "layout": 5}]})
-        self.assertEqual(c.hints()[-1][0], "A", "a layout that isn't one")
+        self.assertEqual(c.glyph("A"), "A", "a layout that isn't one")
 
 
 class Toasts(Base):
@@ -2900,7 +2871,7 @@ class Robustness(Base):
     def test_text_thats_safe_to_draw(self):
         self.assertEqual(safe("Evil\x00Game\ud800\tx"), "EvilGame x")
         c = self.connect(games=[game("e1", "Evil\x00Game\ud800\x1b[2J")])
-        self.assertEqual(c.row_tiles()[0]["name"], "EvilGame[2J")
+        self.assertEqual(c.tile(*c.row_items()[0])["name"], "EvilGame[2J")
 
     def test_a_stale_download_doesnt_outlive_the_supervisor(self):
         c = self.connect()
@@ -2921,7 +2892,7 @@ class Robustness(Base):
         surrogates, and JSON carries them to us: the cover's hash must cope,
         or every refresh raises and the screen never changes again."""
         c = self.connect(carts=["caf\udce9.cmx"])
-        tile = next(t for t in c.row_tiles() if t["kind"] == "cart")
+        tile = next(t for t in c.all_tiles() if t["kind"] == "cart")
         self.assertEqual(tile["name"], "Caf")
         self.assertTrue(tile["cover"]["shapes"])
 
@@ -3000,9 +2971,9 @@ class Robustness(Base):
                 if rnd.random() < 0.2:
                     c.on_input({"event": "pads", "pads": rnd.choice([[], [{"key": "k", "slot": 0,
                                                                          "layout": any_(), "silent": any_()}]])})
-                for view in (c.row_tiles, c.all_tiles, c.home_view, c.all_view, c.options_view, c.theme_view,
+                for view in (c.all_tiles, c.home_view, c.all_view, c.options_view, c.theme_view,
                              c.header_view, c.settings_view, c.page_status_view, c.page_view, c.kb_view,
-                             c.pairing_view, c.dialog_view, c.hints,
+                             c.pairing_view, c.dialog_view,
                              c.power_view):
                     json.dumps(view())
 

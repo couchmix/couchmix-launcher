@@ -211,7 +211,6 @@ class NetworkSection(NetBase):
         self.assertEqual([(r["label"], r["detail"], r["signal"], r["lock"]) for r in near],
                          [(UP, "", 3, True), (NEIGH, "", 2, True), (CAFE, "", 2, False), (GARAGE, "", 1, True)])
         self.assertEqual(self.system.last("wifi_scan"), {"cmd": "wifi_scan"}, "a scan as it comes into view")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
 
     def test_ethernet_above_wifi_and_whats_wrong(self):
         self.to_network(network(ethernet={"connected": True}, connectivity="limited"))
@@ -244,7 +243,6 @@ class NetworkSection(NetBase):
         c = self.to_network()
         self.press("confirm")  # in among the rows: the network in use
         self.press("down")  # Upstairs
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Join")])
         self.press("confirm")
         self.assertEqual(c.screen, "wifipass")
         v = c.wifipass_view()
@@ -262,7 +260,7 @@ class NetworkSection(NetBase):
         self.assertEqual(c.wifijoin_view()["title"], "Joining Upstairs")
         c.on_system({"reply_to": "wifi_join", "ok": True, "n": 4})
         self.sys(network(job=self.job(4, state="checking")))
-        self.assertEqual((c.wifijoin_view()["line"], c.hints()), ("Checking the internet...", [("B", "Back")]))
+        self.assertEqual(c.wifijoin_view()["line"], "Checking the internet...")
         self.sys(network(in_use=UP, saved=(HOME, UP), job=self.job(4, result="joined")))
         v = c.wifijoin_view()
         self.assertEqual((v["title"], v["line"], v["tone"], v["button"]), ("Connected to Upstairs", "", "ok", "Done"))
@@ -285,7 +283,6 @@ class NetworkSection(NetBase):
         v = c.wifijoin_view()
         self.assertEqual((v["title"], v["line"], v["button"]),
                          ("Couldn't join Upstairs", "That password didn't work. Back on Couchmix Home.", "Try again"))
-        self.assertEqual(c.hints(), [("B", "Done"), ("A", "Try again")])
         self.press("confirm")
         self.assertEqual((c.screen, c.wifi["kb"].text), ("wifipass", "not it at all"), "what was typed, kept")
         self.press("back")
@@ -452,7 +449,6 @@ class Review(NetBase):
                                                             error="wrong_password", back_to=HOME)))
         v = c.wifijoin_view()
         self.assertEqual(v["button"], "Enter password")
-        self.assertEqual(c.hints(), [("B", "Done"), ("A", "Enter password")])
         self.press("confirm")
         self.assertEqual((c.screen, c.wifipass_view()["title"], c.wifipass_view()["text"]), ("wifipass", NEIGH, ""))
 
@@ -512,7 +508,6 @@ class WayBack(NetBase):
         self.assertEqual((v["title"], v["line"], v["done"], v["tone"]),
                          ("Couldn't join Upstairs", "That password didn't work. Going back to Couchmix Home...",
                           False, "busy"))
-        self.assertEqual(c.hints(), [("B", "Back")], "it can be left at any time")
         self.back(slow=True)
         self.assertEqual(c.wifijoin_view()["line"],
                          "That password didn't work. Still trying to get back on Couchmix Home...")
@@ -626,7 +621,6 @@ class WayBack(NetBase):
         c.on_input({"event": "pads", "pads": [{"key": "p0", "slot": 0, "name": "DualSense", "layout": "playstation"}]})
         self.back(slow=True, long=True, in_range=True)
         self.assertTrue(c.wifijoin_view()["line"].endswith("To use another network, press ○ and choose it."))
-        self.assertEqual(c.hints(), [("○", "Back")])
 
     def test_a_result_in_the_dark_is_said_if_waking_closes_the_screen(self):
         """The way back can outlast the screen's timer. With two profiles,
@@ -707,7 +701,6 @@ class Setup(NetBase):
         self.assertEqual((c.screen, c.header_view()["step"]), ("pairing", "Step 1 of 4"))
         v = c.pairing_view()
         self.assertEqual((v["done"], v["step"]), ("Next", "Step 1 of 4"))
-        self.assertEqual(c.hints(), [("A", "Next")])
         self.press("back")
         c.press("home", "keyboard")
         self.assertEqual(c.screen, "pairing", "B and Home do nothing here")
@@ -733,7 +726,6 @@ class Setup(NetBase):
         v = c.pform_view()
         self.assertEqual((v["title"], v["text"], v["deletable"], v["done"]), ("Who's playing?", "Player 1", False,
                                                                               "Next"))
-        self.assertEqual(c.hints_for()[-2], ("Start", "Next"))
         c.pform.kb.text, c.pform.kb.cursor = "", 0
         c.type_text("Sam")
         self.press("start")
@@ -1024,7 +1016,6 @@ class Country(NetBase):
         self.assertEqual((v["title"], v["status"], v["tone"], v["mode"]),
                          ("Connect to Wi-Fi", "Finding Wi-Fi...", "busy", "finding"))
         self.assertEqual(self.labels(), ["Set up Wi-Fi later"], "later, in view all along")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.state("setting")
         self.assertEqual(c.setupwifi_view()["status"], "Finding Wi-Fi...")
         self.state("set", "US", "announced")
@@ -1055,7 +1046,6 @@ class Country(NetBase):
         self.settle()
         self.press("down")
         self.assertEqual(self.focused(), "United States", "round to the first")
-        self.assertEqual(c.hints(), [("B", "Back"), ("LB/RB", "Letters"), ("A", "Select")])
         # A letter at a time: the United States is one of its own, Åland is an A.
         self.press("rb")
         self.assertEqual(self.focused(), "Åland Islands")
@@ -1080,7 +1070,6 @@ class Country(NetBase):
         self.state("setting")
         self.state("set", "DE", "picked")
         self.assertEqual((c.setupwifi_view()["mode"], self.focused()), ("list", HOME))
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
 
     def test_later_from_the_countries(self):
         c = self.start("pick")

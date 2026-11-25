@@ -25,8 +25,9 @@ this folder (`python3 -m http.server`) and open a file, with `?mode=dark`
 for dark.
 
 `shots/` has the screenshot comparison references at 1920x1080 in both
-modes. The references capture the launcher rendered by Qt. AllGames, Settings and
-Pairing use the Midday room background for deterministic comparisons.
+modes. The Home, Library, Suspended, Options, Settings and Pairing references use
+the current Qt UI with the design library, a fixed clock, and the Midday
+or Late night room. The HTML files preserve the original milestone 014 layouts.
 
 `launcher/sim/compare.py` writes `compare/` (the launcher beside them, from
 the Docker sim) and `pi/` (the Pi's grim shots, light beside dark). Both are

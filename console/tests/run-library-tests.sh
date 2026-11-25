@@ -2,7 +2,8 @@
 # Run the library tests in the couchmix-sim container: URL identity, the
 # validator, the fetch worker against the fault server, the store's writer
 # thread, the supervisor's library protocol and games (with the real jail
-# too), and crash injection. From console/:
+# too), crash injection, and the storefront, catalog, LAN Drop, streaming,
+# achievement, and built-in runtime integrations. From console/:
 #
 #   tests/run-library-tests.sh                           all of them
 #   tests/run-library-tests.sh test_library_fetch.Cancel one class
@@ -21,7 +22,10 @@
 set -e
 cd "$(dirname "$0")/.."
 [ $# -eq 0 ] && set -- test_library_urls test_library_validator test_library_fetch \
-  test_library_store test_library_supervisor test_dev_install test_dev_install_files test_dev_install_retirement test_dev_preparation test_supervisor_network test_library_crash
+  test_library_store test_library_supervisor test_dev_install test_dev_install_files \
+  test_dev_install_retirement test_dev_preparation test_supervisor_network test_library_crash \
+  test_itch test_moonlight test_catalogs test_lan_drop test_ra_gog test_wave12_store test_wave34_store \
+  test_wave12_runtimes test_wave34_runtimes
 exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" --network none -u root \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
   --tmpfs /small:rw,size=16m,mode=1777 --memory=2g \

@@ -109,6 +109,10 @@ All three catalog modules:
 Added to `LIBRARY_COMMANDS` and `ASYNC_LIBRARY_COMMANDS` in `console/supervisor/couchmix_supervisor.py` and implemented in `console/library/store.py`:
 
 - `catalog_list`: `{"cmd": "catalog_list", "catalog": "portmaster"|"homebrew_hub"|"tic80_surf", "force": false, "category": null}` -> `{"ok": true, "catalog": ..., "games": [...]}`
+  The current launcher adds `"cursor": 0` to request a bounded first page. Each reply includes
+  a `snapshot` token and a `next_cursor`. Send the token and that cursor with the same catalog
+  to fetch the next page. A null next cursor completes the listing. On `bad_cursor`, start a
+  fresh listing at zero. Callers that omit `cursor` receive the original single-reply format.
 - `catalog_game_info`: `{"cmd": "catalog_game_info", "catalog": ..., "item_id": ...}` -> `{"ok": true, "game": {...}}`
 - `catalog_add`: `{"cmd": "catalog_add", "catalog": ..., "item_id": ..., "game": {...}}` -> `{"ok": true, "id": gid, "started": bool, "duplicate": bool, "needs_data": bool}`
 - `lan_drop_start`: `{"cmd": "lan_drop_start", "target_game_id": null, "auth_mode": null|"retroachievements"|"gog"}` -> `{"ok": true, "active": true, "url": "http://...", "companion_url": ..., "lan_url": ..., "token_hint": "...", "port": ..., "auth_mode": ..., "target_game_id": ..., "target_name": ..., "required_files": [...], "byod_instructions": ..., "drops": [...]}`

@@ -73,11 +73,6 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             la = self.start()
             la.open_all()
             self.draw()
-            av = la.all_view()
-            glyphs = [a["glyph"] for a in av["actions"] + av["extra_actions"]]
-            for bogus in ("LT", "L2", "ZL"):
-                self.assertNotIn(bogus, glyphs)
-
             # Select opens CatalogBrowse
             self.tap("select")
             self.assertTrue(self.pump(lambda: la.screen == "catalog" and not la.catalog_view().get("loading")))
@@ -130,7 +125,7 @@ class Wave14QmlScreens(Base, unittest.TestCase):
         with patch.object(Fake, "handle", handle):
             la = self.start()
 
-            # 1. General mode with 12 drops -> capped cleanly, zero overflow under Hints
+            # 1. General mode with 12 drops -> capped cleanly, fits on screen
             la.open_lan_drop(back_to="all")
             self.assertTrue(self.pump(lambda: la.landrop_view().get("active")))
             twelve_drops = [
@@ -153,12 +148,11 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             # 2. Idle timeout -> inactive state + A restarts receiver
             self.fake.broadcast({"event": "lan_drop", "active": False, "url": "", "drops": []})
             self.assertTrue(self.pump(lambda: not la.landrop_view().get("active")))
-            self.assertIn(("A", "Restart"), la.hints())
             prev_starts = len(starts)
             self.tap("a")
             self.assertTrue(self.pump(lambda: len(starts) == prev_starts + 1 and la.landrop_view().get("active")))
 
-            # 3. Targeted BYOD mode with 8 required files + 6 drops -> zero overflow under Hints
+            # 3. Targeted BYOD mode with 8 required files + 6 drops -> fits on screen
             la.close_lan_drop()
             la.open_lan_drop(back_to="all", target_game_id="pm_celeste_01")
             self.assertTrue(self.pump(lambda: la.landrop_view().get("active")
@@ -251,7 +245,7 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             self.on_screen("gogAuthPane")
             self.assertTrue(self.item("gogAuthQr").isVisible())
 
-            # Y opens on-console OSK fallback cleanly above Hints
+            # Y opens the on-console keyboard
             self.tap("y")
             self.assertTrue(self.pump(lambda: la.gog_view().get("code_osk") is True))
             self.on_screen("gogCodeField")
@@ -259,7 +253,7 @@ class Wave14QmlScreens(Base, unittest.TestCase):
             self.tap("b")
             self.assertTrue(self.pump(lambda: la.gog_view().get("code_osk") is False))
 
-            # Linking completes -> refreshes GOG grid cleanly above Hints
+            # Linking completes -> refreshes the visible GOG grid
             linked = True
             self.fake.broadcast({
                 "event": "gog_auth", "state": "authorized",

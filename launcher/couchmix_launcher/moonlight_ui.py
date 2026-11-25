@@ -551,17 +551,6 @@ class MoonlightMixin:
             view["buttonFocus"] = max(0, min(self.ml_pair_post_sel, 1))
         return view
 
-    def moonlight_pair_hints(self):
-        mode = self.ml_pair_mode
-        if mode == "manual_ip":
-            return [("B", "Back"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
-                    ("Start", "Pair"), ("A", "Type")]
-        if mode == "pin":
-            return [("B", "Cancel")]
-        if mode in ("paired", "failed"):
-            return [("B", "Back"), ("A", "Select")]
-        return [("B", "Back"), ("X", "Scan"), ("A", "Select")]
-
     # ── Browse screen (MoonlightBrowse.qml) ──
     def open_moonlight_browse(self, host_uuid=None, back_to=None):
         if back_to is not None and back_to != "moonlight_browse":
@@ -762,31 +751,6 @@ class MoonlightMixin:
             "cols": MOONLIGHT_COLS,
             "apps": tiles,
         }
-
-    def moonlight_browse_hints(self):
-        hints = [("B", "Back")]
-        if len(self.ml_hosts) > 1:
-            hints.append(("LB/RB", "Switch PC"))
-        hints.append(("Start", "Add PC"))
-        apps = self._browse_apps_list()
-        if not apps:
-            if self.ml_hosts:
-                hints.append(("Y", "Refresh"))
-            else:
-                hints.append(("A", "Pair a PC"))
-            return hints
-        host = self._active_browse_host()
-        huuid = host["uuid"] if host else ""
-        cur_game = _safe_int(self.ml_apps_current.get(huuid), 0) or _safe_int(host.get("current_game") if host else 0, 0)
-        app = apps[max(0, min(self.ml_browse_sel, len(apps) - 1))]
-        pinned = bool(app.get("pinned") or self._app_pinned_game_id(huuid, app))
-        running = bool(app.get("running") or (cur_game and app.get("app_id") == cur_game))
-        hints.extend([
-            ("Y", "Refresh"),
-            ("X", "Unpin" if pinned else "Pin"),
-            ("A", "Resume" if running else "Play Now"),
-        ])
-        return hints
 
     # ── Settings > PC Streaming ──
     def moonlight_groups(self):

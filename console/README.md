@@ -198,6 +198,11 @@ docker run -d --name cm-sd --privileged --cgroupns=private -v /dev:/dev \
 docker exec -e COUCHMIX_LAUNCHER=/launcher cm-sd /console/sim/systemd-run-checks.sh
 ```
 
+From `console/`, run `tests/run-library-tests.sh` for the offline library and integration
+suites. It uses the `couchmix-sim` image and includes the catalog, storefront, LAN Drop,
+Moonlight, RetroAchievements, and runtime adapter tests. To run a single suite, pass its
+module name, for example `tests/run-library-tests.sh test_catalogs`.
+
 The supervisor tests that need real scopes (TasksMax, milestone 011) run
 in the systemd image with `tests/run-scope-tests.sh`, and so do
 `test_boot`'s, which run setup.sh's boot changes on a fake root and try

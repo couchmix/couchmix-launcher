@@ -320,19 +320,15 @@ if ldd "$CM/lib/couchmix-shim.so" | grep 'not found'; then
   echo "the shim is missing libraries" >&2
   exit 1
 fi
-for rt_bin in /usr/lib/couchmix/runtimes/couchmix-libretro \
-              /usr/lib/couchmix/runtimes/couchmix-tic80 \
-              /usr/lib/couchmix/runtimes/couchmix-love \
-              /usr/lib/couchmix/runtimes/couchmix-web \
-              /usr/lib/couchmix/runtimes/couchmix-moonlight \
-              /usr/lib/couchmix/runtimes/bin/tic80 \
-              /usr/lib/couchmix/runtimes/bin/moonlight-qt; do
-  if [ ! -x "$rt_bin" ]; then
+mapfile -t adapters < "$CM_REPO/console/runner/runtimes/adapters.list"
+for binary in "${adapters[@]}" bin/tic80 bin/moonlight-qt; do
+  rt_bin="/usr/lib/couchmix/runtimes/$binary"
+  if [ ! -f "$rt_bin" ] || [ ! -x "$rt_bin" ]; then
     echo "missing built-in runtime binary: $rt_bin" >&2
     exit 1
   fi
-  if ldd "$rt_bin" | grep 'not found'; then
-    echo "built-in runtime is missing libraries: $rt_bin" >&2
+  if ! libs=$(ldd "$rt_bin") || [[ $libs == *"not found"* ]]; then
+    printf 'cannot resolve libraries for %s:\n%s\n' "$rt_bin" "$libs" >&2
     exit 1
   fi
 done

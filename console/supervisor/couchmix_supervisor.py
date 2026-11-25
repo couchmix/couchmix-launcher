@@ -332,7 +332,6 @@ a download must leave free (--download-reserve).
 import argparse
 import copy
 import errno
-import inspect
 import ipaddress
 import json
 import math
@@ -810,37 +809,6 @@ class EventLog(JsonLog):
 
 # ─── Game process ─────────────────────────────────────────────────────────
 
-class _CompatMoonlightManifest:
-    """Fallback Manifest wrapper for couchmix-moonlight when runner.manifest does
-    not yet declare allow_internal_runtime (pre-merge compatibility)."""
-
-    def __init__(self, obj):
-        if obj.get("couchmix") != cartmanifest.FORMAT:
-            raise cartmanifest.Refused("format_unsupported", "unsupported cart format")
-        if obj.get("runtime") != "couchmix-moonlight" or obj.get("adapter") != "moonlight":
-            raise cartmanifest.Refused("runtime_unsupported", "invalid moonlight manifest")
-        payload = obj.get("payload")
-        if payload != "payload/stream.json":
-            raise cartmanifest.Refused("bad_exec", "moonlight payload must be payload/stream.json")
-        self.raw = obj
-        self.name = obj.get("name") if isinstance(obj.get("name"), str) else None
-        self.runtime = "couchmix-moonlight"
-        self.adapter = "moonlight"
-        self.payload = payload
-        self.is_builtin_runtime = True
-        self.exec = [payload]
-        self.env = {}
-        self.endpoints = []
-        self.network_policy_hash = network_policy.policy_hash([])
-        self.save_max = 0
-        self.players = 4
-        self.native_scale = bool(obj.get("native_scale", False))
-        self.keymap = None
-
-    def host_exec(self, runtimes_dir=cartmanifest.RUNTIMES_DIR):
-        return [os.path.join(runtimes_dir, "couchmix-moonlight"), "/app/" + self.payload]
-
-
 class Game:
     """One launch, from the moment it's asked for. Its process comes with
     start(): until then (a launch waiting for its pads) proc is None, and
@@ -1251,19 +1219,7 @@ class Supervisor:
         finally:
             os.close(mfd)
         obj = cartmanifest.loads(raw)
-        rt = obj.get("runtime")
-        internal_rts = getattr(cartmanifest, "INTERNAL_RUNTIMES", frozenset(("couchmix-moonlight",)))
-        if isinstance(rt, str) and (rt in internal_rts or rt == "couchmix-moonlight") and not allow_internal_runtime:
-            raise cartmanifest.Refused(
-                "runtime_unsupported",
-                f"{rt} is a console-only streaming runtime and cannot be used by cartridges",
-            )
-        sig = inspect.signature(cartmanifest.Manifest.__init__)
-        if "allow_internal_runtime" in sig.parameters:
-            return cartmanifest.Manifest(obj, allow_internal_runtime=allow_internal_runtime)
-        if allow_internal_runtime and rt == "couchmix-moonlight":
-            return _CompatMoonlightManifest(obj)
-        return cartmanifest.Manifest(obj)
+        return cartmanifest.Manifest(obj, allow_internal_runtime=allow_internal_runtime)
 
     @staticmethod
     def _read_stream_payload_nofollow(tree):

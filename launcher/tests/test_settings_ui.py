@@ -135,7 +135,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.section(), section)
 
     def on_screen(self, name):
-        """Everything item name draws is on the screen and off the hints."""
+        """The named item and its children fit on the screen."""
         self.draw()
 
         drawn = self.drawn(self.item(name))

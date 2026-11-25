@@ -11,11 +11,12 @@ LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if LAUNCHER not in sys.path:
     sys.path.insert(0, LAUNCHER)
 
+from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from couchmix_launcher import backend as launcher_backend  # noqa: E402
 from couchmix_launcher import catalog_ui  # noqa: E402
 from couchmix_launcher import itch_ui  # noqa: E402
 from couchmix_launcher import library_ui  # noqa: E402
-from couchmix_launcher.console import Console, REASONS  # noqa: E402
+from couchmix_launcher.console import REASONS  # noqa: E402
 
 
 class FakeSock:
@@ -85,29 +86,25 @@ class ConsoleWave12Tests(unittest.TestCase):
         sup, inp, bt = FakeSock(), FakeSock(), FakeSock()
         clock = FakeClock()
         logs = []
-        c = Console(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock)
+        c = LauncherMenus(sup, inp, bt, lambda ev, **kw: logs.append((ev, kw)), clock.timer, clock=clock)
         c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
         c.on_sup({"reply_to": "library", "ok": True, "games": list(games or [])})
         c.on_sup({"reply_to": "profiles", "ok": True, "active": "default",
                   "profiles": [{"id": "default", "name": "Chris", "avatar": 0}]})
+        # Opening a tab below retries a catalog unavailable at startup.
+        for cat in catalog_ui.CATALOG_TAB_IDS:
+            c.on_sup({"reply_to": "catalog_list", "catalog": cat, "ok": False, "error": "offline"})
         sup.sent.clear()
         return c, sup, clock
 
     def test_all_games_action_shortcuts_and_labels(self):
         c, sup, _ = self.make_console()
         c.open_all()
-        av = c.all_view()
-        labels = [a["label"] for a in av["actions"]]
-        self.assertEqual(labels, ["Discover Catalogs", "Drop from Phone / PC", "Browse itch.io"])
-        # Discover Catalogs uses PAD_LABELS["back"] (never bogus LT/L2/ZL)
-        cat_action = av["actions"][0]
-        self.assertIn(cat_action["glyph"], ("View", "Create", "−", "Select"))
-        self.assertNotIn(cat_action["glyph"], ("LT", "L2", "ZL"))
-
         # Select opens CatalogBrowse; X inside CatalogBrowse opens GOG.com; Y refreshes; B returns
         c.press("select", "pad")
         self.assertEqual(c.screen, "catalog")
         self.assertEqual(sup.last("catalog_list")["catalog"], "portmaster")
+        c.on_sup({"reply_to": "catalog_list", "ok": True, "catalog": "portmaster", "games": []})
         c.press("x", "pad")
         self.assertEqual(c.screen, "gog")
         c.press("back", "pad")
@@ -115,16 +112,15 @@ class ConsoleWave12Tests(unittest.TestCase):
         sup.sent.clear()
         c.press("y", "pad")
         self.assertEqual(sup.last("catalog_list"), {
-            "cmd": "catalog_list", "catalog": "portmaster", "force": True, "category": None,
+            "cmd": "catalog_list", "catalog": "portmaster", "force": True, "category": None, "cursor": 0,
         })
         c.press("back", "pad")
         self.assertEqual(c.screen, "all")
 
-        # X on AllGames preserves Moonlight streaming shortcut
         c.press("x", "pad")
-        self.assertEqual(c.screen, "moonlight_pair")
-        c.press("back", "pad")
-        self.assertEqual(c.screen, "all")
+        c.press("y", "pad")
+        self.assertEqual((c.screen, c.all_view()["filter"], c.all_view()["sort"]),
+                         ("all", "Installed", "A–Z"))
 
         # RB opens LanDrop, B stops server and returns to AllGames
         sup.sent.clear()
@@ -135,6 +131,36 @@ class ConsoleWave12Tests(unittest.TestCase):
         self.assertEqual(c.screen, "all")
         self.assertEqual(sup.last("lan_drop_stop"), {"cmd": "lan_drop_stop"})
 
+    def test_catalog_refresh_commits_once_and_keeps_selected_item(self):
+        c, sup, _ = self.make_console()
+        cat = "portmaster"
+        reply = {"reply_to": "catalog_list", "catalog": cat, "ok": True}
+        old = [{"item_id": "first"}, {"item_id": "selected"}]
+        c.open_catalog()
+        c.on_sup({**reply, "games": old})  # Older supervisor ignores cursor.
+        c.press("right", "pad")
+        c.fetch_catalog_tab(force=True)
+        new = [{"item_id": "new"}] + old
+        page = {**reply, "snapshot": "s", "cursor": 0, "next_cursor": 1, "games": new[:1]}
+        c.on_sup(page)
+        self.assertEqual(c.catalog_active_games(), old)
+        self.assertEqual(sup.last()["cursor"], 1)
+        self.assertEqual(sup.last()["snapshot"], "s")
+        n = len(sup.sent)
+        c.on_sup(page)  # Delayed duplicate must not get appended twice.
+        self.assertEqual(len(sup.sent), n)
+        c.on_sup({**reply, "snapshot": "s", "cursor": 1, "next_cursor": None, "games": new[1:]})
+        self.assertEqual(c.catalog_active_games(), new)
+        self.assertEqual(c.catalog_sel, 2)
+        self.assertTrue(c.catalog_loaded[cat])
+        self.assertFalse(c.catalog_loaded["tic80_surf"])
+
+        c.fetch_catalog_tab(force=True)
+        c.on_sup({**page, "next_cursor": 0})
+        self.assertNotIn(cat, c.catalog_pending)
+        self.assertTrue(c.catalog_error[cat])
+        self.assertEqual(c.catalog_active_games(), new)
+
     def test_catalog_browse_tabs_preview_and_install(self):
         c, sup, _ = self.make_console()
         c.open_catalog(back_to="all")
@@ -142,7 +168,7 @@ class ConsoleWave12Tests(unittest.TestCase):
         self.assertEqual(c.catalog_view()["tab"], "portmaster")
         self.assertTrue(c.catalog_view()["loading"])
         self.assertEqual(sup.last("catalog_list"), {
-            "cmd": "catalog_list", "catalog": "portmaster", "force": False, "category": None,
+            "cmd": "catalog_list", "catalog": "portmaster", "force": False, "category": None, "cursor": 0,
         })
 
         # Populate PortMaster tab (1 freeware ready-to-run, 1 BYOD)
@@ -316,7 +342,7 @@ class ConsoleWave12Tests(unittest.TestCase):
         c, sup, _ = self.make_console(games=[byod_rec])
 
         # Home tile shows friendly badge and pressing A opens GamePage
-        tile = c.row_tiles()[0]
+        tile = c.tile(*c.row_items()[0])
         self.assertEqual(tile["badge"], "Needs game files")
         c.press("confirm", "pad")
         self.assertEqual((c.screen, c.page), ("game", gid))
@@ -410,7 +436,7 @@ class ConsoleWave12Tests(unittest.TestCase):
         c.on_sup({"event": "download", "id": gid, "state": "needs_data"})
 
         self.assertEqual(library_ui.state_of(c.game_rec(gid), c.downloads.get(gid)), "needs_data")
-        self.assertEqual(c.row_tiles()[0]["badge"], "Needs game files")
+        self.assertEqual(c.tile(*c.row_items()[0])["badge"], "Needs game files")
         self.assertEqual(c.next_toast(), "Celeste needs game files.")
         self.assertIn("library", sup.cmds())
 
@@ -525,7 +551,7 @@ class ConsoleWave12Tests(unittest.TestCase):
         self.assertIn(REASONS["needs_data"], toast)
         self.assertIn("Celeste.exe", toast)
 
-    def test_lan_drop_idle_timeout_restart_and_hints(self):
+    def test_lan_drop_idle_timeout_restart(self):
         c, sup, _ = self.make_console()
         c.open_lan_drop(back_to="all")
         c.on_sup({
@@ -546,7 +572,6 @@ class ConsoleWave12Tests(unittest.TestCase):
         self.assertFalse(lv["active"])
         self.assertFalse(lv["starting"])
         self.assertEqual(lv["error"], "")
-        self.assertIn(("A", "Restart"), c.hints())
 
         # Pressing A restarts the LAN Drop receiver
         sup.sent.clear()

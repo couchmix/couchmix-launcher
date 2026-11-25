@@ -23,19 +23,14 @@ def main():
     from fake_library_supervisor import Fake
 
     class PreviewLibrary(Fake):
-        def summary(self, game):
-            row = super().summary(game)
-            row["players"] = 2 if game["id"] in ("columns", "unit-4", "blocks4") else 1
-            return row
-
         def handle(self, msg):
             cmd = msg["cmd"]
             if cmd == "catalog_list":
-                titles = ("Lantern Keep", "Starfield Racer") if msg["catalog"] == "portmaster" else ()
+                titles = (("Lantern Keep", "adventure"), ("Starfield Racer", "racing")) if msg["catalog"] == "portmaster" else ()
                 games = []
-                for title in titles:
+                for title, genre in titles:
                     gid = title.lower().replace(" ", "-")
-                    games.append(dict(id=gid, item_id=gid, title=title, catalog=msg["catalog"],
+                    games.append(dict(id=gid, item_id=gid, title=title, tags=[genre], catalog=msg["catalog"],
                                       cover_path=str(ROOT / "launcher/assets/covers" / (gid + ".jpg"))))
                 return dict(ok=True, catalog=msg["catalog"], games=games)
             if cmd == "gog_library":

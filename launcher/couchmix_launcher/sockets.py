@@ -16,15 +16,18 @@ except ImportError:  # the logic tests run without Qt
 
 RETRY_MS = 500
 LINE_MAX = 1 << 20  # 1 MiB per JSON line before resetting the frame
+# Older supervisors send a whole catalog in one reply. Match their client backlog limit.
+SUPERVISOR_LINE_MAX = 8 << 20
 
 
 class LineSocket(QObject):
     """Connects, and reconnects every half second for as long as it lives.
     on_message gets each line that's a JSON object."""
 
-    def __init__(self, path, on_message, on_up=None, on_down=None, parent=None):
+    def __init__(self, path, on_message, on_up=None, on_down=None, parent=None, *, line_max=LINE_MAX):
         super().__init__(parent)
         self.path = path
+        self.line_max = line_max
         self.on_message, self.on_up, self.on_down = on_message, on_up, on_down
         self.up = False
         self.closed = False
@@ -84,7 +87,7 @@ class LineSocket(QObject):
             if hasattr(self.sock, "bytesAvailable") and hasattr(self.sock, "read"):
                 if self.sock.bytesAvailable() <= 0:
                     break
-                raw = self.sock.read(LINE_MAX + 1)
+                raw = self.sock.read(self.line_max + 1)
             else:
                 raw = self.sock.readAll()
             chunk = bytes(raw.data() if hasattr(raw, "data") else raw)
@@ -93,7 +96,7 @@ class LineSocket(QObject):
             self.buf += chunk
             while not self.closed and b"\n" in self.buf:
                 line, self.buf = self.buf.split(b"\n", 1)
-                if len(line) > LINE_MAX:
+                if len(line) > self.line_max:
                     self.buf = b""
                     self.sock.abort()
                     return
@@ -103,7 +106,7 @@ class LineSocket(QObject):
                     continue
                 if isinstance(msg, dict):
                     self.on_message(msg)
-            if len(self.buf) > LINE_MAX:
+            if len(self.buf) > self.line_max:
                 self.buf = b""
                 self.sock.abort()
                 return

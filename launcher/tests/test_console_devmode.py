@@ -119,9 +119,7 @@ class VersionLine(DevBase):
         sections = {s["label"]: s["detail"] for s in c.settings_view()["sections"]}
         self.assertEqual(sections["About"], "Developer mode on")
         self.to("about")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Developer mode")])
         self.press("confirm")
         self.assertEqual(c.screen, "devmode")
         self.assertEqual(c.toast, None)
@@ -129,7 +127,6 @@ class VersionLine(DevBase):
     def test_off_about_says_nothing(self):
         c = self.about()
         self.assertEqual({s["label"]: s["detail"] for s in c.settings_view()["sections"]}["About"], "")
-        self.assertEqual(c.hints(), [("B", "Back")])
 
 
 class Screen(DevBase):
@@ -138,7 +135,6 @@ class Screen(DevBase):
         v = self.view()
         self.assertEqual((v["title"], v["line"], v["buttons"], v["focus"]),
                          ("Developer mode", devmode.OFF_LINE, ["Turn on", "Cancel"], 1))
-        self.assertEqual(c.hints(), [("B", "Back"), ("A", "Select")])
         self.press("confirm")  # Cancel, where the presses that got here land
         self.assertEqual((c.screen, c.section(), c.pane), ("settings", "about", True))
         self.assertEqual(self.sent("devmode")[-1:], [{"cmd": "devmode"}], "nothing turned on")
@@ -155,7 +151,6 @@ class Screen(DevBase):
         self.state(busy="on")
         v = self.view()
         self.assertEqual((v["status"]["text"], v["status"]["icon"], v["buttons"]), ("Turning on...", "busy", []))
-        self.assertEqual(c.hints(), [("B", "Back")])
         self.press("confirm")  # nothing to press
         self.assertEqual(self.sent("devmode_enroll"), [])
         self.state(on=True, extras="installing")
@@ -165,7 +160,6 @@ class Screen(DevBase):
         self.assertEqual((v["code"], v["command"], v["buttons"]),
                          ("482 913", "dev/couchmix-dev enroll 482913", ["Done"]))
         self.assertIn("5 minutes", v["note"])
-        self.assertEqual(c.hints(), [("A", "Done")])
         self.state(on=True, enroll=code(tries=2))
         self.assertIn("A wrong code was sent: 2 tries left.", self.view()["note"])
         self.state(on=True, keys=1, enroll=code(ended="enrolled",
@@ -196,7 +190,6 @@ class Screen(DevBase):
         self.assertEqual(v["key"], {"comment": "me@mac", "fingerprint": FP, "peer": "Sent from 192.168.86.20"})
         self.assertEqual((v["code"], v["buttons"], v["focus"]), ("", ["Add key", "Don't add"], 1))
         self.assertIn("couchmix-dev shows", v["line"])
-        self.assertEqual(c.hints(), [("B", "Don't add"), ("A", "Select")])
         n = len(self.sent("devmode_enroll"))
         self.press("left", "confirm")  # a moment too soon: an A meant for Done mustn't add it
         self.assertEqual(self.sent("devmode_enroll")[n:], [])
@@ -278,7 +271,6 @@ class Screen(DevBase):
         c = self.to_screen(available=False)
         v = self.view()
         self.assertEqual((v["line"], v["buttons"]), (devmode.NOT_INSTALLED, ["Back"]))
-        self.assertEqual(c.hints(), [("A", "Back")])
         self.press("confirm")
         self.assertEqual(c.screen, "settings")
 

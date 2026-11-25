@@ -76,6 +76,49 @@ runner_install_tree_atomic() {
   done < <(find "$src_dir" -mindepth 1 -type l -print0)
 }
 
+runner_adapters_stamp() {
+  local src=$1 versions
+  versions=$(pkg-config --modversion sdl2 glesv2 wpe-webkit-2.0 wpebackend-fdo-1.0 2>/dev/null || true)
+  {
+    cat "$src/Makefile" "$src/adapters.list" "$src/"*.c "$src/"*.h "$src/portmaster/"*
+    printf '%s\n' "$versions"
+  } | sha256sum | cut -d' ' -f1
+}
+
+runner_install_adapters() (
+  local src=$1 dst=$2 stamp_file=$3 stamp adapter complete=true
+  stamp=$(runner_adapters_stamp "$src")
+  while IFS= read -r adapter; do
+    if [ ! -x "$dst/$adapter" ] || [ ! -f "$dst/$adapter" ]; then
+      complete=false
+      break
+    fi
+  done < "$src/adapters.list"
+  if [ "$complete" = true ] && [ "$(cat "$stamp_file" 2>/dev/null)" = "$stamp" ]; then
+    echo "runtimes up to date"
+  else
+    local build
+    build=$(mktemp -d)
+    trap 'rm -rf "$build"' EXIT
+    cp "$src/Makefile" "$src/adapters.list" "$src/"*.c "$src/"*.h "$build/"
+    cp -r "$src/portmaster" "$build/"
+    make -s -C "$build" REQUIRE_FULL=1 DESTDIR="$build/stage" install
+    runner_install_tree_atomic "$build/stage/usr/lib/couchmix/runtimes" "$dst"
+    echo "$stamp" > "$stamp_file"
+    echo "runtimes installed: $dst"
+  fi
+  # An upgrade can leave the previous console streaming adapters installed.
+  local run=()
+  if live; then
+    run=(sudo)
+  fi
+  for adapter in couchmix-chiaki couchmix-cloud; do
+    if [ -e "$dst/$adapter" ] || [ -L "$dst/$adapter" ]; then
+      "${run[@]}" rm -f -- "$dst/$adapter"
+    fi
+  done
+)
+
 step_runner() {
   say "runner: the shim"
   mkdir -p "$CM/lib" "$CM/carts" "$CM/results"
@@ -96,66 +139,8 @@ step_runner() {
     echo "$stamp" > "$CM/lib/couchmix-shim.stamp"
     echo "shim built: $CM/lib/couchmix-shim.so"
   fi
-  # Built-in runtime adapters (milestones 022-023): built and installed into
-  # /usr/lib/couchmix/runtimes (read-only inside the jail, never writable by games).
-  if [ -d "$CONSOLE/runner/runtimes" ]; then
-    say "runner: built-in runtimes"
-    local rstamp rbuild rpkgs
-    rpkgs=$(pkg-config --modversion sdl2 glesv2 wpe-webkit-2.0 wpebackend-fdo-1.0 2>/dev/null || true)
-    rstamp=$( (cat "$CONSOLE/runner/runtimes/Makefile" "$CONSOLE/runner/runtimes/"*.c "$CONSOLE/runner/runtimes/"*.h "$CONSOLE/runner/runtimes/portmaster/"* 2>/dev/null; printf '%s\n' "$rpkgs") | sha256sum | cut -d' ' -f1)
-    if [ -d /usr/lib/couchmix/runtimes ] && [ "$(cat "$CM/lib/couchmix-runtimes.stamp" 2>/dev/null)" = "$rstamp" ]; then
-      echo "runtimes up to date"
-    else
-      rbuild=$(mktemp -d)
-      cp "$CONSOLE/runner/runtimes/Makefile" "$CONSOLE/runner/runtimes/"*.c "$CONSOLE/runner/runtimes/"*.h "$rbuild/"
-      make -s -C "$rbuild" REQUIRE_FULL=1 all
-      if live; then
-        sudo install -d -m 755 /usr/lib/couchmix/runtimes /usr/lib/couchmix/runtimes/cores /usr/lib/couchmix/runtimes/bin /usr/lib/couchmix/runtimes/portmaster
-        for bin in couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster; do
-          if [ -f "$rbuild/$bin" ]; then
-            sudo install -m 755 "$rbuild/$bin" "/usr/lib/couchmix/runtimes/$bin.new"
-            sudo mv -f "/usr/lib/couchmix/runtimes/$bin.new" "/usr/lib/couchmix/runtimes/$bin"
-          fi
-        done
-        if [ -d "$CONSOLE/runner/runtimes/portmaster" ]; then
-          for txt in control.txt mod_couchmix.txt; do
-            if [ -f "$CONSOLE/runner/runtimes/portmaster/$txt" ]; then
-              sudo install -m 644 "$CONSOLE/runner/runtimes/portmaster/$txt" "/usr/lib/couchmix/runtimes/portmaster/$txt.new"
-              sudo mv -f "/usr/lib/couchmix/runtimes/portmaster/$txt.new" "/usr/lib/couchmix/runtimes/portmaster/$txt"
-            fi
-          done
-          for helper in pm_platform_helper gptokeyb; do
-            if [ -f "$CONSOLE/runner/runtimes/portmaster/$helper" ]; then
-              sudo install -m 755 "$CONSOLE/runner/runtimes/portmaster/$helper" "/usr/lib/couchmix/runtimes/portmaster/$helper.new"
-              sudo mv -f "/usr/lib/couchmix/runtimes/portmaster/$helper.new" "/usr/lib/couchmix/runtimes/portmaster/$helper"
-            fi
-          done
-        fi
-      else
-        install -d -m 755 /usr/lib/couchmix/runtimes /usr/lib/couchmix/runtimes/cores /usr/lib/couchmix/runtimes/bin /usr/lib/couchmix/runtimes/portmaster
-        for bin in couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster; do
-          if [ -f "$rbuild/$bin" ]; then
-            install -m 755 "$rbuild/$bin" "/usr/lib/couchmix/runtimes/$bin"
-          fi
-        done
-        if [ -d "$CONSOLE/runner/runtimes/portmaster" ]; then
-          for txt in control.txt mod_couchmix.txt; do
-            if [ -f "$CONSOLE/runner/runtimes/portmaster/$txt" ]; then
-              install -m 644 "$CONSOLE/runner/runtimes/portmaster/$txt" "/usr/lib/couchmix/runtimes/portmaster/$txt"
-            fi
-          done
-          for helper in pm_platform_helper gptokeyb; do
-            if [ -f "$CONSOLE/runner/runtimes/portmaster/$helper" ]; then
-              install -m 755 "$CONSOLE/runner/runtimes/portmaster/$helper" "/usr/lib/couchmix/runtimes/portmaster/$helper"
-            fi
-          done
-        fi
-      fi
-      rm -rf "$rbuild"
-      echo "$rstamp" > "$CM/lib/couchmix-runtimes.stamp"
-      echo "runtimes installed: /usr/lib/couchmix/runtimes"
-    fi
-  fi
+  say "runner: built-in runtimes"
+  runner_install_adapters "$CONSOLE/runner/runtimes" /usr/lib/couchmix/runtimes "$CM/lib/couchmix-runtimes.stamp"
   # Optional pinned ARM64 download hooks for Godot 4 export template and Ruffle
   # desktop binary (docs/MILESTONE_024.md). Set both *_URL and *_SHA256 to
   # provision checksum-verified ARM64 binaries into /usr/lib/couchmix/runtimes/bin/.

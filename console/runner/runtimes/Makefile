@@ -27,7 +27,15 @@ $(error REQUIRE_FULL=1: missing pkg-config wpe-webkit-2.0 wpebackend-fdo-1.0 egl
 endif
 endif
 
-all: couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster $(if $(SDL2_LIBS),couchmix-libretro,)
+# Full device and image builds install the complete inventory. Local builds
+# can still exercise the other adapters on machines without SDL2 headers.
+ALL_ADAPTERS := $(strip $(file <adapters.list))
+ADAPTERS := $(ALL_ADAPTERS)
+ifeq ($(strip $(SDL2_LIBS)),)
+ADAPTERS := $(filter-out couchmix-libretro,$(ADAPTERS))
+endif
+
+all: $(ADAPTERS)
 
 couchmix-libretro: couchmix_libretro.c libretro_abi.h
 	$(CC) $(CFLAGS) $(SDL2_CFLAGS) $(if $(GLES2_LIBS),-DHAVE_GLES2 $(GLES2_CFLAGS),) $(LDFLAGS_ALIGN) -o $@ $< $(SDL2_LIBS) $(if $(GLES2_LIBS),$(GLES2_LIBS),) -ldl -lm
@@ -54,26 +62,12 @@ couchmix-portmaster: couchmix_portmaster.c
 	$(CC) $(CFLAGS) $(LDFLAGS_ALIGN) -o $@ $<
 
 install: all
-	install -d $(DESTDIR)/usr/lib/couchmix/runtimes
-	install -d $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster
-	install -m 755 couchmix-tic80 $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-tic80
-	install -m 755 couchmix-love $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-love
-	install -m 755 couchmix-web $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-web
-	install -m 755 couchmix-moonlight $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-moonlight
-	install -m 755 couchmix-godot $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-godot
-	install -m 755 couchmix-ruffle $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-ruffle
-	install -m 755 couchmix-portmaster $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-portmaster
-	if [ -f couchmix-libretro ]; then \
-	  install -m 755 couchmix-libretro $(DESTDIR)/usr/lib/couchmix/runtimes/couchmix-libretro; \
-	fi
-	if [ -d portmaster ]; then \
-	  install -m 644 portmaster/control.txt $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/control.txt; \
-	  install -m 644 portmaster/mod_couchmix.txt $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/mod_couchmix.txt; \
-	  install -m 755 portmaster/pm_platform_helper $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/pm_platform_helper; \
-	  install -m 755 portmaster/gptokeyb $(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/gptokeyb; \
-	fi
+	install -d "$(DESTDIR)/usr/lib/couchmix/runtimes/cores" "$(DESTDIR)/usr/lib/couchmix/runtimes/bin" "$(DESTDIR)/usr/lib/couchmix/runtimes/portmaster"
+	install -m 755 $(ADAPTERS) "$(DESTDIR)/usr/lib/couchmix/runtimes/"
+	install -m 644 portmaster/control.txt portmaster/mod_couchmix.txt "$(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/"
+	install -m 755 portmaster/pm_platform_helper portmaster/gptokeyb "$(DESTDIR)/usr/lib/couchmix/runtimes/portmaster/"
 
 clean:
-	rm -f couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-moonlight couchmix-godot couchmix-ruffle couchmix-portmaster
+	rm -f $(ALL_ADAPTERS)
 
 .PHONY: all install clean

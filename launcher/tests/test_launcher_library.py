@@ -106,7 +106,14 @@ class Base(Driver):
     def setUp(self):
         self.srv.clear()
         self.tmp = tempfile.mkdtemp(prefix="m5-lib-")
-        self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp), extra=self.sup_args)
+        # Home requests every catalog on connection. Use the catalogs' offline
+        # seeds by pointing their endpoints at missing routes on the fault server.
+        env = {
+            "COUCHMIX_PORTMASTER_MANIFEST_URL": self.srv.url("/portmaster/ports.json"),
+            "COUCHMIX_HOMEBREW_HUB_API_BASE": self.srv.url("/homebrew-hub"),
+            "COUCHMIX_TIC80_BASE_URL": self.srv.url("/tic80"),
+        }
+        self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp), extra=self.sup_args, env=env)
         self.sup.start()
         self.sock = self.sup.sock
         self.launcher()
@@ -171,6 +178,66 @@ class Base(Driver):
         return self.pump(lambda: any(text in t for t in self.la.toasts_said), timeout)
 
 
+class Shelves(Base, unittest.TestCase):
+    def test_full_catalog_travels_over_the_supervisor_socket_in_bounded_pages(self):
+        la = self.la
+        self.assertTrue(self.pump(lambda: all(la.catalog_loaded.values())))
+        path = "/portmaster/ports.json"
+        games = [{"slug": f"test-{i:04}", "title": f"Test {i:04}", "ready_to_run": True,
+                  "description": "界" * 240} for i in range(750)]
+        self.srv.put(path, json.dumps(games).encode())
+        self.srv.always(path, {"content_type": "application/json"})
+        frames = []
+        on_page = la.on_catalog_page
+
+        def record(msg):
+            frames.append((msg["cursor"], msg["next_cursor"], len(json.dumps(msg))))
+            on_page(msg)
+
+        la.on_catalog_page = record
+        la.fetch_catalog_tab(force=True, catalog="portmaster")
+        self.assertTrue(self.pump(lambda: frames and "portmaster" not in la.catalog_pending))
+        self.assertTrue(la.sup.up)
+        self.assertGreater(len(frames), 1)
+        self.assertEqual([cursor for cursor, _, _ in frames], list(range(len(frames))))
+        self.assertIsNone(frames[-1][1])
+        self.assertLess(max(n for _, _, n in frames), 1024 * 1024)
+        self.assertGreater(sum(n for _, _, n in frames), 1024 * 1024)
+        self.assertEqual([g["item_id"] for g in la.catalog_games["portmaster"]], [g["slug"] for g in games])
+
+        # A supervisor predating paging ignores the cursor on the first request
+        # and sends the entire catalog in one frame.
+        la.on_catalog_page = on_page
+        send = la.sup.send
+        def unpaged(**msg):
+            if msg.get("cmd") == "catalog_list":
+                msg.pop("cursor", None)
+            return send(**msg)
+        la.sup.send = unpaged
+        la.fetch_catalog_tab(force=True, catalog="portmaster")
+        self.assertTrue(self.pump(lambda: "portmaster" not in la.catalog_pending))
+        self.assertTrue(la.sup.up)
+        self.assertIsNone(la.catalog_error["portmaster"])
+        self.assertTrue(la.catalog_loaded["portmaster"])
+
+    def test_installed_cart_metadata_reaches_home_and_genre_search(self):
+        name = "Doubles Circuit"
+        self.srv.put("/doubles.cmx", cart(manifest={
+            "name": name, "couchmix": 1, "runtime": "couchmix-1", "exec": ["bin/game"],
+            "players": 2, "genres": ["Arcade"], "tags": ["indie"],
+        }))
+        gid = self.add_by_pasting("/doubles.cmx")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        self.la.to_home()
+        rows = {row["title"]: row["cards"] for row in self.la.home_view()["browse"]["rows"]}
+        for title in ("Couch Co-op", "Old School Classics", "Indie Gems & Quick Play"):
+            self.assertIn(name, [card["name"] for card in rows[title]], title)
+        self.la.start_search("Arcade")
+        self.assertIn(("game", gid), [key for key, _ in self.la.entries(self.la.shelf)])
+        self.la.start_search("Racing")
+        self.assertNotIn(("game", gid), [key for key, _ in self.la.entries(self.la.shelf)])
+
+
 class Errors(Base, unittest.TestCase):
     def test_not_found(self):
         self.srv.always("/missing.cmx", {"kind": "status", "code": 404})
@@ -187,7 +254,6 @@ class Errors(Base, unittest.TestCase):
         self.srv.clear()
         self.srv.put("/missing.cmx", cart())
         self.tap("b")
-        self.assertEqual(self.la.a_does(("game", gid)), "Download")
         self.tap("a")
         self.la.open_game(gid)
         self.assertEqual(self.settle()[1], "Ready to play.")
@@ -195,7 +261,6 @@ class Errors(Base, unittest.TestCase):
     def test_refused_carts_say_why(self):
         gid = self.add_by_pasting("/newer.cmx")
         self.assertEqual(self.settle()[:2], ("bad", lib.UNPLAYABLE["format_unsupported"]))
-        self.assertEqual(self.la.a_does(("game", gid)), "Game info", "A on it says why, it doesn't start")
         self.shot("real-newer")
         self.la.close_game()
         self.add_by_pasting("/static.cmx")
@@ -217,7 +282,6 @@ class Errors(Base, unittest.TestCase):
         tone, text, _, _ = self.settle(timeout=40)
         self.assertEqual(tone, "bad")
         self.assertIn(text, lib.ERRORS.values())
-        self.assertEqual(la.a_does(("game", la.page)), "Download")
 
     def test_a_refused_address_stays_on_the_keyboard(self):
         la = self.la
@@ -333,7 +397,7 @@ class Play(Base, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "content", 10), self.sup.output())
         self.assertTrue(self.pump(lambda: self.logged("painted")[-1]["state"] == "paused"))
         self.assertEqual(self.backend.views["home"]["focus"], 0)
-        self.assertEqual(self.backend.row_.rows[0]["badge"], "Suspended")
+        self.assertEqual(self.shelf_cards()[0]["badge"], "Suspended")
         self.shot("real-home")
         self.tap("start")
         self.tap("a")  # Close game
@@ -468,7 +532,7 @@ class Play(Base, unittest.TestCase):
         self.tap("home")
         self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content", 10))
         self.assertEqual((la.screen, la.row_items()[0][0]), ("home", ("game", gid)))
-        self.assertEqual(self.backend.row_.rows[0]["badge"], "Suspended")
+        self.assertEqual(self.shelf_cards()[0]["badge"], "Suspended")
         self.tap("a")  # Resume
         self.assertTrue(self.pump(lambda: la.state == "running", 10), self.sup.output())
         self.assertTrue(self.pump(lambda: self.backend.frozen_))

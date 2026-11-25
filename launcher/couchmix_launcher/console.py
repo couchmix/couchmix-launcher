@@ -1,10 +1,10 @@
 """The launcher's logic, without Qt: what's on screen, what each press does,
 and what goes to the supervisor, couchmix-input and couchmix-bt.
 
-Console is the launcher's behaviour minus the drawing. The Qt side (backend.py) feeds it socket messages and presses and
-reads its view methods (tiles(), page_view(), ...) after each one; QML only
-draws those and animates between them. So everything a press can do is
-testable here with fake sockets (tests/test_console.py).
+Console handles device state, games and shared controls. LauncherMenus in
+navigation.py adds the Home shelves, header navigation and Search. The Qt
+backend feeds that class socket messages and button presses, then publishes
+its views to QML. Tests can drive the same logic with fake sockets.
 
 Sockets are any objects with send(**msg) -> bool and an `up` attribute.
 timer(seconds, fn) runs fn later; every timer callback checks it still
@@ -13,8 +13,9 @@ applies, so nothing ever needs cancelling.
 Screens (while no game is in front, or one is suspended): home, all
 (All games), game (Game info), add, pairing, settings (milestone 014).
 Home starts with Continue Playing: the suspended game first, then the library's games,
-recently played first, and dev carts, up to HOME_MAX; then All games. Up from the row is the top bar, the profile's avatar, library shortcut,
-and Settings gear. A on a game plays it (or resumes it, or downloads it,
+recently played first, and dev carts, up to HOME_MAX, followed by Library.
+Up focuses Home in the header. Right moves through Library, Search, the
+profile avatar and Settings. A on a game plays it (or resumes it, or downloads it,
 or opens Game info when it can't be played); Options (Start on the pad:
 +, Menu, Options) opens a menu beside it. Over the screens: that menu, a
 confirm dialog (Delete, Clear save data, whether a game may use the
@@ -184,33 +185,6 @@ REASONS = {
 # How a game ended that needs no toast: the player chose it.
 QUIET_ENDS = ("quit", "exited", "cancelled")
 
-# Hints: only what applies here, A rightmost, as on the pad. Start is the
-# Options button (+ on a Nintendo pad, Menu on an Xbox pad, Options on a
-# PlayStation pad, Start on any other: couchmix-input's "start").
-HINTS = {
-    "game": [("B", "Back"), ("A", "Select")],
-    "game_none": [("B", "Back")],
-    "add": [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"), ("Start", "Add"),
-            ("A", "Type")],
-    "pairing": [("B", "Done")],
-    "order": [("B", "Back")],
-    "order_done": [("B", "Back"), ("A", "Done")],
-    # The test screen draws its own: Hold B to leave, with a ring.
-    "padtest": [],
-    "whos": [("A", "Select")],
-    "options": [("B", "Back"), ("A", "Select")],
-    "picker": [("B", "Back"), ("A", "Select")],
-}
-# The hints name buttons as an Xbox pad does. couchmix-input follows a
-# Nintendo pad's labels for the face buttons (A confirms on both), so only
-# the shoulders and Start differ there; a PlayStation pad's are symbols.
-# The names follow the pad pressed last. "≡" is the Menu and Options
-# buttons' three lines (Glyph.qml draws them).
-GLYPHS = {"playstation": {"A": "×", "B": "○", "X": "□", "Y": "△", "LB/RB": "L1/R1", "Start": "≡",
-                          "Home": "PS"},
-          "xbox": {"Start": "≡"},
-          "nintendo": {"LB/RB": "L/R", "Start": "+"}}
-
 PAIR_TITLE = "Connect a controller"
 PAIR_LINE = "Press a button on a paired controller, or hold the pairing button on a new one."
 # Pads listed on the pairing screen: as many as fit at 1080p under its
@@ -243,7 +217,6 @@ PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
 PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change player order
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
 POWER_CANCEL = 2  # the menu opens on Cancel
-POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 # A dialog's focus starts on its action, except where the action can't be
 # taken back: then on Cancel, and A takes a move left first (milestone 015;
 # Restart and Shut down since milestone 012). Forget is one: the pad has to
@@ -251,9 +224,6 @@ POWER_HINTS = [("B", "Cancel"), ("A", "Select")]
 DESTRUCTIVE = ("remove", "clear_save", "forget", "itch_unlink", "ra_unlink", "gog_unlink",
                "ml_unpair", "ml_unpin", "delete_profile", "forget_net", "discard_download", "devmode_off")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
-# The hints on a Settings row whose A isn't Select, by what the row does.
-SETTING_HINTS = {"volume": [("B", "Back"), ("←→", "Volume")], "forget": [("B", "Back"), ("A", "Forget")],
-                 "test": [("B", "Back"), ("A", "Test")]}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
 # Milestone 016: with nobody pressing anything, the screen dims, then goes
@@ -563,7 +533,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.pads = []
         self.pads_seen = False  # the first list after a (re)connect isn't news
         self.window_focused = None
-        self.last_pad = None  # the key of the pad pressed last: the hints name its buttons
+        self.last_pad = None  # the key of the pad pressed last
         self.press_key = None  # the pad whose press is being handled, None for the keyboard
         # No controller connected: when the pairing screen is due (None
         # while there is one), and whether that should still open it. It's
@@ -602,6 +572,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.row_idx = 0
         self.bar = None  # the top bar's focused button, or None: the row has it
         self.browsing_tabs = False
+        self.library_filter = "All games"
+        self.library_sort = "Recently played"
         self.all_key = None  # All games' focused tile
         self.all_idx = 0
         self.all_row = 0  # All games' first row in view
@@ -1076,15 +1048,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not self.send_game_cmd(cmd, c["id"]):
             self.say(NOT_ANSWERING)
 
-    def dialog_hints(self):
-        d = self.dialog_view()
-        if d.get("kind") == "network":
-            if d.get("waiting"):
-                return [("B", "Back")]
-            more = [("Up/Down", "Connections")] if d.get("pages", 1) > 1 else []
-            return [("B", "Back")] + more + [("A", "Select")]
-        return [("B", d.get("no") or "Cancel"), ("A", "Select")]
-
     def on_input(self, msg):
         """A message from couchmix-input."""
         ev = msg.get("event")
@@ -1232,8 +1195,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return self.game_items()[:HOME_MAX] + [(("all",), None)]
 
     def all_items(self):
-        """All games: every game, then Add a game (with a library)."""
-        return self.game_items() + ([(("add",), None)] if self.has_library else [])
+        games = self.game_items()
+        if self.library_filter == "Streamed":
+            games = [(k, r) for k, r in games if r and lib.is_moonlight(r)]
+        elif self.library_filter == "Installed":
+            games = [(k, r) for k, r in games if not r or
+                     (r.get("state") == "installed" and not lib.is_moonlight(r))]
+        if self.library_sort == "A–Z":
+            games.sort(key=lambda item: (lib.display_name(item[1]) if item[1] else item[0][-1]).casefold())
+        elif self.library_sort == "Most played":
+            games.sort(key=lambda item: (item[1] or {}).get("playtime_s") or 0, reverse=True)
+        return games + ([(("add",), None)] if self.has_library else [])
 
     @staticmethod
     def find(items, key, idx):
@@ -1377,12 +1349,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.open_all()
         if kind == "add":
             return self.open_add()
-        if kind == "catalog":
-            return self.open_catalog(back_to=self.screen)
-        if kind == "landrop":
-            return self.open_lan_drop(back_to=self.screen)
-        if kind == "gog":
-            return self.open_gog_browse(back_to=self.screen)
         if key == self.paused_key():
             return self.resume("tile")
         if kind == "cart":
@@ -1403,20 +1369,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # Can't be played, downloading, non-downloadable stream/LAN tile, or
         # blocked after failing again and again: Game info says why.
         self.open_game(gid)
-
-    def a_does(self, key):
-        """What A does on a tile, for the hints."""
-        if key[0] in ("all", "add", "catalog", "landrop", "gog"):
-            return "Select"
-        if key == self.paused_key():
-            return "Resume"
-        if key[0] == "cart":
-            return "Start"
-        rec = self.game_rec(key[1]) or {}
-        st = lib.state_of(rec, self.downloads.get(key[1]))
-        if st == "installed" and key[1] not in self.blocked:
-            return "Start"
-        return "Download" if (st in ("not_installed", "failed") and lib.is_downloadable(rec)) else "Game info"
 
     def resume(self, source):
         self.log("resume_press", source=source)
@@ -1612,6 +1564,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.set_screen("home")
 
     def press_all(self, action):
+        if action in ("x", "y"):
+            if action == "x":
+                filters = ("All games", "Installed", "Streamed")
+                self.library_filter = filters[(filters.index(self.library_filter) + 1) % len(filters)]
+            else:
+                sorts = ("Recently played", "A–Z", "Most played")
+                self.library_sort = sorts[(sorts.index(self.library_sort) + 1) % len(sorts)]
+            self.all_key = None
+            self.all_idx = self.all_row = 0
+            return
         items = self.all_items()
         if not items:
             if action == "up":
@@ -1636,10 +1598,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.close_all()
         elif action == "confirm":
             return self.choose(items[i][0])
-        elif action == "y" and self.has_library:
-            return self.open_itch_browse(back_to="all")
-        elif action == "x" and self.has_library:
-            return self.open_moonlight(back_to="all")
         elif action == "rb" and self.has_library:
             return self.open_lan_drop(back_to="all")
         elif action == "select" and self.has_library:
@@ -3053,7 +3011,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             rows.append({"label": safe(p.get("name") or "Controller", 60),
                          "player": self.player(i if i < MAX_PLAYERS else None),
                          # Its own A: a DualSense's row says Press ×.
-                         "status": "" if pressed else f"Press {GLYPHS.get(p.get('layout'), {}).get('A', 'A')}",
+                         "status": "" if pressed else f"Press {self.glyph('A', p.get('layout') or 'generic')}",
                          "tone": "ok" if pressed else "muted"})
         return {"title": ORDER_TITLE, "line": ORDER_LINE.replace("Press A", f"Press {self.glyph('A')}"),
                 "note": ORDER_LATER if self.state == "paused" else "",
@@ -3164,7 +3122,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         def trigger(k):
             return round(max(0.0, min(1.0, axes.get(k, 0) / 32767)), 3)
 
-        glyphs = GLYPHS.get(layout, {})
         name, player = safe(p.get("name") or "Controller", 60), self.player(slot_of(p.get("slot")))
         labels = PAD_LABELS[layout]
         return {"title": TEST_TITLE, "name": name, "player": player,
@@ -3176,7 +3133,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "lx": stick("lx"), "ly": stick("ly"), "rx": stick("rx"), "ry": stick("ry"),
                 "lt": trigger("lt"), "rt": trigger("rt"),
                 # Hold B to leave: the ring fills while B is held.
-                "hold": {"before": "Hold", "button": glyphs.get("B", "B"), "after": "to leave",
+                "hold": {"before": "Hold", "button": self.glyph("B", layout), "after": "to leave",
                          "held": self.test.get("hold_since") is not None, "ms": int(TEST_HOLD_S * 1000)},
                 "live": st != {}}
 
@@ -3775,9 +3732,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             t.update(badge=words, brief=words, tone="text", icon="pause", progress=-2.0)
         return t
 
-    def row_tiles(self):
-        return [self.tile(k, rec) for k, rec in self.row_items()]
-
     def all_tiles(self):
         return [self.tile(k, rec) for k, rec in self.all_items()]
 
@@ -3793,28 +3747,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"focus": focus, "bar": self.bar or "",
                 "ring": not self.bar and not (self.opts and self.opts["on"] == "home")}
 
-    def all_actions(self):
-        if not self.has_library:
-            return []
-        layout = self.pad_layout()
-        rb = {"playstation": "R1", "nintendo": "R"}.get(layout, "RB")
-        sel = (PAD_LABELS.get(layout) or PAD_LABELS["generic"])["back"]
-        return [
-            {"id": "catalog", "label": "Discover Catalogs", "glyph": sel},
-            {"id": "landrop", "label": "Drop from Phone / PC", "glyph": rb},
-            {"id": "itch", "label": "Browse itch.io", "glyph": self.glyph("Y")},
-        ]
-
-    def all_extra_actions(self):
-        return []
-
     def all_view(self):
-        if self.screen != "all":
-            return {"focus": self.all_index(), "row": self.all_row, "ring": False, "actions": [], "extra_actions": []}
-        return {"focus": self.all_index(), "row": self.all_first_row(),
-                "ring": not (self.opts and self.opts["on"] == "all"),
-                "actions": self.all_actions(),
-                "extra_actions": self.all_extra_actions()}
+        active = self.screen == "all"
+        return {"focus": self.all_index(), "row": self.all_first_row() if active else self.all_row,
+                "ring": active and not (self.opts and self.opts["on"] == "all"),
+                "filter": self.library_filter, "sort": self.library_sort}
 
     def options_view(self):
         """The Options menu, beside its tile: {on: "home" | "all", index:
@@ -3941,7 +3878,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "utf16_cursor": kb.utf16_cursor(), "shift": kb.shift, "area": f.area,
                 "row": kb.row if k else -1, "col": k.col if k else 0, "span": k.span if k else osk.COLS,
                 "deletable": f.deletable, "note": note, "tone": tone,
-                # The keyboard's Done key, as the hints have it: the setup's
+                # The keyboard's Done key: the setup's
                 # step goes on, it isn't done (milestone 018's review).
                 "done": "Next" if f.setup else "",
                 "avatar": {"art": prof.AVATARS[f.avatar]}}
@@ -4264,8 +4201,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         layout = pads[0].get("layout") if pads else None
         return layout if isinstance(layout, str) else "xbox"
 
-    def glyph(self, label):
-        return GLYPHS.get(self.pad_layout(), {}).get(label, label)
+    def glyph(self, label, layout=None):
+        # Input maps the A and B actions to the printed labels on Nintendo pads.
+        if (layout or self.pad_layout()) == "playstation":
+            return FACE_LABELS["playstation"].get(label.lower(), label)
+        return label
 
     def launch_view(self):
         """The starting screen, for a game that's slow to start: on the Pi
@@ -4308,134 +4248,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"title": safe(f"Starting {name}..." if name else "Starting a game...", 200),
                 "cover": cover_view(gid or cart, self.game_rec(gid) if gid else None) if name else {}, "name": safe(name or "", 120),
                 "note": "Some games take a while to start." if slow else ""}
-
-    def hints(self):
-        """The buttons that do something here, named as on the pad in use."""
-        return [(self.glyph(b), what) for b, what in self.hints_for()]
-
-    def hints_for(self):
-        if self.look() == "launching":
-            return [("B", "Cancel")]  # the starting screen's (Launching.qml)
-        if self.cancelling:
-            return []  # nothing to press until the cancelled game has gone
-        # The power menu, and the screen while the console goes down, cover
-        # a dialog under them and show their own; a BlueZ prompt is over both.
-        if self.dialog_key() and (self.prompt or not (self.power_menu or self.powering)):
-            return self.dialog_hints()
-        if self.browsing_tabs and not (self.power_menu or self.powering or self.quitting()):
-            return [("B", "Back"), ("A", "Select")] if self.bar != "avatar" or self.current() else [("B", "Back")]
-        if (more := self.system_hints()) is not None:
-            return more
-        if self.state == "paused" and self.quitting():
-            return []  # nothing to press until the suspended game has gone
-        if self.pmenu and self.pmenu.get("editor") == "name":
-            kb = self.pmenu["form"].kb
-            save = kb.row == osk.FIELD or kb.focused().action == osk.DONE
-            return [("B", "Cancel"), ("X", "Delete"), ("Start", "Save"), ("A", "Save" if save else "Type")]
-        if self.pmenu and self.pmenu.get("editor") == "avatar":
-            return [("B", "Cancel"), ("A", "Select")]
-        if self.itch_modal and self.itch_modal["kind"] == "versions":
-            return [("B", "Back"), ("A", "Select")]
-        if self.opts or self.pmenu:
-            return HINTS["options"]
-        if self.screen == "profile" and self.pform:
-            f = self.pform
-            if f.area == "avatars":
-                return [("B", "Back"), ("A", "Select")]
-            if f.pending:
-                return [("B", "Cancel")] if not f.setup else []
-            if f.setup:
-                a = f.a_does()
-                return [("B", "Back"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
-                        ("Start", "Next"), ("A", "Next" if a == "Save" else a)]
-            return [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
-                    ("Start", "Save" if f.pid else "Add"), ("A", f.a_does())]
-        if self.screen == "wifipass" and self.wifi:
-            k = self.wifi["kb"].focused()
-            a = "Join" if k is None or k.action == osk.DONE else "Show" if k.action == osk.SHOW and \
-                self.wifi["kb"].hidden else "Hide" if k.action == osk.SHOW else "Type"
-            return [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"), ("Start", "Join"),
-                    ("A", a)]
-        if self.screen == "wifijoin" and self.wifi:
-            v = self.wifijoin_view()
-            if not v.get("done"):
-                return [("B", "Back")]
-            if v["button"] in ("Try again", "Enter password"):
-                return [("B", "Done"), ("A", v["button"])]
-            return [("A", v["button"])]
-        if self.screen == "setupwifi" and self.setup and self.setup_wifi_mode() == "pick":
-            return [("B", "Back"), ("LB/RB", "Letters"), ("A", "Select")]
-        if self.screen in ("setupwifi", "setuptv"):
-            return [("B", "Back"), ("A", "Select")]
-        if self.screen == "devmode" and self.devscreen is not None:
-            return self.devmode_hints()
-        if self.setup_first_step():
-            return [("A", "Next")]
-        if self.itch_modal:
-            if self.itch_modal.get("kind") == "purchase":
-                return [("B", "Close"), ("A", "Check now")]
-            return [("B", "Close")]
-        if self.screen == "itchauth":
-            st = self.itch_auth_state.get("state")
-            if st in ("denied", "expired", "error", "cancelled"):
-                return [("B", "Back"), ("A", "Try again")]
-            return [("B", "Cancel")]
-        if self.screen == "itch":
-            if self.itch_tab == "library" and not self.itch_acct.get("linked"):
-                return [("B", "Back"), ("LB/RB", "Switch tab"), ("A", "Link itch.io")]
-            return [("B", "Back"), ("LB/RB", "Switch tab"), ("X", "Refresh"), ("A", "View")]
-        if self.screen == "catalog":
-            return [("B", "Back"), ("LB/RB", "Switch tab"), ("Y", "Refresh"), ("X", "GOG.com"), ("A", "View")]
-        if self.screen == "landrop":
-            if not self.landrop_state.get("active") and not self.landrop_state.get("starting"):
-                if self.landrop_state.get("error"):
-                    return [("B", "Back"), ("A", "Try again")]
-                return [("B", "Back"), ("A", "Restart")]
-            return [("B", "Back"), ("X", "Refresh")]
-        if self.screen == "gog":
-            if self.gog_code_kb is not None:
-                k = self.gog_code_kb.focused()
-                done = k is None or k.action == osk.DONE
-                return [("B", "Cancel"), ("LB/RB", "Move cursor"), ("X", "Delete"), ("Y", "Shift"),
-                        ("Start", "Connect"), ("A", "Connect" if done else "Type")]
-            ast = self.gog_auth_state.get("state")
-            if ast == "starting":
-                return [("B", "Cancel")]
-            if ast == "pending":
-                return [("B", "Cancel"), ("Y", "Enter code")]
-            if ast == "error":
-                return [("B", "Back"), ("A", "Try again")]
-            if not self.gog_acct.get("linked") and not self.gog_games:
-                return [("B", "Back"), ("A", "Connect GOG.com")]
-            if not self.gog_acct.get("linked"):
-                return [("B", "Back"), ("Y", "Connect GOG.com"), ("X", "Refresh"), ("A", "View")]
-            return [("B", "Back"), ("X", "Refresh"), ("A", "View")]
-        if self.screen == "moonlight_pair":
-            return self.moonlight_pair_hints()
-        if self.screen == "moonlight_browse":
-            return self.moonlight_browse_hints()
-        if self.screen == "home":
-            if self.bar:
-                menu = self.bar != "avatar" or self.current() is not None
-                return [("B", "Back"), ("A", "Select")] if menu else [("B", "Back")]
-            return self.tile_hints(self.row_items()[self.row_index()][0], [])
-        if self.screen == "all":
-            items = self.all_items()
-            return self.tile_hints(items[self.all_index()][0], [("B", "Back")]) if items else [("B", "Back")]
-        if self.screen == "add":
-            return []
-        if self.screen == "game":
-            return HINTS["game"] if self.page_actions() else HINTS["game_none"]
-        if self.screen == "order" and self.order and self.order_all_pressed():
-            return HINTS["order_done"]
-        return HINTS.get(self.screen, [])
-
-    def tile_hints(self, key, back):
-        """Options when the tile has a menu, then B (on All games), then
-        Stream from PC (when Moonlight is available), then what A does, rightmost."""
-        options = [("Start", "Options")] if key[0] in ("game", "cart") and self.option_items(key) else []
-        stream = [("X", "Stream from PC")] if self.has_library and self.ml_hosts_loaded else []
-        return options + back + stream + [("A", self.a_does(key))]
 
     # ── the screen dimming and going off (milestone 016) ──
     def screen_setting(self):
@@ -4860,18 +4672,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "body": f"{mode['name']}. If you don't answer, it goes back in {left} s.",
                 "yes": "Keep", "no": "Go back"}
 
-    def system_hints(self):
-        """The hints for what's here, or None to leave it to hints()."""
-        if self.power_menu or self.powering:
-            return []  # the power menu shows its own
-        if self.screen == "settings" and self.at_screens() and not self.confirm:
-            if self.picker and self.picker.get("kind") == "tzcity":
-                return timezone.TZ_HINTS  # LB and RB a letter at a time, as the setup's countries
-            return HINTS["picker"] if self.picker else self.settings_hints()
-        if self.screen in ("setuptv", "game") and self.picker and self.at_screens():
-            return HINTS["picker"]
-        return None
-
     def power_view(self):
         if self.powering:
             quitting = (self.sys.get("power") or {}).get("state") == "quitting"
@@ -4880,8 +4680,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # A pairing prompt takes the keys over the menu (press), so it's on
         # screen instead; the menu comes back once it's answered.
         if self.power_menu and not self.prompt:
-            return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel,
-                    "hints": [[self.glyph(b), what] for b, what in POWER_HINTS]}
+            return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel}
         return {}
 
     # Settings (milestone 014's G-Settings), from the top bar's gear: the
@@ -5405,20 +5204,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                   "about": "Developer mode on" if self.dev.get("on") else ""}
         return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
                 "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}
-
-    def settings_hints(self):
-        acts = self.setting_acts()
-        if self.section() == "about" and not self.dev.get("on"):
-            return [("B", "Back")]  # the version line's A isn't one to show
-        if not (self.pane and acts):
-            return [("B", "Back"), ("A", "Select")] if acts else [("B", "Back")]
-        act = acts[self.setting_index(acts)]
-        if act[0] == "version":
-            return [("B", "Back"), ("A", "Developer mode")]
-        if act[0] == "netjoin":
-            x = self.network_of(act[1])
-            return [("B", "Back"), ("A", "Select" if x and x["saved"] else "Join")]
-        return SETTING_HINTS.get(act[0], [("B", "Back"), ("A", "Select")])
 
     @staticmethod
     def throttle_text(t):

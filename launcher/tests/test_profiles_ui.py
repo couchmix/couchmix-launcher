@@ -136,7 +136,6 @@ class Profiles(Driver, unittest.TestCase):
         img = self.draw_still()
         share = self.differs(img, os.path.join(MOCKS, "G-Home-light.png"), skip=(self.CLOCK, (1654, 28, 1722, 104)))
         self.assertLess(share, 0.01, f"{share:.2%} of home differs from its mockup, the avatar aside")
-        self.assertEqual(self.backend.views["hints"], [["≡", "Options"], ["A", "Start"]])
 
     # ── the menu, Add, Edit, Delete ──
     def test_avatar_has_equal_visible_gaps_to_clock_and_gear(self):
@@ -394,7 +393,6 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(la.screen, "whos")
         v = self.backend.views["whos"]
         self.assertEqual(([p["name"] for p in v["profiles"]], v["focus"]), (["Player 1", "Sam", "Kim"], 1))
-        self.assertEqual(self.backend.views["hints"], [["A", "Select"]])
         self.assertFalse(self.item("avatar").isVisible(), "no avatar in the top bar: nobody's playing yet")
         self.both("whos-playing", lambda m: (self.on_screen("whosRow"),
                                              self.readable("whosRow", lambda it, fill: fill)))
