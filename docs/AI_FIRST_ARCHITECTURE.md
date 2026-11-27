@@ -170,3 +170,31 @@ A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WA
 - **AI orchestration:** Fast remote models (Claude Haiku `claude-haiku-5-5`, Codex Luna `gpt-6-luna`, or OpenRouter) generate controller-selectable menu options; sandboxed `127.0.0.1` T3 Code server executes full Godot game builds/remixes on the box.
 - **Zero-phone creation & remixing:** All game creation (**Make a game**) and editing (**Mix it up**) runs natively in the frosted-glass TV controller UI; LAN QR is reserved for one-time AI account setup in Settings (and optional `.cmx` file drop).
 - **Creator identity / accounts:** Deferred for now (no Couchmix account/auth system required in v1; silent Ed25519 device-key signing for catalog anti-spam).
+
+---
+
+## 7. Implementation Status (where the code differs from the plan above)
+
+- **Studio sandbox (3.4):** There is no `couchmix-studio` system user and no system slice yet. The supervisor's studio bridge runs `t3 serve` and every agent it starts inside bubblewrap ([t3_bridge.py](../console/studio/t3_bridge.py)), one server per active workspace, under `systemd-run --user --scope -p MemoryMax=1536M` where available. The jail binds:
+  - the system dirs, the t3 and agent CLI binaries, the console source and the Toybox read-only;
+  - the studio HOME, the T3 state and **only the active job's workspace** read-write.
+
+  It doesn't see the real home dir, SSH keys, `credentials.json`, saves or other workspaces. Still open:
+  - The network is shared, with no egress allowlist.
+  - The agent can read the active provider's key from its environment. Publish and pack refuse carts that contain API-key-shaped strings.
+  - The T3 state dir exposes other projects' thread history.
+  - T3, Node and the agent CLIs aren't packaged or pinned in the image.
+  - `couchmix-launch` isn't implemented.
+- **Agent-control files:** `validate.py` rejects source carts that contain `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/` and similar files, so a shared game can't instruct or hook a remixing agent.
+- **Self-test (3.1):** Every build runs `couchmix-verify` (static checks, a headless boot in the real game jail, and a GDScript parse when a Godot binary is present). The boot fails on script errors, early exit, or headless FPS below 15. Scripted pad input is used only where uinput is writable. There's no screenshot capture yet: the cover is a generated PNG.
+- **Toybox (3.2):** Tier 1 assets don't exist yet: no CC0 kits, `.glb` files, shared `Skeleton3D`/`AnimationLibrary` or sockets. The manifest and the AI guide say **procedural-only** so agents don't reach for missing files.
+- **Renderer presets (3.1):** Not implemented: templates pin `gl_compatibility`, and `couchmix-godot` doesn't choose per board.
+- **Fast options (3.5):** AI option cards need a linked **API key**. Accounts linked through a CLI or OAuth sign-in get the curated decks.
+- **Phone companion (3.5):** Limited to AI account linking and `.cmx` LAN drop, as specified.
+- **Catalog (3.6):** The console's catalog address is set in Settings → AI Accounts (saved in `~/couchmix/catalog.json`, overridable with `COUCHMIX_CATALOG_URL`). Taken-down games are kept on the console but marked "Removed by the catalog", and they can't be played, remixed or published. Server-side anti-abuse covers:
+  - per-device and per-IP rate limits;
+  - remix counts derived on the server;
+  - minimum distinct devices before a game ranks;
+  - auto-hide that needs reports from multiple older devices and networks.
+
+  Without real identity, auto-hide can still be attacked by many networks and pre-registered keys (it hides a game pending review; it never pushes a takedown).
