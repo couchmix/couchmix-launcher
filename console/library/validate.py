@@ -731,7 +731,10 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None, *
         res["program"] = {"path": payload, "bytes": info.file_size,
                           "compressed_bytes": info.compress_size,
                           "runtime": m.runtime, "adapter": m.adapter,
-                          "source_zip": m.is_source_zip}
+                          "source_zip": m.is_source_zip,
+                          # The cart's renderer request (manifest.Manifest
+                          # refused any other value); None: the board's default.
+                          "renderer": m.renderer}
         meta["cover"] = _cover(obj, files, z, meta["notes"])
         if full:
             _refuse_elf(z, [files[rel] for rel in sorted(no_elf)])

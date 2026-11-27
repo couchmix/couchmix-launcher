@@ -23,7 +23,7 @@ import stat
 import threading
 import time
 
-from runner import manifest, pack, wayland
+from runner import godot_pck, manifest, pack, renderer as renderers, wayland
 
 try:
     import seccomp
@@ -34,6 +34,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
+# Beside the template and its pack, where Godot reads an override.cfg after
+# the game's project settings (game.pck beside the executable): a renderer that can't start falls back to GL, and GL
+# to GLES, whatever the cart's project says. A mobile launch on a board whose
+# Vulkan is broken still boots, in compatibility.
+JAIL_GODOT_OVERRIDE = "/run/couchmix/game/override.cfg"
+GODOT_OVERRIDE = (b"; couchmix runner/jail.py: the console's project setting overrides\n"
+                  b"[rendering]\n"
+                  b"rendering_device/fallback_to_opengl3=true\n"
+                  b"gl_compatibility/fallback_to_gles=true\n")
 TMP_BYTES = 256 << 20
 RUN_BYTES = 16 << 20
 # The game's own cache directory (the supervisor's caches/<id>/), split into
@@ -297,8 +306,13 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, require_shim=True, runtimes_dir=None, native_scale=None):
+                 die_with_parent=True, cache_dir=None, require_shim=True, runtimes_dir=None, native_scale=None,
+                 renderer=None, pck_cache_dir=None):
         self.root = os.path.abspath(root)
+        # A source .zip cart runs as the Godot pack made from it
+        # (runner/godot_pck.py), kept here: see source_pck().
+        self.pck_cache_dir = pck_cache_dir
+        self._source_pck = None
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
@@ -320,6 +334,15 @@ class Jail:
         self.shim = shim or find_shim(self.environ)
         self.runtimes_dir = os.path.abspath(runtimes_dir) if runtimes_dir else find_runtimes_dir(self.environ)
         self.toybox_dir = find_toybox_dir(self.environ)
+        # The Godot renderer preset (runner/renderer.py), decided here: the
+        # jail has no device tree. renderer names one outright.
+        if renderer is not None:
+            if renderer not in renderers.PRESETS:
+                raise ValueError(f"unknown renderer {renderer!r}")
+            self.renderer, self.renderer_why = renderer, "the caller's choice"
+        else:
+            self.renderer, self.renderer_why = renderers.decide(getattr(man, "renderer", None), self.environ)
+        self.godot_override_fd = None  # build()'s override.cfg memfd
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
             self.user = pwd.getpwuid(self.uid).pw_name
@@ -479,14 +502,20 @@ class Jail:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
         if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
             raise RuntimeError("the console Godot runtime directory is missing")
-        # The stock template discovers game.pck beside its executable, and
-        # loads source .zip packs via --main-pack /run/couchmix/game/game.zip.
-        pack_alias = "/run/couchmix/game/game.zip" if getattr(self.man, "is_source_zip", False) else "/run/couchmix/game/game.pck"
+        # The official template loads only game.pck beside its executable
+        # (it's built without --main-pack). A .pck cart's is its payload; a
+        # source .zip cart's is the pack made from its zip.
         a += ["--ro-bind", os.path.join(self.runtimes_dir, manifest.RUNTIME), self.man.host_exec()[0],
               "--size", "4096", "--tmpfs", "/run/couchmix/game",
-              "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game",
-              "--symlink", "/app/" + self.man.payload, pack_alias,
-              "--remount-ro", "/run/couchmix/game"]
+              "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game"]
+        zip_payload = os.path.join(self.root, self.man.payload)
+        if getattr(self.man, "is_source_zip", False) and os.path.isfile(zip_payload):
+            a += ["--ro-bind", self.source_pck(), "/run/couchmix/game/game.pck"]
+        else:  # a .pck cart, or a zip that's gone: the adapter says so
+            a += ["--symlink", "/app/" + self.man.payload, "/run/couchmix/game/game.pck"]
+        if self.godot_override_fd is not None:
+            a += ["--file", str(self.godot_override_fd), JAIL_GODOT_OVERRIDE]
+        a += ["--remount-ro", "/run/couchmix/game"]
         if self.toybox_dir and os.path.isdir(self.toybox_dir):
             a += ["--ro-bind", self.toybox_dir, JAIL_TOYBOX]
         audio = self.disk_audio()
@@ -498,9 +527,17 @@ class Jail:
         a += ["--remount-ro", "/", "--chdir", "/app"]
         for k, v in sorted(self.env().items()):
             a += ["--setenv", k, v]
-        cmd = self.man.host_exec()
+        cmd = self.man.host_exec(self.renderer)
         a += ["--seccomp", str(seccomp_fd), "--info-fd", str(info_fd), "--"] + cmd
         return a
+
+    def source_pck(self):
+        """The Godot pack of a source .zip cart's payload, made (once per
+        version of the zip) in pck_cache_dir, else godot_pck's default."""
+        if self._source_pck is None or not os.path.isfile(self._source_pck):
+            self._source_pck = godot_pck.cached_pck(os.path.join(self.root, self.man.payload),
+                                                    self.pck_cache_dir)
+        return self._source_pck
 
     def build(self):
         """(argv, pass_fds): run argv with these fds inherited. With a
@@ -526,11 +563,12 @@ class Jail:
         sec = seccomp_filter_fd()
         pw = _memfd("couchmix-passwd", passwd)
         gr = _memfd("couchmix-group", group)
+        self.godot_override_fd = _memfd("couchmix-godot-override", GODOT_OVERRIDE)
         self.info_r, info_w = os.pipe()
         os.set_inheritable(info_w, True)
-        for fd in (sec, pw, gr):
+        for fd in (sec, pw, gr, self.godot_override_fd):
             os.set_inheritable(fd, True)
-        self.fds = [sec, pw, gr, info_w]
+        self.fds = [sec, pw, gr, self.godot_override_fd, info_w]
         argv = self.argv(sec, pw, gr, info_w)
         fds = list(self.fds)
         for fd in (self.heartbeat_fd, self.control_fd):
@@ -561,6 +599,7 @@ class Jail:
             except OSError:
                 pass
         self.fds = []
+        self.godot_override_fd = None
 
     def read_info(self, timeout):
         """The jail's first process's pid outside it, from bwrap's info fd,

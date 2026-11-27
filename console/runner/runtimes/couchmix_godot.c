@@ -1,11 +1,18 @@
 /*
  * couchmix-godot: console adapter for Godot 4 .pck packs (MIT).
  *
+ *   couchmix-godot --adapter godot-4 /app/payload/<game>.pck|.zip [--renderer <preset>]
+ *
  * Validates --adapter godot-4 and that the .pck path is strictly inside
  * /app/payload/ without traversal (rejecting '.' and '..' path segments),
  * points HOME/XDG_DATA_HOME/XDG_CONFIG_HOME at /save, and execs the pinned
  * console-owned template in fullscreen Wayland mode. The jail pairs the
  * template and validated PCK under a common basename.
+ *
+ * The renderer preset is the jail's choice for this board (runner/renderer.py:
+ * the jail has no device tree to look at), turned here into Godot's
+ * --rendering-method and --rendering-driver. Without one, compatibility,
+ * which every board runs.
  */
 
 #define _GNU_SOURCE
@@ -115,6 +122,23 @@ static int open_payload_rel(const char *rel, int *out_err) {
     return -1;
 }
 
+/* The presets, as runner/renderer.py's GODOT_FLAGS. */
+struct renderer {
+    const char *preset, *method, *driver;
+};
+
+static const struct renderer RENDERERS[] = {
+    {"compatibility", "gl_compatibility", "opengl3_es"},
+    {"mobile", "mobile", "vulkan"},
+    {"forward_plus", "forward_plus", "vulkan"},
+};
+
+static const struct renderer *find_renderer(const char *preset) {
+    for (size_t i = 0; i < sizeof(RENDERERS) / sizeof(RENDERERS[0]); i++)
+        if (strcmp(preset, RENDERERS[i].preset) == 0) return &RENDERERS[i];
+    return NULL;
+}
+
 static const char *find_template(void) {
 #ifdef COUCHMIX_GODOT4_BIN
     if (access(COUCHMIX_GODOT4_BIN, X_OK) == 0) return COUCHMIX_GODOT4_BIN;
@@ -126,8 +150,10 @@ static const char *find_template(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4 || strcmp(argv[1], "--adapter") != 0) {
-        fprintf(stderr, "usage: couchmix-godot --adapter godot-4 /app/payload/<game>.pck\n");
+    if ((argc != 4 && argc != 6) || strcmp(argv[1], "--adapter") != 0 ||
+        (argc == 6 && strcmp(argv[4], "--renderer") != 0)) {
+        fprintf(stderr, "usage: couchmix-godot --adapter godot-4 /app/payload/<game>.pck "
+                        "[--renderer compatibility|mobile|forward_plus]\n");
         return 2;
     }
     const char *adapter = argv[2];
@@ -138,6 +164,11 @@ int main(int argc, char **argv) {
     }
     if (!valid_payload(payload)) {
         fprintf(stderr, "couchmix-godot: refused payload path %s\n", payload);
+        return 2;
+    }
+    const struct renderer *renderer = find_renderer(argc == 6 ? argv[5] : "compatibility");
+    if (!renderer) {
+        fprintf(stderr, "couchmix-godot: unknown renderer %s\n", argv[5]);
         return 2;
     }
 
@@ -163,27 +194,23 @@ int main(int argc, char **argv) {
     setenv("XDG_DATA_HOME", "/save", 1);
     setenv("XDG_CONFIG_HOME", "/save", 1);
 
-    if (has_suffix_ci(payload, ".zip")) {
-        char *exec_argv[] = {
-            (char *)bin,
-            "--display-driver",
-            "wayland",
-            "--main-pack",
-            "/run/couchmix/game/game.zip",
-            "--fullscreen",
-            NULL
-        };
-        execv(bin, exec_argv);
-    } else {
-        char *exec_argv[] = {
-            (char *)bin,
-            "--display-driver",
-            "wayland",
-            "--fullscreen",
-            NULL
-        };
-        execv(bin, exec_argv);
-    }
+    /* bin --display-driver wayland --rendering-method M --rendering-driver D
+     * --fullscreen. The official templates are built without path overrides
+     * (no --main-pack): they load /run/couchmix/game/game.pck beside the
+     * executable, which for a source .zip cart is the pack the jail made
+     * from it (runner/godot_pck.py). */
+    char *exec_argv[12];
+    size_t n = 0;
+    exec_argv[n++] = (char *)bin;
+    exec_argv[n++] = "--display-driver";
+    exec_argv[n++] = "wayland";
+    exec_argv[n++] = "--rendering-method";
+    exec_argv[n++] = (char *)renderer->method;
+    exec_argv[n++] = "--rendering-driver";
+    exec_argv[n++] = (char *)renderer->driver;
+    exec_argv[n++] = "--fullscreen";
+    exec_argv[n] = NULL;
+    execv(bin, exec_argv);
     perror("couchmix-godot: execv");
     return 126;
 }

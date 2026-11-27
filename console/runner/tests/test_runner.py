@@ -426,7 +426,8 @@ class Command(unittest.TestCase):
         self.assertNotIn("/etc/pipewire", s)
         self.assertIn("--seccomp 10 --info-fd 13", s)
         self.assertIn("--file 11 /etc/passwd --file 12 /etc/group", s)
-        self.assertEqual(a[a.index("--") + 1:], j.man.host_exec())
+        self.assertEqual(a[a.index("--") + 1:], j.man.host_exec(j.renderer))
+        self.assertEqual(a[-2:], ["--renderer", j.renderer])
         # The game's environment is only what --setenv gives it.
         setenv = {a[i + 1]: a[i + 2] for i, x in enumerate(a) if x == "--setenv"}
         self.assertEqual(setenv, j.env())
@@ -448,13 +449,15 @@ class Command(unittest.TestCase):
                 r1, w1 = os.pipe()
                 r2, w2 = os.pipe()
                 r3, w3 = os.pipe()
+                r4, w4 = os.pipe()
                 try:
                     os.close(w1)
                     os.close(w2)
                     os.close(w3)
+                    os.close(w4)
                     with (
                         mock.patch.object(jail, "seccomp_filter_fd", return_value=r1),
-                        mock.patch.object(jail, "_memfd", side_effect=[r2, r3]),
+                        mock.patch.object(jail, "_memfd", side_effect=[r2, r3, r4]),
                     ):
                         argv, _fds = unreq.build()
                     self.assertNotIn(jail.JAIL_SHIM, argv)

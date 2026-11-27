@@ -496,10 +496,9 @@ class _HeadlessJail(jail.Jail):
         cut = a.index("--info-fd") + 3  # [..., "--info-fd", fd, "--"] + the adapter's command
         if a[cut - 1] != "--":
             raise RuntimeError("unexpected jail command line")
-        cmd = [JAIL_TEMPLATE, "--headless", "--print-fps"]
-        if getattr(self.man, "is_source_zip", False):
-            cmd += ["--main-pack", "/run/couchmix/game/game.zip"]
-        return a[:cut] + cmd
+        # The template loads game.pck beside it (the jail's pack of a source
+        # zip): the official templates refuse --main-pack.
+        return a[:cut] + [JAIL_TEMPLATE, "--headless", "--print-fps"]
 
 
 def boot_runtime(runtimes_dir=None):

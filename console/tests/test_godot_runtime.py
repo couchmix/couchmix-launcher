@@ -28,7 +28,7 @@ import zipfile
 
 from test_library_kit import CONSOLE, Supervisor, jail_works
 from fault_server import FaultServer
-from runner import manifest
+from runner import manifest, renderer
 
 
 PREFIX = "GODOT_PROBE "
@@ -122,7 +122,16 @@ def read_probe_profile(cart):
         raise ValueError("Vulkan qualification requires safe (model 1) or separate (model 2) thread_model")
     if driver == "vulkan" and build.get("fallback_to_opengl3") is not False:
         raise ValueError("the Vulkan fixture must disable fallback to OpenGL")
-    return cart_manifest, build, {"method": method, "driver": driver, "thread_model": thread_model}
+    # The console, not the pack, picks the renderer (runner/renderer.py):
+    # the supervisor is told this fixture's (COUCHMIX_RENDERER), and
+    # couchmix-godot passes its method and driver. The console's GL is
+    # GLES (an older opengl3 fixture runs as opengl3_es). The jail's
+    # override.cfg turns the fixture's fallback back on, so a Vulkan that
+    # didn't start shows as a changed driver below.
+    preset = next(p for p, (m, _) in renderer.GODOT_FLAGS.items() if m == method)
+    driver = renderer.GODOT_FLAGS[preset][1]
+    return cart_manifest, build, {"method": method, "driver": driver, "thread_model": thread_model,
+                                  "preset": preset}
 
 
 class Recording:
@@ -204,7 +213,7 @@ class GodotRuntime(unittest.TestCase):
         self.startup_by_launch = {}
         (self.root / "fixture.json").write_text(json.dumps(self.cart_build, indent=2) + "\n")
         self.sup = Supervisor(str(self.root), env={"COUCHMIX_RUNTIMES_DIR": os.environ.get(
-            "COUCHMIX_RUNTIMES_DIR", manifest.RUNTIMES_DIR)}, extra=(
+            "COUCHMIX_RUNTIMES_DIR", manifest.RUNTIMES_DIR), renderer.ENV: self.render_profile["preset"]}, extra=(
             "--focus", "wlrctl", "--video-driver", "wayland",
             "--heartbeat-deadline", str(HEARTBEAT_DEADLINE), "--launch-deadline", str(LAUNCH_DEADLINE),
             "--quit-grace", "5", "--tasks-max", "64", "--memory-max", "1G"))

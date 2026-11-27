@@ -38,6 +38,7 @@ from test_library_kit import (DEFAULT_MANIFEST, CONSOLE, SUPERVISOR, MiB, Superv
 
 from fault_server import FaultServer
 from library import store, urls
+from runner import renderer
 
 DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
 OTHER_RUNTIME = "this console requires runtime couchmix-godot"
@@ -1783,7 +1784,8 @@ class Launch(Base):
         self.assertEqual((a["binds"]["/app"], a["binds"]["/save"]), (self.sup.cart_path(gid), self.sup.save_path(gid)))
         self.assertIn("/app", a["ro"])
         self.assertNotIn("/save", a["ro"])
-        self.assertEqual(a["cmd"], ["/run/couchmix/runtimes/couchmix-godot", "--adapter", "godot-4", "/app/payload/game.pck"])
+        self.assertEqual(a["cmd"], ["/run/couchmix/runtimes/couchmix-godot", "--adapter", "godot-4", "/app/payload/game.pck",
+                                    "--renderer", renderer.decide(None, self.sup.env)[0]])
         for flag in ("--unshare-user", "--unshare-pid", "--unshare-net", "--clearenv"):
             self.assertIn(flag, a["flags"])
         self.assertNotIn("--die-with-parent", a["flags"])  # it outlives a supervisor's crash
@@ -2013,7 +2015,8 @@ class Launch(Base):
         [a] = self.starts()
         self.assertEqual(a["binds"]["/app"], os.path.join(self.sup.dirs["carts"], "mytree"))
         self.assertEqual(a["binds"]["/save"], os.path.join(self.sup.dirs["saves"], "default", "dev-mytree"))
-        self.assertEqual(a["cmd"], ["/run/couchmix/runtimes/couchmix-godot", "--adapter", "godot-4", "/app/payload/game.pck"])
+        self.assertEqual(a["cmd"], ["/run/couchmix/runtimes/couchmix-godot", "--adapter", "godot-4", "/app/payload/game.pck",
+                                    "--renderer", renderer.decide(None, self.sup.env)[0]])
         self.assertFalse(os.path.exists(os.path.join(self.root, "dev-trees", "mytree")))
 
 

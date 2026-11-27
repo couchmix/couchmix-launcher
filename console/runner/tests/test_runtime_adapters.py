@@ -79,7 +79,8 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
             "adapter": "godot-4",
             "payload": "payload/game.pck",
         })
-        j = jail.Jail(self.root, self.save, man, shim=self.shim, runtimes_dir=self.runtimes, dri=[])
+        j = jail.Jail(self.root, self.save, man, shim=self.shim, runtimes_dir=self.runtimes, dri=[],
+                      environ={"COUCHMIX_RENDERER": "mobile"})
         argv = j.argv(10, 11, 12, 13)
         # Must ro-bind runtimes dir and exec fixed adapter binary
         pairs = [(argv[i + 1], argv[i + 2]) for i in range(len(argv) - 2) if argv[i] == "--ro-bind"]
@@ -87,7 +88,8 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         self.assertIn((os.path.join(self.runtimes, "bin/godot4-template"), "/run/couchmix/game/game"), pairs)
         self.assertIn("--symlink /app/payload/game.pck /run/couchmix/game/game.pck", " ".join(argv))
         sep = argv.index("--")
-        self.assertEqual(argv[sep + 1:], [f"{manifest.JAIL_RUNTIMES}/couchmix-godot", "--adapter", "godot-4", "/app/payload/game.pck"])
+        self.assertEqual(argv[sep + 1:], [f"{manifest.JAIL_RUNTIMES}/couchmix-godot", "--adapter", "godot-4",
+                                          "/app/payload/game.pck", "--renderer", "mobile"])
         env = j.env()
         self.assertEqual(env["XDG_DATA_HOME"], "/save")
         self.assertNotIn("LD_LIBRARY_PATH", env)
@@ -176,6 +178,13 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
             ("--adapter", "godot-4", f"{payload}/game.exe"),
             ("--adapter", "godot-4", f"{payload}/sub\\game.pck"),
             ("--adapter", "godot-4", f"{payload}/game.pck", "--extra"),
+            ("--adapter", "godot-4", f"{payload}/game.pck", "--renderer"),
+            ("--adapter", "godot-4", f"{payload}/game.pck", "--renderer", "vulkan"),
+            ("--adapter", "godot-4", f"{payload}/game.pck", "--renderer", "gl_compatibility"),
+            ("--adapter", "godot-4", f"{payload}/game.pck", "--renderer", ""),
+            ("--adapter", "godot-4", f"{payload}/game.pck", "--extra", "mobile"),
+            ("--adapter", "godot-4", f"{payload}/game.pck", "--renderer", "mobile", "--fullscreen"),
+            ("--renderer", "mobile", "--adapter", "godot-4", f"{payload}/game.pck"),
         ]
         for args in bad_invocations:
             with self.subTest(args=args):
@@ -183,17 +192,21 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 2, res.stderr)
 
         # Accepts legitimate filename containing '..' substring (not a '..' path segment)
-        # and passes --display-driver wayland --fullscreen.
+        # and passes --display-driver wayland, the renderer's flags (without
+        # --renderer, compatibility's) and --fullscreen.
         pck_path = os.path.join(payload, "foo..bar.pck")
         with open(pck_path, "wb") as f:
             f.write(b"GDPC")
-        res = subprocess.run([binary, "--adapter", "godot-4", pck_path], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        args = res.stdout.strip().split()
-        self.assertEqual(
-            args,
-            ["--display-driver", "wayland", "--fullscreen"],
-        )
+        for extra, method, driver in (((), "gl_compatibility", "opengl3_es"),
+                                      (("--renderer", "compatibility"), "gl_compatibility", "opengl3_es"),
+                                      (("--renderer", "mobile"), "mobile", "vulkan"),
+                                      (("--renderer", "forward_plus"), "forward_plus", "vulkan")):
+            with self.subTest(extra=extra):
+                res = subprocess.run([binary, "--adapter", "godot-4", pck_path, *extra], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(res.stdout.strip().split(), [
+                    "--display-driver", "wayland", "--rendering-method", method, "--rendering-driver", driver,
+                    "--fullscreen"])
 
 
 if __name__ == "__main__":

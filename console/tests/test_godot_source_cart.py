@@ -17,7 +17,7 @@ if CONSOLE not in sys.path:
     sys.path.insert(0, CONSOLE)
 
 from library import validate  # noqa: E402
-from runner import jail, manifest as mf, pack  # noqa: E402
+from runner import jail, manifest as mf, pack, renderer  # noqa: E402
 from studio import verify  # noqa: E402
 
 
@@ -74,7 +74,7 @@ def _has_run(argv, run):
 def source_countcart(options="", name="Source Count Cart"):
     """A source .zip cart (as the Studio packs one) for the Godot test
     template: a stored entry carries its test mode, which the stub reads
-    from the zip couchmix-godot gives it as --main-pack."""
+    from the pack the jail made from the zip (game.pck beside it)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("project.godot", 'config_version=5\n[application]\nrun/main_scene="res://main.tscn"\n')
@@ -168,16 +168,20 @@ class GodotSourceCartTests(unittest.TestCase):
             # write it would poison the SDK and assets for every cart.
             self.assertTrue(_has_run(argv, ["--ro-bind", toybox, jail.JAIL_TOYBOX]), argv)
             self.assertFalse(_has_run(argv, ["--bind", toybox, jail.JAIL_TOYBOX]), argv)
-            # game.zip is the payload under /app, beside the template, and
-            # /run/couchmix/game is read-only once both are there.
-            link = ["--symlink", "/app/payload/game.zip", "/run/couchmix/game/game.zip"]
-            self.assertTrue(_has_run(argv, link), argv)
-            self.assertNotIn("/run/couchmix/game/game.pck", argv)
-            at = _run_at(argv, link)
-            self.assertEqual(argv[at + 3:at + 5], ["--remount-ro", "/run/couchmix/game"])
+            # The official template loads only game.pck beside it (no
+            # --main-pack): the jail binds the Godot pack made from game.zip
+            # there, and /run/couchmix/game is read-only once both are.
+            at = argv.index("/run/couchmix/game/game.pck")
+            self.assertEqual(argv[at - 2], "--ro-bind")
+            pck = argv[at - 1]
+            self.assertEqual(pck, j.source_pck())
+            with open(pck, "rb") as f:
+                self.assertEqual(f.read(4), b"GDPC")
+            self.assertNotIn("/run/couchmix/game/game.zip", argv)
+            self.assertEqual(argv[at + 1:at + 3], ["--remount-ro", "/run/couchmix/game"])
             self.assertEqual(j.env()["COUCHMIX_TOYBOX"], jail.JAIL_TOYBOX)
 
-    def test_couchmix_godot_binary_passes_main_pack_for_zip(self):
+    def test_couchmix_godot_binary_never_passes_main_pack(self):
         with tempfile.TemporaryDirectory() as d:
             payload_root = os.path.join(d, "payload")
             os.makedirs(payload_root, exist_ok=True)
@@ -196,12 +200,12 @@ class GodotSourceCartTests(unittest.TestCase):
                 f'-DCOUCHMIX_GODOT4_BIN="{fake_godot}"',
                 "-o", adapter_bin, src,
             ], check=True)
-            r = subprocess.run([adapter_bin, "--adapter", "godot-4", zpath],
+            r = subprocess.run([adapter_bin, "--adapter", "godot-4", zpath, "--renderer", "mobile"],
                                capture_output=True, text=True, check=True)
             args = r.stdout.strip().splitlines()
             self.assertEqual(args, [
                 "--display-driver", "wayland",
-                "--main-pack", "/run/couchmix/game/game.zip",
+                "--rendering-method", "mobile", "--rendering-driver", "vulkan",
                 "--fullscreen",
             ])
 
@@ -230,8 +234,8 @@ from test_library_kit import Supervisor, countcart_count, jail_works  # noqa: E4
                                    "and cc with SDL2 (the sim, as run-library-tests.sh starts it)")
 class SourceCartInTheRealJail(unittest.TestCase):
     """A source .zip cart through the whole production path: the library's
-    install, the real bwrap and shim, couchmix-godot's --main-pack argv, the
-    jail's game.zip alias and the read-only Toybox, with the test template
+    install, the real bwrap and shim, couchmix-godot's argv, the jail's
+    game.pck made from the zip and the read-only Toybox, with the test template
     standing in for Godot."""
 
     @classmethod
@@ -305,10 +309,16 @@ class SourceCartInTheRealJail(unittest.TestCase):
                 seen["argv"] = f.read().rstrip(b"\0").split(b"\0")
             with open(f"/proc/{pid}/mountinfo") as f:
                 seen["mounts"] = {line.split()[4]: line.split()[5].split(",") for line in f}
+            with open(f"/proc/{pid}/root{jail.JAIL_GODOT_OVERRIDE}", "rb") as f:
+                seen["override"] = f.read()
 
         m = self.run_it(gid, 1.5, inside=look)
-        self.assertEqual(seen["argv"], [b"/run/couchmix/game/game", b"--display-driver", b"wayland",
-                                        b"--main-pack", b"/run/couchmix/game/game.zip", b"--fullscreen"])
+        # Beside the template: a Vulkan that won't start falls back to GL.
+        self.assertEqual(seen["override"], jail.GODOT_OVERRIDE)
+        # The renderer the jail picks for this box (compatibility in the sim).
+        flags = [f.encode() for f in renderer.godot_args(renderer.decide(None, self.sup.env)[0])]
+        self.assertEqual(seen["argv"], [b"/run/couchmix/game/game", b"--display-driver", b"wayland", *flags,
+                                        b"--fullscreen"])
         self.assertIn("ro", seen["mounts"].get(jail.JAIL_TOYBOX, []), seen["mounts"])
         n = countcart_count(self.sup.save_path(gid))
         self.assertIsNotNone(n, "no save:\n" + self.sup.output())

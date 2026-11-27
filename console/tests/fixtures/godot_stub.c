@@ -1,11 +1,14 @@
 /* Test export template, run by the real couchmix-godot as the stock one is.
- * A .pck cart: no --main-pack, and the pack beside the executable holds a
- * GDPC header and the test mode. A source .zip cart: --main-pack <zip>, and
- * the mode is the rest of the line after STUB_MARK in a stored entry (none:
- * the default, counting and saving every 30 frames). */
+ * Like the stock template it loads only game.pck beside its executable and
+ * refuses --main-pack. A test .pck cart (pack format 3) holds a GDPC header
+ * and the test mode at byte 20. A source .zip cart reaches it as the pack
+ * the jail made from it (runner/godot_pck.py, format 4), with the mode the
+ * rest of the line after STUB_MARK in one of its files (none: the default,
+ * counting and saving every 30 frames). */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,33 +17,37 @@
 static long counter;
 
 #define STUB_MARK "couchmix-stub-options:"
-#define ZIP_READ_MAX (4 * 1024 * 1024)
+#define PACK_READ_MAX (4 * 1024 * 1024)
 
 /* The test mode in options (size bytes, NUL-terminated); 0, or -1 for a
  * pack that isn't there or isn't what it says. */
-static int read_options(const char *path, int zip, char *options, size_t size)
+static int read_options(const char *path, char *options, size_t size)
 {
     FILE *pack = fopen(path, "rb");
     if (!pack)
         return -1;
-    if (!zip) {
-        int ok = fseek(pack, 20, SEEK_SET) == 0;
-        if (ok)
-            fread(options, 1, size - 1, pack);
-        fclose(pack);
-        return ok ? 0 : -1;
-    }
-    char *buf = malloc(ZIP_READ_MAX + 1);
+    char *buf = malloc(PACK_READ_MAX + 1);
     if (!buf) {
         fclose(pack);
         return -1;
     }
-    size_t n = fread(buf, 1, ZIP_READ_MAX, pack);
+    size_t n = fread(buf, 1, PACK_READ_MAX, pack);
     fclose(pack);
     buf[n] = 0;
-    if (n < 4 || memcmp(buf, "PK\x03\x04", 4)) {
+    if (n < 8 || memcmp(buf, "GDPC", 4)) {
         free(buf);
         return -1;
+    }
+    uint32_t format;
+    memcpy(&format, buf + 4, sizeof format);
+    if (format == 3) {
+        if (n > 20) {
+            size_t len = n - 20 < size - 1 ? n - 20 : size - 1;
+            memcpy(options, buf + 20, len);
+            options[len] = 0;
+        }
+        free(buf);
+        return 0;
     }
     char *at = memmem(buf, n, STUB_MARK, strlen(STUB_MARK));
     if (at) {
@@ -71,19 +78,26 @@ static void save(void)
 
 int main(int argc, char **argv)
 {
-    /* couchmix-godot's two argvs: --display-driver wayland [--main-pack
-     * <zip>] --fullscreen. */
-    if (argc < 4 || strcmp(argv[1], "--display-driver") || strcmp(argv[2], "wayland"))
+    /* couchmix-godot's argv: --display-driver wayland
+     * --rendering-method M --rendering-driver D --fullscreen, with M/D one
+     * of its renderer presets. */
+    static const char *const renderers[][2] = {
+        {"gl_compatibility", "opengl3_es"}, {"mobile", "vulkan"}, {"forward_plus", "vulkan"},
+    };
+    if (argc < 8 || strcmp(argv[1], "--display-driver") || strcmp(argv[2], "wayland") ||
+        strcmp(argv[3], "--rendering-method") || strcmp(argv[5], "--rendering-driver"))
+        return 2;
+    int known = 0;
+    for (size_t i = 0; i < sizeof renderers / sizeof renderers[0]; i++)
+        if (!strcmp(argv[4], renderers[i][0]) && !strcmp(argv[6], renderers[i][1]))
+            known = 1;
+    if (!known)
         return 2;
     const char *pack_path = "/run/couchmix/game/game.pck";
-    int zip = 0;
-    if (argc == 6 && !strcmp(argv[3], "--main-pack") && !strcmp(argv[5], "--fullscreen")) {
-        pack_path = argv[4];
-        zip = 1;
-    } else if (argc != 4 || strcmp(argv[3], "--fullscreen"))
+    if (argc != 8 || strcmp(argv[7], "--fullscreen"))
         return 2;
     char options[256] = {0};
-    if (read_options(pack_path, zip, options, sizeof options) != 0) {
+    if (read_options(pack_path, options, sizeof options) != 0) {
         printf("countcart: can't read the pack %s\n", pack_path);
         return 2;
     }
@@ -113,6 +127,7 @@ int main(int argc, char **argv)
         }
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    printf("countcart: renderer %s/%s\n", argv[4], argv[6]);
     FILE *f = fopen("/save/counter", "r");
     if (f) {
         if (fscanf(f, "%ld", &counter) != 1)

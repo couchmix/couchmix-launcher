@@ -3,6 +3,8 @@
 import json
 import os
 
+from runner import renderer as _renderer
+
 FORMAT = 1
 RUNTIME = "couchmix-godot"
 ADAPTER = "godot-4"
@@ -115,6 +117,15 @@ class Manifest:
             raise Refused("manifest_damaged", "\"native_scale\" isn't true or false")
         self.native_scale = native
 
+        # The renderer the cart asks for (runner/renderer.py): a request the
+        # console grants up to what the board allows. None: the board's
+        # default. Anything but a preset's name is refused, as "native_scale".
+        r = obj.get("renderer")
+        self.renderer = None if r is None else _renderer.normalize(r)
+        if r is not None and self.renderer is None:
+            raise Refused("manifest_damaged",
+                          "\"renderer\" isn't \"compatibility\", \"mobile\" or \"forward_plus\"")
+
     def check_files(self, files):
         """Check the allowed archive contents in both packed and unpacked carts."""
         cover = self.raw.get("cover")
@@ -135,5 +146,10 @@ class Manifest:
             raise Refused("file_too_large", f"payload exceeds the {RUNTIME} size cap")
         return total
 
-    def host_exec(self):
-        return [os.path.join(JAIL_RUNTIMES, RUNTIME), "--adapter", self.adapter, "/app/" + self.payload]
+    def host_exec(self, renderer=None):
+        """The adapter's command in the jail; renderer, a preset the jail
+        chose (runner/renderer.py), becomes its --renderer."""
+        cmd = [os.path.join(JAIL_RUNTIMES, RUNTIME), "--adapter", self.adapter, "/app/" + self.payload]
+        if renderer is not None:
+            cmd += ["--renderer", renderer]
+        return cmd

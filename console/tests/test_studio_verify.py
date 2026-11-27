@@ -205,13 +205,17 @@ class SandboxBootTests(unittest.TestCase):
 
     def test_healthy_game_passes_headless_with_its_frame_rate(self):
         with tempfile.TemporaryDirectory() as d:
-            rep = self._verify(d, 'echo "args: $*"; ls /app/payload; ' + self._FPS_LOOP)
+            rep = self._verify(d, 'echo "args: $*"; ls /app/payload; head -c 4 /run/couchmix/game/game.pck; echo; '
+                                  + self._FPS_LOOP)
             self.assertTrue(rep["ok"], rep)
             self.assertEqual(rep["boot"]["status"], "passed")
             self.assertEqual(rep["boot"]["fps"], 60)
             log = rep["sandbox"]["log_tail"]
             self.assertIn("--headless", log)
-            self.assertIn("--main-pack /run/couchmix/game/game.zip", log)
+            # The official template refuses --main-pack: it gets the Godot
+            # pack the jail made from game.zip, beside it.
+            self.assertIn("args: --headless --print-fps\n", log)
+            self.assertIn("GDPC", log)
             self.assertIn("game.zip", log)
 
     def test_script_error_fails_the_build(self):
