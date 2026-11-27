@@ -14,9 +14,9 @@ Follow these rules strictly so every generated or remixed game boots cleanly on 
    - Always drive players via `Couchmix.get_move_vector(p)` and `Couchmix.is_action_pressed(p, "a"|"b"|"x"|"y"|"start")`. `Couchmix.is_action_just_pressed(p, ...)` is true only in the frame the button went down, however many times you check it.
    - Use `Couchmix.rumble(p)`, `Couchmix.play_sfx("jump"|"hit"|"score"|"explosion"|"click"|"win")`, `Couchmix.shake_camera(cam)` and `Couchmix.save_json(...)`.
    - Keep HUD elements inside `Couchmix.make_hud_layer(48)` (TV safe area, readable `>= 28px` text).
-4. **Toybox assets (CC0, read-only, listed in the manifest):** load them only through the SDK, by path relative to `assets/`; never `load()`/`preload()` them or put them in a `.tscn` (no import step). Loaders return null without the Toybox, so keep a fallback (`build_character_rig()`, primitives, `_draw()`):
+4. **Toybox assets (read-only; the prompt has a summary, the full catalog is its `manifest.json`):** load them only through the SDK, by path relative to `assets/`; never `load()`/`preload()` them or put them in a `.tscn` (no import step). Loaders return null without the Toybox, so keep a fallback (`build_character_rig()`, primitives, `_draw()`):
    ```gdscript
-   var hero := Couchmix.load_character("knight")  # rig + every shared clip, plays "idle"
+   var hero := Couchmix.load_character("knight")  # rig + shared clips, plays "idle"
    if hero:
        hero.scale = Vector3.ONE * 0.7
        Couchmix.attach_to_socket(hero, "hand_r", Couchmix.load_model("props/weapons/sword.glb"))
@@ -24,14 +24,20 @@ Follow these rules strictly so every generated or remixed game boots cleanly on 
    else:
        hero = Couchmix.build_character_rig(Couchmix.player_color(0))
    add_child(hero)
-   var coin := Sprite2D.new()
-   coin.texture = Couchmix.load_texture("sprites/platformer/tiles/coin_gold.png")
-   Couchmix.play_sfx("sfx/game/coin.ogg")
+   var dino := Couchmix.load_creature("trex")  # own clips: idle walk run attack jump die
+   if dino:
+       add_child(dino)
+       Couchmix.play_anim(dino, "run")
+   Couchmix.set_sky("sunset")  # lights the scene too
+   var ground := MeshInstance3D.new()
+   ground.mesh = PlaneMesh.new()
+   ground.material_override = Couchmix.load_material("grass", 0.5)  # triplanar PBR (null: use a color)
+   Couchmix.apply_shader(hero, "outline", {"width": 0.02})
    Couchmix.play_music("music/party.ogg")
    ```
-   - All characters share one rig, so every clip works on each; `play_anim()` keeps looping clips going. Sockets `hand_r`, `hand_l`, `head`, `back`: Toybox props fit with no offset.
-   - `load_model()` caches files, so many copies are cheap; recolor with `Couchmix.tint_model(node, color)`. Fonts: `make_label(text, size, color, Couchmix.load_font("fonts/future.ttf"))`.
-   - Pixel art (`tilesets/`, `atlas_tile()`): `texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST`.
+   - Humanoids (knight, ranger, skeleton_*) share one rig and clip set; `mini_*` characters share another (fewer clips). `play_anim()` keeps looping clips going. Sockets `hand_r`, `hand_l`, `head`, `back`: Toybox props fit humanoids with no offset.
+   - Shaders: `toon outline water dissolve hologram hit_flash` (3D), `outline_2d flash_2d wave_2d dissolve_2d` (sprites); tween a uniform with `create_tween().tween_method(func(v): Couchmix.set_shader_param(node, "progress", v), 0.0, 1.0, 0.6)`. Hit feedback: `Couchmix.flash_model(model, Color.WHITE)`.
+   - `load_model()` caches, so copies are cheap; recolor with `Couchmix.tint_model(node, color)`. Fonts: `make_label(text, size, color, Couchmix.load_font("fonts/lilita_one.ttf"))`. Pixel art: `texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST`.
 5. **Performance & Renderer:**
    - The console picks the renderer at launch: `mobile` (Vulkan) on ROCK 5C, `compatibility` (GLES 3) on Raspberry Pi 5 and unknown boards, so write code that runs on both. A cart may ask in manifest.json with `"renderer": "compatibility"` (lighter, good for 2D) or `"mobile"`; `forward_plus` is only granted on 4 GB+ Vulkan boards.
    - Keep draw calls low; prefer `MultiMeshInstance3D` / simple materials / directional + 1-2 lights. At most ~4 animated characters and a few dozen props.

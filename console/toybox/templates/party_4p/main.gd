@@ -13,6 +13,7 @@ var _crown_holder: int = -1
 var _steal_cd: float = 0.0
 var _hud_label: Label
 var _cam: Camera3D
+var _mascot: Node3D  # a Toybox creature that cheers the crown holder
 
 
 func _ready() -> void:
@@ -67,6 +68,14 @@ func _ready() -> void:
 		prop.scale = Vector3.ONE * 1.6
 		add_child(prop)
 
+	# A Toybox creature by the arena that dances whenever the crown changes
+	# hands (none without the Toybox).
+	_mascot = Couchmix.load_creature("penguin")
+	if _mascot:
+		_mascot.position = Vector3(0, 0, -ARENA_HALF - 1.0)
+		_mascot.scale = Vector3.ONE * 0.8
+		add_child(_mascot)
+
 	var hud := Couchmix.make_hud_layer(48)
 	add_child(hud["layer"])
 	_hud_label = Couchmix.make_label("", 32, Color("#F8FAFC"))
@@ -110,6 +119,7 @@ func _physics_process(delta: float) -> void:
 			_crown_holder = p["idx"]
 			_steal_cd = 0.6
 			Couchmix.play_sfx("score")
+			Couchmix.play_anim(_mascot, "dance")
 			Couchmix.rumble(p["idx"], 0.3, 0.5, 0.12)
 
 	if _crown_holder >= 0:
@@ -122,6 +132,7 @@ func _physics_process(delta: float) -> void:
 					_crown_holder = p["idx"]
 					_steal_cd = 0.65
 					Couchmix.play_sfx("hit")
+					Couchmix.play_anim(_mascot, "yes", "idle")
 					Couchmix.shake_camera(_cam, 0.2, 0.14)
 					Couchmix.rumble(p["idx"], 0.4, 0.6, 0.14)
 					break

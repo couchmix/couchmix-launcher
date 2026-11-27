@@ -252,9 +252,18 @@ def write_glb(path, j, binary):
         f.write(binary)
 
 
-def convert(src, dst, *, keep_anims="all", drop_all_meshes=False, drop_mesh_nodes=()):
+def rename_nodes(j, names):
+    """Renames nodes (old name -> new): a rig family's characters and clip
+    library must share the node path their clips' tracks name."""
+    for n in j.get("nodes", []):
+        if n.get("name") in names:
+            n["name"] = names[n["name"]]
+
+
+def convert(src, dst, *, keep_anims="all", drop_all_meshes=False, drop_mesh_nodes=(), rename=None):
     """keep_anims: "all", None (drop all) or dict src->new."""
     j, bufs = load(src)
+    rename_nodes(j, rename or {})
     blobs = _views_to_blobs(j, bufs)
     embed_images(j, blobs)
     missing = []
@@ -289,35 +298,64 @@ def extract_node(src, node_name, dst):
     write_glb(dst, j, binary)
 
 
-def build_anim_library(src, keep, extra_src, extra_keep, dst):
+def filter_channels(j, keep_nodes):
+    """Drops animation channels whose target node isn't named in keep_nodes
+    (e.g. the KayKit rig's IK and control bones, which deform nothing)."""
+    for a in j.get("animations", []):
+        chans = [c for c in a["channels"] if j["nodes"][c["target"]["node"]].get("name") in keep_nodes]
+        used = sorted({c["sampler"] for c in chans})
+        remap = {old: new for new, old in enumerate(used)}
+        a["samplers"] = [a["samplers"][i] for i in used]
+        for c in chans:
+            c["sampler"] = remap[c["sampler"]]
+        a["channels"] = chans
+
+
+def _copy_clip(j, blobs, ej, eblobs, a, new_name, by_name):
+    a = json.loads(json.dumps(a))
+    a["name"] = new_name
+    for ch in a["channels"]:
+        ch["target"]["node"] = by_name[ej["nodes"][ch["target"]["node"]]["name"]]
+    for smp in a["samplers"]:
+        for k in ("input", "output"):
+            acc = dict(ej["accessors"][smp[k]])
+            blobs.append(eblobs[acc["bufferView"]])
+            view = dict(ej["bufferViews"][acc["bufferView"]])
+            view.pop("byteOffset", None)
+            j["bufferViews"].append(view)
+            acc["bufferView"] = len(j["bufferViews"]) - 1
+            j["accessors"].append(acc)
+            smp[k] = len(j["accessors"]) - 1
+    j["animations"].append(a)
+
+
+def build_anim_library(src, keep, extras, dst, keep_nodes=None, retargeted=(), rename=None):
     """A mesh-less .glb with the rig of `src` and its `keep` clips (renamed),
-    plus `extra_keep` clips from `extra_src`, retargeted by joint name."""
+    plus, from each (extra_src, extra_keep) in `extras`, those clips moved
+    over by joint name (same rig), plus `retargeted` clips
+    [(name, times, {node name: {path: values}})] from retarget.py. With
+    keep_nodes, only channels on those nodes are kept. Returns the clips
+    asked for that weren't found."""
+    import retarget  # noqa: E402  (same dir; only the library build needs it)
     j, bufs = load(src)
     blobs = _views_to_blobs(j, bufs)
     embed_images(j, blobs)
     missing = filter_animations(j, keep)
-    ej, ebufs = load(extra_src)
-    eblobs = _views_to_blobs(ej, ebufs)
+    rename_nodes(j, rename or {})
     by_name = {n.get("name"): i for i, n in enumerate(j["nodes"])}
-    eanims = {a["name"]: a for a in ej.get("animations", [])}
-    for s, new in extra_keep.items():
-        a = eanims.get(s)
-        if a is None:
-            missing.append(s)
-            continue
-        a = json.loads(json.dumps(a))
-        a["name"] = new
-        for ch in a["channels"]:
-            ch["target"]["node"] = by_name[ej["nodes"][ch["target"]["node"]]["name"]]
-        for smp in a["samplers"]:
-            for k in ("input", "output"):
-                acc = dict(ej["accessors"][smp[k]])
-                blobs.append(eblobs[acc["bufferView"]])
-                j["bufferViews"].append(dict(ej["bufferViews"][acc["bufferView"]]))
-                acc["bufferView"] = len(j["bufferViews"]) - 1
-                j["accessors"].append(acc)
-                smp[k] = len(j["accessors"]) - 1
-        j["animations"].append(a)
+    for extra_src, extra_keep in extras:
+        ej, ebufs = load(extra_src)
+        eblobs = _views_to_blobs(ej, ebufs)
+        eanims = {a["name"]: a for a in ej.get("animations", [])}
+        for s, new in extra_keep.items():
+            if s not in eanims:
+                missing.append(s)
+                continue
+            _copy_clip(j, blobs, ej, eblobs, eanims[s], new, by_name)
+    for name, times, chans in retargeted:
+        retarget.add_animation(j, blobs, name, times, {by_name[n]: v for n, v in chans.items()})
+    if keep_nodes is not None:
+        filter_channels(j, set(keep_nodes))
     drop_meshes(j)
     binary = prune(j, blobs)
     write_glb(dst, j, binary)

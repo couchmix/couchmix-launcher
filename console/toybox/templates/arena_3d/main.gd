@@ -40,6 +40,10 @@ func _build_environment() -> void:
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
 	add_child(world_env)
+	# A Toybox dusk sky behind the ring (lights it too); without the Toybox
+	# set_sky() leaves the plain dark background.
+	if Couchmix.set_sky("dusk", 0.8, self) != null:
+		env.ambient_light_energy = 0.8
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, 34, 0)
@@ -61,7 +65,9 @@ func _build_arena() -> void:
 	floor_mat.roughness = 0.6
 	var floor_inst := MeshInstance3D.new()
 	floor_inst.mesh = floor_mesh
-	floor_inst.material_override = floor_mat
+	# Toybox PBR cobblestone (triplanar, 2 tiles per m), else the flat color.
+	var stone := Couchmix.load_material("cobblestone", 0.5)
+	floor_inst.material_override = stone if stone != null else floor_mat
 	floor_inst.position = Vector3(0, -0.5, 0)
 	add_child(floor_inst)
 

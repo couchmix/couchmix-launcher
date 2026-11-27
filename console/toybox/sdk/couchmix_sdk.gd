@@ -2,13 +2,14 @@ extends Node
 ## CouchmixSDK (autoload: Couchmix) — Godot 4.7 living-room game helper.
 ## Provides 1-4P controller input, rumble, camera shake, safe-area TV HUD,
 ## SFX, music, /save JSON persistence, primitive-mesh 3D character rigs, and
-## runtime loaders for the Console Toybox's CC0 asset library.
+## runtime loaders for the Console Toybox's asset library.
 ##
 ## The Toybox (assets/ under /run/couchmix/toybox, or $COUCHMIX_TOYBOX) holds
-## .glb models, rigged characters sharing one humanoid Skeleton3D and one
-## AnimationLibrary, sprites, tilesets, UI art, fonts, SFX and music. There's
-## no editor import step on the console, so everything is loaded at runtime
-## (GLTFDocument, Image, AudioStream*.load_from_file, FontFile). Every loader
+## .glb models, rigged characters (two rig families, each with one shared
+## AnimationLibrary), animated creatures, skies, PBR materials, shaders,
+## sprites, tilesets, UI art, fonts, SFX and music. There's no editor import
+## step on the console, so everything is loaded at runtime (GLTFDocument,
+## Image, Shader.code, AudioStream*.load_from_file, FontFile). Every loader
 ## returns null (and warns once) when the Toybox isn't mounted or the file is
 ## missing: always keep a primitive-mesh / _draw() fallback.
 
@@ -23,16 +24,35 @@ const SOCKET_NAMES := ["hand_r", "hand_l", "head", "back"]
 
 const TOYBOX_MOUNT := "/run/couchmix/toybox"
 const ANIM_LIBRARY := "animations/humanoid.glb"
-# Every Toybox character shares one 41-bone KayKit humanoid rig.
-const CHARACTERS := ["knight", "barbarian", "mage", "rogue", "rogue_hooded",
+const MINI_ANIM_LIBRARY := "animations/mini.glb"
+# Every humanoid Toybox character shares one KayKit rig (23 deform bones;
+# the 1.0 ones carry 18 more IK bones no clip moves) and one clip set.
+const CHARACTERS := ["knight", "barbarian", "mage", "rogue", "rogue_hooded", "ranger",
 	"skeleton_minion", "skeleton_warrior", "skeleton_mage", "skeleton_rogue"]
+# The casual family: Kenney Mini Characters, a 7-bone rig with its own clips.
+const MINI_CHARACTERS := ["mini_female_a", "mini_female_b", "mini_female_c", "mini_female_d",
+	"mini_male_a", "mini_male_b", "mini_male_c", "mini_male_d", "mini_knight", "mini_robot",
+	"mini_zombie", "mini_alien", "mini_soldier", "mini_worker", "mini_raider"]
+const CREATURES := ["bat", "bunny", "cat", "chick", "cow", "dog", "dragon", "elephant", "fox", "frog",
+	"ghost", "lion", "monkey", "panda", "penguin", "pig", "rat", "robot", "slime", "snake", "spider",
+	"trex", "triceratops", "vampire", "velociraptor", "wasp", "zombie"]
 # Socket -> bone of that rig. The Toybox's props/ were cut from characters
 # holding or wearing them, so they sit right with no offset.
 const SOCKET_BONES := {"hand_r": "handslot.r", "hand_l": "handslot.l", "head": "head", "back": "chest"}
+const MINI_SOCKET_BONES := {"hand_r": "arm-right", "hand_l": "arm-left", "head": "head", "back": "torso"}
 const LOOPING_ANIMS := ["idle", "idle_combat", "walk", "walk_back", "run", "strafe_left",
-	"strafe_right", "jump_air", "block", "dance", "drive", "sit", "taunt"]
-const ANIM_ALIASES := {"cheer": "dance", "attack": "slash", "roll": "dodge", "death": "die",
-	"jog": "run", "sprint": "run", "fall": "jump_air", "sitting": "sit", "hurt": "hit"}
+	"strafe_right", "jump_air", "block", "dance", "drive", "sit", "sit_chair", "taunt", "cheer",
+	"crouch", "sneak", "crawl", "aim", "bow_aim", "cast_loop", "lie", "push_ups", "dig", "hammer",
+	"chop_wood", "pickaxe", "fish", "work", "swim", "swim_idle", "talk", "push", "sprint", "carry",
+	"zombie_walk", "slide", "fold_arms"]
+const MINI_LOOPING_ANIMS := ["idle", "walk", "run", "jump_air", "crouch", "sit", "drive", "hold",
+	"hold_2h", "wheelchair", "wheelchair_move"]
+const CREATURE_LOOPING_ANIMS := ["idle", "walk", "walk_slow", "run", "fly", "eat", "dance"]
+const ANIM_ALIASES := {"attack": "slash", "death": "die", "jog": "run", "fall": "jump_air",
+	"sitting": "sit", "hurt": "hit", "celebrate": "cheer", "emote": "wave", "crouch_walk": "sneak",
+	"swimming": "swim", "driving": "drive", "climbing": "climb"}
+# Shaders drawn over a model's own look (material_overlay) instead of replacing it.
+const OVERLAY_SHADERS := ["outline", "hit_flash"]
 # play_sfx kind -> the Toybox sample it plays when the Toybox is mounted.
 const SFX_SAMPLES := {
 	"jump": "sfx/game/jump.ogg",
@@ -75,7 +95,8 @@ var _music: AudioStreamPlayer = null
 
 # Absolute path -> loaded Texture2D / AudioStream / Font, or PackedScene (.glb).
 var _asset_cache: Dictionary = {}
-var _anim_library: AnimationLibrary = null
+var _anim_libraries: Dictionary = {}  # library path -> AnimationLibrary
+var _shaders: Dictionary = {}  # name -> Shader
 var _warned: Dictionary = {}
 var _assets_dir: Variant = null
 
@@ -638,31 +659,38 @@ func load_model(rel: String) -> Node3D:
 	return inst as Node3D
 
 
-func _humanoid_animations() -> AnimationLibrary:
-	if _anim_library != null:
-		return _anim_library
-	var src := load_model(ANIM_LIBRARY)
+func _rig_animations(rel: String, looping: Array) -> AnimationLibrary:
+	# A rig family's shared clips, loaded once.
+	if _anim_libraries.has(rel):
+		return _anim_libraries[rel]
+	var src := load_model(rel)
 	if src == null:
 		return null
+	var lib: AnimationLibrary = null
 	var ap := src.find_child("AnimationPlayer", true, false) as AnimationPlayer
 	if ap != null and ap.has_animation_library(&""):
-		_anim_library = ap.get_animation_library(&"")
-		for clip in _anim_library.get_animation_list():
-			var anim := _anim_library.get_animation(clip)
-			anim.loop_mode = Animation.LOOP_LINEAR if LOOPING_ANIMS.has(String(clip)) else Animation.LOOP_NONE
+		lib = ap.get_animation_library(&"")
+		for clip in lib.get_animation_list():
+			var anim := lib.get_animation(clip)
+			anim.loop_mode = Animation.LOOP_LINEAR if looping.has(String(clip)) else Animation.LOOP_NONE
 	src.free()
 	# Only the clips are needed from here on, not the rig they came with.
-	_asset_cache.erase(toybox_path(ANIM_LIBRARY))
-	return _anim_library
+	_asset_cache.erase(toybox_path(rel))
+	_anim_libraries[rel] = lib
+	return lib
 
 
-## A rigged Toybox character (see CHARACTERS) with a Skeleton3D and an
-## "AnimationPlayer" holding every shared clip, playing "idle". gear=false
-## takes off its own hat/helmet and cape. Null without the Toybox.
+## A rigged Toybox character with a Skeleton3D and an "AnimationPlayer"
+## holding its family's shared clips, playing "idle": a humanoid (see
+## CHARACTERS: knight, ranger, skeleton_minion, ...; every clip in the
+## manifest's "animations") or a casual mini (MINI_CHARACTERS: mini_knight,
+## mini_female_a, ...; the manifest's mini "animations"). gear=false takes
+## off a humanoid's own hat/helmet and cape. Null without the Toybox.
 func load_character(name: String, gear: bool = true) -> Node3D:
 	var key := name.to_lower()
-	if not CHARACTERS.has(key):
-		_warn_once("character:" + key, "Couchmix: no Toybox character '%s' (have %s)" % [name, ", ".join(CHARACTERS)])
+	var mini := MINI_CHARACTERS.has(key)
+	if not CHARACTERS.has(key) and not mini:
+		_warn_once("character:" + key, "Couchmix: no Toybox character '%s' (have %s)" % [name, ", ".join(CHARACTERS + MINI_CHARACTERS)])
 		return null
 	var ch := load_model("characters/%s.glb" % key)
 	if ch == null:
@@ -671,17 +699,47 @@ func load_character(name: String, gear: bool = true) -> Node3D:
 	if not gear:
 		for att in ch.find_children("*", "BoneAttachment3D", true, false):
 			att.free()
-	var lib := _humanoid_animations()
+	var lib := _rig_animations(MINI_ANIM_LIBRARY, MINI_LOOPING_ANIMS) if mini else _rig_animations(ANIM_LIBRARY, LOOPING_ANIMS)
 	if lib != null:
 		var ap := AnimationPlayer.new()
 		ap.name = "AnimationPlayer"
+		# Many clips key only some bones: deterministic puts the bones a clip
+		# doesn't key back at rest instead of leaving the last clip's pose.
+		ap.deterministic = true
 		ch.add_child(ap)
 		ap.add_animation_library(&"", lib)
 		ap.autoplay = "idle"
 	return ch
 
 
-## The AnimationPlayer of a load_character() character (or of any model), or null.
+## An animated Toybox creature (see CREATURES: cat, dog, dragon, slime,
+## robot, trex, ghost, ...) with its own "AnimationPlayer" and clips (the
+## manifest's creatures "clips": idle, walk, run, attack, die, fly, eat, ...),
+## playing idle (or fly). Faces +Z, feet at y=0. Null without the Toybox.
+func load_creature(name: String) -> Node3D:
+	var key := name.to_lower()
+	if not CREATURES.has(key):
+		_warn_once("creature:" + key, "Couchmix: no Toybox creature '%s' (have %s)" % [name, ", ".join(CREATURES)])
+		return null
+	var c := load_model("creatures/%s.glb" % key)
+	if c == null:
+		return null
+	c.name = key
+	var ap := get_anim_player(c)
+	if ap != null:
+		ap.deterministic = true
+		for clip in ap.get_animation_list():
+			var anim := ap.get_animation(clip)
+			anim.loop_mode = Animation.LOOP_LINEAR if CREATURE_LOOPING_ANIMS.has(String(clip)) else Animation.LOOP_NONE
+		for first in ["idle", "fly", "walk"]:
+			if ap.has_animation(first):
+				ap.autoplay = first
+				break
+	return c
+
+
+## The AnimationPlayer of a load_character() character, a load_creature()
+## creature (or of any model), or null.
 func get_anim_player(character: Node) -> AnimationPlayer:
 	if character == null:
 		return null
@@ -691,33 +749,35 @@ func get_anim_player(character: Node) -> AnimationPlayer:
 	return ap
 
 
-## Plays a shared clip: idle, walk, run, jump, slash, punch, kick, dodge,
-## block, hit, die, dance, drive, ... (manifest "animations"), cross-fading
+## Plays a clip on a character or creature: idle, walk, run, jump, slash,
+## punch, kick, dodge, block, hit, die, dance, drive, swim, climb, wave, ...
+## (the manifest's "animations"; a creature's own "clips"), cross-fading
 ## `blend` s. A looping clip asked for again keeps playing; a one-shot restarts,
 ## and `then` (e.g. "idle") is queued after it. False if there's no such clip.
 func play_anim(character: Node, anim: String, then: String = "", blend: float = 0.15, speed: float = 1.0) -> bool:
 	var ap := get_anim_player(character)
 	if ap == null:
 		return false
-	var clip: String = ANIM_ALIASES.get(anim, anim)
+	var clip: String = anim if ap.has_animation(anim) else ANIM_ALIASES.get(anim, anim)
 	if not ap.has_animation(clip):
-		_warn_once("anim:" + clip, "Couchmix: no animation '%s'" % anim)
+		_warn_once("anim:" + clip, "Couchmix: no animation '%s' on %s" % [anim, character.name])
 		return false
-	if ap.current_animation == clip and ap.is_playing() and LOOPING_ANIMS.has(clip):
+	var looping := ap.get_animation(clip).loop_mode != Animation.LOOP_NONE
+	if ap.current_animation == clip and ap.is_playing() and looping:
 		ap.speed_scale = speed
 		return true
 	ap.speed_scale = speed
 	ap.play(clip, blend)
 	if then != "":
-		var next: String = ANIM_ALIASES.get(then, then)
+		var next: String = then if ap.has_animation(then) else ANIM_ALIASES.get(then, then)
 		if ap.has_animation(next):
 			ap.queue(next)
 	return true
 
 
 ## The socket node (hand_r, hand_l, head or back) of a load_character()
-## character (a BoneAttachment3D on the shared rig) or of a
-## build_character_rig() rig (its Node3D socket). Null if there's none.
+## character (a BoneAttachment3D on its rig) or of a build_character_rig()
+## rig (its Node3D socket). Null if there's none.
 func get_socket(character: Node, socket: String) -> Node3D:
 	if character == null:
 		return null
@@ -731,6 +791,8 @@ func get_socket(character: Node, socket: String) -> Node3D:
 	var att := skel.get_node_or_null("Socket_" + socket) as BoneAttachment3D
 	if att == null:
 		var bone: String = SOCKET_BONES[socket]
+		if skel.find_bone(bone) < 0 and skel.find_bone(MINI_SOCKET_BONES[socket]) >= 0:
+			bone = MINI_SOCKET_BONES[socket]
 		if skel.find_bone(bone) < 0:
 			_warn_once("bone:" + bone, "Couchmix: the skeleton has no bone '%s'" % bone)
 			return null
@@ -786,6 +848,225 @@ func tint_model(model: Node, color: Color) -> void:
 				mi.material_override = mat
 			else:
 				mi.set_surface_override_material(i, mat)
+
+
+## Flashes a model a color for a moment (a hit, a pickup): an overlay
+## fading from `color` to clear over `duration` s. Needs no Toybox.
+func flash_model(model: Node, color: Color = Color.WHITE, duration: float = 0.15) -> void:
+	if model == null or not model.is_inside_tree():
+		return
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = color
+	var meshes := model.find_children("*", "MeshInstance3D", true, false)
+	if model is MeshInstance3D:
+		meshes.append(model)
+	for mi in meshes:
+		(mi as MeshInstance3D).material_overlay = mat
+	var tw := model.create_tween()
+	tw.tween_property(mat, "albedo_color:a", 0.0, maxf(0.01, duration))
+	tw.tween_callback(func() -> void:
+		for mi in meshes:
+			if is_instance_valid(mi) and (mi as MeshInstance3D).material_overlay == mat:
+				(mi as MeshInstance3D).material_overlay = null)
+
+
+## Puts a Toybox sky behind the scene and lights it with it: a panorama
+## (day, clear, sunset, dusk, overcast, night, studio: the manifest's
+## "skies") or "clouds" (a drifting cartoon sky shader). Reuses the scene's
+## WorldEnvironment (or adds one to `parent`, default the current scene)
+## and returns it; null without the Toybox, leaving the scene as it was.
+func set_sky(name: String, energy: float = 1.0, parent: Node = null) -> WorldEnvironment:
+	var sky_mat: Material = null
+	if name == "clouds":
+		var sh := _load_shader("sky_clouds")
+		if sh != null:
+			sky_mat = ShaderMaterial.new()
+			(sky_mat as ShaderMaterial).shader = sh
+	else:
+		var tex := load_texture("skies/%s.jpg" % name)
+		if tex != null:
+			sky_mat = PanoramaSkyMaterial.new()
+			(sky_mat as PanoramaSkyMaterial).panorama = tex
+			(sky_mat as PanoramaSkyMaterial).energy_multiplier = energy
+	if sky_mat == null:
+		return null
+	var host := parent if parent != null else get_tree().current_scene
+	if host == null:
+		host = get_tree().root
+	var we: WorldEnvironment = null
+	var found := host.find_children("*", "WorldEnvironment", true, false)
+	if host is WorldEnvironment:
+		we = host as WorldEnvironment
+	elif not found.is_empty():
+		we = found[0] as WorldEnvironment
+	else:
+		we = WorldEnvironment.new()
+		we.name = "Sky"
+		host.add_child(we)
+	if we.environment == null:
+		we.environment = Environment.new()
+		we.environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	var env := we.environment
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	sky.radiance_size = Sky.RADIANCE_SIZE_64
+	env.sky = sky
+	env.background_mode = Environment.BG_SKY
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	return we
+
+
+func _load_texture_mipmapped(rel: String) -> Texture2D:
+	# 3D surfaces need mipmaps (load_texture's sprites don't).
+	var path := toybox_path(rel)
+	if path == "":
+		return null
+	var key := path + "#mipmaps"
+	if _asset_cache.has(key):
+		return _asset_cache[key] as Texture2D
+	var img := Image.load_from_file(path)
+	if img == null or img.is_empty():
+		_warn_once(path, "Couchmix: couldn't load the image %s" % path)
+		return null
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_asset_cache[key] = tex
+	return tex
+
+
+## A PBR StandardMaterial3D from a Toybox set (grass, rock, bricks, lava,
+## ice, wood_floor, ...: the manifest's "materials"): albedo, normal and
+## roughness maps (+ metallic, emission where the set has them). Triplanar
+## (no UVs needed, uv_scale = tiles per m) unless triplanar=false (mesh UVs,
+## uv_scale = repeats). A new material each call; null without the Toybox.
+func load_material(name: String, uv_scale: float = 1.0, triplanar: bool = true) -> StandardMaterial3D:
+	var base := "materials/%s/" % name
+	var albedo := _load_texture_mipmapped(base + "albedo.jpg")
+	if albedo == null:
+		return null
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = albedo
+	var assets := _assets_root()
+	var normal := _load_texture_mipmapped(base + "normal.jpg")
+	if normal != null:
+		mat.normal_enabled = true
+		mat.normal_texture = normal
+	var rough := _load_texture_mipmapped(base + "roughness.jpg")
+	if rough != null:
+		mat.roughness_texture = rough
+		mat.roughness = 1.0
+	if FileAccess.file_exists(assets.path_join(base + "metallic.jpg")):
+		mat.metallic_texture = _load_texture_mipmapped(base + "metallic.jpg")
+		mat.metallic = 1.0
+	if FileAccess.file_exists(assets.path_join(base + "emission.jpg")):
+		mat.emission_enabled = true
+		mat.emission_texture = _load_texture_mipmapped(base + "emission.jpg")
+		mat.emission = Color.WHITE
+		mat.emission_energy_multiplier = 1.5
+	mat.uv1_triplanar = triplanar
+	mat.uv1_world_triplanar = triplanar
+	mat.uv1_scale = Vector3.ONE * uv_scale
+	return mat
+
+
+func _load_shader(name: String) -> Shader:
+	if _shaders.has(name):
+		return _shaders[name]
+	var path := toybox_path("shaders/%s.gdshader" % name)
+	if path == "":
+		return null
+	var sh := Shader.new()
+	sh.code = FileAccess.get_file_as_string(path)
+	_shaders[name] = sh
+	return sh
+
+
+## Puts a Toybox shader on a node: toon, outline, water, dissolve, hologram,
+## hit_flash (3D: every mesh under `node`; outline and hit_flash go over
+## the mesh's own look, the others replace it and keep each surface's
+## texture and color), or
+## outline_2d, flash_2d, wave_2d, dissolve_2d (a Sprite2D or other
+## CanvasItem). `params` sets uniforms (e.g. {"progress": 0.5}); change them
+## later with set_shader_param(). Returns the (first) ShaderMaterial, or null.
+func apply_shader(node: Node, name: String, params: Dictionary = {}) -> ShaderMaterial:
+	if node == null:
+		return null
+	var sh := _load_shader(name)
+	if sh == null:
+		return null
+	var mats: Array[ShaderMaterial] = []
+	if node is CanvasItem:
+		var m2 := ShaderMaterial.new()
+		m2.shader = sh
+		(node as CanvasItem).material = m2
+		mats.append(m2)
+	else:
+		var meshes := node.find_children("*", "MeshInstance3D", true, false)
+		if node is MeshInstance3D:
+			meshes.append(node)
+		var by_look := {}  # one material per source look, so tweening stays cheap
+		var wants_tex := false
+		var wants_color := false
+		for u in sh.get_shader_uniform_list():
+			wants_tex = wants_tex or u["name"] == "albedo_texture"
+			wants_color = wants_color or u["name"] == "albedo"
+		for n in meshes:
+			var mi := n as MeshInstance3D
+			if mi.mesh == null:
+				continue
+			if OVERLAY_SHADERS.has(name):
+				if mats.is_empty():
+					var mo := ShaderMaterial.new()
+					mo.shader = sh
+					mats.append(mo)
+				mi.material_overlay = mats[0]
+				continue
+			# Each surface keeps its own texture and color. The model's own
+			# materials are remembered, so a second apply_shader() still sees them.
+			var surfaces := mi.mesh.get_surface_count()
+			var saved: Array = mi.get_meta("couchmix_src_mats", [])
+			var srcs: Array = []
+			for i in range(surfaces):
+				var active := mi.get_active_material(i)
+				srcs.append(active if active is BaseMaterial3D or saved.size() <= i else saved[i])
+			mi.set_meta("couchmix_src_mats", srcs)
+			for i in range(surfaces):
+				var src := srcs[i] as BaseMaterial3D
+				var tex: Texture2D = src.albedo_texture if src != null and wants_tex else null
+				var col: Color = src.albedo_color if src != null and wants_color else Color.WHITE
+				var key := "%d|%s" % [tex.get_instance_id() if tex != null else 0, col.to_html()]
+				if not by_look.has(key):
+					var m := ShaderMaterial.new()
+					m.shader = sh
+					if tex != null:
+						m.set_shader_parameter("albedo_texture", tex)
+					if wants_color:
+						m.set_shader_parameter("albedo", col)
+					by_look[key] = m
+					mats.append(m)
+				# One surface: material_override is the cheap path (as in tint_model).
+				if surfaces == 1:
+					mi.material_override = by_look[key]
+				else:
+					mi.material_override = null
+					mi.set_surface_override_material(i, by_look[key])
+	for m in mats:
+		for k in params:
+			m.set_shader_parameter(k, params[k])
+	node.set_meta("couchmix_shader_materials", mats)
+	return mats[0] if not mats.is_empty() else null
+
+
+## Sets a uniform on every material apply_shader() put on `node`, e.g.
+## create_tween().tween_method(func(v): Couchmix.set_shader_param(m, "progress", v), 0.0, 1.0, 0.8).
+func set_shader_param(node: Node, param: String, value: Variant) -> void:
+	if node == null or not node.has_meta("couchmix_shader_materials"):
+		return
+	for m in node.get_meta("couchmix_shader_materials"):
+		(m as ShaderMaterial).set_shader_parameter(param, value)
 
 
 ## A Texture2D from a .png, e.g. load_texture("sprites/platformer/tiles/coin_gold.png"),

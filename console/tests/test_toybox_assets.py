@@ -1,7 +1,8 @@
 """Toybox asset library checks that need no Godot: every asset is accounted
-for in sources.json (pack, CC0 license, checksum) and in the manifest the
-agent reads, every manifest path exists, the .glb files are self-contained,
-and the library stays under its size cap."""
+for in sources.json (pack, an allowed license, checksum) and in the manifest
+the agent reads, credits.json credits every pack, every manifest path
+exists, the .glb files are self-contained, and the library stays under its
+size cap."""
 
 import hashlib
 import json
@@ -15,12 +16,21 @@ TOYBOX = os.path.join(CONSOLE, "toybox")
 ASSETS = os.path.join(TOYBOX, "assets")
 SDK = os.path.join(TOYBOX, "sdk", "couchmix_sdk.gd")
 TEMPLATES = os.path.join(TOYBOX, "templates")
-CAP_BYTES = 60 * 1024 * 1024
-DOCS = {"LICENSES.md", "sources.json"}
-EXTENSIONS = {".glb", ".png", ".ogg", ".ttf"}
+CAP_BYTES = 80 * 1024 * 1024
+DOCS = {"LICENSES.md", "sources.json", "credits.json"}
+EXTENSIONS = {".glb", ".png", ".jpg", ".ogg", ".ttf", ".gdshader"}
 # Assets the SDK uses itself rather than the agent loading them by path.
-INTERNAL = {"animations/humanoid.glb"}
-ASSET_PATH_RE = re.compile(r'"([\w./-]+\.(?:glb|gltf|png|ogg|wav|mp3|ttf|otf))"')
+INTERNAL = {"animations/humanoid.glb", "animations/mini.glb"}
+ASSET_PATH_RE = re.compile(r'"([\w./-]+\.(?:glb|gltf|png|jpg|ogg|wav|mp3|ttf|otf|gdshader))"')
+# The user's rule: any free/open license; nothing ShareAlike, NonCommercial,
+# NoDerivatives, "personal use" or custom.
+ALLOWED_LICENSES = {"CC0-1.0", "Unlicense", "CC-BY-3.0", "CC-BY-4.0", "MIT", "Apache-2.0", "BSD-2-Clause",
+                    "BSD-3-Clause", "Zlib", "ISC", "OFL-1.1"}
+# Licenses whose full text must ship with the work (credits.json license_texts).
+NEEDS_TEXT = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "ISC", "OFL-1.1"}
+# The packs a shipped file came from (a clip library draws on several).
+def file_packs(info):
+    return [info["pack"]] + ([info["also"]["pack"]] if "also" in info else []) + [m["pack"] for m in info.get("more", [])]
 
 
 def expand(pattern):
@@ -48,10 +58,21 @@ def manifest_paths(manifest):
             elif isinstance(val, dict):
                 walk(val)
 
-    walk(manifest["assets"])
-    for name in manifest["assets"]["characters"]["names"].split():
+    assets = manifest["assets"]
+    walk({k: v for k, v in assets.items() if k != "creatures/*.glb"})
+    chars = assets["characters"]
+    for name in (chars["names"] + " " + chars["mini"]["names"]).split():
         paths.extend(f"characters/{n}.glb" for n in expand(name))
+    for names in assets["creatures/*.glb"]["clips"].values():
+        paths.extend(f"creatures/{n}.glb" for pat in names.split() for n in expand(pat))
+    for mat, maps in assets["materials"]["maps"].items():
+        paths.extend(f"materials/{mat}/{m}.jpg" for m in maps.split())
     return paths
+
+
+def creature_names(manifest):
+    return sorted(n for names in manifest["assets"]["creatures/*.glb"]["clips"].values()
+                  for pat in names.split() for n in expand(pat))
 
 
 def shipped_assets():
@@ -77,6 +98,7 @@ def read_glb(path):
 
 
 class ToyboxAssetTests(unittest.TestCase):
+    maxDiff = None
 
     @classmethod
     def setUpClass(cls):
@@ -92,10 +114,10 @@ class ToyboxAssetTests(unittest.TestCase):
 
     def test_library_is_not_empty_and_covers_every_category(self):
         tops = {a.split("/", 1)[0] for a in self.assets}
-        for cat in ("characters", "animations", "props", "env", "vehicles", "sprites", "tilesets",
-                    "ui", "particles", "fonts", "sfx", "music"):
+        for cat in ("characters", "animations", "creatures", "props", "env", "vehicles", "sprites", "tilesets",
+                    "ui", "particles", "fonts", "sfx", "music", "skies", "materials", "shaders"):
             self.assertIn(cat, tops)
-        self.assertGreater(len(self.assets), 300)
+        self.assertGreater(len(self.assets), 1000)
 
     def test_total_size_is_under_the_cap(self):
         total = sum(os.path.getsize(os.path.join(ASSETS, a)) for a in self.assets)
@@ -107,7 +129,7 @@ class ToyboxAssetTests(unittest.TestCase):
                 self.assertIn(os.path.splitext(rel)[1], EXTENSIONS)
                 self.assertRegex(rel, r"^[a-z0-9_/]+\.[a-z0-9]+$")
 
-    def test_every_asset_has_a_cc0_source_and_matching_checksum(self):
+    def test_every_asset_has_a_source_and_matching_checksum(self):
         packs = self.sources["packs"]
         files = self.sources["files"]
         self.assertEqual(sorted(files), self.assets)
@@ -116,23 +138,85 @@ class ToyboxAssetTests(unittest.TestCase):
                 info = files[rel]
                 with open(os.path.join(ASSETS, rel), "rb") as f:
                     self.assertEqual(hashlib.sha256(f.read()).hexdigest(), info["sha256"])
-                for pid in [info["pack"]] + ([info["also"]["pack"]] if "also" in info else []):
+                for pid in file_packs(info):
                     self.assertIn(pid, packs)
                 self.assertTrue(info["from"])
 
-    def test_every_pack_is_cc0_with_provenance_and_credited(self):
+    def test_every_pack_has_an_allowed_license_with_provenance(self):
         for pid, pack in self.sources["packs"].items():
             with self.subTest(pack=pid):
-                self.assertEqual(pack["license"], "CC0-1.0")
-                self.assertIn("CC0", pack["license_evidence"])
-                self.assertRegex(pack["archive_sha256"], r"^[0-9a-f]{64}$")
-                self.assertTrue(pack["page"].startswith("https://"))
-                for key in ("title", "author", "version", "download", "retrieved"):
+                self.assertIn(pack["license"], ALLOWED_LICENSES, "not an allowed license")
+                self.assertTrue(pack["license_url"].startswith("https://"))
+                self.assertGreater(len(pack["license_evidence"]), 20)
+                for key in ("title", "author", "version", "retrieved"):
                     self.assertTrue(pack[key], key)
-                self.assertIn(pack["page"], self.licenses)
-        used = {f["pack"] for f in self.sources["files"].values()}
-        self.assertEqual(used | {f["also"]["pack"] for f in self.sources["files"].values() if "also" in f},
-                         set(self.sources["packs"]))
+                self.assertTrue(pack.get("download") or pack.get("downloads"))
+                if pack.get("origin") == "repository":
+                    # Written for the Toybox: it must be in this repository.
+                    self.assertTrue(os.path.isdir(os.path.join(CONSOLE, "..", pack["page"])), pack["page"])
+                    self.assertEqual(pack["license"], "CC0-1.0")
+                else:
+                    self.assertTrue(pack["page"].startswith("https://"))
+                    shas = list(pack.get("files_sha256", {}).values()) or [pack.get("archive_sha256", "")]
+                    for sha in shas:
+                        self.assertRegex(sha, r"^[0-9a-f]{64}$")
+                if pack["license"] == "CC0-1.0":
+                    self.assertTrue("CC0" in pack["license_evidence"] or "public domain" in pack["license_evidence"])
+                if pack["license"].startswith("CC-BY"):
+                    self.assertIn("Attribution", pack["license_evidence"])
+                    self.assertTrue(pack.get("attribution"), "CC-BY needs its credit line")
+                if pack["license"] == "OFL-1.1":
+                    self.assertIn("Copyright", pack["copyright"])
+                self.assertIn(pack["title"], self.licenses)
+        used = {p for f in self.sources["files"].values() for p in file_packs(f)}
+        self.assertEqual(used, set(self.sources["packs"]))
+
+    def test_credits_json_credits_every_pack(self):
+        with open(os.path.join(ASSETS, "credits.json"), encoding="utf-8") as f:
+            credits = json.load(f)
+        self.assertEqual(credits["version"], 1)
+        rows = credits["packs"]
+        self.assertEqual([r["name"].casefold() for r in rows], sorted(r["name"].casefold() for r in rows))
+        by_key = {(r["name"], r["source_url"]): r for r in rows}
+        self.assertEqual(len(rows), len(self.sources["packs"]))
+        counts = {}
+        for info in self.sources["files"].values():
+            for pid in dict.fromkeys(file_packs(info)):
+                counts[pid] = counts.get(pid, 0) + 1
+        for pid, pack in self.sources["packs"].items():
+            with self.subTest(pack=pid):
+                row = by_key[(pack["title"], pack["page"])]
+                self.assertEqual(set(row), {"name", "author", "license", "license_url", "source_url",
+                                            "attribution", "categories", "files"})
+                self.assertEqual((row["author"], row["license"], row["license_url"]),
+                                 (pack["author"], pack["license"], pack["license_url"]))
+                self.assertEqual(row["files"], counts[pid])
+                self.assertTrue(row["categories"])
+                att = row["attribution"]
+                self.assertGreater(len(att), 20)
+                if pack["license"].startswith("CC-BY"):
+                    # Title, author, license and source, as CC-BY asks.
+                    for part in (pack["title"], pack["author"].split(" (")[0], "Attribution", pack["license_url"][8:]):
+                        self.assertIn(part, att)
+                    self.assertIn(pack["page"], att)
+                if pack["license"] == "OFL-1.1":
+                    self.assertIn(pack["copyright"].rstrip("."), att)
+                    self.assertIn("Open Font License", att)
+        for lic in {p["license"] for p in self.sources["packs"].values()} & NEEDS_TEXT:
+            self.assertGreater(len(credits["license_texts"].get(lic, "")), 1000, lic)
+        if "OFL-1.1" in credits["license_texts"]:
+            self.assertIn("SIL OPEN FONT LICENSE Version 1.1", credits["license_texts"]["OFL-1.1"])
+
+    def test_shaders_are_ours_and_cc0(self):
+        shaders = [a for a in self.assets if a.startswith("shaders/")]
+        self.assertGreaterEqual(len(shaders), 10)
+        for rel in shaders:
+            with self.subTest(shader=rel):
+                with open(os.path.join(ASSETS, rel), encoding="utf-8") as f:
+                    text = f.read()
+                self.assertIn("CC0 1.0, by Couchmix", text.splitlines()[0])
+                self.assertRegex(text, r"(?m)^shader_type (spatial|canvas_item|sky);")
+                self.assertEqual(self.sources["files"][rel]["pack"], "couchmix-shaders")
 
     def test_every_manifest_path_exists(self):
         paths = manifest_paths(self.manifest)
@@ -154,7 +238,8 @@ class ToyboxAssetTests(unittest.TestCase):
                 texts.append(f.read())
         found = []
         for text in texts:
-            found += ASSET_PATH_RE.findall(text)
+            # A bare file name ("albedo.jpg") is a fragment the code joins to a dir.
+            found += [p for p in ASSET_PATH_RE.findall(text) if "/" in p]
             # load_character("knight") and the like.
             found += [f"characters/{n}.glb" for n in re.findall(r'load_character\("(\w+)"', text)]
         self.assertGreater(len(found), 10)
@@ -163,20 +248,37 @@ class ToyboxAssetTests(unittest.TestCase):
             with self.subTest(path=rel):
                 self.assertTrue(os.path.isfile(os.path.join(ASSETS, rel)), rel)
 
+    def sdk_list(self, const):
+        return sorted(re.findall(r'"(\w+)"', self.sdk.split(f"const {const} :=", 1)[1].split("]", 1)[0]))
+
     def test_manifest_characters_and_sockets_match_the_sdk(self):
         chars = self.manifest["assets"]["characters"]
         names = sorted(n for pat in chars["names"].split() for n in expand(pat))
-        sdk_names = sorted(re.findall(r'"(\w+)"', self.sdk.split("const CHARACTERS :=", 1)[1].split("]", 1)[0]))
-        self.assertEqual(names, sdk_names)
-        self.assertEqual(sorted(os.path.splitext(f)[0] for f in os.listdir(os.path.join(ASSETS, "characters"))), names)
+        minis = sorted(n for pat in chars["mini"]["names"].split() for n in expand(pat))
+        self.assertEqual(names, self.sdk_list("CHARACTERS"))
+        self.assertEqual(minis, self.sdk_list("MINI_CHARACTERS"))
+        self.assertEqual(sorted(os.path.splitext(f)[0] for f in os.listdir(os.path.join(ASSETS, "characters"))),
+                         sorted(names + minis))
+        self.assertEqual(creature_names(self.manifest), self.sdk_list("CREATURES"))
+        self.assertEqual(sorted(os.path.splitext(f)[0] for f in os.listdir(os.path.join(ASSETS, "creatures"))),
+                         self.sdk_list("CREATURES"))
         for sock, bone in chars["sockets"].items():
             self.assertIn(f'"{sock}": "{bone}"', self.sdk)
-        loops = self.sdk.split("const LOOPING_ANIMS :=", 1)[1].split("]", 1)[0]
-        self.assertEqual(sorted(chars["looping"].split()), sorted(re.findall(r'"(\w+)"', loops)))
+        for sock, bone in chars["mini"]["sockets"].items():
+            self.assertIn(f'"{sock}": "{bone}"', self.sdk)
+        self.assertEqual(sorted(chars["looping"].split()), self.sdk_list("LOOPING_ANIMS"))
+        self.assertEqual(sorted(chars["mini"]["looping"].split()), self.sdk_list("MINI_LOOPING_ANIMS"))
         for anim in chars["looping"].split():
             self.assertIn(anim, chars["animations"].split())
-        for spec in ("idle", "run", "jump", "slash", "punch", "dodge", "dance", "hit", "die", "drive"):
+        for anim in chars["mini"]["looping"].split():
+            self.assertIn(anim, chars["mini"]["animations"].split())
+        # The spec set, and the gaps the first library had.
+        for spec in ("idle", "run", "jump", "slash", "punch", "dodge", "dance", "hit", "die", "drive",
+                     "swim", "climb", "crouch", "sneak", "wave", "cheer", "sit", "sit_chair"):
             self.assertIn(spec, chars["animations"].split())
+        for alias, clip in re.findall(r'"(\w+)": "(\w+)"', self.sdk.split("const ANIM_ALIASES :=", 1)[1].split("}", 1)[0]):
+            self.assertIn(clip, chars["animations"].split(), alias)
+            self.assertNotIn(alias, chars["animations"].split(), "an alias hides a real clip")
 
     def test_glbs_are_self_contained(self):
         # No editor import on the console: a .glb must carry its buffers and
@@ -191,13 +293,28 @@ class ToyboxAssetTests(unittest.TestCase):
                 for img in j.get("images", []):
                     self.assertNotIn("uri", img)
                 if rel.startswith("animations/"):
-                    self.assertGreater(len(j.get("animations", [])), 30)
+                    self.assertGreater(len(j.get("animations", [])), 20)
                 else:
                     self.assertTrue(j.get("meshes"), "no meshes")
                 if rel.startswith("characters/"):
                     self.assertNotIn("animations", j)
-                    self.assertEqual(len(j["skins"]), 1)
-                    self.assertEqual(len(j["skins"][0]["joints"]), 41)
+                    # One skeleton (a mesh may come with its own copy of the skin).
+                    skins = [{j["nodes"][i]["name"] for i in sk["joints"]} for sk in j["skins"]]
+                    joints = skins[0]
+                    self.assertTrue(all(sk == joints for sk in skins))
+                    if rel.startswith("characters/mini_"):
+                        self.assertEqual(len(joints), 7)
+                    else:
+                        # The KayKit rig: 23 deform bones (1.0 characters add 18 IK ones).
+                        self.assertIn(len(joints), (23, 41))
+                        self.assertTrue({"hips", "chest", "head", "handslot.r", "handslot.l", "foot.l"} <= joints)
+                if rel.startswith("creatures/"):
+                    self.assertGreaterEqual(len(j.get("animations", [])), 3)
+                if rel.startswith("animations/"):
+                    # Clips key only bones the skins have, so every character can play them.
+                    keyed = {j["nodes"][c["target"]["node"]]["name"] for a in j["animations"] for c in a["channels"]}
+                    if rel == "animations/humanoid.glb":
+                        self.assertEqual(len(keyed), 23, sorted(keyed))
 
 
 if __name__ == "__main__":
