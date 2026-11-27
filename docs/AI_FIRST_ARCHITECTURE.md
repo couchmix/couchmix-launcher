@@ -184,19 +184,26 @@ A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WA
   - The agent can read the active provider's key from its environment. Publish and pack refuse carts that contain API-key-shaped strings.
   - The T3 state dir exposes other projects' thread history.
   - Builds run as the console user, not a separate `couchmix-studio` uid.
-- **Studio tools:** T3 Code 0.1.11, Claude Code 2.1.332 and Codex 0.172.0 are pinned with sha256s in [tools_pin.json](../console/studio/tools_pin.json). `step_studio_tools` installs them read-only under `/usr/lib/couchmix/studio`, linked from `/usr/local/bin`; T3's own release is self-contained, so Node isn't needed. OpenRouter builds need T3's disabled-by-default opencode provider plus the opencode CLI, and neither is set up yet.
   - `couchmix-launch` isn't implemented.
+- **Studio tools:** T3 Code 0.1.11, Claude Code 2.1.332, Codex 0.172.0 and Node.js 26.13.1 are pinned with sha256s in [tools_pin.json](../console/studio/tools_pin.json). `step_studio_tools` installs them read-only under `/usr/lib/couchmix/studio`, linked from `/usr/local/bin`. T3 needs Node only to install and run Google Antigravity. OpenRouter builds need T3's disabled-by-default opencode provider plus the opencode CLI, and neither is set up yet.
+- **Google Antigravity (3.4, 3.5):** a third build provider, beside Claude and Codex. T3 installs `agy` itself into its state dir, from Google's manifest with a SHA-512 check, and runs the Google sign-in. Couchmix drives both through T3's WebSocket RPC ([t3_rpc.py](../console/studio/t3_rpc.py), [antigravity.py](../console/studio/antigravity.py)), using short-lived, scoped T3 sessions.
+  - **Sign-in:** the phone companion shows the Google link and a box for the code it returns, and the TV can show the link as a QR. A Gemini API key works instead of a Google sign-in, and it also powers the fast option cards (`gemini-3.8-flash`).
+  - **Isolation:** other providers' build jails see Antigravity's profile as empty.
+  - **Hardware:** checked on the ROCK 5C (4 KiB pages) up to the Google sign-in link. A Raspberry Pi 5 needs its 4 KiB-page kernel (`kernel=kernel8.img`).
+  - **Leftover key:** a Gemini key used for a build sits in T3's settings for that job.
 - **Agent-control files:** `validate.py` rejects source carts that contain `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/` and similar files, so a shared game can't instruct or hook a remixing agent.
 - **Self-test (3.1):** Every build runs `couchmix-verify` (static checks, a headless boot in the real game jail, and a GDScript parse when a Godot binary is present). The boot fails on script errors, early exit, or headless FPS below 15. Scripted pad input is used only where uinput is writable. There's no screenshot capture yet: the cover is a generated PNG.
 - **Source carts on the real template (3.1):** The official Godot export templates are built without path overrides, so they refuse `--main-pack` and load only `game.pck` beside the executable. A source cart keeps its plain `payload/game.zip`, which is what gets shared, remixed and validated. At launch the jail converts it to a Godot pack (format 4) with [godot_pck.py](../console/runner/godot_pck.py), cached in `~/.cache/couchmix/pck`, and binds it as `game.pck`. It also generates the global script class cache, so `class_name` works.
-- **Toybox (3.2):** Tier 1 ships 605 curated CC0 files, 25 MB, in `console/toybox/assets/`. They come from 23 Kenney packs, 4 KayKit packs and 8 OpenGameArt music loops. Each file's source, license evidence and SHA-256 are recorded in `assets/sources.json` and `assets/LICENSES.md`, and the scripts in `console/toybox/tools/` rebuild the library byte for byte. It contains:
-  - 9 characters on one shared 41-bone KayKit humanoid `Skeleton3D`;
-  - one shared clip set (`animations/humanoid.glb`, 41 clips covering the spec set). `dance` is KayKit's cheer and `drive` is a seated pose;
-  - gear for the sockets `hand_r`, `hand_l`, `head` and `back`;
-  - 3D kits: platformer, nature, dungeon, arena, prototype, space, tower defense, vehicles;
-  - 2D sprites and tilesets, UI and pad glyphs, particles, fonts, SFX, music and jingles.
+- **Toybox (3.2):** Tier 1 ships 1,189 curated files, 64 MB, in `console/toybox/assets/`, from 106 packs: 96 CC0-1.0, 5 CC-BY-4.0 and 5 OFL-1.1. The license rule is any permissive license; share-alike, copyleft, non-commercial and no-derivatives terms are excluded. Each pack's source, license evidence and SHA-256 are recorded in `assets/sources.json`, `LICENSES.md` and `credits.json`, and `console/toybox/tools/` rebuilds everything byte for byte. It contains:
+  - **Characters:** 10 characters on the shared KayKit humanoid rig, with an 84-clip animation library. It combines KayKit Character Animations with Quaternius UAL clips that were checked and retargeted offline, covering dance, swim, climb, crouch and sneak, drive, wave and sit. There's also a casual rig family of 15 Kenney Mini Characters.
+  - **Creatures:** 27 with their own clips (Kenney Cube Pets and monsters, Quaternius dinosaurs and creatures).
+  - **Kits:** party-game kits (food, minigolf, racing, furniture, city roads, pirate, castle, holiday, graveyard, boats, board-game bits), plus the earlier platformer, nature, dungeon, arena, space and tower defense kits.
+  - **Skies and materials:** 7 Poly Haven skies and 17 ambientCG PBR materials.
+  - **Shaders:** 11, written for the console and CC0: toon, outline, water, dissolve, hologram, hit-flash, clouds, and 2D outline, flash, wave and dissolve.
+  - **2D:** sprites and tilesets, including cards, emotes, sports, racing, space and 1-Bit.
+  - **Fonts, music and SFX:** OFL fonts, 28 music loops plus jingles, and about 80 sound effects.
 
-  There's no editor import on the console. The SDK loads everything at runtime (`load_model`, `load_character`, `play_anim`, `attach_to_socket`, `load_texture`, `load_sfx`, `play_music`, `load_font`, ...), and each returns null when the Toybox isn't mounted, so games keep a fallback. There are no shaders yet.
+  The SDK loads everything at runtime: `load_character`, `load_creature`, `play_anim`, `attach_to_socket`, `set_sky`, `load_material`, `apply_shader`, `load_texture`, `play_sfx`, `play_music`, `load_font`, and others. AnimationPlayers are deterministic, so a clip never inherits bones from the last one. The agent prompt carries a compact summary, and the full catalog is readable read-only in the studio jail. Settings → About → **Game asset credits** on the TV shows each pack's credit line, grouped by license, with the full license texts.
 - **Renderer presets (3.1):** The jail picks the renderer for each launch ([renderer.py](../console/runner/renderer.py)) and `couchmix-godot` turns it into Godot's `--rendering-method`/`--rendering-driver`:
   - ROCK 5C (RK3588/RK3588S) gets **`mobile` (Vulkan)**.
   - Raspberry Pi 5, the GPU-less RK3582 and unknown boards get **`compatibility`** (`gl_compatibility` on `opengl3_es`).
@@ -204,7 +211,7 @@ A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WA
   - `forward_plus` only when a cart asks, on a Vulkan board with ≥3 GiB MemTotal. Never on 2 GB boards.
 
   A cart's optional manifest `"renderer"` is a request, capped at what the board allows. `COUCHMIX_RENDERER` in the supervisor's environment forces a preset. An `override.cfg` beside the template turns on Godot's GL fallbacks, so a board with broken Vulkan still boots.
-- **Fast options (3.5):** AI option cards need a linked **API key**. Accounts linked through a CLI or OAuth sign-in get the curated decks.
+- **Fast options (3.5):** AI option cards need a linked **API key**: Anthropic (`claude-haiku-5-5`), OpenAI (`gpt-6-luna`), OpenRouter, or Gemini (`gemini-3.8-flash`). Accounts linked only through a CLI, OAuth or Google sign-in get the curated decks.
 - **Phone companion (3.5):** Limited to AI account linking and `.cmx` LAN drop, as specified.
 - **Catalog (3.6):** The console's catalog address is set in Settings → AI Accounts (saved in `~/couchmix/catalog.json`, overridable with `COUCHMIX_CATALOG_URL`). Taken-down games are kept on the console but marked "Removed by the catalog", and they can't be played, remixed or published. Server-side anti-abuse covers:
   - per-device and per-IP rate limits;
