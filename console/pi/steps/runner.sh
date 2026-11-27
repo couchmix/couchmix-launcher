@@ -73,11 +73,13 @@ step_runner() {
     "${run[@]}" install -d -m 755 /usr/share/couchmix/toybox
     "${run[@]}" rsync -a --delete "$CONSOLE/toybox/" /usr/share/couchmix/toybox/
   fi
-  if [ -d "$CONSOLE/studio/systemd" ]; then
+  # The studio jails `t3 serve` and its agents itself (bwrap, plus a
+  # memory-capped `systemd-run --user --scope`: console/studio/t3_bridge.py).
+  # Earlier setups copied a couchmix-studio unit and slice that nothing ran.
+  if [ -e /etc/systemd/system/couchmix-studio.service ] || [ -e /etc/systemd/system/couchmix-studio.slice ]; then
     local run=()
     if live; then run=(sudo); fi
-    "${run[@]}" install -D -m 644 "$CONSOLE/studio/systemd/couchmix-studio.slice" /etc/systemd/system/couchmix-studio.slice
-    "${run[@]}" install -D -m 644 "$CONSOLE/studio/systemd/couchmix-studio.service" /etc/systemd/system/couchmix-studio.service
+    "${run[@]}" rm -f /etc/systemd/system/couchmix-studio.service /etc/systemd/system/couchmix-studio.slice
   fi
   local godot_src="$CONSOLE/carts/godot"
   local dst=/usr/lib/couchmix/runtimes/bin/godot4-template
