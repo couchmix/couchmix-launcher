@@ -42,6 +42,7 @@ ERRORS = {
     "no_space": "Not enough free space. Delete a game to make room.",
     "interrupted": "The download was cut off. Resume picks up where it stopped.",
     "invalid_cart": "This file isn't a cartridge this console can play.",
+    "hash_mismatch": "The download doesn't match the game the catalog lists.",
 }
 ERROR_DEFAULT = "The download didn't work."
 

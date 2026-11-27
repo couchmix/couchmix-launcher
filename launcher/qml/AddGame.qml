@@ -24,7 +24,7 @@ Fader {
 
     PaneHeading {
         pane: surface
-        text: kbs.choosing ? "Add a game" : "Enter a game link"
+        text: kbs.choosing ? "Add a game" : (kbs.kb.heading || "Enter a game link")
     }
     Column {
         id: sources

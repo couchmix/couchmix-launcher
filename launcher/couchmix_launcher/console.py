@@ -168,6 +168,7 @@ REASONS = {
     "disk_error": "couldn't be started: the console couldn't read its storage",
     "restart_failed": "couldn't be started again",
     "cancelled": "was cancelled",
+    "removed_by_catalog": "was removed by the catalog",
 }
 # How a game ended that needs no toast: the player chose it.
 QUIET_ENDS = ("quit", "exited", "cancelled")
@@ -579,6 +580,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # pad's Test and Forget, with its "address" and "key").
         self.picker = None
         self.kb = None  # the on-screen keyboard, on the add screen
+        # What that keyboard is typing: a game's link ("game") or, from
+        # Settings, the community catalog's address ("catalog").
+        self.kb_target = "game"
         self.add_source = 0
         self.add_draft = None  # what was typed when B left the keyboard
         self.add_restored = False
@@ -1556,6 +1560,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 return []
             return [("Resume", "resume")]
         acts = [a for a in lib.actions(rec, self.downloads.get(gid)) if a[1] != "back"]
+        if rec.get("catalog_removed"):
+            # Kept, with its saves, but not played, remixed or published.
+            return [a for a in acts if a[1] not in ("play", "download")]
         if gid in self.blocked:
             acts = [("Play anyway", "play") if a[1] == "play" else a for a in acts]
         # Expose AI Remix and One-Tap Publish for source-included / studio games
@@ -1631,16 +1638,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.say(NOT_ANSWERING)
             else:
                 self.say("Publishing to catalog…")
-        elif cmd == "catalog_play":
-            cid = (self.page_rec or {}).get("catalog_id")
+        elif cmd in ("catalog_play", "catalog_remix"):
+            # Both install the Popular game first. Its reply names the local
+            # library id (never the catalog's): Download & Play's game the
+            # supervisor then starts itself (studio_launch); Mix it up opens
+            # the remix wizard on it (studio_ui's catalog_install reply).
+            rec = self.page_rec or {}
+            cid = rec.get("catalog_id")
             if cid:
-                self.sup.send(cmd="catalog_install", catalog_id=cid, launch=True)
-        elif cmd == "catalog_remix":
-            cid = (self.page_rec or {}).get("catalog_id")
-            if cid:
-                self.sup.send(cmd="catalog_install", catalog_id=cid)
-                self.open_studio(mode="remix", back_to=self.page_from,
-                                 game_id=cid, game_name=(self.page_rec or {}).get("name") or "")
+                play = cmd == "catalog_play"
+                args = {"launch": True} if play else {}
+                if self.sup.send(cmd="catalog_install", catalog_id=cid, **args):
+                    self.catalog_intents.append(("play" if play else "remix", cid, rec.get("name") or ""))
+                else:
+                    self.say(NOT_ANSWERING)
         elif cmd == "catalog_report":
             cid = (self.page_rec or {}).get("catalog_id")
             if cid:
@@ -1733,6 +1744,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def open_add(self):
         self.add_source = 0
         self.kb = None
+        self.kb_target = "game"
         self.all_key = ("add",)
         self.set_screen("add")
 
@@ -1741,6 +1753,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # mustn't throw it away: what was typed comes back, and Clear
         # starts over.
         self.kb = osk.Keyboard(self.add_draft) if self.add_draft else osk.Keyboard()
+        self.kb_target = "game"
         self.add_restored = bool(self.add_draft)
         self.add_error = None
         self.add_opened = self.clock()
@@ -1748,14 +1761,51 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.set_screen("add")
         self.log("add_open", draft=bool(self.add_draft))
 
+    def open_catalog_url(self):
+        """The add screen's keyboard, for the community catalog's address
+        (Settings): what's saved comes back to edit."""
+        saved = str((self.catalog_config or {}).get("saved_url") or "")
+        self.kb = osk.Keyboard(saved) if saved else osk.Keyboard()
+        self.kb_target = "catalog"
+        self.add_restored = False
+        self.add_error = None
+        self.add_pending = None
+        self.add_opened = self.clock()
+        self.set_screen("add")
+        self.log("catalog_url_open", saved=bool(saved))
+
+    def on_catalog_url_set(self, msg):
+        """set_catalog_url's reply."""
+        if self.kb_target == "catalog":
+            self.add_pending = None
+        if not msg.get("ok"):
+            err = "That isn't a web address (http:// or https://)." if msg.get("error") == "bad_url" else (
+                safe(msg.get("detail") or msg.get("error") or "That didn't work.", 200))
+            if self.screen == "add" and self.kb_target == "catalog":
+                self.add_error = err
+            else:
+                self.say(err)
+            return
+        url = string(msg.get("saved_url"))
+        self.say(f"Catalog address saved: {safe(url, 80)}" if url else "This console no longer uses a catalog.")
+        if self.screen == "add" and self.kb_target == "catalog":
+            self.kb = None
+            self.kb_target = "game"
+            self.set_screen("settings")
+
     def close_add(self):
+        catalog = self.kb_target == "catalog"
         self.leave_add_link()
-        self.set_screen("all")
+        self.set_screen("settings" if catalog else "all")
 
     def leave_add_link(self):
         if self.kb:
-            self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
+            if self.kb_target != "catalog":
+                self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
             self.kb = None
+        if self.kb_target == "catalog":
+            self.add_pending = None
+        self.kb_target = "game"
 
     def press_add(self, action):
         kb = self.kb
@@ -1775,6 +1825,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if action == "back":
             self.log("add_cancel", took_s=round(self.clock() - self.add_opened, 2),
                      kept=kb.text != osk.PREFILL)
+            if self.kb_target == "catalog":
+                return self.close_add()  # back to Settings
             self.leave_add_link()
             return
         if self.add_pending:
@@ -1874,6 +1926,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def submit_add(self):
         kb = self.kb
+        if self.kb_target == "catalog":
+            # Empty (or just the https:// it starts with) clears it.
+            url = "" if kb.text.strip() in ("", osk.PREFILL) else kb.value()
+            self.log("catalog_url_submit", cleared=not url)
+            self.send_add(cmd="set_catalog_url", url=url)
+            return
         if not kb.ready():
             self.add_error = "Type the game's address first."
             return
@@ -3264,6 +3322,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 t.update(badge="Download failed", brief="Failed", tone="coral", icon="bad")
             elif st == "unplayable":
                 t.update(badge="Can't be played", brief="Can't play", tone="coral", icon="bad")
+            elif rec.get("catalog_removed"):
+                t.update(badge="Removed by the catalog", brief="Removed", tone="coral", icon="bad")
         elif key[0] == "cart":
             t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1]))
         elif key[0] == "all":
@@ -3439,6 +3499,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         facts.append(("Address", rec.get("url") or rec.get("normalized_url")))
         acts = self.page_actions()
         page_notes = [safe(n, 300) for n in lib.notes(rec)]
+        if rec.get("catalog_removed"):
+            page_notes.insert(0, "Removed by the catalog. It stays here with its saves, but can't be played.")
         return {
             "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
@@ -3460,6 +3522,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = self.add_error, "bad"
         elif kb.shift:
             note, tone = "Shift is on: letters are capitals.", "accent"
+        elif self.kb_target == "catalog" and not (kb.inputs or kb.typed or kb.pasted):
+            note, tone = "The community catalog's address. Leave it empty to stop using one.", "dim"
         elif self.add_restored and not (kb.inputs or kb.typed or kb.pasted):
             note, tone = "This is what you typed last time. Clear starts over.", "dim"
         else:
@@ -3467,7 +3531,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
                 "shift": kb.shift,
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
-                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone}
+                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone,
+                "heading": "Catalog address" if self.kb_target == "catalog" else "Enter a game link"}
 
     @staticmethod
     def player(slot):
@@ -4132,6 +4197,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.open_studio(mode="ai_auth", back_to="settings")
         elif what == "ai_unlink":
             self.sup.send(cmd="studio_unlink", provider=act[1])
+        elif what == "catalog_url":
+            self.open_catalog_url()
+        elif what == "catalog_url_clear":
+            if not self.set_catalog_url(""):
+                self.say(NOT_ANSWERING)
         elif what == "catalog_refresh":
             self.refresh_catalog()
             self.say("Refreshing popular games…")

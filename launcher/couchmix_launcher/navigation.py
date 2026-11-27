@@ -4,6 +4,7 @@ from .console import Console
 
 TABS = ("home", "library", "search", "avatar", "gear")
 SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Create & Popular", "Browse by Genre")
+CREATE_SHELF = SHELVES.index("Create & Popular")
 GENRES = ("Arcade", "Adventure", "Puzzle", "Action", "Racing", "Platformer")
 
 
@@ -36,9 +37,17 @@ class LauncherMenus(Console):
         self.first_shelf = self.shelf = self.item_index = 0
         super().to_home()
 
+    def visible_shelves(self):
+        """The shelves Home shows, as SHELVES indexes. With no games yet,
+        only Continue Playing and Create & Popular: Make a game (and the
+        Popular games) are how a fresh console gets its first one."""
+        if self.games or self.carts:
+            return list(range(len(SHELVES)))
+        return [0, CREATE_SHELF]
+
     def on_sup(self, msg):
         super().on_sup(msg)
-        if self.screen == "shelves" and not (self.games or self.carts):
+        if self.screen == "shelves" and self.shelf not in self.visible_shelves():
             self.to_home()
 
     def press_bar(self, action):
@@ -122,13 +131,15 @@ class LauncherMenus(Console):
     def home_view(self):
         view = super().home_view()
         if self.screen in ("home", "shelves") and not self.pmenu:
-            current = 0 if self.screen == "home" else self.shelf
+            shelves = self.visible_shelves()
+            # Rows count the visible shelves; self.shelf is a SHELVES index.
+            current = 0 if self.screen == "home" or self.shelf not in shelves else shelves.index(self.shelf)
             self.first_shelf = max(current - 1, min(self.first_shelf, current))
             rows = []
-            shelves = SHELVES if self.games or self.carts else SHELVES[:1]
-            for i, title in enumerate(shelves):
+            for row, i in enumerate(shelves):
+                title = SHELVES[i]
                 entries = self.entries(i)
-                selected = view["focus"] if i == 0 else self.item_index if i == current else self.shelf_positions.get(i, 0)
+                selected = view["focus"] if i == 0 else self.item_index if row == current else self.shelf_positions.get(i, 0)
                 selected = min(selected, max(0, len(entries) - 1))
                 first = selected // 6 * 6
                 rows.append(dict(title=title, cards=self.cards(entries[first:first + 6]), index=selected - first))
@@ -148,9 +159,9 @@ class LauncherMenus(Console):
 
     def press_home(self, action):
         if self.screen not in ("shelves", "search"):
-            if self.screen == "home" and not self.bar and action == "down" and (self.games or self.carts):
-                self.shelf = 1
-                self.item_index = self.shelf_positions.get(1, 0)
+            if self.screen == "home" and not self.bar and action == "down":
+                self.shelf = self.visible_shelves()[1]
+                self.item_index = self.shelf_positions.get(self.shelf, 0)
                 return self.set_screen("shelves")
             if self.screen == "home" and not self.bar and action == "up":
                 self.log("focus_moved", screen="home", **{"from": self.row_index(), "to": "home"})
@@ -185,7 +196,9 @@ class LauncherMenus(Console):
             self.to_home()
         elif self.screen == "shelves" and action in ("up", "down"):
             self.shelf_positions[self.shelf] = self.item_index
-            self.shelf = max(0, min(len(SHELVES) - 1, self.shelf + (1 if action == "down" else -1)))
+            shelves = self.visible_shelves()
+            row = shelves.index(self.shelf) if self.shelf in shelves else 0
+            self.shelf = shelves[max(0, min(len(shelves) - 1, row + (1 if action == "down" else -1)))]
             self.item_index = self.shelf_positions.get(self.shelf, 0)
             if not self.shelf:
                 self.set_screen("home")

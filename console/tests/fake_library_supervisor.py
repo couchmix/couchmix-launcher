@@ -250,6 +250,11 @@ class Fake:
             "catalog_url": "",
         }
         self.catalog_games = []
+        self.takedowns = set()  # catalog ids the catalog took down (store.catalog_removed)
+        self.catalog_saved_url = ""  # set_catalog_url's, as store's catalog.json
+        self.play_after_install = set()  # catalog_install launch=True, still downloading
+        self.remix_option_requests = []  # (game_id, installed) per studio_remix_options, for tests
+        self.remixes = []  # each studio_remix accepted, for tests
         self.lan_drop_active = False
         self.lan_drop_url = ""
         self.lan_drop_mode = "drop"
@@ -293,7 +298,16 @@ class Fake:
         p = self.mine(g)
         out.update({k: p[k] for k in ("last_played", "playtime_s") if k in p})
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"
+        out["catalog_removed"] = self.catalog_removed(g)
         return out
+
+    def catalog_removed(self, g):
+        return bool(g.get("catalog_id")) and g["catalog_id"] in self.takedowns
+
+    def catalog_config(self):
+        url = self.catalog_saved_url
+        return {"ok": True, "catalog_url": url, "source": "setting" if url else "none", "saved_url": url,
+                "configured": bool(url), "secure": not url.startswith("http:")}
 
     def full(self, g):
         out = {k: v for k, v in g.items() if not k.startswith("_")}
@@ -303,6 +317,7 @@ class Fake:
             if k in p:
                 out[k] = p[k]
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"
+        out["catalog_removed"] = self.catalog_removed(g)
         out.setdefault("save", {"state": "none", "last_saved": None})
         out["save_path"] = f"/home/couch/couchmix/saves/{self.active}/{g['id']}"  # a directory, the game's /save
         if g["id"] in self.progress and g["state"] == "downloading":
@@ -396,6 +411,14 @@ class Fake:
         g.pop("_got", None)
         g["partial"] = None
         self.finish(gid, "installed", total=got)
+        if gid in self.play_after_install:
+            self.play_after_install.discard(gid)
+            self.studio_launch(gid)
+
+    def studio_launch(self, gid):
+        """As the store asks the supervisor to start a game it installed or
+        built (request_studio_launch): the launcher starts it."""
+        self.broadcast({"event": "studio_launch", "game_id": gid})
 
     @staticmethod
     def keep_part(g, got, total):
@@ -504,6 +527,10 @@ class Fake:
             if g["state"] != "installed":
                 self.broadcast({"event": "rejected", "game": gid, "reason": "not_installed", "detail": None})
                 return {"ok": False, "reason": "not_installed", "detail": "The game isn't installed."}
+            if self.catalog_removed(g):
+                self.broadcast({"event": "rejected", "game": gid, "reason": "removed_by_catalog",
+                                "detail": "Removed by the catalog"})
+                return {"ok": False, "reason": "removed_by_catalog", "detail": "Removed by the catalog"}
         elif cart not in self.carts():
             return {"ok": False, "error": f"no such cart: {cart}"}
         self.launches.append(gid or cart)
@@ -730,6 +757,12 @@ class Fake:
             from studio import options as studio_options
             gen = studio_options.OptionGenerator()
             g = self.games.get(msg.get("game_id")) or {}
+            self.remix_option_requests.append((msg.get("game_id"), g.get("state") == "installed"))
+            if self.catalog_removed(g):
+                out = {"ok": False, "error": "removed_by_catalog", "detail": "Removed by the catalog"}
+                if msg.get("req_id") is not None:
+                    out["req_id"] = msg["req_id"]
+                return out
             g_title = msg.get("game_name") or g.get("name") or "Game"
             res = gen.generate_remix_step(
                 step=msg.get("step") or "areas",
@@ -740,6 +773,20 @@ class Fake:
             if msg.get("req_id") is not None:
                 res["req_id"] = msg["req_id"]
             return res
+        if cmd == "studio_remix":
+            # As store.cmd_studio_remix: a local library game, installed; or
+            # {catalog_id} alone, installed from the catalog first.
+            rgid = msg.get("game_id")
+            if not rgid and msg.get("catalog_id"):
+                added = self.handle({"cmd": "catalog_install", "catalog_id": msg["catalog_id"]})
+                if not added.get("ok"):
+                    return added
+                rgid = added["game_id"]
+            elif (self.games.get(rgid) or {}).get("state") != "installed":
+                return {"ok": False, "error": "not_installed", "detail": "Install the game before remixing it."}
+            if self.catalog_removed(self.games.get(rgid) or {}):
+                return {"ok": False, "error": "removed_by_catalog", "detail": "Removed by the catalog"}
+            self.remixes.append({"game_id": rgid, **{k: msg.get(k) for k in ("catalog_id", "title", "prompt")}})
         if cmd in ("studio_create", "studio_remix"):
             title = msg.get("title") or ("Remix Game" if cmd == "studio_remix" else "AI Game")
             jid = f"job-{secrets.token_hex(4)}"
@@ -759,7 +806,8 @@ class Fake:
             return {"ok": True, "job": dict(job), "project_id": f"proj-{secrets.token_hex(3)}"}
         if cmd == "catalog_list":
             return {"ok": True, "configured": bool(self.studio_state.get("catalog_configured") or self.catalog_games),
-                    "games": list(self.catalog_games), "total": len(self.catalog_games)}
+                    "games": [x for x in self.catalog_games if x["id"] not in self.takedowns],
+                    "total": len([x for x in self.catalog_games if x["id"] not in self.takedowns])}
         if cmd == "catalog_publish":
             target = self.games.get(msg.get("game_id"))
             if not target or target.get("state") != "installed":
@@ -775,18 +823,49 @@ class Fake:
             self.catalog_games = [x for x in self.catalog_games if x["id"] != cid] + [entry]
             self.changed()
             return {"ok": True, "game": entry}
+        if cmd == "catalog_config":
+            return self.catalog_config()
+        if cmd == "set_catalog_url":
+            url = str(msg.get("url") or "").strip().rstrip("/")
+            if url and not url.startswith(("http://", "https://")):
+                return {"ok": False, "error": "bad_url", "detail": "The catalog's address must be an http:// or https:// URL."}
+            self.catalog_saved_url = url
+            self.studio_state.update(catalog_configured=bool(url), catalog_url=url)
+            self.broadcast({"event": "studio", **self.studio_state})
+            return self.catalog_config()
         if cmd == "catalog_install":
             cid = msg.get("catalog_id")
+            if cid in self.takedowns:
+                return {"ok": False, "error": "removed_by_catalog", "detail": "Removed by the catalog"}
             cg = next((x for x in self.catalog_games if x["id"] == cid), None)
             if not cg:
                 return {"ok": False, "error": "not_found"}
-            return self.handle({"cmd": "add", "url": cg["cmx_url"]})
+            added = self.handle({"cmd": "add", "url": cg["cmx_url"]})
+            if not added.get("ok"):
+                return added
+            # The reply names the LOCAL library id (the URL's hash), never
+            # the catalog's own: the launcher must use game_id from here on.
+            lid = added["id"]
+            self.games[lid]["catalog_id"] = cid
+            if cg.get("title"):
+                self.games[lid].setdefault("name", cg["title"])
+            if msg.get("launch"):
+                if self.games[lid].get("state") == "installed":
+                    # Already in: started at once, after this reply.
+                    threading.Timer(0.05, self.studio_launch, args=(lid,)).start()
+                else:
+                    self.play_after_install.add(lid)
+            return {**added, "game_id": lid, "catalog_id": cid}
         if cmd == "catalog_report":
             return {"ok": True, "reported": True}
         if cmd == "fake":
             if msg.get("op") == "studio_state":
                 self.studio_state.update(msg.get("state") or {})
                 self.broadcast({"event": "studio", **self.studio_state})
+                return {"ok": True}
+            if msg.get("op") == "takedowns":
+                self.takedowns = set(msg.get("ids") or [])
+                self.changed()
                 return {"ok": True}
             if msg.get("op") == "catalog_games":
                 self.catalog_games = list(msg.get("games") or [])

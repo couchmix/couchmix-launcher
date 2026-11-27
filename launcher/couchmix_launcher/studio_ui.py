@@ -1,6 +1,7 @@
 """TV screens & supervisor IPC for controller-native AI game creation, dynamic remixing, AI accounts, and Popular catalog."""
 
 from . import landrop
+from . import library_ui as lib
 
 BUILD_STEPS = (
     ("designing", "Design game"),
@@ -18,6 +19,33 @@ _STAGE_ORDER = {
     "installing": 2,
     "ready": 3,
 }
+# A build that has ended without a game: failed, cancelled, or parked (a
+# game launched while it ran, on a low-RAM console).
+ENDED_STAGES = ("failed", "cancelled", "parked")
+REMOVED_BY_CATALOG = "Removed by the catalog"
+PARKED_MESSAGE = "Paused while a game runs \u2014 press Build again after you quit."
+# What the supervisor's studio and catalog error codes mean, when its reply
+# has no detail of its own.
+STUDIO_ERRORS = {
+    "studio_parked": PARKED_MESSAGE,
+    "bad_template": "Pick one of the console's starter templates.",
+    "removed_by_catalog": REMOVED_BY_CATALOG,
+    "parent_removed": REMOVED_BY_CATALOG,
+    "removed": REMOVED_BY_CATALOG,
+    "downloading": "The game is still downloading. Try again once it's in.",
+    "catalog_insecure": "The catalog's address must start with https://.",
+    "catalog_unconfigured": "No catalog server is set up on this console.",
+    "catalog_unreachable": "Couldn't reach the catalog. Check the network.",
+    "bad_url": "That isn't a web address (http:// or https://).",
+}
+
+
+def studio_error(msg, default):
+    """The sentence for a failed studio or catalog reply."""
+    code = str(msg.get("error") or "")
+    if code in ("removed_by_catalog", "parent_removed", "removed"):
+        return REMOVED_BY_CATALOG
+    return str(msg.get("detail") or STUDIO_ERRORS.get(code) or code or default)
 
 CREATE_STEP_LABELS = (
     ("genre", "1. Style"),
@@ -30,6 +58,8 @@ REMIX_STEP_LABELS = (
     ("changes", "2. Mix It Up"),
 )
 PLAYER_CYCLE = (2, 4, 1)
+# The spec's 1-3 tailored mutations per remix, stacked across areas.
+MAX_REMIX_CHANGES = 3
 
 
 def _empty_studio_screen():
@@ -38,6 +68,8 @@ def _empty_studio_screen():
         "game_id": "",
         "game_name": "",
         "project_id": "",
+        "catalog_id": "",
+        "source_pending": False,
         "active": False,
         "starting": False,
         "url": "",
@@ -64,8 +96,21 @@ def _empty_wizard():
         "source": "",
         "model": "",
         "building": False,
+        # The build this screen started: the job before it (stale_job_id)
+        # and, once the supervisor answers, its own (job_id).
+        "stale_job_id": None,
+        "job_id": None,
         "error": "",
     }
+
+
+def _dedup_changes(changes):
+    out, seen = [], set()
+    for c in changes:
+        if isinstance(c, dict) and c.get("id") not in seen:
+            out.append(c)
+            seen.add(c.get("id"))
+    return out
 
 
 def _compile_create_prompt(selections, pitch, players):
@@ -123,12 +168,19 @@ class StudioScreen:
             "catalog_configured": False,
             "catalog_url": "",
         }
+        # catalog_config's reply: {catalog_url, source (flag, env, setting
+        # or none), saved_url, configured, secure}.
+        self.catalog_config = {}
         self.catalog_games = []
         self.catalog_page_rec = None
+        # Why each catalog_install in flight was sent, in order: (intent,
+        # catalog id, name), intent "play" (Download & Play) or "remix".
+        self.catalog_intents = []
 
     def refresh_studio(self):
         if self.sup.up:
             self.sup.send(cmd="studio_status")
+            self.sup.send(cmd="catalog_config")
 
     def refresh_catalog(self, sort="popular", query=""):
         if self.sup.up:
@@ -143,8 +195,15 @@ class StudioScreen:
         if self.studio_wizard.get("loading"):
             self.studio_wizard["loading"] = False
             self.studio_wizard["error"] = "Lost touch with the console."
+        self.catalog_intents.clear()  # their replies won't come now
 
-    def open_studio(self, mode="create", back_to=None, game_id="", game_name="", project_id=""):
+    def studio_game_installed(self, gid):
+        """The local library game is installed (a newer download event wins)."""
+        rec = next((g for g in self.games if g.get("id") == gid), None)
+        return bool(rec) and lib.state_of(rec, self.downloads.get(gid)) == "installed"
+
+    def open_studio(self, mode="create", back_to=None, game_id="", game_name="", project_id="",
+                    catalog_id=""):
         self.studio_from = back_to or (
             self.screen if self.screen in ("home", "shelves", "all", "game", "settings") else "home"
         )
@@ -153,6 +212,10 @@ class StudioScreen:
             "game_id": str(game_id or ""),
             "game_name": str(game_name or ""),
             "project_id": str(project_id or ""),
+            "catalog_id": str(catalog_id or ""),
+            # A Popular game still downloading: its remix areas come again
+            # from its own scripts once it's installed.
+            "source_pending": bool(mode == "remix" and game_id and not self.studio_game_installed(game_id)),
             "active": False,
             "starting": False,
             "url": "",
@@ -194,6 +257,13 @@ class StudioScreen:
         wiz["focus"] = 0
         wiz["selected_ids"] = []
         wiz["error"] = ""
+        # The last step's cards aren't this step's: if this request fails,
+        # nothing stale stays pickable, and the error shows.
+        wiz["options"] = []
+        wiz["allow_multi"] = False
+        wiz["max_select"] = 1
+        wiz["heading"] = ""
+        wiz["subtitle"] = ""
         mode = self.studio_screen.get("mode") or "create"
         if mode == "remix":
             ok = self.sup.send(
@@ -264,8 +334,7 @@ class StudioScreen:
         title = pitch.get("title") or "AI Game"
         players = int(wiz.get("players") or 2)
         prompt = _compile_create_prompt(wiz["selections"], pitch, players)
-        wiz["building"] = True
-        wiz["error"] = ""
+        self._begin_build(title)
         ok = self.sup.send(
             cmd="studio_create",
             title=title,
@@ -282,20 +351,18 @@ class StudioScreen:
         wiz = self.studio_wizard
         st = self.studio_screen
         gname = st.get("game_name") or "Game"
-        all_picks = list(wiz.get("stacked_changes") or [])
-        seen = {c.get("id") for c in all_picks}
-        for c in changes:
-            if c.get("id") not in seen:
-                all_picks.append(c)
-                seen.add(c.get("id"))
+        all_picks = _dedup_changes(list(wiz.get("stacked_changes") or []) + list(changes))[:MAX_REMIX_CHANGES]
         prompt = _compile_remix_prompt(gname, all_picks)
         suffix = all_picks[0]["title"].split()[0] if all_picks else "Remix"
         title = f"{gname} ({suffix} Mix)"[:60]
-        wiz["building"] = True
-        wiz["error"] = ""
+        self._begin_build(title)
+        gid, cid = st.get("game_id") or "", st.get("catalog_id") or ""
+        # A Popular game whose download hasn't finished: the supervisor
+        # installs it from the catalog first, then remixes the local copy.
+        target = {"catalog_id": cid} if cid and not self.studio_game_installed(gid) else {"game_id": gid}
         ok = self.sup.send(
             cmd="studio_remix",
-            game_id=st.get("game_id") or "",
+            **target,
             title=title,
             players=int(wiz.get("players") or 2),
             prompt=prompt,
@@ -304,6 +371,42 @@ class StudioScreen:
         if not ok:
             wiz["building"] = False
             wiz["error"] = "The console isn't answering."
+
+    def _begin_build(self, title):
+        """The build screen for a build just asked for: until the
+        supervisor answers, it shows this one queued, not the last job (a
+        ready one would play the old game on A)."""
+        wiz = self.studio_wizard
+        prev = self.studio_state.get("active_job")
+        wiz["stale_job_id"] = prev.get("job_id") if isinstance(prev, dict) else None
+        wiz["job_id"] = None
+        wiz["building"] = True
+        wiz["error"] = ""
+        self.studio_state["active_job"] = {
+            "title": title,
+            "stage": "queued",
+            "message": "Starting Studio...",
+            "progress": 0.02,
+            "active": True,
+        }
+
+    def _job_is_current(self, job):
+        """A job the build screen may show: while a build is up, only its
+        own (or, before the reply names it, any but the one before it)."""
+        wiz = self.studio_wizard
+        if not wiz.get("building"):
+            return True
+        if not isinstance(job, dict):
+            return False  # no job isn't this build's either
+        if wiz.get("job_id"):
+            return job.get("job_id") == wiz["job_id"]
+        stale = wiz.get("stale_job_id")
+        return not stale or job.get("job_id") != stale
+
+    def _remix_pick_ids(self):
+        wiz = self.studio_wizard
+        ids = [c.get("id") for c in wiz.get("stacked_changes") or [] if isinstance(c, dict)]
+        return ids + [i for i in wiz.get("selected_ids") or [] if i not in ids]
 
     def _selected_option_objects(self):
         wiz = self.studio_wizard
@@ -314,10 +417,13 @@ class StudioScreen:
         wiz = self.studio_wizard
         opts = wiz.get("options") or []
         picks = self._selected_option_objects()
-        if not picks and opts:
+        mode = self.studio_screen.get("mode") or "create"
+        stacked = mode == "remix" and wiz.get("stacked_changes")
+        if not picks and opts and not stacked:
+            # Nothing toggled (and nothing stacked from another area): the
+            # focused card is the pick.
             idx = min(wiz.get("focus", 0), len(opts) - 1)
             picks = [opts[idx]]
-        mode = self.studio_screen.get("mode") or "create"
         if mode == "create" and wiz["step"] == "mechanics":
             wiz["selections"]["mechanics"] = picks
             self._request_wizard_step("pitch", shuffle=0)
@@ -353,10 +459,10 @@ class StudioScreen:
                     self.set_screen("home")
                     self.start_play(gid)
                     return
-                if not self.studio_state.get("linked"):
+                if not job.get("active") and not self.studio_state.get("linked"):
                     self.open_studio(mode="ai_auth", back_to=self.studio_from)
                     return
-                if job.get("stage") in ("failed", "cancelled"):
+                if job.get("stage") in ENDED_STAGES:
                     wiz["building"] = False
             return
 
@@ -369,12 +475,8 @@ class StudioScreen:
                     return
             elif mode == "remix" and wiz["step"] == "changes":
                 # Keep any already-picked changes stacked when going back to pick another area!
-                cur_picks = self._selected_option_objects()
-                seen = {c.get("id") for c in wiz["stacked_changes"]}
-                for c in cur_picks:
-                    if c.get("id") not in seen:
-                        wiz["stacked_changes"].append(c)
-                        seen.add(c.get("id"))
+                wiz["stacked_changes"] = _dedup_changes(
+                    wiz["stacked_changes"] + self._selected_option_objects())[:MAX_REMIX_CHANGES]
                 self._request_wizard_step("areas", shuffle=0)
                 return
             return self.close_studio()
@@ -401,6 +503,11 @@ class StudioScreen:
 
         if action == "start" and allow_multi and n > 0:
             self._commit_multi_step()
+            return
+
+        if action == "start" and mode == "remix" and wiz["step"] == "areas" and wiz.get("stacked_changes"):
+            # Changes stacked from other areas build from here too.
+            self._start_remix_build([])
             return
 
         if not n:
@@ -436,6 +543,16 @@ class StudioScreen:
                     sels.remove(oid)
                 else:
                     max_sel = max(1, int(wiz.get("max_select") or 2))
+                    if mode == "remix":
+                        stacked = {c.get("id") for c in wiz.get("stacked_changes") or [] if isinstance(c, dict)}
+                        if oid in stacked:
+                            # Picked on an earlier visit to this area: A unpicks it.
+                            wiz["stacked_changes"] = [c for c in wiz["stacked_changes"] if c.get("id") != oid]
+                            return
+                        max_sel = min(max_sel, MAX_REMIX_CHANGES - len(stacked))
+                        if max_sel <= 0:
+                            self.say(f"A remix takes up to {MAX_REMIX_CHANGES} changes.")
+                            return
                     if len(sels) >= max_sel:
                         sels.pop(0)
                     sels.append(oid)
@@ -488,7 +605,7 @@ class StudioScreen:
             if job:
                 stage = str(job.get("stage") or "queued")
                 cur_idx = _STAGE_ORDER.get(stage, -1)
-                failed = stage in ("failed", "cancelled")
+                failed = stage in ENDED_STAGES
                 for idx, (key, label) in enumerate(BUILD_STEPS):
                     if stage == "ready":
                         state_tok = "done"
@@ -516,7 +633,7 @@ class StudioScreen:
                     "progress": float((job or {}).get("progress") or 0.08),
                     "active": bool((job or {}).get("active", True)),
                     "ready": (job or {}).get("stage") == "ready",
-                    "failed": (job or {}).get("stage") in ("failed", "cancelled") or bool(wiz.get("error")),
+                    "failed": (job or {}).get("stage") in ENDED_STAGES or bool(wiz.get("error")),
                     "gameId": str((job or {}).get("game_id") or ""),
                 },
                 "steps": steps,
@@ -551,6 +668,8 @@ class StudioScreen:
                     chips.append(self.safe_text(c["title"], 24))
 
         selected_set = set(wiz.get("selected_ids") or [])
+        if mode == "remix":
+            selected_set |= {c.get("id") for c in wiz.get("stacked_changes") or [] if isinstance(c, dict)}
         opts = []
         for idx, o in enumerate(wiz.get("options") or []):
             opts.append({
@@ -565,7 +684,7 @@ class StudioScreen:
         allow_multi = bool(wiz.get("allow_multi"))
         cta_label = ""
         if allow_multi and opts:
-            pick_n = len(selected_set) + (len(wiz.get("stacked_changes") or []) if mode == "remix" else 0)
+            pick_n = len(self._remix_pick_ids()) if mode == "remix" else len(selected_set)
             if mode == "remix":
                 cta_label = f"Build Remix ({pick_n} picked)" if pick_n else "Build Remix"
             else:
@@ -578,6 +697,9 @@ class StudioScreen:
                 hint = f"A Toggle  ·  X {players}P  ·  Start Build Remix  ·  Y More ideas  ·  B Back"
         elif cur_step == "pitch":
             hint = f"A Build & Play  ·  X {players} Players  ·  Y New pitches  ·  B Back"
+        elif mode == "remix" and wiz.get("stacked_changes"):
+            hint = (f"A Select  ·  Start Build Remix ({len(self._remix_pick_ids())} picked)"
+                    "  ·  Y Shuffle ideas  ·  B Back")
         else:
             hint = "A Select  ·  Y Shuffle ideas  ·  B Back"
 
@@ -631,16 +753,36 @@ class StudioScreen:
                 ))
             else:
                 account_rows.append(R("info", p["label"], detail=p.get("detail") or "Not linked"))
-        cat_detail = self.studio_state.get("catalog_url") or "Not configured"
-        cat_rows = [
-            R("info", "Catalog server", detail=cat_detail if self.studio_state.get("catalog_configured") else "Local only"),
-            R("action", "Refresh popular games", act=("catalog_refresh",)),
-        ]
+        cfg = self.catalog_config or {}
+        cat_url = str(cfg.get("catalog_url") or self.studio_state.get("catalog_url") or "")
+        configured = bool(cfg.get("configured", self.studio_state.get("catalog_configured")))
+        cat_detail = self.safe_text(cat_url, 80) if configured and cat_url else "Local only"
+        if configured and cfg and not cfg.get("secure", True):
+            cat_detail += " (not secure)"
+        cat_rows = [R("info", "Catalog server", detail=cat_detail)]
+        source = str(cfg.get("source") or "")
+        if source in ("flag", "env"):
+            cat_rows.append(R("info", "Catalog address", detail="Set by this console's setup"))
+        else:
+            cat_rows.append(R("action", "Change catalog address" if cfg.get("saved_url") else "Set catalog address",
+                              act=("catalog_url",)))
+            if cfg.get("saved_url"):
+                cat_rows.append(R("action", "Stop using this catalog", act=("catalog_url_clear",)))
+        cat_rows.append(R("action", "Refresh popular games", act=("catalog_refresh",)))
         return [
             G("AI accounts", account_rows,
-              note="Credentials stay isolated in couchmix-studio. Fast models generate console menu options; your linked agent builds games."),
+              note="Credentials stay on this console and are never shared with games; the AI builder runs sandboxed, "
+                   "away from your files. "
+                   "Fast models generate console menu options; your linked agent builds games."),
             G("Community catalog", cat_rows),
         ]
+
+    def set_catalog_url(self, url):
+        """Save the catalog's address (empty: none); the reply is
+        catalog_config's shape, or bad_url."""
+        if not self.sup.send(cmd="set_catalog_url", url=str(url or "")):
+            return False
+        return True
 
     def on_studio_sup(self, msg):
         ev, rt = msg.get("event"), msg.get("reply_to")
@@ -652,13 +794,25 @@ class StudioScreen:
         if ev == "studio_job":
             job = msg.get("job")
             if isinstance(job, dict):
-                self.studio_state["active_job"] = dict(job)
+                if self._job_is_current(job):
+                    self.studio_state["active_job"] = dict(job)
                 if job.get("stage") == "ready":
                     self.refresh_library()
                     self.say(f"{self.safe_text(job.get('title') or 'Your game', 40)} is ready to play!")
                 elif job.get("stage") == "failed":
                     self.say(self.safe_text(job.get("error") or "Game build failed.", 120))
+                elif job.get("stage") == "parked":
+                    self.say(self.safe_text(job.get("message") or PARKED_MESSAGE, 120))
             return True
+
+        if ev == "download" and msg.get("state") == "installed":
+            st, wiz = self.studio_screen, self.studio_wizard
+            if (self.screen == "studio" and st.get("source_pending") and st.get("game_id") == msg.get("id")):
+                st["source_pending"] = False
+                if wiz.get("step") == "areas" and not wiz.get("building"):
+                    # Now the areas can come from the game's own scripts.
+                    self._request_wizard_step("areas", shuffle=wiz.get("shuffle", 0))
+            # The console's own download handling goes on.
 
         if ev == "studio_launch":
             gid = msg.get("game_id")
@@ -687,17 +841,22 @@ class StudioScreen:
                 wiz["selected_ids"] = []
                 wiz["error"] = ""
             else:
-                wiz["error"] = str(msg.get("detail") or msg.get("error") or "Couldn't load options.")
+                wiz["error"] = studio_error(msg, "Couldn't load options.")
             return True
 
         if rt in ("studio_create", "studio_remix"):
             if msg.get("ok"):
-                if isinstance(msg.get("job"), dict):
-                    self.studio_state["active_job"] = dict(msg["job"])
+                job = msg.get("job")
+                if isinstance(job, dict):
+                    self.studio_wizard["job_id"] = job.get("job_id")
+                    # A newer event for it may have come first.
+                    cur = self.studio_state.get("active_job") or {}
+                    if not (job.get("job_id") and cur.get("job_id") == job.get("job_id")):
+                        self.studio_state["active_job"] = dict(job)
                 self.studio_wizard["building"] = True
                 self.studio_wizard["error"] = ""
             else:
-                err = str(msg.get("detail") or msg.get("error") or "Couldn't start build.")
+                err = studio_error(msg, "Couldn't start build.")
                 self.studio_wizard["building"] = True
                 self.studio_wizard["error"] = err
                 self.studio_state["active_job"] = {
@@ -725,6 +884,19 @@ class StudioScreen:
                 self.say(self.safe_text(msg.get("detail") or msg.get("error") or "Couldn't update AI account.", 120))
             return True
 
+        if rt in ("catalog_config", "set_catalog_url"):
+            if msg.get("ok"):
+                self.catalog_config = {k: msg.get(k) for k in
+                                       ("catalog_url", "source", "saved_url", "configured", "secure")}
+                self.studio_state["catalog_configured"] = bool(msg.get("configured"))
+                self.studio_state["catalog_url"] = str(msg.get("catalog_url") or "")
+                if rt == "set_catalog_url":
+                    self.on_catalog_url_set(msg)
+                    self.refresh_catalog()
+            elif rt == "set_catalog_url":
+                self.on_catalog_url_set(msg)
+            return True
+
         if rt == "catalog_list":
             if msg.get("ok"):
                 self.studio_state["catalog_configured"] = bool(msg.get("configured", False))
@@ -738,18 +910,30 @@ class StudioScreen:
                 self.refresh_library()
                 self.refresh_catalog()
             else:
-                self.say(self.safe_text(msg.get("detail") or msg.get("error") or "Couldn't publish game.", 140))
+                self.say(self.safe_text(studio_error(msg, "Couldn't publish game."), 140))
             return True
 
         if rt == "catalog_install":
+            intent, cid, name = self.catalog_intents.pop(0) if self.catalog_intents else ("play", "", "")
             if msg.get("ok"):
                 self.refresh_library()
-                gid = msg.get("id")
-                if gid:
-                    self.open_game(gid)
-                self.say("Downloading from catalog…")
+                # The LOCAL library id: never the catalog's.
+                gid = msg.get("game_id") or msg.get("id")
+                here = self.screen == "game" and (not cid or self.page == f"catalog:{cid}")
+                if intent == "remix":
+                    if gid and here and self.state == "idle":
+                        self.open_studio(mode="remix", back_to=self.page_from, game_id=gid,
+                                         game_name=name, catalog_id=cid)
+                    if gid and not self.studio_game_installed(gid):
+                        self.say("Downloading from catalog…")
+                else:
+                    # Download & Play: the supervisor starts it once it's in.
+                    if gid and here and self.state == "idle":
+                        self.open_game(gid)
+                    if not (gid and self.studio_game_installed(gid)):
+                        self.say("Downloading from catalog…")
             else:
-                self.say(self.safe_text(msg.get("detail") or msg.get("error") or "Couldn't download game.", 140))
+                self.say(self.safe_text(studio_error(msg, "Couldn't download game."), 140))
             return True
 
         if rt == "catalog_report":
@@ -787,6 +971,8 @@ class StudioScreen:
         for k in ("linked", "active_provider", "providers", "templates", "active_job",
                   "recent_projects", "parked", "catalog_configured", "catalog_url"):
             if k in msg:
+                if k == "active_job" and not self._job_is_current(msg[k]):
+                    continue  # the job before this build's
                 self.studio_state[k] = msg[k]
 
     def _apply_studio_qr_payload(self, msg):
