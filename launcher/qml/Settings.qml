@@ -185,8 +185,10 @@ Fader {
         property var row: ({})
         property bool first
         readonly property string kind: row.kind || ""
-        readonly property bool fact: kind === "info"
-        readonly property real factH: (group.rows.length > 10 ? 58 : 64) * set.u
+        // A link (About's Game asset credits) is as high as a fact.
+        readonly property bool fact: kind === "info" || kind === "link"
+        // About on a Pi 5 has 11 facts and its credits row: 54 px fits them.
+        readonly property real factH: (group.rows.length > 11 ? 54 : group.rows.length > 10 ? 58 : 64) * set.u
         readonly property real pad: 32 * set.u
         readonly property bool net: kind === "net"
         readonly property bool iconed: (row.icon || "") !== "" || net
@@ -284,7 +286,7 @@ Fader {
             // So does the TV mode's, the one row that opens a picker.
             Text {
                 id: inline
-                readonly property bool mine: r.kind === "choice" || r.kind === "picker"
+                readonly property bool mine: r.kind === "choice" || r.kind === "picker" || r.kind === "link"
                 visible: mine && text !== ""
                 x: label.width + 20 * set.u
                 anchors.verticalCenter: parent.verticalCenter
@@ -324,11 +326,11 @@ Fader {
                 color: r.labelColor
                 stroke: 2
             }
-            // The TV mode: A opens the list of modes.
+            // The TV mode: A opens the list of modes. A link: its screen.
             Icon {
                 id: chevron
                 objectName: "setChevron"
-                visible: r.kind === "picker"
+                visible: r.kind === "picker" || r.kind === "link"
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: 32 * set.u
