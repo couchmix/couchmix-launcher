@@ -188,8 +188,22 @@ A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WA
   - `couchmix-launch` isn't implemented.
 - **Agent-control files:** `validate.py` rejects source carts that contain `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/` and similar files, so a shared game can't instruct or hook a remixing agent.
 - **Self-test (3.1):** Every build runs `couchmix-verify` (static checks, a headless boot in the real game jail, and a GDScript parse when a Godot binary is present). The boot fails on script errors, early exit, or headless FPS below 15. Scripted pad input is used only where uinput is writable. There's no screenshot capture yet: the cover is a generated PNG.
-- **Toybox (3.2):** Tier 1 assets don't exist yet: no CC0 kits, `.glb` files, shared `Skeleton3D`/`AnimationLibrary` or sockets. The manifest and the AI guide say **procedural-only** so agents don't reach for missing files.
-- **Renderer presets (3.1):** Not implemented: templates pin `gl_compatibility`, and `couchmix-godot` doesn't choose per board.
+- **Source carts on the real template (3.1):** The official Godot export templates are built without path overrides, so they refuse `--main-pack` and load only `game.pck` beside the executable. A source cart keeps its plain `payload/game.zip`, which is what gets shared, remixed and validated. At launch the jail converts it to a Godot pack (format 4) with [godot_pck.py](../console/runner/godot_pck.py), cached in `~/.cache/couchmix/pck`, and binds it as `game.pck`. It also generates the global script class cache, so `class_name` works.
+- **Toybox (3.2):** Tier 1 ships 605 curated CC0 files, 25 MB, in `console/toybox/assets/`. They come from 23 Kenney packs, 4 KayKit packs and 8 OpenGameArt music loops. Each file's source, license evidence and SHA-256 are recorded in `assets/sources.json` and `assets/LICENSES.md`, and the scripts in `console/toybox/tools/` rebuild the library byte for byte. It contains:
+  - 9 characters on one shared 41-bone KayKit humanoid `Skeleton3D`;
+  - one shared clip set (`animations/humanoid.glb`, 41 clips covering the spec set). `dance` is KayKit's cheer and `drive` is a seated pose;
+  - gear for the sockets `hand_r`, `hand_l`, `head` and `back`;
+  - 3D kits: platformer, nature, dungeon, arena, prototype, space, tower defense, vehicles;
+  - 2D sprites and tilesets, UI and pad glyphs, particles, fonts, SFX, music and jingles.
+
+  There's no editor import on the console. The SDK loads everything at runtime (`load_model`, `load_character`, `play_anim`, `attach_to_socket`, `load_texture`, `load_sfx`, `play_music`, `load_font`, ...), and each returns null when the Toybox isn't mounted, so games keep a fallback. There are no shaders yet.
+- **Renderer presets (3.1):** The jail picks the renderer for each launch ([renderer.py](../console/runner/renderer.py)) and `couchmix-godot` turns it into Godot's `--rendering-method`/`--rendering-driver`:
+  - ROCK 5C (RK3588/RK3588S) gets **`mobile` (Vulkan)**.
+  - Raspberry Pi 5, the GPU-less RK3582 and unknown boards get **`compatibility`** (`gl_compatibility` on `opengl3_es`).
+  - Under 1.5 GiB of RAM, `compatibility` on any board.
+  - `forward_plus` only when a cart asks, on a Vulkan board with ≥3 GiB MemTotal. Never on 2 GB boards.
+
+  A cart's optional manifest `"renderer"` is a request, capped at what the board allows. `COUCHMIX_RENDERER` in the supervisor's environment forces a preset. An `override.cfg` beside the template turns on Godot's GL fallbacks, so a board with broken Vulkan still boots.
 - **Fast options (3.5):** AI option cards need a linked **API key**. Accounts linked through a CLI or OAuth sign-in get the curated decks.
 - **Phone companion (3.5):** Limited to AI account linking and `.cmx` LAN drop, as specified.
 - **Catalog (3.6):** The console's catalog address is set in Settings → AI Accounts (saved in `~/couchmix/catalog.json`, overridable with `COUCHMIX_CATALOG_URL`). Taken-down games are kept on the console but marked "Removed by the catalog", and they can't be played, remixed or published. Server-side anti-abuse covers:
