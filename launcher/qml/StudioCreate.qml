@@ -467,7 +467,7 @@ Fader {
                 textFormat: Text.PlainText
                 text: studio.starting ? "Preparing local setup page..."
                       : studio.activeServer
-                        ? "Scan once to connect Claude, Gemini / Luna, Codex, or OpenRouter. After setup, you create & mix games right from your controller."
+                        ? "Scan once to connect Claude, OpenAI Codex, or OpenRouter. After setup, you create & mix games right from your controller."
                         : "Press A to restart the setup link."
                 color: Theme.text
                 font.family: Theme.sans

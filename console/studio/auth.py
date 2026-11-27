@@ -37,14 +37,6 @@ PROVIDERS = {
         "supports_cli_login": True,
         "key_placeholder": "sk-...",
     },
-    "gemini": {
-        "label": "Google Gemini / Luna",
-        "env_key": "GEMINI_API_KEY",
-        "t3_provider": "gemini",
-        "cli_bin": None,
-        "supports_cli_login": False,
-        "key_placeholder": "AIza...",
-    },
     "openrouter": {
         "label": "OpenRouter",
         "env_key": "OPENROUTER_API_KEY",
@@ -415,7 +407,7 @@ class StudioAuth:
             if active and active not in preferred:
                 preferred.append(active)
             # Prefer fast/cheap providers next if multiple keys are stored.
-            for pid in ("gemini", "claude", "openrouter", "codex"):
+            for pid in ("claude", "codex", "openrouter"):
                 if pid not in preferred:
                     preferred.append(pid)
             for pid in preferred:
@@ -423,7 +415,7 @@ class StudioAuth:
                 if key:
                     return pid, key
         # Also allow console-level environment key if configured for menu generation.
-        for pid in ("gemini", "claude", "openrouter", "codex"):
+        for pid in ("claude", "codex", "openrouter"):
             env_val = os.environ.get(PROVIDERS[pid]["env_key"], "").strip()
             if env_val:
                 return pid, env_val

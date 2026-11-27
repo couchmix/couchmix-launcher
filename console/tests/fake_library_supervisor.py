@@ -53,9 +53,14 @@ import re
 import secrets
 import selectors
 import socket
+import sys
 import threading
 import time
 import urllib.parse
+
+_CONSOLE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _CONSOLE_DIR not in sys.path:
+    sys.path.insert(0, _CONSOLE_DIR)
 
 KINDS = ("offline", "host_not_found", "publisher_unavailable", "not_found", "access_denied",
          "secure_connection_failed", "too_many_redirects", "not_a_cart", "too_large",

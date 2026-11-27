@@ -11,7 +11,7 @@
 
 ### Core Design Goals
 1. **Best-in-class TV console games (not toy web demos):** Native 2D & 3D rendering, real physics, 4-player split-screen/co-op, rumble, low-latency audio, and 60 fps Wayland presentation on Pi 5 / ROCK 5C via **Godot 4.7**.
-2. **100% Controller-Native Creation & Remixing (Zero Phone Needed):** Never force prompt typing or pull people onto their phones mid-session. Fast remote models (e.g., **Claude Haiku**, **Google Gemini / Luna Flash**, **GPT-4o-mini**, or OpenRouter fast models) dynamically generate living-room option cards (*Style → Look & World → Gameplay Twists → Playable Pitches*), while **Mix It Up** inspects any game's actual scripts and proposes tailored remix categories (*Arena & Hazards*, *Characters & Moves*, *Physics*, *Visuals*, *Tune & Fix*). Everyone on the couch picks together on the TV.
+2. **100% Controller-Native Creation & Remixing (Zero Phone Needed):** Never force prompt typing or pull people onto their phones mid-session. Fast remote models (e.g., **Claude Haiku**, **Codex Luna (`gpt-6-luna`)**, or OpenRouter fast models) dynamically generate living-room option cards (*Style → Look & World → Gameplay Twists → Playable Pitches*), while **Mix It Up** inspects any game's actual scripts and proposes tailored remix categories (*Arena & Hazards*, *Characters & Moves*, *Physics*, *Visuals*, *Tune & Fix*). Everyone on the couch picks together on the TV.
 3. **Remix > Blank Page:** Every shared game is **source-included** and one button away from *"Mix it up"*, dramatically raising the hit rate of genuinely fun games.
 4. **BYO AI via T3 server, zero T3 UX leakage:** Fast remote LLM calls drive the ~1s menu options; the local `127.0.0.1` T3 Code server executes the coding agent (Claude Code, Codex, OpenCode) only when the user hits **Build & Play** or **Build Remix**. **Couchmix owns 100% of the TV UI.**
 5. **Unbreakable console safety:** Untrusted AI-generated and community-shared games can never brick the console, steal credentials, or freeze the TV. Bubblewrap, zero-network-by-default, `MemoryMax`, and Home-button recovery remain hard guarantees.
@@ -118,7 +118,7 @@ Keep the existing frosted-glass living-room design ([Main.qml](../launcher/qml/M
    - **Create & Popular** — **`Make a game`** as the first card, followed by discoverable community Godot games; select to **Download & Play** or **Mix it up**.
    - **Browse by Genre** — quick genre filtering.
 2. **Controller-Native Create Wizard ([StudioCreate.qml](../launcher/qml/StudioCreate.qml)):**
-   - **No phone required.** Uses fast remote models (**Claude Haiku**, **Google Gemini / Luna Flash**, **GPT-4o-mini**, or OpenRouter fast models) via [options.py](../console/studio/options.py) (with shuffleable curated fallbacks) to present frosted-glass controller option cards:
+   - **No phone required.** Uses fast remote models (**Claude Haiku `claude-haiku-5-5`**, **Codex Luna `gpt-6-luna`**, or OpenRouter fast models) via [options.py](../console/studio/options.py) (with shuffleable curated fallbacks) to present frosted-glass controller option cards:
      - **Step 1 — Style** (instant 0ms deck + `Y` Shuffle)
      - **Step 2 — Look & World** (AI-generated visual themes for that style)
      - **Step 3 — Gameplay Twists** (AI-generated multi-select mechanics, 1–2 picks)
@@ -129,7 +129,7 @@ Keep the existing frosted-glass living-room design ([Main.qml](../launcher/qml/M
    - Inspects the game's actual `manifest.json` + `.gd` scripts (fenced as untrusted source data) and asks the fast model for contextual remix categories (*Arena & Hazards*, *Characters & Moves*, *Physics & Pace*, *Look & Atmosphere*, *Rules & Chaos*, *Tune & Fix*).
    - Pick an area → multi-select 1–3 tailored mutations (stackable across areas) → **`Start` / `A` Build Remix**.
 4. **Settings → AI Accounts (One-Time Setup):**
-   - Keeps a one-time LAN QR code strictly for linking Claude, Google Gemini / Luna, OpenAI Codex, or OpenRouter credentials (plus optional `.cmx` LAN file drop). Once linked, all game creation and remixing happens purely on the TV controller.
+   - Keeps a one-time LAN QR code strictly for linking Claude, OpenAI Codex, or OpenRouter credentials (plus optional `.cmx` LAN file drop). Once linked, all game creation and remixing happens purely on the TV controller.
 
 ### 3.6 Sharing & Popular Discovery (Couchmix Catalog)
 A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WAL mode) + disk blobs for `.cmx` and `cover.png`. **Creator accounts / identity are deferred for now** — skip login/signup plumbing on the catalog side for v1:
@@ -167,6 +167,6 @@ A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WA
 - **Single runtime:** `couchmix-godot` (Godot 4.7) only; remove `couchmix-1` native ELF execution and all other adapters/stores/emulation/Moonlight.
 - **Zero on-box compilation / Blender:** Source-included GDScript `.zip` carts packed in milliseconds; pre-rigged CC0 Console Toybox with shared `AnimationLibrary` + procedural GDScript 3D/animation on day 1; optional off-box 3D mesh/auto-rig `.glb` loaded at runtime via `GLTFDocument`.
 - **2 GB ROCK 5C RAM discipline:** Park `couchmix-studio` during active gameplay on 2 GB SKUs; default to `mobile` (Vulkan) on ROCK 5C with `compatibility` (GLES 3.1) as low-RAM fallback.
-- **AI orchestration:** Fast remote models (Claude Haiku, Google Gemini / Luna Flash, GPT-4o-mini, OpenRouter) generate controller-selectable menu options; sandboxed `127.0.0.1` T3 Code server executes full Godot game builds/remixes on the box.
+- **AI orchestration:** Fast remote models (Claude Haiku `claude-haiku-5-5`, Codex Luna `gpt-6-luna`, or OpenRouter) generate controller-selectable menu options; sandboxed `127.0.0.1` T3 Code server executes full Godot game builds/remixes on the box.
 - **Zero-phone creation & remixing:** All game creation (**Make a game**) and editing (**Mix it up**) runs natively in the frosted-glass TV controller UI; LAN QR is reserved for one-time AI account setup in Settings (and optional `.cmx` file drop).
 - **Creator identity / accounts:** Deferred for now (no Couchmix account/auth system required in v1; silent Ed25519 device-key signing for catalog anti-spam).

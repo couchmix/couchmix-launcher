@@ -40,10 +40,10 @@ class StudioOptionsTests(unittest.TestCase):
         self.assertTrue(all(p.get("prompt") for p in pitch["options"]))
         self.assertTrue(all(p.get("template") in ("arena_3d", "arcade_2d", "party_4p") for p in pitch["options"]))
 
-    def test_remote_fast_model_claude_haiku_and_gemini_luna(self):
+    def test_remote_fast_model_codex_luna_and_claude_haiku(self):
         with tempfile.TemporaryDirectory() as d:
             a = auth.StudioAuth(d)
-            a.set_api_key("gemini", "AIzaTestKey1234567890")
+            a.set_api_key("codex", "sk-codex-testkey1234567890")
             calls = []
 
             def fake_http(provider, model, api_key, sys_prompt, user_prompt):
@@ -61,7 +61,7 @@ class StudioOptionsTests(unittest.TestCase):
             res = gen.generate_create_step("look", {"genre": {"title": "Arena Brawler", "template": "arena_3d"}})
             self.assertTrue(res["ok"])
             self.assertEqual(res["source"], "ai")
-            self.assertIn("gemini:gemini-2.5-flash", res["model"])
+            self.assertIn("codex:gpt-6-luna", res["model"])
             self.assertEqual(len(res["options"]), 4)
             # Control characters stripped
             self.assertEqual(res["options"][0]["title"], "Lava Dome")
@@ -71,7 +71,7 @@ class StudioOptionsTests(unittest.TestCase):
             a.set_api_key("claude", "sk-ant-fasttest123456")
             res2 = gen.generate_create_step("mechanics", {"genre": {"title": "Arena Brawler"}})
             self.assertEqual(res2["source"], "ai")
-            self.assertIn("claude:claude-haiku-4-5", res2["model"])
+            self.assertIn("claude:claude-haiku-5-5", res2["model"])
 
     def test_remote_error_falls_back_cleanly_to_curated(self):
         with tempfile.TemporaryDirectory() as d:

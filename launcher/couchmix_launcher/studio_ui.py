@@ -471,7 +471,7 @@ class StudioScreen:
                 "viewKind": "qr",
                 "mode": "ai_auth",
                 "heading": "Connect an AI account",
-                "subtitle": "One-time setup: scan with your phone to link Claude, Gemini / Luna, Codex, or OpenRouter.",
+                "subtitle": "One-time setup: scan with your phone to link Claude, OpenAI Codex, or OpenRouter.",
                 "active": active,
                 "starting": bool(st.get("starting")),
                 "url": url,
@@ -619,7 +619,6 @@ class StudioScreen:
         provs = self.studio_state.get("providers") or [
             {"id": "claude", "label": "Claude", "linked": False, "detail": "Not linked"},
             {"id": "codex", "label": "OpenAI Codex", "linked": False, "detail": "Not linked"},
-            {"id": "gemini", "label": "Google Gemini / Luna", "linked": False, "detail": "Not linked"},
             {"id": "openrouter", "label": "OpenRouter", "linked": False, "detail": "Not linked"},
         ]
         account_rows = [R("action", "Connect AI account with phone", detail="One-time QR", act=("ai_link",))]
