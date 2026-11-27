@@ -1,45 +1,62 @@
 {
-  "godot_version": "4.7.2",
-  "mount_path": "/run/couchmix/toybox",
-  "assets": {
-    "status": "procedural-only",
-    "note": "No asset files ship yet: no 3D kits, .glb, sprites, fonts, audio, Skeleton3D or AnimationLibrary. Use primitive meshes or _draw()."
+ "godot_version": "4.7.2",
+ "mount_path": "/run/couchmix/toybox",
+ "assets": {
+  "status": "CC0 library. Paths are relative to assets/; files are stems, a_{x,y} = a_x a_y",
+  "fallback": "loaders return null without the Toybox: keep a primitive/_draw() fallback",
+  "characters": {
+   "names": "barbarian knight mage rogue rogue_hooded skeleton_{mage,minion,rogue,warrior}",
+   "rig": "one shared 41-bone humanoid Skeleton3D; ~2.4 m tall (scale 0.7), faces +Z",
+   "animations": "idle idle_combat walk walk_back run strafe_left strafe_right jump jump_start jump_air jump_land slash chop stab slash_2h spin punch punch_b kick block block_hit shoot shoot_2h cast throw dodge dodge_back dodge_left dodge_right hit hit_b die die_b dance taunt drive sit pickup interact use_item spawn",
+   "looping": "idle idle_combat walk walk_back run strafe_left strafe_right jump_air block dance drive sit taunt",
+   "gaps": "dance = cheer; drive = seated; no swim/climb",
+   "sockets": {"hand_r": "handslot.r", "hand_l": "handslot.l", "head": "head", "back": "chest"}
   },
-  "sdk": {
-    "autoload": "Couchmix",
-    "script": "sdk/couchmix_sdk.gd",
-    "methods": [
-      "player_color(player_idx: int) -> Color",
-      "connected_player_count(minimum := 1, maximum := 4) -> int",
-      "get_move_vector(player_idx: int, deadzone := 0.22) -> Vector2",
-      "is_action_pressed(player_idx: int, action: String) -> bool",
-      "is_action_just_pressed(player_idx: int, action: String) -> bool",
-      "rumble(player_idx: int, weak := 0.35, strong := 0.55, duration := 0.14)",
-      "shake_camera(cam: Camera2D|Camera3D, strength := 0.25, duration := 0.18)",
-      "make_hud_layer(margin := 48) -> {layer: CanvasLayer, root: MarginContainer}",
-      "make_label(text: String, font_size := 32, color := Color.WHITE) -> Label",
-      "save_json(filename: String, data: Variant) -> bool",
-      "load_json(filename: String, default_value := {}) -> Variant",
-      "play_sfx(kind: String, volume_db := -8.0)",
-      "build_character_rig(body_color: Color, accent_color := Color.WHITE, style := 'hero') -> Node3D",
-      "load_toybox_glb(rel_path: String) -> Node"
-    ]
+  "models": {
+   "props/weapons/*.glb": {"note": "hand_r; *_offhand -> hand_l", "files": "axe axe_2h axe_offhand bomb crossbow crossbow_2h knife knife_offhand mug spellbook_offhand spellbook_open_offhand staff sword sword_2h sword_offhand wand"},
+   "props/shields/*.glb": {"note": "hand_l", "files": "badge_offhand barbarian_offhand rectangle_offhand round_offhand spike_offhand"},
+   "props/hats/*.glb": {"note": "head; load_character(n, false) removes the own hat", "files": "barbarian_hat knight_helmet mage_hat skeleton_{helmet,hood} skeleton_mage_hat"},
+   "props/capes/*.glb": {"note": "back", "files": "barbarian_cape knight_cape mage_cape rogue_cape"},
+   "props/blasters/*.glb": {"note": "toy guns 0.4-0.9 m, long axis Z: position/rotate them yourself in hand_r", "files": "blaster_{a,b,c,d} bullet_foam crate_medium grenade_a target_large"},
+   "env/platformer/*.glb": {"note": "bright platformer kit, 1 m grid", "files": "barrel block_{grass,moving,snow} block_grass_{corner,edge,large,low} block_grass_large_{slope,tall} block_snow_large bomb chest coin_{gold,silver} conveyor_belt crate crate_strong door_open fence_straight flag flowers grass heart jewel key ladder lever mushrooms pipe platform platform_ramp rocks saw sign spike_block spring star trap_spikes tree tree_pine tree_snow"},
+   "env/nature/*.glb": {"note": "low-poly nature, 1 m grid", "files": "bridge_wood cactus_tall campfire_stones cliff_block_rock cliff_block_slope_rock cliff_top_rock fence_{gate,simple} flower_red_a flower_yellow_a grass grass_large ground_grass ground_path_{corner,cross,straight} ground_river_straight log log_stack mushroom_red plant_bush plant_bush_large platform_{grass,stone} rock_large_a rock_small_a sign stump_round tent_detailed_open tree_{default,oak,palm} tree_pine_default_a tree_pine_round_a"},
+   "env/dungeon/*.glb": {"note": "dungeon/arena, 4 m tiles, same style as characters", "files": "banner_{blue,green,red,yellow} barrel_{large,small} barrier box_{large,small} chair chest chest_gold coin coin_stack_large column crates_stacked floor_tile_big_{grate,spikes} floor_tile_{large,small} floor_wood_large keg key pillar rubble_large stairs stairs_wide sword_shield table_{long,medium} torch_{lit,mounted} wall wall_arched wall_broken wall_corner wall_doorway wall_window_open"},
+   "env/arena/*.glb": {"note": "small stone arena, 1 m grid", "files": "banner block border_{corner,straight} bricks column column_damaged floor floor_detail stairs stairs_corner stairs_corner_inner statue tree trophy wall wall_corner wall_gate weapon_{rack,spear,sword}"},
+   "env/prototype/*.glb": {"note": "grid-textured blockout, 4 m", "files": "barrel_a box_a coin_a cube_prototype_large_a dummy_base floor floor_prototype pillar_a primitive_{cube,slope,stairs,wall} target target_small target_stand_a wall wall_doorway wall_half wall_target"},
+   "env/space/*.glb": {"note": "space/sci-fi, ~1 m", "files": "alien astronaut_{a,b} barrels craft_cargo_a craft_{miner,racer} craft_speeder_a crater crater_large hangar_round_a meteor platform_{center,corner,large} rock rock_crystals rocket_base_a rocket_fuel_a rocket_top_a rover satellite_dish terrain terrain_ramp terrain_side terrain_road_{corner,straight} turret_{double,single} weapon_{gun,rifle}"},
+   "env/towers/*.glb": {"note": "tower-defense tiles 1 m, stackable tower parts, UFOs", "files": "detail_{rocks,tree} enemy_ufo_{a,b,beam} tile tile_crossing tile_crystal tile_rock tile_spawn tile_straight tile_tree tile_corner_round tile_river_{bridge,straight} tower_round_base tower_round_bottom_a tower_round_middle_a tower_round_roof_a tower_round_top_a tower_square_bottom_a tower_square_middle_a tower_square_roof_a weapon_ammo_cannonball weapon_{ballista,cannon,catapult,turret}"},
+   "vehicles/*.glb": {"note": "face +Z, cars ~3 m; wheels are child nodes wheel-front-left etc.; kart_* carry a driver node 'character'", "files": "ambulance box cone debris_tire firetruck garbage_truck hatchback_sports kart_{oobi,oodi,ooli,oopi,oozi} police race race_future sedan sedan_sports suv taxi tractor truck van wheel_default"}
   },
-  "sfx": ["jump", "hit", "score", "explosion", "click", "win"],
-  "character_rig": {
-    "kind": "primitive meshes, no skeleton/AnimationPlayer: tween it",
-    "styles": ["hero", "heavy", "bot"],
-    "parts": ["Torso", "Head", "Visor"],
-    "sockets": ["hand_r", "hand_l", "head", "back"]
+  "images": {
+   "sprites/platformer/characters/*.png": {"note": "128px side view", "files": "{beige,green,pink,purple,yellow}_{idle,walk_a,walk_b,jump,hit,duck,front,climb_a,climb_b}"},
+   "sprites/platformer/enemies/*.png": {"note": "64px, *_a/*_b = 2-frame walk", "files": "bee_{a,b} fish_blue_swim_{a,b} fly_{a,b} frog_{idle,jump} ladybug_walk_{a,b} saw_{a,b} slime_normal_flat slime_normal_walk_{a,b} slime_spike_walk_{a,b} snail_walk_{a,b}"},
+   "sprites/platformer/tiles/*.png": {"note": "64px tiles, items, hud_*", "files": "block_{coin,empty,exclamation,planks} bomb bricks_brown bridge_logs bush coin_{gold,silver} door_closed door_closed_top fireball flag_blue_{a,b} flag_red_{a,b} gem_{blue,green,red,yellow} grass heart hud_{coin,heart} hud_heart_empty key_yellow ladder_{middle,top} lava lava_top lock_yellow rock saw sign_exit spikes spring spring_out star switch_red switch_red_pressed terrain_dirt_block terrain_grass_{block,cloud} terrain_grass_block_{center,top} terrain_grass_horizontal_{left,middle,right} terrain_snow_block terrain_stone_block torch_on_{a,b} water water_top"},
+   "sprites/platformer/backgrounds/*.png": {"note": "256px, tile them", "files": "background_clouds background_color_{desert,hills,trees} background_solid_sky"},
+   "sprites/topdown/*.png": {"note": "top-down ~50x43, facing +X (rotation 0)", "files": "{man_blue,woman_green,robot,soldier,zombie,survivor}_{stand,hold,gun,machine,reload}"},
+   "tilesets/*.png": {"note": "packed grids, no spacing, atlas_tile(path, Vector2i(col,row), Vector2i(px,px)). px cols x rows: pixel_platformer_tiles 18 20x9, pixel_platformer_characters 24 9x3, pixel_platformer_backgrounds 24 8x3, tiny_dungeon / tiny_town (top-down) 16 12x11, topdown_tiles 64 27x20", "files": "pixel_platformer_{backgrounds,characters,tiles} tiny_{dungeon,town} topdown_tiles"},
+   "ui/*.png": {"note": "buttons 192x64 / 64px (NinePatchRect or TextureRect), icons 32px", "files": "{blue,green,grey,red,yellow}_button_{rectangle,rectangle_pressed,round,square} arrow_basic_{e,w} check_square_color check_square_color_checkmark divider icon_{checkmark,cross} icon_play_light icon_repeat_light slide_hangle slide_horizontal_{color,grey} star star_outline"},
+   "ui/prompts/*.png": {"note": "64px pad glyphs", "files": "button_{a,b,menu,start,x,y} dpad dpad_down dpad_left dpad_right dpad_up lb lt rb rt stick_{l,r}"},
+   "particles/*.png": {"note": "128px white on alpha: tint via modulate/color", "files": "circle_05 dirt_01 fire_01 flame_01 flare_01 light_01 magic_{01,03} muzzle_01 scorch_01 slash_01 smoke_{01,04} spark_{01,04} star_{01,06} symbol_01 trace_01 twirl_01 window_01"}
   },
-  "palettes": {
-    "couchmix": ["#FF5A2C", "#38BDF8", "#34D399", "#FBBF24", "#12151C", "#F4F6FA"],
-    "synth": ["#F43F5E", "#8B5CF6", "#06B6D4", "#FDE047", "#0F1020", "#E2E8F0"],
-    "forest": ["#22C55E", "#A3E635", "#F97316", "#38BDF8", "#14261C", "#FEFCE8"]
-  },
-  "templates": [
-    {"id": "arena_3d", "name": "3D Arena Brawler", "players": 4, "dimension": "3D", "description": "Lit 3D knockback arena: dashes, primitive-mesh characters, rumble, scoreboard."},
-    {"id": "arcade_2d", "name": "2D Neon Arcade", "players": 2, "dimension": "2D", "description": "2D co-op star collector and hazard dodger: dash, screen shake, saved high score."},
-    {"id": "party_4p", "name": "4P Couch Party", "players": 4, "dimension": "3D", "description": "Crown chase: grab the crown, hold it to score, touch the holder to steal it."}
-  ]
+  "fonts/*.ttf": "blocks future future_narrow high mini pixel rocket",
+  "audio": {"sfx/ui/*.ogg": "back click close confirm drop error open select tick toggle", "sfx/impact/*.ogg": "bell glass metal plate punch punch_heavy soft step step_grass tap wood", "sfx/game/*.ogg": "blip coin crash door draw_blade engine_loop explosion explosion_big fall jump jump_b laser pickup powerup powerup_b rise score shield shoot slash thruster zap", "sfx/voice/*.ogg": "1 2 3 congratulations final_round game_over go hurry_up its_a_tie level_up new_highscore power_up ready round set time_over you_{lose,win}", "music/*.ogg": "action adventure arcade battle fight gameover menu party", "music/jingles/*.ogg": "hit_{00,03} nes_{00,01,03,05,09} pizzi_{00,02,05} sax_{00,04}"}
+ },
+ "sdk": {
+  "autoload": "Couchmix",
+  "script": "sdk/couchmix_sdk.gd",
+  "methods": ["player_color(p: int) -> Color", "connected_player_count(minimum := 1, maximum := 4) -> int", "get_move_vector(p: int, deadzone := 0.22) -> Vector2", "is_action_pressed(p: int, action: String) -> bool", "is_action_just_pressed(p: int, action: String) -> bool", "rumble(p: int, weak := 0.35, strong := 0.55, duration := 0.14)", "shake_camera(cam: Camera2D|Camera3D, strength := 0.25, duration := 0.18)", "make_hud_layer(margin := 48) -> {layer: CanvasLayer, root: MarginContainer}", "make_label(text, font_size := 32, color := WHITE, font: Font = null) -> Label", "save_json(filename: String, data: Variant) -> bool", "load_json(filename: String, default_value := {}) -> Variant", "play_sfx(kind_or_path: String, volume_db := -8.0)", "build_character_rig(body: Color, accent := WHITE, style := 'hero') -> Node3D", "has_toybox() -> bool", "toybox_files(dir: String, ext := '') -> PackedStringArray", "load_model(path: String) -> Node3D", "load_character(name: String, gear := true) -> Node3D", "play_anim(character, anim: String, then := '', blend := 0.15, speed := 1.0) -> bool", "get_anim_player(character) -> AnimationPlayer", "attach_to_socket(character, socket: String, prop: Node3D) -> Node3D", "clear_socket(character, socket: String)", "tint_model(model: Node, color: Color)", "load_texture(path: String) -> Texture2D", "atlas_tile(path: String, cell: Vector2i, tile_size: Vector2i) -> AtlasTexture", "load_sfx(path: String) -> AudioStream", "play_music(path: String, volume_db := -14.0, loop := true) -> AudioStreamPlayer", "stop_music()", "load_font(path: String) -> Font"]
+ },
+ "sfx": ["jump", "hit", "score", "explosion", "click", "win"],
+ "character_rig": {
+  "kind": "build_character_rig(): primitive meshes, no skeleton (fallback); tween it",
+  "styles": ["hero", "heavy", "bot"],
+  "parts": ["Torso", "Head", "Visor"],
+  "sockets": ["hand_r", "hand_l", "head", "back"]
+ },
+ "palettes": {
+  "couchmix": ["#FF5A2C", "#38BDF8", "#34D399", "#FBBF24", "#12151C", "#F4F6FA"],
+  "synth": ["#F43F5E", "#8B5CF6", "#06B6D4", "#FDE047", "#0F1020", "#E2E8F0"],
+  "forest": ["#22C55E", "#A3E635", "#F97316", "#38BDF8", "#14261C", "#FEFCE8"]
+ },
+ "templates": [{"id": "arena_3d", "name": "3D Arena Brawler", "players": 4, "dimension": "3D", "description": "Lit 3D knockback arena: dashes, animated Toybox fighters with weapons, banners, music, rumble, scoreboard."}, {"id": "arcade_2d", "name": "2D Neon Arcade", "players": 2, "dimension": "2D", "description": "2D co-op coin collector and saw dodger: Toybox sprites and sounds, dash, screen shake, saved high score."}, {"id": "party_4p", "name": "4P Couch Party", "players": 4, "dimension": "3D", "description": "Crown chase with player-tinted Toybox characters: grab the crown, hold it to score, touch the holder to steal it."}]
 }

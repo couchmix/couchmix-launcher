@@ -1,12 +1,16 @@
 extends Node
 ## CouchmixSDK (autoload: Couchmix) — Godot 4.7 living-room game helper.
 ## Provides 1-4P controller input, rumble, camera shake, safe-area TV HUD,
-## procedural SFX, /save JSON persistence, primitive-mesh 3D character rigs,
-## and runtime .glb loading for files the game ships itself.
+## SFX, music, /save JSON persistence, primitive-mesh 3D character rigs, and
+## runtime loaders for the Console Toybox's CC0 asset library.
 ##
-## The Console Toybox ships no art or audio assets yet: no CC0 kits, sprites,
-## fonts, .glb files, Skeleton3D or AnimationLibrary. Everything here is built
-## procedurally in code.
+## The Toybox (assets/ under /run/couchmix/toybox, or $COUCHMIX_TOYBOX) holds
+## .glb models, rigged characters sharing one humanoid Skeleton3D and one
+## AnimationLibrary, sprites, tilesets, UI art, fonts, SFX and music. There's
+## no editor import step on the console, so everything is loaded at runtime
+## (GLTFDocument, Image, AudioStream*.load_from_file, FontFile). Every loader
+## returns null (and warns once) when the Toybox isn't mounted or the file is
+## missing: always keep a primitive-mesh / _draw() fallback.
 
 const PLAYER_COLORS := [
 	Color("#FF5A2C"),  # P1 Signal Orange
@@ -16,6 +20,28 @@ const PLAYER_COLORS := [
 ]
 
 const SOCKET_NAMES := ["hand_r", "hand_l", "head", "back"]
+
+const TOYBOX_MOUNT := "/run/couchmix/toybox"
+const ANIM_LIBRARY := "animations/humanoid.glb"
+# Every Toybox character shares one 41-bone KayKit humanoid rig.
+const CHARACTERS := ["knight", "barbarian", "mage", "rogue", "rogue_hooded",
+	"skeleton_minion", "skeleton_warrior", "skeleton_mage", "skeleton_rogue"]
+# Socket -> bone of that rig. The Toybox's props/ were cut from characters
+# holding or wearing them, so they sit right with no offset.
+const SOCKET_BONES := {"hand_r": "handslot.r", "hand_l": "handslot.l", "head": "head", "back": "chest"}
+const LOOPING_ANIMS := ["idle", "idle_combat", "walk", "walk_back", "run", "strafe_left",
+	"strafe_right", "jump_air", "block", "dance", "drive", "sit", "taunt"]
+const ANIM_ALIASES := {"cheer": "dance", "attack": "slash", "roll": "dodge", "death": "die",
+	"jog": "run", "sprint": "run", "fall": "jump_air", "sitting": "sit", "hurt": "hit"}
+# play_sfx kind -> the Toybox sample it plays when the Toybox is mounted.
+const SFX_SAMPLES := {
+	"jump": "sfx/game/jump.ogg",
+	"hit": "sfx/impact/punch.ogg",
+	"score": "sfx/game/score.ogg",
+	"explosion": "sfx/game/explosion.ogg",
+	"win": "music/jingles/nes_00.ogg",
+	"click": "sfx/ui/click.ogg",
+}
 
 # Players 1 and 2 have keyboard keys, so they're sampled even without a pad.
 const KEYBOARD_PLAYERS := 2
@@ -45,6 +71,13 @@ var _sfx_players: Array[AudioStreamPlayer] = []
 var _sfx_cache: Dictionary = {}
 var _sfx_last_ms: Dictionary = {}
 var _sfx_next: int = 0
+var _music: AudioStreamPlayer = null
+
+# Absolute path -> loaded Texture2D / AudioStream / Font, or PackedScene (.glb).
+var _asset_cache: Dictionary = {}
+var _anim_library: AnimationLibrary = null
+var _warned: Dictionary = {}
+var _assets_dir: Variant = null
 
 var _shake_target: Node = null
 var _shake_time: float = 0.0
@@ -61,9 +94,10 @@ func _ready() -> void:
 		var voice := AudioStreamPlayer.new()
 		add_child(voice)
 		_sfx_players.append(voice)
-	# Synthesize every sound once at boot, so play_sfx never does it mid-game.
+	# Synthesize (or load) every sound once at boot, so play_sfx never does it mid-game.
 	for kind in SFX_PARAMS:
 		_sfx_stream(kind)
+		_kind_stream(kind)
 
 
 func _exit_tree() -> void:
@@ -71,6 +105,9 @@ func _exit_tree() -> void:
 	for voice in _sfx_players:
 		voice.stop()
 		voice.stream = null
+	if _music != null:
+		_music.stop()
+		_music.stream = null
 
 
 # The autoload sits before the game's scene in the tree, so these run before
@@ -317,9 +354,11 @@ func make_hud_layer(margin: int = 48) -> Dictionary:
 	return {"layer": canvas, "root": root}
 
 
-func make_label(text: String, font_size: int = 32, color: Color = Color.WHITE) -> Label:
+func make_label(text: String, font_size: int = 32, color: Color = Color.WHITE, font: Font = null) -> Label:
 	var lbl := Label.new()
 	lbl.text = text
+	if font != null:
+		lbl.add_theme_font_override("font", font)
 	lbl.add_theme_font_size_override("font_size", font_size)
 	lbl.add_theme_color_override("font_color", color)
 	lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.7))
@@ -353,20 +392,40 @@ func load_json(filename: String, default_value: Variant = {}) -> Variant:
 	return parsed if parsed != null else default_value
 
 
-## Plays a short synthesized sound. Kinds: jump, hit, score, explosion, click,
-## win (anything else plays click). Sounds overlap on a small voice pool.
+## Plays a short sound on a small voice pool. Kinds: jump, hit, score,
+## explosion, click, win (anything else plays click): a Toybox sample when the
+## Toybox is mounted, a synthesized blip otherwise. A path with a "/" plays
+## that Toybox (or res://) file instead, e.g. play_sfx("sfx/game/coin.ogg").
 func play_sfx(kind: String = "click", volume_db: float = -8.0) -> void:
-	var key := kind if SFX_PARAMS.has(kind) else "click"
+	var stream: AudioStream = null
+	var key := kind
+	if kind.contains("/"):
+		stream = load_sfx(kind)
+		if stream == null:
+			return
+	elif not SFX_PARAMS.has(kind):
+		key = "click"
 	var now_ms := Time.get_ticks_msec()
 	if _sfx_last_ms.has(key) and now_ms - int(_sfx_last_ms[key]) < SFX_REPEAT_MS:
 		return
 	_sfx_last_ms[key] = now_ms
 	if _sfx_players.is_empty():
 		return
+	if stream == null:
+		stream = _kind_stream(key)
 	var voice := _next_sfx_voice()
-	voice.stream = _sfx_stream(key)
+	voice.stream = stream
 	voice.volume_db = volume_db
 	voice.play()
+
+
+func _kind_stream(key: String) -> AudioStream:
+	# The Toybox sample for a built-in kind, else the synthesized one.
+	if SFX_SAMPLES.has(key) and has_toybox():
+		var sample := load_sfx(SFX_SAMPLES[key])
+		if sample != null:
+			return sample
+	return _sfx_stream(key)
 
 
 func _next_sfx_voice() -> AudioStreamPlayer:
@@ -416,7 +475,9 @@ func build_character_rig(body_color: Color, accent_color: Color = Color.WHITE, s
 	## Head (sphere, or a box for "bot") and Visor, plus plain Node3D sockets
 	## (hand_r, hand_l, head, back) to parent props to. Styles: hero, heavy
 	## (wider torso), bot (box head). There is no Skeleton3D, AnimationPlayer
-	## or AnimationLibrary: animate by tweening the rig or its parts.
+	## or AnimationLibrary: animate by tweening the rig or its parts. It needs
+	## no Toybox, so it's the fallback for load_character(), which gives a
+	## rigged, animated character.
 	var root := Node3D.new()
 	root.name = "CharacterRig"
 	var body_mat := StandardMaterial3D.new()
@@ -482,21 +543,351 @@ func build_character_rig(body_color: Color, accent_color: Color = Color.WHITE, s
 
 
 func load_toybox_glb(rel_path: String) -> Node:
-	## Runtime-loads a .glb with Godot 4's GLTFDocument (no editor import step).
-	## A path starting with res:// or / is used as is; anything else is looked up
-	## under the mounted toybox. The toybox ships no .glb files yet, so in
-	## practice this only loads a .glb the game ships under res://. Returns null
-	## when the file is missing or fails to parse: always check the result.
-	var full := rel_path
-	if not rel_path.begins_with("/") and not rel_path.begins_with("res://"):
-		var tb := toybox_root()
-		if tb == "":
-			return null
-		full = tb.path_join(rel_path)
+	## Older name for load_model().
+	return load_model(rel_path)
+
+
+# --- Console Toybox assets ----------------------------------------------------
+
+func _warn_once(key: String, msg: String) -> void:
+	if _warned.has(key):
+		return
+	_warned[key] = true
+	push_warning(msg)
+
+
+## True when the Toybox asset library is mounted.
+func has_toybox() -> bool:
+	return _assets_root() != ""
+
+
+func _assets_root() -> String:
+	# <toybox>/assets, or "" when it isn't there. Mounts don't change while a
+	# game runs, so this is looked up once.
+	if _assets_dir == null:
+		var root := toybox_root()
+		var dir := root.path_join("assets") if root != "" else ""
+		_assets_dir = dir if dir != "" and DirAccess.dir_exists_absolute(dir) else ""
+	return String(_assets_dir)
+
+
+## The absolute path of an asset: "characters/knight.glb" (or
+## "assets/characters/knight.glb") -> <toybox>/assets/characters/knight.glb.
+## res://, user:// and absolute paths (files the game ships) pass through.
+## Returns "" (and warns once) when the Toybox isn't mounted or there's no file.
+func toybox_path(rel: String) -> String:
+	var full := rel
+	if not (rel.begins_with("res://") or rel.begins_with("user://") or rel.begins_with("/")):
+		var assets := _assets_root()
+		if assets == "":
+			_warn_once("no-toybox", "Couchmix: the Toybox isn't mounted, so '%s' (and every Toybox asset) loads as null" % rel)
+			return ""
+		full = assets.path_join(rel.trim_prefix("assets/"))
 	if not FileAccess.file_exists(full):
+		_warn_once(full, "Couchmix: no asset at %s" % full)
+		return ""
+	return full
+
+
+## Asset paths (relative to assets/) in a Toybox folder, e.g.
+## toybox_files("env/platformer", "glb"). Empty without the Toybox.
+func toybox_files(dir: String, ext: String = "") -> PackedStringArray:
+	var out := PackedStringArray()
+	var assets := _assets_root()
+	var rel := dir.trim_prefix("assets/").trim_suffix("/")
+	if assets == "" or not DirAccess.dir_exists_absolute(assets.path_join(rel)):
+		return out
+	for f in DirAccess.get_files_at(assets.path_join(rel)):
+		if ext == "" or f.get_extension() == ext.trim_prefix("."):
+			out.append(rel.path_join(f))
+	return out
+
+
+## A new instance of a .glb model (a Node3D), e.g.
+## load_model("env/platformer/coin_gold.glb"). Parsed once with GLTFDocument
+## and cached, so spawning many copies is cheap. Null if missing or broken.
+func load_model(rel: String) -> Node3D:
+	var path := toybox_path(rel)
+	if path == "":
 		return null
-	var doc := GLTFDocument.new()
-	var state := GLTFState.new()
-	if doc.append_from_file(full, state) != OK:
+	var packed: PackedScene = _asset_cache.get(path) as PackedScene
+	if packed == null:
+		var doc := GLTFDocument.new()
+		var state := GLTFState.new()
+		state.handle_binary_image_mode = GLTFState.HANDLE_BINARY_IMAGE_MODE_EMBED_AS_UNCOMPRESSED
+		if doc.append_from_file(path, state) != OK:
+			_warn_once(path, "Couchmix: couldn't parse the model %s" % path)
+			return null
+		var scene := doc.generate_scene(state)
+		if scene == null:
+			_warn_once(path, "Couchmix: the model %s has no scene" % path)
+			return null
+		for n in scene.find_children("*", "", true, false):
+			n.owner = scene
+		packed = PackedScene.new()
+		var err := packed.pack(scene)
+		scene.free()
+		if err != OK:
+			_warn_once(path, "Couchmix: couldn't instance the model %s" % path)
+			return null
+		_asset_cache[path] = packed
+	var inst := packed.instantiate()
+	if not (inst is Node3D):
+		inst.free()
 		return null
-	return doc.generate_scene(state)
+	return inst as Node3D
+
+
+func _humanoid_animations() -> AnimationLibrary:
+	if _anim_library != null:
+		return _anim_library
+	var src := load_model(ANIM_LIBRARY)
+	if src == null:
+		return null
+	var ap := src.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if ap != null and ap.has_animation_library(&""):
+		_anim_library = ap.get_animation_library(&"")
+		for clip in _anim_library.get_animation_list():
+			var anim := _anim_library.get_animation(clip)
+			anim.loop_mode = Animation.LOOP_LINEAR if LOOPING_ANIMS.has(String(clip)) else Animation.LOOP_NONE
+	src.free()
+	# Only the clips are needed from here on, not the rig they came with.
+	_asset_cache.erase(toybox_path(ANIM_LIBRARY))
+	return _anim_library
+
+
+## A rigged Toybox character (see CHARACTERS) with a Skeleton3D and an
+## "AnimationPlayer" holding every shared clip, playing "idle". gear=false
+## takes off its own hat/helmet and cape. Null without the Toybox.
+func load_character(name: String, gear: bool = true) -> Node3D:
+	var key := name.to_lower()
+	if not CHARACTERS.has(key):
+		_warn_once("character:" + key, "Couchmix: no Toybox character '%s' (have %s)" % [name, ", ".join(CHARACTERS)])
+		return null
+	var ch := load_model("characters/%s.glb" % key)
+	if ch == null:
+		return null
+	ch.name = key
+	if not gear:
+		for att in ch.find_children("*", "BoneAttachment3D", true, false):
+			att.free()
+	var lib := _humanoid_animations()
+	if lib != null:
+		var ap := AnimationPlayer.new()
+		ap.name = "AnimationPlayer"
+		ch.add_child(ap)
+		ap.add_animation_library(&"", lib)
+		ap.autoplay = "idle"
+	return ch
+
+
+## The AnimationPlayer of a load_character() character (or of any model), or null.
+func get_anim_player(character: Node) -> AnimationPlayer:
+	if character == null:
+		return null
+	var ap := character.get_node_or_null("AnimationPlayer") as AnimationPlayer
+	if ap == null:
+		ap = character.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	return ap
+
+
+## Plays a shared clip: idle, walk, run, jump, slash, punch, kick, dodge,
+## block, hit, die, dance, drive, ... (manifest "animations"), cross-fading
+## `blend` s. A looping clip asked for again keeps playing; a one-shot restarts,
+## and `then` (e.g. "idle") is queued after it. False if there's no such clip.
+func play_anim(character: Node, anim: String, then: String = "", blend: float = 0.15, speed: float = 1.0) -> bool:
+	var ap := get_anim_player(character)
+	if ap == null:
+		return false
+	var clip: String = ANIM_ALIASES.get(anim, anim)
+	if not ap.has_animation(clip):
+		_warn_once("anim:" + clip, "Couchmix: no animation '%s'" % anim)
+		return false
+	if ap.current_animation == clip and ap.is_playing() and LOOPING_ANIMS.has(clip):
+		ap.speed_scale = speed
+		return true
+	ap.speed_scale = speed
+	ap.play(clip, blend)
+	if then != "":
+		var next: String = ANIM_ALIASES.get(then, then)
+		if ap.has_animation(next):
+			ap.queue(next)
+	return true
+
+
+## The socket node (hand_r, hand_l, head or back) of a load_character()
+## character (a BoneAttachment3D on the shared rig) or of a
+## build_character_rig() rig (its Node3D socket). Null if there's none.
+func get_socket(character: Node, socket: String) -> Node3D:
+	if character == null:
+		return null
+	if not SOCKET_BONES.has(socket):
+		_warn_once("socket:" + socket, "Couchmix: no socket '%s' (use %s)" % [socket, ", ".join(SOCKET_NAMES)])
+		return null
+	var skels := character.find_children("*", "Skeleton3D", true, false)
+	if skels.is_empty():
+		return character.get_node_or_null(socket) as Node3D
+	var skel := skels[0] as Skeleton3D
+	var att := skel.get_node_or_null("Socket_" + socket) as BoneAttachment3D
+	if att == null:
+		var bone: String = SOCKET_BONES[socket]
+		if skel.find_bone(bone) < 0:
+			_warn_once("bone:" + bone, "Couchmix: the skeleton has no bone '%s'" % bone)
+			return null
+		att = BoneAttachment3D.new()
+		att.name = "Socket_" + socket
+		att.bone_name = bone
+		skel.add_child(att)
+	return att
+
+
+## Parents `prop` (e.g. load_model("props/weapons/sword.glb")) to a socket and
+## returns the socket, or null. Toybox props need no offset; nudge others with
+## prop.position / rotation after attaching.
+func attach_to_socket(character: Node, socket: String, prop: Node3D) -> Node3D:
+	if prop == null:
+		return null
+	var sock := get_socket(character, socket)
+	if sock == null:
+		return null
+	if prop.get_parent() != null:
+		prop.reparent(sock, false)
+	else:
+		sock.add_child(prop)
+	return sock
+
+
+## Frees whatever is attached to a socket.
+func clear_socket(character: Node, socket: String) -> void:
+	var sock := get_socket(character, socket)
+	if sock != null:
+		for c in sock.get_children():
+			c.queue_free()
+
+
+## Multiplies every surface of a model by `color` (per-player tints on
+## textured Toybox models). Copies the materials, so other instances keep theirs.
+func tint_model(model: Node, color: Color) -> void:
+	if model == null:
+		return
+	for node in model.find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		var surfaces := mi.mesh.get_surface_count()
+		for i in range(surfaces):
+			var base := mi.get_active_material(i) as BaseMaterial3D
+			var mat: BaseMaterial3D = base.duplicate() as BaseMaterial3D if base != null else StandardMaterial3D.new()
+			mat.albedo_color = color
+			# Most Toybox meshes have one surface: material_override is the
+			# cheap path (and surface overrides on animated meshes make the
+			# headless renderer log errors).
+			if surfaces == 1:
+				mi.material_override = mat
+			else:
+				mi.set_surface_override_material(i, mat)
+
+
+## A Texture2D from a .png, e.g. load_texture("sprites/platformer/tiles/coin_gold.png"),
+## cached; null if missing. Pixel art: set texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST.
+func load_texture(rel: String) -> Texture2D:
+	var path := toybox_path(rel)
+	if path == "":
+		return null
+	if _asset_cache.has(path):
+		return _asset_cache[path] as Texture2D
+	var img := Image.load_from_file(path)
+	if img == null or img.is_empty():
+		_warn_once(path, "Couchmix: couldn't load the image %s" % path)
+		return null
+	var tex := ImageTexture.create_from_image(img)
+	_asset_cache[path] = tex
+	return tex
+
+
+## One cell of a sprite sheet / tileset as an AtlasTexture, e.g.
+## atlas_tile("tilesets/tiny_dungeon.png", Vector2i(0, 7), Vector2i(16, 16)). Null if missing.
+func atlas_tile(rel: String, cell: Vector2i, tile_size: Vector2i) -> AtlasTexture:
+	var tex := load_texture(rel)
+	if tex == null:
+		return null
+	var at := AtlasTexture.new()
+	at.atlas = tex
+	at.region = Rect2(Vector2(cell * tile_size), Vector2(tile_size))
+	return at
+
+
+func _load_audio(rel: String) -> AudioStream:
+	var path := toybox_path(rel)
+	if path == "":
+		return null
+	if _asset_cache.has(path):
+		return _asset_cache[path] as AudioStream
+	var stream: AudioStream = null
+	match path.get_extension().to_lower():
+		"ogg":
+			stream = AudioStreamOggVorbis.load_from_file(path)
+		"wav":
+			stream = AudioStreamWAV.load_from_file(path)
+		"mp3":
+			stream = AudioStreamMP3.load_from_file(path)
+	if stream == null:
+		_warn_once(path, "Couchmix: couldn't load the sound %s" % path)
+		return null
+	_asset_cache[path] = stream
+	return stream
+
+
+## An AudioStream from a .ogg/.wav/.mp3, e.g. load_sfx("sfx/game/coin.ogg"),
+## cached; null if missing. play_sfx() takes the same path.
+func load_sfx(rel: String) -> AudioStream:
+	return _load_audio(rel)
+
+
+## A music AudioStream, e.g. load_music("music/party.ogg"); null if missing.
+func load_music(rel: String) -> AudioStream:
+	return _load_audio(rel)
+
+
+## Plays (looping) music on the SDK's music player, replacing what was
+## playing; asking for the track already playing does nothing. Returns the
+## AudioStreamPlayer, or null when the track is missing.
+func play_music(rel: String, volume_db: float = -14.0, loop: bool = true) -> AudioStreamPlayer:
+	var stream := load_music(rel)
+	if stream == null:
+		return null
+	if _music == null:
+		_music = AudioStreamPlayer.new()
+		_music.name = "Music"
+		add_child(_music)
+	if stream is AudioStreamOggVorbis:
+		(stream as AudioStreamOggVorbis).loop = loop
+	elif stream is AudioStreamMP3:
+		(stream as AudioStreamMP3).loop = loop
+	_music.volume_db = volume_db
+	if _music.stream == stream and _music.playing:
+		return _music
+	_music.stream = stream
+	_music.play()
+	return _music
+
+
+func stop_music() -> void:
+	if _music != null:
+		_music.stop()
+
+
+## A Font from a .ttf/.otf, e.g. load_font("fonts/future.ttf"), cached; null
+## if missing. Use it with make_label(text, size, color, font).
+func load_font(rel: String) -> Font:
+	var path := toybox_path(rel)
+	if path == "":
+		return null
+	if _asset_cache.has(path):
+		return _asset_cache[path] as Font
+	var font := FontFile.new()
+	if font.load_dynamic_font(path) != OK:
+		_warn_once(path, "Couchmix: couldn't load the font %s" % path)
+		return null
+	_asset_cache[path] = font
+	return font

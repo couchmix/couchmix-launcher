@@ -12,14 +12,29 @@ Follow these rules strictly so every generated or remixed game boots cleanly on 
    - Add a node to the tree before `look_at()` or reading global transforms: `add_child(cam)` then `cam.look_at_from_position(pos, target, Vector3.UP)`.
 3. **CouchmixSDK autoload (`Couchmix`):**
    - Always drive players via `Couchmix.get_move_vector(p)` and `Couchmix.is_action_pressed(p, "a"|"b"|"x"|"y"|"start")`. `Couchmix.is_action_just_pressed(p, ...)` is true only in the frame the button went down, however many times you check it.
-   - Use `Couchmix.rumble(p)`, `Couchmix.play_sfx("jump"|"hit"|"score"|"explosion"|"click"|"win")`, `Couchmix.shake_camera(cam)`, `Couchmix.save_json(...)`, and `Couchmix.build_character_rig(...)`.
+   - Use `Couchmix.rumble(p)`, `Couchmix.play_sfx("jump"|"hit"|"score"|"explosion"|"click"|"win")`, `Couchmix.shake_camera(cam)` and `Couchmix.save_json(...)`.
    - Keep HUD elements inside `Couchmix.make_hud_layer(48)` (TV safe area, readable `>= 28px` text).
-4. **No asset files yet:** the toybox ships no 3D kits, `.glb`, sprites, fonts, audio files, `Skeleton3D` or `AnimationLibrary`. Make everything in code: primitive meshes (`BoxMesh`, `CapsuleMesh`, ...), `_draw()`, `CPUParticles2D/3D`, and `play_sfx`.
-   - `build_character_rig()` returns primitive meshes (`Torso`, `Head`, `Visor`) plus `Node3D` sockets. It has no `AnimationPlayer`: animate the rig or its parts with `create_tween()`.
-   - `Couchmix.load_toybox_glb()` only finds a `.glb` the game ships under `res://`. It returns null otherwise: check before using it.
+4. **Toybox assets (CC0, read-only, listed in the manifest):** load them only through the SDK, by path relative to `assets/`; never `load()`/`preload()` them or put them in a `.tscn` (no import step). Loaders return null without the Toybox, so keep a fallback (`build_character_rig()`, primitives, `_draw()`):
+   ```gdscript
+   var hero := Couchmix.load_character("knight")  # rig + every shared clip, plays "idle"
+   if hero:
+       hero.scale = Vector3.ONE * 0.7
+       Couchmix.attach_to_socket(hero, "hand_r", Couchmix.load_model("props/weapons/sword.glb"))
+       Couchmix.play_anim(hero, "slash", "idle")  # one-shot, then idle
+   else:
+       hero = Couchmix.build_character_rig(Couchmix.player_color(0))
+   add_child(hero)
+   var coin := Sprite2D.new()
+   coin.texture = Couchmix.load_texture("sprites/platformer/tiles/coin_gold.png")
+   Couchmix.play_sfx("sfx/game/coin.ogg")
+   Couchmix.play_music("music/party.ogg")
+   ```
+   - All characters share one rig, so every clip works on each; `play_anim()` keeps looping clips going. Sockets `hand_r`, `hand_l`, `head`, `back`: Toybox props fit with no offset.
+   - `load_model()` caches files, so many copies are cheap; recolor with `Couchmix.tint_model(node, color)`. Fonts: `make_label(text, size, color, Couchmix.load_font("fonts/future.ttf"))`.
+   - Pixel art (`tilesets/`, `atlas_tile()`): `texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST`.
 5. **Performance & Renderer:**
-   - Target `gl_compatibility` or `mobile` renderer (never `forward_plus` on 2 GB ROCK 5C).
-   - Keep draw calls low; prefer `MultiMeshInstance3D` / simple materials / directional + 1-2 lights.
+   - The console picks the renderer at launch: `mobile` (Vulkan) on ROCK 5C, `compatibility` (GLES 3) on Raspberry Pi 5 and unknown boards, so write code that runs on both. A cart may ask in manifest.json with `"renderer": "compatibility"` (lighter, good for 2D) or `"mobile"`; `forward_plus` is only granted on 4 GB+ Vulkan boards.
+   - Keep draw calls low; prefer `MultiMeshInstance3D` / simple materials / directional + 1-2 lights. At most ~4 animated characters and a few dozen props.
 6. **Offline & Sandboxed:**
    - Never open network sockets or read files outside `res://`, `user://`, or `COUCHMIX_TOYBOX`.
    - Every game runs inside a bubblewrap jail; save only via `Couchmix.save_json()` (`user://` -> `/save`).

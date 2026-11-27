@@ -1,8 +1,11 @@
 extends Node3D
 ## Code-first 4P Couch Crown-Chase Party Game using CouchmixSDK.
+## Players are one Toybox character tinted in each player's color, animated
+## from the shared clips; without the Toybox they're primitive-mesh rigs.
 
 const ARENA_HALF := 8.5
 const WIN_POINTS := 100.0
+const FLAGS := ["env/platformer/flag.glb", "env/platformer/tree.glb", "env/platformer/flag.glb", "env/platformer/tree.glb"]
 
 var _players: Array = []
 var _crown: MeshInstance3D
@@ -54,6 +57,16 @@ func _ready() -> void:
 	_crown.position = Vector3(0, 0.7, 0)
 	add_child(_crown)
 
+	# Toybox dressing on the corners (skipped without the Toybox).
+	for k in range(FLAGS.size()):
+		var prop := Couchmix.load_model(FLAGS[k])
+		if prop == null:
+			break
+		var corner := Vector3(1 if k % 2 == 0 else -1, 0, 1 if k < 2 else -1)
+		prop.position = corner * (ARENA_HALF - 0.6)
+		prop.scale = Vector3.ONE * 1.6
+		add_child(prop)
+
 	var hud := Couchmix.make_hud_layer(48)
 	add_child(hud["layer"])
 	_hud_label = Couchmix.make_label("", 32, Color("#F8FAFC"))
@@ -62,11 +75,20 @@ func _ready() -> void:
 	var count := Couchmix.connected_player_count(2, 4)
 	for i in range(count):
 		var a := TAU * float(i) / float(count)
-		var rig := Couchmix.build_character_rig(Couchmix.player_color(i), Color("#F8FAFC"), "hero")
+		var rig := Node3D.new()  # faces -Z, like the primitive rig
+		var hero := Couchmix.load_character("skeleton_minion")
+		if hero:
+			hero.scale = Vector3.ONE * 0.7
+			hero.rotation.y = PI  # Toybox characters face +Z.
+			Couchmix.tint_model(hero, Couchmix.player_color(i).lightened(0.3))
+			rig.add_child(hero)
+		else:
+			rig.add_child(Couchmix.build_character_rig(Couchmix.player_color(i), Color("#F8FAFC"), "hero"))
 		rig.position = Vector3(cos(a) * 5.0, 0.0, sin(a) * 5.0)
 		add_child(rig)
-		_players.append({"idx": i, "node": rig, "points": 0.0, "bot": i >= max(1, Input.get_connected_joypads().size())})
+		_players.append({"idx": i, "node": rig, "hero": hero, "points": 0.0, "bot": i >= max(1, Input.get_connected_joypads().size())})
 	_update_hud()
+	Couchmix.play_music("music/party.ogg")
 
 
 func _physics_process(delta: float) -> void:
@@ -81,6 +103,8 @@ func _physics_process(delta: float) -> void:
 		node.position.z = clampf(node.position.z + mv.y * spd * delta, -ARENA_HALF + 0.7, ARENA_HALF - 0.7)
 		if mv.length() > 0.15:
 			node.rotation.y = atan2(-mv.x, -mv.y)
+		if p["hero"]:
+			Couchmix.play_anim(p["hero"], "run" if mv.length() > 0.15 else "idle")
 
 		if _crown_holder == -1 and node.position.distance_to(_crown.position) < 1.2:
 			_crown_holder = p["idx"]
@@ -103,6 +127,7 @@ func _physics_process(delta: float) -> void:
 					break
 		if holder["points"] >= WIN_POINTS:
 			Couchmix.play_sfx("win")
+			Couchmix.play_sfx("sfx/voice/you_win.ogg")
 			for p in _players:
 				p["points"] = 0.0
 			_crown_holder = -1

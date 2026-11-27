@@ -1,0 +1,3460 @@
+{
+ "about": "Where every file under console/toybox/assets came from. All packs are CC0-1.0 (public domain dedication, https://creativecommons.org/publicdomain/zero/1.0/). archive_sha256 is of the archive or file as downloaded; files[].from is the path inside it; files[].sha256 is of the shipped (possibly converted) file. See LICENSES.md for what was changed.",
+ "packs": {
+  "KayKit-Character-Pack-Adventures-1.0": {
+   "title": "KayKit Character Pack: Adventurers",
+   "author": "Kay Lousberg (www.kaylousberg.com)",
+   "version": "1.0 (2023-03-13)",
+   "page": "https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0",
+   "download": "https://codeload.github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/zip/672074b73ba276876a19e8816ecdc5241817ab47",
+   "commit": "672074b73ba276876a19e8816ecdc5241817ab47",
+   "archive_sha256": "00777a7b9811a7c7f8dd3fda4e56604f6a93b33673d64557153f354d677b47af",
+   "archive_bytes": 6147593,
+   "license": "CC0-1.0",
+   "license_evidence": "LICENSE.txt in the repo: 'License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/'; README: 'CC0 Licensed'",
+   "retrieved": "2026-11-26"
+  },
+  "KayKit-Character-Pack-Skeletons-1.0": {
+   "title": "KayKit Character Pack: Skeletons",
+   "author": "Kay Lousberg (www.kaylousberg.com)",
+   "version": "1.0 (2024-02-02)",
+   "page": "https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0",
+   "download": "https://codeload.github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0/zip/15b62b9bad122f72926c10fb14d622c73819fa54",
+   "commit": "15b62b9bad122f72926c10fb14d622c73819fa54",
+   "archive_sha256": "2e3e1107009fcb1ff4b2bccfe91c7e823264e267f20124438916f21a2d6b8e6f",
+   "archive_bytes": 6661120,
+   "license": "CC0-1.0",
+   "license_evidence": "LICENSE.txt in the repo: 'License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/'; README: 'CC0 Licensed'",
+   "retrieved": "2026-11-26"
+  },
+  "KayKit-Dungeon-Remastered-1.0": {
+   "title": "KayKit Dungeon Remastered",
+   "author": "Kay Lousberg (www.kaylousberg.com)",
+   "version": "1.0 (2023-03-13)",
+   "page": "https://github.com/KayKit-Game-Assets/KayKit-Dungeon-Remastered-1.0",
+   "download": "https://codeload.github.com/KayKit-Game-Assets/KayKit-Dungeon-Remastered-1.0/zip/b0ca9bd96a8072ab36a3a5464f00ed1e06a16d07",
+   "commit": "b0ca9bd96a8072ab36a3a5464f00ed1e06a16d07",
+   "archive_sha256": "e96a65ce4040b6b630f04470a60fd523d621c124cfbad062809cf7b94ccf714b",
+   "archive_bytes": 6357418,
+   "license": "CC0-1.0",
+   "license_evidence": "LICENSE.txt in the repo: 'License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/'; README: 'CC0 Licensed'",
+   "retrieved": "2026-11-26"
+  },
+  "KayKit-Prototype-Bits-1.0": {
+   "title": "KayKit Prototype Bits",
+   "author": "Kay Lousberg (www.kaylousberg.com)",
+   "version": "1.0 (2023-09-14)",
+   "page": "https://github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0",
+   "download": "https://codeload.github.com/KayKit-Game-Assets/KayKit-Prototype-Bits-1.0/zip/bb159596f4f5106b663741d002c8eb45c80c0f41",
+   "commit": "bb159596f4f5106b663741d002c8eb45c80c0f41",
+   "archive_sha256": "17985aed180fe2f658c526e92dc300f2fde72db09494433153c7e808c6137afe",
+   "archive_bytes": 773696,
+   "license": "CC0-1.0",
+   "license_evidence": "LICENSE.txt in the repo: 'License: (Creative Commons Zero, CC0) http://creativecommons.org/publicdomain/zero/1.0/'; README: 'CC0 Licensed'",
+   "retrieved": "2026-11-26"
+  },
+  "blaster-kit": {
+   "title": "Kenney Blaster Kit",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "2.1",
+   "page": "https://kenney.nl/assets/blaster-kit",
+   "download": "https://kenney.nl/download/6173736574732f626c61737465722d6b6974/<signed>",
+   "archive_sha256": "91e3093e95427d59625e7e2ce2d0399b861600160fd0b4ada7714796b67cea8c",
+   "archive_bytes": 1724676,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "car-kit": {
+   "title": "Kenney Car Kit",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "3.1",
+   "page": "https://kenney.nl/assets/car-kit",
+   "download": "https://kenney.nl/download/6173736574732f6361722d6b6974/<signed>",
+   "archive_sha256": "fac7dacac5c7874348cf19729af3ef205f3d366493edaf0a827d93f4fdf3d0c4",
+   "archive_bytes": 4814237,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "digital-audio": {
+   "title": "Kenney Digital Audio",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/digital-audio",
+   "download": "https://kenney.nl/download/6173736574732f6469676974616c2d617564696f/<signed>",
+   "archive_sha256": "24e6ce28b76a6d8c89cff4d331e0965ff5c3de8a73c612028e9d363cc64e4f06",
+   "archive_bytes": 990367,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "impact-sounds": {
+   "title": "Kenney Impact Sounds",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/impact-sounds",
+   "download": "https://kenney.nl/download/6173736574732f696d706163742d736f756e6473/<signed>",
+   "archive_sha256": "029d734af1582474edf3a694d1b0cebc97c1c152f2f39fa34d4c2bafc5de77f8",
+   "archive_bytes": 800850,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "input-prompts": {
+   "title": "Kenney Input Prompts",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.5",
+   "page": "https://kenney.nl/assets/input-prompts",
+   "download": "https://kenney.nl/download/6173736574732f696e7075742d70726f6d707473/<signed>",
+   "archive_sha256": "ac2fcf599080b0f3ba2d174c9474db6df1a0e96ff0662580e2da79a122ab78a1",
+   "archive_bytes": 5070075,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "interface-sounds": {
+   "title": "Kenney Interface Sounds",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/interface-sounds",
+   "download": "https://kenney.nl/download/6173736574732f696e746572666163652d736f756e6473/<signed>",
+   "archive_sha256": "f2193d072726d6758a5f7871b2dcc54dcce0d5c35c6f0a62f92549b327c81232",
+   "archive_bytes": 834536,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "kenney-fonts": {
+   "title": "Kenney Fonts",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/kenney-fonts",
+   "download": "https://kenney.nl/download/6173736574732f6b656e6e65792d666f6e7473/<signed>",
+   "archive_sha256": "4e69a86eef3cd47e9d8207413868cd08bcddeb2dae4047dbd10362e2a7a16bac",
+   "archive_bytes": 57786,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "mini-arena": {
+   "title": "Kenney Mini Arena",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.1",
+   "page": "https://kenney.nl/assets/mini-arena",
+   "download": "https://kenney.nl/download/6173736574732f6d696e692d6172656e61/<signed>",
+   "archive_sha256": "514760c2bc2457027451534a0b06a23f98beece166fb11ed2321226276b83c2c",
+   "archive_bytes": 731420,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "music-jingles": {
+   "title": "Kenney Music Jingles",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/music-jingles",
+   "download": "https://kenney.nl/download/6173736574732f6d757369632d6a696e676c6573/<signed>",
+   "archive_sha256": "b729ba57959bd58793d2c5cafa348aaf2655d354f3da35ec4729e03ec77197b8",
+   "archive_bytes": 1239525,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "nature-kit": {
+   "title": "Kenney Nature Kit",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/nature-kit",
+   "download": "https://kenney.nl/download/6173736574732f6e61747572652d6b6974/<signed>",
+   "archive_sha256": "fa7974a0d342bfe63c38664ba9f8ec1a4aab8ea25f099bdc56870e33588c4d9d",
+   "archive_bytes": 10537521,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "new-platformer-pack": {
+   "title": "Kenney New Platformer Pack",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.1",
+   "page": "https://kenney.nl/assets/new-platformer-pack",
+   "download": "https://kenney.nl/download/6173736574732f6e65772d706c6174666f726d65722d7061636b/<signed>",
+   "archive_sha256": "553b907f3f0e505ab65f56f245ccaff3123c8fe3f3a0dfce9373b996bfc18cc2",
+   "archive_bytes": 3276507,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "oga-action": {
+   "title": "12 Music Loops: 316_chiptune_heroes_bgm_dangerous_encounter_a_faster.ogg",
+   "author": "SubspaceAudio (Juhani Junkala) (OpenGameArt.org)",
+   "version": "as published on OpenGameArt",
+   "page": "https://opengameart.org/content/12-music-loops",
+   "download": "https://opengameart.org/sites/default/files/316_chiptune_heroes_bgm_dangerous_encounter_a_faster.ogg",
+   "archive_sha256": "fc10fa7b1da13c6615a860407c36237f7214916d400594e1c5d022e29388bdef",
+   "archive_bytes": 801136,
+   "license": "CC0-1.0",
+   "license_evidence": "the OpenGameArt page's License(s) field is CC0 only",
+   "retrieved": "2026-11-26"
+  },
+  "oga-adventure": {
+   "title": "4 Chiptunes (Adventure): Juhani Junkala [Chiptune Adventures] 4. Stage Select.ogg",
+   "author": "SubspaceAudio (Juhani Junkala) (OpenGameArt.org)",
+   "version": "as published on OpenGameArt",
+   "page": "https://opengameart.org/content/4-chiptunes-adventure",
+   "download": "https://opengameart.org/sites/default/files/Juhani%20Junkala%20%5BChiptune%20Adventures%5D%204.%20Stage%20Select.ogg",
+   "archive_sha256": "8d5c0456107049b0d846b72eba722bea5f897e3b2c96a68512edb8f898170e7c",
+   "archive_bytes": 938870,
+   "license": "CC0-1.0",
+   "license_evidence": "the OpenGameArt page's License(s) field is CC0 only",
+   "retrieved": "2026-11-26"
+  },
+  "oga-arcade": {
+   "title": "Summer Park - 8bit tune (loop): 8bit attempt.ogg",
+   "author": "Scribe (OpenGameArt.org)",
+   "version": "as published on OpenGameArt",
+   "page": "https://opengameart.org/content/summer-park-8bit-tune-loop",
+   "download": "https://opengameart.org/sites/default/files/8bit%20attempt.ogg",
+   "archive_sha256": "51ca78e86126286cf55311fe6382fc19db71a846ed6b1206b50c5e463c5d83cf",
+   "archive_bytes": 850511,
+   "license": "CC0-1.0",
+   "license_evidence": "the OpenGameArt page's License(s) field is CC0 only",
+   "retrieved": "2026-11-26"
+  },
+  "oga-battle": {
+   "title": "8-Bit Battle Loop: 8BitBattleLoop.ogg",
+   "author": "Wolfgang_ (OpenGameArt.org)",
+   "version": "as published on OpenGameArt",
+   "page": "https://opengameart.org/content/8-bit-battle-loop",
+   "download": "https://opengameart.org/sites/default/files/8BitBattleLoop.ogg",
+   "archive_sha256": "3ffedb0875b311605321ce00def96d8416c4668e9331ea4ee4abb6430d74ab8b",
+   "archive_bytes": 880906,
+   "license": "CC0-1.0",
+   "license_evidence": "the OpenGameArt page's License(s) field is CC0 only",
+   "retrieved": "2026-11-26"
+  },
+  "oga-fight": {
+   "title": "Fast fight / battle music (looped): fight_looped.ogg",
+   "author": "XCVG (OpenGameArt.org)",
+   "version": "as published on OpenGameArt",
+   "page": "https://opengameart.org/content/fast-fight-battle-music-looped",
+   "download": "https://opengameart.org/sites/default/files/fight_looped.ogg",
+   "archive_sha256": "21f9052750000f52c17738b50f3a1a414ddf8e2cd0a28ff0b405ba2872c577d7",
+   "archive_bytes": 217082,
+   "license": "CC0-1.0",
+   "license_evidence": "the OpenGameArt page's License(s) field is CC0 only",
+   "retrieved": "2026-11-26"
+  },
+  "oga-gameover": {
+   "title": "Party and Gameover loop: sad_theme_0.ogg",
+   "author": "gilzoide (OpenGameArt.org)",
+   "version": "as published on OpenGameArt",
+   "page": "https://opengameart.org/content/party-and-gameover-loop",
+   "download": "https://opengameart.org/sites/default/files/sad_theme_0.ogg",
+   "archive_sha256": "981a05f5859e038e1c4e13e792ab259afff9031ab3de40a8d063bd92412965a5",
+   "archive_bytes": 753388,
+   "license": "CC0-1.0",
+   "license_evidence": "the OpenGameArt page's License(s) field is CC0 only",
+   "retrieved": "2026-11-26"
+  },
+  "oga-menu": {
+   "title": "12 Music Loops: 384_misc_extras_bgm_menu_title_6_sporty.ogg",
+   "author": "SubspaceAudio (Juhani Junkala) (OpenGameArt.org)",
+   "version": "as published on OpenGameArt",
+   "page": "https://opengameart.org/content/12-music-loops",
+   "download": "https://opengameart.org/sites/default/files/384_misc_extras_bgm_menu_title_6_sporty.ogg",
+   "archive_sha256": "44ea128d2c052cd365c8d6a7dc24a87a74f43a9434c8042d423ceafb8f1796af",
+   "archive_bytes": 895085,
+   "license": "CC0-1.0",
+   "license_evidence": "the OpenGameArt page's License(s) field is CC0 only",
+   "retrieved": "2026-11-26"
+  },
+  "oga-party": {
+   "title": "Party and Gameover loop: happy_theme_0.ogg",
+   "author": "gilzoide (OpenGameArt.org)",
+   "version": "as published on OpenGameArt",
+   "page": "https://opengameart.org/content/party-and-gameover-loop",
+   "download": "https://opengameart.org/sites/default/files/happy_theme_0.ogg",
+   "archive_sha256": "499bb210f1bf472ba74c8b8fcf57c9465075fd716309eb8e1edabd4637bf9260",
+   "archive_bytes": 972104,
+   "license": "CC0-1.0",
+   "license_evidence": "the OpenGameArt page's License(s) field is CC0 only",
+   "retrieved": "2026-11-26"
+  },
+  "particle-pack": {
+   "title": "Kenney Particle Pack",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/particle-pack",
+   "download": "https://kenney.nl/download/6173736574732f7061727469636c652d7061636b/<signed>",
+   "archive_sha256": "b631d4b07f7002549fdcf155f01141ad482f79f3440e4e301eed49ce5f1d8958",
+   "archive_bytes": 15001764,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "pixel-platformer": {
+   "title": "Kenney Pixel Platformer",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.2",
+   "page": "https://kenney.nl/assets/pixel-platformer",
+   "download": "https://kenney.nl/download/6173736574732f706978656c2d706c6174666f726d6572/<signed>",
+   "archive_sha256": "d01a196dbe3cc964e00d83ba3b987df62f332dc9260c9f941b4fbcc9047130f4",
+   "archive_bytes": 260312,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "platformer-kit": {
+   "title": "Kenney Platformer Kit",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "4.1",
+   "page": "https://kenney.nl/assets/platformer-kit",
+   "download": "https://kenney.nl/download/6173736574732f706c6174666f726d65722d6b6974/<signed>",
+   "archive_sha256": "899605d237367688c6b42e41fff2206c0fb8d626163158294556353f7baa7c1b",
+   "archive_bytes": 4640135,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "rpg-audio": {
+   "title": "Kenney RPG Audio",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/rpg-audio",
+   "download": "https://kenney.nl/download/6173736574732f7270672d617564696f/<signed>",
+   "archive_sha256": "6dbeaf8544da958d8f2adcb4a4a4b76c1ade34a05f8ab9edccd327da7375f38b",
+   "archive_bytes": 964837,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "sci-fi-sounds": {
+   "title": "Kenney Sci-fi Sounds",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/sci-fi-sounds",
+   "download": "https://kenney.nl/download/6173736574732f7363692d66692d736f756e6473/<signed>",
+   "archive_sha256": "119340f351a5098ad814f78719438c0da355a9ce8a4c8a3af6a8d48aa3d49e04",
+   "archive_bytes": 5875104,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "space-kit": {
+   "title": "Kenney Space Kit",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/space-kit",
+   "download": "https://kenney.nl/download/6173736574732f73706163652d6b6974/<signed>",
+   "archive_sha256": "d5d7cdf2635ed5a43a9187deaf409b6f47484e402321128341d3c3698e9ef4d9",
+   "archive_bytes": 6677531,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "tiny-dungeon": {
+   "title": "Kenney Tiny Dungeon",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/tiny-dungeon",
+   "download": "https://kenney.nl/download/6173736574732f74696e792d64756e67656f6e/<signed>",
+   "archive_sha256": "c109438ab06f65fd80f9b2686a4cf9c7c11dc64444b47333ec71d602f8bb5fc7",
+   "archive_bytes": 98530,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "tiny-town": {
+   "title": "Kenney Tiny Town",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.1",
+   "page": "https://kenney.nl/assets/tiny-town",
+   "download": "https://kenney.nl/download/6173736574732f74696e792d746f776e/<signed>",
+   "archive_sha256": "9768692dccff1d706408a5aedd6ca4f6cd1409506cbc84cb2f862919764be977",
+   "archive_bytes": 182243,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "top-down-shooter": {
+   "title": "Kenney Top-down Shooter",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/top-down-shooter",
+   "download": "https://kenney.nl/download/6173736574732f746f702d646f776e2d73686f6f746572/<signed>",
+   "archive_sha256": "433a2aa4fd6b617cd143528bf12622811ebe9c56fe1975bb664461b58cd2f2f5",
+   "archive_bytes": 2626248,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "tower-defense-kit": {
+   "title": "Kenney Tower Defense Kit",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "2.1",
+   "page": "https://kenney.nl/assets/tower-defense-kit",
+   "download": "https://kenney.nl/download/6173736574732f746f7765722d646566656e73652d6b6974/<signed>",
+   "archive_sha256": "d4c887680b709218315e4e1c17ae18c160635dcdfc4199763eeba97c02c77f00",
+   "archive_bytes": 5404433,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "ui-pack": {
+   "title": "Kenney UI Pack",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "2.0",
+   "page": "https://kenney.nl/assets/ui-pack",
+   "download": "https://kenney.nl/download/6173736574732f75692d7061636b/<signed>",
+   "archive_sha256": "a8a14a234911eb648c062622915c93e79e94e97cb7f9f375a70f6617f1174318",
+   "archive_bytes": 1229750,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License: (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  },
+  "voiceover-pack": {
+   "title": "Kenney Voiceover Pack",
+   "author": "Kenney (www.kenney.nl)",
+   "version": "1.0",
+   "page": "https://kenney.nl/assets/voiceover-pack",
+   "download": "https://kenney.nl/download/6173736574732f766f6963656f7665722d7061636b/<signed>",
+   "archive_sha256": "a5194df2f05f7ec439a8d4c1a7c20ba12ffe700d363a0733ae6fa826846af458",
+   "archive_bytes": 1851632,
+   "license": "CC0-1.0",
+   "license_evidence": "kenney.nl page lists 'License: Creative Commons CC0'; the archive's License.txt says 'License (Creative Commons Zero, CC0)'",
+   "retrieved": "2026-11-26"
+  }
+ },
+ "files": {
+  "animations/humanoid.glb": {
+   "also": {
+    "from": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Minion.glb",
+    "pack": "KayKit-Character-Pack-Skeletons-1.0"
+   },
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "92d4f498814ca3bd4644e8eb35bdd8b21852f4d4fa2c2dcfc997ab354d68c449"
+  },
+  "characters/barbarian.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "646216bad6edd233b89a34590625684b80d6c3bcd9004d213a278cb33f694335"
+  },
+  "characters/knight.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "3fb75b0fc7321f3108e07fe8c45a48796afd73cbabeb5911776f4274cff998cf"
+  },
+  "characters/mage.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "5dc7abb7be00349ac021e21567b924c0f7bbcf629450b78c4c0f35199d2f96cd"
+  },
+  "characters/rogue.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Rogue.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "586dbce56eb83cc01df664ea1b3783ad9e8528132fdd5164c0fd610efdc72c3b"
+  },
+  "characters/rogue_hooded.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Rogue_Hooded.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "58a20a810110f718c528654c7d641719db16277a8cc1d73f8803eab6a07e368f"
+  },
+  "characters/skeleton_mage.glb": {
+   "from": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Mage.glb",
+   "pack": "KayKit-Character-Pack-Skeletons-1.0",
+   "sha256": "918b8c0dcda37a45fb862f22ba0a5470dcf4d5a0649725f3fe424f496e6348fc"
+  },
+  "characters/skeleton_minion.glb": {
+   "from": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Minion.glb",
+   "pack": "KayKit-Character-Pack-Skeletons-1.0",
+   "sha256": "777e6df565aa8928bca234fc39453754df0a4afffb4fe9aeddaa10c1a9836ead"
+  },
+  "characters/skeleton_rogue.glb": {
+   "from": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Rogue.glb",
+   "pack": "KayKit-Character-Pack-Skeletons-1.0",
+   "sha256": "5fa2893b04c65a161672bba63b2cd927250ace2b425090eecd1eadaeea7d5327"
+  },
+  "characters/skeleton_warrior.glb": {
+   "from": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Warrior.glb",
+   "pack": "KayKit-Character-Pack-Skeletons-1.0",
+   "sha256": "fdf0b2b53a7d3a4c04c9297b7c72b2f53770d764c1d3c83a8a7c283de301ac98"
+  },
+  "env/arena/banner.glb": {
+   "from": "Models/GLB format/banner.glb",
+   "pack": "mini-arena",
+   "sha256": "0a1c29e358c4e5267129b8f8aa763f3a5160f3d8b72944e3c1cb006090ecf733"
+  },
+  "env/arena/block.glb": {
+   "from": "Models/GLB format/block.glb",
+   "pack": "mini-arena",
+   "sha256": "e5e7a62e94d1c761b14117cc98d2aec21a217b9230857623cac8477f68e1ceff"
+  },
+  "env/arena/border_corner.glb": {
+   "from": "Models/GLB format/border-corner.glb",
+   "pack": "mini-arena",
+   "sha256": "b64aca2f9bfd639162b6e44984a8228bc9841411c2f6ea155be8e3dd1ff972d8"
+  },
+  "env/arena/border_straight.glb": {
+   "from": "Models/GLB format/border-straight.glb",
+   "pack": "mini-arena",
+   "sha256": "3533fbf11ddadd3bf95fb190d6b91d2d0793ac538f480807f770887c447ce801"
+  },
+  "env/arena/bricks.glb": {
+   "from": "Models/GLB format/bricks.glb",
+   "pack": "mini-arena",
+   "sha256": "c10e61dab79cc43ff9804f51868b8d9a84d3612fd8bba0757ce0b33d0564f821"
+  },
+  "env/arena/column.glb": {
+   "from": "Models/GLB format/column.glb",
+   "pack": "mini-arena",
+   "sha256": "03abac546420cb6c933bf7929b4ff065e9890d5b88633885fa738a40d5e2c3d3"
+  },
+  "env/arena/column_damaged.glb": {
+   "from": "Models/GLB format/column-damaged.glb",
+   "pack": "mini-arena",
+   "sha256": "94e21e795e91f4bcf4d158ce8c378b03a11d3d2b1e8b494987ebb6dfd796fc6c"
+  },
+  "env/arena/floor.glb": {
+   "from": "Models/GLB format/floor.glb",
+   "pack": "mini-arena",
+   "sha256": "af899f12cd390d5983875c0bc94ac087e1eb3fd62ec3b4e3fac7e58f8c2c313d"
+  },
+  "env/arena/floor_detail.glb": {
+   "from": "Models/GLB format/floor-detail.glb",
+   "pack": "mini-arena",
+   "sha256": "6ed76ad56e32eb4ec059a15f59aff30214be6697ad94da31569b9017d79db2e2"
+  },
+  "env/arena/stairs.glb": {
+   "from": "Models/GLB format/stairs.glb",
+   "pack": "mini-arena",
+   "sha256": "6be1b667568720755ad55753447bb8f92fdc06208ea82029ea096a3571f43a8b"
+  },
+  "env/arena/stairs_corner.glb": {
+   "from": "Models/GLB format/stairs-corner.glb",
+   "pack": "mini-arena",
+   "sha256": "cf5bf46b34117f92381b85b345e1c52c761b4a57dc37c2d62d5caf96932d3650"
+  },
+  "env/arena/stairs_corner_inner.glb": {
+   "from": "Models/GLB format/stairs-corner-inner.glb",
+   "pack": "mini-arena",
+   "sha256": "8656ea5c5c056ec201ed6c2542d0af6e15464dddb6c1d49e6a4c8c228cc70572"
+  },
+  "env/arena/statue.glb": {
+   "from": "Models/GLB format/statue.glb",
+   "pack": "mini-arena",
+   "sha256": "543e95a1b4b3d0f23c9626c82209b855ff285f3016e2433c41a44eaf1387ca40"
+  },
+  "env/arena/tree.glb": {
+   "from": "Models/GLB format/tree.glb",
+   "pack": "mini-arena",
+   "sha256": "b9f08f581f7415a2c2843978fc33d1431c0994b25099297459fbff6299e6d763"
+  },
+  "env/arena/trophy.glb": {
+   "from": "Models/GLB format/trophy.glb",
+   "pack": "mini-arena",
+   "sha256": "8ffa229d3bdb2df09decc015973d0d0954e333914e6da634f2c9ce6f657345b4"
+  },
+  "env/arena/wall.glb": {
+   "from": "Models/GLB format/wall.glb",
+   "pack": "mini-arena",
+   "sha256": "0f8376552429825bb9f79cc435031ca4a46cc16c913a415e43ca5648a742c794"
+  },
+  "env/arena/wall_corner.glb": {
+   "from": "Models/GLB format/wall-corner.glb",
+   "pack": "mini-arena",
+   "sha256": "d29fc553c926e815561aa9a9ea83ea3fa9be19bb70d9f94fa748d1daf89f5eb8"
+  },
+  "env/arena/wall_gate.glb": {
+   "from": "Models/GLB format/wall-gate.glb",
+   "pack": "mini-arena",
+   "sha256": "b52775ea0194b35a5512943260e984df7ba1596dfbc1830ddccb0620b0c6201f"
+  },
+  "env/arena/weapon_rack.glb": {
+   "from": "Models/GLB format/weapon-rack.glb",
+   "pack": "mini-arena",
+   "sha256": "f31ec0805337e7be482d860b9ff72cb4d5eaaf8703c3d578f84cc2676eddab1c"
+  },
+  "env/arena/weapon_spear.glb": {
+   "from": "Models/GLB format/weapon-spear.glb",
+   "pack": "mini-arena",
+   "sha256": "bdf17deae7faf827e4db1f688d72a6855fcf15135fd11627785a00dc13fb9d4a"
+  },
+  "env/arena/weapon_sword.glb": {
+   "from": "Models/GLB format/weapon-sword.glb",
+   "pack": "mini-arena",
+   "sha256": "02d2527155e545b4c41c69e5682c893dc66020ac301423bc80118c5f2a38ae87"
+  },
+  "env/dungeon/banner_blue.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/banner_blue.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "bde4c6955fbd4952b8002e2854207eaad2f6df46a2596879ee3c5c26c85fbadf"
+  },
+  "env/dungeon/banner_green.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/banner_green.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "12846b66a99ada31852e59cd41139a4a8b69b26262c1758cdea74aebec8c9112"
+  },
+  "env/dungeon/banner_red.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/banner_red.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "7f67c136323e9be90b25a1114b278874d4ad9e3f87ab2dc3774937fa3b0657fc"
+  },
+  "env/dungeon/banner_yellow.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/banner_yellow.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "a9f549398e04d5a058647e1ad2c3df620ac08ff183198892da2358fcd23b2285"
+  },
+  "env/dungeon/barrel_large.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/barrel_large.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "c300166948388e56bd37e54ecdcf12a82403c6145dc8f32cb54cc25fdef949ca"
+  },
+  "env/dungeon/barrel_small.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/barrel_small.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "28bbaae71cd16e62d7f06f117e86717b86d0b148ca4e89013b4ee70521767570"
+  },
+  "env/dungeon/barrier.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/barrier.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "72406e2d219d7e69d3671669704dac4bebe7a43920210f162773afa13bbf298b"
+  },
+  "env/dungeon/box_large.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/box_large.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "795c6775e7fa59a8ec3355d291d6b2cec1a8bd78a13553481f010c31d2b0bc5e"
+  },
+  "env/dungeon/box_small.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/box_small.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "596aae8a73f98a11abd7f1531a7bd9642f64fe3e165847bf4c51eb8d75b3a2cf"
+  },
+  "env/dungeon/chair.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/chair.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "2b059f74ae9f214af0128e0f7ec4d5594cf2678886f3b373aa466707129a0877"
+  },
+  "env/dungeon/chest.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/chest.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "ed3fddf56a1ebb1ab45f26e40d6f895671b908dcc7df88cc0e3e4b0132a37387"
+  },
+  "env/dungeon/chest_gold.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/chest_gold.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "ebb48cff0d0cb24194859c94e1a2b45d87fa034fd8cab661450e954a1d4b2a9c"
+  },
+  "env/dungeon/coin.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/coin.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "cb625e1c392812ad4090cf8d726a23ce47230fc58137740de9a8fa8169de969d"
+  },
+  "env/dungeon/coin_stack_large.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/coin_stack_large.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "cf28164009e14233c85e97ae9bee02e740d6fc48d302bf2a5a1c589b5ffc2bed"
+  },
+  "env/dungeon/column.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/column.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "caac967cfa9b59b9bd3cc30743d8d3128e71d9af50154061c7604c194dacb913"
+  },
+  "env/dungeon/crates_stacked.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/crates_stacked.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "fd60de7a4c8e9fbef247bd17bfeb114b570f13cf7a5dc10a860c02d5d152ab22"
+  },
+  "env/dungeon/floor_tile_big_grate.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/floor_tile_big_grate.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "f712fcf15329b0ef4333618f5c3434791aae308c719bcbea4f179697cf41be93"
+  },
+  "env/dungeon/floor_tile_big_spikes.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/floor_tile_big_spikes.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "7c68f01abb3244fd2726e64133505044d134aec4c64304abfb2690152f91a15f"
+  },
+  "env/dungeon/floor_tile_large.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/floor_tile_large.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "1573785a903acd83fb09892da37582a17e7ba3b0e0bdf0b4bf14f1fd049ca224"
+  },
+  "env/dungeon/floor_tile_small.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/floor_tile_small.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "f7046bbeee42c0164fc1ed8c6565b264e1e8da2523f9d78fec04bafb2a9fa2f2"
+  },
+  "env/dungeon/floor_wood_large.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/floor_wood_large.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "51a08d7b38f8997da474490b4973dda6e30da7d2ef0a4696c8580e807b2b05d5"
+  },
+  "env/dungeon/keg.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/keg.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "f10995e9be480eb06a8bf27de60a4c5140714104069930ed5ce4970c6396fe80"
+  },
+  "env/dungeon/key.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/key.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "4cb8b7952c0b2362b62290aa8c0cd2d147b2bad580793eea97a97b7208189a53"
+  },
+  "env/dungeon/pillar.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/pillar.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "b1c812fd2b222875d9c268e60e9b307fde58d93a02adc62e16eb0378082322b1"
+  },
+  "env/dungeon/rubble_large.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/rubble_large.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "13099dbd824cd7117e571dc682d09d32cba4bc372209fb0dd782c2e3e22a92c0"
+  },
+  "env/dungeon/stairs.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/stairs.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "efa660ac00f18daff8bde5bf00186b1af390664941bf4c8aa0bf86fa1fe6db53"
+  },
+  "env/dungeon/stairs_wide.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/stairs_wide.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "3fa15a9813e3a3e0bb3b37ec81a0d6bf54298c9586b25a943779a192b110029b"
+  },
+  "env/dungeon/sword_shield.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/sword_shield.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "7663a4f99c72c65ad79494ecbce204eba968db4ee778ee88b715eed067381ae2"
+  },
+  "env/dungeon/table_long.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/table_long.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "67d7354dca5eec59072ef8b342569576ff1e102b89ac4c57b8d6e76fcd6cba96"
+  },
+  "env/dungeon/table_medium.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/table_medium.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "c432f5db29287d8cbc1cea91739bda999a1ca581517e1dad031aad01d3dd8f46"
+  },
+  "env/dungeon/torch_lit.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/torch_lit.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "35c648e173aa103799663fa5a850d76dab33ae3d10295ad5224c0459bcf5340f"
+  },
+  "env/dungeon/torch_mounted.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/torch_mounted.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "13b9dc59c6c8906b93b8852977d1af13c30bf707556fec2781e89607053621eb"
+  },
+  "env/dungeon/wall.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/wall.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "1f12fa8f2e16a0f8bd5b02e92bd92acd9273848854ec3aba60a93d26dd9ed3b7"
+  },
+  "env/dungeon/wall_arched.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/wall_arched.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "a855351e35cc44f3cb6a556bf955934eb809f8720e32f4419a34362e27b7f468"
+  },
+  "env/dungeon/wall_broken.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/wall_broken.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "ecf8952fe826b074b767f6fcc1d52008ecb2dfcf29fb6d54c8e15f8e0c15133c"
+  },
+  "env/dungeon/wall_corner.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/wall_corner.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "6f825d0191427a1162b8d7eae89a6642879b476a20a091048cae3dbe5431bbfa"
+  },
+  "env/dungeon/wall_doorway.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/wall_doorway.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "bb31e1beb600d1bb0b0bf1895d9c1ca08f643532ca5532bc44e1de18b5a4f498"
+  },
+  "env/dungeon/wall_window_open.glb": {
+   "from": "addons/kaykit_dungeon_remastered/Assets/gltf/wall_window_open.gltf.glb",
+   "pack": "KayKit-Dungeon-Remastered-1.0",
+   "sha256": "d13e9e1ab64efa269669dc833e13b25ac976f6d2078b2df145a20eed11b4d7a6"
+  },
+  "env/nature/bridge_wood.glb": {
+   "from": "Models/GLTF format/bridge_wood.glb",
+   "pack": "nature-kit",
+   "sha256": "3da4c208b0f72b7f2ba42db521b62ec4b0278050c75256a6982c40d21aab5701"
+  },
+  "env/nature/cactus_tall.glb": {
+   "from": "Models/GLTF format/cactus_tall.glb",
+   "pack": "nature-kit",
+   "sha256": "d43a1aca5952e1f8a104d64a0edfec09c39f15102ca6bdc531460dd5a2c53d25"
+  },
+  "env/nature/campfire_stones.glb": {
+   "from": "Models/GLTF format/campfire_stones.glb",
+   "pack": "nature-kit",
+   "sha256": "817a909bcac85d66b0778db382dbff2c875eba9fcdaacf8543ff9be5584f4ed5"
+  },
+  "env/nature/cliff_block_rock.glb": {
+   "from": "Models/GLTF format/cliff_block_rock.glb",
+   "pack": "nature-kit",
+   "sha256": "2f31de8502288d6adcdae4d5605cfe65d4bcd4369dd0decd116c2615b9d3d01f"
+  },
+  "env/nature/cliff_block_slope_rock.glb": {
+   "from": "Models/GLTF format/cliff_blockSlope_rock.glb",
+   "pack": "nature-kit",
+   "sha256": "ed5e98c4a22d31b402b20211d2ce673ca1e4f73891ebecef57c1c08e05ba075e"
+  },
+  "env/nature/cliff_top_rock.glb": {
+   "from": "Models/GLTF format/cliff_top_rock.glb",
+   "pack": "nature-kit",
+   "sha256": "802f2f816d25c2dc6e367a20360c9c1ea80ae9213ce120901f62574f40221d7f"
+  },
+  "env/nature/fence_gate.glb": {
+   "from": "Models/GLTF format/fence_gate.glb",
+   "pack": "nature-kit",
+   "sha256": "6ce68475ad1321eace6a70b5e536593b26dc4acee4ce840dd089d1a04a60ecf8"
+  },
+  "env/nature/fence_simple.glb": {
+   "from": "Models/GLTF format/fence_simple.glb",
+   "pack": "nature-kit",
+   "sha256": "ecaf6c29532aa9fd305a8ef71df769d60748bd797f2eb1c63bdefc4edb8062a7"
+  },
+  "env/nature/flower_red_a.glb": {
+   "from": "Models/GLTF format/flower_redA.glb",
+   "pack": "nature-kit",
+   "sha256": "171930b7789ddbf735af3745576b5393750beb9133b9ff4a444bb6bb2986c020"
+  },
+  "env/nature/flower_yellow_a.glb": {
+   "from": "Models/GLTF format/flower_yellowA.glb",
+   "pack": "nature-kit",
+   "sha256": "8a3b08cd2ca411c21f9c581d5bda651d78b13c50cba45ad8fa0389398ead6d1d"
+  },
+  "env/nature/grass.glb": {
+   "from": "Models/GLTF format/grass.glb",
+   "pack": "nature-kit",
+   "sha256": "260e41d3e5f2472492ed7b475c5b92a30b13ce2bad408535b5ff50574d4575e7"
+  },
+  "env/nature/grass_large.glb": {
+   "from": "Models/GLTF format/grass_large.glb",
+   "pack": "nature-kit",
+   "sha256": "af49a595624abca7249824eeefb944d4baf974abeeb5b16110d175da3563d6cd"
+  },
+  "env/nature/ground_grass.glb": {
+   "from": "Models/GLTF format/ground_grass.glb",
+   "pack": "nature-kit",
+   "sha256": "da741e8ab34ca70c0c85ccda21538558a798188db2f1e265885bcdd226a5cca2"
+  },
+  "env/nature/ground_path_corner.glb": {
+   "from": "Models/GLTF format/ground_pathCorner.glb",
+   "pack": "nature-kit",
+   "sha256": "704324699e7151e72d4d06bb782fbc4017c418a1c0d562c5d9bdc96c95e9c081"
+  },
+  "env/nature/ground_path_cross.glb": {
+   "from": "Models/GLTF format/ground_pathCross.glb",
+   "pack": "nature-kit",
+   "sha256": "6638d277b1fa06912d7fe2617f25507c14dfa7a39b16211d73bf4ae6ca79bb2f"
+  },
+  "env/nature/ground_path_straight.glb": {
+   "from": "Models/GLTF format/ground_pathStraight.glb",
+   "pack": "nature-kit",
+   "sha256": "86a1e88aaa028ccdfb98b6653c282c6aadb0fbccf9c4de00a834516b9bf79d37"
+  },
+  "env/nature/ground_river_straight.glb": {
+   "from": "Models/GLTF format/ground_riverStraight.glb",
+   "pack": "nature-kit",
+   "sha256": "d1061c7ab8d883fb26177e7cc36b2564b0a437620465c24f1a29629423cda096"
+  },
+  "env/nature/log.glb": {
+   "from": "Models/GLTF format/log.glb",
+   "pack": "nature-kit",
+   "sha256": "fcc2409353f6a71933b9e61d573ffc0d33ee351e0323e4f62e4c069beaf18e2b"
+  },
+  "env/nature/log_stack.glb": {
+   "from": "Models/GLTF format/log_stack.glb",
+   "pack": "nature-kit",
+   "sha256": "828854d605321ba62b53894b05cc8a70222f9c7a6c77ab41237184df517c433f"
+  },
+  "env/nature/mushroom_red.glb": {
+   "from": "Models/GLTF format/mushroom_red.glb",
+   "pack": "nature-kit",
+   "sha256": "843e2de43dce78920a5675a67bac4b72f500e6220315e713fe08381642cfc571"
+  },
+  "env/nature/plant_bush.glb": {
+   "from": "Models/GLTF format/plant_bush.glb",
+   "pack": "nature-kit",
+   "sha256": "ae7b1beb39e242b13f5f29e3ec23ef21034b814f82297b8aa00a9bf4e1b09590"
+  },
+  "env/nature/plant_bush_large.glb": {
+   "from": "Models/GLTF format/plant_bushLarge.glb",
+   "pack": "nature-kit",
+   "sha256": "94a346f09e7f9bb066c00b9ff6fd054aa1830b1e266cc2c956728421ecf3e139"
+  },
+  "env/nature/platform_grass.glb": {
+   "from": "Models/GLTF format/platform_grass.glb",
+   "pack": "nature-kit",
+   "sha256": "74105fc9912c97e7809264dd69621863e0ddfd6ab92136f05918eda436ee898b"
+  },
+  "env/nature/platform_stone.glb": {
+   "from": "Models/GLTF format/platform_stone.glb",
+   "pack": "nature-kit",
+   "sha256": "bfa5a35bbdc94d5719c3e98b1c7688fa8777e2cb6599a3df579d428f4973dc70"
+  },
+  "env/nature/rock_large_a.glb": {
+   "from": "Models/GLTF format/rock_largeA.glb",
+   "pack": "nature-kit",
+   "sha256": "0c6ac729729acdf9d6e4245f0cc65648a90f4c1bc6b59753bd3271c69d587d21"
+  },
+  "env/nature/rock_small_a.glb": {
+   "from": "Models/GLTF format/rock_smallA.glb",
+   "pack": "nature-kit",
+   "sha256": "d868f73ea49fa91214c21dab7ac589e60e5c6f9d89a5f903e938996844f50c64"
+  },
+  "env/nature/sign.glb": {
+   "from": "Models/GLTF format/sign.glb",
+   "pack": "nature-kit",
+   "sha256": "c658c21672ecd63c5d3e53f06f875d68e6509edb1ab7e3b75374df7c61e7dd0c"
+  },
+  "env/nature/stump_round.glb": {
+   "from": "Models/GLTF format/stump_round.glb",
+   "pack": "nature-kit",
+   "sha256": "e9b0f385f0ef98493ef716a055aa51e0b99efb8445279be7bb8bd83329a4c4af"
+  },
+  "env/nature/tent_detailed_open.glb": {
+   "from": "Models/GLTF format/tent_detailedOpen.glb",
+   "pack": "nature-kit",
+   "sha256": "16d739c62944acb03ccc38020e276c904b55dd3db112e1d0186e90aae602a503"
+  },
+  "env/nature/tree_default.glb": {
+   "from": "Models/GLTF format/tree_default.glb",
+   "pack": "nature-kit",
+   "sha256": "562d29638c902de3c7bee465d3a53bb77117efbc392ae04ed894faf6b5dc691d"
+  },
+  "env/nature/tree_oak.glb": {
+   "from": "Models/GLTF format/tree_oak.glb",
+   "pack": "nature-kit",
+   "sha256": "31729107bfd61183e794a3f2d9d4dd69420a25cf76cf55fe4164a635587e07c5"
+  },
+  "env/nature/tree_palm.glb": {
+   "from": "Models/GLTF format/tree_palm.glb",
+   "pack": "nature-kit",
+   "sha256": "27bbb23d26ed788d84de6df2f7fab0acc3fe0ff16c7d08cdcfa1fffcb11de324"
+  },
+  "env/nature/tree_pine_default_a.glb": {
+   "from": "Models/GLTF format/tree_pineDefaultA.glb",
+   "pack": "nature-kit",
+   "sha256": "60d8f352fa3659ed275e06cbddfecf8f92c8effe2977c2f2d7b29b6c9b582e46"
+  },
+  "env/nature/tree_pine_round_a.glb": {
+   "from": "Models/GLTF format/tree_pineRoundA.glb",
+   "pack": "nature-kit",
+   "sha256": "6075e806bd1e590c3e23375e09a79afb1bfda1c51c25f2beb12b386071f338a6"
+  },
+  "env/platformer/barrel.glb": {
+   "from": "Models/GLB format/barrel.glb",
+   "pack": "platformer-kit",
+   "sha256": "d5a8e628940f03172a29424c230e03a58ca3d00e2cd98c6b9902f6339cce3ecf"
+  },
+  "env/platformer/block_grass.glb": {
+   "from": "Models/GLB format/block-grass.glb",
+   "pack": "platformer-kit",
+   "sha256": "c554385ef8ac74c2ea83980b200765e2e204f7f8b0c02f2edb51290ccbd8c484"
+  },
+  "env/platformer/block_grass_corner.glb": {
+   "from": "Models/GLB format/block-grass-corner.glb",
+   "pack": "platformer-kit",
+   "sha256": "b87f4bd092422453d83857ef59d2c66774ba96fd7f94b934c07fdbe09d714c4b"
+  },
+  "env/platformer/block_grass_edge.glb": {
+   "from": "Models/GLB format/block-grass-edge.glb",
+   "pack": "platformer-kit",
+   "sha256": "c2a37722cde941bcb76038d7c8430bed61bd4d2cedd9f92a8a20689fe3c55d3a"
+  },
+  "env/platformer/block_grass_large.glb": {
+   "from": "Models/GLB format/block-grass-large.glb",
+   "pack": "platformer-kit",
+   "sha256": "431fb807775716fe1f5a6cc129f81a5daba0f80d810179f3d25a6f0a8c987c9e"
+  },
+  "env/platformer/block_grass_large_slope.glb": {
+   "from": "Models/GLB format/block-grass-large-slope.glb",
+   "pack": "platformer-kit",
+   "sha256": "b3985436f71d04c767812e1d4d26b700a07fa8f43ff345f5df48fab3b0bd5e17"
+  },
+  "env/platformer/block_grass_large_tall.glb": {
+   "from": "Models/GLB format/block-grass-large-tall.glb",
+   "pack": "platformer-kit",
+   "sha256": "668853e1ca6b5bd4091908846dfa5ed05484c5b04ad0bdc43978bdaeda22dd93"
+  },
+  "env/platformer/block_grass_low.glb": {
+   "from": "Models/GLB format/block-grass-low.glb",
+   "pack": "platformer-kit",
+   "sha256": "07a8f974545b2ff91e246d2a06f9f0bdc3a81064f0b5df90f3bb3bc753cb2089"
+  },
+  "env/platformer/block_moving.glb": {
+   "from": "Models/GLB format/block-moving.glb",
+   "pack": "platformer-kit",
+   "sha256": "2687f5d7f7c9c4611a6db81c71a458fa576fa9ea6fd466277d3a8eb033c5b286"
+  },
+  "env/platformer/block_snow.glb": {
+   "from": "Models/GLB format/block-snow.glb",
+   "pack": "platformer-kit",
+   "sha256": "5003693efe0bba2c6bbe4dfe89baa1e3d545b247bbdf982be66783abe255db23"
+  },
+  "env/platformer/block_snow_large.glb": {
+   "from": "Models/GLB format/block-snow-large.glb",
+   "pack": "platformer-kit",
+   "sha256": "047bdbb2268f116f2b803f3cc3d43fff2504f478d16c4d6f63dfac587467a070"
+  },
+  "env/platformer/bomb.glb": {
+   "from": "Models/GLB format/bomb.glb",
+   "pack": "platformer-kit",
+   "sha256": "4acba16f568a003f260c82cebe30488b24a8e01ec347339e0226b4e7cb6b1fd3"
+  },
+  "env/platformer/chest.glb": {
+   "from": "Models/GLB format/chest.glb",
+   "pack": "platformer-kit",
+   "sha256": "c8739385491ffbefc4453f46020ed05151d44095d4fbf31b6a67c39ddf4a94dd"
+  },
+  "env/platformer/coin_gold.glb": {
+   "from": "Models/GLB format/coin-gold.glb",
+   "pack": "platformer-kit",
+   "sha256": "7ddba74907d7f5f94c1600c3ccb0bfbdd1e4ad24e92214e6092633f675421e2e"
+  },
+  "env/platformer/coin_silver.glb": {
+   "from": "Models/GLB format/coin-silver.glb",
+   "pack": "platformer-kit",
+   "sha256": "96d83de3fe5f84225ac36929e8012e11965c6c26f06f1491c204aa882169668e"
+  },
+  "env/platformer/conveyor_belt.glb": {
+   "from": "Models/GLB format/conveyor-belt.glb",
+   "pack": "platformer-kit",
+   "sha256": "535813e43b6b9a1280a89c38f665b7141ae53e81001d97f6748bb79e0cbb8572"
+  },
+  "env/platformer/crate.glb": {
+   "from": "Models/GLB format/crate.glb",
+   "pack": "platformer-kit",
+   "sha256": "e811ba7f36b3b7e5f05d6f86b72cfd6d053feb8054ba3a8e4069b3012b053631"
+  },
+  "env/platformer/crate_strong.glb": {
+   "from": "Models/GLB format/crate-strong.glb",
+   "pack": "platformer-kit",
+   "sha256": "52a77773d3d52f6e3e3a913bf28c133a49b49eb4865a66fc15fa95d70d09359c"
+  },
+  "env/platformer/door_open.glb": {
+   "from": "Models/GLB format/door-open.glb",
+   "pack": "platformer-kit",
+   "sha256": "40ea5a4cf464902b130bef3f5c70c0a6d075d63b1aa22b9b3c2b1b1d93aedd5d"
+  },
+  "env/platformer/fence_straight.glb": {
+   "from": "Models/GLB format/fence-straight.glb",
+   "pack": "platformer-kit",
+   "sha256": "f30f38c9df8f34b5d8d44cc55e183a4ea2862e9859252e72af9fca1ca9e90461"
+  },
+  "env/platformer/flag.glb": {
+   "from": "Models/GLB format/flag.glb",
+   "pack": "platformer-kit",
+   "sha256": "e45a0dfd8d82976e2bb9c47c07274e387d64ca2e29b52f8f66b1e3bbf86b42d9"
+  },
+  "env/platformer/flowers.glb": {
+   "from": "Models/GLB format/flowers.glb",
+   "pack": "platformer-kit",
+   "sha256": "8dd18a7b7379b05a8d83140476cb8470e4e4201d0d0f0700eb3bb9d5b9b2466e"
+  },
+  "env/platformer/grass.glb": {
+   "from": "Models/GLB format/grass.glb",
+   "pack": "platformer-kit",
+   "sha256": "06181c1bc3e397de2880fdc38efe5ea1247ed038e8b3e92eb5f0baa2d63f07a6"
+  },
+  "env/platformer/heart.glb": {
+   "from": "Models/GLB format/heart.glb",
+   "pack": "platformer-kit",
+   "sha256": "30e7cc8036942cc919ecb2488d62e737070d0d0acd97c4f98301d16ee65fe7fe"
+  },
+  "env/platformer/jewel.glb": {
+   "from": "Models/GLB format/jewel.glb",
+   "pack": "platformer-kit",
+   "sha256": "2dde41404b9f46c2cb3fb6c9eda8379d916370e72d1d031b3dd8645255a93831"
+  },
+  "env/platformer/key.glb": {
+   "from": "Models/GLB format/key.glb",
+   "pack": "platformer-kit",
+   "sha256": "3ccf00463f93043361c81fc2a7a5f6d4e19f09ee54268b42d8738353243c0794"
+  },
+  "env/platformer/ladder.glb": {
+   "from": "Models/GLB format/ladder.glb",
+   "pack": "platformer-kit",
+   "sha256": "79c32921633a5ea18a2603f540eb1ad166de82d49bcd741b141002234aaa90cc"
+  },
+  "env/platformer/lever.glb": {
+   "from": "Models/GLB format/lever.glb",
+   "pack": "platformer-kit",
+   "sha256": "e766eab16d757832f5df5ae5d42bf09b9a4746c70347a93f80ac88fa22751c08"
+  },
+  "env/platformer/mushrooms.glb": {
+   "from": "Models/GLB format/mushrooms.glb",
+   "pack": "platformer-kit",
+   "sha256": "6ca334534a325b44bd1707b07a97fe5d41ac39457a746e945892bc8c2cdd0dcf"
+  },
+  "env/platformer/pipe.glb": {
+   "from": "Models/GLB format/pipe.glb",
+   "pack": "platformer-kit",
+   "sha256": "1628912867976d5d13b886f08a57843ba2a35334eb451663b6b773edb2193be9"
+  },
+  "env/platformer/platform.glb": {
+   "from": "Models/GLB format/platform.glb",
+   "pack": "platformer-kit",
+   "sha256": "4f6923e83cec3f7e952e74b95aa45e8624b1cd7215d4e69a7657d36f92dc2644"
+  },
+  "env/platformer/platform_ramp.glb": {
+   "from": "Models/GLB format/platform-ramp.glb",
+   "pack": "platformer-kit",
+   "sha256": "1ebf44c76a67a7e4869df82c210372041d12503c219a18dbd7ef0f691f03ad1d"
+  },
+  "env/platformer/rocks.glb": {
+   "from": "Models/GLB format/rocks.glb",
+   "pack": "platformer-kit",
+   "sha256": "782ecfa001c3a3777fcac53e1f9c17b0f237fdb64c2dbde1a64ef09acd4bc68c"
+  },
+  "env/platformer/saw.glb": {
+   "from": "Models/GLB format/saw.glb",
+   "pack": "platformer-kit",
+   "sha256": "f95bd6f20d7c919e53982d057f41b2c79269a3d98b874f474ef27fcab849971a"
+  },
+  "env/platformer/sign.glb": {
+   "from": "Models/GLB format/sign.glb",
+   "pack": "platformer-kit",
+   "sha256": "b370d28092a493fec8a49f26e51428d10f79d62c51a4e9b929c3509ffe0c12dd"
+  },
+  "env/platformer/spike_block.glb": {
+   "from": "Models/GLB format/spike-block.glb",
+   "pack": "platformer-kit",
+   "sha256": "9bfad4d105da7b36d8693b3ccb8757ac2110f2d15f294c5ce1c6fe8f909fd291"
+  },
+  "env/platformer/spring.glb": {
+   "from": "Models/GLB format/spring.glb",
+   "pack": "platformer-kit",
+   "sha256": "709c1908c74d7c14c8ab1973bf3e6160d2414fe37217f2c9118cf9ecfd190207"
+  },
+  "env/platformer/star.glb": {
+   "from": "Models/GLB format/star.glb",
+   "pack": "platformer-kit",
+   "sha256": "25296679d8df47a31d19faa4fed54b2097b7f94f84b70cba5601a1fead7d46c3"
+  },
+  "env/platformer/trap_spikes.glb": {
+   "from": "Models/GLB format/trap-spikes.glb",
+   "pack": "platformer-kit",
+   "sha256": "45e4980bb1dc43cde93a5b9b2987ee7f2bf12a9fe34995fffdc0e7bb4bf0c556"
+  },
+  "env/platformer/tree.glb": {
+   "from": "Models/GLB format/tree.glb",
+   "pack": "platformer-kit",
+   "sha256": "f2994643d72cc47ab8a95efdfe80f1e5cd5af19675714954ab96d77318c90a05"
+  },
+  "env/platformer/tree_pine.glb": {
+   "from": "Models/GLB format/tree-pine.glb",
+   "pack": "platformer-kit",
+   "sha256": "447d55ad59ee916d25b493b959e1018b48610e0e98bf0c0cbc9db0826ec761c1"
+  },
+  "env/platformer/tree_snow.glb": {
+   "from": "Models/GLB format/tree-snow.glb",
+   "pack": "platformer-kit",
+   "sha256": "c8ca646230cfe75b0828413dc7e0c5291ba226d984ab7679988c0c684c02b88f"
+  },
+  "env/prototype/barrel_a.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Barrel_A.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "878f3a23872f952c3d116d2c39acfe2953ff44647676250fff002b0fcedb479b"
+  },
+  "env/prototype/box_a.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Box_A.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "e80c4012caa72400d2de3f4820b98026fd1165869e97f2181f0994edf9fe0e72"
+  },
+  "env/prototype/coin_a.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Coin_A.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "221f0cf2534ac72f2082c21abc99e05d6f58e2b28ba96ee907780bba12717aae"
+  },
+  "env/prototype/cube_prototype_large_a.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Cube_Prototype_Large_A.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "1a615ad9f09f3b5a7766b84cc9b6bb45bf282e733594299367985949e6e65629"
+  },
+  "env/prototype/dummy_base.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Dummy_Base.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "a832c1dfe4d4b57bc98b283ce32ea9ba87e67d2971999dfb54882da7e2181b85"
+  },
+  "env/prototype/floor.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Floor.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "24924690f45d174db81cb02ed1adb2858e2ee82034496d70b5fcf378bd73fee7"
+  },
+  "env/prototype/floor_prototype.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Floor_Prototype.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "f0d5d2e18fe32b1dfeb5e3b9d9b0281ba441c2faf20be33b3069322ea1418c92"
+  },
+  "env/prototype/pillar_a.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Pillar_A.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "173675a35bca373a403e0da33f11a0571de3058ef5e76ed902f7765f10f05bca"
+  },
+  "env/prototype/primitive_cube.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Primitive_Cube.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "21b199312e58bd42eafca60646df5b3bfec06937f349fa754bebfc9a5875be29"
+  },
+  "env/prototype/primitive_slope.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Primitive_Slope.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "e4bb4c242b730aae130c4cb564ba351611a62f1df51da4798f9daaf803a50419"
+  },
+  "env/prototype/primitive_stairs.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Primitive_Stairs.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "fb7546a34af8a99e86cee469027b05c299c6d342fcc9a374b386d2c9c4d2a092"
+  },
+  "env/prototype/primitive_wall.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Primitive_Wall.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "aebe2b0bf4d0dc06ec3bd9a61daf3ef51cbc68080b169a2bdcc6321712fe290b"
+  },
+  "env/prototype/target.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/target.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "b44bfd835bbd17b39b021e28ee44da5049b9323f683b457cca2786fe0e1abe5f"
+  },
+  "env/prototype/target_small.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/target_small.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "8a471fd8d0bd909a7653b8237be295449179067fd3dc7bdb0e51e7f7af42f2fa"
+  },
+  "env/prototype/target_stand_a.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/target_stand_A.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "ce8c3c5b03bfaabed3326365e30d908b51dcee812607e269ceb6bcb7732060fe"
+  },
+  "env/prototype/wall.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Wall.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "1ea38575e7b3db44432cf6c2b61cd0bdc320250435c43291ef5e88090e169a9b"
+  },
+  "env/prototype/wall_doorway.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Wall_Doorway.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "74da7cba55df281fcc192907f58d2a6e6fc758f47eea8191fa66033f4fc7ed85"
+  },
+  "env/prototype/wall_half.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Wall_Half.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "db9fadfea626f2fb58dcdd0efef163e3f69fbee9eaec47569b1bdbe8159ed94a"
+  },
+  "env/prototype/wall_target.glb": {
+   "from": "addons/kaykit_prototype_bits/Assets/gltf/Wall_Target.gltf",
+   "pack": "KayKit-Prototype-Bits-1.0",
+   "sha256": "42ed3ee88351700dd9fc58491e4ab17fc64cc05bd8a98b7f1c9dce10fc59ebc8"
+  },
+  "env/space/alien.glb": {
+   "from": "Models/GLTF format/alien.glb",
+   "pack": "space-kit",
+   "sha256": "38dbe883bbfc67f07da95edbda145b2602d538697d8c8c8c70d533f204d975eb"
+  },
+  "env/space/astronaut_a.glb": {
+   "from": "Models/GLTF format/astronautA.glb",
+   "pack": "space-kit",
+   "sha256": "e273014abe07b6c818fecfebe5d881e2d7293314292895babc6ce8906723c2b9"
+  },
+  "env/space/astronaut_b.glb": {
+   "from": "Models/GLTF format/astronautB.glb",
+   "pack": "space-kit",
+   "sha256": "296f9f9df14306829950381f6a9497218b0243ccbc726ef0b23c1364ef7fe1c9"
+  },
+  "env/space/barrels.glb": {
+   "from": "Models/GLTF format/barrels.glb",
+   "pack": "space-kit",
+   "sha256": "84f390469c321c2b1d652dd1451ffe4b9f02dd738dfb72d3128158645896d1fe"
+  },
+  "env/space/craft_cargo_a.glb": {
+   "from": "Models/GLTF format/craft_cargoA.glb",
+   "pack": "space-kit",
+   "sha256": "b9676e838c605699e164c4c1779262bf47db1562a1504ceb29764828cbaa80c2"
+  },
+  "env/space/craft_miner.glb": {
+   "from": "Models/GLTF format/craft_miner.glb",
+   "pack": "space-kit",
+   "sha256": "de32320578886d2e73b1cd24b6161c9bd855e3a172bc2abcc8cb7bdd46352348"
+  },
+  "env/space/craft_racer.glb": {
+   "from": "Models/GLTF format/craft_racer.glb",
+   "pack": "space-kit",
+   "sha256": "bce8cb3d037a67e151ea6b68bba5876f53f4c77dfd43892c1c72892d5ab1c5aa"
+  },
+  "env/space/craft_speeder_a.glb": {
+   "from": "Models/GLTF format/craft_speederA.glb",
+   "pack": "space-kit",
+   "sha256": "dc48652fa5c59088a5e3902abce7598199f32e0dcb8c91bac25e17bb8ce15876"
+  },
+  "env/space/crater.glb": {
+   "from": "Models/GLTF format/crater.glb",
+   "pack": "space-kit",
+   "sha256": "8b872ebe7358e1d5f08c600ed43f61d4d0dbbd03274a718424c599778915b175"
+  },
+  "env/space/crater_large.glb": {
+   "from": "Models/GLTF format/craterLarge.glb",
+   "pack": "space-kit",
+   "sha256": "703f86c085371d5e53e39029a0c74e51cefccd02697ea5e00eb2b4235ed9011b"
+  },
+  "env/space/hangar_round_a.glb": {
+   "from": "Models/GLTF format/hangar_roundA.glb",
+   "pack": "space-kit",
+   "sha256": "cf64a33cc795f897971990433c46097d43529ae3ef0dce8ba719761c54dd6a3d"
+  },
+  "env/space/meteor.glb": {
+   "from": "Models/GLTF format/meteor.glb",
+   "pack": "space-kit",
+   "sha256": "83c75071d3a48955ff3f719992f7d69dc13e915da988878bff441fd3dbb472f8"
+  },
+  "env/space/platform_center.glb": {
+   "from": "Models/GLTF format/platform_center.glb",
+   "pack": "space-kit",
+   "sha256": "f5c640862e9729224ad49a288f7998b404a5705eaeecf95b71dcd05bc97bb0ea"
+  },
+  "env/space/platform_corner.glb": {
+   "from": "Models/GLTF format/platform_corner.glb",
+   "pack": "space-kit",
+   "sha256": "51c28117d1470bc924239c751febd263a4f81c41a5c9bce8aaef5dc180a8bddd"
+  },
+  "env/space/platform_large.glb": {
+   "from": "Models/GLTF format/platform_large.glb",
+   "pack": "space-kit",
+   "sha256": "aa1fba20818bc1d623953794146d9f9ff0e0f025463b013e325b373deb9be6c4"
+  },
+  "env/space/rock.glb": {
+   "from": "Models/GLTF format/rock.glb",
+   "pack": "space-kit",
+   "sha256": "dbc02af619e176d10676ceb0e788d0bf8838731bef0d50972f11c7bf5d1f4922"
+  },
+  "env/space/rock_crystals.glb": {
+   "from": "Models/GLTF format/rock_crystals.glb",
+   "pack": "space-kit",
+   "sha256": "fbe5ce9cf6a036594b0eb4fc475633753bcd05780bf60bd82aa9c63fcbfd4e76"
+  },
+  "env/space/rocket_base_a.glb": {
+   "from": "Models/GLTF format/rocket_baseA.glb",
+   "pack": "space-kit",
+   "sha256": "cd1e61105d70a6d8ae4d5245b7c8655e6f13c879af9e4db7195191d64f01e2bd"
+  },
+  "env/space/rocket_fuel_a.glb": {
+   "from": "Models/GLTF format/rocket_fuelA.glb",
+   "pack": "space-kit",
+   "sha256": "a881c1659d0b448e90460ceca2c3451b8fadbb70a06331e12978b2a22e01ef74"
+  },
+  "env/space/rocket_top_a.glb": {
+   "from": "Models/GLTF format/rocket_topA.glb",
+   "pack": "space-kit",
+   "sha256": "29cd77e5f86546e46947781cec63dcb29b56b8f4cc66262bf1b52928eecc2c19"
+  },
+  "env/space/rover.glb": {
+   "from": "Models/GLTF format/rover.glb",
+   "pack": "space-kit",
+   "sha256": "9784549775017e540ab84e6fc0eb8a1902dbeff9ba4285cecb97c086d2937fa5"
+  },
+  "env/space/satellite_dish.glb": {
+   "from": "Models/GLTF format/satelliteDish.glb",
+   "pack": "space-kit",
+   "sha256": "d741f8d078ffd44257278b3e227f30b8942032ab448f4f91b96bd9aa8c5607e4"
+  },
+  "env/space/terrain.glb": {
+   "from": "Models/GLTF format/terrain.glb",
+   "pack": "space-kit",
+   "sha256": "c0daef0a3c92cf52b6d5a3f64288e50e41d3008397ae25b46ab55dd3e1630288"
+  },
+  "env/space/terrain_ramp.glb": {
+   "from": "Models/GLTF format/terrain_ramp.glb",
+   "pack": "space-kit",
+   "sha256": "9171061212ee5aa9a74393c9f657a89a5b19d675766a43c88d5d91df6e507dea"
+  },
+  "env/space/terrain_road_corner.glb": {
+   "from": "Models/GLTF format/terrain_roadCorner.glb",
+   "pack": "space-kit",
+   "sha256": "504a5fd9d4dc5664f00e2da38a147a4e15a6a33e18e051e5d0978d5f2beaa722"
+  },
+  "env/space/terrain_road_straight.glb": {
+   "from": "Models/GLTF format/terrain_roadStraight.glb",
+   "pack": "space-kit",
+   "sha256": "39f404bf0141c1028ee14a0757de812e381edf47a1fd4f830ff89125959b0cc0"
+  },
+  "env/space/terrain_side.glb": {
+   "from": "Models/GLTF format/terrain_side.glb",
+   "pack": "space-kit",
+   "sha256": "f51223639675ae5d95581b11061c92494a0cf1a1960b65b8cc890a671986a15a"
+  },
+  "env/space/turret_double.glb": {
+   "from": "Models/GLTF format/turret_double.glb",
+   "pack": "space-kit",
+   "sha256": "a707823a86f895f6418df2340f2e231d7d88be6c2069d3245433299cec1f9f9c"
+  },
+  "env/space/turret_single.glb": {
+   "from": "Models/GLTF format/turret_single.glb",
+   "pack": "space-kit",
+   "sha256": "80f1b2b0b42e8ae5688dd6ac7bba392a587c3145ac341a2cbd142c909d2f796d"
+  },
+  "env/space/weapon_gun.glb": {
+   "from": "Models/GLTF format/weapon_gun.glb",
+   "pack": "space-kit",
+   "sha256": "f8e0edea00355789f9fac087e40c7a710468cf6a6c1c22a86426d44883f438b5"
+  },
+  "env/space/weapon_rifle.glb": {
+   "from": "Models/GLTF format/weapon_rifle.glb",
+   "pack": "space-kit",
+   "sha256": "266ffd12306a2afc2638e9a479687adf738fc3cd9e938ce8e3195ccb312a6b31"
+  },
+  "env/towers/detail_rocks.glb": {
+   "from": "Models/GLB format/detail-rocks.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "b619706fa675fba7404790ce2868cdba5f1decce79dd83521a5d3ec44fd04915"
+  },
+  "env/towers/detail_tree.glb": {
+   "from": "Models/GLB format/detail-tree.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "82c693f5006e187e229019536132936ffc38d650d6505d9d946ac14af2e3b9c3"
+  },
+  "env/towers/enemy_ufo_a.glb": {
+   "from": "Models/GLB format/enemy-ufo-a.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "4dc22ff2c1659de949f6ddf0cccb03e3931cbc95f52130c56772694f3a1ee333"
+  },
+  "env/towers/enemy_ufo_b.glb": {
+   "from": "Models/GLB format/enemy-ufo-b.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "ee2925fb926b1131cec5dac95012de21244758482bb2171181626eb1aa4d37c6"
+  },
+  "env/towers/enemy_ufo_beam.glb": {
+   "from": "Models/GLB format/enemy-ufo-beam.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "3a617aa9ffa7184d454e7e0b717965b03916ade60c468d2a14e02ec6f0bd302a"
+  },
+  "env/towers/tile.glb": {
+   "from": "Models/GLB format/tile.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "2fc3f719637a6a12160f8d5f7244a3593500615f8b0123da23b8fad98a40a29f"
+  },
+  "env/towers/tile_corner_round.glb": {
+   "from": "Models/GLB format/tile-corner-round.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "188be03dcf1660517c0aaecd61bd1ea516deccf19d0eb6820d33cf86f09ff8a2"
+  },
+  "env/towers/tile_crossing.glb": {
+   "from": "Models/GLB format/tile-crossing.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "8b05326921213b6f0c0d77bcfd21cf68cba5c2031ba015c93ec1c0f4e352a146"
+  },
+  "env/towers/tile_crystal.glb": {
+   "from": "Models/GLB format/tile-crystal.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "7b4fca7f58c8421302b44f8ebae5e67b83f77c5ae818be0fb6e395a541706cfe"
+  },
+  "env/towers/tile_river_bridge.glb": {
+   "from": "Models/GLB format/tile-river-bridge.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "37587d1727b254a54f4c241cac596c36c202a9f414f97d917d55cec1ce020728"
+  },
+  "env/towers/tile_river_straight.glb": {
+   "from": "Models/GLB format/tile-river-straight.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "7b8ebe9613ef2ce892729a811c249f317d5dca43bcf59c45ce0f25f8900c09b3"
+  },
+  "env/towers/tile_rock.glb": {
+   "from": "Models/GLB format/tile-rock.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "f3ca2e32049b2b70320bcecc2303af75ff6a69519d3bba7a6a4c8ca5ca4a123a"
+  },
+  "env/towers/tile_spawn.glb": {
+   "from": "Models/GLB format/tile-spawn.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "c8a4e6c136240baffe408f38a6638212f340bd1e0f357f7c31778db187f7da5e"
+  },
+  "env/towers/tile_straight.glb": {
+   "from": "Models/GLB format/tile-straight.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "64bcea58bfcbc233b853bca852fd2aafcb6780a83d2ee00acebe62b492c27c87"
+  },
+  "env/towers/tile_tree.glb": {
+   "from": "Models/GLB format/tile-tree.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "1dbdcc14a22ee465c598905adc9ed77e571bb4960e11b11ca5aec7f9f7032dba"
+  },
+  "env/towers/tower_round_base.glb": {
+   "from": "Models/GLB format/tower-round-base.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "5848b5671db85441b77722b8dd9b430ea4b735ac6abbc9fd9738426dbd381376"
+  },
+  "env/towers/tower_round_bottom_a.glb": {
+   "from": "Models/GLB format/tower-round-bottom-a.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "83ecaee1a3d877a82df5c694a39a7e616cb6d198feef5585c4d41bf354e71d18"
+  },
+  "env/towers/tower_round_middle_a.glb": {
+   "from": "Models/GLB format/tower-round-middle-a.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "8f82ec577074d998bc9b18b97b549082f61c92df9ab74b758901da558d6ada7f"
+  },
+  "env/towers/tower_round_roof_a.glb": {
+   "from": "Models/GLB format/tower-round-roof-a.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "cebe94ec7cad43ec15548a873239ce016db20f19faf819525837968cf6e96cf4"
+  },
+  "env/towers/tower_round_top_a.glb": {
+   "from": "Models/GLB format/tower-round-top-a.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "6dfe6430f23ad3ea129a9197f49ec0b894318831ced18f1d0b98fb7a54b91c47"
+  },
+  "env/towers/tower_square_bottom_a.glb": {
+   "from": "Models/GLB format/tower-square-bottom-a.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "efb591eba7e2dd63c87f926ac3f919c8599b54b29568529685ef3d51c518db2e"
+  },
+  "env/towers/tower_square_middle_a.glb": {
+   "from": "Models/GLB format/tower-square-middle-a.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "4cf39fa14e4b8fa49ecf0f7af11d33af15766b637a8a84ede1369fba979189cb"
+  },
+  "env/towers/tower_square_roof_a.glb": {
+   "from": "Models/GLB format/tower-square-roof-a.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "1eb2d778e01bde89c5050e5028c5a9b37262566a45361792f499d431ebc849e2"
+  },
+  "env/towers/weapon_ammo_cannonball.glb": {
+   "from": "Models/GLB format/weapon-ammo-cannonball.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "4ebb3fd577e479d1a2fbd239e84a0d77c8b4f3a8efe8f59e580b73e6b8f7b21a"
+  },
+  "env/towers/weapon_ballista.glb": {
+   "from": "Models/GLB format/weapon-ballista.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "53f0cf24cd145a9b1d7ccef3490bc881c11c70d8b4e497d2bc09b5b78c85d453"
+  },
+  "env/towers/weapon_cannon.glb": {
+   "from": "Models/GLB format/weapon-cannon.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "f5f49d84430c4cf91661243593edace5ccab6609a89ceae91e904627412d6a15"
+  },
+  "env/towers/weapon_catapult.glb": {
+   "from": "Models/GLB format/weapon-catapult.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "e4217b248c436ebba9a807631e4f3308c190468a0578d4dcd413bb2046d0783a"
+  },
+  "env/towers/weapon_turret.glb": {
+   "from": "Models/GLB format/weapon-turret.glb",
+   "pack": "tower-defense-kit",
+   "sha256": "51c8af92e0b1ce5fcca965e7da61e4cf9a600fde5fd825529020e6169ee8dc4f"
+  },
+  "fonts/blocks.ttf": {
+   "from": "Fonts/Kenney Blocks.ttf",
+   "pack": "kenney-fonts",
+   "sha256": "bb2f9ba39f4fa7d8dbb3d3d1af05c2517b848f278bbe4f7ab53e518f2429bad5"
+  },
+  "fonts/future.ttf": {
+   "from": "Fonts/Kenney Future.ttf",
+   "pack": "kenney-fonts",
+   "sha256": "bd36e536cc26672bdba652547494a4877f2a446329bb7141840d9cd73bceffc2"
+  },
+  "fonts/future_narrow.ttf": {
+   "from": "Fonts/Kenney Future Narrow.ttf",
+   "pack": "kenney-fonts",
+   "sha256": "572a3fc36adedf951365f77fa37011115363c7e8a537a308e563abdb299d7477"
+  },
+  "fonts/high.ttf": {
+   "from": "Fonts/Kenney High.ttf",
+   "pack": "kenney-fonts",
+   "sha256": "b77d7d61fd2b149da9937bb3680b6bd4c273e4f9ae31e7acd7010f2323fc3c17"
+  },
+  "fonts/mini.ttf": {
+   "from": "Fonts/Kenney Mini.ttf",
+   "pack": "kenney-fonts",
+   "sha256": "5432343406838b5d14bbefc1d3c0b8940696bb811be93fa04d67761090d006a3"
+  },
+  "fonts/pixel.ttf": {
+   "from": "Fonts/Kenney Pixel.ttf",
+   "pack": "kenney-fonts",
+   "sha256": "174093d8b71aa808d7ffff70529c9087274515493add48134528c9136f621e92"
+  },
+  "fonts/rocket.ttf": {
+   "from": "Fonts/Kenney Rocket.ttf",
+   "pack": "kenney-fonts",
+   "sha256": "d43c418d56db479e879f549b15a34910a28e6c8d0fc1a5273e714c8d7e584dc2"
+  },
+  "music/action.ogg": {
+   "from": "file.ogg",
+   "pack": "oga-action",
+   "sha256": "fc10fa7b1da13c6615a860407c36237f7214916d400594e1c5d022e29388bdef"
+  },
+  "music/adventure.ogg": {
+   "from": "file.ogg",
+   "pack": "oga-adventure",
+   "sha256": "8d5c0456107049b0d846b72eba722bea5f897e3b2c96a68512edb8f898170e7c"
+  },
+  "music/arcade.ogg": {
+   "from": "file.ogg",
+   "pack": "oga-arcade",
+   "sha256": "51ca78e86126286cf55311fe6382fc19db71a846ed6b1206b50c5e463c5d83cf"
+  },
+  "music/battle.ogg": {
+   "from": "file.ogg",
+   "pack": "oga-battle",
+   "sha256": "3ffedb0875b311605321ce00def96d8416c4668e9331ea4ee4abb6430d74ab8b"
+  },
+  "music/fight.ogg": {
+   "from": "file.ogg",
+   "pack": "oga-fight",
+   "sha256": "21f9052750000f52c17738b50f3a1a414ddf8e2cd0a28ff0b405ba2872c577d7"
+  },
+  "music/gameover.ogg": {
+   "from": "file.ogg",
+   "pack": "oga-gameover",
+   "sha256": "981a05f5859e038e1c4e13e792ab259afff9031ab3de40a8d063bd92412965a5"
+  },
+  "music/jingles/hit_00.ogg": {
+   "from": "Audio/Hit jingles/jingles_HIT00.ogg",
+   "pack": "music-jingles",
+   "sha256": "e23d8c9e971a4e34484bc834a3ec1d560811ec6f5edd5efa2c61e583c18c504a"
+  },
+  "music/jingles/hit_03.ogg": {
+   "from": "Audio/Hit jingles/jingles_HIT03.ogg",
+   "pack": "music-jingles",
+   "sha256": "889d4c2b76c7edd63138b3a976c3f7337aaba3de90019d19bca70ec958c93014"
+  },
+  "music/jingles/nes_00.ogg": {
+   "from": "Audio/8-Bit jingles/jingles_NES00.ogg",
+   "pack": "music-jingles",
+   "sha256": "1010c9b566d6c090ff03a4aaaf7439e26eb4cc4f20373800d0b7e6a9057b795d"
+  },
+  "music/jingles/nes_01.ogg": {
+   "from": "Audio/8-Bit jingles/jingles_NES01.ogg",
+   "pack": "music-jingles",
+   "sha256": "dac403c193e8b6277375c25182ba75bb6868e0e453f0ac2de368d079016e0476"
+  },
+  "music/jingles/nes_03.ogg": {
+   "from": "Audio/8-Bit jingles/jingles_NES03.ogg",
+   "pack": "music-jingles",
+   "sha256": "64b146c4b737d4a74d60316554bdb667cfbe20681a71722948c5f70f83af7d92"
+  },
+  "music/jingles/nes_05.ogg": {
+   "from": "Audio/8-Bit jingles/jingles_NES05.ogg",
+   "pack": "music-jingles",
+   "sha256": "f488e856ca7e01df286c7e3edc853bfa7bfde91e1d39754f611bda2e844ef37d"
+  },
+  "music/jingles/nes_09.ogg": {
+   "from": "Audio/8-Bit jingles/jingles_NES09.ogg",
+   "pack": "music-jingles",
+   "sha256": "4924318115351d89bb69ab719e514933cc7ecac2947570824ed97d162508819e"
+  },
+  "music/jingles/pizzi_00.ogg": {
+   "from": "Audio/Pizzicato jingles/jingles_PIZZI00.ogg",
+   "pack": "music-jingles",
+   "sha256": "b442ade3308a2bbda4b8c572c86f9f1071c7bdbcfb1e6f915d35c605b61bd475"
+  },
+  "music/jingles/pizzi_02.ogg": {
+   "from": "Audio/Pizzicato jingles/jingles_PIZZI02.ogg",
+   "pack": "music-jingles",
+   "sha256": "4967dc3cd31257716f455ef50f8980378726ce086954c7a5563c0c57ee129e3e"
+  },
+  "music/jingles/pizzi_05.ogg": {
+   "from": "Audio/Pizzicato jingles/jingles_PIZZI05.ogg",
+   "pack": "music-jingles",
+   "sha256": "017e600a154f504039b302b4848a5ad5870248280b4320b037f1d82324988bf5"
+  },
+  "music/jingles/sax_00.ogg": {
+   "from": "Audio/Sax jingles/jingles_SAX00.ogg",
+   "pack": "music-jingles",
+   "sha256": "f87605d2a3c717e6a26e584f57d24eac44e47f5a01470dad18809e5d6c9eb618"
+  },
+  "music/jingles/sax_04.ogg": {
+   "from": "Audio/Sax jingles/jingles_SAX04.ogg",
+   "pack": "music-jingles",
+   "sha256": "94eeaa26800f6a04eb71b9d9e4f25c19d779109f6903d17811d2a881d2f5614d"
+  },
+  "music/menu.ogg": {
+   "from": "file.ogg",
+   "pack": "oga-menu",
+   "sha256": "44ea128d2c052cd365c8d6a7dc24a87a74f43a9434c8042d423ceafb8f1796af"
+  },
+  "music/party.ogg": {
+   "from": "file.ogg",
+   "pack": "oga-party",
+   "sha256": "499bb210f1bf472ba74c8b8fcf57c9465075fd716309eb8e1edabd4637bf9260"
+  },
+  "particles/circle_05.png": {
+   "from": "PNG (Transparent)/circle_05.png",
+   "pack": "particle-pack",
+   "sha256": "ceb0e0bdee4abf25c6d34ff7a9c7fe0d646678878b93d42aef8d74db71a87c02"
+  },
+  "particles/dirt_01.png": {
+   "from": "PNG (Transparent)/dirt_01.png",
+   "pack": "particle-pack",
+   "sha256": "090f05c10368d523ff3889e6723f988f54213e8ac88f08300394748445b1840c"
+  },
+  "particles/fire_01.png": {
+   "from": "PNG (Transparent)/fire_01.png",
+   "pack": "particle-pack",
+   "sha256": "981894daf39425861dad67c73ef4480a30206ede120ed269d2d53b0109e6fddf"
+  },
+  "particles/flame_01.png": {
+   "from": "PNG (Transparent)/flame_01.png",
+   "pack": "particle-pack",
+   "sha256": "bbd5e30ba5c11a458eb9a162497cd2c3acbad0550a7be0c02578e888a565c275"
+  },
+  "particles/flare_01.png": {
+   "from": "PNG (Transparent)/flare_01.png",
+   "pack": "particle-pack",
+   "sha256": "4328f905855d594e86bb61e87a36e8a4929bae7e4ad06cc5acd24a159aac39a3"
+  },
+  "particles/light_01.png": {
+   "from": "PNG (Transparent)/light_01.png",
+   "pack": "particle-pack",
+   "sha256": "173089d24a51ad82b1f5998cb3b523943ef10333dee4b37c1b365d6dfdd8714d"
+  },
+  "particles/magic_01.png": {
+   "from": "PNG (Transparent)/magic_01.png",
+   "pack": "particle-pack",
+   "sha256": "f618c3f5e613ab2944cff3d31347a29bc6ef2eb8404d4bb408366d0cc26d8e4e"
+  },
+  "particles/magic_03.png": {
+   "from": "PNG (Transparent)/magic_03.png",
+   "pack": "particle-pack",
+   "sha256": "dbde29502601d98e01b69cc9e8a7347d21783233b4fe7dd187237fbdf81b7f8a"
+  },
+  "particles/muzzle_01.png": {
+   "from": "PNG (Transparent)/muzzle_01.png",
+   "pack": "particle-pack",
+   "sha256": "0870c672721a12bb65d6e0feabe1bdee00399717adf692c8922c663e3eea64ef"
+  },
+  "particles/scorch_01.png": {
+   "from": "PNG (Transparent)/scorch_01.png",
+   "pack": "particle-pack",
+   "sha256": "18893406e77c2c752316fefab2755022ad1f0cbb89ee22649fce43ce5d234486"
+  },
+  "particles/slash_01.png": {
+   "from": "PNG (Transparent)/slash_01.png",
+   "pack": "particle-pack",
+   "sha256": "2cfc280033af3e626c8a965efb3e63aa0974b5a34c3597ac6810618c41783b07"
+  },
+  "particles/smoke_01.png": {
+   "from": "PNG (Transparent)/smoke_01.png",
+   "pack": "particle-pack",
+   "sha256": "449ef0aa17233482f9e70bd0b15ce2424cc356c9665d06bb717105395f30c9ec"
+  },
+  "particles/smoke_04.png": {
+   "from": "PNG (Transparent)/smoke_04.png",
+   "pack": "particle-pack",
+   "sha256": "05bd8b924c307bcfd38c3c218982b18f0bb4981635a923e7b8a2ef521e3ee75f"
+  },
+  "particles/spark_01.png": {
+   "from": "PNG (Transparent)/spark_01.png",
+   "pack": "particle-pack",
+   "sha256": "87685e844e4fea75ee1770b660135d3e25311e02c8b420d57a535e873b1751c2"
+  },
+  "particles/spark_04.png": {
+   "from": "PNG (Transparent)/spark_04.png",
+   "pack": "particle-pack",
+   "sha256": "bd86c2f7acd9e8b12fc443407ff7dee7573ab82d972f8a484c6817eb8a819d0a"
+  },
+  "particles/star_01.png": {
+   "from": "PNG (Transparent)/star_01.png",
+   "pack": "particle-pack",
+   "sha256": "c550834f59e3862de26dd34397ad6a5a7622199fa4b6cce666ea55d1bdc8f858"
+  },
+  "particles/star_06.png": {
+   "from": "PNG (Transparent)/star_06.png",
+   "pack": "particle-pack",
+   "sha256": "9e7d30a698da9bb703090755aad8be2e20b9a6bb8065da1d6b3166f54f9440e2"
+  },
+  "particles/symbol_01.png": {
+   "from": "PNG (Transparent)/symbol_01.png",
+   "pack": "particle-pack",
+   "sha256": "0d8ca0fb504c979819a714d7c0838aed845456eb354279e58b98d34e5a10c634"
+  },
+  "particles/trace_01.png": {
+   "from": "PNG (Transparent)/trace_01.png",
+   "pack": "particle-pack",
+   "sha256": "bfb3d3309e348d4502681a82912b4146db010491023d159b5c9ee0e230f09d50"
+  },
+  "particles/twirl_01.png": {
+   "from": "PNG (Transparent)/twirl_01.png",
+   "pack": "particle-pack",
+   "sha256": "51f306d0d6044e0767950cbdb94c157e386f5f412ce0d1ae4e2ae89e48b0ebbf"
+  },
+  "particles/window_01.png": {
+   "from": "PNG (Transparent)/window_01.png",
+   "pack": "particle-pack",
+   "sha256": "286499036e1c8d7d79cae2f526c52219394bc793b70d4f9a5c1472dbc9fa953d"
+  },
+  "props/blasters/blaster_a.glb": {
+   "from": "Models/GLB format/blaster-a.glb",
+   "pack": "blaster-kit",
+   "sha256": "e38f4205e3058bd59e687be4f96838180599aa3f7b869cb6e48cb088ed02878e"
+  },
+  "props/blasters/blaster_b.glb": {
+   "from": "Models/GLB format/blaster-b.glb",
+   "pack": "blaster-kit",
+   "sha256": "4d3c02a7aac272bb598f6cc6a4563bcaf04d27562dff50ee14b0d60d4f602a6b"
+  },
+  "props/blasters/blaster_c.glb": {
+   "from": "Models/GLB format/blaster-c.glb",
+   "pack": "blaster-kit",
+   "sha256": "5215e437cf6e31a66ee0b099c30344866431f8eedfbd4e7f3126f0f25338a3ac"
+  },
+  "props/blasters/blaster_d.glb": {
+   "from": "Models/GLB format/blaster-d.glb",
+   "pack": "blaster-kit",
+   "sha256": "0337dd641203601d6bf4031b295386ea798aae31267308454e163cc506b12c6e"
+  },
+  "props/blasters/bullet_foam.glb": {
+   "from": "Models/GLB format/bullet-foam.glb",
+   "pack": "blaster-kit",
+   "sha256": "2e454f74672afb620830c603a348ae8282ec3a80f1b076e02a5d93822ea94325"
+  },
+  "props/blasters/crate_medium.glb": {
+   "from": "Models/GLB format/crate-medium.glb",
+   "pack": "blaster-kit",
+   "sha256": "b1d9d6e9d5291da1943f4d233441f372923640862f3dfa9e7b28df3df59ab63c"
+  },
+  "props/blasters/grenade_a.glb": {
+   "from": "Models/GLB format/grenade-a.glb",
+   "pack": "blaster-kit",
+   "sha256": "a07df76f2aea72d649cb62639ab423527b895594b16c9eb63158f64cf4e8a594"
+  },
+  "props/blasters/target_large.glb": {
+   "from": "Models/GLB format/target-large.glb",
+   "pack": "blaster-kit",
+   "sha256": "6e0d1e9b1a2a2d2a816e7bbf68a0ac8a1462dd72cf93e34b8e90a37e911e3973"
+  },
+  "props/capes/barbarian_cape.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "10f662065476892e38cc977eea7dff33d378beaa4a47410464a308fe16050993"
+  },
+  "props/capes/knight_cape.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "b96f30628fb0817c810e4bad70ee2ad9dc1d0909850ff25e9dc7009a284b7a85"
+  },
+  "props/capes/mage_cape.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "0ac0724e9bddd050dc107efe9a5b259bb10b3d2ae905ff0ccdad964ca2ce2718"
+  },
+  "props/capes/rogue_cape.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Rogue.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "af583a8cc73d4eb65a3052d5503b9e7eb1ceb0644f7c937d3b2698428db5bf72"
+  },
+  "props/hats/barbarian_hat.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "0b66fd64213d0b033f099132768e648d3996aba0cee28ae89f8cbafaf32513d1"
+  },
+  "props/hats/knight_helmet.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "062949ede819e862aa362a97a7d573bf76eb1259c3732dfc038c42d0213c72c0"
+  },
+  "props/hats/mage_hat.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "3d3e295208231d6091b1b406e915cf740da94c99e7c378ea9504db18659123e2"
+  },
+  "props/hats/skeleton_helmet.glb": {
+   "from": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Warrior.glb",
+   "pack": "KayKit-Character-Pack-Skeletons-1.0",
+   "sha256": "0d0b36ec9d41b8f789b5ca9e8a3f23b1978c4d32ffdd67060570ddd5a35218c5"
+  },
+  "props/hats/skeleton_hood.glb": {
+   "from": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Rogue.glb",
+   "pack": "KayKit-Character-Pack-Skeletons-1.0",
+   "sha256": "645a295e5dc730010b4728b30e02d55026f761b1537b3a25b9d78cba65b27d2c"
+  },
+  "props/hats/skeleton_mage_hat.glb": {
+   "from": "addons/kaykit_character_pack_skeletons/Characters/gltf/Skeleton_Mage.glb",
+   "pack": "KayKit-Character-Pack-Skeletons-1.0",
+   "sha256": "b553e4b9e22b2c5685f4f470e8aa2e08a8a10b49596137c8eb77be5ca8f36bb5"
+  },
+  "props/shields/badge_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "c80df6cb03ca11b6daa7fb4ed82b3d8ef6302b3bc7920188ef1d1225dd01f6fe"
+  },
+  "props/shields/barbarian_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "8e6454ea9280989b8f6556046e2490da4a676f542f9505512f381b00e388940b"
+  },
+  "props/shields/rectangle_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "ab9445cce1d40ad2c7f7282203d0b8289cea1c7cfe73f8b888395b0a5df2c6f2"
+  },
+  "props/shields/round_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "761b3ce0a5c27e3f118c32713bde939b33fab32d30eff61e1f7db5caa6613515"
+  },
+  "props/shields/spike_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "8e74e73ca168e0a7f1094611cbbabb9035a3c8a522ea4444328b12a093c87e97"
+  },
+  "props/weapons/axe.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "2eade7871f54f84bff9df5ecbfdcd1b78bb84642fb64245b72f6b3692db4f7bb"
+  },
+  "props/weapons/axe_2h.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "daeddd82efff97b0888978223e19bfb981a6c142d7535244cce8a17434277ccd"
+  },
+  "props/weapons/axe_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "a585615da0d5e7edfb26ad686d0bbabceb9d428e67956a67307c2259d69916b8"
+  },
+  "props/weapons/bomb.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Rogue.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "2905959e9d2a9e43b60a13f80ac458407f54c11a037cc75d88b92723df836f15"
+  },
+  "props/weapons/crossbow.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Rogue.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "b028e8a2dae9b8e0ed736768a6b001ccdeed74f1d6cf3dbf29d3d360b105543f"
+  },
+  "props/weapons/crossbow_2h.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Rogue.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "dee17ea35c3e086e5b554a7580da07cc5d1ada1efab51d9a454f0766a5e61108"
+  },
+  "props/weapons/knife.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Rogue.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "46a7e96e3e9c3b0c3420db90cbee88033b090b59b53da10ef271eefb17ee99af"
+  },
+  "props/weapons/knife_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Rogue.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "6871e4dfdcee6817f0fbffe282cc4b56121e79e5a0e5d7f21eb97cf3153a7d53"
+  },
+  "props/weapons/mug.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Barbarian.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "4d573f615dd6e9067471ddc025e6e9c708a6c668e306747199c7d7bd7a6f9444"
+  },
+  "props/weapons/spellbook_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "a70b0e05df7260f62065324747dc2f7ba9910301b4f74ebe0a9060ac72cdd50d"
+  },
+  "props/weapons/spellbook_open_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "08410b1945ec1e15d4e8687715a5fa46d32ff1ebe39ac5cf0034e0d6f901dac6"
+  },
+  "props/weapons/staff.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "2833c9c8f37c8c98fd3d64e7287df7973f7228ce8977f537d479ea08327587c5"
+  },
+  "props/weapons/sword.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "68b9aa59088ab658e1d18041fa487894a3bfd35b33c3bcf979b852e161485dde"
+  },
+  "props/weapons/sword_2h.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "a28f9b4cdaaff56ef2cf051b2fbc28ff9569b813819321650e41b6426e127715"
+  },
+  "props/weapons/sword_offhand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "53b81d382130fdccb21ddde921e0f1a0e512866088aa7f47b214356319138214"
+  },
+  "props/weapons/wand.glb": {
+   "from": "addons/kaykit_character_pack_adventures/Characters/gltf/Mage.glb",
+   "pack": "KayKit-Character-Pack-Adventures-1.0",
+   "sha256": "463c45e7f8cff9bf316679cdaf9dbd8f0adfa257522426832ed3f714ef4ca964"
+  },
+  "sfx/game/blip.ogg": {
+   "from": "Audio/twoTone1.ogg",
+   "pack": "digital-audio",
+   "sha256": "8732f14d6398407a8f1df77b986c2099cfd88f6583e1272cb60497cb2fe8da1d"
+  },
+  "sfx/game/coin.ogg": {
+   "from": "Audio/handleCoins.ogg",
+   "pack": "rpg-audio",
+   "sha256": "8a91f969e932df709df80ee124d86a51389eed9b67f22e5e716bc2bbf60d8dab"
+  },
+  "sfx/game/crash.ogg": {
+   "from": "Audio/spaceTrash1.ogg",
+   "pack": "digital-audio",
+   "sha256": "8f702781627c95cf9f91724dab3bcdb46bb87cc0ccf2a350748798dba6bc82aa"
+  },
+  "sfx/game/door.ogg": {
+   "from": "Audio/doorOpen_1.ogg",
+   "pack": "rpg-audio",
+   "sha256": "4ab93bab96522d8eb109ff96dc57cb6765deb02448fe14c10472084be5bb2a0b"
+  },
+  "sfx/game/draw_blade.ogg": {
+   "from": "Audio/drawKnife1.ogg",
+   "pack": "rpg-audio",
+   "sha256": "276403e72c3b71c47bc24db3083970c23f8e5551ffa78f436f83483c56f3f0bb"
+  },
+  "sfx/game/engine_loop.ogg": {
+   "from": "Audio/engineCircular_000.ogg",
+   "pack": "sci-fi-sounds",
+   "sha256": "8ab85f9fa85e9e692287f98acb36b9ac3ba15313b007c039055e286b736f4e3a"
+  },
+  "sfx/game/explosion.ogg": {
+   "from": "Audio/explosionCrunch_000.ogg",
+   "pack": "sci-fi-sounds",
+   "sha256": "4b597d658d0ae101f0a030fbeea5fc3a4292ab85f017470a8254a8e7959cbd69"
+  },
+  "sfx/game/explosion_big.ogg": {
+   "from": "Audio/lowFrequency_explosion_000.ogg",
+   "pack": "sci-fi-sounds",
+   "sha256": "3cb48d86dab63140cfb9aaeea4d4a6846abaca5831d157d8adbec0490da26343"
+  },
+  "sfx/game/fall.ogg": {
+   "from": "Audio/lowDown.ogg",
+   "pack": "digital-audio",
+   "sha256": "e0215fcfd8b9d7877f74d5c46b239a13d7db0d25998da97b80404931ef9eef5d"
+  },
+  "sfx/game/jump.ogg": {
+   "from": "Audio/phaseJump1.ogg",
+   "pack": "digital-audio",
+   "sha256": "c60069ed7108678dd6a1306404d168a93cc2575cda37b06add9dd6c4d46352a3"
+  },
+  "sfx/game/jump_b.ogg": {
+   "from": "Audio/phaseJump3.ogg",
+   "pack": "digital-audio",
+   "sha256": "69e25a1b7b0781f57af84eb4424973ec406d34bc48eed8b6964787b2d74093a9"
+  },
+  "sfx/game/laser.ogg": {
+   "from": "Audio/laser1.ogg",
+   "pack": "digital-audio",
+   "sha256": "0bf468769b48a834dc1c6e38e457f2c71159b010225a9aedf84316795e8cc3e5"
+  },
+  "sfx/game/pickup.ogg": {
+   "from": "Audio/pepSound1.ogg",
+   "pack": "digital-audio",
+   "sha256": "f2f44effce087e47683f0fea05a71002bd8dca78fb10bf93d9f0b38d49f9590e"
+  },
+  "sfx/game/powerup.ogg": {
+   "from": "Audio/powerUp1.ogg",
+   "pack": "digital-audio",
+   "sha256": "8c361b624b560c0bc30ea3063b71212bc30caebf425c9df2481c13b25561485c"
+  },
+  "sfx/game/powerup_b.ogg": {
+   "from": "Audio/powerUp7.ogg",
+   "pack": "digital-audio",
+   "sha256": "9048d651b51f528099c384566b0d4c6c597bee8b56c48f3adab7a901feba0fa5"
+  },
+  "sfx/game/rise.ogg": {
+   "from": "Audio/highUp.ogg",
+   "pack": "digital-audio",
+   "sha256": "cbc1c3c7ccf5d7903818144a4c3f5b2ed2385095792f29d8d7c76360ba4fa559"
+  },
+  "sfx/game/score.ogg": {
+   "from": "Audio/threeTone1.ogg",
+   "pack": "digital-audio",
+   "sha256": "bdf21eb12e65507f091d074886fdac820e1ccae51d060caa168e5567acadb84b"
+  },
+  "sfx/game/shield.ogg": {
+   "from": "Audio/forceField_000.ogg",
+   "pack": "sci-fi-sounds",
+   "sha256": "c2916f2a062c8ddd1aca2826d134fe90847037db31342726ffb0f9097afe339c"
+  },
+  "sfx/game/shoot.ogg": {
+   "from": "Audio/laserRetro_000.ogg",
+   "pack": "sci-fi-sounds",
+   "sha256": "2a203a007d24cc7e607eb8bec1d86bedba7f551911217ce2c4c1f31393aed32c"
+  },
+  "sfx/game/slash.ogg": {
+   "from": "Audio/knifeSlice.ogg",
+   "pack": "rpg-audio",
+   "sha256": "4cd96dc630bed9840c15f1dd2306da2cc56a4da26a5d3f1a03c5a7265ac5e54f"
+  },
+  "sfx/game/thruster.ogg": {
+   "from": "Audio/thrusterFire_000.ogg",
+   "pack": "sci-fi-sounds",
+   "sha256": "0fdc474d93f209debf1fc4ea77765a669dcb7676db31b4d8a0a509685bccf374"
+  },
+  "sfx/game/zap.ogg": {
+   "from": "Audio/zap1.ogg",
+   "pack": "digital-audio",
+   "sha256": "4e4bf11c671a4be0723022a7177f8e122329fa32a0c59555581f4193ed111585"
+  },
+  "sfx/impact/bell.ogg": {
+   "from": "Audio/impactBell_heavy_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "94b8bb5f2d43ab65e4bcc32b28562416e9bc2c51d9fd4be1e333660ee52f977f"
+  },
+  "sfx/impact/glass.ogg": {
+   "from": "Audio/impactGlass_medium_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "9252d50bfb85edb17d6073c4a7806e10cdb9de56d3dbfc93a4b9727146d2df6d"
+  },
+  "sfx/impact/metal.ogg": {
+   "from": "Audio/impactMetal_medium_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "a96f879fec0864a8938e0c745b6996a6c5679c16a234ce31a01cc995e8401003"
+  },
+  "sfx/impact/plate.ogg": {
+   "from": "Audio/impactPlate_medium_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "b670d30452983369771081319c268475edaaafe782bf4e8d70bd7eef09d8823c"
+  },
+  "sfx/impact/punch.ogg": {
+   "from": "Audio/impactPunch_medium_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "486988aa2d6440ffc4c62a0e8ccf3c23673ba84424bd4723378d451b7255eb5c"
+  },
+  "sfx/impact/punch_heavy.ogg": {
+   "from": "Audio/impactPunch_heavy_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "b33a8f14068aec24ec69ba85e5e87fdc41228975f6a1a3e44a6e7d6fc3d9f8d8"
+  },
+  "sfx/impact/soft.ogg": {
+   "from": "Audio/impactSoft_medium_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "7d3ba0bb5e60a11b5d3e558c141303dcf494256675fbf753c0d252d2cf0481e3"
+  },
+  "sfx/impact/step.ogg": {
+   "from": "Audio/footstep_concrete_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "d7267e183067757c92c169de2a379abea592cfca6b39bb2e8feea15221ad79fe"
+  },
+  "sfx/impact/step_grass.ogg": {
+   "from": "Audio/footstep_grass_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "9d49497777405d78d7cf7f2888e28277f3a23192300cfd1d79d54876b20f479f"
+  },
+  "sfx/impact/tap.ogg": {
+   "from": "Audio/impactGeneric_light_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "f0e982611e97512fee5f777986b67e8b435434b601f94992ec044f7e89fb5acb"
+  },
+  "sfx/impact/wood.ogg": {
+   "from": "Audio/impactWood_medium_000.ogg",
+   "pack": "impact-sounds",
+   "sha256": "1723a9fd25103ed41af06054814e84e65f4a772bac86ab2dc927da93d9592ff5"
+  },
+  "sfx/ui/back.ogg": {
+   "from": "Audio/back_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "07db973f79f6ae0f2edc34561e7592e24d0577455919fb602cb8ecc0da991dcf"
+  },
+  "sfx/ui/click.ogg": {
+   "from": "Audio/click_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "ccfb7fa0cccdd9faec0eb16033c732b1e308d139d80f799161495d58f7adcdb9"
+  },
+  "sfx/ui/close.ogg": {
+   "from": "Audio/close_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "44af8249b933e0fd35ec957a638bb1a0b01f85b53fbe9674bf77bd3ca3168ef4"
+  },
+  "sfx/ui/confirm.ogg": {
+   "from": "Audio/confirmation_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "063564703b6094d70718a3e787a55cc9141611e4ecd6b6637f8828f79b4a8c3a"
+  },
+  "sfx/ui/drop.ogg": {
+   "from": "Audio/drop_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "692ee3a6f1821402ca649ff735bee9591dc4846c8098fc7d6a90fd15fa57c1af"
+  },
+  "sfx/ui/error.ogg": {
+   "from": "Audio/error_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "46e67425d16339772e8d328fb36a49426c9467418686e11beeb71ff84b0f6433"
+  },
+  "sfx/ui/open.ogg": {
+   "from": "Audio/open_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "a27c6bb0df7da1e6af5dd5937593c98bc58b6e513f42fe6a3254cd6a6949c648"
+  },
+  "sfx/ui/select.ogg": {
+   "from": "Audio/select_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "aec0c31ea934a35936ae0d2ab8fac8123c93aa5647f935853a58dbaf90278b7a"
+  },
+  "sfx/ui/tick.ogg": {
+   "from": "Audio/tick_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "9d057b918024c787bbe6c00beed13a7ef72a3fa0c259add3cef36582792f4230"
+  },
+  "sfx/ui/toggle.ogg": {
+   "from": "Audio/toggle_001.ogg",
+   "pack": "interface-sounds",
+   "sha256": "ca1d2dde5f0b286abac4f070e23edab8f30927c8a533665cdf2ac6492a415e49"
+  },
+  "sfx/voice/1.ogg": {
+   "from": "Female/1.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "fb84ff9f243c2dcbbd22e6f1a553f2d39808686df06e4a83a75c557af7f8e802"
+  },
+  "sfx/voice/2.ogg": {
+   "from": "Female/2.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "47fc7222f50c56e6c242bfc0b669ee54085383f8afbd057489b09645f5e857e4"
+  },
+  "sfx/voice/3.ogg": {
+   "from": "Female/3.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "6a3fec88dd24382bad14882d4cc1c1b32ef9db431cc3e19496ed888ad4ed89d5"
+  },
+  "sfx/voice/congratulations.ogg": {
+   "from": "Female/congratulations.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "a2a09925af456d0b20c017cf57d217a18ccf4d6c95beed245acc54aa63c92c98"
+  },
+  "sfx/voice/final_round.ogg": {
+   "from": "Female/final_round.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "0aad0d7abd1f12d52173da2267e2b4e671da3f33c0dbb78f0ba1c727dbcd9d86"
+  },
+  "sfx/voice/game_over.ogg": {
+   "from": "Female/game_over.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "d9fe4a9817c5ebb740f0be3dc0ff63d9acaae064e4b11dd6d0aa3daa05c38e47"
+  },
+  "sfx/voice/go.ogg": {
+   "from": "Female/go.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "1ba6aa2cb3710fd7c6e021622b4ef0428a0107c8f2db2e0dda8de8bcbdb56fd3"
+  },
+  "sfx/voice/hurry_up.ogg": {
+   "from": "Female/hurry_up.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "afbbe16160541929d7565f4fd7c81b61b2c873aceb6478cc0ba2058c5aa80b41"
+  },
+  "sfx/voice/its_a_tie.ogg": {
+   "from": "Female/its_a_tie.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "cdaed06d374835a7e741883cbbe38188cad0e1c042644323c69c6f4697a63864"
+  },
+  "sfx/voice/level_up.ogg": {
+   "from": "Female/level_up.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "fdeff2e096b1e5b9e9239f79488b2914db4e9e54d2fd703a3082430e729abede"
+  },
+  "sfx/voice/new_highscore.ogg": {
+   "from": "Female/new_highscore.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "92fdd7dd91489d531512c4fc65820317017eff34282ee09f35bb7349ef7b50ac"
+  },
+  "sfx/voice/power_up.ogg": {
+   "from": "Female/power_up.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "badaeb219467b3ffadcd6a8a20761e81613820c16432813a38468488a14c4fe3"
+  },
+  "sfx/voice/ready.ogg": {
+   "from": "Female/ready.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "4a49258fab1f84b00d0060e1535218b22a3b4bba61ef4d989b82e4cab15d69b3"
+  },
+  "sfx/voice/round.ogg": {
+   "from": "Female/round.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "03a61b0df57363f1e6ded55f065bdd963f6b0aae884aad8cb36ae011a6917279"
+  },
+  "sfx/voice/set.ogg": {
+   "from": "Female/set.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "70480d6bc7b48ddd14b3c9a3d1f9ec3b4dca13fce3596cff4229ed60f2f3d98e"
+  },
+  "sfx/voice/time_over.ogg": {
+   "from": "Female/time_over.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "db3e3a87712591f4ea4fe0ac9d9ef0dddd760a34bd419dda24eea021b33ee149"
+  },
+  "sfx/voice/you_lose.ogg": {
+   "from": "Female/you_lose.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "0871612a0cb9ac839db974e5c674dcf246156a3dd6106d23e6437533d1575b36"
+  },
+  "sfx/voice/you_win.ogg": {
+   "from": "Female/you_win.ogg",
+   "pack": "voiceover-pack",
+   "sha256": "18907e24f8cbd0751831eed8d2dd1c2501ed587da6a7451404edf0876aa56150"
+  },
+  "sprites/platformer/backgrounds/background_clouds.png": {
+   "from": "Sprites/Backgrounds/Default/background_clouds.png",
+   "pack": "new-platformer-pack",
+   "sha256": "af584247f5df2ad50c0d53427ff34424038d0aed61f58d7861158e957166983e"
+  },
+  "sprites/platformer/backgrounds/background_color_desert.png": {
+   "from": "Sprites/Backgrounds/Default/background_color_desert.png",
+   "pack": "new-platformer-pack",
+   "sha256": "e90b72aa1f30a920393c7c548ce3abc15cb74a0022392a3acf35d85721211e00"
+  },
+  "sprites/platformer/backgrounds/background_color_hills.png": {
+   "from": "Sprites/Backgrounds/Default/background_color_hills.png",
+   "pack": "new-platformer-pack",
+   "sha256": "4690d86430aae4b22f212173414213dca16637f1748a7fb7c75a21c5cf6cc4e4"
+  },
+  "sprites/platformer/backgrounds/background_color_trees.png": {
+   "from": "Sprites/Backgrounds/Default/background_color_trees.png",
+   "pack": "new-platformer-pack",
+   "sha256": "01d9e07b407c095b65444b86cfc9ecff6542d6619d702d2b04779d1e203de750"
+  },
+  "sprites/platformer/backgrounds/background_solid_sky.png": {
+   "from": "Sprites/Backgrounds/Default/background_solid_sky.png",
+   "pack": "new-platformer-pack",
+   "sha256": "2a5933f9f6d6a8495b32c544a80f1ca98031d8cb82639fc0ca6db44b76a313c9"
+  },
+  "sprites/platformer/characters/beige_climb_a.png": {
+   "from": "Sprites/Characters/Default/character_beige_climb_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "bba3c0417e600b98dfa991221077fddd3a79900c342fc8fcc0475b15801bbeff"
+  },
+  "sprites/platformer/characters/beige_climb_b.png": {
+   "from": "Sprites/Characters/Default/character_beige_climb_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "8656acf92b8a113e901e491503faf0e3b3d1002ed3a465726c0edaa667706630"
+  },
+  "sprites/platformer/characters/beige_duck.png": {
+   "from": "Sprites/Characters/Default/character_beige_duck.png",
+   "pack": "new-platformer-pack",
+   "sha256": "4f89f6bc8056df33dcd3cafec00ad3ece1eb9bdd973c20ed815b45a7651ca5e3"
+  },
+  "sprites/platformer/characters/beige_front.png": {
+   "from": "Sprites/Characters/Default/character_beige_front.png",
+   "pack": "new-platformer-pack",
+   "sha256": "e28a8ae19f2fa1da5b2702e605e5ec68eeb767df265fb405d221505344fe9d06"
+  },
+  "sprites/platformer/characters/beige_hit.png": {
+   "from": "Sprites/Characters/Default/character_beige_hit.png",
+   "pack": "new-platformer-pack",
+   "sha256": "23c07a047aab857621193293687092289138afd9404a9bf4df57960268021aa3"
+  },
+  "sprites/platformer/characters/beige_idle.png": {
+   "from": "Sprites/Characters/Default/character_beige_idle.png",
+   "pack": "new-platformer-pack",
+   "sha256": "157b0994e98acde8dd3a375fddc644ef0430ebe256487ffb0d1ba16808694082"
+  },
+  "sprites/platformer/characters/beige_jump.png": {
+   "from": "Sprites/Characters/Default/character_beige_jump.png",
+   "pack": "new-platformer-pack",
+   "sha256": "49344973f8679f029259a04df8ffe4eef27c022af967f49462830c848428729d"
+  },
+  "sprites/platformer/characters/beige_walk_a.png": {
+   "from": "Sprites/Characters/Default/character_beige_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "e88c3d03d02171f42611db9e2674782f285214d5c0190d34e745778ef7543643"
+  },
+  "sprites/platformer/characters/beige_walk_b.png": {
+   "from": "Sprites/Characters/Default/character_beige_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "df3fb8b1096b4cbcdd9eeca14358e165083dd4966d09bc928ac9c9410adfcf29"
+  },
+  "sprites/platformer/characters/green_climb_a.png": {
+   "from": "Sprites/Characters/Default/character_green_climb_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "b4898f16e5e7af0bd39910dd0cb6d484fea03ad1e5edd78af9e15009be10471d"
+  },
+  "sprites/platformer/characters/green_climb_b.png": {
+   "from": "Sprites/Characters/Default/character_green_climb_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "f6722b878468b70519d0dd76a78d04ca0ee4d8a9c74da7e16af243e4cb923982"
+  },
+  "sprites/platformer/characters/green_duck.png": {
+   "from": "Sprites/Characters/Default/character_green_duck.png",
+   "pack": "new-platformer-pack",
+   "sha256": "cefdd66f8f9d267f8607e425541ae761fe09854eb5b452a0f3afab6646a9caef"
+  },
+  "sprites/platformer/characters/green_front.png": {
+   "from": "Sprites/Characters/Default/character_green_front.png",
+   "pack": "new-platformer-pack",
+   "sha256": "137dec4dd36570598fb45ae8db631546f389b93944236fc22307f7b3fe768eea"
+  },
+  "sprites/platformer/characters/green_hit.png": {
+   "from": "Sprites/Characters/Default/character_green_hit.png",
+   "pack": "new-platformer-pack",
+   "sha256": "0f8f96eaca37c74b0a71622c5c35d331af4175b44988467659dcffd804f05e0d"
+  },
+  "sprites/platformer/characters/green_idle.png": {
+   "from": "Sprites/Characters/Default/character_green_idle.png",
+   "pack": "new-platformer-pack",
+   "sha256": "471928edcbb0f5e1616dabbf7481b997b625df5b827231ce9ef3adaeba87a907"
+  },
+  "sprites/platformer/characters/green_jump.png": {
+   "from": "Sprites/Characters/Default/character_green_jump.png",
+   "pack": "new-platformer-pack",
+   "sha256": "9b7d04a44ecaaa809855607aefeb3feef2bc5079e1dc4da16d8b5822a233207b"
+  },
+  "sprites/platformer/characters/green_walk_a.png": {
+   "from": "Sprites/Characters/Default/character_green_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "abaad6be675130eee78862c3452a5eda729ee3712b5c04682ec6ef6fbab98e86"
+  },
+  "sprites/platformer/characters/green_walk_b.png": {
+   "from": "Sprites/Characters/Default/character_green_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "ac9a31de5aff851b5e9be765b24b95cc9d0cc79c1e41f3dd9beefa06f5640351"
+  },
+  "sprites/platformer/characters/pink_climb_a.png": {
+   "from": "Sprites/Characters/Default/character_pink_climb_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "417bec2beb12d86b24ebfe5d44de47845478fad998d176be9a3caba408f90e51"
+  },
+  "sprites/platformer/characters/pink_climb_b.png": {
+   "from": "Sprites/Characters/Default/character_pink_climb_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "c721e7baeff2e3e0fcf3851dbed52457eac0caa7bb7506fe265e3cb6f82b2226"
+  },
+  "sprites/platformer/characters/pink_duck.png": {
+   "from": "Sprites/Characters/Default/character_pink_duck.png",
+   "pack": "new-platformer-pack",
+   "sha256": "cd2a0b48cc4184dcf02345081d2190642538adc903606ebb18c11bfe727977e0"
+  },
+  "sprites/platformer/characters/pink_front.png": {
+   "from": "Sprites/Characters/Default/character_pink_front.png",
+   "pack": "new-platformer-pack",
+   "sha256": "512b5c17f902b1145f5bfb1e2dd9f165a818312fd4e51e7c3f311857a977eb30"
+  },
+  "sprites/platformer/characters/pink_hit.png": {
+   "from": "Sprites/Characters/Default/character_pink_hit.png",
+   "pack": "new-platformer-pack",
+   "sha256": "16899ede7df56c9ac1d9e7efb065eb1d537c5ea78bd72b6b3249c43144f012bf"
+  },
+  "sprites/platformer/characters/pink_idle.png": {
+   "from": "Sprites/Characters/Default/character_pink_idle.png",
+   "pack": "new-platformer-pack",
+   "sha256": "adbf4740643be0d2e7d8528c079c43ed33d2be9af2afd488228750ca6d45e89d"
+  },
+  "sprites/platformer/characters/pink_jump.png": {
+   "from": "Sprites/Characters/Default/character_pink_jump.png",
+   "pack": "new-platformer-pack",
+   "sha256": "f4a41d9c0a8d2b9bb6e88f0b818fe562fbb59c1d352d4ce96b52bf77a58c857c"
+  },
+  "sprites/platformer/characters/pink_walk_a.png": {
+   "from": "Sprites/Characters/Default/character_pink_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "df3e9347eca78dd6ad284e34bfca24c8e20d9c5567cddcf7afce97b35e25e750"
+  },
+  "sprites/platformer/characters/pink_walk_b.png": {
+   "from": "Sprites/Characters/Default/character_pink_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "6b08ee78c35bdf289ac7f27e1323809f906ba80d192b4c15e16fff989141b4a0"
+  },
+  "sprites/platformer/characters/purple_climb_a.png": {
+   "from": "Sprites/Characters/Default/character_purple_climb_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "2c129e843f6ebe6644a863d7b5043320fb6f5938c7b74e60bc356c54b3085e90"
+  },
+  "sprites/platformer/characters/purple_climb_b.png": {
+   "from": "Sprites/Characters/Default/character_purple_climb_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "804691dc0d5f3f8ed5b7b5b8f1008d0b663e2e66f6f454d4c8213552d81e7cef"
+  },
+  "sprites/platformer/characters/purple_duck.png": {
+   "from": "Sprites/Characters/Default/character_purple_duck.png",
+   "pack": "new-platformer-pack",
+   "sha256": "226e9a6baaf4301a828091e1241a9fadf813c9bf4ba44ce603ec9a7cfd261f61"
+  },
+  "sprites/platformer/characters/purple_front.png": {
+   "from": "Sprites/Characters/Default/character_purple_front.png",
+   "pack": "new-platformer-pack",
+   "sha256": "4acb8860d15d1d6691744c27ba9c10d54b4ef88d77b3f83f3125b571234724a5"
+  },
+  "sprites/platformer/characters/purple_hit.png": {
+   "from": "Sprites/Characters/Default/character_purple_hit.png",
+   "pack": "new-platformer-pack",
+   "sha256": "c848111d4b0d5d9ec1c1a2ef06ee8279b51a583236080aa3b5e8bd09cc4197e1"
+  },
+  "sprites/platformer/characters/purple_idle.png": {
+   "from": "Sprites/Characters/Default/character_purple_idle.png",
+   "pack": "new-platformer-pack",
+   "sha256": "3bdd659ae73cc28dbd70db36b2e66c45964e313b13226dbb1d73e8d303326c3c"
+  },
+  "sprites/platformer/characters/purple_jump.png": {
+   "from": "Sprites/Characters/Default/character_purple_jump.png",
+   "pack": "new-platformer-pack",
+   "sha256": "c853e84138576b3aeeefd79b8836efddd86ff090d7979da1c2f004f79983773d"
+  },
+  "sprites/platformer/characters/purple_walk_a.png": {
+   "from": "Sprites/Characters/Default/character_purple_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "abd4bbc1e2c9541be6f456b0050d10f81f5dce96d3059c7e882d4cf9fe5a1108"
+  },
+  "sprites/platformer/characters/purple_walk_b.png": {
+   "from": "Sprites/Characters/Default/character_purple_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "7e206f753d69fcd00e609cfd3ba3cf5d879efc306d0d81bc14dc51240ad40b18"
+  },
+  "sprites/platformer/characters/yellow_climb_a.png": {
+   "from": "Sprites/Characters/Default/character_yellow_climb_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "efcd06f51a1ae875c3072952c8ca8ab36ece6cd4ac61463880f94a7be99c7fc0"
+  },
+  "sprites/platformer/characters/yellow_climb_b.png": {
+   "from": "Sprites/Characters/Default/character_yellow_climb_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "ccf915aa8cdab4ad8e559db8d5bb44fb3309c54e4d78e48d86fb0b3f7269adfc"
+  },
+  "sprites/platformer/characters/yellow_duck.png": {
+   "from": "Sprites/Characters/Default/character_yellow_duck.png",
+   "pack": "new-platformer-pack",
+   "sha256": "102a865ac66f36b0100996c5ba5acc50096b6ba066c292ba3eff3300d6555e43"
+  },
+  "sprites/platformer/characters/yellow_front.png": {
+   "from": "Sprites/Characters/Default/character_yellow_front.png",
+   "pack": "new-platformer-pack",
+   "sha256": "683ff1496b851bd45e5d367153be75e442e90324032c837a7aa61dc1a2460429"
+  },
+  "sprites/platformer/characters/yellow_hit.png": {
+   "from": "Sprites/Characters/Default/character_yellow_hit.png",
+   "pack": "new-platformer-pack",
+   "sha256": "deea171b3d03581b3e3bd6c410257cddfa16627ab25b6e86ea67ea99bdb21352"
+  },
+  "sprites/platformer/characters/yellow_idle.png": {
+   "from": "Sprites/Characters/Default/character_yellow_idle.png",
+   "pack": "new-platformer-pack",
+   "sha256": "8818d3b292a5535e9e995f7f4c3f71adef184b3b28b94779850c2388b1feec97"
+  },
+  "sprites/platformer/characters/yellow_jump.png": {
+   "from": "Sprites/Characters/Default/character_yellow_jump.png",
+   "pack": "new-platformer-pack",
+   "sha256": "d40e04c06e468518c688814948f3ed74e2d569edb07b07be676dac11d6277385"
+  },
+  "sprites/platformer/characters/yellow_walk_a.png": {
+   "from": "Sprites/Characters/Default/character_yellow_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "805a28f48eb525a6843e04a4f005d39e1d9fb0192ed57521755a0813fa5b5a94"
+  },
+  "sprites/platformer/characters/yellow_walk_b.png": {
+   "from": "Sprites/Characters/Default/character_yellow_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "b00e4d46755d1cac79aadef943f06d24cb10961d66c1f68db03f7187e9873e82"
+  },
+  "sprites/platformer/enemies/bee_a.png": {
+   "from": "Sprites/Enemies/Default/bee_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "814511d3a8c5a279c7ad182e1703ac16cc18a2a429ba73d52f0250a7a6f04dc8"
+  },
+  "sprites/platformer/enemies/bee_b.png": {
+   "from": "Sprites/Enemies/Default/bee_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "be92a27c5272fc5668086a95a06b9c2947f89e18b8eaa36dfdac2a39bddf8879"
+  },
+  "sprites/platformer/enemies/fish_blue_swim_a.png": {
+   "from": "Sprites/Enemies/Default/fish_blue_swim_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "2c6e49e356df8de571012d859fb3d61eefd8642554cd8d0e3364c1c548320ebc"
+  },
+  "sprites/platformer/enemies/fish_blue_swim_b.png": {
+   "from": "Sprites/Enemies/Default/fish_blue_swim_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "197433e8812096377f90a5c67ed7a1a4516a451298b430ae0f8bcb5ec511f9d8"
+  },
+  "sprites/platformer/enemies/fly_a.png": {
+   "from": "Sprites/Enemies/Default/fly_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "27cd2405a54774a84a40a4c810e004c6db97d674ceabf82312011b81a466eb2d"
+  },
+  "sprites/platformer/enemies/fly_b.png": {
+   "from": "Sprites/Enemies/Default/fly_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "478697ffdb6a943013c4648accbc241b217bcdea64765e3c4cae86c8490c4d44"
+  },
+  "sprites/platformer/enemies/frog_idle.png": {
+   "from": "Sprites/Enemies/Default/frog_idle.png",
+   "pack": "new-platformer-pack",
+   "sha256": "6e089aeb3d28fabb5602c9263588d7b291f5ebd50e325762456b3c519bf5a78a"
+  },
+  "sprites/platformer/enemies/frog_jump.png": {
+   "from": "Sprites/Enemies/Default/frog_jump.png",
+   "pack": "new-platformer-pack",
+   "sha256": "8b950a7b05370d765ee9c85d4d0ab80b83974ccf48fb9cd3b9694600c04055c2"
+  },
+  "sprites/platformer/enemies/ladybug_walk_a.png": {
+   "from": "Sprites/Enemies/Default/ladybug_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "a3a55e7190c69db99164a8229e3bfdd3d613774d1c5a0850183cca04e9f74277"
+  },
+  "sprites/platformer/enemies/ladybug_walk_b.png": {
+   "from": "Sprites/Enemies/Default/ladybug_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "50f85c541de4e20b13618e3041008adedb3610fcce1717fbfa0c0279af1fb788"
+  },
+  "sprites/platformer/enemies/saw_a.png": {
+   "from": "Sprites/Enemies/Default/saw_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "3c751cb65fcddf68b4b128d656f68f3f6219ee336f2199bd61acdb2bef712331"
+  },
+  "sprites/platformer/enemies/saw_b.png": {
+   "from": "Sprites/Enemies/Default/saw_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "085c8440e83ff1718b0e69fffb8df2aaf2305a53f76ce20e28f7bb07b3f33aaf"
+  },
+  "sprites/platformer/enemies/slime_normal_flat.png": {
+   "from": "Sprites/Enemies/Default/slime_normal_flat.png",
+   "pack": "new-platformer-pack",
+   "sha256": "02d424f0361c3e49ee6286af2bd0a30f5bf3db1e97c3a1f8cd07874f32eb8906"
+  },
+  "sprites/platformer/enemies/slime_normal_walk_a.png": {
+   "from": "Sprites/Enemies/Default/slime_normal_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "7638fb729219329aa4086fa669318bcbd02043d4460ffc87065f5954b5f11906"
+  },
+  "sprites/platformer/enemies/slime_normal_walk_b.png": {
+   "from": "Sprites/Enemies/Default/slime_normal_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "6eeceab591f2655532f294c960621d72e7d18859cb07323e57c02c6d98cd9bc6"
+  },
+  "sprites/platformer/enemies/slime_spike_walk_a.png": {
+   "from": "Sprites/Enemies/Default/slime_spike_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "63afbc1c4c51ffc915254975f8ce7258792172ac826d8e1a27d20ab00e9f40a1"
+  },
+  "sprites/platformer/enemies/slime_spike_walk_b.png": {
+   "from": "Sprites/Enemies/Default/slime_spike_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "b4f99b086f3de245fee5c426e3e5997df4b238e49c4cae48e105661ee454e24f"
+  },
+  "sprites/platformer/enemies/snail_walk_a.png": {
+   "from": "Sprites/Enemies/Default/snail_walk_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "014f72fc434008e899c8a443acb6dd6e2dcf9768e762174e42e888249538e44b"
+  },
+  "sprites/platformer/enemies/snail_walk_b.png": {
+   "from": "Sprites/Enemies/Default/snail_walk_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "a669cc4aa51cf8a8044ba6b0cb7cf49fbeb40a9746be3b48c8d77565b0e8c926"
+  },
+  "sprites/platformer/tiles/block_coin.png": {
+   "from": "Sprites/Tiles/Default/block_coin.png",
+   "pack": "new-platformer-pack",
+   "sha256": "cdc84a59d743a2a4047c9ed30ffa69519f91e40d684b38541f4dc6ec36ef9ce0"
+  },
+  "sprites/platformer/tiles/block_empty.png": {
+   "from": "Sprites/Tiles/Default/block_empty.png",
+   "pack": "new-platformer-pack",
+   "sha256": "08d382b99320f92e9baee3ff8ba65ac997b08ccffa0579625b5165524ecb6647"
+  },
+  "sprites/platformer/tiles/block_exclamation.png": {
+   "from": "Sprites/Tiles/Default/block_exclamation.png",
+   "pack": "new-platformer-pack",
+   "sha256": "2325b2f721861650703945ca30e17ee1eb8b5c15e29297971945c16539a8f0c8"
+  },
+  "sprites/platformer/tiles/block_planks.png": {
+   "from": "Sprites/Tiles/Default/block_planks.png",
+   "pack": "new-platformer-pack",
+   "sha256": "aff8ad9267cb95a762a97f38de847bb0996ed944037cc4397b5cfb4c9a5ffd06"
+  },
+  "sprites/platformer/tiles/bomb.png": {
+   "from": "Sprites/Tiles/Default/bomb.png",
+   "pack": "new-platformer-pack",
+   "sha256": "50f5f1ea44cbd95d358ad4db45fa9c76a0280ff70d1dace8e4d9594479740b7b"
+  },
+  "sprites/platformer/tiles/bricks_brown.png": {
+   "from": "Sprites/Tiles/Default/bricks_brown.png",
+   "pack": "new-platformer-pack",
+   "sha256": "70a86c65e39d8bdb0821bb57267c05107fe22a59b3a32406a9672021d2ce0e39"
+  },
+  "sprites/platformer/tiles/bridge_logs.png": {
+   "from": "Sprites/Tiles/Default/bridge_logs.png",
+   "pack": "new-platformer-pack",
+   "sha256": "99d0c828210ee70cd62aef82ee537d101fbce36a29468d8fb8305c292a2e87a5"
+  },
+  "sprites/platformer/tiles/bush.png": {
+   "from": "Sprites/Tiles/Default/bush.png",
+   "pack": "new-platformer-pack",
+   "sha256": "220ff29e8e935cc5d0908cecd5ab030349446dee7c781ef52c93dbfd0aee984f"
+  },
+  "sprites/platformer/tiles/coin_gold.png": {
+   "from": "Sprites/Tiles/Default/coin_gold.png",
+   "pack": "new-platformer-pack",
+   "sha256": "edc38726153392a10c0ddd73a72aeef91bf41baf9b697fd334eb43f9ed12b56c"
+  },
+  "sprites/platformer/tiles/coin_silver.png": {
+   "from": "Sprites/Tiles/Default/coin_silver.png",
+   "pack": "new-platformer-pack",
+   "sha256": "8c18eb6326cf2c5cc39dd11e3a507d0371b944d2afa2665c4c97958ff5987d64"
+  },
+  "sprites/platformer/tiles/door_closed.png": {
+   "from": "Sprites/Tiles/Default/door_closed.png",
+   "pack": "new-platformer-pack",
+   "sha256": "207791aff17fb5b98b0ae4b2072e9f93c81f7f3a1f1951a4751f8e4349fdfc38"
+  },
+  "sprites/platformer/tiles/door_closed_top.png": {
+   "from": "Sprites/Tiles/Default/door_closed_top.png",
+   "pack": "new-platformer-pack",
+   "sha256": "ecad41dd6e178c571f5d0140f8f0cecbe5882339d3ecd985459cffacd2f66764"
+  },
+  "sprites/platformer/tiles/fireball.png": {
+   "from": "Sprites/Tiles/Default/fireball.png",
+   "pack": "new-platformer-pack",
+   "sha256": "1c1e79559fe8ba74e32d8eddc741a6f2ea694c085af5493df0cf40ad38710965"
+  },
+  "sprites/platformer/tiles/flag_blue_a.png": {
+   "from": "Sprites/Tiles/Default/flag_blue_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "37958183b125d61a4ad8d2162c268f03234764302913b6cac4e6be51d98553bd"
+  },
+  "sprites/platformer/tiles/flag_blue_b.png": {
+   "from": "Sprites/Tiles/Default/flag_blue_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "ecf39274158403b130d7c350229ead45a1b21dc2ca2554f7a307374bd3eb2d9d"
+  },
+  "sprites/platformer/tiles/flag_red_a.png": {
+   "from": "Sprites/Tiles/Default/flag_red_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "91a0787fba57dc0773e276e5d091d1bd5c9f7b2cf7a83f8bc70acb6e80d01c0e"
+  },
+  "sprites/platformer/tiles/flag_red_b.png": {
+   "from": "Sprites/Tiles/Default/flag_red_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "7826cefc40551811a8b06a7412c7e526e854366b3551baeda6971ea34e7a4cc1"
+  },
+  "sprites/platformer/tiles/gem_blue.png": {
+   "from": "Sprites/Tiles/Default/gem_blue.png",
+   "pack": "new-platformer-pack",
+   "sha256": "3c17e659a6db0a9e44a6eaf6ad3fd0856bed5410d229787e52499749d4d0ed39"
+  },
+  "sprites/platformer/tiles/gem_green.png": {
+   "from": "Sprites/Tiles/Default/gem_green.png",
+   "pack": "new-platformer-pack",
+   "sha256": "069c7f79cded3c9396c46d5d759253719e48dc7d67b97ee21b96fb032c1eb941"
+  },
+  "sprites/platformer/tiles/gem_red.png": {
+   "from": "Sprites/Tiles/Default/gem_red.png",
+   "pack": "new-platformer-pack",
+   "sha256": "87abc0b9585eb51752891752ea09714c0791f17d4b30daa71824c3eedcebb56e"
+  },
+  "sprites/platformer/tiles/gem_yellow.png": {
+   "from": "Sprites/Tiles/Default/gem_yellow.png",
+   "pack": "new-platformer-pack",
+   "sha256": "ab2e5637b70bc3592aa38090f9a13345a53580a7f2b1026bcbd6fec56d8c14b9"
+  },
+  "sprites/platformer/tiles/grass.png": {
+   "from": "Sprites/Tiles/Default/grass.png",
+   "pack": "new-platformer-pack",
+   "sha256": "1b2a356f09b1900c2129e6bddf69330b2c12a764368884445e1b212f67d92bcf"
+  },
+  "sprites/platformer/tiles/heart.png": {
+   "from": "Sprites/Tiles/Default/heart.png",
+   "pack": "new-platformer-pack",
+   "sha256": "b46482f9749b10486ecea4cda7696076fc235da951c7f42343fedd0a67b43f8c"
+  },
+  "sprites/platformer/tiles/hud_coin.png": {
+   "from": "Sprites/Tiles/Default/hud_coin.png",
+   "pack": "new-platformer-pack",
+   "sha256": "3583ade2dead6c120e8674222d103553a5ee4b4fe4db7443958b65415bfc4a3e"
+  },
+  "sprites/platformer/tiles/hud_heart.png": {
+   "from": "Sprites/Tiles/Default/hud_heart.png",
+   "pack": "new-platformer-pack",
+   "sha256": "c7f290669e5abb832bd0ee99147aa6b3c9069d501f6dd2500c32905f0cb643ed"
+  },
+  "sprites/platformer/tiles/hud_heart_empty.png": {
+   "from": "Sprites/Tiles/Default/hud_heart_empty.png",
+   "pack": "new-platformer-pack",
+   "sha256": "3bfdb001733c07a355ef854badd10ab8f91cb3cadbea8c7422e505dbd31d94ec"
+  },
+  "sprites/platformer/tiles/key_yellow.png": {
+   "from": "Sprites/Tiles/Default/key_yellow.png",
+   "pack": "new-platformer-pack",
+   "sha256": "ba64b3f3149d440814e371ea1c16eb924b33983e75faefcd2bd3f216c74866a1"
+  },
+  "sprites/platformer/tiles/ladder_middle.png": {
+   "from": "Sprites/Tiles/Default/ladder_middle.png",
+   "pack": "new-platformer-pack",
+   "sha256": "8af18f4f65425316785cd4ff51007f29ba8151cb7958a28e34961da886199b03"
+  },
+  "sprites/platformer/tiles/ladder_top.png": {
+   "from": "Sprites/Tiles/Default/ladder_top.png",
+   "pack": "new-platformer-pack",
+   "sha256": "39b583c88ba4712d0921a69b2edf75f679826ecdbd48fadad6d158b9e9868abe"
+  },
+  "sprites/platformer/tiles/lava.png": {
+   "from": "Sprites/Tiles/Default/lava.png",
+   "pack": "new-platformer-pack",
+   "sha256": "d42b6708571e1953958fa23097e4a7fb2daacea4597e2dcbacca171031f6fa26"
+  },
+  "sprites/platformer/tiles/lava_top.png": {
+   "from": "Sprites/Tiles/Default/lava_top.png",
+   "pack": "new-platformer-pack",
+   "sha256": "dfd4051d328215e9272649e6ff7aa9b4a8ac8e17873685959d51bb4962ff47d4"
+  },
+  "sprites/platformer/tiles/lock_yellow.png": {
+   "from": "Sprites/Tiles/Default/lock_yellow.png",
+   "pack": "new-platformer-pack",
+   "sha256": "7dcd23f3ebfead135c9885ecabb86d4b40af0da3127c75ee23ea8ec63ea0835a"
+  },
+  "sprites/platformer/tiles/rock.png": {
+   "from": "Sprites/Tiles/Default/rock.png",
+   "pack": "new-platformer-pack",
+   "sha256": "10cb167335c99def13a20944beee5c162ac29f761433fd74e60a0ff51b65cb71"
+  },
+  "sprites/platformer/tiles/saw.png": {
+   "from": "Sprites/Tiles/Default/saw.png",
+   "pack": "new-platformer-pack",
+   "sha256": "6fdcc66e3a5d75a0c22650de0025df08106b4ac6aca53c42c0f0edca12622fd6"
+  },
+  "sprites/platformer/tiles/sign_exit.png": {
+   "from": "Sprites/Tiles/Default/sign_exit.png",
+   "pack": "new-platformer-pack",
+   "sha256": "0be6034433cc351c548d2133f225f9bb02580102f71019451dcbcb03b50914d7"
+  },
+  "sprites/platformer/tiles/spikes.png": {
+   "from": "Sprites/Tiles/Default/spikes.png",
+   "pack": "new-platformer-pack",
+   "sha256": "3aac88c1bde80bee1bdd0a87297beba45bf7ba5659450f69eb5473826e377221"
+  },
+  "sprites/platformer/tiles/spring.png": {
+   "from": "Sprites/Tiles/Default/spring.png",
+   "pack": "new-platformer-pack",
+   "sha256": "fdb3ecde7ad75547cc04e1545632d441b90410502095f93d268c876158caf38a"
+  },
+  "sprites/platformer/tiles/spring_out.png": {
+   "from": "Sprites/Tiles/Default/spring_out.png",
+   "pack": "new-platformer-pack",
+   "sha256": "1515dd6a7958338eb1f5f66663ee2cefc5e67ca80c4bc2e5b6b7060fc1e53ff4"
+  },
+  "sprites/platformer/tiles/star.png": {
+   "from": "Sprites/Tiles/Default/star.png",
+   "pack": "new-platformer-pack",
+   "sha256": "196aee99fb9cf06e90477ffc29b25c09ef64a12f7f9ffad479793225195b1fb7"
+  },
+  "sprites/platformer/tiles/switch_red.png": {
+   "from": "Sprites/Tiles/Default/switch_red.png",
+   "pack": "new-platformer-pack",
+   "sha256": "a73fc322a68be632c1e3d893d4dc57c015ba3bedfd5ba9d6ebe32ee31423b001"
+  },
+  "sprites/platformer/tiles/switch_red_pressed.png": {
+   "from": "Sprites/Tiles/Default/switch_red_pressed.png",
+   "pack": "new-platformer-pack",
+   "sha256": "11fc5f5d25e1865eec42d832650d770cc1fbf27e16da09c04d0159591c51a321"
+  },
+  "sprites/platformer/tiles/terrain_dirt_block.png": {
+   "from": "Sprites/Tiles/Default/terrain_dirt_block.png",
+   "pack": "new-platformer-pack",
+   "sha256": "93c8dfaaf7bcf7efac1c0cc83e7fcfc3ea58a37855f900bb7a63c88bb6ae6946"
+  },
+  "sprites/platformer/tiles/terrain_grass_block.png": {
+   "from": "Sprites/Tiles/Default/terrain_grass_block.png",
+   "pack": "new-platformer-pack",
+   "sha256": "f0fcae533e78a9ed81dca587050e89bc9924d13c7a8d1a09465926445a96cf15"
+  },
+  "sprites/platformer/tiles/terrain_grass_block_center.png": {
+   "from": "Sprites/Tiles/Default/terrain_grass_block_center.png",
+   "pack": "new-platformer-pack",
+   "sha256": "5b8f08b5a557ce0600ae48f6702b0f3ec799484083faeca259cb7ef181ecc03b"
+  },
+  "sprites/platformer/tiles/terrain_grass_block_top.png": {
+   "from": "Sprites/Tiles/Default/terrain_grass_block_top.png",
+   "pack": "new-platformer-pack",
+   "sha256": "4eae0c24b3cac19c77025c789d9b6fcb9c1a98cdffe2a8375b32c86ebfcbdcc6"
+  },
+  "sprites/platformer/tiles/terrain_grass_cloud.png": {
+   "from": "Sprites/Tiles/Default/terrain_grass_cloud.png",
+   "pack": "new-platformer-pack",
+   "sha256": "568078c7ae059a287163565ca68bda252c8e6ca2cba31689e6181e6342522fb1"
+  },
+  "sprites/platformer/tiles/terrain_grass_horizontal_left.png": {
+   "from": "Sprites/Tiles/Default/terrain_grass_horizontal_left.png",
+   "pack": "new-platformer-pack",
+   "sha256": "b60f4bd5c8bb4cdd3991a78aca1be06f5558eaefa56bb163bdafa27d2039a439"
+  },
+  "sprites/platformer/tiles/terrain_grass_horizontal_middle.png": {
+   "from": "Sprites/Tiles/Default/terrain_grass_horizontal_middle.png",
+   "pack": "new-platformer-pack",
+   "sha256": "86783ffa474a524bc3f83eaf698e21aa1eec821ef911f9bc45f9099a90b7918b"
+  },
+  "sprites/platformer/tiles/terrain_grass_horizontal_right.png": {
+   "from": "Sprites/Tiles/Default/terrain_grass_horizontal_right.png",
+   "pack": "new-platformer-pack",
+   "sha256": "b9df7fc14464fee87126a20db3a216481f13db19cb546e0b27382b2d50b21d95"
+  },
+  "sprites/platformer/tiles/terrain_snow_block.png": {
+   "from": "Sprites/Tiles/Default/terrain_snow_block.png",
+   "pack": "new-platformer-pack",
+   "sha256": "9ecc92e8371cad7dca396105068273ac1e1f369f60e14da509dd0a85bdb116be"
+  },
+  "sprites/platformer/tiles/terrain_stone_block.png": {
+   "from": "Sprites/Tiles/Default/terrain_stone_block.png",
+   "pack": "new-platformer-pack",
+   "sha256": "ddcb8851134f9269d7b8a0cba63a3a5749a267990451c266e13ffe69b6d64961"
+  },
+  "sprites/platformer/tiles/torch_on_a.png": {
+   "from": "Sprites/Tiles/Default/torch_on_a.png",
+   "pack": "new-platformer-pack",
+   "sha256": "61ea5b3fc33971a61516c4f5ac820c9c26e2346b3b37305b148619d642a26d5f"
+  },
+  "sprites/platformer/tiles/torch_on_b.png": {
+   "from": "Sprites/Tiles/Default/torch_on_b.png",
+   "pack": "new-platformer-pack",
+   "sha256": "1814f81b0fdff1f37ccd0ab28a70c2b75519331e8e7105b85c71e814938564d7"
+  },
+  "sprites/platformer/tiles/water.png": {
+   "from": "Sprites/Tiles/Default/water.png",
+   "pack": "new-platformer-pack",
+   "sha256": "bfb92dae338c9affb119cfc0f293b48cb59f1166207c5f2a5bd3e360b0d1504a"
+  },
+  "sprites/platformer/tiles/water_top.png": {
+   "from": "Sprites/Tiles/Default/water_top.png",
+   "pack": "new-platformer-pack",
+   "sha256": "630faf38495cca9b9250b661f88fbacb58edb271fee667d8e416a4b99da6304a"
+  },
+  "sprites/topdown/man_blue_gun.png": {
+   "from": "PNG/Man Blue/manBlue_gun.png",
+   "pack": "top-down-shooter",
+   "sha256": "dcf19cbd6573a11bf8508dbb9e6abf497b4068968c38fe0145f6606558b2ae24"
+  },
+  "sprites/topdown/man_blue_hold.png": {
+   "from": "PNG/Man Blue/manBlue_hold.png",
+   "pack": "top-down-shooter",
+   "sha256": "10697e08c4ff1f918235b2295eb115c05c7190e14df58647d28f98fe7bc685db"
+  },
+  "sprites/topdown/man_blue_machine.png": {
+   "from": "PNG/Man Blue/manBlue_machine.png",
+   "pack": "top-down-shooter",
+   "sha256": "ed9dc82fdd3ffa2b86c754e3a065503208b8026252b20257940c7b1976b00315"
+  },
+  "sprites/topdown/man_blue_reload.png": {
+   "from": "PNG/Man Blue/manBlue_reload.png",
+   "pack": "top-down-shooter",
+   "sha256": "592d1ce7616835baac97aa8b6d8a8a1855350202f799cfd3c138f26a8a56d548"
+  },
+  "sprites/topdown/man_blue_stand.png": {
+   "from": "PNG/Man Blue/manBlue_stand.png",
+   "pack": "top-down-shooter",
+   "sha256": "0c40a319cc9e0a641a39def32573906ca2df971816535fd798a0e8692287b3c6"
+  },
+  "sprites/topdown/robot_gun.png": {
+   "from": "PNG/Robot 1/robot1_gun.png",
+   "pack": "top-down-shooter",
+   "sha256": "9129269b553c7a3ca6112437fd4e82957f51145370fce381e24982e990e0bba0"
+  },
+  "sprites/topdown/robot_hold.png": {
+   "from": "PNG/Robot 1/robot1_hold.png",
+   "pack": "top-down-shooter",
+   "sha256": "f855df343ea0bc9bed3022e93a98160c17cc571c6997f030a6c818e9ce07adaa"
+  },
+  "sprites/topdown/robot_machine.png": {
+   "from": "PNG/Robot 1/robot1_machine.png",
+   "pack": "top-down-shooter",
+   "sha256": "fabfdd249a5c3f7932b37a65c6fd0e262182b01f9bbacd98617cf32e9e3b9a15"
+  },
+  "sprites/topdown/robot_reload.png": {
+   "from": "PNG/Robot 1/robot1_reload.png",
+   "pack": "top-down-shooter",
+   "sha256": "df95b6353ecce551e6f9b0adf67157c512a11c1d7f3daacfffbd6f953e62f5fd"
+  },
+  "sprites/topdown/robot_stand.png": {
+   "from": "PNG/Robot 1/robot1_stand.png",
+   "pack": "top-down-shooter",
+   "sha256": "1a307cd6405ade9b1c341eacc4b1234490d6e66305839de86517e2eeeede997c"
+  },
+  "sprites/topdown/soldier_gun.png": {
+   "from": "PNG/Soldier 1/soldier1_gun.png",
+   "pack": "top-down-shooter",
+   "sha256": "6f389fafb4f8a6be2372cce4db4ee6d348aea6d0a6516968aa17375f96c91089"
+  },
+  "sprites/topdown/soldier_hold.png": {
+   "from": "PNG/Soldier 1/soldier1_hold.png",
+   "pack": "top-down-shooter",
+   "sha256": "e209de24a247f2d183631a430385d9288f94bf2527795a65daf13c7e8398885c"
+  },
+  "sprites/topdown/soldier_machine.png": {
+   "from": "PNG/Soldier 1/soldier1_machine.png",
+   "pack": "top-down-shooter",
+   "sha256": "32df6e8a69bcdc63453782868360d2ca02f86c0579da12d40ed6523a665601eb"
+  },
+  "sprites/topdown/soldier_reload.png": {
+   "from": "PNG/Soldier 1/soldier1_reload.png",
+   "pack": "top-down-shooter",
+   "sha256": "b47c4b8c514d3ef303c531dd105f32c09d3a328d6d3bae55cf372967cdde6116"
+  },
+  "sprites/topdown/soldier_stand.png": {
+   "from": "PNG/Soldier 1/soldier1_stand.png",
+   "pack": "top-down-shooter",
+   "sha256": "f3adea431ebe62cb0c74c14d1c217f9ccceb2fc04bc619d1029e27264f4d2cc4"
+  },
+  "sprites/topdown/survivor_gun.png": {
+   "from": "PNG/Survivor 1/survivor1_gun.png",
+   "pack": "top-down-shooter",
+   "sha256": "b16c1208b37ae354f35871b203b24fbf49c43868df4bdf56877e64491dfd90e0"
+  },
+  "sprites/topdown/survivor_hold.png": {
+   "from": "PNG/Survivor 1/survivor1_hold.png",
+   "pack": "top-down-shooter",
+   "sha256": "39e13cf3a2abe3c82486658717d3a6c01a99070f064f1cd64a7a54ab91ccbc3e"
+  },
+  "sprites/topdown/survivor_machine.png": {
+   "from": "PNG/Survivor 1/survivor1_machine.png",
+   "pack": "top-down-shooter",
+   "sha256": "f516dbc25b7b488ad303124d8c399da4b9cd57825b833882c14ff13618c1c42f"
+  },
+  "sprites/topdown/survivor_reload.png": {
+   "from": "PNG/Survivor 1/survivor1_reload.png",
+   "pack": "top-down-shooter",
+   "sha256": "bed6c7495a8134096778d8489a11a96f7ec5355fc37774894cb56aa19bafd16c"
+  },
+  "sprites/topdown/survivor_stand.png": {
+   "from": "PNG/Survivor 1/survivor1_stand.png",
+   "pack": "top-down-shooter",
+   "sha256": "b589c0daff787b5fe7172656de614ae90dc36d08a762e0bad905c876fdc99af8"
+  },
+  "sprites/topdown/woman_green_gun.png": {
+   "from": "PNG/Woman Green/womanGreen_gun.png",
+   "pack": "top-down-shooter",
+   "sha256": "89bca2ab371bb1dc6177cedc21ac8f7de0f13c8394e30f75e67f65098d280ba4"
+  },
+  "sprites/topdown/woman_green_hold.png": {
+   "from": "PNG/Woman Green/womanGreen_hold.png",
+   "pack": "top-down-shooter",
+   "sha256": "0eadd4c0a80019008a7419d2cacde2b1c3706f716fb8cdc421c1812ff16c7f03"
+  },
+  "sprites/topdown/woman_green_machine.png": {
+   "from": "PNG/Woman Green/womanGreen_machine.png",
+   "pack": "top-down-shooter",
+   "sha256": "9f8e941497b80e1f785e145c8ff9c8cf8ed92949dd081269e6d5915b05516ca8"
+  },
+  "sprites/topdown/woman_green_reload.png": {
+   "from": "PNG/Woman Green/womanGreen_reload.png",
+   "pack": "top-down-shooter",
+   "sha256": "00ed09b5c405f162535c9f3df27c40d36492915b86ab695b2f5223d275652f1b"
+  },
+  "sprites/topdown/woman_green_stand.png": {
+   "from": "PNG/Woman Green/womanGreen_stand.png",
+   "pack": "top-down-shooter",
+   "sha256": "a89c5f0301ee25c2603fd57f6776a4e8841b08227d5deb428fab159c4e63b1b4"
+  },
+  "sprites/topdown/zombie_gun.png": {
+   "from": "PNG/Zombie 1/zoimbie1_gun.png",
+   "pack": "top-down-shooter",
+   "sha256": "acb4ec375c929e3c3d1843a6796c8664ed81af1470cbdbff054c8f12b16d9f5a"
+  },
+  "sprites/topdown/zombie_hold.png": {
+   "from": "PNG/Zombie 1/zoimbie1_hold.png",
+   "pack": "top-down-shooter",
+   "sha256": "59beb762744f8ccbc6a4727ebdfadbd1cfd697e836f89c6713fb34d3b96018a4"
+  },
+  "sprites/topdown/zombie_machine.png": {
+   "from": "PNG/Zombie 1/zoimbie1_machine.png",
+   "pack": "top-down-shooter",
+   "sha256": "a438c6932979ccc0daaf3f24557a77159d5a7a8e4811fd364f317168cebf9f94"
+  },
+  "sprites/topdown/zombie_reload.png": {
+   "from": "PNG/Zombie 1/zoimbie1_reload.png",
+   "pack": "top-down-shooter",
+   "sha256": "583b1e76e7348ad5ef6ac57a8843820ba8e9a55f94bcf979559b853e3f759247"
+  },
+  "sprites/topdown/zombie_stand.png": {
+   "from": "PNG/Zombie 1/zoimbie1_stand.png",
+   "pack": "top-down-shooter",
+   "sha256": "215e8442f1272ce4f34c900b78f267fab05165d47358e4c91735e632f64dd981"
+  },
+  "tilesets/pixel_platformer_backgrounds.png": {
+   "from": "Tilemap/tilemap-backgrounds_packed.png",
+   "pack": "pixel-platformer",
+   "sha256": "bdd858c244a28805f159b527e7634e414c1bf7d3eeb709379ee2e286cb87b8f3"
+  },
+  "tilesets/pixel_platformer_characters.png": {
+   "from": "Tilemap/tilemap-characters_packed.png",
+   "pack": "pixel-platformer",
+   "sha256": "22622d54dfc9d85346c9b75b999c8604e6eb336e42c4708bcf8b21094d8a2dad"
+  },
+  "tilesets/pixel_platformer_tiles.png": {
+   "from": "Tilemap/tilemap_packed.png",
+   "pack": "pixel-platformer",
+   "sha256": "a3bbff36594baa36c803a67e9152a20a80f2faeb3c22ca84ac06e0a70f56553d"
+  },
+  "tilesets/tiny_dungeon.png": {
+   "from": "Tilemap/tilemap_packed.png",
+   "pack": "tiny-dungeon",
+   "sha256": "d24e60a41e4ac7a745c0304dfde121143688557f40215f23221c29cfe683825f"
+  },
+  "tilesets/tiny_town.png": {
+   "from": "Tilemap/tilemap_packed.png",
+   "pack": "tiny-town",
+   "sha256": "3a54d99ecde790d4fdea207a3644cf130fc56fa838f1beb1507c185a95b8e902"
+  },
+  "tilesets/topdown_tiles.png": {
+   "from": "Tilesheet/tilesheet_complete.png",
+   "pack": "top-down-shooter",
+   "sha256": "a3075eac400ef369686246a3cb0cc14e6356df25e0c2c128b13ef94ec4a5ba45"
+  },
+  "ui/arrow_basic_e.png": {
+   "from": "PNG/Blue/Default/arrow_basic_e.png",
+   "pack": "ui-pack",
+   "sha256": "5517436e154ef58b64ae46ebac37ab1b8a8df8ef3e9220b4154e78acde0221da"
+  },
+  "ui/arrow_basic_w.png": {
+   "from": "PNG/Blue/Default/arrow_basic_w.png",
+   "pack": "ui-pack",
+   "sha256": "576db7b4e55f6937306d0fa56ea4da000aeaf4f53891fa967d2bd7dc0a83950f"
+  },
+  "ui/blue_button_rectangle.png": {
+   "from": "PNG/Blue/Default/button_rectangle_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "6c709a45aae0330ffff5b060d9f14cc2297839f664e0a4c9e516d90ad085ec0b"
+  },
+  "ui/blue_button_rectangle_pressed.png": {
+   "from": "PNG/Blue/Default/button_rectangle_flat.png",
+   "pack": "ui-pack",
+   "sha256": "83084c953e57d7506f90600df77f36a8c6156abea0b8ea0e4b3885a596cee2c8"
+  },
+  "ui/blue_button_round.png": {
+   "from": "PNG/Blue/Default/button_round_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "49bdaa6172e3670fa6c1cfb347fd7fdc7fb8bdd2c5e75b0429c41e4309c85541"
+  },
+  "ui/blue_button_square.png": {
+   "from": "PNG/Blue/Default/button_square_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "7f113aa488dee62009fe7b7043b51672c9845d5d0dd0c856d8aa179c91a9c688"
+  },
+  "ui/check_square_color.png": {
+   "from": "PNG/Blue/Default/check_square_color.png",
+   "pack": "ui-pack",
+   "sha256": "8637f9c5cc30ebc02e5c850e8c40bbcc28b3414b0e3a76317db91f0d1f471aaf"
+  },
+  "ui/check_square_color_checkmark.png": {
+   "from": "PNG/Blue/Default/check_square_color_checkmark.png",
+   "pack": "ui-pack",
+   "sha256": "4cfdc27d788a8f932e8f5c8bf5fa3d15e0ced631185d786161afe4b8d860d006"
+  },
+  "ui/divider.png": {
+   "from": "PNG/Extra/Default/divider.png",
+   "pack": "ui-pack",
+   "sha256": "234015ec6516217532d413751953d08482ee9ce0b95c0fc14d5ec55716f9feec"
+  },
+  "ui/green_button_rectangle.png": {
+   "from": "PNG/Green/Default/button_rectangle_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "f356ba76050319e08ff7a68458f28f068dd57b1facf156a0da4348de8c5fffe1"
+  },
+  "ui/green_button_rectangle_pressed.png": {
+   "from": "PNG/Green/Default/button_rectangle_flat.png",
+   "pack": "ui-pack",
+   "sha256": "0aad0fc500f42740ba1976ee01e9649164584e12e7ef672ac04bb03f013cc52c"
+  },
+  "ui/green_button_round.png": {
+   "from": "PNG/Green/Default/button_round_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "f711bf0042ae7fd24734c845493d27528f6fdf6cb453d42aab381dc8b4daed49"
+  },
+  "ui/green_button_square.png": {
+   "from": "PNG/Green/Default/button_square_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "3410e98c8b1c9bbc5941724e3b5db41a745c64e44c1178273a5d54302cdab891"
+  },
+  "ui/grey_button_rectangle.png": {
+   "from": "PNG/Grey/Default/button_rectangle_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "7de9ba1d4bca313fd2c02e3595f3d699c1201d84d70a3c69828e56782d585ce7"
+  },
+  "ui/grey_button_rectangle_pressed.png": {
+   "from": "PNG/Grey/Default/button_rectangle_flat.png",
+   "pack": "ui-pack",
+   "sha256": "c91ee37858be6035143a8ae26588741e9350e5f42aed548e3ee00910092239e8"
+  },
+  "ui/grey_button_round.png": {
+   "from": "PNG/Grey/Default/button_round_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "b05e6488e5b67f8b30e9ad28217320c3c97ef4ebd458ab627ae6200987fa2095"
+  },
+  "ui/grey_button_square.png": {
+   "from": "PNG/Grey/Default/button_square_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "381aa4900b97e21422460bdb7003d321846c2ae430c10661d4d97618bbbb9df6"
+  },
+  "ui/icon_checkmark.png": {
+   "from": "PNG/Blue/Default/icon_checkmark.png",
+   "pack": "ui-pack",
+   "sha256": "82a5c1c3dfe9a704e9f5f220c9510b622c77c2207c226b41728978c2335b1f3b"
+  },
+  "ui/icon_cross.png": {
+   "from": "PNG/Blue/Default/icon_cross.png",
+   "pack": "ui-pack",
+   "sha256": "32eea5ea58f44f15c82691cad35406b32dfad7c3c1152d633dcd74a25e430d48"
+  },
+  "ui/icon_play_light.png": {
+   "from": "PNG/Extra/Default/icon_play_light.png",
+   "pack": "ui-pack",
+   "sha256": "59faa77de23b048197b62877cb34b3db9d9daf65a5a8f513dc7722d28adf072e"
+  },
+  "ui/icon_repeat_light.png": {
+   "from": "PNG/Extra/Default/icon_repeat_light.png",
+   "pack": "ui-pack",
+   "sha256": "5aa70e5c395fac01bfe67076a19c70f5d4caa730d2d42538362527c243fced26"
+  },
+  "ui/prompts/button_a.png": {
+   "from": "Xbox Series/Default/xbox_button_color_a.png",
+   "pack": "input-prompts",
+   "sha256": "e4158c16e2aca817503819bba998dc4d749327b8168ddd9dd19090860563badf"
+  },
+  "ui/prompts/button_b.png": {
+   "from": "Xbox Series/Default/xbox_button_color_b.png",
+   "pack": "input-prompts",
+   "sha256": "89292cbfe1bd0eb977021e43281bd3e2be8dde35754b65f4b16b3a6d39355343"
+  },
+  "ui/prompts/button_menu.png": {
+   "from": "Xbox Series/Default/xbox_button_menu.png",
+   "pack": "input-prompts",
+   "sha256": "49e03870c73236cdc757e7df6a053e52569acbf0ace0f95d4f1881c53e090247"
+  },
+  "ui/prompts/button_start.png": {
+   "from": "Xbox Series/Default/xbox_button_start.png",
+   "pack": "input-prompts",
+   "sha256": "b77454a50e780a7d2c16059c66b7f742c2aea37fb0dea5a795ac3dcb40075d8c"
+  },
+  "ui/prompts/button_x.png": {
+   "from": "Xbox Series/Default/xbox_button_color_x.png",
+   "pack": "input-prompts",
+   "sha256": "1f33f62d907046f5c3a5d3e1b5171d68f30d46c9a81c2424e4e5e5d817636a70"
+  },
+  "ui/prompts/button_y.png": {
+   "from": "Xbox Series/Default/xbox_button_color_y.png",
+   "pack": "input-prompts",
+   "sha256": "b094eed6dca5de043597e7b3b24caf89d811a3e7711ebdf831992f70aa711a99"
+  },
+  "ui/prompts/dpad.png": {
+   "from": "Xbox Series/Default/xbox_dpad.png",
+   "pack": "input-prompts",
+   "sha256": "10e27b4bb02ba3f6c9994e85998fca7bc002c6dc8297f8b67e80207273b202c6"
+  },
+  "ui/prompts/dpad_down.png": {
+   "from": "Xbox Series/Default/xbox_dpad_down.png",
+   "pack": "input-prompts",
+   "sha256": "8c2003bb4203d4f9dc5d0c81b0ded13771e693b260beff3673424dbe64f259b8"
+  },
+  "ui/prompts/dpad_left.png": {
+   "from": "Xbox Series/Default/xbox_dpad_left.png",
+   "pack": "input-prompts",
+   "sha256": "ab3f8493a696309dfae0a0c9c726cf9f55de09488a685c19d8d7b424db802710"
+  },
+  "ui/prompts/dpad_right.png": {
+   "from": "Xbox Series/Default/xbox_dpad_right.png",
+   "pack": "input-prompts",
+   "sha256": "b6fdb6f89e70d12aac5328f3c3dabe54897fa8a5c89809dd263b8dc8769bf311"
+  },
+  "ui/prompts/dpad_up.png": {
+   "from": "Xbox Series/Default/xbox_dpad_up.png",
+   "pack": "input-prompts",
+   "sha256": "6461372f729bf63342157927f7a2e0abe7502f8d06bd8fb9b6b29a17d2cc0599"
+  },
+  "ui/prompts/lb.png": {
+   "from": "Xbox Series/Default/xbox_lb.png",
+   "pack": "input-prompts",
+   "sha256": "587d43aac834743c64e6958f3fb13b0c5cc9075c9a84400e59c6fe1acbe3897f"
+  },
+  "ui/prompts/lt.png": {
+   "from": "Xbox Series/Default/xbox_lt.png",
+   "pack": "input-prompts",
+   "sha256": "42bed96d924e9dec519d5b39e273f2ee4b5992dfbd805919cf034aa468d145c2"
+  },
+  "ui/prompts/rb.png": {
+   "from": "Xbox Series/Default/xbox_rb.png",
+   "pack": "input-prompts",
+   "sha256": "692acf85c1b9e5c9d2b6c9b0a44bba2f21bf0f417e6192a4eb674f0c3627005e"
+  },
+  "ui/prompts/rt.png": {
+   "from": "Xbox Series/Default/xbox_rt.png",
+   "pack": "input-prompts",
+   "sha256": "f6ae8aa8d4c648a65bb26a3a56982c07f9b562242e0c569389dbfbfc7d0851c9"
+  },
+  "ui/prompts/stick_l.png": {
+   "from": "Xbox Series/Default/xbox_stick_l.png",
+   "pack": "input-prompts",
+   "sha256": "8d2dc664f862155ddfecd7eaf082345da7c8099881c4cd595f0aa01ecfb2c47f"
+  },
+  "ui/prompts/stick_r.png": {
+   "from": "Xbox Series/Default/xbox_stick_r.png",
+   "pack": "input-prompts",
+   "sha256": "61d98a35a5360fa66cd74743b0f63d32b8204bfc0ec58c0bf08fe3e55b8ea90b"
+  },
+  "ui/red_button_rectangle.png": {
+   "from": "PNG/Red/Default/button_rectangle_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "8dd648ea9b80a780fb387c235d4f6bbdadd4f4768c663639edb2c7e5174a69f0"
+  },
+  "ui/red_button_rectangle_pressed.png": {
+   "from": "PNG/Red/Default/button_rectangle_flat.png",
+   "pack": "ui-pack",
+   "sha256": "da068c818f56b3d4cbfa3c8c1cef969bc1546918d44de492771cfec023914f62"
+  },
+  "ui/red_button_round.png": {
+   "from": "PNG/Red/Default/button_round_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "b4eb26b0a0618db59d2734ff6ef3ee07ba99d214b5a736c9da20393185390f2f"
+  },
+  "ui/red_button_square.png": {
+   "from": "PNG/Red/Default/button_square_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "2b56eb96a365093b91ca0261aa002830faf17ee2a9e904a658dec8202afe7371"
+  },
+  "ui/slide_hangle.png": {
+   "from": "PNG/Blue/Default/slide_hangle.png",
+   "pack": "ui-pack",
+   "sha256": "17c026426e4981ae0cb10f597da20e1d732273a515b4976c79057a5673d06f48"
+  },
+  "ui/slide_horizontal_color.png": {
+   "from": "PNG/Blue/Default/slide_horizontal_color.png",
+   "pack": "ui-pack",
+   "sha256": "5e4336d1d816aefd6a17441ea190bacdab54705b560b59f0e54f5449f46c8798"
+  },
+  "ui/slide_horizontal_grey.png": {
+   "from": "PNG/Blue/Default/slide_horizontal_grey.png",
+   "pack": "ui-pack",
+   "sha256": "a80f54d81912dcac6827b8b71bb81f6b8b8a0c190573006aee9612d6bbd91618"
+  },
+  "ui/star.png": {
+   "from": "PNG/Blue/Default/star.png",
+   "pack": "ui-pack",
+   "sha256": "ba91a196117f8c324beac04ae426379d054e9497be901469eea5d333b369265c"
+  },
+  "ui/star_outline.png": {
+   "from": "PNG/Blue/Default/star_outline.png",
+   "pack": "ui-pack",
+   "sha256": "9267eda99fd68a28d036beca7a606e334edb2957f74c6531da28bc79e92bc4a1"
+  },
+  "ui/yellow_button_rectangle.png": {
+   "from": "PNG/Yellow/Default/button_rectangle_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "477f043f3e7ccb079ed82d929f0e3d7bb091a97f4a975cdba19fca1745c4c9ee"
+  },
+  "ui/yellow_button_rectangle_pressed.png": {
+   "from": "PNG/Yellow/Default/button_rectangle_flat.png",
+   "pack": "ui-pack",
+   "sha256": "5165ec1bcc82ebaba20fe3c47d4ee1a6913f3f11c3fe330de281246eaaf30feb"
+  },
+  "ui/yellow_button_round.png": {
+   "from": "PNG/Yellow/Default/button_round_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "2cb8b2a020461f419d5f400834ed8cc8cb0bca37b8ee8fd22b7be553d923c85e"
+  },
+  "ui/yellow_button_square.png": {
+   "from": "PNG/Yellow/Default/button_square_depth_flat.png",
+   "pack": "ui-pack",
+   "sha256": "2a11dda4a71d3a82512c594f08d4c97ac6c9bb2ee0ef54762e2015514b488944"
+  },
+  "vehicles/ambulance.glb": {
+   "from": "Models/GLB format/ambulance.glb",
+   "pack": "car-kit",
+   "sha256": "e802d562f54e3dda912693e20c8d8cf3de858a9dfbbd578fa0c8cfa483469b21"
+  },
+  "vehicles/box.glb": {
+   "from": "Models/GLB format/box.glb",
+   "pack": "car-kit",
+   "sha256": "5f7cc959f7a38797609f823f7c7fc82492712940fbca878202e07098214a3cf2"
+  },
+  "vehicles/cone.glb": {
+   "from": "Models/GLB format/cone.glb",
+   "pack": "car-kit",
+   "sha256": "2e6dbd35581ed13e018f9076411f6784145027b354b714b4de00bc147d4d97c5"
+  },
+  "vehicles/debris_tire.glb": {
+   "from": "Models/GLB format/debris-tire.glb",
+   "pack": "car-kit",
+   "sha256": "59c7c914d2fa176d8a3034b901ce3eee7163dae921b2333c35f6c7830d83d5d2"
+  },
+  "vehicles/firetruck.glb": {
+   "from": "Models/GLB format/firetruck.glb",
+   "pack": "car-kit",
+   "sha256": "d69f111617e6ed62a180ebbfbcc2ed812fe63fb605617e03d24df4dfd16c6120"
+  },
+  "vehicles/garbage_truck.glb": {
+   "from": "Models/GLB format/garbage-truck.glb",
+   "pack": "car-kit",
+   "sha256": "dde20d892204dd0084b6e71691a000a58a3ed2a1b4f85e3c7946bf261176150f"
+  },
+  "vehicles/hatchback_sports.glb": {
+   "from": "Models/GLB format/hatchback-sports.glb",
+   "pack": "car-kit",
+   "sha256": "69d9e1403beb4cb563eac8814beb3efcc52e06861e96611597ff42c22fb05dab"
+  },
+  "vehicles/kart_oobi.glb": {
+   "from": "Models/GLB format/kart-oobi.glb",
+   "pack": "car-kit",
+   "sha256": "214105e0eaf17502ff6a99908cf07baad41eaa0a1ba28f06e519ea3648f2c752"
+  },
+  "vehicles/kart_oodi.glb": {
+   "from": "Models/GLB format/kart-oodi.glb",
+   "pack": "car-kit",
+   "sha256": "72782f0202c03623c668a1a7c82288b23cfb95e2b78a6bda57d209270b02e81f"
+  },
+  "vehicles/kart_ooli.glb": {
+   "from": "Models/GLB format/kart-ooli.glb",
+   "pack": "car-kit",
+   "sha256": "3b7a695b6643bfc6aaa8e6ee93abb2b90e6ac18effb1328fd5533f47e203f156"
+  },
+  "vehicles/kart_oopi.glb": {
+   "from": "Models/GLB format/kart-oopi.glb",
+   "pack": "car-kit",
+   "sha256": "57e7050a8991a77bf36a4ea7eb3e0bd8146c36c0fe5e29791dbcb236584ce280"
+  },
+  "vehicles/kart_oozi.glb": {
+   "from": "Models/GLB format/kart-oozi.glb",
+   "pack": "car-kit",
+   "sha256": "3ca523e5a4c127fd5ba341b5303f78a688c3b1df9873237195682c21576638dc"
+  },
+  "vehicles/police.glb": {
+   "from": "Models/GLB format/police.glb",
+   "pack": "car-kit",
+   "sha256": "94270606c1c078c7cb4bc292d06a00f8afe03a4cbed4bfda94de01c1aea092e4"
+  },
+  "vehicles/race.glb": {
+   "from": "Models/GLB format/race.glb",
+   "pack": "car-kit",
+   "sha256": "c3ba285e47730b6cdb5b2cb63310ae88a6532d044825fee655abe29f66744ee2"
+  },
+  "vehicles/race_future.glb": {
+   "from": "Models/GLB format/race-future.glb",
+   "pack": "car-kit",
+   "sha256": "d54fd0b7c30ecc03447504b8d7b1b652f6cfa0344c934209a3b244c1626ef946"
+  },
+  "vehicles/sedan.glb": {
+   "from": "Models/GLB format/sedan.glb",
+   "pack": "car-kit",
+   "sha256": "c847d2567f4844eae7a0948d83501eb8bc4708b3d08676dbbc4383b50b8b4901"
+  },
+  "vehicles/sedan_sports.glb": {
+   "from": "Models/GLB format/sedan-sports.glb",
+   "pack": "car-kit",
+   "sha256": "79eababea4d5d0f8722cbea0c964cd13542cd734082c4b1ea0d298313aa59210"
+  },
+  "vehicles/suv.glb": {
+   "from": "Models/GLB format/suv.glb",
+   "pack": "car-kit",
+   "sha256": "27a2f69a2eede48d8052c8fdef1a552d2ebb282098a9af43c9e558666baf508a"
+  },
+  "vehicles/taxi.glb": {
+   "from": "Models/GLB format/taxi.glb",
+   "pack": "car-kit",
+   "sha256": "6e6fd23b945f664423f947caffed9548328d78f03f860d2737815aeca4930806"
+  },
+  "vehicles/tractor.glb": {
+   "from": "Models/GLB format/tractor.glb",
+   "pack": "car-kit",
+   "sha256": "20b36845ed85227b25eb6db5df7bef5763d6076e808d075793c1f75546caf578"
+  },
+  "vehicles/truck.glb": {
+   "from": "Models/GLB format/truck.glb",
+   "pack": "car-kit",
+   "sha256": "2ec550046472e425d554f2b39cedbe32381b14592e4e1b3d0f7c419e8063fb94"
+  },
+  "vehicles/van.glb": {
+   "from": "Models/GLB format/van.glb",
+   "pack": "car-kit",
+   "sha256": "f10dd87aba0c74aef1dde34b2d842a93bf161773ed8c8fcbdf2de4e9f905b449"
+  },
+  "vehicles/wheel_default.glb": {
+   "from": "Models/GLB format/wheel-default.glb",
+   "pack": "car-kit",
+   "sha256": "b44a01f47b27ed8199039c2c7d53fd853c17e775b721c4d6258040b1b9142508"
+  }
+ }
+}

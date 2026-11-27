@@ -403,10 +403,10 @@ class StudioService:
         lines += [
             "",
             "--- GODOT 4.7 GUIDE ---",
-            guide[:3500],
+            guide[:4500],
             "",
             "--- TOYBOX MANIFEST ---",
-            toybox_summary[:2500],
+            toybox_summary[:12000],
             "",
             "Edit the Godot project files in this workspace so the game is immediately fun with 1-4 controllers, "
             "and update manifest.json with a great title and description. Then run `couchmix-verify` in this "
