@@ -23,6 +23,11 @@ PASSWORD is a third, for a Wi-Fi password (milestone 018): every printable
 ASCII character, as a US keyboard has them, Shift giving each key's other
 one (1 and !, [ and {), and a space; at most PASSWORD_MAX. What's typed is
 hidden until Show.
+
+CODE is a fourth, for a sign-in code (Settings > AI Accounts > Google
+Antigravity: the code the Antigravity page shows after Google's sign-in, or
+the address that page ended on): what a URL is made of, Shift for capitals,
+no prefill, at most CODE_MAX characters, and Done says "Sign in".
 """
 
 import re
@@ -102,7 +107,19 @@ PASSWORD = [
      Key("Join", 2, DONE)],
 ]
 
-for _row in LAYOUT + NAMES + PASSWORD:
+# A sign-in code: the URL's characters without its shortcuts, so a long
+# OAuth code (or the address the page ended on) can be typed.
+CODE_MAX = 2048
+CODE = [
+    _chars("1234567890-_"),
+    _chars("qwertyuiop/:"),
+    _chars("asdfghjkl.~?"),
+    _chars("zxcvbnm=&%#+"),
+    [Key("@"), Key("Shift", 3, SHIFT), Key("Delete", 3, DELETE), Key("Clear", 2, CLEAR),
+     Key("Sign in", 3, DONE)],
+]
+
+for _row in LAYOUT + NAMES + PASSWORD + CODE:
     _c = 0
     for _k in _row:
         _k.col = _c
@@ -127,14 +144,16 @@ def clean(s, spaces=False):
 
 
 class Keyboard:
-    def __init__(self, text=PREFILL, names=False, password=False):
+    def __init__(self, text=PREFILL, names=False, password=False, code=False):
         # names: a profile's name (NAMES); password: a Wi-Fi password
-        # (PASSWORD), hidden until shown; else a URL (LAYOUT).
+        # (PASSWORD), hidden until shown; code: a sign-in code (CODE); else
+        # a URL (LAYOUT).
         self.names = names
         self.password = password
-        self.layout = NAMES if names else PASSWORD if password else LAYOUT
-        self.prefill = "" if names or password else PREFILL
-        self.max_len = NAME_MAX if names else PASSWORD_MAX if password else MAX_LEN
+        self.code = code
+        self.layout = NAMES if names else PASSWORD if password else CODE if code else LAYOUT
+        self.prefill = "" if names or password or code else PREFILL
+        self.max_len = NAME_MAX if names else PASSWORD_MAX if password else CODE_MAX if code else MAX_LEN
         self.hidden = password  # a password shows as dots until Show
         self.text = text[:self.max_len]
         self.cursor = len(self.text)
@@ -264,7 +283,7 @@ class Keyboard:
         """Typing or pasting a whole URL over the prefill would leave
         "https://https://...". Drop the prefill once another scheme follows
         it, whether it arrived at once or a key at a time."""
-        if self.names or self.password:
+        if self.names or self.password or self.code:
             return
         if self.text.lower().startswith(PREFILL) and SCHEME.match(self.text, len(PREFILL)):
             self.text = self.text[len(PREFILL):]
@@ -298,7 +317,7 @@ class Keyboard:
     def ready(self):
         """Something to submit: more than a bare scheme."""
         v = self.value()
-        if self.names or self.password:
+        if self.names or self.password or self.code:
             return bool(v)
         m = SCHEME.match(v)
         return bool(v[m.end():] if m else v)
@@ -314,7 +333,7 @@ def _route(kb, target):
     start = (kb.row, kb.goal)
     seen = {start: []}
     queue = deque([start])
-    probe = Keyboard("", names=kb.names, password=kb.password)
+    probe = Keyboard("", names=kb.names, password=kb.password, code=kb.code)
     while queue:
         state = queue.popleft()
         probe.row, probe.goal = state
@@ -392,6 +411,29 @@ def plan_password(text):
         if key is None:
             raise ValueError(f"{ch!r} isn't on the keyboard")
         if not key.action and (key.text(True) == ch) != kb.shift and key.text(False) != key.text(True):
+            out.append("y")
+            kb.toggle_shift()
+        route = _route(kb, key)
+        for name in route:
+            kb.move(*MOVES[name])
+        kb.press()
+        out += route + ["confirm"]
+    assert kb.text == text, kb.text
+    return out + ["start"]
+
+
+def plan_code(text):
+    """The controller presses that type a sign-in code on a fresh code
+    keyboard and submit it: d-pad moves, "confirm" (A), "y" (Shift, for a
+    capital) and "start". For tests and the sim."""
+    kb = Keyboard("", code=True)
+    keys = {k.label: k for row in CODE for k in row if not k.action}
+    out = []
+    for ch in text:
+        key = keys.get(ch.lower())
+        if key is None:
+            raise ValueError(f"{ch!r} isn't on the keyboard")
+        if ch.isalpha() and ch.isupper() != kb.shift:
             out.append("y")
             kb.toggle_shift()
         route = _route(kb, key)

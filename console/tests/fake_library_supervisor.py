@@ -43,6 +43,34 @@ change broadcast as a "profiles" event; the seed's last played, playtime
 and saves are the first profile's, and another starts with none.
 {"cmd": "fake", "op": "profiles", "profiles": [...], "active": id} sets
 them all at once, as if from before the launcher started.
+
+The studio's AI accounts as store/studio.auth/studio.antigravity shape them:
+studio_status (and every "studio" event) has each provider's row, Google
+Antigravity's with its setup (install progress and the running session's
+phase), and that setup again as "antigravity". studio_link_key,
+studio_link_start, studio_link_complete and studio_unlink are answered later,
+from a thread, as the real supervisor's ASYNC_LIBRARY_COMMANDS are. Google
+Antigravity's sign-in downloads agy first (the setup's install progress, a
+"studio" event each step), then waits for the code at a fake Google link
+(AG_AUTH_URL; AG_GOOD_CODE signs in, anything else is a code_error and the
+session stays pending). While a sign-in or install runs, builds are refused
+with studio_busy, and a sign-in is refused while a build runs. A build on
+Google Antigravity before agy is installed stays queued, "Downloading Google
+Antigravity <ver>... N MB", until it is; and while Google Antigravity signs
+out through T3 (studio_unlink, unlink_s: the setup lease logout holds) builds
+are refused with studio_busy too. studio_link_complete is submit_code's: an
+empty code (or a wrong one) still waits up to wait_s (20 s, as the real one)
+for the session to end or a code_error, even once its link is there.
+
+Two commands store doesn't have yet, that the TV asks for:
+studio_set_active_provider {provider} (auth's set_active_provider) and
+studio_link_cancel {session_id} (auth's cancel_login, as the phone page's
+Cancel), as store.py has them; the fake op can turn them off ("commands":
+[...]) to play an older console that answers "unknown command".
+
+{"cmd": "fake", "op": "antigravity", ...} sets hold (true holds the download
+at its next step, false lets it go), step_s, unlink_s, wait_s, code,
+installed and commands.
 """
 
 import argparse
@@ -82,6 +110,47 @@ DETAILS = {
     "invalid_cart": "built for runtime couchmix-2; this console has couchmix-godot",
 }
 SPEED = 2_000_000  # bytes a second
+
+# The studio's AI providers, as studio.auth.PROVIDERS has them.
+PROVIDERS = {
+    "claude": {"label": "Claude", "supports_cli_login": True, "key_placeholder": "sk-ant-..."},
+    "codex": {"label": "OpenAI Codex", "supports_cli_login": True, "key_placeholder": "sk-..."},
+    "openrouter": {"label": "OpenRouter", "supports_cli_login": False, "key_placeholder": "sk-or-..."},
+    "antigravity": {"label": "Google Antigravity", "supports_cli_login": True, "key_placeholder": "AIza...",
+                    "t3_managed": True, "sign_in_label": "Sign in with Google"},
+}
+# Answered later, from a thread (the real supervisor's ASYNC_LIBRARY_COMMANDS
+# that the fake answers so).
+ASYNC_COMMANDS = ("studio_link_key", "studio_link_start", "studio_link_complete", "studio_unlink")
+AG_VERSION = "1.4.2"
+# As long as Google's own (past the 458 bytes a version 14 QR holds).
+AG_AUTH_URL = ("https://accounts.google.com/o/oauth2/v2/auth?client_id=1071006060591-fakeantigravity0000000000000000"
+               ".apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fantigravity.google%2Fauth%2Fcallback"
+               "&response_type=code&scope=openid%20email%20profile%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2F"
+               "cloud-platform%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20https%3A%2F%2F"
+               "www.googleapis.com%2Fauth%2Fuserinfo.profile%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcclog"
+               "&access_type=offline&prompt=consent&include_granted_scopes=true&code_challenge_method=S256"
+               "&code_challenge=Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx5d2FsZG8"
+               "&state=c0ffee5eedc0ffee5eedc0ffee5eedc0ffee5eed")
+AG_GOOD_CODE = "4/0AfakeGoodCode"
+AG_EMAIL = "player@example.com"
+# The TV's commands store doesn't have yet (off unless the fake op turns them on).
+AG_PROPOSED_COMMANDS = ("studio_set_active_provider", "studio_link_cancel")
+AG_BUSY_BUILD = "A game is being built right now. Sign in with Google once it's done."
+
+
+def mask_key(key):
+    """studio.auth._mask_key: the last 4 of a long key, else a fixed mask."""
+    if not key or len(key) < 20:
+        return "\u2022\u2022\u2022\u2022"
+    return f"\u2026{key[-4:]}"
+
+
+def valid_api_key(key):
+    if not isinstance(key, str):
+        return False
+    k = key.strip()
+    return 8 <= len(k) <= 512 and all(33 <= ord(c) <= 126 for c in k)
 
 
 class FakeError(Exception):
@@ -233,10 +302,13 @@ class Fake:
         self.studio_state = {
             "linked": False,
             "active_provider": None,
+            # Claude's, Codex's and OpenRouter's rows; Google Antigravity's is
+            # made from self.ag (ag_row) each time.
             "providers": [
-                {"id": "claude", "label": "Claude", "linked": False, "mode": "none", "detail": "Not linked", "key_hint": ""},
-                {"id": "codex", "label": "OpenAI Codex", "linked": False, "mode": "none", "detail": "Not linked", "key_hint": ""},
-                {"id": "openrouter", "label": "OpenRouter", "linked": False, "mode": "none", "detail": "Not linked", "key_hint": ""},
+                {"id": pid, "label": spec["label"], "linked": False, "mode": "none", "detail": "Not linked",
+                 "key_hint": "", "supports_cli_login": spec["supports_cli_login"],
+                 "key_placeholder": spec["key_placeholder"], "cli_available": False}
+                for pid, spec in PROVIDERS.items() if not spec.get("t3_managed")
             ],
             "templates": [
                 {"id": "arena_3d", "name": "3D Arena Brawler", "players": 4, "dimension": "3D"},
@@ -258,6 +330,17 @@ class Fake:
         self.lan_drop_active = False
         self.lan_drop_url = ""
         self.lan_drop_mode = "drop"
+        # Google Antigravity (studio.antigravity + auth): T3's managed agy,
+        # the Google sign-in, a Gemini key, and its install/sign-in sessions.
+        self.ag = {"installed_version": None, "signed_in": False, "email": "", "key": None, "sessions": {},
+                   "install_mb": (12, 37, 80), "step_s": 0.15, "unlink_s": 0.3,
+                   "wait_s": 20.0,  # submit_code's
+                   "code": AG_GOOD_CODE,
+                   "commands": set(AG_PROPOSED_COMMANDS),  # on, as store.py has them
+                   "leases": 0}  # setup leases a sign-out holds
+        self.ag_go = threading.Event()  # cleared: the download holds at its next step
+        self.ag_go.set()
+        self.studio_requests = []  # every studio_* command, for tests
         # Profiles (milestone 017), as the real one keeps them: the first is
         # the seed's (its games' last_played, playtime_s and save); another
         # profile's are in each game's "_by", so its recent order and saves
@@ -550,9 +633,408 @@ class Fake:
         except (OSError, TypeError):
             return []
 
+    # ── the studio's AI accounts (store + studio.auth + studio.antigravity) ──
+    def send_to(self, conn, msg):
+        with self.lock:
+            try:
+                conn.sendall((json.dumps(msg) + "\n").encode())
+            except OSError:
+                pass
+
+    def ag_row(self):
+        """auth._provider_state("antigravity")."""
+        ag = self.ag
+        key, signed = ag["key"], ag["signed_in"]
+        has_key = bool(key)
+        mode = "api_key" if has_key else ("cli_oauth" if signed else "none")
+        detail = "Not linked"
+        google = "Signed in with Google" + (f" ({ag['email']})" if ag["email"] else "")
+        if signed and has_key:
+            mode, detail = "cli_oauth", f"{google} + Gemini API key ({mask_key(key)})"
+        elif signed:
+            detail = google
+        elif has_key:
+            detail = f"Gemini API key ({mask_key(key)})"
+        spec = PROVIDERS["antigravity"]
+        return {"id": "antigravity", "label": spec["label"], "linked": has_key or signed, "mode": mode,
+                "detail": detail, "key_hint": mask_key(key) if has_key else "",
+                "supports_cli_login": True, "key_placeholder": spec["key_placeholder"], "cli_available": True,
+                "t3_managed": True, "sign_in_label": spec["sign_in_label"], "signed_in": signed,
+                "setup": self.ag_setup()}
+
+    def ag_setup(self):
+        """AntigravitySetup.status()."""
+        with self.lock:
+            cur = next((x for x in self.ag["sessions"].values() if x["state"] == "pending"), None)
+            ver = self.ag["installed_version"]
+            return {"installed": bool(ver), "installed_version": ver,
+                    "install": dict(cur["install"]) if cur and cur.get("install") else None,
+                    "phase": cur["phase"] if cur else None, "session_id": cur["session_id"] if cur else None,
+                    "signed_in_on_disk": self.ag["signed_in"],
+                    # The running session's link and prompt (antigravity.SESSION_STATUS_FIELDS).
+                    **({k: cur.get(k) for k in ("kind", "state", "auth_url", "needs_code", "instructions",
+                                                 "message", "code_error")} if cur else {})}
+
+    def ag_pending(self):
+        with self.lock:
+            return any(x["state"] == "pending" for x in self.ag["sessions"].values())
+
+    def setup_active(self):
+        """T3ServerBridge.setup_active: a sign-in, install or sign-out holds a lease."""
+        with self.lock:
+            return self.ag_pending() or self.ag["leases"] > 0
+
+    def build_running(self):
+        job = self.studio_state.get("active_job")
+        return isinstance(job, dict) and bool(job.get("active"))
+
+    def auth_status(self):
+        """StudioAuth.status(): {linked, active_provider, providers}."""
+        with self.lock:
+            provs = [dict(x) for x in self.studio_state["providers"] if x["id"] != "antigravity"] + [self.ag_row()]
+            order = list(PROVIDERS)
+            provs.sort(key=lambda x: order.index(x["id"]) if x["id"] in order else len(order))
+            linked_ids = [x["id"] for x in provs if x["linked"]]
+            active = self.studio_state.get("active_provider")
+            if active not in linked_ids:
+                active = linked_ids[0] if linked_ids else None
+            return {"linked": bool(linked_ids), "active_provider": active, "providers": provs}
+
+    def studio_status(self):
+        """store.cmd_studio_status: the service's status (auth's, Google
+        Antigravity's setup again as "antigravity", the jobs) and the
+        companion's address."""
+        with self.lock:
+            auth = self.auth_status()
+            ag = next(x for x in auth["providers"] if x["id"] == "antigravity")
+            return {"ok": True, **self.studio_state, **auth, "antigravity": ag["setup"],
+                    "t3": {"t3_bin": "/usr/bin/t3", "t3_version": "0.1.11", "t3_installed": True,
+                           "sandbox": True, "memory_max": "1536M", "running": self.setup_active()},
+                    "companion_url": self.lan_drop_url}
+
+    def studio_changed(self):
+        """store._studio_changed."""
+        self.broadcast({"event": "studio", **self.studio_status()})
+
+    def set_provider(self, pid, **fields):
+        for x in self.studio_state["providers"]:
+            if x["id"] == pid:
+                x.update(fields)
+
+    def link_key(self, pid, key):
+        """auth.set_api_key, then store's broadcast."""
+        if pid not in PROVIDERS:
+            return {"ok": False, "error": "unknown_provider", "detail": f"Unsupported provider: {pid}"}
+        if not valid_api_key(key):
+            return {"ok": False, "error": "invalid_api_key", "detail": "Enter a valid API key (8-512 ASCII chars)."}
+        key = key.strip()
+        with self.lock:
+            active = self.studio_state.get("active_provider")  # auth's _data, as it is
+            active_linked = any(x["id"] == active and x["linked"] for x in self.auth_status()["providers"])
+            if pid == "antigravity":
+                self.ag["key"] = key
+            else:
+                self.set_provider(pid, linked=True, mode="api_key", detail=f"API key ({mask_key(key)})",
+                                  key_hint=mask_key(key))
+            # A Gemini key added for the option cards leaves builds where they are.
+            keep = PROVIDERS[pid].get("t3_managed") and active in PROVIDERS and active != pid and active_linked
+            if not keep:
+                self.studio_state["active_provider"] = pid
+            res = {"ok": True, **self.auth_status()}
+        if pid == "antigravity":
+            sess = self.ag_maybe_install()
+            if sess is not None:
+                res["setup_session"] = sess
+        self.studio_changed()
+        return res
+
+    def set_active_provider(self, pid):
+        """auth.set_active_provider (the TV's studio_set_active_provider)."""
+        if pid not in PROVIDERS:
+            return {"ok": False, "error": "unknown_provider", "detail": f"Unsupported provider: {pid}"}
+        with self.lock:
+            row = next(x for x in self.auth_status()["providers"] if x["id"] == pid)
+            if not row["linked"]:
+                return {"ok": False, "error": "not_linked", "detail": f"{row['label']} is not linked yet."}
+            self.studio_state["active_provider"] = pid
+            res = {"ok": True, **self.auth_status()}
+        if pid == "antigravity":
+            sess = self.ag_maybe_install()
+            if sess is not None:
+                res["setup_session"] = sess
+        self.studio_changed()
+        return res
+
+    def ag_maybe_install(self):
+        """auth._maybe_install_antigravity: builds run on it, agy isn't in."""
+        if self.auth_status()["active_provider"] != "antigravity" or self.ag["installed_version"]:
+            return None
+        sess = self.ag_start(install_only=True, wait_s=0)
+        return sess if sess.get("state") != "failed" else None
+
+    def ag_public(self, sess):
+        with self.lock:
+            out = {k: v for k, v in sess.items() if not k.startswith("_")}
+            if isinstance(out.get("install"), dict):
+                out["install"] = dict(out["install"])
+            return out
+
+    def ag_failed(self, sid, kind, error):
+        return {"session_id": sid, "provider": "antigravity", "kind": kind, "state": "failed",
+                "phase": "failed", "auth_url": "", "user_code": "", "needs_code": False,
+                "instructions": "", "message": "", "code_error": "", "install": None,
+                "started_at": time.time(), "error": error}
+
+    def link_start(self, pid):
+        """auth.start_cli_login."""
+        if pid not in PROVIDERS or not PROVIDERS[pid]["supports_cli_login"]:
+            return {"ok": False, "error": "unsupported_cli_login",
+                    "detail": f"{pid} uses an API key rather than CLI sign-in."}
+        if pid != "antigravity":
+            return {"ok": False, "error": "cli_not_installed",
+                    "detail": f"The {PROVIDERS[pid]['label']} CLI isn't installed on this console yet. "
+                              "You can paste an API key instead."}
+        sess = self.ag_start()
+        return {"ok": sess.get("state") != "failed", **sess,
+                **({"detail": sess.get("error")} if sess.get("state") == "failed" else {})}
+
+    def ag_start(self, install_only=False, wait_s=8.0):
+        """AntigravitySetup.start."""
+        sid = secrets.token_hex(8)
+        kind = "install" if install_only else "sign_in"
+        with self.lock:
+            pending = [x for x in self.ag["sessions"].values() if x["state"] == "pending"]
+            if install_only and pending:
+                return self.ag_public(pending[0])
+            if self.build_running():
+                return self.ag_failed(sid, kind, AG_BUSY_BUILD if not install_only else
+                                      "A game is being built right now. Antigravity installs once it's done.")
+            install = None
+            for x in pending:
+                if x.get("kind") == "install":
+                    install = x.get("install")  # its download goes on, for this one to follow
+                x["_cancel_reason"] = "A newer sign-in replaced this one."
+                x["_cancel"].set()
+            sess = {"session_id": sid, "provider": "antigravity", "kind": kind, "state": "pending",
+                    "phase": "preparing", "auth_url": "", "user_code": "", "needs_code": False,
+                    "instructions": "Getting Google Antigravity ready on your console…", "message": "",
+                    "error": "", "code_error": "", "install": None, "started_at": time.time(),
+                    "_codes": [], "_cancel": threading.Event(), "_code_done": threading.Event(),
+                    "_from": install}
+            self.ag["sessions"][sid] = sess
+        threading.Thread(target=self.ag_run, args=(sess,), daemon=True).start()
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            with self.lock:
+                if sess["state"] != "pending" or sess["auth_url"] or sess["phase"] == "installing":
+                    break
+            time.sleep(0.02)
+        return self.ag_public(sess)
+
+    def ag_step(self, sess, seconds=None):
+        """One step of the fake install or sign-in."""
+        if sess["_cancel"].wait(self.ag["step_s"] if seconds is None else seconds):
+            raise FakeError("cancelled", sess.get("_cancel_reason") or "Sign-in was cancelled.")
+
+    def ag_hold(self, sess):
+        """The download holds here while the fake op's hold is on."""
+        while not self.ag_go.wait(0.05):
+            if sess["_cancel"].is_set():
+                raise FakeError("cancelled", sess.get("_cancel_reason") or "Sign-in was cancelled.")
+
+    def ag_set(self, sess, **fields):
+        with self.lock:
+            sess.update(fields)
+        self.studio_changed()
+
+    def ag_finish(self, sess, state, error=""):
+        """AntigravitySetup._finish (its event comes before on_linked's)."""
+        with self.lock:
+            if sess["state"] != "pending":
+                return
+            sess.update(state=state, error=error, ended_at=time.time(), needs_code=False)
+            if state == "linked":
+                sess.update(phase="succeeded", auth_url="",
+                            instructions="Google Antigravity is installed." if sess.get("kind") == "install"
+                            else "Signed in with Google.")
+        sess["_code_done"].set()
+        self.studio_changed()
+
+    def ag_install(self, sess, report):
+        """T3's provider.install, step by step: report(install) each one."""
+        inst = dict(sess.get("_from") or {"phase": "downloading", "downloaded_bytes": 0, "total_bytes": None,
+                                          "version": AG_VERSION, "installed_version": None, "message": ""})
+        report(dict(inst))
+        for mb in self.ag["install_mb"]:
+            if inst["downloaded_bytes"] >= mb << 20:
+                continue
+            self.ag_step(sess)
+            inst["downloaded_bytes"] = mb << 20
+            report(dict(inst))
+            self.ag_hold(sess)
+        self.ag_step(sess)
+        inst.update(phase="extracting")
+        report(dict(inst))
+        self.ag_step(sess)
+        with self.lock:
+            self.ag["installed_version"] = AG_VERSION
+        inst.update(phase="succeeded", installed_version=AG_VERSION)
+        report(dict(inst))
+
+    def ag_run(self, sess):
+        """AntigravitySetup._run: install agy if it has to, then sign in."""
+        try:
+            self.ag_step(sess, 0.05)
+            if not self.ag["installed_version"]:
+                self.ag_set(sess, phase="installing", instructions="Downloading Google Antigravity to your console…")
+                self.ag_install(sess, lambda inst: self.ag_set(sess, install=inst))
+            if sess["kind"] == "install":
+                return self.ag_finish(sess, "linked")
+            self.ag_set(sess, phase="starting", instructions="Starting Google sign-in…")
+            self.ag_step(sess)
+            self.ag_set(sess, phase="waiting", auth_url=AG_AUTH_URL, needs_code=True, instructions=(
+                "Open the link on your phone and sign in with Google. "
+                "Then paste the code the Antigravity page shows below."))
+            deadline = time.monotonic() + 330
+            while True:
+                if time.monotonic() > deadline:
+                    raise FakeError("expired", "Google sign-in expired. Tap Sign in to start again.")
+                if sess["_cancel"].wait(0.02):
+                    raise FakeError("cancelled", sess.get("_cancel_reason") or "Sign-in was cancelled.")
+                with self.lock:
+                    code = sess["_codes"].pop(0) if sess["_codes"] else None
+                if code is None:
+                    continue
+                if code != self.ag["code"]:
+                    # T3's error for it: the flow stays open, the code can be pasted again.
+                    with self.lock:
+                        sess["code_error"] = "That code didn't work. Check it and try again."
+                    sess["_code_done"].set()
+                    self.studio_changed()
+                    continue
+                self.ag_set(sess, phase="verifying", needs_code=False, instructions="Checking your Google account…")
+                sess["_code_done"].set()
+                self.ag_step(sess)
+                break
+            self.ag_finish(sess, "linked")
+            with self.lock:  # auth._antigravity_linked
+                self.ag.update(signed_in=True, email=AG_EMAIL)
+                self.studio_state["active_provider"] = "antigravity"
+            self.studio_changed()
+        except FakeError as e:
+            self.ag_finish(sess, "failed", e.args[1])
+
+    def link_complete(self, sid, code):
+        """auth.complete_cli_login for an Antigravity session (submit_code),
+        then store's broadcast when it's ok."""
+        with self.lock:
+            sess = self.ag["sessions"].get(sid)
+        if sess is None:
+            return {"ok": False, "error": "no_such_session", "detail": "Sign-in session expired."}
+        code = str(code or "").strip()
+        wait_s = self.ag["wait_s"] if code else 0.0  # an empty code never waits (submit_code)
+        if sess["state"] == "pending" and code:
+            sess["_code_done"].clear()
+            with self.lock:
+                sess["code_error"] = ""
+                sess["_codes"].append(code)
+            sess["_code_done"].wait(wait_s)
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            with self.lock:
+                if sess["state"] != "pending" or sess["code_error"]:
+                    break
+            time.sleep(0.02)
+        pub = self.ag_public(sess)
+        res = {"ok": pub.get("state") == "linked", **pub, "auth": self.auth_status()}
+        if pub.get("code_error"):
+            res["detail"] = pub["code_error"]
+        elif pub.get("state") == "failed":
+            res["detail"] = pub.get("error") or "Sign-in failed."
+        elif pub.get("state") == "pending":
+            res["detail"] = "Still checking the code. Give it a moment."
+        if res["ok"]:
+            self.studio_changed()
+        return res
+
+    def link_cancel(self, sid):
+        """auth.cancel_login (the TV's studio_link_cancel)."""
+        with self.lock:
+            sess = self.ag["sessions"].get(sid)
+            if sess is None:
+                return {"ok": False, "error": "no_such_session", "detail": "Sign-in session expired."}
+            if sess["state"] == "pending":
+                sess["_cancel_reason"] = "Sign-in was cancelled."
+                sess["_cancel"].set()
+        return {"ok": True, "session_id": sid}
+
+    def unlink(self, pid):
+        """auth.unlink, then store's broadcast. Google Antigravity signs
+        out through T3 first, which takes a while (unlink_s)."""
+        if pid not in PROVIDERS:
+            return {"ok": False, "error": "unknown_provider", "detail": f"Unsupported provider: {pid}"}
+        with self.lock:
+            for x in self.ag["sessions"].values():
+                if pid == "antigravity" and x["state"] == "pending":
+                    x["_cancel_reason"] = "Sign-in was cancelled."
+                    x["_cancel"].set()
+            slow = pid == "antigravity" and self.ag["signed_in"]
+            if slow:
+                self.ag["leases"] += 1  # AntigravitySetup.logout's acquire_setup
+        if slow:
+            try:
+                time.sleep(self.ag["unlink_s"])
+            finally:
+                with self.lock:
+                    self.ag["leases"] -= 1
+        with self.lock:
+            if pid == "antigravity":
+                self.ag.update(signed_in=False, email="", key=None)
+            else:
+                self.set_provider(pid, linked=False, mode="none", detail="Not linked", key_hint="")
+            if self.studio_state.get("active_provider") == pid:
+                remaining = [x["id"] for x in self.auth_status()["providers"] if x["linked"]]
+                self.studio_state["active_provider"] = remaining[0] if remaining else None
+            res = {"ok": True, **self.auth_status()}
+        self.studio_changed()
+        return res
+
+    def ag_build_install(self, jid):
+        """A build on Google Antigravity before agy is in: it stays queued,
+        saying how much has come, then goes on."""
+        sess = {"_cancel": threading.Event(), "_from": None}
+
+        def report(inst):
+            mb = int(inst.get("downloaded_bytes") or 0) >> 20
+            ver = f" {inst['version']}" if inst.get("version") else ""
+            self.job_update(jid, message=f"Downloading Google Antigravity{ver}… {mb} MB"
+                            if inst.get("phase") == "downloading" else "Setting up Google Antigravity…")
+        try:
+            self.ag_install(sess, report)
+        except FakeError:
+            return
+        self.job_update(jid, stage="coding", message="Writing Godot scripts...", progress=0.45)
+
+    def job_update(self, jid, **fields):
+        with self.lock:
+            job = self.studio_state.get("active_job")
+            if not isinstance(job, dict) or job.get("job_id") != jid or not job.get("active"):
+                return
+            job.update(fields)
+            out = dict(job)
+        self.broadcast({"event": "studio_job", "job": out})
+
     # ── commands ──
-    def handle(self, msg):
-        cmd = msg.get("cmd")
+    def later(self, reply, work):
+        """An ASYNC_LIBRARY_COMMANDS command: its reply comes from a thread
+        of its own. With no reply to send (a test's own call), inline."""
+        if reply is None:
+            return work()
+        threading.Thread(target=lambda: reply(work()), daemon=True).start()
+        return None
+
+    def handle(self, msg, reply=None):
+        cmd = msg.get("cmd") or ""
         gid = msg.get("id")
         g = self.games.get(gid)
         if cmd == "list":
@@ -715,27 +1197,24 @@ class Fake:
         if cmd == "lan_drop_status":
             return {"ok": True, "active": self.lan_drop_active, "url": self.lan_drop_url,
                     "port": 48123 if self.lan_drop_active else None, "mode": self.lan_drop_mode, "drops": []}
+        if cmd.startswith("studio_"):
+            self.studio_requests.append(dict(msg))
+        if cmd in AG_PROPOSED_COMMANDS and cmd not in self.ag["commands"]:
+            return {"ok": False, "error": f"unknown command {cmd!r}"}  # the real supervisor's
         if cmd == "studio_status":
-            return {"ok": True, **self.studio_state, "companion_url": self.lan_drop_url}
+            return self.studio_status()
         if cmd == "studio_link_key":
-            pid = msg.get("provider") or "claude"
-            for p in self.studio_state["providers"]:
-                if p["id"] == pid:
-                    p.update(linked=True, mode="api_key", detail="API key (sk-…test)", key_hint="sk-…test")
-            self.studio_state["linked"] = True
-            self.studio_state["active_provider"] = pid
-            self.broadcast({"event": "studio", **self.studio_state})
-            return {"ok": True, **self.studio_state}
+            return self.later(reply, lambda: self.link_key(msg.get("provider"), msg.get("api_key")))
+        if cmd == "studio_set_active_provider":
+            return self.set_active_provider(msg.get("provider"))
+        if cmd == "studio_link_start":
+            return self.later(reply, lambda: self.link_start(msg.get("provider")))
+        if cmd == "studio_link_complete":
+            return self.later(reply, lambda: self.link_complete(msg.get("session_id"), msg.get("code") or ""))
+        if cmd == "studio_link_cancel":
+            return self.link_cancel(str(msg.get("session_id") or ""))
         if cmd == "studio_unlink":
-            pid = msg.get("provider")
-            for p in self.studio_state["providers"]:
-                if p["id"] == pid:
-                    p.update(linked=False, mode="none", detail="Not linked", key_hint="")
-            linked_ids = [p["id"] for p in self.studio_state["providers"] if p["linked"]]
-            self.studio_state["linked"] = bool(linked_ids)
-            self.studio_state["active_provider"] = linked_ids[0] if linked_ids else None
-            self.broadcast({"event": "studio", **self.studio_state})
-            return {"ok": True, **self.studio_state}
+            return self.later(reply, lambda: self.unlink(msg.get("provider")))
         if cmd == "studio_cancel":
             if self.studio_state.get("active_job"):
                 self.studio_state["active_job"]["active"] = False
@@ -787,6 +1266,10 @@ class Fake:
             if self.catalog_removed(self.games.get(rgid) or {}):
                 return {"ok": False, "error": "removed_by_catalog", "detail": "Removed by the catalog"}
             self.remixes.append({"game_id": rgid, **{k: msg.get(k) for k in ("catalog_id", "title", "prompt")}})
+        if cmd in ("studio_create", "studio_remix") and self.setup_active():
+            # StudioService._refuse_new_job: the bridge's setup lease is held.
+            return {"ok": False, "error": "studio_busy",
+                    "detail": "An AI account is still being set up (Google Antigravity). Wait for it to finish."}
         if cmd in ("studio_create", "studio_remix"):
             title = msg.get("title") or ("Remix Game" if cmd == "studio_remix" else "AI Game")
             jid = f"job-{secrets.token_hex(4)}"
@@ -801,6 +1284,10 @@ class Fake:
                 "ok": None,
                 "game_id": None,
             }
+            if self.auth_status()["active_provider"] == "antigravity" and not self.ag["installed_version"]:
+                # StudioService._ensure_antigravity_installed: queued until agy is in.
+                job.update(stage="queued", progress=0.08, message="Downloading Google Antigravity\u2026")
+                threading.Thread(target=self.ag_build_install, args=(jid,), daemon=True).start()
             self.studio_state["active_job"] = job
             self.broadcast({"event": "studio_job", "job": dict(job)})
             return {"ok": True, "job": dict(job), "project_id": f"proj-{secrets.token_hex(3)}"}
@@ -831,7 +1318,7 @@ class Fake:
                 return {"ok": False, "error": "bad_url", "detail": "The catalog's address must be an http:// or https:// URL."}
             self.catalog_saved_url = url
             self.studio_state.update(catalog_configured=bool(url), catalog_url=url)
-            self.broadcast({"event": "studio", **self.studio_state})
+            self.studio_changed()
             return self.catalog_config()
         if cmd == "catalog_install":
             cid = msg.get("catalog_id")
@@ -861,7 +1348,18 @@ class Fake:
         if cmd == "fake":
             if msg.get("op") == "studio_state":
                 self.studio_state.update(msg.get("state") or {})
-                self.broadcast({"event": "studio", **self.studio_state})
+                self.studio_changed()
+                return {"ok": True}
+            if msg.get("op") == "antigravity":
+                for k in ("step_s", "unlink_s", "wait_s", "code"):
+                    if k in msg:
+                        self.ag[k] = msg[k]
+                if "commands" in msg:
+                    self.ag["commands"] = set(msg["commands"]) & set(AG_PROPOSED_COMMANDS)
+                if "installed" in msg:
+                    self.ag["installed_version"] = AG_VERSION if msg["installed"] else None
+                if "hold" in msg:
+                    (self.ag_go.clear if msg["hold"] else self.ag_go.set)()
                 return {"ok": True}
             if msg.get("op") == "takedowns":
                 self.takedowns = set(msg.get("ids") or [])
@@ -992,12 +1490,14 @@ class Fake:
                     except ValueError:
                         continue
                     with self.lock:
-                        resp = self.handle(msg)
-                        resp["reply_to"] = msg.get("cmd")
-                        try:
-                            conn.sendall((json.dumps(resp) + "\n").encode())
-                        except OSError:
-                            pass
+                        if msg.get("cmd") in ASYNC_COMMANDS:
+                            resp = self.handle(msg, reply=lambda r, c=conn, name=msg.get("cmd"):
+                                               self.send_to(c, {**r, "reply_to": name}))
+                        else:
+                            resp = self.handle(msg)
+                        if resp is None:
+                            continue  # answered later
+                        self.send_to(conn, {**resp, "reply_to": msg.get("cmd")})
 
 
 def main():

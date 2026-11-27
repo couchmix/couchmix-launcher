@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -138,6 +139,62 @@ class CompanionScope(unittest.TestCase):
         self.assertIsNone(self.lib.studio.status()["active_job"])
         self.assertTrue(self.lib.studio.status()["linked"])
         self.assertEqual(self.sup.launch_requests, [])
+
+    def test_google_antigravity_sign_in_from_the_phone(self):
+        from test_studio_antigravity import FakeClient, FakeT3State
+
+        sdir = os.path.join(self.tmp, "studio-ag")
+        base = os.path.join(sdir, "t3")
+        fake = FakeT3State(base)
+        br = t3_bridge.T3ServerBridge(base, command_runner=_fake_t3, rpc_factory=lambda port: FakeClient(fake))
+        self.lib._studio.close()
+        self.lib._studio = service.StudioService(sdir, bridge=br)
+        st = self.lib.cmd_lan_drop_start({"mode": "ai_auth"})
+        base_url = st["url"]
+
+        code, page = self.request(base_url)
+        self.assertEqual(code, 200)
+        for want in ("auth/login/cancel", "Google Antigravity (Gemini API key)", "loginProgress", "sign_in_label"):
+            self.assertIn(want, page)
+        self.assertNotIn("auth/unlink", page)
+
+        row = next(p for p in self.api(base_url, "status")[1]["studio"]["providers"] if p["id"] == "antigravity")
+        self.assertEqual((row["label"], row["t3_managed"], row["sign_in_label"], row["signed_in"]),
+                         ("Google Antigravity", True, "Sign in with Google", False))
+        self.assertEqual(row["setup"]["installed"], False)
+
+        code, s = self.api(base_url, "auth/login/start", {"provider": "antigravity"})
+        self.assertEqual(code, 200, s)
+        sid = s["session_id"]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            code, g = self.api(base_url, f"auth/login/{sid}")
+            if g.get("auth_url"):
+                break
+            time.sleep(0.05)
+        self.assertTrue(g["auth_url"].startswith("https://accounts.google.com/"), g)
+        self.assertTrue(g["needs_code"])
+        self.assertEqual(g["install"]["phase"], "succeeded", "it was downloaded first")
+        self.assertFalse(any(k.startswith("_") for k in g))
+
+        code, bad = self.api(base_url, "auth/login/complete", {"session_id": sid, "code": "nope nope"})
+        self.assertEqual(code, 400)
+        self.assertIn("Paste the code", bad["code_error"])
+        code, done = self.api(base_url, "auth/login/complete", {"session_id": sid, "code": "4/good-code"})
+        self.assertEqual(code, 200, done)
+        self.assertEqual(done["state"], "linked")
+        row = next(p for p in self.api(base_url, "status")[1]["studio"]["providers"] if p["id"] == "antigravity")
+        self.assertTrue(row["linked"] and row["signed_in"])
+        self.assertTrue(any(b.get("event") == "studio" for b in self.sup.broadcasts),
+                        "the TV hears the sign-in's progress and end")
+
+        code, s2 = self.api(base_url, "auth/login/start", {"provider": "antigravity"})
+        code, c = self.api(base_url, "auth/login/cancel", {"session_id": s2["session_id"]})
+        self.assertEqual((code, c["ok"]), (200, True))
+        self.assertEqual(self.api(base_url, "auth/login/cancel", {"session_id": "nope"})[0], 404)
+        # Unlinking stays the TV's.
+        self.assertEqual(self.api(base_url, "auth/unlink", {"provider": "antigravity"})[0], 404)
+        self.lib.cmd_lan_drop_stop({})
 
     def test_lan_drop_has_no_companion(self):
         for msg in ({}, {"mode": "create"}, {"mode": "tweak"}, {"mode": "drop"}):

@@ -3,8 +3,12 @@
 Served over LanDropServer's session-token HTTP transport under
 `/drop/<token>` and `/drop/<token>/api/...`, only while Settings shows its
 QR (lan_drop_start mode "ai_auth"). The LAN QR is for one thing (the
-spec's locked v1 decision): linking a Claude / OpenAI Codex sign-in or an
-API key into the console's studio. Making, remixing, tweaking, publishing
+spec's locked v1 decision): linking a Claude / OpenAI Codex / Google
+Antigravity sign-in or an API key into the console's studio. Google
+Antigravity's sign-in runs through T3 (studio.antigravity): the console
+downloads agy first if it has to (the page shows the progress), then the
+phone opens Google's link and pastes the code the Antigravity page shows.
+Unlinking is the TV's (Settings), never the LAN's. Making, remixing, tweaking, publishing
 and launching games are the TV's, with a controller, and the LAN has no
 way to ask for them. Sending a `.cmx` is LAN Drop's own page (mode "drop").
 """
@@ -15,7 +19,15 @@ import json
 
 # What the phone may POST, and nothing more: the AI account's link (and GET
 # status, auth/login/<id>).
-COMPANION_POST = ("auth/key", "auth/login/start", "auth/login/complete")
+COMPANION_POST = ("auth/key", "auth/login/start", "auth/login/complete", "auth/login/cancel")
+# What a provider row may tell the phone.
+_PROVIDER_KEYS = ("id", "label", "detail", "linked", "supports_cli_login", "t3_managed", "sign_in_label", "signed_in")
+# A T3-managed provider's setup: install progress, never anything secret.
+_SETUP_KEYS = ("installed", "installed_version", "phase", "session_id")
+_INSTALL_KEYS = ("phase", "downloaded_bytes", "total_bytes", "version", "message")
+# A sign-in session as the phone sees it.
+_SESSION_KEYS = ("ok", "session_id", "provider", "state", "phase", "auth_url", "user_code", "needs_code",
+                 "instructions", "message", "error", "code_error", "detail", "install")
 
 
 def render_companion_page(*, mode="ai_auth", context=None, max_upload_bytes=1 << 30):
@@ -98,18 +110,21 @@ input, textarea, select {{
     <div id="loginBox" class="status-box hidden">
       <div id="loginInstr"></div>
       <div style="margin:8px 0;"><a id="loginLink" href="#" target="_blank" rel="noopener" style="color:var(--sky);font-weight:700;">Open sign-in page</a></div>
+      <div id="loginProgress" class="sub hidden"></div>
       <div id="loginCode" class="code-box hidden"></div>
       <div id="loginPasteWrap" class="hidden">
         <label for="loginPaste">Paste verification code</label>
-        <input id="loginPaste" placeholder="Paste code here">
+        <input id="loginPaste" placeholder="Paste code here" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button id="loginSubmitBtn" class="btn small" style="margin-top:8px;" type="button">Confirm code</button>
       </div>
+      <button id="loginCancelBtn" class="btn secondary small" style="margin-top:10px;" type="button">Cancel sign-in</button>
     </div>
     <label for="apiProv">Or attach an API key</label>
     <select id="apiProv">
       <option value="claude">Claude (Anthropic API key)</option>
       <option value="codex">OpenAI Codex (OpenAI API key)</option>
       <option value="openrouter">OpenRouter API key</option>
+      <option value="antigravity">Google Antigravity (Gemini API key)</option>
     </select>
     <label for="apiKeyInput">API Key</label>
     <input id="apiKeyInput" type="password" autocomplete="off" placeholder="sk-...">
@@ -120,7 +135,7 @@ input, textarea, select {{
 </div>
 <script>
 const BASE = location.pathname.replace(/\\/$/, "");
-let state = null, activeLoginId = "";
+let state = null, activeLoginId = "", loginTimer = null;
 
 function setMsg(id, text, cls="") {{
   const el = document.getElementById(id);
@@ -157,27 +172,69 @@ function renderStatus() {{
     detail.textContent = p.detail || "";
     info.appendChild(name); info.appendChild(detail); row.appendChild(info);
     const actions = document.createElement("div"); actions.className = "row";
-    if (p.supports_cli_login && !p.linked) {{
+    const signedIn = p.t3_managed ? p.signed_in : p.linked;
+    if (p.supports_cli_login && !signedIn) {{
       const b = document.createElement("button"); b.type = "button"; b.className = "btn secondary small";
-      b.textContent = "Sign in";
+      b.textContent = p.sign_in_label || "Sign in";
       b.onclick = async () => {{
+        b.disabled = true;
         setMsg("authMsg", "Starting " + (p.label || p.id) + " sign-in…");
         const res = await api("auth/login/start", {{provider: p.id}});
+        b.disabled = false;
         if (!res.ok) return setMsg("authMsg", res.detail || res.error, "bad");
         activeLoginId = res.session_id;
-        const box = document.getElementById("loginBox"); box.classList.remove("hidden");
-        document.getElementById("loginInstr").textContent = res.instructions || "";
-        const link = document.getElementById("loginLink");
-        link.href = res.auth_url || "#"; link.classList.toggle("hidden", !res.auth_url);
-        const code = document.getElementById("loginCode");
-        code.textContent = res.user_code || ""; code.classList.toggle("hidden", !res.user_code);
-        document.getElementById("loginPasteWrap").classList.toggle("hidden", !res.needs_code);
+        document.getElementById("loginPaste").value = "";
+        showLogin(res);
         setMsg("authMsg", "Complete sign-in on your phone.", "ok");
+        pollLogin();
       }};
       actions.appendChild(b);
     }}
     row.appendChild(actions); plist.appendChild(row);
   }});
+}}
+
+function mb(n) {{ return (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + " MB"; }}
+
+function showLogin(s) {{
+  const box = document.getElementById("loginBox"); box.classList.remove("hidden");
+  document.getElementById("loginInstr").textContent = s.instructions || "";
+  const link = document.getElementById("loginLink");
+  link.href = s.auth_url || "#"; link.classList.toggle("hidden", !s.auth_url);
+  const code = document.getElementById("loginCode");
+  code.textContent = s.user_code || ""; code.classList.toggle("hidden", !s.user_code);
+  document.getElementById("loginPasteWrap").classList.toggle("hidden", !s.needs_code || s.state !== "pending");
+  const prog = document.getElementById("loginProgress");
+  let line = "";
+  const inst = s.install || null;
+  if (s.phase === "installing" && inst) {{
+    const what = {{downloading: "Downloading", extracting: "Unpacking", verifying: "Checking"}}[inst.phase] || "Preparing";
+    line = what + " Google Antigravity" + (inst.version ? " " + inst.version : "") + "…";
+    if (inst.downloaded_bytes) line += " " + mb(inst.downloaded_bytes) + (inst.total_bytes ? " of " + mb(inst.total_bytes) : "");
+  }} else if (s.phase === "verifying") {{
+    line = s.message || "Checking your account…";
+  }}
+  prog.textContent = line; prog.classList.toggle("hidden", !line);
+  document.getElementById("loginCancelBtn").classList.toggle("hidden", s.state !== "pending");
+  if (s.code_error) setMsg("authMsg", s.code_error, "bad");
+  if (s.state === "linked") {{ setMsg("authMsg", "Signed in!", "ok"); box.classList.add("hidden"); }}
+  if (s.state === "failed") setMsg("authMsg", s.error || "Sign-in failed.", "bad");
+}}
+
+function pollLogin() {{
+  if (loginTimer) clearTimeout(loginTimer);
+  if (!activeLoginId) return;
+  loginTimer = setTimeout(async () => {{
+    try {{
+      const s = await api("auth/login/" + encodeURIComponent(activeLoginId));
+      if (s && s.ok) {{
+        showLogin(s);
+        if (s.state === "pending") return pollLogin();
+        activeLoginId = ""; await refresh(); return;
+      }}
+    }} catch (e) {{}}
+    pollLogin();
+  }}, 1500);
 }}
 
 async function refresh() {{
@@ -200,9 +257,22 @@ document.getElementById("saveKeyBtn").onclick = async () => {{
 document.getElementById("loginSubmitBtn").onclick = async () => {{
   const code = document.getElementById("loginPaste").value.trim();
   if (!activeLoginId || !code) return;
+  const btn = document.getElementById("loginSubmitBtn"); btn.disabled = true;
+  setMsg("authMsg", "Checking the code…");
   const res = await api("auth/login/complete", {{session_id: activeLoginId, code}});
-  setMsg("authMsg", res.ok ? "Signed in!" : (res.detail || res.error), res.ok ? "ok" : "bad");
+  btn.disabled = false;
+  if (res.state) showLogin(res);
+  if (res.ok) document.getElementById("loginPaste").value = "";
+  setMsg("authMsg", res.ok ? "Signed in!" : (res.detail || res.error), res.ok ? "ok" : (res.state === "pending" && !res.code_error ? "" : "bad"));
   await refresh();
+}};
+
+document.getElementById("loginCancelBtn").onclick = async () => {{
+  if (!activeLoginId) return;
+  const res = await api("auth/login/cancel", {{session_id: activeLoginId}});
+  activeLoginId = "";
+  document.getElementById("loginBox").classList.add("hidden");
+  setMsg("authMsg", res.ok ? "Sign-in cancelled." : (res.detail || res.error), res.ok ? "" : "bad");
 }};
 
 refresh();
@@ -232,16 +302,17 @@ def handle_companion_api(method, api_path, body_bytes, library):
             "studio": {
                 "linked": bool(st.get("linked")),
                 "active_provider": st.get("active_provider"),
-                "providers": [
-                    {k: p.get(k) for k in ("id", "label", "detail", "linked", "supports_cli_login")}
-                    for p in (st.get("providers") or []) if isinstance(p, dict)
-                ],
+                "providers": [_public_provider(p) for p in (st.get("providers") or []) if isinstance(p, dict)],
             },
         }
 
     if method == "GET" and api_path.startswith("auth/login/"):
         sid = api_path.split("/", 2)[2]
         res = library.studio.auth.get_login_session(sid)
+        return (200 if res.get("ok") else 404), _public_session(res)
+
+    if method == "POST" and api_path == "auth/login/cancel":
+        res = library.studio.auth.cancel_login(str(payload.get("session_id") or ""))
         return (200 if res.get("ok") else 404), res
 
     if method == "POST" and api_path in COMPANION_POST:
@@ -251,6 +322,38 @@ def handle_companion_api(method, api_path, body_bytes, library):
             "auth/login/complete": library.cmd_studio_link_complete,
         }[api_path]
         res = handler(payload)
+        if api_path.startswith("auth/login/"):
+            res = _public_session(res)
         return (200 if res.get("ok") else 400), res
 
     return 404, {"ok": False, "error": "not_found"}
+
+
+def _public_provider(p):
+    out = {k: p.get(k) for k in _PROVIDER_KEYS if k in p or k in _PROVIDER_KEYS[:5]}
+    setup = p.get("setup")
+    if isinstance(setup, dict):
+        out["setup"] = {k: setup.get(k) for k in _SETUP_KEYS}
+        if isinstance(setup.get("install"), dict):
+            out["setup"]["install"] = {k: setup["install"].get(k) for k in _INSTALL_KEYS}
+    return out
+
+
+def _public_session(res):
+    """A sign-in reply for the phone: the session's own fields and the
+    account list (as status shows it), nothing else."""
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "bad_reply"}
+    out = {k: res[k] for k in _SESSION_KEYS if k in res}
+    if isinstance(out.get("install"), dict):
+        out["install"] = {k: out["install"].get(k) for k in _INSTALL_KEYS}
+    auth = res.get("auth")
+    if isinstance(auth, dict):
+        out["auth"] = {
+            "linked": bool(auth.get("linked")),
+            "active_provider": auth.get("active_provider"),
+            "providers": [_public_provider(p) for p in (auth.get("providers") or []) if isinstance(p, dict)],
+        }
+    if "error" in res and "error" not in out:
+        out["error"] = res["error"]
+    return out

@@ -1,4 +1,7 @@
-"""Zero-dependency ISO/IEC 18004 QR Code encoder (versions 1-14, Byte mode, ECC L).
+"""Zero-dependency ISO/IEC 18004 QR Code encoder (versions 1-25, Byte mode, ECC L).
+
+Version 25 (1273 bytes) holds a Google sign-in link (Settings > AI Accounts >
+Google Antigravity), which runs to several hundred characters.
 
 Produces a compact dict {"size": N, "modules": [0|1, ...]} that QML's
 QrCode.qml renders crisply at any TV resolution without external packages.
@@ -34,7 +37,19 @@ _VERSIONS_L = {
     12: (466, 24, 2,  92, 2,  93, (6, 32, 58)),
     13: (532, 26, 4, 107, 0,   0, (6, 34, 62)),
     14: (581, 30, 3, 115, 1, 116, (6, 26, 46, 66)),
+    15: (655, 22, 5,  87, 1,  88, (6, 26, 48, 70)),
+    16: (733, 24, 5,  98, 1,  99, (6, 26, 50, 74)),
+    17: (815, 28, 1, 107, 5, 108, (6, 30, 54, 78)),
+    18: (901, 30, 5, 120, 1, 121, (6, 30, 56, 82)),
+    19: (991, 28, 3, 113, 4, 114, (6, 30, 58, 86)),
+    20: (1085, 28, 3, 107, 5, 108, (6, 34, 62, 90)),
+    21: (1156, 28, 4, 116, 4, 117, (6, 28, 50, 72, 94)),
+    22: (1258, 28, 2, 111, 7, 112, (6, 26, 50, 74, 98)),
+    23: (1364, 30, 4, 121, 5, 122, (6, 30, 54, 78, 102)),
+    24: (1474, 30, 6, 117, 4, 118, (6, 28, 54, 80, 106)),
+    25: (1588, 26, 8, 106, 4, 107, (6, 32, 58, 84, 110)),
 }
+MAX_VERSION = max(_VERSIONS_L)
 
 # Precomputed 15-bit format strings for ECC level L (01) and mask 0..7 (with BCH + 0x5412 XOR)
 _FORMAT_L = (
@@ -51,8 +66,8 @@ def _version_bch(ver):
     return (ver << 12) | v
 
 
-# 18-bit version info for versions 7..14
-_VERSION_INFO = {ver: _version_bch(ver) for ver in range(7, 15)}
+# 18-bit version info for versions 7 and up
+_VERSION_INFO = {ver: _version_bch(ver) for ver in range(7, MAX_VERSION + 1)}
 
 
 def _gf_mul(a, b):
@@ -93,7 +108,15 @@ def _choose_version(byte_len):
         needed_bits = 4 + count_bits + byte_len * 8
         if needed_bits <= data_cw * 8:
             return ver
-    raise ValueError(f"QR payload too long ({byte_len} bytes; max 458 bytes)")
+    raise ValueError(f"QR payload too long ({byte_len} bytes; max {MAX_BYTES} bytes)")
+
+
+def _max_bytes():
+    _, _, g1b, g1d, g2b, g2d, _ = _VERSIONS_L[MAX_VERSION]
+    return ((g1b * g1d + g2b * g2d) * 8 - 4 - 16) // 8
+
+
+MAX_BYTES = _max_bytes()
 
 
 def _make_codewords(payload, ver):

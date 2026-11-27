@@ -14,7 +14,7 @@ if HERE not in sys.path:
 from test_library_screens import Base, qt  # noqa: E402
 
 if qt:
-    from couchmix_launcher import studio_ui
+    from couchmix_launcher import osk, qr, studio_ui
 
 
 @unittest.skipIf(qt is None, "requires PySide6")
@@ -525,6 +525,397 @@ class CatalogAndStudioStatesTests(Base, unittest.TestCase):
         la.open_all()
         la.open_add_link()
         self.assertEqual((la.kb_target, la.kb_view()["heading"]), ("game", "Enter a game link"))
+
+
+DOWNLOADING_12 = "Downloading Google Antigravity 1.4.2… 12 MB"
+
+
+@unittest.skipIf(qt is None, "requires PySide6")
+class AntigravityAccountTests(Base, unittest.TestCase):
+    """Settings > AI Accounts with Google Antigravity, driven with the pad
+    through the fake, whose rows, sessions, events and errors are the
+    real store's and studio.auth's: the TV's sign-in (agy's download, then
+    Google's link as a QR and the code on the keyboard), Use for builds,
+    Unlink (slow: through T3), cancel, and the studio busy either way."""
+
+    def fls(self):
+        import fake_library_supervisor as fls
+        return fls
+
+    def ag(self, **op):
+        self.fake.handle({"cmd": "fake", "op": "antigravity", **op})
+
+    def sent(self, cmd, **fields):
+        """The studio commands the fake was sent, cmd's with these fields."""
+        return [r for r in self.fake.studio_requests
+                if r.get("cmd") == cmd and all(r.get(k) == v for k, v in fields.items())]
+
+    def rows(self, la):
+        return [(r["label"], r["detail"]) for r in la.ai_groups()[0]["rows"]]
+
+    def row(self, la, label):
+        return next(d for lbl, d in self.rows(la) if lbl == label)
+
+    def focused(self, la):
+        v = la.settings_view()
+        return next((r["label"] for g in v["groups"] for r in g["rows"] if r.get("focused")), None)
+
+    def to_row(self, la, label):
+        """Settings > AI Accounts, the pad on label."""
+        if la.screen != "settings" or la.section() != "ai":
+            la.open_settings("ai")
+            self.pump(timeout=0.05)
+        if not la.pane:
+            self.tap("a")
+        rows = [r for g in la.ai_groups() for r in g["rows"] if r["act"]]
+        d = [r["label"] for r in rows].index(label) - la.setting_index([r["act"] for r in rows])
+        self.tap("down" if d > 0 else "up", abs(d))
+        self.assertEqual(self.focused(la), label)
+
+    def signin_view(self, la):
+        return la.studio_view() if la.screen == "studio" else {}
+
+    def test_sign_in_on_the_tv_with_the_pad_then_unlink(self):
+        la = self.start(seed="demo")
+        fls = self.fls()
+        self.assertTrue(self.pump(lambda: any(p.get("id") == "antigravity"
+                                              for p in la.studio_state.get("providers") or [])))
+        self.assertIn(("Sign in to Google Antigravity", "Not linked"), self.rows(la))
+        # The empty-code ask for the link answers 20 s on, as the real one
+        # (test_todays_console_* keeps that): 1 s here.
+        self.ag(hold=True, wait_s=1.0)
+        self.to_row(la, "Sign in to Google Antigravity")
+        self.draw()
+        self.tap("a")
+        self.assertEqual((la.screen, la.studio_screen["mode"]), ("studio", "ai_signin"))
+
+        # agy's download first: how much has come, and no total.
+        self.assertTrue(self.pump(lambda: self.signin_view(la).get("status") == DOWNLOADING_12, timeout=10))
+        v = la.studio_view()
+        self.assertEqual((v["viewKind"], v["heading"], v["hint"]), ("signin", "Sign in to Google Antigravity", "B Cancel"))
+        self.assertTrue(v["busy"])
+        self.assertEqual(la.setup_text(), DOWNLOADING_12)  # Settings' row says the same
+        self.draw()
+        self.assertTrue(self.item("studioSignin").isVisible())
+        self.assertTrue(self.item("studioSigninWait").isVisible())
+        self.assertFalse(self.item("studioSigninQr").isVisible())
+        self.on_screen("studioSignin")
+
+        # Then Google's link, as a QR: the setup in "studio" events leaves
+        # it out, so the TV asks for the session (an empty code).
+        self.ag(hold=False)
+        self.assertTrue(self.pump(lambda: self.signin_view(la).get("qr", {}).get("size"), timeout=10))
+        v = la.studio_view()
+        self.assertEqual(v["qr"], qr.encode(fls.AG_AUTH_URL))
+        self.assertGreater(v["qr"]["size"], qr.encode("x" * 458)["size"])  # past the old version 14
+        self.assertEqual(v["shortUrl"], "accounts.google.com/o/oauth2/v2/auth…")
+        self.assertEqual(v["hint"], "A Enter the code  ·  B Cancel")
+        self.assertTrue(self.sent("studio_link_complete", session_id=la.ai_login["session_id"], code=""))
+        self.draw()
+        self.assertTrue(self.item("studioSigninQr").isVisible())
+        self.assertTrue(self.item("studioSigninUrl").isVisible())
+        self.assertFalse(self.item("studioSigninWait").isVisible())
+        self.on_screen("studioSignin")
+
+        # A wrong code, typed with the pad: said under the field, and the
+        # sign-in waits for another.
+        self.tap("a")
+        self.assertEqual((la.screen, la.kb_target), ("add", "ai_code"))
+        kv = la.kb_view()
+        self.assertEqual((kv["layout"], kv["heading"]), ("code", "Google sign-in code"))
+        self.draw()
+        self.assertEqual(len(self.under("keys", "key")), sum(len(r) for r in osk.CODE))
+        for name in osk.plan_code("bad1"):
+            self.tap(name)
+        wrong = "That code didn't work. Check it and try again."
+        self.assertTrue(self.pump(lambda: la.add_error == wrong, timeout=10))
+        self.assertEqual((la.kb_view()["note"], la.kb_view()["tone"]), (wrong, "bad"))
+        self.assertEqual((la.screen, la.ai_login["state"]), ("add", "pending"))
+        self.draw()
+        self.assertTrue(self.item("addNote").isVisible())
+
+        # B: back to the QR, the error with it; A: a fresh keyboard.
+        self.tap("b")
+        self.assertEqual((la.screen, la.studio_screen["mode"]), ("studio", "ai_signin"))
+        self.assertEqual(la.studio_view()["codeError"], wrong)
+        self.draw()
+        self.assertTrue(self.item("studioSigninCodeError").isVisible())
+        self.tap("a")
+        self.assertEqual((la.screen, la.kb.text), ("add", ""))
+        for name in osk.plan_code(fls.AG_GOOD_CODE):
+            self.tap(name)
+        self.assertTrue(self.pump(lambda: (la.ai_login or {}).get("state") == "linked" and la.screen == "studio",
+                                  timeout=10))
+        v = la.studio_view()
+        self.assertEqual((v["status"], v["detail"]), ("Signed in to Google Antigravity",
+                                                      "Signed in with Google (player@example.com)"))
+        self.assertIn("Signed in to Google Antigravity.", la.toasts_said)
+        self.assertEqual(la.studio_state["active_provider"], "antigravity")
+        self.draw()
+        self.assertTrue(self.item("studioSigninWait").isVisible())  # the tick where the QR was
+        self.tap("a")
+        self.assertEqual(la.screen, "settings")
+        self.assertEqual(la.settings_view()["sections"][la.set_sel]["detail"], "Antigravity linked")
+        self.assertEqual(self.rows(la)[-1], ("Unlink Google Antigravity", "Signed in with Google (player@example.com)"))
+        self.assertNotIn("Sign in to Google Antigravity", [r for r, _ in self.rows(la)])
+        self.draw()
+
+        # Unlink signs out through T3, slowly: the row says so, and the
+        # screen goes on meanwhile.
+        self.ag(unlink_s=1.5)
+        self.to_row(la, "Unlink Google Antigravity")
+        self.tap("a")
+        self.assertEqual(self.focused(la), "Unlinking Google Antigravity…")
+        self.assertEqual(self.row(la, "Unlinking Google Antigravity…"), "Up to 2 minutes")
+        self.assertIn("Signing out of Google Antigravity. It can take up to 2 minutes.", la.toasts_said)
+        self.tap("a")  # again: nothing more is sent
+        self.assertIn("Still unlinking Google Antigravity…", la.toasts_said)
+        self.assertEqual(len(self.sent("studio_unlink")), 1)
+        self.tap("up")
+        self.assertNotEqual(self.focused(la), "Unlinking Google Antigravity…")
+        self.draw()
+        self.assertTrue(self.pump(lambda: "Google Antigravity unlinked." in la.toasts_said, timeout=10))
+        self.assertIn(("Sign in to Google Antigravity", "Not linked"), self.rows(la))
+        self.assertEqual(la.settings_view()["sections"][la.set_sel]["detail"], "Not linked")
+
+    def test_a_gemini_key_then_use_for_builds_installs_it(self):
+        la = self.start(seed="demo")
+        self.ag(commands=[])  # an older console first: no studio_set_active_provider
+        self.fake.handle({"cmd": "studio_link_key", "provider": "claude", "api_key": "sk-ant-api03-0123456789wxyz"})
+        r = self.fake.handle({"cmd": "studio_link_key", "provider": "antigravity",
+                              "api_key": "AIzaSyFakeGeminiKey0000abcd"})
+        self.assertEqual(r["active_provider"], "claude")  # a Gemini key leaves builds where they are
+        self.assertNotIn("setup_session", r)
+        self.assertTrue(self.pump(lambda: ("Unlink Google Antigravity", "Gemini API key (…abcd)") in self.rows(la)))
+        self.assertEqual([r for r, _ in self.rows(la)], [
+            "Connect AI account with phone", "Unlink Claude", "OpenAI Codex", "OpenRouter",
+            "Sign in to Google Antigravity", "Use Google Antigravity for builds", "Unlink Google Antigravity"])
+        self.assertEqual(self.row(la, "Sign in to Google Antigravity"), "Not signed in")
+        self.assertEqual(self.row(la, "Unlink Claude"), "API key (…wxyz)")
+        self.to_row(la, "Use Google Antigravity for builds")
+        self.on_screen("setPane")
+
+        # An older store without studio_set_active_provider: the TV says how
+        # else, and the row with it.
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: "This console can't switch AI accounts yet. Unlink Claude to build "
+                                          "with Google Antigravity." in la.toasts_said))
+        self.assertIsNone(la.ai_switching)
+        self.assertEqual(self.row(la, "Use Google Antigravity for builds"), "Unlink Claude to use it")
+        self.assertEqual(la.studio_state["active_provider"], "claude")
+        self.assertNotIn(studio_ui.UNSUPPORTED, la.toasts_said)
+        self.draw()
+
+        # With it: builds on it, T3 downloads agy now, and the row says how far.
+        self.ag(hold=True, commands=["studio_set_active_provider"])
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: "Builds now use Google Antigravity." in la.toasts_said))
+        self.assertEqual(la.studio_state["active_provider"], "antigravity")
+        self.assertFalse(la.ai_switch_unsupported)
+        self.assertTrue(self.pump(lambda: self.row(la, "Sign in to Google Antigravity") == DOWNLOADING_12, timeout=10))
+        self.assertIn("Use Claude for builds", [r for r, _ in self.rows(la)])
+        self.assertNotIn("Use Google Antigravity for builds", [r for r, _ in self.rows(la)])
+        self.assertEqual(la.settings_view()["sections"][la.set_sel]["detail"], "Antigravity linked")
+        self.on_screen("setPane")
+
+        # A build meanwhile is refused (studio_busy), and the build screen says why.
+        la.open_studio("create", back_to="settings")
+        self.assertTrue(self.pump(lambda: len(la.studio_wizard["options"]) == 6))
+        self.assertIn("Builds with Google Antigravity", la.studio_view()["aiLine"])
+        self.draw()
+        self.assertTrue(self.item("studioAiLine").isVisible())
+        la._start_create_build({"title": "Lava Run", "prompt": "Make it."})
+        busy = "An AI account is still being set up (Google Antigravity). Wait for it to finish."
+        self.assertTrue(self.pump(lambda: la.studio_view().get("job", {}).get("message") == busy))
+        self.assertTrue(la.studio_view()["job"]["failed"])
+        self.draw()
+        self.tap("b")
+        self.tap("b")
+        self.assertEqual(la.screen, "settings")
+
+        self.ag(hold=False)
+        self.assertTrue(self.pump(lambda: self.row(la, "Sign in to Google Antigravity") == "Not signed in", timeout=10))
+        self.assertTrue(la.ai_setup()["installed"])
+        # And back to Claude.
+        self.to_row(la, "Use Claude for builds")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.studio_state["active_provider"] == "claude"))
+        self.assertIn("Builds now use Claude.", la.toasts_said)
+
+    def test_b_cancels_a_sign_in_and_one_is_refused_while_a_game_builds(self):
+        la = self.start(seed="demo")
+        self.ag(hold=True, commands=["studio_link_cancel"])
+        self.assertTrue(self.pump(lambda: la.ai_setup() is not None))
+        self.to_row(la, "Sign in to Google Antigravity")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.signin_view(la).get("status") == DOWNLOADING_12, timeout=10))
+        sid = la.ai_login["session_id"]
+        self.tap("b")
+        self.assertEqual(la.screen, "settings")
+        self.assertTrue(self.pump(lambda: self.sent("studio_link_cancel", session_id=sid)))
+        sess = self.fake.ag["sessions"][sid]
+        self.assertTrue(self.pump(lambda: sess["state"] == "failed"))
+        self.assertEqual(sess["error"], "Sign-in was cancelled.")
+        self.assertTrue(self.pump(lambda: self.row(la, "Sign in to Google Antigravity") == "Not linked"))
+        self.ag(hold=False)
+
+        # B before studio_link_start answers: the sign-in stops once it does.
+        with mock.patch.object(la.sup, "send", return_value=True):
+            la.open_ai_signin("antigravity", back_to="settings")
+        self.tap("b")
+        self.assertEqual(la.screen, "settings")
+        r = self.fake.handle({"cmd": "studio_link_start", "provider": "antigravity"})
+        self.sup_msg({**r, "reply_to": "studio_link_start"})
+        self.assertTrue(self.pump(lambda: self.sent("studio_link_cancel", session_id=r["session_id"])))
+        # Ended (on the fake's own thread) before a build is asked for.
+        self.assertTrue(self.pump(lambda: self.fake.ag["sessions"][r["session_id"]]["state"] == "failed"))
+        self.assertFalse(self.sent("studio_unlink"))
+
+        # A game building: the sign-in is refused, and says why.
+        self.fake.handle({"cmd": "studio_create", "title": "Busy Game", "prompt": "x"})
+        self.to_row(la, "Sign in to Google Antigravity")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.signin_view(la).get("state") == "failed"))
+        v = la.studio_view()
+        self.assertEqual((v["detail"], v["hint"]), (self.fls().AG_BUSY_BUILD, "A Try again  ·  B Back"))
+        self.draw()
+        self.assertTrue(self.item("studioSigninDetail").isVisible())
+        self.on_screen("studioSignin")
+        self.tap("b")
+        self.assertEqual(la.screen, "settings")
+
+    def test_the_link_comes_with_the_studio_event_and_b_cancels(self):
+        """The setup in a "studio" event carries the running session's link,
+        so the QR shows at the phase change; B sends studio_link_cancel."""
+        la = self.start(seed="demo")
+        self.assertTrue(self.pump(lambda: la.ai_setup() is not None))
+        self.to_row(la, "Sign in to Google Antigravity")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.signin_view(la).get("qr", {}).get("size"), timeout=10))
+        sid = la.ai_login["session_id"]
+        self.assertEqual(la.ai_login["auth_url"], self.fls().AG_AUTH_URL)
+        self.assertEqual(self.fake.ag_setup()["auth_url"], self.fls().AG_AUTH_URL)
+        self.draw()
+        self.on_screen("studioSignin")
+
+        self.tap("b")
+        self.assertEqual(la.screen, "settings")
+        self.assertTrue(self.pump(lambda: self.sent("studio_link_cancel", session_id=sid)))
+        self.assertTrue(self.pump(lambda: self.fake.ag["sessions"][sid]["state"] == "failed"))
+        self.assertFalse(self.sent("studio_unlink"))
+        self.assertEqual(la.ai_login["state"], "cancelled")
+        self.assertTrue(self.pump(lambda: not self.fake.setup_active()))
+        self.pump(timeout=0.3)
+        self.assertFalse([t for t in la.toasts_said if "unlinked" in t or "Couldn't" in t])
+        # The studio is free again: a build goes.
+        self.fake.handle({"cmd": "studio_link_key", "provider": "claude", "api_key": "sk-ant-api03-0123456789wxyz"})
+        self.assertTrue(self.fake.handle({"cmd": "studio_create", "title": "Free", "prompt": "x"})["ok"])
+
+    def test_an_older_console_without_cancel_leaves_the_sign_in_to_end(self):
+        la = self.start(seed="demo")
+        self.ag(commands=[])  # no studio_link_cancel
+        self.ag(installed=True)
+        self.fake.handle({"cmd": "studio_link_key", "provider": "antigravity", "api_key": "AIzaSyFakeGeminiKey0000abcd"})
+        self.assertTrue(self.pump(lambda: ("Unlink Google Antigravity", "Gemini API key (…abcd)") in self.rows(la)))
+        self.to_row(la, "Sign in to Google Antigravity")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.signin_view(la).get("qr", {}).get("size"), timeout=10))
+        sid = la.ai_login["session_id"]
+        self.tap("b")
+        self.assertTrue(self.pump(lambda: "The sign-in stops on its own in a few minutes." in la.toasts_said))
+        self.assertFalse(self.sent("studio_unlink"))  # never as a cancel: it would drop the Gemini key
+        self.assertEqual(self.fake.ag["sessions"][sid]["state"], "pending")
+        self.assertEqual(self.fake.ag["key"], "AIzaSyFakeGeminiKey0000abcd")
+
+    def test_a_slow_sign_out_refuses_builds_and_switching_times_out(self):
+        la = self.start(seed="demo")
+        self.fake.ag.update(signed_in=True, email="player@example.com", installed_version="1.4.2")
+        self.fake.handle({"cmd": "studio_link_key", "provider": "claude", "api_key": "sk-ant-api03-0123456789wxyz"})
+        self.ag(unlink_s=1.0)
+        self.assertTrue(self.pump(lambda: "Unlink Google Antigravity" in [r for r, _ in self.rows(la)]))
+        self.to_row(la, "Unlink Google Antigravity")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: self.fake.setup_active()))
+        busy = self.fake.handle({"cmd": "studio_create", "title": "Busy", "prompt": "x"})
+        self.assertEqual(busy["error"], "studio_busy")
+        self.assertTrue(self.pump(lambda: "Google Antigravity unlinked." in la.toasts_said, timeout=10))
+        self.assertFalse(self.fake.setup_active())
+
+        # A switch the console never answers: the row lets go after a while.
+        with mock.patch.object(la.sup, "send", return_value=True):
+            la.use_provider("claude")
+        self.assertEqual(la.ai_switching, "claude")
+        la.switch_timeout(la._switch_seq)
+        self.assertIsNone(la.ai_switching)
+        self.assertIn("The console didn't answer. Try again in a moment.", la.toasts_said)
+
+        # No T3: the sign-in row says so before it's pressed.
+        rows = la.ai_account_rows({"id": "antigravity", "label": "Google Antigravity", "linked": False,
+                                   "supports_cli_login": True, "t3_managed": True, "signed_in": False,
+                                   "cli_available": False, "detail": "Not linked"}, "claude")
+        self.assertEqual([(r["label"], r["detail"]) for r in rows],
+                         [("Sign in to Google Antigravity", "Needs T3 on this console")])
+
+    def test_a_build_on_antigravity_waits_for_its_download(self):
+        la = self.start(seed="demo")
+        # A Gemini key, builds on it, agy not in (no install was started).
+        self.fake.ag["key"] = "AIzaSyFakeGeminiKey0000abcd"
+        self.fake.handle({"cmd": "fake", "op": "studio_state", "state": {"active_provider": "antigravity"}})
+        self.assertTrue(self.pump(lambda: la.studio_state.get("active_provider") == "antigravity"))
+        self.ag(hold=True)
+        la.open_studio("create", back_to="home")
+        self.assertTrue(self.pump(lambda: len(la.studio_wizard["options"]) == 6))
+        la._start_create_build({"title": "Lava Run", "prompt": "Make it."})
+        self.assertTrue(self.pump(lambda: la.studio_view().get("job", {}).get("message") == DOWNLOADING_12,
+                                  timeout=10))
+        v = la.studio_view()
+        self.assertEqual((v["viewKind"], v["job"]["stage"], v["job"]["failed"]), ("building", "queued", False))
+        self.assertEqual(v["aiLine"], "Builds with Google Antigravity")
+        self.assertEqual([s["state"] for s in v["steps"]], ["active", "pending", "pending", "pending"])
+        self.draw()
+        self.assertTrue(self.item("studioBuildAi").isVisible())
+        self.on_screen("studioBuilding")
+        self.ag(hold=False)
+        self.assertTrue(self.pump(lambda: la.studio_view().get("job", {}).get("stage") == "coding", timeout=10))
+
+
+class AntigravityTextTests(unittest.TestCase):
+    """What the TV says of an agy install and a sign-in link, and the code
+    keyboard (no Qt needed)."""
+
+    def test_install_text(self):
+        from couchmix_launcher import studio_ui as su
+        inst = {"phase": "downloading", "downloaded_bytes": 45 << 20, "total_bytes": None, "version": "1.4.2"}
+        self.assertEqual(su.install_text(inst), "Downloading Google Antigravity 1.4.2… 45 MB")
+        self.assertEqual(su.install_text(dict(inst, version=None, downloaded_bytes=0)),
+                         "Downloading Google Antigravity… 0 MB")
+        self.assertEqual(su.install_text(dict(inst, phase="extracting")), "Unpacking Google Antigravity 1.4.2…")
+        self.assertEqual(su.install_text(None), "Getting Google Antigravity ready…")
+
+    def test_short_url(self):
+        from couchmix_launcher import studio_ui as su
+        self.assertEqual(su.short_url("https://accounts.google.com/o/oauth2/v2/auth?client_id=x"),
+                         "accounts.google.com/o/oauth2/v2/auth…")
+        self.assertEqual(su.short_url("https://example.com/a"), "example.com/a")
+        self.assertEqual(su.short_url(""), "")
+
+    def test_unknown_command_reads_as_an_old_console(self):
+        from couchmix_launcher import studio_ui as su
+        self.assertEqual(su.studio_error({"ok": False, "error": "unknown command 'studio_link_cancel'"}, "x"),
+                         su.UNSUPPORTED)
+
+    def test_code_keyboard(self):
+        from couchmix_launcher import osk as k
+        kb = k.Keyboard("", code=True)
+        self.assertEqual((kb.text, kb.prefill, kb.ready()), ("", "", False))
+        self.assertEqual(kb.layout[-1][-1].label, "Sign in")
+        kb.type_text("https://antigravity.google/auth?code=4/0Ab")
+        self.assertEqual(kb.text, "https://antigravity.google/auth?code=4/0Ab")  # no prefill games
+        kb.clear()
+        self.assertEqual(kb.text, "")
+        code = "4/0AfakeGoodCode"
+        presses = k.plan_code(code)
+        self.assertEqual(presses[-1], "start")
 
 
 if __name__ == "__main__":

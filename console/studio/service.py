@@ -22,6 +22,7 @@ import threading
 import time
 import zipfile
 
+from studio import antigravity as studio_antigravity
 from studio import auth as studio_auth
 from studio import options as studio_options
 from studio import t3_bridge
@@ -170,11 +171,17 @@ class StudioService:
         invalidate = getattr(self.bridge, "invalidate_env", None)
         if callable(invalidate) and hasattr(self.auth, "on_change"):
             self.auth.on_change = lambda *_a, **_kw: invalidate()
+        # Google Antigravity: T3 installs agy and signs in itself, through
+        # this bridge's server (started for setup alone when no job runs).
         self._lock = threading.RLock()
+        attach = getattr(self.auth, "attach_t3", None)
+        if callable(attach) and getattr(self.auth, "antigravity", None) is None:
+            attach(self.bridge, reserve_setup=self._reserve_setup)
         self._projects = self._load_projects()
         self._jobs = {}
         self._active_job_id = None
         self._cancel_flags = {}
+        self._ag_key_jobs = {}
 
     def _load_projects(self):
         if not os.path.isfile(self.projects_path):
@@ -364,11 +371,22 @@ class StudioService:
         if os.path.isfile(guide_path):
             with open(guide_path, "r", encoding="utf-8") as f:
                 guide = f.read()
+        # The Toybox manifest is the full asset catalog and too big for every
+        # prompt: the prompt carries its compact "summary" (names of the
+        # characters, clips, creatures, skies, materials, shaders, the SDK)
+        # and where the agent can read the rest. The Toybox is bound
+        # read-only at this same path in the studio jail (t3_bridge).
         manifest_path = os.path.join(self.toybox_dir, "manifest.json")
         toybox_summary = "{}"
         if os.path.isfile(manifest_path):
-            with open(manifest_path, "r", encoding="utf-8") as f:
-                toybox_summary = f.read()
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as f:
+                    catalog = json.load(f)
+                summary = catalog.get("summary") if isinstance(catalog, dict) else None
+                toybox_summary = json.dumps(summary if isinstance(summary, dict) else catalog,
+                                            ensure_ascii=False, separators=(",", ":"))
+            except (OSError, ValueError):
+                pass
         lines = [
             "You are building a playable Couchmix TV console game in Godot 4.7 inside this workspace ONLY.",
             "SECURITY BOUNDARY: Only read/edit files in this workspace directory. Never access parent directories, "
@@ -403,10 +421,12 @@ class StudioService:
         lines += [
             "",
             "--- GODOT 4.7 GUIDE ---",
-            guide[:4500],
+            guide[:5000],
             "",
-            "--- TOYBOX MANIFEST ---",
-            toybox_summary[:12000],
+            "--- TOYBOX SUMMARY ---",
+            f"The full Toybox catalog (every file name, sizes, notes) is {manifest_path}: you may read it, and the "
+            f"other files under {self.toybox_dir}, but never edit them.",
+            toybox_summary[:6000],
             "",
             "Edit the Godot project files in this workspace so the game is immediately fun with 1-4 controllers, "
             "and update manifest.json with a great title and description. Then run `couchmix-verify` in this "
@@ -415,6 +435,16 @@ class StudioService:
         ]
         return "\n".join(lines)
 
+    def _reserve_setup(self, allow_job=False):
+        """Take the bridge's setup lease for AI account setup, unless a build
+        runs (or was just admitted and hasn't started its server yet). Under
+        self._lock, like the admission of a build, so the two can't cross."""
+        with self._lock:
+            if not allow_job and self._active_job_id and self._jobs.get(self._active_job_id, {}).get("active"):
+                return False
+            reserve = getattr(self.bridge, "reserve_setup", None)
+            return reserve(allow_job=allow_job) if callable(reserve) else True
+
     def _refuse_new_job(self):
         """Why a new build can't start now (or None). Call under self._lock."""
         if self._is_parked():
@@ -422,6 +452,10 @@ class StudioService:
         if self._active_job_id and self._jobs.get(self._active_job_id, {}).get("active"):
             return {"ok": False, "error": "studio_busy",
                     "detail": "Another game is already being built. Wait or cancel it first."}
+        if getattr(self.bridge, "setup_active", False) is True:
+            # A build would restart the server under the install or sign-in.
+            return {"ok": False, "error": "studio_busy",
+                    "detail": "An AI account is still being set up (Google Antigravity). Wait for it to finish."}
         return None
 
     def create_game(self, prompt, *, template="arena_3d", players=2, title=None,
@@ -437,7 +471,7 @@ class StudioService:
         auth_st = self.auth.status()
         if not auth_st["linked"]:
             return {"ok": False, "error": "ai_not_linked",
-                    "detail": "Link a Claude, OpenAI Codex, or API key account first."}
+                    "detail": "Link a Claude, OpenAI Codex, Google Antigravity, or API key account first."}
         with self._lock:
             refused = self._refuse_new_job()
             if refused:
@@ -486,7 +520,7 @@ class StudioService:
         auth_st = self.auth.status()
         if not auth_st["linked"]:
             return {"ok": False, "error": "ai_not_linked",
-                    "detail": "Link a Claude, OpenAI Codex, or API key account first."}
+                    "detail": "Link a Claude, OpenAI Codex, Google Antigravity, or API key account first."}
         with self._lock:
             refused = self._refuse_new_job()
             if refused:
@@ -564,7 +598,7 @@ class StudioService:
         auth_st = self.auth.status()
         if not auth_st["linked"]:
             return {"ok": False, "error": "ai_not_linked",
-                    "detail": "Link a Claude, OpenAI Codex, or API key account first."}
+                    "detail": "Link a Claude, OpenAI Codex, Google Antigravity, or API key account first."}
         with self._lock:
             proj = self._projects.get(project_id)
             if not proj or not os.path.isdir(proj["workspace"]):
@@ -636,9 +670,14 @@ class StudioService:
         finally:
             with self._lock:
                 still_current = self._active_job_id == job_id
-            stop = getattr(self.bridge, "stop", None)
+                cleanup = self._ag_key_jobs.pop(job_id, False)
+            if cleanup:
+                # A Gemini key put in T3's settings for this job leaves them now.
+                self._configure_antigravity(None, None, "oauth-personal", "", start=False)
+            stop = getattr(self.bridge, "release_job", None) or getattr(self.bridge, "stop", None)
             if still_current and callable(stop):
-                # One T3 server per job: its agents' RAM goes back now.
+                # One T3 server per job: its agents' RAM goes back now (or
+                # once AI account setup sharing the server is done).
                 try:
                     stop()
                 except Exception:  # noqa: BLE001
@@ -651,6 +690,21 @@ class StudioService:
         untrusted = self._is_untrusted(proj)
         env, chosen_provider = self.auth.agent_env(provider)
         t3_prov = studio_auth.PROVIDERS.get(chosen_provider or "", {}).get("t3_provider")
+        if studio_auth.PROVIDERS.get(chosen_provider or "", {}).get("t3_managed"):
+            build_auth = getattr(self.auth, "antigravity_build_auth", None)
+            method, key = build_auth() if callable(build_auth) else (None, None)
+            if method is None:
+                raise RuntimeError("Google Antigravity isn't linked yet. Sign in with Google in Settings.")
+            if key:
+                with self._lock:
+                    self._ag_key_jobs[job_id] = True
+            # The instance on, with this job's sign-in method (a Gemini key
+            # goes to T3's settings: T3 never takes it from the env).
+            self._configure_antigravity(ws, env, method, key or "")
+            # T3 never installs agy on its own (a thread on it fails with
+            # "runtime is not installed"): with only a Gemini key linked it
+            # may not be there yet, so install it through this job's server.
+            self._ensure_antigravity_installed(job_id, cancel_ev)
 
         self._update_job(job_id, stage="designing", progress=0.18)
         if cancel_ev.is_set():
@@ -764,6 +818,51 @@ class StudioService:
             title=proj_snap["title"], game_id=installed_game_id, cmx_path=vrep["cart_path"],
         )
 
+    def _ensure_antigravity_installed(self, job_id, cancel_ev):
+        b = self.bridge
+        base = getattr(b, "base_dir", None)
+        open_rpc = getattr(b, "open_rpc", None)
+        if not base or not callable(open_rpc) or studio_antigravity.installed_version(base):
+            return
+        self._update_job(job_id, stage="queued", progress=0.08, message="Downloading Google Antigravity…")
+        last = [0.0]
+
+        def on_state(pub):
+            now = time.monotonic()
+            if now - last[0] < 1.0 and pub.get("phase") not in ("succeeded", "failed"):
+                return
+            last[0] = now
+            mb = int(pub.get("downloaded_bytes") or 0) >> 20
+            ver = f" {pub['version']}" if isinstance(pub.get("version"), str) and pub.get("version") else ""
+            self._update_job(job_id, message=f"Downloading Google Antigravity{ver}… {mb} MB"
+                             if pub.get("phase") == "downloading" else "Setting up Google Antigravity…")
+
+        try:
+            with open_rpc() as client:
+                studio_antigravity.ensure_installed(client, base, on_state=on_state,
+                                                    should_cancel=cancel_ev.is_set)
+        except studio_antigravity.SetupFailed as e:
+            if cancel_ev.is_set():
+                raise
+            raise RuntimeError(f"Google Antigravity couldn't be installed: {e}") from None
+
+    def _configure_antigravity(self, ws, env, method, api_key, *, start=True):
+        b = self.bridge
+        open_rpc = getattr(b, "open_rpc", None)
+        if not callable(open_rpc):
+            return False
+        try:
+            if start:
+                b.ensure_started(env=env, workspace_dir=ws)
+            elif not getattr(b, "running", False) and getattr(b, "_rpc_factory", None) is None:
+                return False
+            with open_rpc() as client:
+                return studio_antigravity.ensure_instance(client, auth_method=method, api_key=api_key)
+        except Exception:  # noqa: BLE001
+            if start:
+                raise
+            return False
+
     def _run_verify(self, workspace_dir, out_cmx, overrides):
         if self.verifier is None:
             raise RuntimeError("no workspace verifier configured")
@@ -848,8 +947,11 @@ class StudioService:
                 }
                 for p in recent
             ]
+        ag = next((p for p in auth_st.get("providers") or [] if p.get("id") == "antigravity"), None)
         return {
             **auth_st,
+            # Install and sign-in state of Google Antigravity (T3-managed).
+            "antigravity": (ag or {}).get("setup"),
             "templates": self.list_templates(),
             "active_job": active_job,
             "recent_projects": recent_pub,

@@ -281,6 +281,8 @@ class Backend(QObject):
     # Milestone 020: developer mode's screen.
     devmodeChanged, devmode = view_property("devmode", "QVariantMap")
     landropChanged, landrop = view_property("landrop", "QVariantMap")
+    # Settings > About > Game asset credits (credits.py).
+    creditsChanged, credits = view_property("credits", "QVariantMap")
     studioChanged, studio = view_property("studio", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
@@ -314,6 +316,7 @@ class Backend(QObject):
         "setuptv": LauncherMenus.setuptv_view,
         "devmode": LauncherMenus.devmode_view,
         "landrop": LauncherMenus.landrop_view,
+        "credits": LauncherMenus.credits_view,
         "studio": LauncherMenus.studio_view,
         "sleep": LauncherMenus.sleep_view,
         "picker": LauncherMenus.picker_view,
@@ -634,6 +637,13 @@ class Backend(QObject):
                  "action": k.action or ""} for r, row in enumerate(osk.PASSWORD) for k in row]
 
     passLayout = Property("QVariantList", _pass_layout, constant=True)
+
+    # A sign-in code's keys (Settings > AI Accounts > Google Antigravity).
+    def _code_layout(self):
+        return [{"row": r, "col": k.col, "span": k.span, "label": k.label, "upper": k.caption(True),
+                 "action": k.action or ""} for r, row in enumerate(osk.CODE) for k in row]
+
+    codeLayout = Property("QVariantList", _code_layout, constant=True)
 
     @Slot(int)
     def setLocalHour(self, hour):

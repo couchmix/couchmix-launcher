@@ -27,6 +27,14 @@ Guarantees:
     restarts it, so a key that was replaced or unlinked doesn't linger.
   - `park()` stops the server, its agents and any in-flight CLI call, and
     keeps the studio from starting again (`StudioParked`) until `resume()`.
+  - Account setup (T3's managed Antigravity install and Google sign-in,
+    studio.antigravity) talks to the server over its WebSocket RPC
+    (studio.t3_rpc) with a scoped token from `t3 auth session issue`. With
+    no build running, `acquire_setup()` starts the server with no keys in
+    its environment, the other providers' CLI sign-in files masked, and the
+    empty `<workspaces>/_setup` workspace; agy and its sign-in land in the
+    T3 state dir, so later jailed builds find them. Other providers' jobs
+    get agy's whole profile dir (its Google sign-in) masked.
   - Translates raw T3 thread progress into friendly console milestones.
 """
 
@@ -42,6 +50,8 @@ import subprocess
 import tempfile
 import threading
 import time
+
+from studio import t3_rpc
 
 RESERVED_PORTS = frozenset((22, 2222, 3773, 8188, 13305))
 
@@ -59,7 +69,17 @@ T3_DEFAULT_MODELS = {
     "claudeAgent": "claude-opus-5-5",
     "codex": "gpt-6-astra",
     "opencode": "openai/gpt-5",
+    # T3's ANTIGRAVITY_DEFAULT_MODEL: whatever model agy picks for the account.
+    "antigravity": "antigravity-default",
 }
+# What the bridge's own RPC session may do (`t3 auth session issue --scope`):
+# read and change settings and set up providers, nothing else.
+T3_RPC_SCOPES = ("orchestration:read", "settings:write", "providers:manage")
+# The workspace a server runs in when it's started only for account setup
+# (installing agy, a sign-in): no game is bound into the jail.
+SETUP_WORKSPACE = "_setup"
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{16,8192}$")
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Files and dirs in the shared studio HOME that steer an agent (instructions,
 # settings, hooks, commands, MCP servers). A job could leave them for every
 # later job, so they are removed before each server start.
@@ -86,6 +106,17 @@ PROVIDER_ENV_KEYS = {
     "codex": ("OPENAI_API_KEY",),
     "opencode": ("OPENROUTER_API_KEY",),
 }
+# Set by StudioAuth.agent_env for a job on a provider whose secret isn't in
+# the environment (Antigravity: T3 holds the Google sign-in itself).
+PROVIDER_MARKER_ENV = "COUCHMIX_STUDIO_PROVIDER"
+# Google Antigravity's sign-in, relative to the T3 base dir: T3 keeps each
+# instance's agy profile under userdata/providers/antigravity/<sha256(id)>.
+ANTIGRAVITY_INSTANCE = "antigravity"
+ANTIGRAVITY_PROFILE_DIR = os.path.join(
+    "userdata", "providers", "antigravity", hashlib.sha256(ANTIGRAVITY_INSTANCE.encode("utf-8")).hexdigest())
+ANTIGRAVITY_TOKEN_FILE = os.path.join(ANTIGRAVITY_PROFILE_DIR, "antigravity-acp", "acp_token.json")
+# The other file T3 itself reads the sign-in from (its usage probe).
+ANTIGRAVITY_CLI_TOKEN_FILE = os.path.join(ANTIGRAVITY_PROFILE_DIR, "antigravity-acp", "antigravity-oauth-token")
 _THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 # Install roots are bound read-only; never one of these, which hold secrets.
 _SECRET_DIR_NAMES = frozenset((".ssh", ".gnupg", ".codex", ".claude", ".config", ".t3", ".local", "couchmix"))
@@ -239,8 +270,11 @@ def scrub_home(home, rels=HOME_SCRUB_PATHS):
 
 
 def provider_from_env(env):
-    """The provider a job's environment carries a secret for, or None."""
+    """The provider a job's environment carries a secret (or a marker) for, or None."""
     env = env or {}
+    marked = str(env.get(PROVIDER_MARKER_ENV) or "")
+    if marked in PROVIDER_ENV_KEYS or marked == "antigravity":
+        return marked
     for pid, keys in PROVIDER_ENV_KEYS.items():
         if any(env.get(k) for k in keys):
             return pid
@@ -292,7 +326,8 @@ def build_sandbox_argv(cmd, *, rw_paths=(), ro_paths=(), chdir=None, bwrap=BWRAP
     """Wrap `cmd` in bubblewrap with only the listed paths visible.
 
     `masks` are files under a bound path that read as empty (and can't be
-    written) inside the jail. The environment comes from the caller (Popen
+    written) inside the jail, or dirs that read as an empty scratch dir
+    (a tmpfs: what's written there is gone with the jail). The environment comes from the caller (Popen
     env=); it is never put on the command line, so keys don't show up in `ps`.
     """
     argv = [
@@ -326,8 +361,12 @@ def build_sandbox_argv(cmd, *, rw_paths=(), ro_paths=(), chdir=None, bwrap=BWRAP
         argv += ["--bind", p, p]
     for p in masks:
         p = os.path.abspath(p)
-        if os.path.isfile(p) and not os.path.islink(p):
+        if os.path.islink(p):
+            continue
+        if os.path.isfile(p):
             argv += ["--ro-bind", "/dev/null", p]
+        elif os.path.isdir(p):
+            argv += ["--tmpfs", p]
     argv += ["--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]
     if chdir:
         argv += ["--chdir", chdir]
@@ -456,7 +495,7 @@ class T3ServerBridge:
     def __init__(self, base_dir, *, host="127.0.0.1", port=0, t3_bin=None,
                  command_runner=None, start_timeout_s=20.0, studio_dir=None,
                  home_dir=None, toybox_dirs=None, console_dir=None, sandbox=True,
-                 memory_max=None, bwrap=BWRAP, workspaces_dir=None):
+                 memory_max=None, bwrap=BWRAP, workspaces_dir=None, rpc_factory=None):
         if host != "127.0.0.1":
             raise ValueError("T3ServerBridge must bind strictly to 127.0.0.1")
         if port in RESERVED_PORTS:
@@ -495,6 +534,15 @@ class T3ServerBridge:
         self._clients = set()
         self._parked = False
         self._memory_capped = False
+        # Account setup (installing agy, a sign-in) holds the server: a
+        # job that ends meanwhile leaves it running until setup is done.
+        self._setup_leases = 0
+        self._stop_when_idle = False
+        self._started_for_setup = False
+        self._env_has_secret = False
+        self._ready_proc = None
+        # Tests: rpc_factory(port) -> a client with call()/subscribe()/close().
+        self._rpc_factory = rpc_factory
         os.makedirs(self.base_dir, mode=0o700, exist_ok=True)
 
     # -- state ---------------------------------------------------------------
@@ -632,7 +680,28 @@ class T3ServerBridge:
         for pid, rel in CLI_CRED_FILES.items():
             if pid != active and _first_link(self.home_dir, rel) is None:
                 out.append(os.path.join(self.home_dir, rel))
+        # T3 keeps the Google Antigravity sign-in in agy's profile under its
+        # own state dir: the whole profile is hidden (an empty tmpfs), so no
+        # file agy keeps there reaches another provider's agent. It is made
+        # first when missing, so nothing planted there outlives the job.
+        if active != "antigravity" and _first_link(self.base_dir, ANTIGRAVITY_PROFILE_DIR) is None:
+            prof = os.path.join(self.base_dir, ANTIGRAVITY_PROFILE_DIR)
+            try:
+                os.makedirs(prof, mode=0o700, exist_ok=True)
+            except OSError:
+                pass
+            if _first_link(self.base_dir, ANTIGRAVITY_PROFILE_DIR) is None:
+                out.append(prof)
         return out
+
+    def setup_env(self):
+        """The environment of a server started only for account setup: no
+        keys, and marked Antigravity so the other providers' CLI sign-in
+        files are masked from agy (and anything else) in that jail."""
+        env = self._base_env(None)
+        env.pop("T3CODE_HOME", None)
+        env[PROVIDER_MARKER_ENV] = ANTIGRAVITY_INSTANCE
+        return env
 
     def _jail(self, cmd, workspace_dir, env=None):
         """Wrap a t3 command in the studio jail for `workspace_dir`."""
@@ -747,49 +816,15 @@ class T3ServerBridge:
                 workspace_dir = self._workspace
             fp = _env_fingerprint(env, workspace_dir)
             if alive and fp == self._fingerprint:
-                return self.port
-            if self._proc is not None:
-                self._stop_locked()
-            t3 = self.t3_bin
-            if not t3:
-                raise RuntimeError("T3 isn't installed on this console (set COUCHMIX_T3_BIN or put t3 on PATH).")
-            if self.sandbox and not os.access(self.bwrap, os.X_OK):
-                raise RuntimeError(f"The studio sandbox ({self.bwrap}) isn't installed on this console.")
-            if workspace_dir:
-                self._check_workspace(workspace_dir)
-            port = _pick_loopback_port(self.requested_port)
-            # A stale record (its PID reused) would make t3 refuse to start.
-            try:
-                os.unlink(os.path.join(self.base_dir, "userdata", "server-runtime.json"))
-            except OSError:
-                pass
-            os.makedirs(self.home_dir, mode=0o700, exist_ok=True)
-            cmd = [
-                t3, "serve",
-                "--host", "127.0.0.1",
-                "--port", str(port),
-                "--base-dir", self.base_dir,
-                "--no-browser",
-            ]
-            if self.sandbox:
-                cmd = self._jail(cmd, workspace_dir, env)
-                run_env = self._jail_env(env)
+                if self._ready_proc is self._proc:
+                    return self.port
+                # Another caller is still starting this same server.
+                starting, port = self._proc, self.port
             else:
-                self._memory_capped = False
-                run_env = self._base_env(env)
-            log_f = _open_log(os.path.join(self.base_dir, "t3-server.log"))
-            try:
-                proc = subprocess.Popen(
-                    cmd, stdin=subprocess.DEVNULL, stdout=log_f, stderr=log_f,
-                    env=run_env, cwd=workspace_dir or self.home_dir, start_new_session=True,
-                )
-            finally:
-                log_f.close()
-            self._proc = proc
-            self._jailed = self.sandbox
-            self._fingerprint = fp
-            self._workspace = workspace_dir
-            self.port = port
+                starting = None
+                proc, port = self._spawn_locked(env, workspace_dir, fp)
+        if starting is not None:
+            return self._wait_started(starting, port)
         self._fetch_version_async()
 
         deadline = time.monotonic() + self.start_timeout_s
@@ -813,7 +848,74 @@ class T3ServerBridge:
                 if self._proc is proc:
                     self._stop_locked()
             raise RuntimeError(f"t3 serve did not become ready: {self._log_tail()}")
+        with self._lock:
+            if self._proc is proc:
+                self._ready_proc = proc
         return port
+
+    def _spawn_locked(self, env, workspace_dir, fp):
+        """Start `t3 serve` (call under self._lock). Returns (proc, port)."""
+        if self._proc is not None:
+            self._stop_locked()
+        t3 = self.t3_bin
+        if not t3:
+            raise RuntimeError("T3 isn't installed on this console (set COUCHMIX_T3_BIN or put t3 on PATH).")
+        if self.sandbox and not os.access(self.bwrap, os.X_OK):
+            raise RuntimeError(f"The studio sandbox ({self.bwrap}) isn't installed on this console.")
+        if workspace_dir:
+            self._check_workspace(workspace_dir)
+        port = _pick_loopback_port(self.requested_port)
+        # A stale record (its PID reused) would make t3 refuse to start.
+        try:
+            os.unlink(os.path.join(self.base_dir, "userdata", "server-runtime.json"))
+        except OSError:
+            pass
+        os.makedirs(self.home_dir, mode=0o700, exist_ok=True)
+        cmd = [
+            t3, "serve",
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--base-dir", self.base_dir,
+            "--no-browser",
+        ]
+        if self.sandbox:
+            cmd = self._jail(cmd, workspace_dir, env)
+            run_env = self._jail_env(env)
+        else:
+            self._memory_capped = False
+            run_env = self._base_env(env)
+        log_f = _open_log(os.path.join(self.base_dir, "t3-server.log"))
+        try:
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=log_f, stderr=log_f,
+                env=run_env, cwd=workspace_dir or self.home_dir, start_new_session=True,
+            )
+        finally:
+            log_f.close()
+        self._proc = proc
+        self._jailed = self.sandbox
+        self._fingerprint = fp
+        self._workspace = workspace_dir
+        self._started_for_setup = os.path.basename(workspace_dir or "") == SETUP_WORKSPACE
+        # A setup server's env carries only the provider marker.
+        self._env_has_secret = not self._started_for_setup and provider_from_env(env) is not None
+        self._ready_proc = None
+        self.port = port
+        return proc, port
+
+    def _wait_started(self, proc, port):
+        """Wait for a server another ensure_started() call is bringing up."""
+        deadline = time.monotonic() + self.start_timeout_s + 1.0
+        while time.monotonic() < deadline:
+            with self._lock:
+                if self._parked:
+                    raise StudioParked()
+                if self._proc is not proc or proc.poll() is not None:
+                    raise RuntimeError("t3 serve was stopped while starting")
+                if self._ready_proc is proc:
+                    return port
+            time.sleep(0.05)
+        raise RuntimeError("t3 serve did not become ready")
 
     def _check_workspace(self, real):
         """Refuse to bind anything but one game's dir under the studio workspaces."""
@@ -848,8 +950,173 @@ class T3ServerBridge:
         return True
 
     def invalidate_env(self):
-        """Credentials changed: the next call starts a fresh server with the new env."""
+        """Credentials changed: the next call starts a fresh server with the new env.
+
+        A server that runs only for account setup holds no credentials, so
+        it's left to finish (an agy download, a sign-in).
+        """
+        with self._lock:
+            if self._setup_leases and not self._env_has_secret:
+                self._fingerprint = None
+                return False
         return self.stop()
+
+    def release_job(self):
+        """A build is over: stop the server now, or once account setup that
+        shares it is done."""
+        with self._lock:
+            if self._setup_leases:
+                self._stop_when_idle = True
+                return False
+        return self.stop()
+
+    # -- account setup (no build job) -----------------------------------------
+
+    @property
+    def job_running(self):
+        """A build's server is up (not one started for account setup)."""
+        with self._lock:
+            return (self._proc is not None and self._proc.poll() is None
+                    and not self._started_for_setup)
+
+    @property
+    def setup_active(self):
+        with self._lock:
+            return self._setup_leases > 0
+
+    def setup_workspace(self):
+        """The empty workspace the server gets when it runs only for setup."""
+        p = os.path.join(self.workspaces_dir, SETUP_WORKSPACE)
+        os.makedirs(p, mode=0o700, exist_ok=True)
+        return p
+
+    def reserve_setup(self, *, allow_job=False):
+        """Take a setup lease now (no server started yet); False when a
+        build's server runs and `allow_job` is off. While a lease is held
+        StudioService admits no build. Pair with acquire_setup(reserved=True)
+        and release_setup()."""
+        with self._lock:
+            if self._parked:
+                raise StudioParked()
+            if not allow_job and self.job_running:
+                return False
+            self._setup_leases += 1
+            return True
+
+    def acquire_setup(self, *, reserved=False):
+        """Hold a running server for account setup; start one (with no keys,
+        the other providers' sign-in files masked and the empty setup
+        workspace) when none runs. A build's server is shared as it is.
+        Pair with release_setup() (also when this raises: it releases its
+        own lease, a reserved one included)."""
+        if not reserved:
+            self.reserve_setup(allow_job=True)
+        try:
+            with self._lock:
+                if self._parked:
+                    raise StudioParked()
+                alive = self._runner is not None and self.port is not None or (
+                    self._proc is not None and self._proc.poll() is None)
+                shared = alive and not self._started_for_setup
+            if not shared:
+                # Not running, or a setup server (another lease may still be
+                # starting it: ensure_started waits for it to be ready).
+                self.ensure_started(env=self.setup_env(), workspace_dir=self.setup_workspace())
+                with self._lock:
+                    self._started_for_setup = True
+            return self.port
+        except BaseException:
+            self.release_setup()
+            raise
+
+    def release_setup(self):
+        """Give a setup lease back; the last one stops a server that was
+        started for setup (or whose build ended meanwhile)."""
+        with self._lock:
+            self._setup_leases = max(0, self._setup_leases - 1)
+            if self._setup_leases:
+                return False
+            stop = self._stop_when_idle or self._started_for_setup
+            self._stop_when_idle = False
+            if not stop:
+                return False
+            # Decided and done under the lock: a build admitted from here on
+            # starts its own server after this one is gone.
+            self.stop()
+        return True
+
+    def issue_session(self, ttl="30m"):
+        """(token, session_id) of a scoped bearer session for the bridge's own
+        RPC connection (the token is never logged)."""
+        args = ["auth", "session", "issue", "--base-dir", self.base_dir, "--ttl", str(ttl),
+                "--label", "couchmix-studio", "--json"]
+        for scope in T3_RPC_SCOPES:
+            args += ["--scope", scope]
+        rc, out, err = self._run_cli(args, timeout_s=30.0)
+        out = out or ""
+        token, sid = "", None
+        try:
+            obj = json.loads(out[out.index("{"):out.rindex("}") + 1])
+            token = str(obj.get("token") or "")
+            sid = obj.get("sessionId") if isinstance(obj.get("sessionId"), str) else None
+        except (ValueError, AttributeError):
+            pass
+        if rc != 0 or not _TOKEN_RE.match(token):
+            detail = (err or "").strip().splitlines()[-1:] or ["no token"]
+            raise RuntimeError(f"T3 wouldn't issue a session for the studio: {detail[0][:200]}")
+        if sid is not None and not _SESSION_ID_RE.match(sid):
+            sid = None
+        return token, sid
+
+    def issue_token(self, ttl="30m"):
+        return self.issue_session(ttl)[0]
+
+    def revoke_session(self, session_id):
+        """End one of the bridge's RPC sessions in T3 (best effort)."""
+        if not session_id or not _SESSION_ID_RE.match(session_id):
+            return False
+        for attempt in range(10):
+            if attempt:
+                # Say the server was stopping as the connection closed, or
+                # another t3 CLI call held T3's state database (slow on the
+                # console's ARM cores): the CLI works without a server, so a
+                # later try gets through. ~15 s in all, then the TTL ends it.
+                time.sleep(min(2.0, 0.5 * attempt))
+            try:
+                rc, _out, _err = self._run_cli(["auth", "session", "revoke", "--base-dir", self.base_dir,
+                                                session_id], timeout_s=30.0)
+                if rc == 0:
+                    return True
+            except StudioParked:
+                return False
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+    def open_rpc(self, *, timeout=15.0, ttl="30m"):
+        """A T3RpcClient on the running server (start it with acquire_setup or a job)."""
+        with self._lock:
+            if self._parked:
+                raise StudioParked()
+            port = self.port
+        if self._rpc_factory is not None:
+            return self._rpc_factory(port)
+        if not self.running or not port:
+            raise RuntimeError("The studio's T3 server isn't running.")
+        token, sid = self.issue_session(ttl)
+        try:
+            client = t3_rpc.T3RpcClient(port, token, timeout=timeout)
+        except BaseException:
+            self._revoke_later(sid)
+            raise
+        # The session ends with the connection, not after its TTL.
+        client.on_close = lambda: self._revoke_later(sid)
+        return client
+
+    def _revoke_later(self, sid):
+        if sid:
+            threading.Thread(target=self.revoke_session, args=(sid,), daemon=True,
+                             name="studio-t3-revoke").start()
 
     def park(self):
         """Stop T3, its agents and in-flight CLI calls, and refuse to start until resume().

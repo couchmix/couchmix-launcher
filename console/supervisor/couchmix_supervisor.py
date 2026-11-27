@@ -352,7 +352,8 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
                     "set_profile", "delete_profile",
                     "lan_drop_start", "lan_drop_stop", "lan_drop_status",
                     "studio_status", "studio_link_key", "studio_link_start",
-                    "studio_link_complete", "studio_unlink",
+                    "studio_link_complete", "studio_link_cancel", "studio_unlink",
+                    "studio_set_active_provider",
                     "studio_create", "studio_remix", "studio_tweak", "studio_cancel",
                     "studio_options", "studio_remix_options",
                     "catalog_list", "catalog_install", "catalog_publish", "catalog_report",
@@ -363,7 +364,8 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
 # and workspaces. On the loop, under the lock, they'd hold up Home, quit and
 # every other command, and the watchdog's pings with them.
 ASYNC_LIBRARY_COMMANDS = ("add", "download", "studio_options", "studio_remix_options",
-                          "studio_link_key", "studio_link_start", "studio_link_complete", "studio_unlink",
+                          "studio_link_key", "studio_link_start", "studio_link_complete", "studio_link_cancel",
+                          "studio_unlink", "studio_set_active_provider",
                           "studio_create", "studio_remix", "studio_tweak",
                           "catalog_list", "catalog_install", "catalog_publish", "catalog_report")
 

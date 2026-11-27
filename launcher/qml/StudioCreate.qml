@@ -1,5 +1,7 @@
-// Controller-native AI Create & Mix It Up wizard, live build progress, and
-// one-time AI account linking QR — built on the shared frosted-glass WidePane.
+// Controller-native AI Create & Mix It Up wizard, live build progress, the
+// one-time AI account linking QR, and Google Antigravity's TV sign-in (its
+// install progress, then Google's link as a QR) — built on the shared
+// frosted-glass WidePane.
 import QtQuick
 
 Fader {
@@ -10,6 +12,7 @@ Fader {
     readonly property bool isWizard: viewKind === "wizard"
     readonly property bool isBuilding: viewKind === "building"
     readonly property bool isQr: viewKind === "qr"
+    readonly property bool isSignin: viewKind === "signin"
     readonly property bool activeServer: info.active === true
     readonly property bool starting: info.starting === true
     readonly property var job: info.job || ({})
@@ -305,12 +308,14 @@ Fader {
             font.pixelSize: 22 * studio.u
         }
 
+        // Who builds the game, and who thinks of the cards.
         Text {
-            visible: (studio.info.model || "") !== ""
+            visible: text !== ""
+            objectName: "studioAiLine"
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             textFormat: Text.PlainText
-            text: "AI · " + (studio.info.model || "")
+            text: studio.info.aiLine || ""
             color: Theme.muted
             font.family: Theme.sans
             font.weight: Theme.medium
@@ -399,6 +404,17 @@ Fader {
         }
 
         Text {
+            visible: text !== ""
+            objectName: "studioBuildAi"
+            textFormat: Text.PlainText
+            text: studio.info.aiLine || ""
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.medium
+            font.pixelSize: 22 * studio.u
+        }
+
+        Text {
             textFormat: Text.PlainText
             text: studio.job.ready === true ? "Press A to play on TV  ·  B to go back"
                   : studio.job.failed === true
@@ -467,7 +483,7 @@ Fader {
                 textFormat: Text.PlainText
                 text: studio.starting ? "Preparing local setup page..."
                       : studio.activeServer
-                        ? "Scan once to connect Claude, OpenAI Codex, or OpenRouter. After setup, you create & mix games right from your controller."
+                        ? "Scan once to connect Claude, OpenAI Codex, Google Antigravity, or OpenRouter. After setup, you create & mix games right from your controller."
                         : "Press A to restart the setup link."
                 color: Theme.text
                 font.family: Theme.sans
@@ -500,7 +516,7 @@ Fader {
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
                     text: studio.info.linked === true
-                          ? ("Linked: " + (studio.info.activeProvider || "ready"))
+                          ? ("Linked: " + (studio.info.providerLabel || studio.info.activeProvider || "ready"))
                           : "Not linked yet"
                     color: studio.info.linked === true ? Theme.text : Theme.muted
                     font.family: Theme.sans
@@ -508,6 +524,177 @@ Fader {
                     font.pixelSize: 22 * studio.u
                 }
             }
+        }
+    }
+    // ── 4. GOOGLE ANTIGRAVITY'S TV SIGN-IN (Settings -> AI Accounts) ──
+    // The QR is Google's own sign-in link, a long one: 520 px holds its
+    // modules at 4 px each.
+    Item {
+        visible: studio.isSignin
+        objectName: "studioSignin"
+        x: studio.edge
+        y: 268 * studio.u
+        width: studio.innerW
+        height: surface.contentBottom - y
+
+        QrCode {
+            id: signinQr
+            objectName: "studioSigninQr"
+            width: 520 * studio.u
+            height: 520 * studio.u
+            qrData: studio.info.qr || ({})
+        }
+
+        // No link yet (or none now): what's happening, where the QR goes.
+        Rectangle {
+            visible: !signinQr.visible
+            objectName: "studioSigninWait"
+            width: signinQr.width
+            height: signinQr.height
+            radius: 18 * studio.u
+            color: Theme.raised
+            Column {
+                anchors.centerIn: parent
+                width: parent.width - 64 * studio.u
+                spacing: 26 * studio.u
+                Icon {
+                    visible: studio.info.state === "linked" || studio.info.state === "failed"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 72 * studio.u
+                    height: width
+                    path: studio.info.state === "linked" ? Theme.icons.check
+                          : studio.info.state === "failed" ? Theme.icons.bad : ""
+                    color: studio.info.state === "failed" ? Theme.coral : Theme.text
+                    stroke: 2.2
+                }
+                ProgressBar {
+                    visible: studio.info.busy === true
+                    width: parent.width
+                    height: 14 * studio.u
+                    value: -1
+                    live: studio.active && root.live
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: studio.info.state === "linked" ? "Ready to build"
+                          : studio.info.state === "failed" ? "Press A to try again"
+                          : studio.info.state === "cancelled" ? "Stopped"
+                          : "Google's sign-in QR shows here"
+                    color: Theme.muted
+                    font.family: Theme.sans
+                    font.weight: Theme.semibold
+                    font.pixelSize: 26 * studio.u
+                }
+            }
+        }
+
+        Column {
+            x: signinQr.width + 50 * studio.u
+            y: 8 * studio.u
+            width: parent.width - x
+            spacing: 20 * studio.u
+
+            Text {
+                objectName: "studioSigninStatus"
+                width: parent.width
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: studio.info.status || ""
+                color: studio.info.state === "failed" ? Theme.coral : Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.bold
+                font.pixelSize: 34 * studio.u
+            }
+
+            Text {
+                visible: (studio.info.shortUrl || "") !== ""
+                objectName: "studioSigninUrl"
+                width: parent.width
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: studio.info.shortUrl || ""
+                color: Theme.accent
+                font.family: Theme.sans
+                font.weight: Theme.bold
+                font.pixelSize: 26 * studio.u
+            }
+
+            Text {
+                visible: text !== ""
+                objectName: "studioSigninDetail"
+                width: parent.width
+                wrapMode: Text.Wrap
+                maximumLineCount: 4
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: studio.info.detail || ""
+                color: studio.info.state === "failed" ? Theme.coral : Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 27 * studio.u
+                lineHeight: 1.15
+            }
+
+            // A wrong code: the sign-in waits for another.
+            Row {
+                visible: (studio.info.codeError || "") !== ""
+                objectName: "studioSigninCodeError"
+                width: parent.width
+                spacing: 12 * studio.u
+                Icon {
+                    width: 28 * studio.u
+                    height: width
+                    path: Theme.icons.bad
+                    color: Theme.coral
+                    stroke: 2.4
+                }
+                Text {
+                    width: parent.width - 40 * studio.u
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    text: studio.info.codeError || ""
+                    color: Theme.coral
+                    font.family: Theme.sans
+                    font.weight: Theme.semibold
+                    font.pixelSize: 26 * studio.u
+                }
+            }
+
+            Text {
+                visible: text !== ""
+                objectName: "studioSigninTip"
+                width: parent.width
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: studio.info.tip || ""
+                color: Theme.muted
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 24 * studio.u
+            }
+        }
+
+        Text {
+            objectName: "studioSigninHint"
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            textFormat: Text.PlainText
+            text: studio.info.hint || ""
+            color: Theme.muted
+            font.family: Theme.sans
+            font.weight: Theme.medium
+            font.pixelSize: 24 * studio.u
         }
     }
 }

@@ -214,6 +214,46 @@ class RealHttpPathTests(unittest.TestCase):
         self.assertEqual(self.requests[0][0].full_url, "https://openrouter.ai/api/v1/chat/completions")
         self.assertNotIn("temperature", self._body())
 
+    def test_gemini_flash_payload_with_a_gemini_key(self):
+        key = "AIzaSyFastTest1234567890ab"
+        self.auth.set_api_key("antigravity", key)
+        self.reply = {"candidates": [{"content": {"role": "model", "parts": [
+            {"text": "thinking about it", "thought": True},
+            {"text": json.dumps(_CARDS)},
+        ]}}]}
+        res = options.OptionGenerator(self.auth).generate_create_step("look", {"genre": {"title": "Arena"}})
+        self.assertEqual(res["source"], "ai", res)
+        self.assertEqual(res["model"], "antigravity:gemini-3.8-flash")
+        req, timeout = self.requests[0]
+        self.assertEqual(req.full_url,
+                         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
+        self.assertEqual(req.get_header("X-goog-api-key"), key)
+        self.assertNotIn(key, req.full_url, "the key goes in a header, never the URL")
+        body = self._body()
+        self.assertTrue(body["systemInstruction"]["parts"][0]["text"])
+        self.assertEqual(body["contents"][0]["role"], "user")
+        cfg = body["generationConfig"]
+        self.assertEqual(cfg["responseMimeType"], "application/json")
+        self.assertEqual(cfg["responseJsonSchema"], options.OPTIONS_SCHEMA)
+        self.assertEqual(cfg["thinkingConfig"], {"thinkingLevel": "low"})
+        self.assertGreaterEqual(cfg["maxOutputTokens"], 1024)
+        self.assertLessEqual(timeout, options.DEFAULT_TIMEOUT_S)
+
+    def test_gemini_odd_shapes_and_sign_in_only_fall_back(self):
+        self.auth.set_api_key("antigravity", "AIzaSyFastTest1234567890ab")
+        gen = options.OptionGenerator(self.auth)
+        with self.assertLogs("couchmix.studio.options", level="WARNING"):
+            for reply in ({"candidates": []}, {"candidates": [{"content": "x"}]},
+                          {"candidates": [{"content": {"parts": [{"text": "not json"}]}}]}, ["x"]):
+                self.reply = reply
+                self.assertEqual(gen.generate_create_step("look", {})["source"], "curated", reply)
+        # A Google sign-in alone (no key): the curated decks, nothing sent.
+        self.auth.unlink("antigravity")
+        self.auth._data["t3_signins"]["antigravity"] = {"linked_at": 1}
+        n = len(self.requests)
+        self.assertEqual(gen.generate_create_step("look", {})["source"], "curated")
+        self.assertEqual(len(self.requests), n)
+
     def test_every_failure_falls_back_to_curated_and_logs_why(self):
         self.auth.set_api_key("claude", "sk-ant-fasttest123456")
         gen = options.OptionGenerator(self.auth)

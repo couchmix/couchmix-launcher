@@ -1622,8 +1622,14 @@ class Library:
 
     def cmd_studio_link_start(self, msg, reply=None):
         provider = msg.get("provider")
+        auth = self.studio.auth
+        if getattr(auth, "on_login_update", "missing") is None:
+            # A sign-in that runs on in the background (Google Antigravity:
+            # the agy download, then Google) announces its progress and its
+            # end as "studio" events, whose status carries it.
+            auth.on_login_update = self._studio_changed
         return self._run_async(reply, "studio_link_start",
-                               lambda: self.studio.auth.start_cli_login(provider), "link_failed")
+                               lambda: auth.start_cli_login(provider), "link_failed")
 
     def cmd_studio_link_complete(self, msg, reply=None):
         sid, code = msg.get("session_id"), msg.get("code") or ""
@@ -1635,6 +1641,31 @@ class Library:
             return res
 
         return self._run_async(reply, "studio_link_complete", work, "link_failed")
+
+    def cmd_studio_set_active_provider(self, msg, reply=None):
+        """The TV's "Use <account> for builds" (Google Antigravity's may
+        start agy's download, so it's answered from a thread)."""
+        provider = msg.get("provider")
+
+        def work():
+            res = self.studio.auth.set_active_provider(provider)
+            if res.get("ok"):
+                self._studio_changed()
+            return res
+
+        return self._run_async(reply, "studio_set_active_provider", work, "link_failed")
+
+    def cmd_studio_link_cancel(self, msg, reply=None):
+        """B on the TV's sign-in screen (the phone page's Cancel)."""
+        sid = msg.get("session_id")
+
+        def work():
+            res = self.studio.auth.cancel_login(sid)
+            if res.get("ok"):
+                self._studio_changed()
+            return res
+
+        return self._run_async(reply, "studio_link_cancel", work, "link_failed")
 
     def cmd_studio_unlink(self, msg, reply=None):
         provider = msg.get("provider")

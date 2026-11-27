@@ -6,6 +6,10 @@ Supports:
     CLAUDE_CODE_OAUTH_TOKEN)
   - OpenAI / Codex (OpenAI API key OR `codex login --device-auth` flow)
   - OpenRouter / custom API key
+  - Google Antigravity (T3's own "antigravity" provider, `agy acp`): Google
+    sign-in through T3's managed install and sign-in flow (studio.antigravity;
+    T3 keeps that sign-in in its state dir), and/or a Gemini API key, which
+    also drives the fast option cards (Gemini Flash)
 
 Secrets are written atomically with mode 0600 inside `<studio_dir>/auth/`
 and are never returned raw in status payloads or logs. The agent jail
@@ -33,6 +37,7 @@ import termios
 import threading
 import time
 
+from studio import antigravity as studio_antigravity
 from studio import t3_bridge
 
 PROVIDERS = {
@@ -60,7 +65,21 @@ PROVIDERS = {
         "supports_cli_login": False,
         "key_placeholder": "sk-or-...",
     },
+    "antigravity": {
+        "label": "Google Antigravity",
+        # Only for the fast option cards: T3 takes a Gemini key for builds
+        # through its settings (never the env), see StudioService.
+        "env_key": "GEMINI_API_KEY",
+        "t3_provider": "antigravity",
+        "cli_bin": None,
+        "supports_cli_login": True,
+        # T3 installs agy and runs the Google sign-in itself.
+        "t3_managed": True,
+        "sign_in_label": "Sign in with Google",
+        "key_placeholder": "AIza...",
+    },
 }
+FAST_PROVIDER_ORDER = ("claude", "codex", "openrouter", "antigravity")
 
 CLAUDE_OAUTH_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 LOGIN_TIMEOUT_S = 300.0
@@ -118,15 +137,20 @@ class StudioAuth:
         # Called with no arguments after linked credentials change (link,
         # replace, unlink, switch), outside the lock.
         self.on_change = None
+        # Called with no arguments when a sign-in's progress changes (the
+        # Antigravity install and Google sign-in run in the background).
+        self.on_login_update = None
         self._lock = threading.RLock()
         self._login_sessions = {}
+        self._antigravity = None
+        self._t3 = None
         os.makedirs(self.studio_home, mode=0o700, exist_ok=True)
         os.makedirs(self.auth_dir, mode=0o700, exist_ok=True)
         self._data = self._load()
 
     @staticmethod
     def _empty():
-        return {"active_provider": None, "keys": {}, "oauth_tokens": {}}
+        return {"active_provider": None, "keys": {}, "oauth_tokens": {}, "t3_signins": {}}
 
     def _load(self):
         if not os.path.isfile(self.creds_path):
@@ -139,6 +163,8 @@ class StudioAuth:
                     "active_provider": obj.get("active_provider"),
                     "keys": dict(obj.get("keys") or {}),
                     "oauth_tokens": dict(obj.get("oauth_tokens") or {}),
+                    # Sign-ins T3 itself holds (Antigravity): only a record.
+                    "t3_signins": dict(obj.get("t3_signins") or {}),
                 }
         except (OSError, ValueError):
             pass
@@ -161,6 +187,72 @@ class StudioAuth:
             except OSError:
                 pass
             raise
+
+    # -- T3-managed providers (Google Antigravity) -------------------------------
+
+    def attach_t3(self, bridge, *, reserve_setup=None):
+        """Use the studio's T3 bridge for the providers T3 sets up itself.
+
+        `reserve_setup(allow_job) -> bool` takes the bridge's setup lease
+        when no build runs (StudioService passes one that checks its jobs).
+        """
+        self._t3 = bridge
+        self._antigravity = studio_antigravity.AntigravitySetup(
+            bridge, on_linked=self._antigravity_linked, on_update=self._login_progress,
+            reserve=reserve_setup)
+
+    def _maybe_install_antigravity(self):
+        """Builds run on Antigravity but T3 hasn't installed agy yet (only a
+        Gemini key is linked): install it now, in the background, with
+        progress in status. Returns that session, or None."""
+        ag = self._antigravity
+        with self._lock:
+            active = self._data.get("active_provider")
+        if ag is None or active != "antigravity" or not self._t3_available():
+            return None
+        if studio_antigravity.installed_version(ag.base_dir):
+            return None
+        try:
+            sess = ag.start(install_only=True, wait_s=0)
+        except Exception:  # noqa: BLE001
+            return None
+        # A build that's running installs it itself when it needs it.
+        return sess if sess.get("state") != "failed" else None
+
+    @property
+    def antigravity(self):
+        return self._antigravity
+
+    def _login_progress(self):
+        cb = self.on_login_update
+        if cb is not None:
+            try:
+                cb()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _antigravity_linked(self, info):
+        with self._lock:
+            self._data.setdefault("t3_signins", {})["antigravity"] = {
+                "linked_at": time.time(),
+                "email": (info or {}).get("email") or "",
+            }
+            self._data["active_provider"] = "antigravity"
+            self._save()
+        # No on_change: nothing a running server holds changed, and a build
+        # sharing the server must not be stopped.
+        self._login_progress()
+
+    def antigravity_build_auth(self):
+        """(auth_method, api_key) for an Antigravity build: the Google
+        sign-in when there is one, else the Gemini key; (None, None) unlinked."""
+        with self._lock:
+            if self._data.get("t3_signins", {}).get("antigravity"):
+                return "oauth-personal", None
+            key = self._data["keys"].get("antigravity")
+            if key:
+                return "gemini-api-key", key
+        return None, None
 
     def _notify_change(self):
         cb = self.on_change
@@ -189,7 +281,12 @@ class StudioAuth:
     def _provider_state(self, pid):
         spec = PROVIDERS[pid]
         has_key = bool(self._data["keys"].get(pid))
-        has_cli = bool(self._data["oauth_tokens"].get(pid)) or self._has_cli_creds_on_disk(pid)
+        if spec.get("t3_managed"):
+            rec = self._data.get("t3_signins", {}).get(pid)
+            has_cli = bool(rec)
+        else:
+            rec = None
+            has_cli = bool(self._data["oauth_tokens"].get(pid)) or self._has_cli_creds_on_disk(pid)
         linked = has_key or has_cli
         mode = "api_key" if has_key else ("cli_oauth" if has_cli else "none")
         detail = (
@@ -197,7 +294,16 @@ class StudioAuth:
             else "Signed in on console" if has_cli
             else "Not linked"
         )
-        return {
+        if spec.get("t3_managed"):
+            google = "Signed in with Google" + (f" ({rec['email']})" if rec and rec.get("email") else "")
+            if has_cli and has_key:
+                mode = "cli_oauth"
+                detail = f"{google} + Gemini API key ({_mask_key(self._data['keys'][pid])})"
+            elif has_cli:
+                detail = google
+            elif has_key:
+                detail = f"Gemini API key ({_mask_key(self._data['keys'][pid])})"
+        out = {
             "id": pid,
             "label": spec["label"],
             "linked": linked,
@@ -208,6 +314,22 @@ class StudioAuth:
             "key_placeholder": spec["key_placeholder"],
             "cli_available": bool(spec["cli_bin"] and shutil.which(spec["cli_bin"])),
         }
+        if spec.get("t3_managed"):
+            out["t3_managed"] = True
+            out["sign_in_label"] = spec.get("sign_in_label") or "Sign in"
+            out["signed_in"] = has_cli
+            out["cli_available"] = self._antigravity is not None and self._t3_available()
+            out["setup"] = self._antigravity.status() if self._antigravity is not None else None
+        return out
+
+    def _t3_available(self):
+        b = self._t3
+        if b is None:
+            return False
+        try:
+            return bool(b.t3_bin) or getattr(b, "_runner", None) is not None
+        except Exception:  # noqa: BLE001
+            return False
 
     def status(self):
         with self._lock:
@@ -229,10 +351,20 @@ class StudioAuth:
             return {"ok": False, "error": "invalid_api_key", "detail": "Enter a valid API key (8-512 ASCII chars)."}
         with self._lock:
             self._data["keys"][provider] = api_key.strip()
-            self._data["active_provider"] = provider
+            active = self._data.get("active_provider")
+            keep = (PROVIDERS[provider].get("t3_managed") and active in PROVIDERS and active != provider
+                    and self._provider_state(active)["linked"])
+            if not keep:
+                # A Gemini key added only for the fast option cards leaves
+                # builds on the provider they already run on.
+                self._data["active_provider"] = provider
             self._save()
             res = {"ok": True, **self.status()}
         self._notify_change()
+        if PROVIDERS[provider].get("t3_managed"):
+            sess = self._maybe_install_antigravity()
+            if sess is not None:
+                res["setup_session"] = sess
         return res
 
     def set_active_provider(self, provider):
@@ -246,15 +378,25 @@ class StudioAuth:
             self._save()
             res = {"ok": True, **self.status()}
         self._notify_change()
+        if PROVIDERS[provider].get("t3_managed"):
+            sess = self._maybe_install_antigravity()
+            if sess is not None:
+                res["setup_session"] = sess
         return res
 
     def unlink(self, provider):
         if provider not in PROVIDERS:
             return {"ok": False, "error": "unknown_provider", "detail": f"Unsupported provider: {provider}"}
         self._cancel_logins(provider)
+        if PROVIDERS[provider].get("t3_managed") and self._antigravity is not None and (
+                self._data.get("t3_signins", {}).get(provider)
+                or studio_antigravity.has_signin_on_disk(self._antigravity.base_dir)):
+            # Sign out in agy (through T3), which also drops its token.
+            self._antigravity.logout()
         with self._lock:
             self._data["keys"].pop(provider, None)
             self._data["oauth_tokens"].pop(provider, None)
+            self._data.setdefault("t3_signins", {}).pop(provider, None)
             if provider == "claude":
                 shutil.rmtree(os.path.join(self.studio_home, ".claude"), ignore_errors=True)
                 try:
@@ -304,7 +446,28 @@ class StudioAuth:
                         victims.append((s["_proc"], s.get("_jailed", False)))
         for proc, jailed in victims:
             t3_bridge.kill_process_tree(proc, grace_s=0.5, leader_last=jailed)
-        return len(victims)
+        n = len(victims)
+        if self._antigravity is not None and provider in (None, "antigravity"):
+            n += self._antigravity.cancel(reason=reason)
+        return n
+
+    def cancel_login(self, session_id):
+        """Stop one sign-in (the phone's Cancel)."""
+        reason = "Sign-in was cancelled."
+        if self._antigravity is not None and self._antigravity.get(session_id) is not None:
+            self._antigravity.cancel(session_id, reason=reason)
+            return {"ok": True, "session_id": session_id}
+        with self._lock:
+            sess = self._login_sessions.get(session_id)
+            if not sess:
+                return {"ok": False, "error": "no_such_session", "detail": "Sign-in session expired."}
+            proc = sess.get("_proc") if sess["state"] == "pending" else None
+            if sess["state"] == "pending":
+                sess.update(state="failed", error=reason, ended_at=time.time())
+            jailed = sess.get("_jailed", False)
+        if proc is not None:
+            t3_bridge.kill_process_tree(proc, grace_s=0.5, leader_last=jailed)
+        return {"ok": True, "session_id": session_id}
 
     def cancel_cli_logins(self):
         """Stop every sign-in CLI still running (a game launched, or the companion closed)."""
@@ -330,6 +493,13 @@ class StudioAuth:
                     "detail": f"{provider} uses an API key rather than CLI sign-in."}
         session_id = secrets.token_hex(8)
         spec = PROVIDERS[provider]
+        if spec.get("t3_managed"):
+            if self._antigravity is None or not self._t3_available():
+                return {"ok": False, "error": "cli_not_installed",
+                        "detail": "T3 isn't installed on this console, so Google sign-in can't run yet."}
+            sess = self._antigravity.start(session_id=session_id)
+            return {"ok": sess.get("state") != "failed", **sess,
+                    **({"detail": sess.get("error")} if sess.get("state") == "failed" else {})}
         self._cancel_logins(provider, "A newer sign-in replaced this one.")
         with self._lock:
             self._prune_sessions()
@@ -529,6 +699,16 @@ class StudioAuth:
         return out.decode("utf-8", errors="replace")
 
     def complete_cli_login(self, session_id, code="", *, wait_s=20.0):
+        if self._antigravity is not None and self._antigravity.get(session_id) is not None:
+            pub = self._antigravity.submit_code(session_id, code, wait_s=wait_s)
+            res = {"ok": pub.get("state") == "linked", **pub, "auth": self.status()}
+            if pub.get("code_error"):
+                res["detail"] = pub["code_error"]
+            elif pub.get("state") == "failed":
+                res["detail"] = pub.get("error") or "Sign-in failed."
+            elif pub.get("state") == "pending":
+                res["detail"] = "Still checking the code. Give it a moment."
+            return res
         changed = False
         with self._lock:
             sess = self._login_sessions.get(session_id)
@@ -579,6 +759,8 @@ class StudioAuth:
 
     def get_login_session(self, session_id):
         pub = self._public_login_session(session_id)
+        if not pub and self._antigravity is not None:
+            pub = self._antigravity.get(session_id) or {}
         if not pub:
             return {"ok": False, "error": "no_such_session"}
         return {"ok": True, **pub, "auth": self.status()}
@@ -601,7 +783,12 @@ class StudioAuth:
                 # The CLIs are pinned (tools_pin.json) and installed read-only.
                 "DISABLE_AUTOUPDATER": "1",
             }
-            if pid in PROVIDERS and self._data["keys"].get(pid):
+            if pid in PROVIDERS and PROVIDERS[pid].get("t3_managed"):
+                # T3 holds this provider's credential (the Google sign-in, or
+                # a Gemini key put in its settings for the job): the env only
+                # says which provider the job runs on.
+                env[t3_bridge.PROVIDER_MARKER_ENV] = pid
+            elif pid in PROVIDERS and self._data["keys"].get(pid):
                 env[PROVIDERS[pid]["env_key"]] = self._data["keys"][pid]
             elif pid == "claude" and self._data["oauth_tokens"].get("claude"):
                 env[CLAUDE_OAUTH_ENV] = self._data["oauth_tokens"]["claude"]
@@ -618,7 +805,7 @@ class StudioAuth:
             if active and active not in preferred:
                 preferred.append(active)
             # Prefer fast/cheap providers next if multiple keys are stored.
-            for pid in ("claude", "codex", "openrouter"):
+            for pid in FAST_PROVIDER_ORDER:
                 if pid not in preferred:
                     preferred.append(pid)
             for pid in preferred:
@@ -626,7 +813,7 @@ class StudioAuth:
                 if key:
                     return pid, key
         # Also allow console-level environment key if configured for menu generation.
-        for pid in ("claude", "codex", "openrouter"):
+        for pid in FAST_PROVIDER_ORDER:
             env_val = os.environ.get(PROVIDERS[pid]["env_key"], "").strip()
             if env_val:
                 return pid, env_val

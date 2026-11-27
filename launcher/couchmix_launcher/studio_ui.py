@@ -1,7 +1,49 @@
-"""TV screens & supervisor IPC for controller-native AI game creation, dynamic remixing, AI accounts, and Popular catalog."""
+"""TV screens & supervisor IPC for controller-native AI game creation, dynamic remixing, AI accounts, and Popular catalog.
+
+AI accounts (Settings > AI Accounts): the phone QR links any of them (the
+companion page); on the TV, each linked account has Unlink, and Use ... for
+builds when another one builds games. Google Antigravity also signs in on
+the TV (mode "ai_signin"): studio_link_start downloads agy first if it has
+to (the setup's install progress, in "studio" events), then shows Google's
+link as a QR, and the code the Antigravity page gives is typed on the add
+screen's keyboard (kb_target "ai_code", osk's CODE keys) and sent with
+studio_link_complete. A wrong code is said under the field, and the sign-in
+waits for another. B cancels a sign-in that's running (studio_link_cancel).
+
+Two of these commands, studio_set_active_provider (Use ... for builds) and
+studio_link_cancel, are ones store doesn't have yet: their "unknown
+command" reply is taken in its stead. A cancel then goes as studio_unlink
+of Google Antigravity while it isn't linked (auth.unlink stops its sign-ins
+first, and there's nothing of it to remove), so the sign-in gives the
+studio back at once rather than in 5 minutes; a switch says how to do it
+by unlinking. The link the TV shows comes from an empty
+studio_link_complete, which the console answers once the session ends or
+20 s on: it's asked as soon as T3 starts the sign-in, and the screen says
+the link can take that long.
+Unlinking Google Antigravity signs out through T3, which can take two
+minutes: its row says so meanwhile, and nothing waits for it.
+"""
+
+import urllib.parse
 
 from . import landrop
 from . import library_ui as lib
+from . import osk
+
+AG = "antigravity"
+PROVIDER_LABELS = {"claude": "Claude", "codex": "OpenAI Codex", "openrouter": "OpenRouter",
+                   AG: "Google Antigravity"}
+# Short enough to sit beside "AI Accounts" in Settings' sections.
+PROVIDER_SHORT = {AG: "Antigravity"}
+SIGNIN_WAIT_S = 30.0  # studio_link_start answers within about 8 s
+# studio_link_complete with a code: the console waits up to 20 s for T3 to
+# take it, then up to 20 s more for the answer.
+CODE_WAIT_S = 50.0
+# Signing out of Google Antigravity goes through T3: up to about 2 minutes.
+UNLINK_WAIT_S = 150.0
+SWITCH_WAIT_S = 20.0  # studio_set_active_provider answers at once
+NO_ANSWER = "The console isn't answering."
+AI_ROWS_SHOWN = 5  # Settings > AI Accounts' rows in view at once, scrolled to the focus
 
 BUILD_STEPS = (
     ("designing", "Design game"),
@@ -37,7 +79,12 @@ STUDIO_ERRORS = {
     "catalog_unconfigured": "No catalog server is set up on this console.",
     "catalog_unreachable": "Couldn't reach the catalog. Check the network.",
     "bad_url": "That isn't a web address (http:// or https://).",
+    "studio_busy": "The studio is busy (a game is being built, or an AI account set up). Try again soon.",
+    "not_linked": "That AI account isn't linked yet.",
+    "no_such_session": "That sign-in has ended. Start it again.",
 }
+# What an older supervisor says to a command it doesn't have.
+UNSUPPORTED = "This console's software can't do that yet. Update it, then try again."
 
 
 def studio_error(msg, default):
@@ -45,7 +92,43 @@ def studio_error(msg, default):
     code = str(msg.get("error") or "")
     if code in ("removed_by_catalog", "parent_removed", "removed"):
         return REMOVED_BY_CATALOG
+    if code.startswith("unknown command"):
+        return UNSUPPORTED
     return str(msg.get("detail") or STUDIO_ERRORS.get(code) or code or default)
+
+
+def install_text(inst, label=PROVIDER_LABELS[AG]):
+    """An agy install's progress, as T3 reports it (no total size):
+    "Downloading Google Antigravity 1.4.2… 45 MB"."""
+    inst = inst if isinstance(inst, dict) else {}
+    ver = inst.get("version") if isinstance(inst.get("version"), str) else ""
+    ver = f" {ver[:24]}" if ver else ""
+    phase = inst.get("phase")
+    try:
+        mb = max(0, int(inst.get("downloaded_bytes") or 0)) >> 20
+    except (TypeError, ValueError):
+        mb = 0
+    if phase == "downloading":
+        return f"Downloading {label}{ver}\u2026 {mb} MB"
+    if phase == "extracting":
+        return f"Unpacking {label}{ver}\u2026"
+    if phase == "verifying":
+        return f"Checking {label}{ver}\u2026"
+    return f"Getting {label} ready\u2026"
+
+
+def short_url(url):
+    """A sign-in link as the TV can show it: its host and the start of
+    its path (the QR has it whole)."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return ""
+    if not u.hostname:
+        return ""
+    path = u.path if len(u.path) <= 24 else u.path[:23] + "\u2026"
+    more = "\u2026" if (u.query or u.fragment) and not path.endswith("\u2026") else ""
+    return f"{u.hostname}{path}{more}"
 
 CREATE_STEP_LABELS = (
     ("genre", "1. Style"),
@@ -176,6 +259,17 @@ class StudioScreen:
         # Why each catalog_install in flight was sent, in order: (intent,
         # catalog id, name), intent "play" (Download & Play) or "remix".
         self.catalog_intents = []
+        # The TV's Google Antigravity sign-in (_new_login), or None. Kept
+        # apart from studio_screen: it goes on while the code keyboard is up.
+        self.ai_login = None
+        # Unlinks sent, oldest first: [(provider, when)].
+        self.ai_unlinking = []
+        self.ai_switching = None  # studio_set_active_provider's provider, until it answers
+        self._switch_seq = 0
+        # The console said it has no studio_set_active_provider.
+        self.ai_switch_unsupported = False
+        # studio_unlinks sent to stop a sign-in (no studio_link_cancel): their replies say nothing.
+        self._qr_memo = ("", {"size": 0, "modules": []})
 
     def refresh_studio(self):
         if self.sup.up:
@@ -196,6 +290,12 @@ class StudioScreen:
             self.studio_wizard["loading"] = False
             self.studio_wizard["error"] = "Lost touch with the console."
         self.catalog_intents.clear()  # their replies won't come now
+        lg = self.ai_login
+        if lg and lg["state"] in ("starting", "pending"):
+            lg.update(state="failed", error="Lost touch with the console.", peek=False, checking=False)
+        self.ai_unlinking.clear()
+        self.ai_switching = None
+        self.ai_switch_unsupported = False  # another supervisor may come up
 
     def studio_game_installed(self, gid):
         """The local library game is installed (a newer download event wins)."""
@@ -238,6 +338,10 @@ class StudioScreen:
             if not ok:
                 self.studio_screen["starting"] = False
                 self.studio_screen["error"] = "The console isn't answering."
+            return
+
+        # Google Antigravity's TV sign-in: open_ai_signin has started it.
+        if mode == "ai_signin":
             return
 
         # Create & Mix It Up run 100% natively on the TV controller — zero phone needed.
@@ -435,6 +539,10 @@ class StudioScreen:
         job = self.studio_state.get("active_job") or {}
         wiz = self.studio_wizard
 
+        # ── Google Antigravity's TV sign-in ──
+        if mode == "ai_signin":
+            return self.press_ai_signin(action)
+
         # ── One-time AI account QR screen ──
         if mode == "ai_auth":
             if action == "back":
@@ -582,20 +690,27 @@ class StudioScreen:
         job = self.studio_state.get("active_job") if isinstance(self.studio_state.get("active_job"), dict) else None
         linked = bool(self.studio_state.get("linked"))
         active_prov = str(self.studio_state.get("active_provider") or "")
+        prov_label = self.provider_label(active_prov) if linked and active_prov else ""
+        ai_line = f"Builds with {prov_label}" if prov_label else ""
+
+        if mode == "ai_signin":
+            return self.ai_signin_view(linked, active_prov, prov_label)
 
         if mode == "ai_auth":
             return {
                 "viewKind": "qr",
                 "mode": "ai_auth",
                 "heading": "Connect an AI account",
-                "subtitle": "One-time setup: scan with your phone to link Claude, OpenAI Codex, or OpenRouter.",
+                "subtitle": "One-time setup: scan with your phone to link Claude, OpenAI Codex, Google Antigravity, "
+                            "or OpenRouter.",
                 "active": active,
                 "starting": bool(st.get("starting")),
                 "url": url,
-                "qr": landrop.safe_qr(url) if active and url else {"size": 0, "modules": []},
+                "qr": self.qr_for(url) if active and url else {"size": 0, "modules": []},
                 "error": self.safe_text(st.get("error") or "", 300),
                 "linked": linked,
                 "activeProvider": active_prov,
+                "providerLabel": prov_label,
                 "job": {},
                 "steps": [],
             }
@@ -625,6 +740,8 @@ class StudioScreen:
                 "subtitle": self.safe_text((job or {}).get("title") or st.get("game_name") or "New Couchmix Game", 64),
                 "linked": linked,
                 "activeProvider": active_prov,
+                "providerLabel": prov_label,
+                "aiLine": ai_line,
                 "error": self.safe_text(wiz.get("error") or "", 300),
                 "job": {
                     "title": self.safe_text((job or {}).get("title") or "", 100),
@@ -725,6 +842,10 @@ class StudioScreen:
             "hint": hint,
             "linked": linked,
             "activeProvider": active_prov,
+            "providerLabel": prov_label,
+            # Who builds, and who thinks of the cards.
+            "aiLine": "  \u00b7  ".join(x for x in (
+                ai_line, f"Ideas by {self.safe_text(wiz.get('model'), 40)}" if wiz.get("model") else "") if x),
             "job": {},
             "steps": [],
         }
@@ -732,27 +853,88 @@ class StudioScreen:
     def ai_section_detail(self):
         if self.studio_state.get("linked"):
             prov = self.studio_state.get("active_provider") or ""
-            label = next((p["label"] for p in self.studio_state.get("providers") or [] if p.get("id") == prov), prov)
+            label = PROVIDER_SHORT.get(prov) or self.provider_label(prov) if prov else ""
             return f"{label} linked" if label else "Linked"
         return "Not linked"
 
-    def ai_groups(self):
-        R, G = self.setting_row, self.setting_group
-        provs = self.studio_state.get("providers") or [
+    # ── AI accounts ──
+    def provider_rows(self):
+        provs = [p for p in self.studio_state.get("providers") or [] if isinstance(p, dict) and p.get("id")]
+        return provs or [
             {"id": "claude", "label": "Claude", "linked": False, "detail": "Not linked"},
             {"id": "codex", "label": "OpenAI Codex", "linked": False, "detail": "Not linked"},
             {"id": "openrouter", "label": "OpenRouter", "linked": False, "detail": "Not linked"},
+            {"id": AG, "label": PROVIDER_LABELS[AG], "linked": False, "detail": "Not linked",
+             "supports_cli_login": True, "t3_managed": True, "signed_in": False},
         ]
+
+    def provider_row(self, pid):
+        return next((p for p in self.provider_rows() if p.get("id") == pid), {})
+
+    def provider_label(self, pid):
+        label = self.provider_row(pid).get("label")
+        return self.safe_text(label if isinstance(label, str) and label else PROVIDER_LABELS.get(pid, pid), 40)
+
+    def ai_setup(self, pid=AG):
+        """A T3-managed provider's setup: {installed, phase, session_id,
+        install...}, or None."""
+        setup = self.provider_row(pid).get("setup")
+        if not isinstance(setup, dict) and pid == AG:
+            setup = self.studio_state.get("antigravity")
+        return setup if isinstance(setup, dict) else None
+
+    def setup_text(self, pid=AG):
+        """What a T3-managed provider's running install or sign-in is doing
+        ("Downloading Google Antigravity 1.4.2… 45 MB"), or ""."""
+        setup = self.ai_setup(pid)
+        if not setup or not setup.get("session_id"):
+            return ""
+        label = self.provider_label(pid)
+        phase = setup.get("phase")
+        if phase == "installing":
+            return install_text(setup.get("install"), label)
+        return {"preparing": f"Getting {label} ready\u2026", "starting": "Starting Google sign-in\u2026",
+                "waiting": "Waiting for Google sign-in\u2026",
+                "verifying": "Checking your Google account\u2026"}.get(phase, f"Setting up {label}\u2026")
+
+    def ai_account_rows(self, p, active):
+        """A provider's rows: Sign in (Google Antigravity, not signed in),
+        Use for builds (linked, another builds), Unlink (linked), or its
+        name and Not linked."""
+        R = self.setting_row
+        pid = p["id"]
+        label = self.provider_label(pid)
+        linked = bool(p.get("linked"))
+        if any(x == pid for x, _ in self.ai_unlinking):
+            return [R("action", f"Unlinking {label}\u2026",
+                      detail="Up to 2 minutes" if p.get("t3_managed") else "", act=("ai_unlink", pid))]
+        rows = []
+        if p.get("t3_managed") and p.get("supports_cli_login") and not p.get("signed_in"):
+            busy = self.setup_text(pid)
+            idle = "Not signed in" if linked else self.safe_text(p.get("detail") or "Not linked", 120)
+            if p.get("cli_available") is False:
+                idle = "Needs T3 on this console"
+            rows.append(R("action", f"Sign in to {label}", detail=busy or idle, act=("ai_signin", pid)))
+        if linked and pid != active:
+            detail = ""
+            if self.ai_switching == pid:
+                detail = "Switching\u2026"
+            elif self.ai_switch_unsupported and active:
+                detail = f"Unlink {self.provider_label(active)} to use it"
+            rows.append(R("action", f"Use {label} for builds", detail=detail, act=("ai_use", pid)))
+        if linked:
+            rows.append(R("action", f"Unlink {label}", detail=self.safe_text(p.get("detail") or "Linked", 120),
+                          act=("ai_unlink", pid)))
+        if not rows:
+            rows.append(R("info", label, detail=self.safe_text(p.get("detail") or "Not linked", 120)))
+        return rows
+
+    def ai_groups(self):
+        R, G = self.setting_row, self.setting_group
+        active = self.studio_state.get("active_provider") if self.studio_state.get("linked") else None
         account_rows = [R("action", "Connect AI account with phone", detail="One-time QR", act=("ai_link",))]
-        for p in provs:
-            if p.get("linked"):
-                account_rows.append(R(
-                    "action", f"Unlink {p['label']}",
-                    detail=p.get("detail") or "Linked",
-                    act=("ai_unlink", p["id"]),
-                ))
-            else:
-                account_rows.append(R("info", p["label"], detail=p.get("detail") or "Not linked"))
+        for p in self.provider_rows():
+            account_rows += self.ai_account_rows(p, active)
         cfg = self.catalog_config or {}
         cat_url = str(cfg.get("catalog_url") or self.studio_state.get("catalog_url") or "")
         configured = bool(cfg.get("configured", self.studio_state.get("catalog_configured")))
@@ -771,9 +953,8 @@ class StudioScreen:
         cat_rows.append(R("action", "Refresh popular games", act=("catalog_refresh",)))
         return [
             G("AI accounts", account_rows,
-              note="Credentials stay on this console and are never shared with games; the AI builder runs sandboxed, "
-                   "away from your files. "
-                   "Fast models generate console menu options; your linked agent builds games."),
+              note="Sign-ins stay on this console, never shared with games.",
+              window=AI_ROWS_SHOWN),
             G("Community catalog", cat_rows),
         ]
 
@@ -789,6 +970,7 @@ class StudioScreen:
 
         if ev == "studio":
             self._apply_studio_status(msg)
+            self.ai_login_sync()
             return True
 
         if ev == "studio_job":
@@ -873,15 +1055,34 @@ class StudioScreen:
         if rt == "studio_status":
             if msg.get("ok"):
                 self._apply_studio_status(msg)
+                self.ai_login_sync()
             return True
 
-        if rt in ("studio_link_key", "studio_link_complete", "studio_unlink"):
+        if rt == "studio_link_start":
+            self.on_link_start(msg)
+            return True
+
+        if rt == "studio_link_complete":
+            self.on_link_complete(msg)
+            return True
+
+        if rt == "studio_link_cancel":
+            self.on_link_cancelled(msg)
+            return True
+
+        if rt == "studio_unlink":
+            self.on_unlinked(msg)
+            return True
+
+        if rt == "studio_set_active_provider":
+            self.on_switched(msg)
+            return True
+
+        if rt == "studio_link_key":
             if msg.get("ok"):
                 self._apply_studio_status(msg)
-                if rt == "studio_unlink":
-                    self.say("AI account unlinked.")
             else:
-                self.say(self.safe_text(msg.get("detail") or msg.get("error") or "Couldn't update AI account.", 120))
+                self.say(self.safe_text(studio_error(msg, "Couldn't update AI account."), 120))
             return True
 
         if rt in ("catalog_config", "set_catalog_url"):
@@ -968,7 +1169,7 @@ class StudioScreen:
         return False
 
     def _apply_studio_status(self, msg):
-        for k in ("linked", "active_provider", "providers", "templates", "active_job",
+        for k in ("linked", "active_provider", "providers", "antigravity", "templates", "active_job",
                   "recent_projects", "parked", "catalog_configured", "catalog_url"):
             if k in msg:
                 if k == "active_job" and not self._job_is_current(msg[k]):
@@ -983,3 +1184,416 @@ class StudioScreen:
             st["url"] = msg["url"]
         if not st["active"] and not msg.get("url"):
             st["url"] = ""
+
+    def qr_for(self, url):
+        """url's QR, encoded once: a Google sign-in link is a version 20
+        or so, and the views are made again on every event."""
+        if self._qr_memo[0] != url:
+            self._qr_memo = (url, landrop.safe_qr(url))
+        return self._qr_memo[1]
+
+    # ── Use for builds, Unlink ──
+    def use_provider(self, pid):
+        if self.ai_switching:
+            self.say("Switching AI accounts…")
+            return
+        if not self.sup.send(cmd="studio_set_active_provider", provider=pid):
+            self.say(NO_ANSWER)
+            return
+        self.ai_switching = pid
+        self._switch_seq += 1
+        seq = self._switch_seq
+        self.timer(SWITCH_WAIT_S, lambda: self.switch_timeout(seq))
+
+    def switch_timeout(self, seq):
+        if self.ai_switching and seq == self._switch_seq:
+            self.ai_switching = None
+            self.say("The console didn't answer. Try again in a moment.")
+
+    def on_switched(self, msg):
+        pid, self.ai_switching = self.ai_switching, None
+        self._switch_seq += 1  # its timer has nothing to do now
+        if msg.get("ok"):
+            self.ai_switch_unsupported = False
+            self._apply_studio_status(msg)
+            now = msg.get("active_provider") or pid
+            if now:
+                self.say(f"Builds now use {self.provider_label(now)}.")
+        elif str(msg.get("error") or "").startswith("unknown command"):
+            # store has no studio_set_active_provider yet: builds go to
+            # whichever linked account is left when the active one is unlinked.
+            self.ai_switch_unsupported = True
+            active = self.studio_state.get("active_provider") if self.studio_state.get("linked") else None
+            if pid and active and active != pid:
+                self.say(f"This console can't switch AI accounts yet. Unlink {self.provider_label(active)} "
+                         f"to build with {self.provider_label(pid)}.")
+            else:
+                self.say("This console can't switch AI accounts yet.")
+        else:
+            self.say(self.safe_text(studio_error(msg, "Couldn't switch AI accounts."), 120))
+
+    def unlink_provider(self, pid):
+        """Unlink, answered later: Google Antigravity signs out through T3
+        first (up to 2 minutes). Its row says so meanwhile."""
+        label = self.provider_label(pid)
+        if any(x == pid for x, _ in self.ai_unlinking):
+            self.say(f"Still unlinking {label}…")
+            return
+        if not self.sup.send(cmd="studio_unlink", provider=pid):
+            self.say(NO_ANSWER)
+            return
+        sent = self.clock()
+        self.ai_unlinking.append((pid, sent))
+        self.timer(UNLINK_WAIT_S, lambda: self.unlink_timeout(pid, sent))
+        if self.provider_row(pid).get("signed_in"):
+            self.say(f"Signing out of {label}. It can take up to 2 minutes.")
+
+    def unlink_timeout(self, pid, sent):
+        if (pid, sent) in self.ai_unlinking:
+            self.ai_unlinking.remove((pid, sent))
+            self.say(f"The console didn't answer about {self.provider_label(pid)}. Check it in a moment.")
+
+    def on_unlinked(self, msg):
+        """studio_unlink's reply, which doesn't say whose: the oldest
+        unlink whose account the reply has unlinked, else the oldest (a
+        sign-in's cancel's, when none matches, says nothing)."""
+        provs = {p.get("id"): p for p in msg.get("providers") or [] if isinstance(p, dict)}
+        entry = next((e for e in self.ai_unlinking if e[0] in provs and not provs[e[0]].get("linked")), None)
+        if entry is None and self.ai_unlinking:
+            entry = self.ai_unlinking[0]
+        if entry is not None:
+            self.ai_unlinking.remove(entry)
+        label = self.provider_label(entry[0]) if entry else "AI account"
+        if msg.get("ok"):
+            self._apply_studio_status(msg)
+            self.say(f"{label} unlinked.")
+        else:
+            self.say(self.safe_text(studio_error(msg, f"Couldn't unlink {label}."), 120))
+
+    # ── Google Antigravity's TV sign-in ──
+    @staticmethod
+    def _new_login(pid, back_to):
+        return {"provider": pid, "back_to": back_to, "session_id": None, "kind": "sign_in",
+                # starting (studio_link_start sent), pending, linked, failed or cancelled
+                "state": "starting", "phase": "preparing", "auth_url": "", "needs_code": False,
+                "instructions": "", "message": "", "error": "", "code_error": "", "install": None,
+                "peek": False,  # an empty studio_link_complete in flight: it answers with the session
+                "checking": False,  # a code in flight
+                "cancel_on_reply": False, "seq": 0, "announced": False}
+
+    def open_ai_signin(self, pid=AG, back_to=None):
+        """Settings' Sign in to Google Antigravity: its sign-in screen, on
+        the sign-in that's running, else a new one."""
+        lg = self.ai_login
+        back = back_to or (lg or {}).get("back_to") or "settings"
+        if not (lg and lg["provider"] == pid and lg["state"] in ("starting", "pending")):
+            lg = self.ai_login = self._new_login(pid, back)
+            self.show_ai_signin()
+            self.send_link_start()
+        else:
+            self.show_ai_signin()
+
+    def show_ai_signin(self):
+        lg = self.ai_login
+        self.open_studio(mode="ai_signin", back_to=lg["back_to"] if lg else "settings")
+
+    def send_link_start(self):
+        lg = self.ai_login
+        lg.update(state="starting", session_id=None, phase="preparing", auth_url="", needs_code=False,
+                  instructions="", message="", error="", code_error="", install=None, peek=False,
+                  checking=False, cancel_on_reply=False, announced=False)
+        lg["seq"] += 1
+        seq = lg["seq"]
+        if not self.sup.send(cmd="studio_link_start", provider=lg["provider"]):
+            lg.update(state="failed", error=NO_ANSWER)
+            return
+        self.log("ai_signin_start", provider=lg["provider"])
+        self.timer(SIGNIN_WAIT_S, lambda: self.link_start_timeout(seq))
+
+    def link_start_timeout(self, seq):
+        lg = self.ai_login
+        if lg and lg["seq"] == seq and lg["state"] == "starting":
+            lg.update(state="failed", error="The console didn't answer. Try again.")
+
+    def take_session(self, msg):
+        """A session's fields from a studio_link_* reply."""
+        lg = self.ai_login
+        for k in ("session_id", "kind", "phase", "needs_code", "instructions", "message", "error", "code_error",
+                  "install"):
+            if k in msg:
+                lg[k] = msg[k]
+        url = msg.get("auth_url")
+        if isinstance(url, str) and (url or msg.get("state") != "pending"):
+            lg["auth_url"] = url
+
+    def on_link_start(self, msg):
+        lg = self.ai_login
+        if not lg or msg.get("provider") not in (None, lg["provider"]):
+            return
+        if lg["cancel_on_reply"]:
+            # B before it answered: the sign-in it started stops now.
+            lg["cancel_on_reply"] = False
+            if msg.get("ok") and msg.get("session_id") and msg.get("state") == "pending":
+                self.send_link_cancel(msg["session_id"])
+            return
+        if lg["state"] != "starting":
+            return
+        if not msg.get("ok"):
+            # A build running ("A game is being built right now…"), no T3, ...
+            lg.update(state="failed", error=self.safe_text(studio_error(msg, "Couldn't start the sign-in."), 300))
+            return
+        self.take_session(msg)
+        state = msg.get("state") or "pending"
+        if state == "linked":
+            return self.login_done("linked")
+        if state == "failed":
+            return self.login_done("failed", msg.get("error") or msg.get("detail") or "")
+        lg["state"] = "pending"
+        # What's happened since it answered (it may have ended already).
+        self.sup.send(cmd="studio_status")
+
+    def ai_login_sync(self):
+        """The running sign-in, from a "studio" event's setup: its phase and
+        install progress; the link, when the session has one and the TV
+        doesn't (the setup leaves it out); and its end."""
+        lg = self.ai_login
+        if not lg or lg["state"] not in ("starting", "pending"):
+            return
+        p = self.provider_row(lg["provider"])
+        setup = self.ai_setup(lg["provider"])
+        if setup is None:
+            return
+        sid = setup.get("session_id")
+        if lg["state"] == "starting":
+            if sid:  # for the screen, till the reply names it
+                lg["phase"] = setup.get("phase") or lg["phase"]
+                lg["install"] = setup.get("install") or lg["install"]
+            return
+        if sid and sid == lg["session_id"]:
+            lg["phase"] = setup.get("phase") or lg["phase"]
+            if isinstance(setup.get("install"), dict):
+                lg["install"] = setup["install"]
+            if "auth_url" in setup:
+                # The setup carries the running session's link and prompt.
+                self.take_session(setup)
+            if lg["phase"] in ("starting", "waiting") and not lg["auth_url"]:
+                self.peek_login()
+            return
+        if sid:
+            # Another sign-in took its place (the phone's): this screen follows it.
+            lg.update(session_id=sid, phase=setup.get("phase") or "preparing", auth_url="", needs_code=False,
+                      install=setup.get("install"), code_error="", instructions="", peek=False)
+            if "auth_url" in setup:
+                self.take_session(setup)
+            if lg["phase"] in ("starting", "waiting") and not lg["auth_url"]:
+                self.peek_login()
+            return
+        if p.get("signed_in"):
+            return self.login_done("linked")
+        self.peek_login()  # it ended: how?
+
+    def peek_login(self):
+        """studio_link_complete with no code: the session as it is now (an
+        empty code never waits). Asked when the setup in a "studio" event
+        has no link yet, or the session has ended (how?)."""
+        lg = self.ai_login
+        if lg["peek"] or not lg["session_id"]:
+            return
+        lg["peek"] = self.sup.send(cmd="studio_link_complete", session_id=lg["session_id"], code="")
+
+    def on_link_complete(self, msg):
+        auth = msg.get("auth")
+        if isinstance(auth, dict):
+            self._apply_studio_status(auth)
+        lg = self.ai_login
+        if not lg or lg["state"] not in ("starting", "pending"):
+            return
+        if not msg.get("session_id") or msg.get("session_id") != lg["session_id"]:
+            if msg.get("error") == "no_such_session" and (lg["peek"] or lg["checking"]):
+                lg["peek"] = lg["checking"] = False
+                self.login_done("failed", studio_error(msg, "That sign-in has ended. Start it again."))
+            return
+        checking = lg["checking"]
+        lg["peek"] = lg["checking"] = False
+        self.take_session(msg)
+        state = msg.get("state")
+        if state == "linked":
+            return self.login_done("linked")
+        if state == "failed":
+            return self.login_done("failed", msg.get("error") or msg.get("detail") or "")
+        on_kb = self.screen == "add" and self.kb_target == "ai_code"
+        if checking and on_kb:
+            self.add_pending = None
+            if lg["code_error"]:
+                self.add_error = self.safe_text(lg["code_error"], 200)  # under the field: type it again
+            else:
+                self.leave_code_kb()  # still checking: the sign-in screen says so
+        self.ai_login_sync()
+
+    def login_done(self, state, error=""):
+        lg = self.ai_login
+        lg.update(state=state, peek=False, checking=False)
+        if state == "failed":
+            lg["error"] = self.safe_text(error or "The sign-in didn't finish.", 300)
+        elif not lg["announced"]:
+            lg["announced"] = True
+            self.say(f"Signed in to {self.provider_label(lg['provider'])}.")
+        self.log("ai_signin_end", provider=lg["provider"], state=state)
+        if self.screen == "add" and self.kb_target == "ai_code":
+            self.leave_code_kb()
+
+    def cancel_login(self):
+        """B on the sign-in screen: the sign-in stops (its download, if
+        that's where it is, with it)."""
+        lg = self.ai_login
+        if lg["state"] == "starting":
+            lg["cancel_on_reply"] = True
+        elif lg["state"] == "pending" and lg["session_id"]:
+            self.send_link_cancel(lg["session_id"])
+        lg.update(state="cancelled", peek=False, checking=False)
+        self.log("ai_signin_cancel", provider=lg["provider"])
+
+    def send_link_cancel(self, sid):
+        self.sup.send(cmd="studio_link_cancel", session_id=sid)
+
+    def on_link_cancelled(self, msg):
+        """studio_link_cancel's reply. An older console without it: the
+        sign-in ends on its own (T3's 5-minute limit)."""
+        if msg.get("ok") or msg.get("error") == "no_such_session":
+            return
+        if str(msg.get("error") or "").startswith("unknown command"):
+            self.say("The sign-in stops on its own in a few minutes.")
+            return
+        self.say(self.safe_text(studio_error(msg, "Couldn't stop the sign-in."), 120))
+
+    def press_ai_signin(self, action):
+        lg = self.ai_login or {}
+        state = lg.get("state")
+        if action == "back":
+            if state in ("starting", "pending"):
+                self.cancel_login()
+            return self.close_studio()
+        if action == "confirm":
+            if state == "pending" and lg.get("auth_url"):
+                self.open_code_kb()
+            elif state in ("failed", "cancelled"):
+                self.send_link_start()
+            elif state == "linked":
+                self.close_studio()
+
+    # The code, on the add screen's keyboard.
+    def open_code_kb(self):
+        self.kb = osk.Keyboard("", code=True)
+        self.kb_target = "ai_code"
+        self.add_restored = False
+        self.add_error = None
+        self.add_pending = None
+        self.add_opened = self.clock()
+        self.set_screen("add")
+
+    def submit_ai_code(self):
+        kb, lg = self.kb, self.ai_login
+        if not kb.ready():
+            self.add_error = "Type the code first."
+            return
+        if not lg or lg["state"] != "pending" or not lg["session_id"]:
+            self.add_error = "This sign-in has ended. Press B to start again."
+            return
+        code = kb.value()
+        if not self.sup.send(cmd="studio_link_complete", session_id=lg["session_id"], code=code):
+            self.add_error = NO_ANSWER
+            return
+        self.log("ai_code_submit", chars=len(code))  # never the code itself
+        lg.update(checking=True, code_error="")
+        self.add_error = None
+        sent = self.add_pending = self.clock()
+        self.timer(CODE_WAIT_S, lambda: self.add_timeout(sent))
+
+    def leave_code_kb(self):
+        """B on the code keyboard, or its sign-in over: back to the sign-in screen."""
+        self.kb = None
+        self.kb_target = "game"
+        self.add_pending = None
+        self.add_error = None
+        if self.ai_login:
+            self.show_ai_signin()
+        else:
+            self.set_screen("settings")
+
+    def code_kb_view(self):
+        """The add screen's words while it takes a sign-in code."""
+        kb, lg = self.kb, self.ai_login or {}
+        url_asked = "address" in str(lg.get("instructions") or "")
+        if self.add_pending:
+            note, tone = "Checking the code…", "busy"
+        elif self.add_error:
+            note, tone = self.add_error, "bad"
+        elif kb.shift:
+            note, tone = "Shift is on: letters are capitals.", "accent"
+        elif not (kb.inputs or kb.typed or kb.pasted):
+            note, tone = "Then press Start, or Sign in. B goes back to the QR.", "dim"
+        else:
+            note, tone = "", "dim"
+        return {"note": note, "tone": tone, "heading": "Google sign-in code", "layout": "code",
+                "caption": "Type the address the Antigravity page ended on." if url_asked else
+                           "Type the code the Antigravity page shows after you sign in with Google."}
+
+    def ai_signin_view(self, linked, active_prov, prov_label):
+        lg = self.ai_login or self._new_login(AG, "settings")
+        pid = lg["provider"]
+        label = self.provider_label(pid)
+        state, phase = lg["state"], lg["phase"]
+        url = lg["auth_url"] if state == "pending" and isinstance(lg["auth_url"], str) else ""
+        detail, busy = "", state == "starting" or (state == "pending" and not url)
+        if state == "linked":
+            status = f"Signed in to {label}"
+            detail = self.safe_text(self.provider_row(pid).get("detail") or "Signed in with Google", 200)
+            hint = "A Done  ·  B Back"
+        elif state == "failed":
+            status, detail = "Couldn't sign in", lg["error"]
+            hint = "A Try again  ·  B Back"
+        elif state == "cancelled":
+            status, hint = "Sign-in cancelled", "A Start again  ·  B Back"
+        elif phase == "installing":
+            status = install_text(lg["install"], label)
+            detail = "Only the first time: it can take a few minutes."
+            hint = "B Cancel"
+        elif phase == "waiting" and url:
+            status = "Scan with your phone to sign in with Google"
+            detail = ("Then press A and type the address the Antigravity page ended on."
+                      if "address" in str(lg["instructions"] or "") else
+                      "Then press A and type the code the Antigravity page shows.")
+            hint = "A Enter the code  ·  B Cancel"
+        elif phase == "waiting":
+            status, hint = "Getting the Google sign-in link…", "B Cancel"
+            detail = "It can take about 20 seconds."
+        elif phase == "verifying":
+            status, hint = "Checking your Google account…", "B Cancel"
+        elif phase == "starting":
+            status, hint = "Starting Google sign-in…", "B Cancel"
+        else:
+            status, hint = f"Getting {label} ready…", "B Cancel"
+        return {
+            "viewKind": "signin",
+            "mode": "ai_signin",
+            "heading": f"Sign in to {label}",
+            "subtitle": "With your Google account. It stays on this console, away from games.",
+            "state": state,
+            "phase": phase or "",
+            "status": self.safe_text(status, 120),
+            "detail": self.safe_text(detail, 300),
+            "busy": busy,
+            "url": url,
+            "shortUrl": short_url(url),
+            "qr": self.qr_for(url) if url else {"size": 0, "modules": []},
+            "codeError": self.safe_text(lg["code_error"] or "", 200) if state == "pending" else "",
+            # The phone's way, the same sign-in.
+            "tip": ("Or from your phone: Connect AI account with phone, in Settings › AI Accounts."
+                    if state in ("starting", "pending") else ""),
+            "hint": hint,
+            "linked": linked,
+            "activeProvider": active_prov,
+            "providerLabel": prov_label,
+            "job": {},
+            "steps": [],
+        }

@@ -71,6 +71,8 @@ Developer mode (milestone 020) is devmode.py's, mixed in too: A pressed 7
 times on Settings > About's version line opens its screen (devmode). And
 the time zone (decided 2026-10-08) is timezone.py's: Settings > Time zone,
 its region and city pickers, and the zone on the setup's last step.
+Settings > About's last row, Game asset credits, opens the Toybox's asset
+credits and their licenses (credits.py's screen, credits).
 """
 
 import json
@@ -83,6 +85,7 @@ import time
 from . import landrop
 from . import studio_ui
 from . import covers
+from . import credits
 from . import library_ui as lib
 from . import devmode
 from . import netsetup
@@ -471,7 +474,7 @@ def write_boot_mark(path, text):
 
 
 class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens,
-              landrop.LanDropScreen, studio_ui.StudioScreen):
+              landrop.LanDropScreen, studio_ui.StudioScreen, credits.CreditsScreen):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -581,7 +584,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.picker = None
         self.kb = None  # the on-screen keyboard, on the add screen
         # What that keyboard is typing: a game's link ("game") or, from
-        # Settings, the community catalog's address ("catalog").
+        # Settings, the community catalog's address ("catalog") or Google
+        # Antigravity's sign-in code ("ai_code", studio_ui's).
         self.kb_target = "game"
         self.add_source = 0
         self.add_draft = None  # what was typed when B left the keyboard
@@ -669,6 +673,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.init_netsetup()
         self.init_devmode()
         self.init_tz()
+        self.init_credits()
         self.restore_place()
         timer(STATE_WAIT_S, self.state_timeout)
 
@@ -701,6 +706,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.devmode_left()  # a code on it goes with it
         if self.screen == "landrop" and name != "landrop":
             self.stop_lan_drop_server()
+        if self.screen == "credits" and name != "credits":
+            self.credits_left()
         if self.screen == "studio" and name != "studio":
             self.stop_studio_companion()
         if name != self.screen:
@@ -860,7 +867,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
-                   "setuptv": self.press_setuptv, "devmode": self.press_devmode}.get(self.screen, self.press_home)
+                   "setuptv": self.press_setuptv, "devmode": self.press_devmode,
+                   "credits": self.press_credits}.get(self.screen, self.press_home)
         handler(action)
 
     # ── dialogs (milestone 015) ──
@@ -1794,13 +1802,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.set_screen("settings")
 
     def close_add(self):
+        if self.kb_target == "ai_code":
+            return self.leave_code_kb()  # back to the sign-in screen
         catalog = self.kb_target == "catalog"
         self.leave_add_link()
         self.set_screen("settings" if catalog else "all")
 
     def leave_add_link(self):
         if self.kb:
-            if self.kb_target != "catalog":
+            if self.kb_target == "game":
                 self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
             self.kb = None
         if self.kb_target == "catalog":
@@ -1825,8 +1835,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if action == "back":
             self.log("add_cancel", took_s=round(self.clock() - self.add_opened, 2),
                      kept=kb.text != osk.PREFILL)
-            if self.kb_target == "catalog":
-                return self.close_add()  # back to Settings
+            if self.kb_target in ("catalog", "ai_code"):
+                return self.close_add()  # back to Settings, or to the sign-in screen
             self.leave_add_link()
             return
         if self.add_pending:
@@ -1926,6 +1936,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def submit_add(self):
         kb = self.kb
+        if self.kb_target == "ai_code":
+            return self.submit_ai_code()  # studio_ui's
         if self.kb_target == "catalog":
             # Empty (or just the https:// it starts with) clears it.
             url = "" if kb.text.strip() in ("", osk.PREFILL) else kb.value()
@@ -3516,6 +3528,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {"sources": [{"label": label, "detail": detail} for _, label, detail in ADD_SOURCES],
                     "sourceIndex": self.add_source}
         k = kb.focused()
+        where = {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
+                 "shift": kb.shift,
+                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
+                 "span": osk.COLS if k is None else k.span}
+        if self.kb_target == "ai_code":
+            return {**where, **self.code_kb_view()}
         if self.add_pending:
             note, tone = "Adding...", "busy"
         elif self.add_error:
@@ -3528,11 +3546,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = "This is what you typed last time. Clear starts over.", "dim"
         else:
             note, tone = "", "dim"
-        return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "shift": kb.shift,
-                "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
-                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone,
-                "heading": "Catalog address" if self.kb_target == "catalog" else "Enter a game link"}
+        catalog = self.kb_target == "catalog"
+        return {**where, "note": note, "tone": tone, "layout": "url",
+                "heading": "Catalog address" if catalog else "Enter a game link",
+                "caption": "Enter the community catalog's web address." if catalog
+                else "Enter a link to a .cmx cartridge."}
 
     @staticmethod
     def player(slot):
@@ -4191,12 +4209,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.open_picker("net", ssid=act[1])
         elif what == "version":
             self.version_press()  # developer mode's way in (devmode.py)
+        elif what == "credits":
+            self.open_credits()  # the Toybox's asset credits (credits.py)
         elif what == "tz":
             self.open_tz()  # the regions, then the cities (timezone.py)
         elif what == "ai_link":
             self.open_studio(mode="ai_auth", back_to="settings")
+        elif what == "ai_signin":
+            self.open_ai_signin(act[1], back_to="settings")  # Google Antigravity's (studio_ui)
+        elif what == "ai_use":
+            self.use_provider(act[1])
         elif what == "ai_unlink":
-            self.sup.send(cmd="studio_unlink", provider=act[1])
+            self.unlink_provider(act[1])
         elif what == "catalog_url":
             self.open_catalog_url()
         elif what == "catalog_url_clear":
@@ -4376,7 +4400,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         "pad" (with its player after its name), "volume" (a bar at level,
         0 to 1), "bar" (the same, under the words), "info" (a label and
         its value, detail) or "net" (a network: its signal, 0 to 4 bars,
-        and a lock when it's secured; milestone 018)."""
+        and a lock when it's secured; milestone 018) or "link" (a label as
+        a fact's, and a chevron: A opens a screen of its own)."""
         return {"kind": kind, "label": safe(label, 120), "player": player, "detail": safe(detail, 200), "act": act,
                 "check": check, "tone": tone, "icon": icon, "level": float(level), "signal": signal, "lock": lock}
 
@@ -4520,8 +4545,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def about_groups(self):
         R, G = self.setting_row, self.setting_group
+        # Last, under the facts: the Toybox's asset credits, which its
+        # CC-BY, MIT, Apache and OFL packs ask for (credits.py). Read from
+        # the Toybox, so there with or without couchmix-system.
+        credits_row = R("link", credits.TITLE, act=("credits",))
         if not self.system.up:
-            return [G(note=NO_SYSTEM, tone="bad")]
+            return [G(note=NO_SYSTEM, tone="bad"), G(rows=[credits_row])]
         i = self.sys_info or {}
         v = i.get("versions") if isinstance(i.get("versions"), dict) else {}
         temp = number(i.get("temperature_c"))
@@ -4541,7 +4570,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # number does. Nothing says so.
         return [G(rows=[R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
                           act=("version",) if i == 0 else None, tone="" if isinstance(val, str) and val else "muted")
-                        for i, (k, val) in enumerate(facts)])]
+                        for i, (k, val) in enumerate(facts)] + [credits_row])]
 
     def power_groups(self):
         R, G = self.setting_row, self.setting_group
