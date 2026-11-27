@@ -90,8 +90,10 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import urls, validate  # noqa: E402
 
+# The identities of games installed on the console, not downloaded: a LAN
+# drop's (landrop://<sha>) and a studio build's (studio://<project id>).
 _CANONICAL_URI_RE = re.compile(
-    r"^landrop://[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    r"^(?:landrop|studio)://[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 )
 
 
@@ -122,11 +124,11 @@ RETRYABLE = {
     "offline": True, "host_not_found": True, "publisher_unavailable": True,
     "not_found": False, "access_denied": False, "secure_connection_failed": False,
     "too_many_redirects": False, "not_a_cart": False, "too_large": False,
-    "no_space": True, "interrupted": True, "invalid_cart": False,
+    "no_space": True, "interrupted": True, "invalid_cart": False, "hash_mismatch": False,
 }
 
 # Errors after which the part is worthless or in the way.
-DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space"}
+DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space", "hash_mismatch"}
 
 # The precheck (Fetch.precheck): carts from this size on, when the server
 # takes Range requests. It reads at most PRECHECK_MAX in PRECHECK_REQUESTS
@@ -194,6 +196,33 @@ def _private_ip(ip):
     )
 
 
+def origin_key(host, port):
+    """(host, port) as a private origin is named (--allow-private-origin)."""
+    return (str(host or "").strip("[]").lower(), int(port))
+
+
+def parse_origin(value):
+    """--allow-private-origin's scheme://host:port -> origin_key, the port
+    defaulted by the scheme."""
+    u = urllib.parse.urlsplit(value)
+    if u.scheme.lower() not in ("http", "https") or not u.hostname:
+        raise argparse.ArgumentTypeError(f"not an http(s) origin: {value!r}")
+    return origin_key(u.hostname, u.port or (443 if u.scheme.lower() == "https" else 80))
+
+
+def private_ok(allow_private, host, port):
+    """allow_private: True (tests), or a set of origin_key()s (a self-hosted
+    catalog's own address): only those may be private."""
+    if allow_private is True:
+        return True
+    if not allow_private:
+        return False
+    try:
+        return origin_key(host, port) in allow_private
+    except (TypeError, ValueError):
+        return False
+
+
 def check_peer_ip(addr, host, allow_private=False):
     if allow_private:
         return
@@ -209,8 +238,9 @@ def _connect_checked(host, port, timeout, source_address=None, allow_private=Fal
     infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
     if not infos:
         raise OSError("getaddrinfo returned an empty result")
+    exempt = private_ok(allow_private, host, port)
     for _, _, _, _, sockaddr in infos:
-        check_peer_ip(sockaddr[0], host, allow_private=allow_private)
+        check_peer_ip(sockaddr[0], host, allow_private=exempt)
     err = None
     for af, socktype, proto, _, sockaddr in infos:
         sock = None
@@ -572,6 +602,12 @@ class Fetch:
         if getattr(a, "max_bytes", None) is not None:
             self.caps["cart_bytes"] = a.max_bytes
         self.max_bytes = self.caps["cart_bytes"]
+        # A catalog game: the catalog's listing says what the cart is, and
+        # anything else (a swapped file, a hostile mirror) is refused.
+        self.expect_sha256 = getattr(a, "expect_sha256", None)
+        self.expect_size = getattr(a, "expect_size", None)
+        if self.expect_size is not None:
+            self.max_bytes = min(self.max_bytes, self.expect_size)
         self.got = 0
         self.total = None
         self.last_check = 0.0
@@ -588,7 +624,11 @@ class Fetch:
         self.hops = []
         self.prior_hops = []
         self.prior_insecure = False
-        self.allow_private = bool(getattr(a, "allow_private", False))
+        # True (tests), or the private origins allowed: a self-hosted
+        # catalog's own scheme://host:port, the store's --allow-private-origin.
+        # A redirect anywhere else private is still refused.
+        self.allow_private = (True if getattr(a, "allow_private", False)
+                              else frozenset(getattr(a, "allow_private_origin", None) or ()))
         self.prechecked = False
         # Verifying's pace: whether a game is in front (--front-flag), looked
         # at every PACE_LOOK s, and pace_mark (when, bytes read) as pacing began.
@@ -649,8 +689,9 @@ class Fetch:
                                        0, socket.SOCK_STREAM)
         except socket.gaierror as e:
             raise classify_os(e, self.host, False) from None
+        exempt = private_ok(self.allow_private, u.hostname, u.port or (443 if u.scheme == "https" else 80))
         for _, _, _, _, sockaddr in infos:
-            check_peer_ip(sockaddr[0], self.host, allow_private=self.allow_private)
+            check_peer_ip(sockaddr[0], self.host, allow_private=exempt)
 
     def request(self, have, sc):
         self.phase = "connecting"
@@ -1040,6 +1081,10 @@ class Fetch:
         self.check_progress(0, to_check, force=True)
         if sha is None:
             sha = validate.sha256_file(self.part, progress=lambda done, _: self.check_progress(done, to_check))
+        if self.expect_size is not None and size != self.expect_size:
+            raise Fail("hash_mismatch", f"the cartridge is {size} bytes; the catalog lists {self.expect_size}")
+        if self.expect_sha256 and sha != self.expect_sha256:
+            raise Fail("hash_mismatch", "the cartridge isn't the one the catalog lists (its SHA-256 differs)")
 
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
@@ -1118,6 +1163,13 @@ def _parse_caps(raw):
     return val
 
 
+def _parse_sha256(s):
+    s = str(s).strip().lower()
+    if len(s) != 64 or any(c not in "0123456789abcdef" for c in s):
+        raise argparse.ArgumentTypeError("a SHA-256 is 64 hex digits")
+    return s
+
+
 def main():
     p = argparse.ArgumentParser(description="Download, validate and install one cart.")
     p.add_argument("--url", required=True, help="the game's normalized URL")
@@ -1139,6 +1191,13 @@ def main():
     p.add_argument("--slow-rate", type=int, default=SLOW_RATE, help="bytes a second")
     p.add_argument("--allow-private", action="store_true",
                    help="allow loopback and private peer addresses (tests only)")
+    p.add_argument("--allow-private-origin", type=parse_origin, action="append", default=[],
+                   help="scheme://host:port that may be a private address: the console's own "
+                        "self-hosted catalog, which serves the cart")
+    p.add_argument("--expect-sha256", type=_parse_sha256, default=None,
+                   help="the cart's SHA-256, as its catalog lists it: anything else is refused")
+    p.add_argument("--expect-size", type=int, default=None,
+                   help="the cart's size in bytes, as its catalog lists it")
     a = p.parse_args()
     if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
         p.error("--url must be normalized and --id must be its id")

@@ -1220,6 +1220,12 @@ class LanDropServer:
         self._last_activity = 0.0
         self._drops = []
 
+    def _companion_on(self):
+        """The AI account page and its API: only for Settings' one-time AI
+        account QR (mode ai_auth). A plain LAN Drop serves its upload page
+        and nothing else."""
+        return self.companion_handler is not None and self.mode == "ai_auth"
+
     @property
     def active(self):
         with self._lock:
@@ -1712,7 +1718,7 @@ class LanDropServer:
                     return self._send_forbidden()
                 if sub == "":
                     parent._touch()
-                    if parent.companion_handler is not None:
+                    if parent._companion_on():
                         from library import companion as _comp
                         page = _comp.render_companion_page(
                             mode=parent.mode, context=parent.context, max_upload_bytes=parent.max_upload_bytes
@@ -1729,7 +1735,7 @@ class LanDropServer:
                             "drops": [_public_drop(d) for d in parent._drops],
                         }
                     return self._send_json(200, payload)
-                if sub.startswith("api/") and parent.companion_handler is not None:
+                if sub.startswith("api/") and parent._companion_on():
                     parent._touch()
                     status_code, payload = parent.companion_handler("GET", sub[4:], b"")
                     return self._send_json(status_code, payload)
@@ -1739,7 +1745,7 @@ class LanDropServer:
                 token, sub = self._parse_route()
                 if token is None:
                     return self._send_forbidden()
-                if sub.startswith("api/") and parent.companion_handler is not None:
+                if sub.startswith("api/") and parent._companion_on():
                     parent._touch()
                     try:
                         chunked, cl = self._parse_transfer_framing(64 * 1024)
