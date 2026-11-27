@@ -3,7 +3,7 @@
   "name": "4P Couch Party",
   "version": "0.1.0",
   "creator": "Couchmix",
-  "description": "4-player crown-chase party game: grab the golden crown, hold it to score, bump rivals!",
+  "description": "4-player crown-chase party game: grab the golden crown, hold it to score, tag the holder to steal it!",
   "players": 4,
   "runtime": "couchmix-godot",
   "adapter": "godot-4",

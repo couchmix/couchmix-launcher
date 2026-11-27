@@ -28,9 +28,8 @@ func _ready() -> void:
 	add_child(light)
 
 	_cam = Camera3D.new()
-	_cam.position = Vector3(0, 15.0, 11.0)
-	_cam.look_at(Vector3.ZERO, Vector3.UP)
-	add_child(_cam)
+	add_child(_cam)  # look_at only works once the node is in the tree.
+	_cam.look_at_from_position(Vector3(0, 15.0, 11.0), Vector3.ZERO, Vector3.UP)
 
 	var floor_inst := MeshInstance3D.new()
 	var bm := BoxMesh.new()

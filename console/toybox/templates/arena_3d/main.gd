@@ -40,9 +40,8 @@ func _build_environment() -> void:
 	add_child(sun)
 
 	_cam = Camera3D.new()
-	_cam.position = Vector3(0, 14.5, 13.5)
-	_cam.look_at(Vector3.ZERO, Vector3.UP)
-	add_child(_cam)
+	add_child(_cam)  # look_at only works once the node is in the tree.
+	_cam.look_at_from_position(Vector3(0, 14.5, 13.5), Vector3.ZERO, Vector3.UP)
 
 
 func _build_arena() -> void:

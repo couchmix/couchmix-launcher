@@ -1,7 +1,10 @@
 {
-  "version": 1,
   "godot_version": "4.7.2",
   "mount_path": "/run/couchmix/toybox",
+  "assets": {
+    "status": "procedural-only",
+    "note": "No asset files ship yet: no 3D kits, .glb, sprites, fonts, audio, Skeleton3D or AnimationLibrary. Use primitive meshes or _draw()."
+  },
   "sdk": {
     "autoload": "Couchmix",
     "script": "sdk/couchmix_sdk.gd",
@@ -12,7 +15,7 @@
       "is_action_pressed(player_idx: int, action: String) -> bool",
       "is_action_just_pressed(player_idx: int, action: String) -> bool",
       "rumble(player_idx: int, weak := 0.35, strong := 0.55, duration := 0.14)",
-      "shake_camera(cam: Node, strength := 0.25, duration := 0.18)",
+      "shake_camera(cam: Camera2D|Camera3D, strength := 0.25, duration := 0.18)",
       "make_hud_layer(margin := 48) -> {layer: CanvasLayer, root: MarginContainer}",
       "make_label(text: String, font_size := 32, color := Color.WHITE) -> Label",
       "save_json(filename: String, data: Variant) -> bool",
@@ -24,9 +27,10 @@
   },
   "sfx": ["jump", "hit", "score", "explosion", "click", "win"],
   "character_rig": {
+    "kind": "primitive meshes, no skeleton/AnimationPlayer: tween it",
     "styles": ["hero", "heavy", "bot"],
-    "sockets": ["hand_r", "hand_l", "head", "back"],
-    "animations": ["idle", "run", "jump", "attack", "hit", "die", "dance", "drive"]
+    "parts": ["Torso", "Head", "Visor"],
+    "sockets": ["hand_r", "hand_l", "head", "back"]
   },
   "palettes": {
     "couchmix": ["#FF5A2C", "#38BDF8", "#34D399", "#FBBF24", "#12151C", "#F4F6FA"],
@@ -34,26 +38,8 @@
     "forest": ["#22C55E", "#A3E635", "#F97316", "#38BDF8", "#14261C", "#FEFCE8"]
   },
   "templates": [
-    {
-      "id": "arena_3d",
-      "name": "3D Arena Brawler",
-      "players": 4,
-      "dimension": "3D",
-      "description": "Lit 3D knockback arena with dashes, procedural characters, rumble, and scoreboard."
-    },
-    {
-      "id": "arcade_2d",
-      "name": "2D Neon Arcade",
-      "players": 2,
-      "dimension": "2D",
-      "description": "Fast 2D co-op arcade dodger/shooter with particles, screen shake, and saved high scores."
-    },
-    {
-      "id": "party_4p",
-      "name": "4P Couch Party",
-      "players": 4,
-      "dimension": "3D",
-      "description": "4-player crown-chase bumper minigame on a shrinking TV arena."
-    }
+    {"id": "arena_3d", "name": "3D Arena Brawler", "players": 4, "dimension": "3D", "description": "Lit 3D knockback arena: dashes, primitive-mesh characters, rumble, scoreboard."},
+    {"id": "arcade_2d", "name": "2D Neon Arcade", "players": 2, "dimension": "2D", "description": "2D co-op star collector and hazard dodger: dash, screen shake, saved high score."},
+    {"id": "party_4p", "name": "4P Couch Party", "players": 4, "dimension": "3D", "description": "Crown chase: grab the crown, hold it to score, touch the holder to steal it."}
   ]
 }
