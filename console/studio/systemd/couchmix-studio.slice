@@ -1,0 +1,9 @@
+[Unit]
+Description=Couchmix Studio AI Agent Resource Slice
+
+[Slice]
+# Keeps AI creation/remixing strictly bounded below active games and launcher.
+MemoryHigh=1280M
+MemoryMax=1536M
+TasksMax=128
+CPUWeight=50

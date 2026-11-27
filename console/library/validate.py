@@ -97,9 +97,15 @@ def page_meta(obj, url):
         # The console takes anything else as 1.
         notes.append(f"players is {players!r:.40} in the manifest; the console treats it as 1")
         players = None
-    return {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
+    meta = {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
             "creator": _line(m.get("creator"), 100), "description": _paragraphs(m.get("description"), 1000),
             "cover": None, "notes": notes, "runtime": None, "save_max": None}
+    for extra_key, limit in (("parent_id", 64), ("catalog_id", 64), ("prompt", 500),
+                             ("template", 40), ("studio_project", 64)):
+        val = _line(m.get(extra_key), limit)
+        if val is not None:
+            meta[extra_key] = val
+    return meta
 
 
 # ─── refusals judged again later ──────────────────────────────────────────
@@ -382,6 +388,53 @@ def _read_manifest(z, files, caps):
         raise Refused("manifest_damaged", "manifest.json is nested too deeply") from None
 
 
+def _validate_godot_source_zip(outer_zip, info, caps):
+    """Validate an inner Godot 4 source .zip payload inside a .cmx cart.
+
+    Enforces valid ZIP framing, no symlinks or traversal, presence of
+    project.godot at the archive root, no embedded ELF binaries, and bounded
+    entry count / unpacked size.
+    """
+    import io
+    try:
+        raw = outer_zip.read(info)
+    except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
+        raise Refused("zip_damaged", f"source payload {info.filename!r} can't be read ({e})") from None
+    if len(raw) < 4 or raw[:4] != ZIP_MAGIC:
+        raise Refused("zip_damaged", f"source payload {info.filename!r} isn't a valid zip archive")
+    try:
+        inner = zipfile.ZipFile(io.BytesIO(raw))
+    except (zipfile.BadZipFile, OSError, ValueError, EOFError) as e:
+        raise Refused("zip_damaged", f"source payload {info.filename!r} is damaged ({e})") from None
+    try:
+        infos = inner.infolist()
+        if not infos:
+            raise Refused("bad_exec", f"source payload {info.filename!r} is empty")
+        if len(infos) > min(caps["entries"], 10_000):
+            raise Refused("too_large", f"source payload {info.filename!r} has too many files")
+        files, _dirs = _check_tree(infos)
+        total = 0
+        for rel, fi in files.items():
+            if fi.flag_bits & 0x1:
+                raise Refused("zip_unsupported", f"{rel!r} inside {info.filename!r} is encrypted")
+            if fi.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise Refused("zip_unsupported", f"{rel!r} inside {info.filename!r} uses unsupported compression")
+            total += fi.file_size
+            if total > mf.PAYLOAD_MAX:
+                raise Refused("file_too_large", f"source payload {info.filename!r} unpacks over limit")
+            try:
+                with inner.open(fi) as ef:
+                    head = ef.read(4)
+            except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
+                raise Refused("zip_damaged", f"{rel!r} inside {info.filename!r} is damaged ({e})") from None
+            if head == ELF_MAGIC:
+                raise Refused("bad_tree", f"{rel!r} inside {info.filename!r} is a native ELF executable")
+        if "project.godot" not in files:
+            raise Refused("bad_exec", f"source payload {info.filename!r} has no project.godot at its root")
+    finally:
+        inner.close()
+
+
 def _cover(obj, files, z, notes):
     """The cover's path in the tree, if it's a PNG or JPEG file there; a
     note on the game page if it isn't."""
@@ -467,9 +520,12 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
                               f"{rel!r} unpacks to {mib(f_info.file_size)}; "
                               f"the limit is {mib(entry_limit)}")
         m.check_files((rel, item.file_size) for rel, item in files.items())
+        if m.is_source_zip:
+            _validate_godot_source_zip(z, info, caps)
         res["program"] = {"path": payload, "bytes": info.file_size,
                           "compressed_bytes": info.compress_size,
-                          "runtime": m.runtime, "adapter": m.adapter}
+                          "runtime": m.runtime, "adapter": m.adapter,
+                          "source_zip": m.is_source_zip}
         meta["cover"] = _cover(obj, files, z, meta["notes"])
         if full:
             _inflate_all(z, progress)

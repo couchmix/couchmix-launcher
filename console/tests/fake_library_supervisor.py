@@ -225,6 +225,29 @@ class Fake:
         self.quit_seconds = 0.0  # how long a quit takes to end the game (the fake op)
         self.front_since = None  # when the game in front began running (playtime)
         self.quit_at = None  # when the quit under way ends it
+        self.studio_state = {
+            "linked": False,
+            "active_provider": None,
+            "providers": [
+                {"id": "claude", "label": "Claude", "linked": False, "mode": "none", "detail": "Not linked", "key_hint": ""},
+                {"id": "codex", "label": "OpenAI Codex", "linked": False, "mode": "none", "detail": "Not linked", "key_hint": ""},
+                {"id": "openrouter", "label": "OpenRouter", "linked": False, "mode": "none", "detail": "Not linked", "key_hint": ""},
+            ],
+            "templates": [
+                {"id": "arena_3d", "name": "3D Arena Brawler", "players": 4, "dimension": "3D"},
+                {"id": "arcade_2d", "name": "2D Neon Arcade", "players": 2, "dimension": "2D"},
+                {"id": "party_4p", "name": "4P Couch Party", "players": 4, "dimension": "3D"},
+            ],
+            "active_job": None,
+            "recent_projects": [],
+            "parked": False,
+            "catalog_configured": False,
+            "catalog_url": "",
+        }
+        self.catalog_games = []
+        self.lan_drop_active = False
+        self.lan_drop_url = ""
+        self.lan_drop_mode = "drop"
         # Profiles (milestone 017), as the real one keeps them: the first is
         # the seed's (its games' last_played, playtime_s and save); another
         # profile's are in each game's "_by", so its recent order and saves
@@ -647,7 +670,123 @@ class Fake:
             self.set_state("launching")
             self.end_game("quit", restart=True)
             return {"ok": True}
+        if cmd == "lan_drop_start":
+            self.lan_drop_active = True
+            self.lan_drop_mode = str(msg.get("mode") or "drop")
+            self.lan_drop_url = f"http://127.0.0.1:48123/drop/fake{secrets.token_hex(4)}"
+            return {"ok": True, "active": True, "url": self.lan_drop_url, "port": 48123,
+                    "mode": self.lan_drop_mode, "drops": []}
+        if cmd == "lan_drop_stop":
+            self.lan_drop_active = False
+            self.lan_drop_url = ""
+            return {"ok": True, "active": False}
+        if cmd == "lan_drop_status":
+            return {"ok": True, "active": self.lan_drop_active, "url": self.lan_drop_url,
+                    "port": 48123 if self.lan_drop_active else None, "mode": self.lan_drop_mode, "drops": []}
+        if cmd == "studio_status":
+            return {"ok": True, **self.studio_state, "companion_url": self.lan_drop_url}
+        if cmd == "studio_link_key":
+            pid = msg.get("provider") or "claude"
+            for p in self.studio_state["providers"]:
+                if p["id"] == pid:
+                    p.update(linked=True, mode="api_key", detail="API key (sk-…test)", key_hint="sk-…test")
+            self.studio_state["linked"] = True
+            self.studio_state["active_provider"] = pid
+            self.broadcast({"event": "studio", **self.studio_state})
+            return {"ok": True, **self.studio_state}
+        if cmd == "studio_unlink":
+            pid = msg.get("provider")
+            for p in self.studio_state["providers"]:
+                if p["id"] == pid:
+                    p.update(linked=False, mode="none", detail="Not linked", key_hint="")
+            linked_ids = [p["id"] for p in self.studio_state["providers"] if p["linked"]]
+            self.studio_state["linked"] = bool(linked_ids)
+            self.studio_state["active_provider"] = linked_ids[0] if linked_ids else None
+            self.broadcast({"event": "studio", **self.studio_state})
+            return {"ok": True, **self.studio_state}
+        if cmd == "studio_cancel":
+            if self.studio_state.get("active_job"):
+                self.studio_state["active_job"]["active"] = False
+                self.studio_state["active_job"]["stage"] = "cancelled"
+                self.broadcast({"event": "studio_job", "job": dict(self.studio_state["active_job"])})
+            return {"ok": True}
+        if cmd == "studio_options":
+            from studio import options as studio_options
+            gen = studio_options.OptionGenerator()
+            res = gen.generate_create_step(
+                step=msg.get("step") or "genre",
+                selections=msg.get("selections") or {},
+                shuffle=int(msg.get("shuffle") or 0),
+            )
+            if msg.get("req_id") is not None:
+                res["req_id"] = msg["req_id"]
+            return res
+        if cmd == "studio_remix_options":
+            from studio import options as studio_options
+            gen = studio_options.OptionGenerator()
+            g = self.games.get(msg.get("game_id")) or {}
+            g_title = msg.get("game_name") or g.get("name") or "Game"
+            res = gen.generate_remix_step(
+                step=msg.get("step") or "areas",
+                game_summary={"title": g_title, "description": g.get("description") or "", "players": g.get("players") or 2},
+                selections=msg.get("selections") or {},
+                shuffle=int(msg.get("shuffle") or 0),
+            )
+            if msg.get("req_id") is not None:
+                res["req_id"] = msg["req_id"]
+            return res
+        if cmd in ("studio_create", "studio_remix"):
+            title = msg.get("title") or ("Remix Game" if cmd == "studio_remix" else "AI Game")
+            jid = f"job-{secrets.token_hex(4)}"
+            job = {
+                "job_id": jid,
+                "mode": "remix" if cmd == "studio_remix" else "create",
+                "title": title,
+                "stage": "coding",
+                "message": "Writing Godot scripts...",
+                "progress": 0.45,
+                "active": True,
+                "ok": None,
+                "game_id": None,
+            }
+            self.studio_state["active_job"] = job
+            self.broadcast({"event": "studio_job", "job": dict(job)})
+            return {"ok": True, "job": dict(job), "project_id": f"proj-{secrets.token_hex(3)}"}
+        if cmd == "catalog_list":
+            return {"ok": True, "configured": bool(self.studio_state.get("catalog_configured") or self.catalog_games),
+                    "games": list(self.catalog_games), "total": len(self.catalog_games)}
+        if cmd == "catalog_publish":
+            target = self.games.get(msg.get("game_id"))
+            if not target or target.get("state") != "installed":
+                return {"ok": False, "error": "not_installed", "detail": "Install the game first."}
+            cid = f"cat-{target['id'][:8]}"
+            target["catalog_id"] = cid
+            entry = {
+                "id": cid, "title": msg.get("title") or target.get("name"),
+                "description": msg.get("description") or "", "creator_name": self.profiles[0]["name"],
+                "players": target.get("players") or 1, "cmx_url": target.get("url") or f"https://catalog.example/{cid}.cmx",
+                "cover_url": None, "play_count": 1, "remix_count": 0, "score": 1.0,
+            }
+            self.catalog_games = [x for x in self.catalog_games if x["id"] != cid] + [entry]
+            self.changed()
+            return {"ok": True, "game": entry}
+        if cmd == "catalog_install":
+            cid = msg.get("catalog_id")
+            cg = next((x for x in self.catalog_games if x["id"] == cid), None)
+            if not cg:
+                return {"ok": False, "error": "not_found"}
+            return self.handle({"cmd": "add", "url": cg["cmx_url"]})
+        if cmd == "catalog_report":
+            return {"ok": True, "reported": True}
         if cmd == "fake":
+            if msg.get("op") == "studio_state":
+                self.studio_state.update(msg.get("state") or {})
+                self.broadcast({"event": "studio", **self.studio_state})
+                return {"ok": True}
+            if msg.get("op") == "catalog_games":
+                self.catalog_games = list(msg.get("games") or [])
+                self.studio_state["catalog_configured"] = True
+                return {"ok": True}
             if msg.get("op") == "event":
                 self.broadcast(msg.get("event") or {})
             elif msg.get("op") == "seed":

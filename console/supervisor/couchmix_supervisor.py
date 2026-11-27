@@ -350,9 +350,14 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
                     "uninstall", "remove",
                     "clear_save", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile",
-                    "lan_drop_start", "lan_drop_stop", "lan_drop_status")
+                    "lan_drop_start", "lan_drop_stop", "lan_drop_status",
+                    "studio_status", "studio_link_key", "studio_link_start",
+                    "studio_link_complete", "studio_unlink",
+                    "studio_create", "studio_remix", "studio_tweak", "studio_cancel",
+                    "studio_options", "studio_remix_options",
+                    "catalog_list", "catalog_install", "catalog_publish", "catalog_report")
 
-ASYNC_LIBRARY_COMMANDS = ("add", "download")
+ASYNC_LIBRARY_COMMANDS = ("add", "download", "catalog_install", "studio_options", "studio_remix_options")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
@@ -1718,6 +1723,10 @@ class Supervisor:
             if conn is not None:
                 self.reply(conn, {**r, "reply_to": "launch"})
 
+    def request_studio_launch(self, gid):
+        """Notify launcher that a freshly built/tweaked AI game is ready to launch."""
+        self.broadcast({"event": "studio_launch", "game_id": gid})
+
     def start_game(self, g):
         """spawn_game, whose own failures are refusals. Anything else it
         raises before wait_game follows the game ends the launch here as an
@@ -1727,6 +1736,8 @@ class Supervisor:
         it, and a launch that waited for its pads would be launching for
         ever."""
         try:
+            if hasattr(self.library, "park_studio_for_gameplay"):
+                self.library.park_studio_for_gameplay()
             return self.spawn_game(g)
         except Exception as e:  # noqa: BLE001
             if g.waiter is not None:
@@ -2807,6 +2818,12 @@ class Supervisor:
             if game.game_id:
                 self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
                                         game.mem_peak, tasks_peak=game.tasks_peak)
+                if hasattr(self.library, "record_play_session"):
+                    pads_connected = max(1, sum(1 for v in self.slots.values()
+                                                if isinstance(v, dict) and v.get("connected", True)))
+                    self.library.record_play_session(game.game_id, ran_s, players_connected=pads_connected)
+            if hasattr(self.library, "resume_studio_after_gameplay"):
+                self.library.resume_studio_after_gameplay()
             if self.game is game:
                 self.game = None
             if game.paused and (self.args.pause == "sigstop" or game.sigstop_fallback):
@@ -3995,6 +4012,8 @@ def arg_parser():
     p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
     p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--system-socket", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--catalog-url", default=None, help="Couchmix SQLite catalog base URL (or COUCHMIX_CATALOG_URL)")
+    p.add_argument("--studio-dir", default=None, help="Couchmix Studio workspaces & T3 state directory")
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
@@ -4037,7 +4056,8 @@ def main():
             sup.dev_prepares.clear()
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
-        sup.library.stop_lan_drop()
+        if hasattr(sup.library, "close"):
+            sup.library.close()
         sup.library.writer.flush()
         sup.events.close()  # what it had queued is in events.jsonl
 

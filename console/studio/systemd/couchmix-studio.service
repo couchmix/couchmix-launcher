@@ -1,0 +1,30 @@
+[Unit]
+Description=Couchmix Studio Loopback T3 Code Server
+After=network-online.target
+
+[Service]
+Type=simple
+User=couchmix-studio
+Group=couchmix-studio
+Slice=couchmix-studio.slice
+Environment=HOME=/var/lib/couchmix/studio/home
+Environment=T3CODE_HOME=/var/lib/couchmix/studio/t3
+ExecStart=/usr/local/bin/t3 serve --host 127.0.0.1 --port 17301 --base-dir /var/lib/couchmix/studio/t3 --no-browser
+Restart=on-failure
+RestartSec=3
+
+# Strict host isolation (prompt-injection defense when remixing community games).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/couchmix/studio
+ReadOnlyPaths=/usr/share/couchmix/toybox
+
+[Install]
+WantedBy=multi-user.target

@@ -81,6 +81,7 @@ import tempfile
 import time
 
 from . import landrop
+from . import studio_ui
 from . import covers
 from . import library_ui as lib
 from . import devmode
@@ -196,7 +197,7 @@ NO_SYSTEM = "The console's system service isn't running, so this isn't available
 # Settings, as the milestone 014 mockup draws it: these sections at the
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
-            ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
+            ("ai", "AI Accounts"), ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
             ("power", "Power")]
 # Rows in view at once, where a list can run long: it scrolls past them.
 PICKER_SHOWN = 7  # the TV's modes, in their picker (a TV can offer 44)
@@ -468,7 +469,8 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, landrop.LanDropScreen):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens,
+              landrop.LanDropScreen, studio_ui.StudioScreen):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -480,6 +482,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.clock = clock
         self.started = clock()
         self.init_landrop()
+        self.init_studio()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -694,6 +697,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.devmode_left()  # a code on it goes with it
         if self.screen == "landrop" and name != "landrop":
             self.stop_lan_drop_server()
+        if self.screen == "studio" and name != "studio":
+            self.stop_studio_companion()
         if name != self.screen:
             if "wifipass" in (name, self.screen):
                 # The password keyboard: couchmix-input logs presses unnamed
@@ -847,6 +852,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
                    "add": self.press_add, "all": self.press_all, "landrop": self.press_landrop,
+                   "studio": self.press_studio,
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
@@ -1543,13 +1549,29 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         Close game is in its Options menu. While it closes, nothing."""
         gid = self.page
         rec = self.page_rec or {}
+        if rec.get("_catalog"):
+            return [("Download & Play", "catalog_play"), ("Mix it up", "catalog_remix"), ("Report", "catalog_report")]
         if ("game", gid) == self.paused_key():
             if self.quitting():
                 return []
             return [("Resume", "resume")]
         acts = [a for a in lib.actions(rec, self.downloads.get(gid)) if a[1] != "back"]
         if gid in self.blocked:
-            return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
+            acts = [("Play anyway", "play") if a[1] == "play" else a for a in acts]
+        # Expose AI Remix and One-Tap Publish for source-included / studio games
+        # or whenever AI Studio / Catalog is linked on this console.
+        if rec.get("state") == "installed":
+            src_kind = (rec.get("source") or {}).get("kind") if isinstance(rec.get("source"), dict) else ""
+            prog = (rec.get("validation") or {}).get("program") if isinstance(rec.get("validation"), dict) else {}
+            is_studio_or_source = bool(
+                rec.get("studio_project") or src_kind == "studio" or rec.get("catalog_id")
+                or (isinstance(prog, dict) and prog.get("source_zip"))
+            )
+            if is_studio_or_source or self.studio_state.get("linked"):
+                acts.insert(1, ("Mix it up", "remix"))
+            if is_studio_or_source or self.studio_state.get("catalog_configured"):
+                pub_label = "Published" if rec.get("catalog_id") else "Publish"
+                acts.insert(2 if any(a[1] == "remix" for a in acts) else 1, (pub_label, "publish"))
         return acts
 
     def page_index(self, acts=None):
@@ -1595,6 +1617,34 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.say(NOT_ANSWERING)
         elif cmd in lib.CONFIRM:
             self.ask_confirm(cmd, gid)
+        elif cmd == "remix":
+            rec = self.page_rec or {}
+            self.open_studio(
+                mode="remix", back_to="game", game_id=gid,
+                game_name=lib.display_name(rec), project_id=rec.get("studio_project") or "",
+            )
+        elif cmd == "publish":
+            rec = self.page_rec or {}
+            if not self.sup.send(cmd="catalog_publish", game_id=gid,
+                                 title=lib.display_name(rec),
+                                 description=rec.get("description") or ""):
+                self.say(NOT_ANSWERING)
+            else:
+                self.say("Publishing to catalog…")
+        elif cmd == "catalog_play":
+            cid = (self.page_rec or {}).get("catalog_id")
+            if cid:
+                self.sup.send(cmd="catalog_install", catalog_id=cid, launch=True)
+        elif cmd == "catalog_remix":
+            cid = (self.page_rec or {}).get("catalog_id")
+            if cid:
+                self.sup.send(cmd="catalog_install", catalog_id=cid)
+                self.open_studio(mode="remix", back_to=self.page_from,
+                                 game_id=cid, game_name=(self.page_rec or {}).get("name") or "")
+        elif cmd == "catalog_report":
+            cid = (self.page_rec or {}).get("catalog_id")
+            if cid:
+                self.sup.send(cmd="catalog_report", catalog_id=cid, reason="inappropriate")
 
     def ask_confirm(self, cmd, gid):
         """Delete, Clear save data or Discard download asks first; Discard
@@ -2823,6 +2873,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.sup.send(cmd="status")
         self.refresh_library()
         self.sup.send(cmd="profiles")
+        self.refresh_studio()
+        self.refresh_catalog()
 
     def on_sup_down(self):
         self.switch = None
@@ -2842,6 +2894,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.pending.clear()
         self.downloads.clear()
         self.on_landrop_sup_down()
+        self.on_studio_sup_down()
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -2897,6 +2950,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             elif self.screen == "landrop":
                 self.stop_lan_drop_server()
                 self.set_screen("home")
+            elif self.screen == "studio":
+                self.stop_studio_companion()
+                self.set_screen("home")
             self.picker = None
         if self.cancelling and state != "launching" and (event or state != old):
             # The cancelled launch is gone (or it got its first frame first,
@@ -2936,6 +2992,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.check_setup()
 
     def on_sup(self, msg):
+        if self.on_studio_sup(msg):
+            return
         if self.on_landrop_sup(msg):
             return
         ev, rt = msg.get("event"), msg.get("reply_to")
@@ -3348,6 +3406,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {"tone": "accent", "status": "Suspended.", "icon": "pause",
                     "detail": "", "progress": -2.0}
         rec, dl = self.page_rec or {"id": self.page}, self.downloads.get(self.page)
+        if rec.get("_catalog"):
+            plays = int(rec.get("play_count") or 0)
+            remixes = int(rec.get("remix_count") or 0)
+            detail = f"{plays} play{'s' if plays != 1 else ''} · {remixes} remix{'es' if remixes != 1 else ''}"
+            return {"tone": "ok", "status": "Community Godot game.", "icon": "", "detail": detail, "progress": -2.0}
         st = lib.state_of(rec, dl)
         if self.page in self.blocked and st == "installed":
             return {"tone": "bad", "status": "It kept failing, so it was blocked. Play anyway tries again.",
@@ -4065,6 +4128,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.version_press()  # developer mode's way in (devmode.py)
         elif what == "tz":
             self.open_tz()  # the regions, then the cities (timezone.py)
+        elif what == "ai_link":
+            self.open_studio(mode="ai_auth", back_to="settings")
+        elif what == "ai_unlink":
+            self.sup.send(cmd="studio_unlink", provider=act[1])
+        elif what == "catalog_refresh":
+            self.refresh_catalog()
+            self.say("Refreshing popular games…")
         elif what == "netjoin":
             x = self.network_of(act[1])
             if x and x["saved"]:
@@ -4247,7 +4317,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def setting_groups(self):
         return {"display": self.display_groups, "sound": self.sound_groups, "controllers": self.controller_groups,
-                "network": self.network_groups,
+                "network": self.network_groups, "ai": self.ai_groups,
                 "storage": self.storage_groups, "timezone": self.tz_groups,
                 "about": self.about_groups, "power": self.power_groups}[self.section()]()
 
@@ -4436,7 +4506,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 g["more"] = f"{first + 1}–{first + w} of {n}"
         free = lib.fmt_size((self.storage or {}).get("free"))
         # Developer mode on says so beside About (milestone 020).
-        detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
+        detail = {"ai": self.ai_section_detail(),
+                  "storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
                   "about": "Developer mode on" if self.dev.get("on") else ""}
         return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,
                 "sections": [{"label": label, "detail": detail.get(s, "")} for s, label in SECTIONS]}

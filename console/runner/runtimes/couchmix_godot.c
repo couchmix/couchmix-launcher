@@ -57,7 +57,7 @@ static bool valid_rel_inside(const char *rel) {
 static bool valid_payload(const char *p) {
     if (!p || strncmp(p, PAYLOAD_PREFIX, PAYLOAD_PREFIX_LEN) != 0) return false;
     if (!valid_rel_inside(p + PAYLOAD_PREFIX_LEN)) return false;
-    return has_suffix_ci(p, ".pck");
+    return has_suffix_ci(p, ".pck") || has_suffix_ci(p, ".zip");
 }
 
 /* Open a relative path strictly under COUCHMIX_PAYLOAD_ROOT component-by-component with O_NOFOLLOW. */
@@ -163,14 +163,27 @@ int main(int argc, char **argv) {
     setenv("XDG_DATA_HOME", "/save", 1);
     setenv("XDG_CONFIG_HOME", "/save", 1);
 
-    char *exec_argv[] = {
-        (char *)bin,
-        "--display-driver",
-        "wayland",
-        "--fullscreen",
-        NULL
-    };
-    execv(bin, exec_argv);
+    if (has_suffix_ci(payload, ".zip")) {
+        char *exec_argv[] = {
+            (char *)bin,
+            "--display-driver",
+            "wayland",
+            "--main-pack",
+            "/run/couchmix/game/game.zip",
+            "--fullscreen",
+            NULL
+        };
+        execv(bin, exec_argv);
+    } else {
+        char *exec_argv[] = {
+            (char *)bin,
+            "--display-driver",
+            "wayland",
+            "--fullscreen",
+            NULL
+        };
+        execv(bin, exec_argv);
+    }
     perror("couchmix-godot: execv");
     return 126;
 }

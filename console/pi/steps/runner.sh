@@ -67,6 +67,18 @@ step_runner() {
   fi
   say "runner: built-in runtimes"
   runner_install_adapters "$CONSOLE/runner/runtimes" /usr/lib/couchmix/runtimes "$CM/lib/couchmix-runtimes.stamp"
+  if [ -d "$CONSOLE/toybox" ]; then
+    local run=()
+    if live; then run=(sudo); fi
+    "${run[@]}" install -d -m 755 /usr/share/couchmix/toybox
+    "${run[@]}" rsync -a --delete "$CONSOLE/toybox/" /usr/share/couchmix/toybox/
+  fi
+  if [ -d "$CONSOLE/studio/systemd" ]; then
+    local run=()
+    if live; then run=(sudo); fi
+    "${run[@]}" install -D -m 644 "$CONSOLE/studio/systemd/couchmix-studio.slice" /etc/systemd/system/couchmix-studio.slice
+    "${run[@]}" install -D -m 644 "$CONSOLE/studio/systemd/couchmix-studio.service" /etc/systemd/system/couchmix-studio.service
+  fi
   local godot_src="$CONSOLE/carts/godot"
   local dst=/usr/lib/couchmix/runtimes/bin/godot4-template
   local pin

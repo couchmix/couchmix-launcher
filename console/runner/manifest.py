@@ -91,8 +91,9 @@ class Manifest:
             raise Refused("runtime_unsupported", f"this console requires adapter {ADAPTER}")
         self.payload = obj.get("payload")
         if (not path_inside(self.payload) or not self.payload.startswith("payload/")
-                or not self.payload.lower().endswith(".pck")):
-            raise Refused("bad_exec", "a Godot cart needs a .pck file under payload/")
+                or not self.payload.lower().endswith((".pck", ".zip"))):
+            raise Refused("bad_exec", "a Godot cart needs a .pck or .zip file under payload/")
+        self.is_source_zip = self.payload.lower().endswith(".zip")
 
         save = obj.get("save", {})
         if not isinstance(save, dict):

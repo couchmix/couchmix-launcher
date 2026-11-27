@@ -66,6 +66,13 @@ RUNTIMES_PLACES = (
     os.path.join(HERE, "runtimes"),
 )
 
+# Where the pre-imported Console Toybox lives (read-only mount into games).
+JAIL_TOYBOX = "/run/couchmix/toybox"
+TOYBOX_PLACES = (
+    "/usr/share/couchmix/toybox",
+    os.path.join(os.path.dirname(HERE), "toybox"),
+)
+
 # Files from the host's /etc a game's libraries read.
 ETC = ("/etc/ld.so.cache", "/etc/localtime", "/etc/drirc", "/etc/fonts", "/etc/alsa",
        "/etc/gai.conf", "/etc/vulkan")
@@ -137,6 +144,15 @@ def find_runtimes_dir(environ=None):
     env = os.environ if environ is None else environ
     override = env.get("COUCHMIX_RUNTIMES_DIR") or ""
     for p in (override, *RUNTIMES_PLACES):
+        if p and os.path.isdir(p):
+            return p
+    return None
+
+
+def find_toybox_dir(environ=None):
+    env = os.environ if environ is None else environ
+    override = env.get("COUCHMIX_TOYBOX_DIR") or ""
+    for p in (override, *TOYBOX_PLACES):
         if p and os.path.isdir(p):
             return p
     return None
@@ -303,6 +319,7 @@ class Jail:
         self.require_shim = require_shim
         self.shim = shim or find_shim(self.environ)
         self.runtimes_dir = os.path.abspath(runtimes_dir) if runtimes_dir else find_runtimes_dir(self.environ)
+        self.toybox_dir = find_toybox_dir(self.environ)
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
             self.user = pwd.getpwuid(self.uid).pw_name
@@ -387,6 +404,8 @@ class Jail:
             e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
         e["XDG_DATA_HOME"] = "/save"
         e["XDG_CONFIG_HOME"] = "/save"
+        if self.toybox_dir:
+            e["COUCHMIX_TOYBOX"] = JAIL_TOYBOX
         e.update(self.extra_env)
         return e
 
@@ -460,13 +479,16 @@ class Jail:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
         if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
             raise RuntimeError("the console Godot runtime directory is missing")
-        # The stock template discovers game.pck beside its executable. Create the
-        # alias inside the namespace so a host-side mount never follows cart data.
+        # The stock template discovers game.pck beside its executable, and
+        # loads source .zip packs via --main-pack /run/couchmix/game/game.zip.
+        pack_alias = "/run/couchmix/game/game.zip" if getattr(self.man, "is_source_zip", False) else "/run/couchmix/game/game.pck"
         a += ["--ro-bind", os.path.join(self.runtimes_dir, manifest.RUNTIME), self.man.host_exec()[0],
               "--size", "4096", "--tmpfs", "/run/couchmix/game",
               "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game",
-              "--symlink", "/app/" + self.man.payload, "/run/couchmix/game/game.pck",
+              "--symlink", "/app/" + self.man.payload, pack_alias,
               "--remount-ro", "/run/couchmix/game"]
+        if self.toybox_dir and os.path.isdir(self.toybox_dir):
+            a += ["--ro-bind", self.toybox_dir, JAIL_TOYBOX]
         audio = self.disk_audio()
         if audio:
             a += ["--bind", audio, JAIL_DISK_AUDIO]

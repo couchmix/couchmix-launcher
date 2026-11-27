@@ -105,6 +105,7 @@ Item {
                      || root.screen === "wifipass" || root.screen === "wifijoin"
                      || root.screen === "setupwifi" || root.screen === "setuptv"
                      || root.screen === "devmode" || root.screen === "landrop"
+                     || root.screen === "studio"
             heading: root.screen === "search" ? "Search" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
@@ -148,6 +149,7 @@ Item {
         // Milestone 020: developer mode, from Settings > About.
         DevMode { anchors.fill: parent; active: root.screen === "devmode" }
         LanDrop { anchors.fill: parent; active: root.screen === "landrop" }
+        StudioCreate { anchors.fill: parent; active: root.screen === "studio" }
     }
 
     Launching {

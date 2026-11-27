@@ -281,6 +281,7 @@ class Backend(QObject):
     # Milestone 020: developer mode's screen.
     devmodeChanged, devmode = view_property("devmode", "QVariantMap")
     landropChanged, landrop = view_property("landrop", "QVariantMap")
+    studioChanged, studio = view_property("studio", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
     pickerChanged, picker = view_property("picker", "QVariantMap")
     dialogChanged, dialog = view_property("dialog", "QVariantMap")
@@ -313,6 +314,7 @@ class Backend(QObject):
         "setuptv": LauncherMenus.setuptv_view,
         "devmode": LauncherMenus.devmode_view,
         "landrop": LauncherMenus.landrop_view,
+        "studio": LauncherMenus.studio_view,
         "sleep": LauncherMenus.sleep_view,
         "picker": LauncherMenus.picker_view,
         "dialog": LauncherMenus.dialog_view,

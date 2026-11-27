@@ -3,7 +3,7 @@ from . import library_ui as lib, osk
 from .console import Console
 
 TABS = ("home", "library", "search", "avatar", "gear")
-SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Browse by Genre")
+SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Create & Popular", "Browse by Genre")
 GENRES = ("Arcade", "Adventure", "Puzzle", "Action", "Racing", "Platformer")
 
 
@@ -76,14 +76,17 @@ class LauncherMenus(Console):
                 return [(k, r) for k, r in games if r and
                         self.search_keys.text.casefold() in (r.get("title") or lib.display_name(r)).casefold() and
                         (not self.search_genre or self.search_genre.casefold() in game_tags(r))]
-            shelf = 3
+            shelf = 4
         if shelf == 0:
             return self.row_items()
-        if shelf == 3:
-            return [(("genre", g), {"name": g}) for g in GENRES]
         if shelf == 2:
             return [(k, r) for k, r in games if r
                     and isinstance(r.get("players"), int) and r["players"] > 1]
+        if shelf == 3:
+            popular = [(("catalog", g.get("id", "")), g) for g in (self.catalog_games or [])]
+            return [(("create", "new"), {"name": "Make a game"})] + popular
+        if shelf == 4:
+            return [(("genre", g), {"name": g}) for g in GENRES]
         return games
 
     def tile(self, key, rec):
@@ -99,6 +102,19 @@ class LauncherMenus(Console):
         for key, rec in entries:
             if key[0] in ("cart", "game", "all"):
                 cards.append(self.tile(key, rec))
+            elif key[0] == "catalog":
+                plays = int(rec.get("play_count") or 0)
+                badge = f"{plays} play{'s' if plays != 1 else ''}" if plays else "Popular"
+                cards.append({
+                    "kind": "catalog",
+                    "name": rec.get("title") or "Untitled Game",
+                    "badge": badge,
+                    "brief": rec.get("creator_name") or "",
+                    "tone": "",
+                    "icon": "",
+                    "progress": -2.0,
+                    "cover": {},
+                })
             else:
                 cards.append({"kind": key[0], "name": rec["name"]})
         return cards
@@ -183,6 +199,10 @@ class LauncherMenus(Console):
             self.choose(key)
         elif kind == "genre":
             self.start_search(key[1])
+        elif kind == "create":
+            self.open_studio("create", back_to=self.screen)
+        elif kind == "catalog":
+            self.open_catalog_game(rec, back_to=self.screen)
 
     def typing(self):
         if self.screen == "search" and self.search_field and not self.browsing_tabs:

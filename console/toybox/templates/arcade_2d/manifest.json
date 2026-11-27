@@ -1,0 +1,13 @@
+{
+  "couchmix": 1,
+  "name": "2D Neon Arcade",
+  "version": "0.1.0",
+  "creator": "Couchmix",
+  "description": "Fast 2D co-op neon star collector & hazard dodger with screen shake and saved high scores.",
+  "players": 2,
+  "runtime": "couchmix-godot",
+  "adapter": "godot-4",
+  "payload": "payload/game.zip",
+  "template": "arcade_2d",
+  "save": { "max_bytes": 16777216 }
+}

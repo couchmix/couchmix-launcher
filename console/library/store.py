@@ -60,11 +60,12 @@ import threading
 import time
 import traceback
 
-from library import fetch, lan_drop, urls, validate
-from runner import manifest as mf
+from library import catalog_client, companion, device_key, fetch, lan_drop, urls, validate
+from runner import manifest as mf, pack as cart_pack
+from studio import service as studio_service
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
-NON_URL_SOURCE_KINDS = frozenset(("lan_drop",))
+NON_URL_SOURCE_KINDS = frozenset(("lan_drop", "studio"))
 _SAFE_CACHE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
@@ -397,6 +398,11 @@ class Library:
         self._lan_drop_server = None
         self._lan_drop_lock = threading.Lock()
         self._install_lock = threading.Lock()
+        self._state_root = os.path.dirname(os.path.abspath(a.saves))
+        self._device_key = None
+        self._catalog = None
+        self._studio = None
+        self._studio_lock = threading.RLock()
 
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
         self.active = a.profile
@@ -426,6 +432,40 @@ class Library:
 
     def record_path(self, gid):
         return os.path.join(self.root, gid, "game.json")
+
+    def cart_archive(self, gid):
+        return os.path.join(self.root, gid, "cart.cmx")
+
+    @property
+    def device_key(self):
+        with self._studio_lock:
+            if self._device_key is None:
+                self._device_key = device_key.DeviceKey(os.path.join(self._state_root, "device"))
+            return self._device_key
+
+    @property
+    def catalog(self):
+        with self._studio_lock:
+            if self._catalog is None:
+                url = getattr(self.sup.args, "catalog_url", None) or os.environ.get("COUCHMIX_CATALOG_URL", "")
+                self._catalog = catalog_client.CatalogClient(url, device_key=self.device_key)
+            return self._catalog
+
+    @property
+    def studio(self):
+        with self._studio_lock:
+            if self._studio is None:
+                studio_dir = getattr(self.sup.args, "studio_dir", None) or os.path.join(self._state_root, "studio")
+                self._studio = studio_service.StudioService(
+                    studio_dir,
+                    on_event=self._on_studio_job_event,
+                    on_built=self._on_studio_built,
+                )
+            return self._studio
+
+    def active_profile_name(self):
+        p = next((x for x in self.profiles if x.get("id") == self.active), None)
+        return (p.get("name") if p else None) or "Player"
 
     @property
     def saves(self):
@@ -582,6 +622,9 @@ class Library:
                "runtime_label": self._runtime_label(rec),
                "source": source,
                "cover_file": rec.get("cover_file"),
+               "catalog_id": rec.get("catalog_id"),
+               "parent_id": rec.get("parent_id"),
+               "studio_project": rec.get("studio_project"),
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
                "partial": rec["partial"]}
@@ -1050,10 +1093,63 @@ class Library:
             unlink(staged_path)
 
     def _install_lan_cart(self, staged_path, ident):
+        return self._install_local_cart(staged_path, ident, source_kind="lan_drop")
+
+    def _release_sup_lock_all(self):
+        """Release self.sup.lock if owned by the current thread (RLock), returning count."""
+        lock = getattr(self.sup, "lock", None)
+        rlock_types = tuple(
+            t for t in (type(threading.RLock()), getattr(threading, "_PyRLock", None)) if t is not None
+        )
+        if lock is None or not isinstance(lock, rlock_types):
+            return 0
+        released = 0
+        while True:
+            try:
+                lock.release()
+                released += 1
+            except RuntimeError:
+                break
+        return released
+
+    def _reacquire_sup_lock(self, count):
+        lock = getattr(self.sup, "lock", None)
+        if lock is not None:
+            for _ in range(count):
+                lock.acquire()
+
+    def _on_companion_api(self, method, api_path, body_bytes):
+        return companion.handle_companion_api(method, api_path, body_bytes, self)
+
+    def _on_studio_job_event(self, job):
+        self.sup.broadcast({"event": "studio_job", "job": job})
+
+    def _on_studio_built(self, proj, cmx_path, auto_launch=True):
+        sha = validate.sha256_file(cmx_path)
+        ident = {
+            "sha256": sha,
+            "size": os.path.getsize(cmx_path),
+            "title": proj.get("title") or "AI Game",
+            "filename": os.path.basename(cmx_path),
+            "kind": "studio",
+            "studio_project": proj.get("project_id"),
+            "parent_id": proj.get("parent_id"),
+            "prompt": proj.get("prompt"),
+        }
+        with self._install_lock:
+            res = self._install_local_cart(cmx_path, ident, source_kind="studio",
+                                           fixed_uri=f"studio://{proj['project_id']}")
+        if res.get("ok") and auto_launch:
+            gid = res.get("game_id") or res.get("id")
+            if gid and hasattr(self.sup, "request_studio_launch"):
+                self.sup.request_studio_launch(gid)
+        return res
+
+    def _install_local_cart(self, staged_path, ident, *, source_kind="lan_drop", fixed_uri=None):
         sha = ident.get("sha256") or ""
         if len(sha) < 16:
             return {"ok": False, "error": "bad_hash", "detail": "Missing file hash"}
-        ident_uri = f"landrop://{sha[:16]}"
+        ident_uri = fixed_uri or f"landrop://{sha[:16]}"
         gid = urls.game_id(ident_uri)
         fname = os.path.basename(staged_path)
         staged_size = int(ident.get("size") or os.path.getsize(staged_path))
@@ -1062,19 +1158,18 @@ class Library:
         new_record = None
         with self.sup.lock:
             existing = self.games.get(gid)
-            if existing is not None and existing.get("state") == "installed" and self.installed_info(gid) is not None:
+            if (source_kind == "lan_drop" and existing is not None
+                    and existing.get("state") == "installed" and self.installed_info(gid) is not None):
                 return {"ok": True, "id": gid, "game_id": gid, "duplicate": True, "status": "installed"}
             if self.dl and self.dl.gid == gid:
                 return {"ok": False, "error": "downloading", "detail": "Game is currently downloading"}
             os.makedirs(self.dir(gid), exist_ok=True)
             self.writer.dirty(self.root)
-            # Record-before-tree (#38): persist game.json BEFORE committing root/ so a crash
-            # never leaves an orphaned cart tree without a library record.
             if existing is None:
                 rec = self.new_record(ident_uri, ident_uri, gid)
                 rec["name"] = urls.display_text(str(ident.get("title") or fname), 100)
-                rec["name_source"] = "lan_drop"
-                rec["source"] = {"kind": "lan_drop", "sha256": sha, "filename": fname}
+                rec["name_source"] = source_kind
+                rec["source"] = {"kind": source_kind, "sha256": sha, "filename": fname}
                 self.games[gid] = new_record = rec
                 self.write(rec)
                 created_new_record = True
@@ -1091,37 +1186,33 @@ class Library:
             if fetch.free_bytes(self.dir(gid)) < needed:
                 raise validate.Refused("no_space", "Not enough free space to install the cartridge")
             validate.extract(staged_path, root_part, progress=pacer)
+            # Keep an archive copy for one-tap Publish and Remix without re-downloading.
+            arch_tmp = self.cart_archive(gid) + ".tmp"
+            shutil.copyfile(staged_path, arch_tmp)
+            os.replace(arch_tmp, self.cart_archive(gid))
 
             now = time.time()
             now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
             source_rec = {
-                "kind": "lan_drop",
+                "kind": source_kind,
                 "sha256": sha,
                 "filename": fname,
                 "runtime": res.get("runtime") or ident.get("runtime"),
                 "adapter": (res.get("meta") or {}).get("adapter") or ident.get("adapter"),
                 "dropped_at": now_iso,
             }
+            if ident.get("studio_project"):
+                source_rec["studio_project"] = ident["studio_project"]
             installed_payload = {
-                "version": 1,
-                "url": ident_uri,
-                "size": staged_size,
-                "sha256": sha,
-                "etag": None,
-                "last_modified": None,
-                "final_url": None,
-                "redirects": [],
-                "insecure": False,
-                "installed_at": now,
-                "source": source_rec,
-                "validation": res,
+                "version": 1, "url": ident_uri, "size": staged_size, "sha256": sha,
+                "etag": None, "last_modified": None, "final_url": None, "redirects": [],
+                "insecure": False, "installed_at": now, "source": source_rec, "validation": res,
             }
             inst_new = self.installed_path(gid) + ".new"
             old_backup = None
             with self.sup.lock:
                 rec = self.games.get(gid)
                 if rec is not (existing if existing is not None else new_record):
-                    # The upload must not resurrect a removed tile.
                     shutil.rmtree(root_part, ignore_errors=True)
                     return {"ok": False, "error": "no_such_game", "detail": "Game was removed before commit"}
                 fetch.write_json_atomic(inst_new, installed_payload, sync=True)
@@ -1134,18 +1225,19 @@ class Library:
                 self.apply_validation(rec, res)
                 if ident.get("title") and rec.get("name_source") != "manifest":
                     rec["name"] = ident["title"]
-                    rec["name_source"] = "lan_drop"
+                    rec["name_source"] = source_kind
+                if ident.get("studio_project"):
+                    rec["studio_project"] = ident["studio_project"]
+                if ident.get("parent_id"):
+                    rec["parent_id"] = ident["parent_id"]
+                if ident.get("prompt"):
+                    rec["prompt"] = ident["prompt"]
                 rec.update(
-                    state="installed",
-                    source=source_rec,
-                    size=installed_payload["size"],
-                    sha256=sha,
-                    installed_at=now,
-                    error=None,
-                    unplayable=None,
+                    state="installed", source=source_rec, size=installed_payload["size"],
+                    sha256=sha, installed_at=now, error=None, unplayable=None,
                 )
                 self.write(rec)
-                self.sup.events.write("lan_drop_installed", id=gid, runtime=rec.get("runtime"),
+                self.sup.events.write(f"{source_kind}_installed", id=gid, runtime=rec.get("runtime"),
                                       adapter=rec.get("adapter"), title=rec.get("name"))
                 self.changed(gid)
             fsync_dir(self.dir(gid))
@@ -1171,37 +1263,279 @@ class Library:
             return {"ok": False, "error": "io_error", "detail": str(e)}
         return {"ok": True, "id": gid, "game_id": gid, "status": "installed", "duplicate": False}
 
-    def _release_sup_lock_all(self):
-        """Release self.sup.lock if owned by the current thread (RLock), returning count."""
-        lock = getattr(self.sup, "lock", None)
-        rlock_types = tuple(
-            t for t in (type(threading.RLock()), getattr(threading, "_PyRLock", None)) if t is not None
-        )
-        if lock is None or not isinstance(lock, rlock_types):
-            return 0
-        released = 0
-        while True:
-            try:
-                lock.release()
-                released += 1
-            except RuntimeError:
-                break
-        return released
+    def _ensure_game_cmx(self, gid):
+        arch = self.cart_archive(gid)
+        if os.path.isfile(arch):
+            return arch
+        root = self.cart(gid)
+        if not os.path.isdir(root):
+            return None
+        tmp = arch + ".tmp"
+        cart_pack.pack(root, tmp)
+        os.replace(tmp, arch)
+        return arch
 
-    def _reacquire_sup_lock(self, count):
-        lock = getattr(self.sup, "lock", None)
-        if lock is not None:
-            for _ in range(count):
-                lock.acquire()
+    # ── Studio & Catalog commands ──
+    def cmd_studio_status(self, msg=None):
+        st = self.studio.status()
+        with self._lan_drop_lock:
+            srv = self._lan_drop_server
+            comp = srv.status() if srv is not None and srv.active else None
+        return {
+            "ok": True,
+            **st,
+            "companion_url": comp.get("url") if comp else "",
+            "catalog_configured": self.catalog.is_configured(),
+            "catalog_url": self.catalog.base_url,
+        }
+
+    def cmd_studio_link_key(self, msg):
+        res = self.studio.auth.set_api_key(msg.get("provider"), msg.get("api_key"))
+        if res.get("ok"):
+            self.sup.broadcast({"event": "studio", **self.cmd_studio_status()})
+        return res
+
+    def cmd_studio_link_start(self, msg):
+        return self.studio.auth.start_cli_login(msg.get("provider"))
+
+    def cmd_studio_link_complete(self, msg):
+        res = self.studio.auth.complete_cli_login(msg.get("session_id"), msg.get("code") or "")
+        if res.get("ok"):
+            self.sup.broadcast({"event": "studio", **self.cmd_studio_status()})
+        return res
+
+    def cmd_studio_unlink(self, msg):
+        res = self.studio.auth.unlink(msg.get("provider"))
+        if res.get("ok"):
+            self.sup.broadcast({"event": "studio", **self.cmd_studio_status()})
+        return res
+
+    def cmd_studio_create(self, msg):
+        return self.studio.create_game(
+            msg.get("prompt"),
+            template=msg.get("template") or "arena_3d",
+            players=msg.get("players") or 2,
+            title=msg.get("title"),
+            creator_name=msg.get("creator_name") or self.active_profile_name(),
+            provider=msg.get("provider"),
+            auto_launch=bool(msg.get("auto_launch", True)),
+        )
+
+    def cmd_studio_remix(self, msg):
+        gid = msg.get("game_id")
+        rec = self.games.get(gid) if gid else None
+        if not rec or rec.get("state") != "installed":
+            return {"ok": False, "error": "not_installed", "detail": "Install the game before remixing it."}
+        cmx_path = self._ensure_game_cmx(gid)
+        if not cmx_path:
+            return {"ok": False, "error": "missing_cart", "detail": "Cartridge files are missing."}
+        return self.studio.remix_game(
+            cmx_path,
+            msg.get("prompt"),
+            parent_id=rec.get("catalog_id") or rec.get("parent_id"),
+            title=msg.get("title"),
+            creator_name=msg.get("creator_name") or self.active_profile_name(),
+            players=msg.get("players"),
+            provider=msg.get("provider"),
+            auto_launch=bool(msg.get("auto_launch", True)),
+        )
+
+    def cmd_studio_tweak(self, msg):
+        pid = msg.get("project_id")
+        if not pid and msg.get("game_id"):
+            found = self.studio.find_project_by_game_id(msg.get("game_id"))
+            pid = found["project_id"] if found else None
+        return self.studio.tweak_game(
+            pid,
+            msg.get("prompt"),
+            provider=msg.get("provider"),
+            auto_launch=bool(msg.get("auto_launch", True)),
+        )
+
+    def cmd_studio_cancel(self, msg=None):
+        return self.studio.cancel_job((msg or {}).get("job_id"))
+
+    def cmd_studio_options(self, msg, reply=None):
+        step = (msg or {}).get("step") or "genre"
+        selections = (msg or {}).get("selections") or {}
+        shuffle = int((msg or {}).get("shuffle") or 0)
+        provider = (msg or {}).get("provider")
+        req_id = (msg or {}).get("req_id")
+
+        def _work():
+            res = self.studio.get_create_options(
+                step=step, selections=selections, shuffle=shuffle, provider=provider,
+            )
+            if req_id is not None:
+                res["req_id"] = req_id
+            return res
+
+        if reply is None:
+            return _work()
+
+        def _bg():
+            try:
+                reply(_work())
+            except Exception as e:  # noqa: BLE001
+                reply({"ok": False, "error": "options_failed", "detail": str(e), "req_id": req_id})
+
+        threading.Thread(target=_bg, daemon=True, name="couchmix-studio-opts").start()
+        return None
+
+    def cmd_studio_remix_options(self, msg, reply=None):
+        gid = (msg or {}).get("game_id")
+        step = (msg or {}).get("step") or "areas"
+        selections = (msg or {}).get("selections") or {}
+        shuffle = int((msg or {}).get("shuffle") or 0)
+        provider = (msg or {}).get("provider")
+        req_id = (msg or {}).get("req_id")
+        game_title = (msg or {}).get("game_name") or ""
+        source_path = None
+        if gid and gid in self.games:
+            rec = self.games[gid]
+            game_title = game_title or rec.get("name") or ""
+            arch = self.cart_archive(gid)
+            if os.path.isfile(arch):
+                source_path = arch
+            elif os.path.isdir(self.cart(gid)):
+                source_path = self.cart(gid)
+
+        def _work():
+            res = self.studio.get_remix_options(
+                source_path, step=step, selections=selections, shuffle=shuffle,
+                provider=provider, game_title=game_title,
+            )
+            if req_id is not None:
+                res["req_id"] = req_id
+            return res
+
+        if reply is None:
+            return _work()
+
+        def _bg():
+            try:
+                reply(_work())
+            except Exception as e:  # noqa: BLE001
+                reply({"ok": False, "error": "remix_options_failed", "detail": str(e), "req_id": req_id})
+
+        threading.Thread(target=_bg, daemon=True, name="couchmix-studio-remix-opts").start()
+        return None
+
+    def cmd_catalog_list(self, msg=None):
+        m = msg or {}
+        if not self.catalog.is_configured():
+            return {"ok": True, "configured": False, "games": [], "total": 0}
+        res = self.catalog.list_games(
+            sort=m.get("sort") or "popular",
+            query=m.get("query") or "",
+            limit=int(m.get("limit") or 24),
+            offset=int(m.get("offset") or 0),
+        )
+        res.setdefault("configured", True)
+        return res
+
+    def cmd_catalog_install(self, msg, reply=None):
+        cid = msg.get("catalog_id")
+        if not cid:
+            return {"ok": False, "error": "missing_catalog_id"}
+        info = self.catalog.get_game(cid)
+        if not info.get("ok") or not isinstance(info.get("game"), dict):
+            return info if not info.get("ok") else {"ok": False, "error": "not_found"}
+        g = info["game"]
+        cmx_url = g.get("cmx_url")
+        if not cmx_url:
+            return {"ok": False, "error": "missing_url"}
+        added = self.cmd_add({"url": cmx_url}, reply=reply)
+        gid = added.get("id")
+        if gid and gid in self.games:
+            rec = self.games[gid]
+            rec["catalog_id"] = g["id"]
+            if g.get("parent_id"):
+                rec["parent_id"] = g["parent_id"]
+            if g.get("title") and rec.get("name_source") != "manifest":
+                rec["name"] = g["title"]
+            self.write(rec)
+            self.changed(gid)
+        return {**added, "catalog_id": g["id"]}
+
+    def cmd_catalog_publish(self, msg):
+        gid = msg.get("game_id")
+        rec = self.games.get(gid) if gid else None
+        if not rec or rec.get("state") != "installed":
+            return {"ok": False, "error": "not_installed", "detail": "Only installed games can be published."}
+        if not self.catalog.is_configured():
+            return {"ok": False, "error": "catalog_unconfigured",
+                    "detail": "No catalog server is configured on this console."}
+        cmx_path = self._ensure_game_cmx(gid)
+        if not cmx_path:
+            return {"ok": False, "error": "missing_cart", "detail": "Cartridge archive is missing."}
+        cover_path = None
+        if rec.get("cover_file"):
+            cand = os.path.join(self.cart(gid), rec["cover_file"])
+            if os.path.isfile(cand):
+                cover_path = cand
+        res = self.catalog.publish_game(
+            cmx_path,
+            title=msg.get("title") or rec.get("name"),
+            description=msg.get("description") or rec.get("description") or "",
+            creator_name=msg.get("creator_name") or self.active_profile_name(),
+            players=rec.get("players") or 1,
+            parent_id=rec.get("parent_id"),
+            prompt_summary=msg.get("prompt_summary") or rec.get("prompt") or "",
+            cover_path=cover_path,
+        )
+        if res.get("ok") and isinstance(res.get("game"), dict):
+            rec["catalog_id"] = res["game"]["id"]
+            self.write(rec)
+            self.changed(gid)
+        return res
+
+    def cmd_catalog_report(self, msg):
+        cid = msg.get("catalog_id")
+        if not cid:
+            return {"ok": False, "error": "missing_catalog_id"}
+        return self.catalog.report_game(cid, msg.get("reason") or "inappropriate", msg.get("detail") or "")
+
+    def park_studio_for_gameplay(self):
+        with self._studio_lock:
+            st = self._studio
+        if st is not None:
+            return st.park_for_gameplay()
+        return False
+
+    def resume_studio_after_gameplay(self):
+        with self._studio_lock:
+            st = self._studio
+        if st is not None:
+            return st.resume_after_gameplay()
+        return False
+
+    def record_play_session(self, gid, duration_s, players_connected=1):
+        rec = self.games.get(gid) if gid else None
+        cid = rec.get("catalog_id") if rec else None
+        if not cid or duration_s < 5.0 or not self.catalog.is_configured():
+            return
+        client = self.catalog
+        threading.Thread(
+            target=lambda: client.send_session(cid, duration_s, players_connected=players_connected),
+            daemon=True,
+        ).start()
 
     def cmd_lan_drop_start(self, msg, reply=None):
         bind_host = getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
-
+        mode = str(msg.get("mode") or "drop")
+        ctx = {
+            "game_id": msg.get("game_id") or "",
+            "game_name": msg.get("game_name") or "",
+            "project_id": msg.get("project_id") or "",
+        }
         self.stop_lan_drop()
         staging_dir = os.path.join(self.caches_root, "lan-drop-staging", secrets.token_hex(6))
         srv = lan_drop.LanDropServer(
             staging_dir=staging_dir, bind_host=bind_host,
             on_drop=self._on_lan_drop_file, on_change=self._on_lan_drop_change,
+            companion_handler=self._on_companion_api,
+            mode=mode, context=ctx,
         )
         try:
             st = srv.start()
@@ -1258,6 +1592,10 @@ class Library:
     def close(self):
         self.closing = True
         self.stop_lan_drop()
+        with self._studio_lock:
+            st = self._studio
+        if st is not None:
+            st.close()
 
     shutdown = close
 
@@ -1268,8 +1606,8 @@ class Library:
         if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        if src.get("kind") == "lan_drop":
-            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
+        if src.get("kind") in NON_URL_SOURCE_KINDS:
+            return {"ok": False, "error": "local_only", "detail": "This game was installed locally on the console."}
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
             return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be downloaded directly."}
