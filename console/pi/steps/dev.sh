@@ -1,6 +1,6 @@
-# What only a development console gets from setup.sh: the test carts, the
-# bench's extras, and restarting the services on new code (see lib.sh). Not
-# in the image; developer mode adds the bench's extras there
+# What only a development console gets from setup.sh: the bench's extras
+# and restarting the services on new code (see lib.sh). Not in the image;
+# developer mode adds the bench's extras there
 # (system/couchmix_system/devhelper.py, EXTRA_PACKAGES and RULES).
 
 step_bench_extras() {

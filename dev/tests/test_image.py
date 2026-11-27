@@ -6,6 +6,8 @@ dev console unless both say so (the launcher's fonts and assets were, from
 milestone 014 to 017, and it never came up). No Docker needed.
 """
 
+import importlib.machinery
+import importlib.util
 import os
 import re
 import unittest
@@ -66,6 +68,49 @@ class Image(unittest.TestCase):
                 self.assertTrue(under(f"{top}/{name}", copied),
                                 f"{top}/{name} goes to the Pi but not into the dev console "
                                 f"(copy it in dev/Dockerfile, or say why not in test_image.NOT_RUN)")
+
+    def test_the_console_has_the_packages_it_imports(self):
+        # The supervisor puts ~/couchmix-console on sys.path and imports
+        # library/, which imports studio/ (and the jail mounts toybox/): a
+        # console package the copied code imports but the image leaves out
+        # kills the supervisor at import.
+        copied = copies()
+        packages = {n for n in os.listdir(os.path.join(REPO, "console"))
+                    if os.path.isdir(os.path.join(REPO, "console", n))}
+        for src in copied:
+            if not src.startswith("console/"):
+                continue
+            for root, _, files in os.walk(os.path.join(REPO, src)):
+                for name in files:
+                    if not name.endswith(".py"):
+                        continue
+                    path = os.path.join(root, name)
+                    with open(path) as f:
+                        found = re.findall(r"^\s*(?:from|import) (\w+)", f.read(), re.M)
+                    for mod in set(found) & packages:
+                        self.assertTrue(under(f"console/{mod}", copied),
+                                        f"{os.path.relpath(path, REPO)} imports {mod}; dev/Dockerfile "
+                                        f"doesn't copy console/{mod}")
+
+    def test_the_jail_has_the_toybox(self):
+        self.assertIn("console/toybox", copies())
+
+    def test_images_built_on_a_base_take_it_as_a_build_arg(self):
+        # couchmix-dev passes --build-arg BASE=<the image it just built>; a
+        # literal FROM ignores it and starts from a stale or missing image
+        # whenever COUCHMIX_SIM_IMAGE or COUCHMIX_DEV_BASE names another.
+        tool = os.path.join(REPO, "dev", "couchmix-dev")
+        loader = importlib.machinery.SourceFileLoader("couchmix_dev_image_test", tool)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        built = [dockerfile for _, dockerfile, _, base in mod.BASE_IMAGES if base] + ["dev/Dockerfile"]
+        for dockerfile in built:
+            with open(os.path.join(REPO, dockerfile)) as f:
+                lines = [l.strip() for l in f if l.strip() and not l.startswith("#")]
+            froms = [l for l in lines if l.split()[0] == "FROM"]
+            with self.subTest(dockerfile=dockerfile):
+                self.assertEqual(froms, ["FROM ${BASE}"])
+                self.assertTrue(any(re.match(r"ARG BASE(=|$)", l) for l in lines[:lines.index(froms[0])]))
 
     def test_the_stand_ins_have_what_they_import(self):
         copied = copies()

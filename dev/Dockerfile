@@ -55,6 +55,10 @@ COPY --chown=couch:couch console/supervisor couchmix-console/supervisor
 COPY --chown=couch:couch console/library couchmix-console/library
 COPY --chown=couch:couch console/input couchmix-console/input
 COPY --chown=couch:couch console/runner couchmix-console/runner
+# The Studio (library/store.py imports it) and the Toybox the jail mounts
+# read-only into every game and the Studio builds from.
+COPY --chown=couch:couch console/studio couchmix-console/studio
+COPY --chown=couch:couch console/toybox couchmix-console/toybox
 COPY --chown=couch:couch launcher/couchmix_launcher couchmix-launcher/couchmix_launcher
 COPY --chown=couch:couch launcher/qml couchmix-launcher/qml
 COPY --chown=couch:couch launcher/fonts couchmix-launcher/fonts

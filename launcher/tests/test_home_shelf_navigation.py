@@ -1,7 +1,12 @@
 """Controller navigation within and across the Home viewport in the launcher."""
+import os
+import sys
 import unittest
 
-from .test_library_screens import Base, qt
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from test_library_screens import Base, qt  # noqa: E402
 
 
 @unittest.skipIf(qt is None, "requires PySide6")

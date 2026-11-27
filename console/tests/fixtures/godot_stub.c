@@ -1,4 +1,8 @@
-/* Test export template. The fixture pack contains a GDPC header and test mode. */
+/* Test export template, run by the real couchmix-godot as the stock one is.
+ * A .pck cart: no --main-pack, and the pack beside the executable holds a
+ * GDPC header and the test mode. A source .zip cart: --main-pack <zip>, and
+ * the mode is the rest of the line after STUB_MARK in a stored entry (none:
+ * the default, counting and saving every 30 frames). */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
 #include <signal.h>
@@ -8,6 +12,48 @@
 #include <unistd.h>
 
 static long counter;
+
+#define STUB_MARK "couchmix-stub-options:"
+#define ZIP_READ_MAX (4 * 1024 * 1024)
+
+/* The test mode in options (size bytes, NUL-terminated); 0, or -1 for a
+ * pack that isn't there or isn't what it says. */
+static int read_options(const char *path, int zip, char *options, size_t size)
+{
+    FILE *pack = fopen(path, "rb");
+    if (!pack)
+        return -1;
+    if (!zip) {
+        int ok = fseek(pack, 20, SEEK_SET) == 0;
+        if (ok)
+            fread(options, 1, size - 1, pack);
+        fclose(pack);
+        return ok ? 0 : -1;
+    }
+    char *buf = malloc(ZIP_READ_MAX + 1);
+    if (!buf) {
+        fclose(pack);
+        return -1;
+    }
+    size_t n = fread(buf, 1, ZIP_READ_MAX, pack);
+    fclose(pack);
+    buf[n] = 0;
+    if (n < 4 || memcmp(buf, "PK\x03\x04", 4)) {
+        free(buf);
+        return -1;
+    }
+    char *at = memmem(buf, n, STUB_MARK, strlen(STUB_MARK));
+    if (at) {
+        at += strlen(STUB_MARK);
+        size_t len = strcspn(at, "\n");
+        if (len >= size)
+            len = size - 1;
+        memcpy(options, at, len);
+        options[len] = 0;
+    }
+    free(buf);
+    return 0;
+}
 
 static void save(void)
 {
@@ -25,19 +71,22 @@ static void save(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 4 || strcmp(argv[1], "--display-driver") || strcmp(argv[2], "wayland")
-            || strcmp(argv[3], "--fullscreen"))
+    /* couchmix-godot's two argvs: --display-driver wayland [--main-pack
+     * <zip>] --fullscreen. */
+    if (argc < 4 || strcmp(argv[1], "--display-driver") || strcmp(argv[2], "wayland"))
         return 2;
-    FILE *pack = fopen("/run/couchmix/game/game.pck", "rb");
-    if (!pack)
+    const char *pack_path = "/run/couchmix/game/game.pck";
+    int zip = 0;
+    if (argc == 6 && !strcmp(argv[3], "--main-pack") && !strcmp(argv[5], "--fullscreen")) {
+        pack_path = argv[4];
+        zip = 1;
+    } else if (argc != 4 || strcmp(argv[3], "--fullscreen"))
         return 2;
     char options[256] = {0};
-    if (fseek(pack, 20, SEEK_SET) != 0) {
-        fclose(pack);
+    if (read_options(pack_path, zip, options, sizeof options) != 0) {
+        printf("countcart: can't read the pack %s\n", pack_path);
         return 2;
     }
-    fread(options, 1, sizeof options - 1, pack);
-    fclose(pack);
     long crash_at = 0, frames = 0, every = 30;
     int stall = 0, memhog = 0;
     for (char *word = strtok(options, " "); word; word = strtok(NULL, " ")) {

@@ -14,9 +14,8 @@ NotifyAccess=main
 # now on the library's writer thread and nothing on the loop waits for the
 # disk, so 20 s is margin; still short enough to catch a real hang.
 WatchdogSec=20
-Environment=COUCHMIX_ITCH_CLIENT_ID=52aefcf0ac545f58f5906298b2ce0a0c
 ExecStart=/usr/bin/python3 %h/couchmix-console/supervisor/couchmix_supervisor.py \
-  --carts %h/couchmix/carts --results %h/couchmix/results --runner-arg=--fullscreen --itch-allow-web
+  --carts %h/couchmix/carts --results %h/couchmix/results --runner-arg=--fullscreen
 Restart=on-failure
 RestartSec=1
 # Without this, OnFailure= (the reboot) fires on every crash, not only when

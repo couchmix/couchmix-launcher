@@ -3,7 +3,12 @@
 # packages.txt). From the repo root:
 #
 #   docker build -t m5-sim -f launcher/sim/Dockerfile launcher
-FROM couchmix-sim
+#
+# couchmix-dev builds it with --build-arg BASE=$COUCHMIX_SIM_IMAGE, so the
+# console sim it just built is the one this one starts from.
+
+ARG BASE=couchmix-sim
+FROM ${BASE}
 
 USER root
 COPY packages.txt /tmp/launcher-packages.txt

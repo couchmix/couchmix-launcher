@@ -3,10 +3,12 @@
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -55,6 +57,35 @@ def _make_source_cmx(tmpdir, inner_bytes, *, manifest_extra=None):
     out = os.path.join(tmpdir, "game.cmx")
     pack.pack(tree, out)
     return out, tree, man
+
+
+def _run_at(argv, run):
+    """Where run starts in argv as consecutive words, or -1."""
+    for i in range(len(argv) - len(run) + 1):
+        if argv[i:i + len(run)] == run:
+            return i
+    return -1
+
+
+def _has_run(argv, run):
+    return _run_at(argv, run) >= 0
+
+
+def source_countcart(options="", name="Source Count Cart"):
+    """A source .zip cart (as the Studio packs one) for the Godot test
+    template: a stored entry carries its test mode, which the stub reads
+    from the zip couchmix-godot gives it as --main-pack."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("project.godot", 'config_version=5\n[application]\nrun/main_scene="res://main.tscn"\n')
+        z.writestr("main.tscn", '[gd_scene format=3]\n[node name="Main" type="Node2D"]\n')
+        if options:
+            z.writestr(zipfile.ZipInfo("stub_options.txt", (2026, 1, 1, 0, 0, 0)),
+                       f"couchmix-stub-options:{options}\n", compress_type=zipfile.ZIP_STORED)
+    with tempfile.TemporaryDirectory() as d:
+        out, _, _ = _make_source_cmx(d, buf.getvalue(), manifest_extra={"name": name})
+        with open(out, "rb") as f:
+            return f.read()
 
 
 class GodotSourceCartTests(unittest.TestCase):
@@ -133,8 +164,17 @@ class GodotSourceCartTests(unittest.TestCase):
                           require_shim=False, runtimes_dir=rdir,
                           environ={"COUCHMIX_TOYBOX_DIR": toybox})
             argv = j.argv(10, 11, 12, 13)
-            self.assertIn("/run/couchmix/game/game.zip", argv)
-            self.assertIn(jail.JAIL_TOYBOX, argv)
+            # The Toybox bound read-only, never --bind: a game that could
+            # write it would poison the SDK and assets for every cart.
+            self.assertTrue(_has_run(argv, ["--ro-bind", toybox, jail.JAIL_TOYBOX]), argv)
+            self.assertFalse(_has_run(argv, ["--bind", toybox, jail.JAIL_TOYBOX]), argv)
+            # game.zip is the payload under /app, beside the template, and
+            # /run/couchmix/game is read-only once both are there.
+            link = ["--symlink", "/app/payload/game.zip", "/run/couchmix/game/game.zip"]
+            self.assertTrue(_has_run(argv, link), argv)
+            self.assertNotIn("/run/couchmix/game/game.pck", argv)
+            at = _run_at(argv, link)
+            self.assertEqual(argv[at + 3:at + 5], ["--remount-ro", "/run/couchmix/game"])
             self.assertEqual(j.env()["COUCHMIX_TOYBOX"], jail.JAIL_TOYBOX)
 
     def test_couchmix_godot_binary_passes_main_pack_for_zip(self):
@@ -179,6 +219,112 @@ class GodotSourceCartTests(unittest.TestCase):
                 self.assertTrue(rep["ok"], f"{name} failed: {rep}")
                 self.assertTrue(os.path.isfile(out))
                 self.assertTrue(os.path.isfile(rep["cover_path"]))
+
+
+sys.path.insert(0, os.path.join(CONSOLE, "tests"))
+from fault_server import FaultServer  # noqa: E402
+from test_library_kit import Supervisor, countcart_count, jail_works  # noqa: E402
+
+
+@unittest.skipUnless(jail_works(), "needs the real jail: bwrap with user namespaces, python3-seccomp, the shim, "
+                                   "and cc with SDL2 (the sim, as run-library-tests.sh starts it)")
+class SourceCartInTheRealJail(unittest.TestCase):
+    """A source .zip cart through the whole production path: the library's
+    install, the real bwrap and shim, couchmix-godot's --main-pack argv, the
+    jail's game.zip alias and the read-only Toybox, with the test template
+    standing in for Godot."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = FaultServer().start()
+        cls.srv.put("/source.cmx", source_countcart("--save-every 0"))
+        tpl = os.path.join(CONSOLE, "toybox", "templates", "arcade_2d")
+        if os.path.isdir(tpl):
+            with tempfile.TemporaryDirectory() as d:
+                ws = os.path.join(d, "arcade_2d")
+                shutil.copytree(tpl, ws)
+                shutil.copyfile(os.path.join(CONSOLE, "toybox", "sdk", "couchmix_sdk.gd"),
+                                os.path.join(ws, "couchmix_sdk.gd"))
+                out = os.path.join(d, "arcade_2d.cmx")
+                rep = verify.verify_workspace(ws, out, run_sandbox=False)
+                if rep.get("ok"):
+                    with open(out, "rb") as f:
+                        cls.srv.put("/template.cmx", f.read())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="cmx-source-")
+        self.sup = Supervisor(self.root, runner="bwrap")
+        self.c = self.sup.start()
+
+    def tearDown(self):
+        self.sup.cleanup()
+        if os.environ.get("COUCHMIX_TEST_VERBOSE"):
+            print(self.sup.output())
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def install(self, path):
+        m = self.c.mark()
+        r = self.c.call("add", url=self.srv.url(path))
+        self.assertTrue(r["ok"], r)
+        ev = self.c.wait(lambda e: e.get("event") == "download" and e.get("id") == r["id"]
+                         and e.get("state") in ("installed", "failed", "cancelled", "interrupted"), m, 30)
+        self.assertIsNotNone(ev, self.sup.output())
+        self.assertEqual(ev["state"], "installed", ev)
+        self.assertTrue(self.c.call("sync")["ok"])
+        return r["id"]
+
+    def run_it(self, gid, seconds, inside=None):
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid).get("ok"))
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
+        deadline = time.monotonic() + 5
+        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        p = self.sup.pidfile()
+        self.assertTrue(p and p.get("game"), self.sup.output())
+        if inside:
+            inside(p["game"])
+        time.sleep(seconds)
+        self.c.call("quit")
+        term = self.c.wait_event("terminated", m, 15)
+        self.assertIsNotNone(term, self.sup.output())
+        self.assertEqual(term["reason"], "quit", self.sup.output())
+        self.c.wait_event("state", m, 5, state="idle")
+        return m
+
+    def test_a_source_cart_runs_and_saves(self):
+        gid = self.install("/source.cmx")
+        seen = {}
+
+        def look(pid):
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                seen["argv"] = f.read().rstrip(b"\0").split(b"\0")
+            with open(f"/proc/{pid}/mountinfo") as f:
+                seen["mounts"] = {line.split()[4]: line.split()[5].split(",") for line in f}
+
+        m = self.run_it(gid, 1.5, inside=look)
+        self.assertEqual(seen["argv"], [b"/run/couchmix/game/game", b"--display-driver", b"wayland",
+                                        b"--main-pack", b"/run/couchmix/game/game.zip", b"--fullscreen"])
+        self.assertIn("ro", seen["mounts"].get(jail.JAIL_TOYBOX, []), seen["mounts"])
+        n = countcart_count(self.sup.save_path(gid))
+        self.assertIsNotNone(n, "no save:\n" + self.sup.output())
+        # --save-every 0 came out of the zip: its only save is the one on quit.
+        self.assertGreater(n, 30)
+        self.assertEqual(len(self.c.events("saved", m, game=gid)), 1, self.sup.output())
+        # And a second run starts from it.
+        self.run_it(gid, 0.3)
+        self.assertGreater(countcart_count(self.sup.save_path(gid)), n)
+
+    def test_a_toybox_template_cart_runs(self):
+        if "/template.cmx" not in self.srv.files:
+            self.skipTest("the arcade_2d template didn't pack")
+        gid = self.install("/template.cmx")
+        self.run_it(gid, 1.0)
+        self.assertGreater(countcart_count(self.sup.save_path(gid)) or 0, 0, self.sup.output())
 
 
 if __name__ == "__main__":

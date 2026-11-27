@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Restart for real, over a game with a save (milestone 006, task 5).
 
-On the Pi, with the console up and a game with a save running (savecart:
-its save is a magic number, then a frame counter):
+On the Pi, with the console up and a game with a save running (the stock
+Godot probe, whose user://probe-save.json counts its frames, or the test
+stub's countcart, whose /save/counter is a number in text):
 
   python3 check_restart.py press     notes the save's counter, the time and
                                      the launcher's place, then asks
@@ -20,8 +21,8 @@ however much NTP still has to step it.
 
 import json
 import os
+import glob
 import socket
-import struct
 import subprocess
 import sys
 import time
@@ -30,7 +31,6 @@ HOME = os.path.expanduser("~")
 RT = os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
 RESULTS = os.path.join(HOME, "couchmix", "results")
 PRESS = os.path.join(RESULTS, "m006-pi", "restart-press.json")
-SAVECART_MAGIC = 0x5A5EDA7A
 SERVICES = ["couchmix-supervisor", "couchmix-input", "couchmix-launcher", "couchmix-bt", "couchmix-system"]
 
 
@@ -50,23 +50,36 @@ def call(sock, msg, timeout=10):
 
 def save_path(st):
     # The game's profile is the active one (milestone 017). A game's saves
-    # are a directory (milestone 021), its /save, where savecart keeps
-    # savecart.sav.
+    # are a directory (milestone 021), its /save. A Godot game's user:// is
+    # /save/godot/app_userdata/<project>/, where the probe keeps
+    # probe-save.json; countcart keeps /save/counter.
     saves = os.path.join(HOME, "couchmix", "saves", st.get("profile") or "default")
     if st.get("game"):
-        return os.path.join(saves, st["game"], "savecart.sav")
-    if st.get("cart"):
-        return os.path.join(saves, "dev-" + st["cart"].rsplit(".", 1)[0], "savecart.sav")
-    return None
+        d = os.path.join(saves, st["game"])
+    elif st.get("cart"):
+        d = os.path.join(saves, "dev-" + st["cart"].rsplit(".", 1)[0])
+    else:
+        return None
+    probes = sorted(glob.glob(os.path.join(glob.escape(d), "godot", "app_userdata", "*", "probe-save.json")))
+    if probes:
+        return probes[0]
+    return os.path.join(d, "counter")
 
 
 def counter(path):
     try:
         with open(path, "rb") as f:
-            magic, n = struct.unpack("<II", f.read(8))
-    except (OSError, struct.error):
+            raw = f.read(65536)
+    except (OSError, TypeError):
         return None
-    return n if magic == SAVECART_MAGIC else None
+    try:
+        if path.endswith(".json"):
+            n = json.loads(raw).get("frames")
+        else:
+            n = int(raw.decode().strip())
+    except (ValueError, AttributeError, UnicodeDecodeError):
+        return None
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
 
 
 def text(cmd):

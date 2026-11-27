@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Restart over a paused game, against the real supervisor and runner
-(console/supervisor running the native savecart in its jail): couchmix-system
+(console/supervisor running a count cart in its jail through couchmix-godot,
+on the Godot test template, console/tests/fixtures/godot_stub.c): couchmix-system
 has the supervisor quit the game the way Quit does, the game writes its
 save on the way out, and only then is logind called. Needs bwrap with user
 namespaces, so it runs in the sim image with --privileged; from the repo
@@ -10,29 +11,20 @@ root:
     'CONSOLE=/repo/console . /repo/console/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
 """
 
-import json
 import os
 import shutil
-import struct
 import subprocess
 import sys
 import time
 import unittest
-import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "console", "tests"))
 
-from test_library_kit import FIXTURES, Supervisor  # noqa: E402
-
-
-def fixture_path(name):
-    return os.path.join(FIXTURES, name)
+from test_library_kit import Supervisor, countcart, put_cart  # noqa: E402
 from test_service import Base  # noqa: E402
-
-SAVECART_MAGIC = 0x5A5EDA7A  # savecart's save: this, then a frame counter
 
 
 def jail_works():
@@ -42,17 +34,14 @@ def jail_works():
                           capture_output=True).returncode == 0
 
 
-def savecart_saving_on_quit(path):
-    """The savecart fixture at path, run to save only as it quits."""
-    with zipfile.ZipFile(path + ".src", "w") as out, zipfile.ZipFile(fixture_path("savecart.cmx")) as z:
-        for info in z.infolist():
-            data = z.read(info)
-            if info.filename == "manifest.json":
-                m = json.loads(data)
-                m["exec"] = m["exec"][:1] + ["--save-every", "0"]
-                data = json.dumps(m).encode()
-            out.writestr(info, data)
-    os.replace(path + ".src", path)
+def saved_count(data):
+    """The frame counter in the count cart's save (text, a whole number and
+    a newline), or None for anything else."""
+    try:
+        text = data.decode("ascii")
+    except (AttributeError, UnicodeDecodeError):
+        return None
+    return int(text) if text.endswith("\n") and text.strip().isdigit() else None
 
 
 @unittest.skipUnless(jail_works() and os.environ.get("WAYLAND_DISPLAY"),
@@ -83,7 +72,8 @@ class RestartOverAGame(Base):
         # console (SDL's offscreen driver with Mesa's llvmpipe never
         # finishes exiting, in the jail or out of it).
         real = self.real = Supervisor(os.path.join(self.tmp, "real"), extra=("--video-driver", "wayland"))
-        savecart_saving_on_quit(os.path.join(real.dirs["carts"], "savecart.cmx"))
+        # The Godot test template's count cart, saving only as it quits.
+        put_cart(real.dirs["carts"], "savecart.cmx", countcart("--save-every", "0", name="Save Cart"))
         self.save_at_logind = "not asked"
         sup = real.start()
         self.addCleanup(real.cleanup)
@@ -91,7 +81,7 @@ class RestartOverAGame(Base):
         if profile:
             pid = sup.call("add_profile", name=profile)["id"]
             self.assertTrue(sup.call("set_profile", id=pid)["ok"])
-        self.save = os.path.join(real.dirs["saves"], pid, "dev-savecart", "savecart.sav")
+        self.save = os.path.join(real.dirs["saves"], pid, "dev-savecart", "counter")
         os.symlink(real.sock, os.path.join(self.tmp, "sup.sock"))  # where the service looks
 
         n = sup.mark()
@@ -114,8 +104,8 @@ class RestartOverAGame(Base):
             time.sleep(0.05)
 
         self.assertIsInstance(self.save_at_logind, bytes, "saved before logind was asked")
-        magic, frames = struct.unpack("<II", self.save_at_logind)
-        self.assertEqual(magic, SAVECART_MAGIC)
+        frames = saved_count(self.save_at_logind)
+        self.assertIsNotNone(frames, f"a whole save: {self.save_at_logind!r}")
         self.assertGreater(frames, 10)
         ended = [e for e in real.events() if e.get("kind") == "terminated"]
         self.assertEqual([e["reason"] for e in ended], ["quit"])

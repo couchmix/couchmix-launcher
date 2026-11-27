@@ -251,7 +251,8 @@ docker run --rm -v "$PWD/system":/system:ro m6-pw sh /system/sim/pipewire/check.
 ```
 
 Restart over a paused game against the real supervisor and runner (the
-save is on disk before logind is asked) needs bwrap and the native savecart, so it runs in
+save is on disk before logind is asked) needs bwrap and the Godot stub's
+countcart, a Godot cart whose `/save/counter` counts its frames, so it runs in
 the sim image (skipped elsewhere):
 
 ```sh
@@ -331,7 +332,7 @@ The checks in `pi/`, on the Pi, with the Pi's claim held (`console/pi/claim.sh`;
 python3 ~/couchmix-system/pi/check_sound.py           # the probe's tone at 80, 40 and muted
 python3 ~/couchmix-system/pi/check_sound.py --source tone   # the same sine from pw-play
 python3 ~/couchmix-system/pi/check_tick.py            # one tick per volume step, none stacked when held
-python3 ~/couchmix-system/pi/check_restart.py press   # with savecart running; it restarts
+python3 ~/couchmix-system/pi/check_restart.py press   # with a game that saves running (the Godot probe or countcart); it restarts
 python3 ~/couchmix-system/pi/check_restart.py after   # once it's back
 ```
 

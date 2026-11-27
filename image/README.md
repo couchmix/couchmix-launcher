@@ -50,7 +50,7 @@ code in the image with `git ls-tree` at its revision.
 
 `customize.sh` runs `console/pi/setup.sh`'s own steps (`console/pi/steps`,
 with `CM_MODE=image`), in setup.sh's order, without the development
-console's (`steps/dev.sh`: test carts, the bench's extras, service
+console's (`steps/dev.sh`: the bench's extras and service
 restarts). Around them, only what's the image's:
 - the console's user, `couchmix` (UID 1000 — Raspberry Pi OS's placeholder `pi`
   renamed by `userconf` on `pi5`, or created directly on `rock5c` with Armbian's

@@ -21,7 +21,7 @@ Checked, in order:
     systemd-journal and reading the journal;
   - setup.sh run on it over ssh, as deploy.sh does (with the image's own
     cmdline.txt and config.txt standing in for the boot partition): it
-    works, installs the test carts, and doesn't mark the console, so
+    works and doesn't mark the console, so
     developer mode can still be turned off;
   - off, from couchmix-system: no SSH, no keys, no sudo rule, no extras,
     and still none after another boot.
@@ -275,9 +275,6 @@ def run(con):
           .returncode != 0, tail)
     d = con.devmode()
     check("setup.sh: developer mode still on, and not locked on", d["on"] and d["locked"] is None, json.dumps(d))
-    check("setup.sh: the bench's test carts installed", con.x(
-        f"test -f {HOME}/couchmix/carts/probe.cmx && test -f {HOME}/couchmix/carts/hang.cmx").returncode == 0,
-        con.out(f"ls {HOME}/couchmix/carts"))
     check("setup.sh: the bench's extras still developer mode's", d["extras"] == "installed", json.dumps(d))
 
     print("== off, from couchmix-system", flush=True)

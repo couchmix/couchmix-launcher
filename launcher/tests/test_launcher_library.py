@@ -27,6 +27,19 @@ from test_library_kit import (DEFAULT_MANIFEST, Supervisor, cart, countcart, cou
                               fake_runner, jail_works, set_fake_mode)  # noqa: E402
 
 
+def seccomp_works():
+    """Whether this interpreter has python3-seccomp. The kit's Supervisor
+    runs the supervisor with sys.executable, and even a fake runner's
+    launch goes through the jail's seccomp filter: without it every launch
+    is refused as a sandbox error (a venv made without
+    --system-site-packages has no seccomp)."""
+    try:
+        from runner import jail
+    except ImportError:
+        return False
+    return jail.seccomp is not None
+
+
 def compositor():
     """The Wayland compositor's socket (start-labwc.sh's labwc), or None."""
     d = os.environ.get("WAYLAND_DISPLAY")
@@ -198,6 +211,7 @@ class Errors(Base, unittest.TestCase):
         self.la.close_game()
         self.draw()
 
+    @unittest.skipUnless(seccomp_works(), "launching needs python3-seccomp in this interpreter")
     def test_a_game_that_keeps_failing_can_be_played_anyway(self):
         la = self.la
         gid = self.add_by_pasting("/game.cmx")
