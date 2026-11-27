@@ -100,3 +100,23 @@ step_runner() {
   )
   echo "$pin" > "$CM/lib/godot4-template.stamp"
 }
+
+# The studio's pinned tools (console/studio/tools_pin.json): T3 Code and the
+# Claude Code / Codex CLIs it runs, under /usr/lib/couchmix/studio and linked
+# into /usr/local/bin, where the supervisor's PATH finds them. Read-only to the
+# console user: the studio's jail binds them as they are, and they don't
+# update themselves.
+step_studio_tools() {
+  say "studio: T3 Code and the agent CLIs"
+  local src="$CONSOLE/studio" pin
+  pin=$(sha256sum "$src/tools_pin.json" "$src/fetch_tools.py" | sha256sum | cut -d' ' -f1)
+  if [ "$(cat "$CM/lib/studio-tools.stamp" 2>/dev/null)" = "$pin" ] && [ -x /usr/local/bin/t3 ]; then
+    echo "up to date"
+    return
+  fi
+  local run=()
+  if live; then run=(sudo); fi
+  "${run[@]}" python3 "$src/fetch_tools.py" --root /usr/lib/couchmix/studio --bin-dir /usr/local/bin
+  mkdir -p "$CM/lib"
+  echo "$pin" > "$CM/lib/studio-tools.stamp"
+}

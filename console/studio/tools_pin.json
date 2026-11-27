@@ -1,0 +1,36 @@
+{
+  "_comment": "The studio's pinned tools: T3 Code (the agent server) and the agent CLIs it drives. Installed by console/studio/fetch_tools.py (pi/steps/runner.sh step_studio_tools) under /usr/lib/couchmix/studio and linked into /usr/local/bin. Bump a version together with its sha256s; t3_bridge.py was checked against this T3.",
+  "t3": {
+    "version": "0.1.11",
+    "kind": "tar",
+    "strip": 1,
+    "binary": "t3",
+    "url": "https://github.com/pingdotgg/t3code/releases/download/v{version}/t3-{version}-linux-{t3arch}.tar.gz",
+    "sha256": {
+      "aarch64": "7d90a5af032fe0988a616403e0f51a6cb68eff7ed7a84bc40999cc3997dffd71",
+      "x86_64": "2b691c07f5bcb5adea4a863d5324aae7db21bd6d82280cec7787836dcaa013e1"
+    }
+  },
+  "claude": {
+    "version": "2.1.332",
+    "kind": "file",
+    "binary": "claude",
+    "url": "https://downloads.claude.ai/claude-code-releases/{version}/linux-{t3arch}/claude",
+    "sha256": {
+      "aarch64": "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0",
+      "x86_64": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026"
+    }
+  },
+  "codex": {
+    "version": "0.172.0",
+    "kind": "tar",
+    "strip": 0,
+    "member": "codex-{arch}-unknown-linux-musl",
+    "binary": "codex",
+    "url": "https://github.com/openai/codex/releases/download/rust-v{version}/codex-{arch}-unknown-linux-musl.tar.gz",
+    "sha256": {
+      "aarch64": "0b99526c185a4425fe96a2214fb7b6a6a7f7c1471883b7afbebe97e15e83e79e",
+      "x86_64": "a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392"
+    }
+  }
+}

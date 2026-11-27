@@ -21,6 +21,7 @@ step_memory_cgroup
 step_console_mode
 step_boot_time
 step_runner
+step_studio_tools
 step_labwc_session
 step_user_units
 step_input_group

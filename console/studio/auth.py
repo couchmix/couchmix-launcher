@@ -598,6 +598,8 @@ class StudioAuth:
                 "LANG": os.environ.get("LANG", "C.UTF-8"),
                 "TERM": "dumb",
                 "NO_COLOR": "1",
+                # The CLIs are pinned (tools_pin.json) and installed read-only.
+                "DISABLE_AUTOUPDATER": "1",
             }
             if pid in PROVIDERS and self._data["keys"].get(pid):
                 env[PROVIDERS[pid]["env_key"]] = self._data["keys"][pid]

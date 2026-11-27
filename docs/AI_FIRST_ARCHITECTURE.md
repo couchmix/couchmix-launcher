@@ -183,7 +183,8 @@ A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WA
   - The network is shared, with no egress allowlist.
   - The agent can read the active provider's key from its environment. Publish and pack refuse carts that contain API-key-shaped strings.
   - The T3 state dir exposes other projects' thread history.
-  - T3, Node and the agent CLIs aren't packaged or pinned in the image.
+  - Builds run as the console user, not a separate `couchmix-studio` uid.
+- **Studio tools:** T3 Code 0.1.11, Claude Code 2.1.332 and Codex 0.172.0 are pinned with sha256s in [tools_pin.json](../console/studio/tools_pin.json). `step_studio_tools` installs them read-only under `/usr/lib/couchmix/studio`, linked from `/usr/local/bin`; T3's own release is self-contained, so Node isn't needed. OpenRouter builds need T3's disabled-by-default opencode provider plus the opencode CLI, and neither is set up yet.
   - `couchmix-launch` isn't implemented.
 - **Agent-control files:** `validate.py` rejects source carts that contain `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/` and similar files, so a shared game can't instruct or hook a remixing agent.
 - **Self-test (3.1):** Every build runs `couchmix-verify` (static checks, a headless boot in the real game jail, and a GDScript parse when a Godot binary is present). The boot fails on script errors, early exit, or headless FPS below 15. Scripted pad input is used only where uinput is writable. There's no screenshot capture yet: the cover is a generated PNG.
