@@ -856,33 +856,6 @@ class Trees(unittest.TestCase):
         self.lib.record_info(gid, 1 << 20)
         self.assertEqual(rec["save_size"], 1 << 20)
 
-    def test_a_wasm_cart_from_before(self):
-        # Installed, or refused, by a console that played wasm carts: the
-        # .wasc goes, and Download judges what the URL serves today.
-        gids = []
-        for name, state, u in (("w1", "installed", None),
-                               ("w2", "unplayable", {"reason": "abi_unsupported", "detail": "built for wasmcart ABI 3",
-                                                     "source": "validation"}),
-                               ("w3", "unplayable", {"reason": "abi_too_new", "detail": "x", "source": "runner"})):
-            url = urls.normalize(f"http://127.0.0.1:9/{name}.wasc")
-            gid = urls.game_id(url)
-            os.makedirs(self.lib.dir(gid))
-            with open(os.path.join(self.lib.dir(gid), "cart.wasc"), "wb") as f:
-                f.write(b"PK\x03\x04 a wasm cart")
-            open(os.path.join(self.lib.dir(gid), "cart.wasc.tmp-12"), "w").close()
-            rec = {**self.lib.new_record(url, url, gid), "state": state, "unplayable": u, "abi": 4,
-                   "gl": True, "stubbed_gl": [], "cart_id": [1, 2, 3, 4], "size": 21}
-            with open(self.lib.record_path(gid), "w") as f:
-                json.dump(rec, f)
-            gids.append(gid)
-        notes = self.lib.reconcile()
-        self.assertTrue(self.lib.writer.flush(10))
-        for gid in gids:
-            self.assertIn(("wasm_cart_removed", gid), notes)
-            self.assertEqual(self.lib.games[gid]["state"], "not_installed", gid)
-            self.assertEqual(os.listdir(self.lib.dir(gid)), ["game.json"])
-        self.assertIn(("refusal_lifted", f"{gids[1]}: abi_unsupported"), notes)
-
     def test_storage_counts_the_trees_without_walking_them(self):
         gid, rec = self.put("k", cart(files=[("payload/a.bin", b"x" * 10_000)]))
         r = self.lib.cmd_storage({})
@@ -894,13 +867,6 @@ class Trees(unittest.TestCase):
         r = self.lib.cmd_storage({})
         self.assertEqual(r["total"], (st.f_blocks - st.f_bfree + st.f_bavail) * st.f_frsize)
         self.assertLessEqual(r["free"], r["total"])
-
-
-    def test_a_record_has_no_wasm_fields(self):
-        rec = self.lib.new_record("http://x/a.cmx", "http://x/a.cmx", "a")
-        for k in ("abi", "runner_abi", "gl", "stubbed_gl", "cart_id"):
-            self.assertNotIn(k, rec)
-        self.assertIsNone(rec["runtime"])
 
 
 def write_cart(d, data):

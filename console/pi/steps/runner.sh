@@ -22,14 +22,4 @@ step_runner() {
     echo "$stamp" > "$CM/lib/couchmix-shim.stamp"
     echo "shim built: $CM/lib/couchmix-shim.so"
   fi
-  # Every game is a native cart now, its own program: the console has no
-  # built-in runtimes. An upgrade takes away those an older setup
-  # installed (the Godot adapter and template, and earlier ones).
-  if [ -e /usr/lib/couchmix/runtimes ]; then
-    say "runner: the old built-in runtimes go"
-    local run=()
-    if live; then run=(sudo); fi
-    "${run[@]}" rm -rf /usr/lib/couchmix/runtimes
-  fi
-  rm -f "$CM/lib/couchmix-runtimes.stamp" "$CM/lib/godot4-template.stamp"
 }

@@ -809,8 +809,8 @@ class Library:
             with open(self.profiles_path, "rb") as f:
                 data = json.loads(f.read())
             self.profiles, self.active = parse_profiles(data)
-            needs_migration = any("color" in p or not valid_avatar(p.get("avatar")) for p in data["profiles"])
-            if data.get("active") != self.active or needs_migration:
+            needs_avatars = any(not valid_avatar(p.get("avatar")) for p in data["profiles"])
+            if data.get("active") != self.active or needs_avatars:
                 assign_avatars(self.profiles)
                 self.write_profiles()
             return
@@ -879,24 +879,6 @@ class Library:
         self.sup.broadcast({"event": "profiles", "profiles": self.profile_list(), "active": self.active})
         if library:
             self.changed(None)
-
-    def migrate(self, rec):
-        """A record from before profiles (milestone 016) keeps its history
-        at the top: it moves, values unchanged, to the --profile one, whose
-        saves it was played with. Its saves stay where they are. True if
-        the record changed."""
-        if "played" in rec:
-            return False
-        moved = {k: rec.pop(k) for k in PLAYED if k in rec}
-        for k in ("save_cleared_at", "save_set_aside_at"):
-            v = rec.pop(k, None)
-            if v:
-                moved[k] = v
-        rec["played"] = {}
-        if any(moved.values()):
-            rec["played"][self.sup.args.profile] = {"last_played": None, "playtime_s": 0, "play_count": 0,
-                                                    **moved}
-        return True
 
     def check_name(self, name, skip=None):
         """-> (the name to keep, None) or (None, the error reply)."""
@@ -1818,12 +1800,9 @@ class Library:
         stale temp files and half-done installs go, an install the record
         doesn't know is adopted from its installed.json, a record whose
         tree is missing is no longer installed, a shader cache whose game
-        has no tree (or dev cart is gone) goes, and a wasm cart from before
-        milestone 021 is deleted. Carts installed or refused for their
-        format or runtime are judged by today's rule, and a cart refused by
-        a rule since dropped or a cap since raised can be downloaded again
-        (validate.refusal_lifted). Records from before profiles are moved
-        over (migrate), and a deleted profile's saves go."""
+        has no tree (or dev cart is gone) goes, carts installed or refused
+        for their format or runtime are judged by today's rule, and a
+        deleted profile's saves go."""
         for d in (self.root, self.downloads, self.saves_root, self.caches_root):
             os.makedirs(d, exist_ok=True)
         notes = []
@@ -1836,20 +1815,13 @@ class Library:
             if not os.path.isdir(path):
                 continue
             for f in os.listdir(path):
-                if f.startswith(("game.json.tmp", "installed.json.tmp", "cart.wasc.tmp")):
+                if f.startswith(("game.json.tmp", "installed.json.tmp")):
                     unlink(os.path.join(path, f))
                     notes.append(("temp_removed", f"{name}/{f}"))
                 elif f == "root.part" or f.startswith("root.part-"):
                     shutil.rmtree(os.path.join(path, f), ignore_errors=True)
                     self.writer.dirty(path)
                     notes.append(("half_install_removed", f"{name}/{f}"))
-                elif f == "cart.wasc":
-                    # A wasm cart, which this console no longer plays: its
-                    # record becomes not installed (reconcile_one), and
-                    # Download judges what its URL serves today.
-                    unlink(os.path.join(path, f))
-                    self.writer.dirty(path)
-                    notes.append(("wasm_cart_removed", name))
             try:
                 with open(os.path.join(path, "game.json")) as f:
                     rec = json.load(f)
@@ -1870,16 +1842,13 @@ class Library:
                 else:
                     notes.append(("orphan", f"{name}: {e}"))
                 continue
-            migrated = self.migrate(rec)
-            if migrated:
-                notes.append(("history_moved", name))
             # A field added since the record was written gets its default,
             # so nothing later trips over a key an older record lacks.
             rec = {**self.new_record(rec.get("url") or url, url, name), **rec}
             self.games[name] = rec
             before = json.dumps(rec, sort_keys=True)
             self.reconcile_one(rec, notes)
-            if migrated or json.dumps(rec, sort_keys=True) != before:
+            if json.dumps(rec, sort_keys=True) != before:
                 self.write(rec)
         for f in sorted(os.listdir(self.downloads)):
             gid = f.split(".", 1)[0]
@@ -2063,14 +2032,6 @@ class Library:
                 if isinstance(rec.get("error"), dict):
                     rec["error"] = {**rec["error"], "reason": refusal[0], "detail": refusal[1]}
             return
-        if (rec["state"] == "unplayable" and u.get("source") == "validation"
-                and validate.refusal_lifted(u.get("reason"), u.get("detail"), self.sup.caps)):
-            # Refused by a rule that's gone (a wasm cart's) or a cap that's
-            # higher now, and not by today's: Download judges it again, in
-            # full.
-            rec.update(state="not_installed", error=None, unplayable=None, partial=None)
-            notes.append(("refusal_lifted", f"{gid}: {u.get('reason')}"))
-            return
         if rec["state"] == "installed" or (rec["state"] == "unplayable" and u.get("source") == "runner"):
             rec.update(state="not_installed", installed_at=None, unplayable=None)
             notes.append(("cart_missing", gid))
@@ -2083,5 +2044,5 @@ RUNTIME_REASONS = validate.RUNTIME_REASONS
 # manifest's and the program's rules (the supervisor checks a tree again at
 # launch), and a library the program needs that the console doesn't have.
 UNPLAYABLE_REASONS = RUNTIME_REASONS + ("bad_exec", "bad_env", "bad_tree", "bad_elf", "static_binary",
-                                        "no_present", "missing_library")
+                                        "missing_library")
 CART_CHANGED = "the installed cartridge changed on disk; download it again"

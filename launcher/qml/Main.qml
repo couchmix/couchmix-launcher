@@ -6,8 +6,7 @@
 // frozen is true while a game is in front: every animation stops, and
 // Behaviors jump straight to their end.
 //
-// The design is milestone 014's (docs/design/): graphite and signal orange,
-// light or dark (Theme.qml), Figtree, flat.
+// Graphite and signal orange, light or dark (Theme.qml), Figtree, glass.
 import QtQuick
 
 Item {
@@ -43,15 +42,7 @@ Item {
 
     readonly property int fade: Theme.fade  // Fader.qml's
     readonly property color ground: Theme.ground  // what test_settings_ui reads
-    function coverTexture(filename) {
-        return filename ? "../assets/covers/" + (Theme.light ? "light/" : "dark/") + filename : ""
-    }
-
-    readonly property string gameArt: look === "launching" ? ((backend.launch.cover || {}).backdrop || "")
-                                      : screen === "game" ? ((backend.page.cover || {}).backdrop || "")
-                                      : ""
-    readonly property url glassTexture: Qt.resolvedUrl(gameArt ? "../assets/covers/glass/" + gameArt
-                                                               : "../assets/room/glass/" + Theme.roomScene + ".jpg")
+    readonly property url glassTexture: Qt.resolvedUrl("../assets/room/glass/" + Theme.roomScene + ".jpg")
 
     // Keep the night room’s moon above the avatar.
     readonly property real roomZoom: Theme.roomScene === "late-night" ? 1.075 : 1
@@ -72,19 +63,10 @@ Item {
             anchors.bottom: parent.bottom
             width: parent.width * root.roomZoom
             height: parent.height * root.roomZoom
-            visible: !root.gameArt
-            source: visible ? "../assets/room/menu/" + Theme.roomScene + ".jpg" : ""
+            source: "../assets/room/menu/" + Theme.roomScene + ".jpg"
             fillMode: Image.PreserveAspectCrop
             // Give every pane the same surrounding exposure as the main tabs.
             opacity: Theme.light ? 0.46 : 0.36
-        }
-
-        Image {
-            objectName: "gameBackdrop"
-            anchors.fill: parent
-            visible: root.gameArt !== "" && (root.look === "launching" || root.screen === "game")
-            source: visible ? root.coverTexture(root.gameArt) : ""
-            fillMode: Image.PreserveAspectCrop
         }
     }
 

@@ -522,21 +522,12 @@ class Command(unittest.TestCase):
         self.assertNotIn("/var/cache/mesa", no_cache)
         self.assertNotIn("/var/cache/xdg", no_cache)
 
-    def test_prepare_cache_dir_migrates_legacy_mesa_cache(self):
+    def test_prepare_cache_dir_creates_mesa_and_xdg(self):
         with tempfile.TemporaryDirectory() as d:
-            legacy_db = os.path.join(d, "mesa_shader_cache_db", "part0")
-            os.makedirs(legacy_db)
-            with open(os.path.join(legacy_db, "mesa.db"), "wb") as f:
-                f.write(b"mesa")
-            link = os.path.join(d, "stray-link")
-            os.symlink("/etc/hosts", link)
             mesa_dir, xdg_dir = jail.prepare_cache_dir(d)
             self.assertEqual((mesa_dir, xdg_dir), (os.path.join(d, "mesa"), os.path.join(d, "xdg")))
             self.assertTrue(os.path.isdir(mesa_dir))
             self.assertTrue(os.path.isdir(xdg_dir))
-            self.assertTrue(os.path.isfile(os.path.join(mesa_dir, "mesa_shader_cache_db", "part0", "mesa.db")))
-            self.assertFalse(os.path.exists(os.path.join(d, "mesa_shader_cache_db")))
-            self.assertTrue(os.path.islink(link))
             # A second call is idempotent and leaves existing xdg/ untouched.
             with open(os.path.join(xdg_dir, "app.cache"), "wb") as f:
                 f.write(b"xdg")

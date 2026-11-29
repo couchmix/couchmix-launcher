@@ -1,7 +1,5 @@
-// The pairing screen, as the milestone 014 mockup ("Connect a
-// controller", docs/design/G-Pairing.dc.html), with milestone 012's
-// behaviour: while it's up couchmix-bt pairs every pad put in pairing
-// mode, and each shows here with its player number, along with the pads
+// The pairing screen ("Connect a controller"): while it's up couchmix-bt
+// pairs every pad put in pairing mode, and each shows here with its player number, along with the pads
 // already connected (ticked). The last line says it's looking, its
 // spinner turning while a session runs, or what's wrong. It stays until
 // B, or Done (its one button, so it always has the focus).

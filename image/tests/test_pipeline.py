@@ -191,20 +191,10 @@ class Steps(unittest.TestCase):
         for name in ("launcher/systemd/couchmix-launcher.service", "console/pi/systemd/couchmix-supervisor.service"):
             self.assertIn("OnFailure=couchmix-reboot@%n.service", read(*name.split("/")), name)
 
-    def test_no_wasmcart_runner(self):
-        """Milestone 021: the runner is the repo's own (console/runner); no
-        wasmcart pin, no libnode, no wasmcart build in the image."""
-        for path in (("console", "pi", "setup.sh"), ("image", "customize.sh")):
-            text = read(*path)
-            for word in ("WASMCART", "LIBNODE", "wasmcart-native", "libnode"):
-                self.assertNotIn(word, text, "/".join(path))
-
     def test_the_shim_is_built_and_there_are_no_builtin_runtimes(self):
         runner = read("console", "pi", "steps", "runner.sh")
         self.assertIn("make -s -C", runner)
         self.assertIn("couchmix-shim.stamp", runner)
-        # Every cart is native: an upgrade takes away the old runtimes.
-        self.assertIn("rm -rf /usr/lib/couchmix/runtimes", runner)
         self.assertNotIn("fetch.py", runner)
         custom = read("image", "customize.sh")
         self.assertIn("RUNTIME=couchmix-1\n", custom)

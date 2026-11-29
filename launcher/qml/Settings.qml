@@ -1,4 +1,4 @@
-// Settings, as the milestone 014 mockup (docs/design/G-Settings.dc.html):
+// Settings: sections at the left, the focused section's rows at the right.
 // the sections at the left, 480 px wide, 84 px rows; the focused one's
 // settings at the right, from 720 px, in groups under a muted label (TV
 // mode, Room background), each group's rows 2 px apart on the ground with its

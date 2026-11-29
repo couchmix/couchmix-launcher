@@ -27,7 +27,7 @@ esac
 shift
 cd "$(dirname "$0")"
 ../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
-rsync -az --delete --exclude results/ --exclude '__pycache__/' -- ./ "$HOST:couchmix-launcher/"
+rsync -az --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ./ "$HOST:couchmix-launcher/"
 # The copy on the Pi has no .git: Settings > About reads this.
 git describe --always --dirty --abbrev=12 | ssh -- "$HOST" 'cat > couchmix-launcher/REVISION'
 cmd="bash couchmix-launcher/install-pi.sh"

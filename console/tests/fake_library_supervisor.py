@@ -109,7 +109,7 @@ def pretty(url):
     return " ".join(w.capitalize() for w in re.split(r"[-_.]+", stem) if w) or "Untitled"
 
 
-# The games the milestone 014 mockups draw (docs/design/), recently played
+# The design-seed test library, recently played first.
 # first, with the mockups' ids (the name, lowercased and dashed), so their
 # covers come out the same: for comparing the launcher with them.
 DESIGN = [
@@ -134,7 +134,7 @@ def design_seed(now):
     for i, (name, players, tags) in enumerate(DESIGN):
         gid = re.sub(r"\s+", "-", name.lower())
         url = f"https://design.example/{gid}.cmx"
-        g = dict(id=gid, bundled_art=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
+        g = dict(id=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
                  players=players, tags=tags, state="installed", has_cart=True,
                  added=now - 30 * 86400, last_played=now - 60 * (i + 1))
         g["manifest"] = manifest_of(name, "1.0", players)
@@ -196,7 +196,6 @@ def seed(kind):
     out = {}
     for g in games:
         g["id"] = game_id(g["url"])
-        g["bundled_art"] = urllib.parse.urlsplit(g["url"]).path.rsplit("/", 1)[-1][:-4].replace("_", "-")
         g["normalized_url"] = normalize(g["url"])
         if "version" in g:
             g["manifest"] = manifest_of(g.get("name"), g["version"], g["players"])
@@ -259,7 +258,7 @@ class Fake:
         return g.setdefault("_by", {}).setdefault(self.active, {})
 
     def summary(self, g):
-        keep = ("id", "bundled_art", "url", "name", "state", "size", "added", "players", "tags", "error", "unplayable",
+        keep = ("id", "url", "name", "state", "size", "added", "players", "tags", "error", "unplayable",
                 "partial")
         out = {k: g[k] for k in keep if k in g}
         p = self.mine(g)

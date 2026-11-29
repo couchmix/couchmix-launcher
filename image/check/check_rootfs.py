@@ -632,12 +632,14 @@ def check_packages(img, repo, records, devpi_packages, board):
 
 
 def check_git_files(img, git_files):
-    """Couchmix's code in the image is git's files at its revision, no
-    more and no fewer (each tree's REVISION aside, and __pycache__ gone)."""
+    """Couchmix's code in the image is git's files at its revision, minus
+    dev/test/sim trees (each tree's REVISION aside, and __pycache__ gone)."""
     if not git_files:
         return
     want = set(open(git_files).read().split("\n")) - {""}
     trees = {"console": "couchmix-console", "launcher": "couchmix-launcher", "system": "couchmix-system"}
+    excluded = ("console/tests/", "console/sim/", "console/runner/tests/",
+                "launcher/tests/", "launcher/sim/", "system/tests/", "system/sim/")
     have = set()
     for src, dest in trees.items():
         top = img.p(f"{HOME}/{dest}")
@@ -646,7 +648,7 @@ def check_git_files(img, git_files):
                 rel = os.path.relpath(os.path.join(d, f), top)
                 if rel != "REVISION":
                     have.add(f"{src}/{rel}")
-    want = {w for w in want if w.split("/", 1)[0] in trees}
+    want = {w for w in want if w.split("/", 1)[0] in trees and not w.startswith(excluded)}
     extra, missing = sorted(have - want), sorted(want - have)
     check("Couchmix's code is git's files at its revision", not extra and not missing,
           f"{len(have)} files" if not extra and not missing else

@@ -22,12 +22,11 @@ cd "$(dirname "$0")/.."
 pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
 rsync -az --delete \
   --exclude results/ --exclude '__pycache__/' \
-  --exclude 'runner/couchmix-shim.so' --exclude 'runner/tests/*-stub.so' \
-  --exclude 'runner/tests/shim*_test' --exclude 'runner/tests/local/' \
-  --exclude 'runner/tests/walls/' --exclude 'runner/tests/toplevel/' --exclude 'runner/tests/density/' \
+  --exclude tests/ --exclude sim/ \
+  --exclude 'runner/tests/' --exclude 'runner/couchmix-shim.so' \
   -- ./ "$HOST:couchmix-console/"
-rsync -az --delete --exclude results/ --exclude '__pycache__/' -- ../launcher/ "$HOST:couchmix-launcher/"
-rsync -az --delete --exclude '__pycache__/' -- ../system/ "$HOST:couchmix-system/"
+rsync -az --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ../launcher/ "$HOST:couchmix-launcher/"
+rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ../system/ "$HOST:couchmix-system/"
 # The copies on the Pi have no .git: Settings > About reads these.
 rev=$(git describe --always --dirty --abbrev=12)
 rev_q="'"$(printf %s "$rev" | sed "s/'/'\\\\''/g")"'"

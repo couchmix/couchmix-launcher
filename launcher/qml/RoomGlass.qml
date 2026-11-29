@@ -65,10 +65,9 @@ Canvas {
         if (texture.toString() && isImageLoaded(texture)) {
             // Only the sampled artwork is soft. Clip once at the native
             // panel boundary so the cut edge has no blurred or refracted rim.
-            const cover = root.gameArt !== ""
-            const zoom = cover ? 1 : root.roomZoom
+            const zoom = root.roomZoom
             const w = root.width * zoom, h = root.height * zoom
-            const aspect = cover ? 1 : 16 / 9
+            const aspect = 16 / 9
             const imageWidth = Math.max(w, h * aspect)
             const imageHeight = imageWidth / aspect
             const origin = mapToItem(root, 0, 0)

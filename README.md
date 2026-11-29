@@ -16,7 +16,7 @@ launcher even when a game stops responding.
 | [console/](console/README.md) | The supervisor, sandboxed runner, library, input and Bluetooth services, console setup (`pi/`), and test infrastructure. |
 | [image/](image/README.md) | The Raspberry Pi 5 and Radxa ROCK 5C SD card image builds (`--board pi5\|rock5c`) and checks. |
 | [dev/](dev/README.md) | The Mac development client, console simulator, and cartridge packer. |
-| [docs/](docs/) | [Making games for Couchmix](docs/DEVELOPING.md), and TV design references. |
+| [docs/](docs/) | [Making games for Couchmix](docs/DEVELOPING.md). |
 
 ## Getting started
 
@@ -25,6 +25,5 @@ launcher even when a game stops responding.
 - [Set up a development Pi 5](console/README.md#on-a-pi-5) or [Radxa ROCK 5C](console/README.md#on-a-radxa-rock-5c).
 - [Make a game for it](docs/DEVELOPING.md): the cart format, what a game can
   count on, and the developer loop.
-- Read the [design references](docs/design/README.md).
 - [Claim the shared Pi](CLAUDE.md#claim-the-pi-before-you-use-it) before deploying
   or running checks on it.

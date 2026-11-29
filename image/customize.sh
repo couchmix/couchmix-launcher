@@ -84,12 +84,11 @@ say "Couchmix's code, as console/pi/deploy.sh lays it out"
 # without root. The excludes
 # are deploy.sh's (image/tests checks they stay the same).
 rsync -a --exclude results/ --exclude '__pycache__/' \
-  --exclude 'runner/couchmix-shim.so' --exclude 'runner/tests/*-stub.so' \
-  --exclude 'runner/tests/shim*_test' --exclude 'runner/tests/local/' \
-  --exclude 'runner/tests/walls/' --exclude 'runner/tests/toplevel/' --exclude 'runner/tests/density/' \
+  --exclude tests/ --exclude sim/ \
+  --exclude 'runner/tests/' --exclude 'runner/couchmix-shim.so' \
   "$CM_REPO/console/" "$CM_HOME/couchmix-console/"
-rsync -a --exclude results/ --exclude '__pycache__/' "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
-rsync -a --exclude '__pycache__/' "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
+rsync -a --exclude results/ --exclude '__pycache__/' --exclude tests/ --exclude sim/ "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
+rsync -a --exclude '__pycache__/' --exclude tests/ --exclude sim/ "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
 for d in couchmix-console couchmix-launcher couchmix-system; do
   echo "$CM_REVISION" > "$CM_HOME/$d/REVISION"
 done

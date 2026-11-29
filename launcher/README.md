@@ -13,18 +13,17 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/render.py` | Draws nothing while a game is in front (the gate), and the `painted`, `first_frame` and `frames` records used in simulator checks. |
 | `couchmix_launcher/app.py`, `sockets.py`, `power.py`, `log.py` | The native Wayland fullscreen window (`couchmix-launcher`), reconnecting JSON-line Unix sockets, physical power-button watcher (`pwr_button` / `rk805 pwrkey`), and non-blocking rotating JSONL log. |
 | `couchmix_launcher/osk.py`, `library_ui.py`, `profiles.py`, `qr.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password), every sentence/badge the library UI says, profile avatars (`GRID_COLUMNS = 4`), and pure-Python ISO/IEC 18004 QR encoding. |
-| `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup (milestone 018), with its Wi-Fi country ("Finding Wi-Fi...", and the country list when no network says it: milestone 020), mixed into the Console. |
-| `couchmix_launcher/devmode.py` | Developer mode (milestone 020): the version line's presses, its screen, and Turn off's question, mixed into the Console. |
-| `couchmix_launcher/timezone.py` | The time zone (decided 2026-10-08): Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), the zone under the setup's last step, mixed into the Console. |
-| `couchmix_launcher/theme.py`, `covers.py` | The colours, light and dark, and each game's cover: the milestone 014 mockups' `theme()` and `cover()` ([docs/design](../docs/design)), ported. |
-| `assets/covers/` | Illustrated jackets for the design and demo game libraries. The light and dark subfolders hold pre-rendered soft-focus backdrops. The glass subfolder holds blurred art that receives the current pane tint at draw time. Regenerate them with `python3 sim/build_backdrops.py` (Pillow). Other titles use their generated cover. |
+| `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup, with automatic/manual Wi-Fi country selection, mixed into the Console. |
+| `couchmix_launcher/devmode.py` | Developer mode: the version line's presses, its screen, and Turn off's question, mixed into the Console. |
+| `couchmix_launcher/timezone.py` | Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), and the zone under the setup's last step, mixed into the Console. |
+| `couchmix_launcher/theme.py`, `covers.py` | Light and dark graphite palettes, room themes, and deterministic procedural game covers. |
 | `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game, LAN Drop, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
-| `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. The screens draw the mockups' 500, 600 and 700 a step heavier (`Theme.qml`), to match the approved screenshots. |
+| `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
 | `systemd/couchmix-launcher.service` | The user unit started by `couchmix.target`. |
 | `sim/` | The Docker image (`m5-sim`), a headless run under labwc that screenshots every screen, and `menu_preview.py`, the menus in a desktop window against the fake supervisor's design library. |
 | `tests/` | Unit tests for `Console`/`LauncherMenus`, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
 
-The room behind setup, Home shelves, Library and Search follows the console’s local clock. Game details and the launch screen use the game’s backdrop when available. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
+The room behind setup, Home shelves, Library, Search, Game details, and the launch screen follows the console’s local clock. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
 
 ## Tests
 
@@ -40,40 +39,7 @@ PYTHONPATH=launcher:console python3 -m unittest \
   launcher/tests/test_theme.py
 ```
 
-`test_console_devmode` is milestone 020's (developer mode), and
-`test_devmode_ui` draws its screens headless, in both modes, against the
-real couchmix-system over a pretend root, a key sent to it over TCP.
-
-`test_console_timezone` is the time zone's (decided 2026-10-08), and
-`test_timezone_ui` draws Settings > Time zone, its pickers and the
-setup's last step against the real couchmix-system, with the zone looked
-up from a stand-in on localhost during the setup and set through a
-pretend timedated, and checks the clock is drawn again in the new zone at
-once.
-
-`test_console_living` is milestone 016's: the screen dimming and going
-off, B on the starting screen, playtime in Game info, and the controller
-test. `test_console_profiles` is milestone 017's (profiles), and
-`test_profiles_ui` draws its screens headless, in both modes.
-`test_console_network` is milestone 018's (Wi-Fi and the first-time
-setup, and milestone 020's Wi-Fi country in it), and `test_network_ui`
-draws them against the real couchmix-system with the sim's pretend nmcli
-(and its pretend iw and country helper: the setup with a country
-announced, and with none, picked). `test_console_settings` and
-`test_settings_ui` (milestone 006: Settings, the power menu, home's place)
-use the real couchmix-system from `../system`. `test_theme` checks the
-colours and covers against the
-mockups' own (`tests/design_reference.json`, made from `docs/design` by
-`tests/design_reference.js` with node), and `test_launcher_ui`'s `Design`
-compares Home shelves, a suspended game and its Options menu with the Qt
-screenshot references, in light and dark. `test_library_screens` does the same for
-All games, and draws Game info and Add a game (no mockups of their own)
-in both, checking their content and screen bounds.
-`test_system_ui` does the same for Settings and the pairing screen, and
-draws every Settings section, every dialog, the power menu, toasts and the
-starting screen in both. `test_home_shelf_navigation` drives the controller
-through Home's shelves and the Home, Library and Search header.
-`test_sockets` checks `LineSocket` against a Unix socket.
+`test_console_devmode` and `test_devmode_ui` test developer mode (the UI suite headless, in both modes, against the real couchmix-system over a pretend root with a key sent over TCP). `test_console_timezone` and `test_timezone_ui` test Settings > Time zone, its pickers, and the setup's last step against the real couchmix-system and a pretend timedated. `test_console_living` tests screen dimming/off, B on the starting screen, playtime in Game info, and the controller test. `test_console_profiles` and `test_profiles_ui` test profiles in both modes. `test_console_network` and `test_network_ui` test Wi-Fi, first-time setup, and Wi-Fi country against the real couchmix-system with the sim's pretend nmcli and iw. `test_console_settings` and `test_settings_ui` test Settings, the power menu, and home's place against couchmix-system. `test_theme` checks palette contrast invariants and procedural covers. `test_launcher_ui`, `test_library_screens`, and `test_system_ui` render Home, suspended games, Options, All games, Game info, Add a game, Settings, pairing, dialogs, toasts, power menu, and the starting screen in light and dark modes. `test_home_shelf_navigation` drives the controller through Home's shelves and header. `test_sockets` checks `LineSocket` against a Unix socket.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`console/README.md`):
@@ -104,8 +70,6 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=.:../console python3 -m unittest tests.test
 ```sh
 docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens   # every screen
 docker run --rm -e APPEARANCE=dark -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens
-docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design    # against the mockups
-docker run --rm -e QT_QPA_PLATFORM=offscreen -v "$PWD":/repo m5-sim python3 /repo/launcher/sim/compare.py
 ```
 
 `screens` goes through every screen against the fake supervisor's demo
@@ -115,13 +79,6 @@ Settings section, the pairing screen and a BlueZ prompt, toasts, a game
 suspended by Home and by a lost pad (with the pairing screen over it), the
 starting screen, every dialog and the power menu. With `APPEARANCE=dark`
 the launcher starts dark (as from `launcher-state.json`).
-
-`design` shoots home, All games, a suspended game and its Options menu,
-Settings and the pairing screen in light and dark (on the Settings mockup's
-TV, `sim/design-tv.json`), each beside its mockup with the difference (`*-vs-mockup.png`), and
-says in `summary.json` how much of each differs. `compare.py` then lays
-the three runs out beside the mockups in `docs/design/compare/` (not
-committed).
 
 On a desktop with PySide6, `python3 launcher/sim/menu_preview.py` opens
 the menus in a 1280x720 window against the fake supervisor's design
@@ -171,8 +128,7 @@ downloads it, or opens Game info when it can't be played). Options (+ on a
 Nintendo pad, Menu on Xbox, Options on PlayStation, Start on any other)
 opens its menu: Game info, Download when it isn't installed, and Delete,
 which takes the game and its cart and keeps its save, so adding it again
-brings the progress back (milestone 015: one Delete for Uninstall and
-Remove from library); on the suspended game, only Close game and Game info
+brings the progress back; on the suspended game, only Close game and Game info
 (the supervisor refuses the rest while it runs). Home during a game
 suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
@@ -208,7 +164,7 @@ pads, by player number. A on a connected paired pad offers Test and
 Forget; on one that isn't connected it asks to forget it; on one by cable
 it opens Test.
 
-Time zone (decided 2026-10-08) is one row, the zone in use ("Los Angeles
+Time zone is one row, the zone in use ("Los Angeles
 United States"), and under it how it came to be: on a console from the
 image couchmix-system looks it up the first time it's online (connectivity
 full), and says so after a restart too; if it couldn't, choose it here. A
@@ -220,18 +176,18 @@ through couchmix-system and never looked up after. The setup's last step
 says the zone under its buttons, and the top bar's clock is drawn again as
 soon as the zone changes.
 
-The test screen (milestone 016) draws the pad flat, its buttons, sticks
+The test screen draws the pad flat, its buttons, sticks
 and triggers live from couchmix-input's `test_pad` stream, named as the
 pad's own labels. Every press shows and none acts, Home included
 (couchmix-input holds it back from the supervisor), B too: held for 2 s it
-leaves, with a ring filling round "Hold B to leave" (milestone 018). The
+leaves, with a ring filling round "Hold B to leave". The
 triggers drive the pad's motors, ZL the left and ZR the right, as hard as
 they're pulled (couchmix-input does that, through a Switch pad's hidraw
 node as the runner does).
 
 ## Developer mode
 
-Hidden, as a phone's is (milestone 020): in Settings > About, A on the
+Hidden, as a phone's is: in Settings > About, A on the
 version line (its first row, the launcher's version) 7 times, a toast
 counting down from the third ("Press A 4 more times for developer
 mode."), each taking the last one's place. Presses 4 s apart start again.
@@ -260,7 +216,7 @@ known, along with uptime, temperature, and throttling on boards that report it.
 
 ## Wi-Fi and the first-time setup
 
-Settings > Network (milestone 018) shows Ethernet when it's plugged in, the
+Settings > Network shows Ethernet when it's plugged in, the
 Wi-Fi network in use with its signal and Connected (or No internet), and
 the networks nearby, strongest first, a lock on the secured ones. A on one
 joins it: a saved or open one at once, a secured one after its password
@@ -359,7 +315,7 @@ the library a pad that's gone silent still counts as connected: the kernel
 drops one that's really gone, within the 5 s link supervision timeout
 couchmix-bt gives each gamepad. Mid-game one silent for about 5 s counts as
 gone: the game is paused at once, and the pairing screen comes over it
-without waiting for the kernel (milestone 015). The console's physical power
+without waiting for the kernel. The console's physical power
 button (`pwr_button` on Pi 5, `rk805 pwrkey` on ROCK 5C) opens the power menu
 (Restart, Shut down, Cancel), including while a game is in front. Restart and Shut down's
 confirm, there and in Settings, opens on Cancel: A presses the focused
@@ -367,7 +323,7 @@ button.
 
 Change player order (Settings > Controllers): A on each pad in the order
 wanted makes it the next player, and its LEDs follow at once. Done comes,
-focused, once every pad has pressed (milestone 018); B leaves at any time,
+focused, once every pad has pressed; B leaves at any time,
 and the pads that didn't press keep their order after those that did.
 couchmix-input keeps the order as the library's numbering, which reaches
 games through the supervisor's sticky slots (`COUCHMIX_PAD_SLOTS`); a

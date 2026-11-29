@@ -153,27 +153,6 @@ class Driver:
         self.tap("down" if d > 0 else "up", abs(d))
         self.assertEqual(self.la.page_actions()[self.la.page_index()][0], label)
 
-    def differs(self, img, path, skip=(), stride=2, by=40):
-        """The share of pixels (every stride-th each way) of img that differ
-        from the image at path by more than by in a channel, leaving out the
-        (left, top, right, bottom) boxes in skip."""
-        from PySide6.QtGui import QImage
-        a = img.convertToFormat(QImage.Format.Format_RGB32)
-        b = QImage(path).convertToFormat(QImage.Format.Format_RGB32)
-        self.assertEqual((a.width(), a.height()), (b.width(), b.height()), path)
-        pa, pb = bytes(a.constBits()), bytes(b.constBits())
-        line = a.bytesPerLine()
-        bad = n = 0
-        for y in range(0, a.height(), stride):
-            for x in range(0, a.width(), stride):
-                if any(l <= x < r and t <= y < bo for l, t, r, bo in skip):
-                    continue
-                i = y * line + 4 * x
-                n += 1
-                if max(abs(pa[i] - pb[i]), abs(pa[i + 1] - pb[i + 1]), abs(pa[i + 2] - pb[i + 2])) > by:
-                    bad += 1
-        return bad / n
-
     def key(self, key, text="", mods=None, repeat=False):
         """A key on a real keyboard, through the window's event filter;
         repeat is the auto-repeat of a held key."""
@@ -186,23 +165,6 @@ class Driver:
     def draw(self):
         """Render the window as it is now; returns the image."""
         self.pump(timeout=0.3)  # let fades finish
-        return self.view.grabWindow()
-
-    def draw_still(self):
-        """Capture the resting scale for comparisons with a static design reference."""
-        root = self.view.rootObject()
-        amount = root.property("focusPulseAmount")
-        root.setProperty("focusPulseAmount", 0.0)
-        try:
-            return self.draw()
-        finally:
-            root.setProperty("focusPulseAmount", amount)
-
-    def reference_frame(self):
-        """Capture a settled reference at a fixed focus scale and clock time."""
-        self.view.rootObject().setProperty("focusPulseAmount", 0.0)
-        self.pump(timeout=0.4)
-        self.item("clock").setProperty("text", "7:42 PM")
         return self.view.grabWindow()
 
     def shot(self, name):

@@ -55,13 +55,11 @@ UNPLAYABLE = {
     "bad_env": "This game asks for settings this console doesn't allow.",
     "bad_elf": "This game isn't built for this console.",
     "static_binary": "This game is built in a way this console doesn't run.",
-    "no_present": "This game draws its picture in a way this console doesn't support.",
     "bad_tree": "This cartridge has files in it that this console doesn't accept.",
     "save_too_large": "This game needs more save space than it's allowed.",
     "missing_library": "This game needs software this console doesn't have.",
     "jail_failed": "This console couldn't set up the sandbox games run in.",
     "invalid_cart": ERRORS["invalid_cart"],
-    "memory_over_budget": "This game needs more memory than this console has.",
     "too_large": ERRORS["too_large"],
     # One file over its cap: with the caps raised (2026-10-07), the usual
     # one, and not the same as a game that's too big, which a small cart

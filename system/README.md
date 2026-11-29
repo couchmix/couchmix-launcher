@@ -16,13 +16,13 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/make_tick.py` | Makes `tick.wav`, the volume step's sound (`python3 -m couchmix_system.make_tick`, from system/). |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, board `model` (`/proc/device-tree/model`), uptime, temperature, throttling (`vcgencmd` on Pi 5; `None` when absent on ROCK 5C). |
-| `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli` (milestone 018): the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. |
-| `couchmix_system/devmode.py` | Developer mode (milestone 020): its state, turning it on and off through the root helper, and enrolling a key with the code on the TV. |
+| `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli`: the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. |
+| `couchmix_system/devmode.py` | Developer mode: its state, turning it on and off through the root helper, and enrolling a key with the code on the TV. |
 | `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, the sudo rule, the bench's extras, off, and the boot partition's key. Also the public key checks `devmode.py` uses. |
 | `couchmix_system/mdns.py` | Advertises the enrolling listener over mDNS through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). |
 | `devmode/` | `install.sh USER [--setup-sh] [--root DIR]`, the helper's units and the polkit rule: what an image (and `console/pi/setup.sh`) installs. |
-| `couchmix_system/wificountry.py` | The Wi-Fi country (milestone 020): on a console with none, the one the access points nearby announce, else the household's pick in the setup, set through the root helper. |
-| `couchmix_system/timezone.py` | The time zone (decided 2026-10-08): looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
+| `couchmix_system/wificountry.py` | The Wi-Fi country: on a console with none, the one the access points nearby announce, else the household's pick in the setup, set through the root helper. |
+| `couchmix_system/timezone.py` | The time zone: looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
 | `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
 | `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`, `pw-play`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs; `fake_iw.py`, iw and the country's helper pretended; `sim/wificountry/`, the helper itself in a systemd container, through polkit; `sim/devmode/`, developer mode end to end (`run.py`: a systemd container standing in for a household console, with another as the Mac; `spoof_mdns.py`, a host claiming the console's mDNS name). |
@@ -106,7 +106,7 @@ repairs the observed scanout mismatch rather than patching labwc itself.
 - **First-time setup:** while `~/couchmix/first-setup` exists the launcher
   runs it (`setup` in the state); it asks for the marker's removal when
   it's done. `{"cmd": "setup", "run": true}` makes it again.
-- **Wi-Fi country (milestone 020):** Raspberry Pi OS keeps Wi-Fi blocked
+- **Wi-Fi country:** Raspberry Pi OS keeps Wi-Fi blocked
   until a country is set (raspberrypi-sys-mods' `rfkill default_state=0`;
   Armbian on ROCK 5C leaves it unblocked in the world domain).
   A console with one (`cfg80211.ieee80211_regdom=` in `/boot/firmware/cmdline.txt`
@@ -122,7 +122,7 @@ repairs the observed scanout mismatch rather than patching labwc itself.
   offline, with none of its saved networks nearby, takes the country at
   least two access points and most of those nearby announce (moved).
   Never in Settings.
-- **Time zone (decided 2026-10-08):** the one `/etc/localtime` points
+- **Time zone:** the one `/etc/localtime` points
   to. While `~/couchmix/time-zone-auto` is there (the image writes it;
   `console/pi/setup.sh` doesn't, so the dev Pi keeps America/Los_Angeles)
   it has never been chosen, and once the console is online (connectivity
@@ -162,7 +162,7 @@ repairs the observed scanout mismatch rather than patching labwc itself.
 ## Developer mode
 
 Every console runs the same image: SSH off, and the console's user can't
-sudo. Developer mode (milestone 020) turns both on, for working on
+sudo. Developer mode turns both on, for working on
 Couchmix, and off again. In the launcher it's hidden: Settings > About, A
 pressed 7 times on the version line (the first row), then Turn on.
 

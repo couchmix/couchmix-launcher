@@ -147,7 +147,6 @@ REASONS = {
     "quit_timeout": "did not quit in time and was stopped",
     "malformed": "is not a valid cartridge",
     "cart_too_large": "is too large",
-    "memory_over_budget": "needs more memory than this console allows",
     "repeated_failures": "keeps failing, so it was blocked",
     "format_unsupported": "is in a cartridge format this console doesn't play",
     "runtime_unsupported": "was built for a different version of this console's software",
@@ -155,7 +154,6 @@ REASONS = {
     "bad_env": "asks for settings this console doesn't allow",
     "bad_elf": "isn't built for this console",
     "static_binary": "is built in a way this console doesn't run",
-    "no_present": "draws its picture in a way this console doesn't support",
     "bad_tree": "has files in it that this console doesn't accept",
     "save_too_large": "needs more save space than it's allowed",
     "cache_too_large": "used more of the console's storage than it's allowed",
@@ -306,18 +304,11 @@ def clean_download(d, gid):
 
 
 def cover_view(key, rec=None):
-    """Use installed cover art, packaged artwork, or procedural covers."""
+    """Use installed cover art or a procedural cover."""
     cfile = string((rec or {}).get("cover_file") or (rec or {}).get("cover_path"))
     if cfile and (cfile.startswith("file://") or os.path.isfile(cfile)):
         uri = cfile if cfile.startswith("file://") else "file://" + os.path.abspath(cfile)
-        return {"image": uri, "backdrop": "", "title": "#ffffff", "bg": "#161820"}
-    art = string((rec or {}).get("bundled_art"))
-    if not rec and key and key.endswith(".cmx"):
-        art = key[:-4].replace("_", "-")
-    filename = covers.BUILTIN_ART.get(art)
-    if filename:
-        return {"image": "../assets/covers/" + filename, "backdrop": filename,
-                "title": "#ffffff", "bg": "#161820"}
+        return {"image": uri, "title": "#ffffff", "bg": "#161820"}
     return covers.cover(key)
 
 
@@ -648,7 +639,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.profile = None
         self.has_profiles = None
         self.pmenu = None  # the Profile grid focus
-        self.legacy_profile_colors = False  # older supervisors require a colour on add_profile
         self.pform = None  # Add profile (profiles.Form), the "profile" screen
         self.whos = None  # Who's playing: {"idx", "why"}, up or due once the pairing screen closes
         self.profile_sent = None  # a set_profile of ours on its way: the id
@@ -1868,7 +1858,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if pid and pid not in {q["id"] for q in ps}:
                 ps.append({"id": safe(pid, 64), "name": safe(p.get("name") or "Player", 40),
                            "avatar": prof.avatar_index(p)})
-        self.legacy_profile_colors = any("color" in p for p in listed)
         old_tiles = self.pmenu_items() if self.pmenu else []
         self.profiles = ps
         self.has_profiles = True
@@ -2216,8 +2205,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             f.error = netsetup.WAITING
             return
         cmd = {"cmd": "edit_profile", "id": f.pid} if f.pid else {"cmd": "add_profile"}
-        if not f.pid and self.legacy_profile_colors:
-            cmd["color"] = 0
         self.log("profile_submit", id=f.pid, name=name, avatar=f.avatar)
         if self.sup.send(**cmd, name=name, avatar=f.avatar):
             sent = f.pending = self.clock()

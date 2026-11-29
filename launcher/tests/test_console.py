@@ -592,7 +592,7 @@ class GameInfo(Base):
     def test_the_page_says_what_the_record_says(self):
         c = self.open("a1")
         c.on_sup({"reply_to": "game", "ok": True, "game": game(
-            "a1", "Alpha", version="1.2", size=5_000_000, players=2, endpoints=[{"host": "s.example", "port": 443, "proto": "tcp"}],
+            "a1", "Alpha", version="1.2", size=5_000_000, players=2,
             save={"state": "saved", "last_saved": None}, has_save=True)})
         v, st = c.page_view(), c.page_status_view()
         self.assertEqual((v["name"], st["status"], st["tone"], st["icon"]), ("Alpha", "Ready to play.", "ok", ""))
@@ -611,7 +611,7 @@ class GameInfo(Base):
         self.assertEqual((st["status"], st["detail"], st["icon"]), (lib.ERRORS["not_found"], "HTTP 404", "bad"))
         self.assertEqual([f["label"] for f in v["facts"]], ["Address"])
         self.assertEqual(v["actions"], ["Retry", "Delete"])
-        c.page_rec = game("d4", "Delta", players=None, version=None, endpoints=[], size=1000, state="installed",
+        c.page_rec = game("d4", "Delta", players=None, version=None, size=1000, state="installed",
                           manifest={}, save={"state": "none"}, url="")
         self.assertEqual([f["label"] for f in c.page_view()["facts"]], ["Size"])
 
@@ -2536,7 +2536,7 @@ class Toasts(Base):
         c.on_sup({"event": "terminated", "game": "a1", "reason": "save_too_large"})
         self.assertEqual(c.toasts_said[-1], "Alpha needs more save space than it's allowed.")
         for reason in ("format_unsupported", "runtime_unsupported", "bad_exec", "bad_env", "static_binary",
-                       "no_present", "bad_tree", "jail_failed"):
+                       "bad_tree", "jail_failed"):
             c.on_sup({"event": "rejected", "game": "a1", "reason": reason})
             said = c.toasts_said[-1]
             self.assertTrue(said.startswith("Alpha ") and said.endswith("."), said)

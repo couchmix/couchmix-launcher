@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""The colours and covers against the mockups' own (docs/design/): their
-theme() and cover(), run by node (design_reference.js), are in
-design_reference.json. Standard library only:
+"""Theme palettes, contrast invariants, and procedural covers. Standard library only:
 
   python3 -m unittest tests.test_theme      (from launcher/)
 """
 
-import json
 import os
-import re
 import sys
 import unittest
 
@@ -17,21 +13,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 from couchmix_launcher import covers, theme  # noqa: E402
 
-with open(os.path.join(HERE, "design_reference.json")) as f:
-    REF = json.load(f)
-
 
 class Theme(unittest.TestCase):
-    def test_graphite_light_and_dark_as_the_mockups_have_them(self):
-        for mode in ("light", "dark"):
-            ours, theirs = theme.THEMES[mode], REF["theme"][mode]
-            for k, v in theirs.items():
-                # The mockups' mark is their ring again, which the launcher
-                # doesn't hand to QML twice.
-                if k in ("scrim", "dim", "mark"):
-                    continue
-                self.assertEqual(ours[k], v, f"{mode} {k}")
-
     def test_focus_colors_for_each_room(self):
         for scene, fill in (("dawn", "#FFD2A8"), ("midday", "#9FDEFF"), ("golden-hour", "#FFD2A8"),
                             ("dusk", "#603121"), ("late-night", "#38F2DE")):
@@ -56,9 +39,6 @@ class Theme(unittest.TestCase):
             self.assertGreaterEqual(theme.contrast(t["muted"], t["raised"]), 4.5, mode)
 
     def test_text_on_the_panels_clears_it_too(self):
-        """Not the mockups' (they draw neither): muted on a focused row,
-        coral on a panel or a focused row, 4.5:1 in light as in dark
-        (milestone 014's review); in dark, the mockups' own colours."""
         for mode in ("light", "dark"):
             t = theme.THEMES[mode]
             for bg in ("ground", "raised", "raised2", "focusTint"):
@@ -69,109 +49,15 @@ class Theme(unittest.TestCase):
         self.assertEqual((dark["mutedOnFocus"], dark["coralOnPanel"]), (dark["muted"], dark["coral"]))
 
 
-def css(style):
-    """A CSS declaration list as {property: value}."""
-    out = {}
-    for part in style.split(";"):
-        if ":" in part:
-            k, v = part.split(":", 1)
-            out[k.strip()] = v.strip()
-    return out
-
-
-def px(v):
-    return float(v.replace("px", ""))
-
-
-def turn(x, y, c, rot):
-    dx, dy = x - c, y - c
-    for _ in range(rot // 90 % 4):
-        dx, dy = -dy, dx
-    return c + dx, c + dy
-
-
-def mockup_shape(shape):
-    """What one of the mockups' shapes draws, from its CSS: the box, the
-    colour, and the disc's centre and radius (or the triangle's corner)
-    and the rectangle it's seen through, in the cover's coordinates."""
-    box = css(shape["box"])
-    x, y, s = px(box["left"]), px(box["top"]), px(box["width"])
-    rot = int(re.match(r"rotate\((-?\d+)deg\)", box["transform"]).group(1))
-    st = css(shape["inner"])
-    if "inset" in st:
-        i = px(st["inset"])
-        x0, y0, x1, y1 = i, i, s - i, s - i
-    else:
-        x0 = px(st["left"]) if "left" in st else None
-        y0 = px(st["top"]) if "top" in st else None
-        w = px(st["width"]) if "width" in st else None
-        h = px(st["height"]) if "height" in st else None
-        x1 = s - px(st["right"]) if "right" in st else x0 + w
-        y1 = s - px(st["bottom"]) if "bottom" in st else y0 + h
-        x0 = x1 - w if x0 is None else x0
-        y0 = y1 - h if y0 is None else y0
-    border = 0.0
-    if "border" in st:
-        bw, _, color = st["border"].split()
-        border = px(bw)
-    else:
-        color = st["background"]
-    out = {"box": [x, y, s, rot], "color": color, "border": border}
-    radius = st.get("border-radius")
-    if "clip-path" in st:
-        cx, cy, r, clip = x0, y0, None, (x0, y0, x1, y1)
-        out["tri"] = True
-    elif radius == "50%":
-        cx, cy, r, clip = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, None
-    else:
-        tl, tr, br, bl = (px(v) for v in radius.split())
-        if tl and tr:  # a dome, flat side down
-            cx, cy, r = x0 + tl, y0 + tl, tl
-        elif tr and br:  # a half disc, flat side left
-            cx, cy, r = x1 - tr, y0 + tr, tr
-        else:  # a quarter, round at its top left
-            cx, cy, r = x0 + tl, y0 + tl, tl
-        clip = (x0, y0, x1, y1)
-    cx, cy = turn(cx, cy, s / 2, rot)
-    out.update(cx=x + cx, cy=y + cy, r=r)
-    if clip:
-        a, b = turn(clip[0], clip[1], s / 2, rot), turn(clip[2], clip[3], s / 2, rot)
-        out["clip"] = (x + min(a[0], b[0]), y + min(a[1], b[1]), x + max(a[0], b[0]), y + max(a[1], b[1]))
-    return out
-
-
 class Covers(unittest.TestCase):
-    def test_the_same_family_and_shapes_as_the_mockups_for_the_same_id(self):
-        for ref in REF["covers"]:
-            gid = ref["id"]
-            with self.subTest(id=gid):
-                ours = covers.cover(gid)
-                self.assertEqual((ours["bg"], ours["title"], ours["glow"]), (ref["bg"], ref["title"], ref["glow"]))
-                self.assertEqual(len(ours["shapes"]), len(ref["shapes"]))
-                for mine, theirs in zip(ours["shapes"], map(mockup_shape, ref["shapes"])):
-                    self.assertEqual(mine["box"], theirs["box"])
-                    self.assertEqual(mine["color"], theirs["color"])
-                    self.assertAlmostEqual(mine["border"], theirs["border"], 3)
-                    self.assertEqual(mine["fill"], theirs["border"] == 0)
-                    # The disc's centre (or the triangle's corner), seen
-                    # through the same rectangle.
-                    cx = mine["x"] + mine["rx"] + mine["rw"] / 2
-                    cy = mine["y"] + mine["ry"] + mine["rh"] / 2
-                    self.assertAlmostEqual(cx, theirs["cx"], 2)
-                    self.assertAlmostEqual(cy, theirs["cy"], 2)
-                    if theirs.get("tri"):
-                        self.assertEqual((mine["rot"], mine["clip"]), (45, True))
-                        self.assertAlmostEqual(mine["rw"], theirs["box"][2] * 2 ** 0.5, 2)
-                    else:
-                        self.assertAlmostEqual(mine["rw"] / 2, theirs["r"], 2)
-                        self.assertAlmostEqual(mine["radius"], theirs["r"], 2)
-                    if "clip" in theirs:
-                        self.assertTrue(mine["clip"])
-                        for a, b in zip((mine["x"], mine["y"], mine["x"] + mine["w"], mine["y"] + mine["h"]),
-                                        theirs["clip"]):
-                            self.assertAlmostEqual(a, b, 2)
-                    else:
-                        self.assertFalse(mine["clip"])
+    def test_cover_is_deterministic_and_complete(self):
+        first = covers.cover("breakout")
+        self.assertEqual(first, covers.cover("breakout"))
+        self.assertIn(first["bg"], {f["bg"] for f in covers.FAMILIES})
+        self.assertTrue(first["shapes"])
+        for shape in first["shapes"]:
+            for key in ("x", "y", "w", "h", "clip", "rx", "ry", "rw", "rh", "radius", "rot", "border", "color", "fill"):
+                self.assertIn(key, shape)
 
     def test_every_family_and_hero_turns_up(self):
         seen, heroes = set(), set()

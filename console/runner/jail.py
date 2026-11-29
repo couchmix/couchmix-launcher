@@ -271,29 +271,10 @@ def _memfd(name, data):
 
 
 def prepare_cache_dir(cache_dir):
-    """Ensure cache_dir has separate mesa/ and xdg/ subdirectories.
-
-    Upgrades a legacy flat Mesa cache directory (where Mesa files lived
-    directly under cache_dir/) by moving pre-existing non-reserved entries
-    into mesa/ when mesa/ does not exist yet. Symlinks are never followed.
-    """
-    os.makedirs(cache_dir, exist_ok=True)
+    """Ensure cache_dir has separate mesa/ and xdg/ subdirectories."""
     mesa_dir = os.path.join(cache_dir, "mesa")
     xdg_dir = os.path.join(cache_dir, "xdg")
-    if not os.path.lexists(mesa_dir):
-        legacy = [name for name in os.listdir(cache_dir) if name not in ("mesa", "xdg")]
-        os.makedirs(mesa_dir, exist_ok=True)
-        for name in legacy:
-            src = os.path.join(cache_dir, name)
-            dst = os.path.join(mesa_dir, name)
-            try:
-                if os.path.islink(src) or os.path.lexists(dst):
-                    continue
-                os.rename(src, dst)
-            except OSError:
-                pass
-    else:
-        os.makedirs(mesa_dir, exist_ok=True)
+    os.makedirs(mesa_dir, exist_ok=True)
     os.makedirs(xdg_dir, exist_ok=True)
     return mesa_dir, xdg_dir
 

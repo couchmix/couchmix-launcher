@@ -747,7 +747,7 @@ class HeartbeatDeadline(unittest.TestCase):
             heartbeat_deadline=0.125, runner_arg=[], bwrap="/fake-bwrap")
         sup = types.SimpleNamespace(args=args, abandon=mock.Mock(return_value={"ok": False}))
         game = types.SimpleNamespace(cart="control", game_id="game", profile="default",
-            save_path="/save", man=object(), tree="/cart", cache_path=None, network_endpoints=[])
+            save_path="/save", man=object(), tree="/cart", cache_path=None)
         jailed = mock.Mock()
         jailed.build.side_effect = RuntimeError("Stop after the real environment handoff")
         with mock.patch.object(mod.cartjail, "Jail", return_value=jailed) as factory:
@@ -4471,45 +4471,6 @@ class Profiles(ProfileCase):
     console from milestone 016 becomes the first profile's, with nothing on
     disk moved."""
 
-    def test_a_milestone_016_console_moves_over_untouched(self):
-        a = self.install("/game.cmx")
-        b = self.install("/other.cmx")
-        self.sup.kill()
-        os.remove(os.path.join(self.root, "profiles.json"))  # milestone 016 had none
-        history = {"last_played": 1767225600.1234567, "playtime_s": 3725.37, "play_count": 7}
-        for gid, fields in ((a, history), (b, {"last_played": None, "playtime_s": 0, "play_count": 0})):
-            rec = self.sup.record(gid)
-            del rec["played"]
-            rec.update(fields)
-            with open(os.path.join(self.sup.dirs["library"], gid, "game.json"), "w") as f:
-                json.dump(rec, f)
-        save = self.stamp(self.save_file(a), b"milestone 16 progress")
-        self.c = self.sup.start()
-        for _ in range(2):  # and again after another restart
-            g = self.game(a)
-            self.assertEqual({k: g[k] for k in history}, history)
-            self.assertEqual((g["has_save"], g["save"]["bytes"], g["profile"]), (True, len(save[0]), "default"))
-            games = self.c.call("library")["games"]
-            self.assertEqual([x["id"] for x in games], [a, b])
-            self.assertEqual({k: games[0][k] for k in history}, history)
-            self.assertEqual([games[1][k] for k in history], [None, 0, 0])
-            self.assertTrue(self.c.call("sync")["ok"])
-            rec = self.sup.record(a)
-            self.assertFalse(set(history) & set(rec), "the history isn't at the top any more")
-            self.assertEqual(rec["played"], {"default": history})
-            self.assertEqual(self.sup.record(b)["played"], {})
-            self.assertEqual(self.on_disk(self.save_file(a)), save)
-            self.assertEqual(os.listdir(self.sup.dirs["saves"]), ["default"])
-            p = self.c.call("profiles")
-            self.assertEqual([(x["id"], x["name"]) for x in p["profiles"]],
-                             [("default", "Player 1")])
-            self.assertEqual(p["active"], "default")
-            self.restart()
-        evs = self.sup.events()
-        self.assertEqual(sorted(e["detail"] for e in evs if e["kind"] == "reconcile" and e["what"] == "history_moved"),
-                         sorted([a, b]), "moved once")
-        self.assertEqual(len([e for e in evs if e["kind"] == "profiles_created"]), 2)  # setUp's, and this one
-
     def test_migrates_letter_profiles_once(self):
         self.add_profile("Sam")
         self.assertTrue(self.c.call("sync")["ok"])
@@ -4525,20 +4486,6 @@ class Profiles(ProfileCase):
         self.assertTrue(self.c.call("sync")["ok"])
         self.restart()
         self.assertEqual(self.c.call("profiles")["profiles"], migrated)
-
-    def test_existing_profile_colours_are_retired(self):
-        sam = self.add_profile("Sam")
-        self.set_profile(sam)
-        self.assertTrue(self.c.call("sync")["ok"])
-        self.sup.kill()
-        expected = self.sup.profiles()
-        old = {**expected, "profiles": [dict(p, color=i) for i, p in enumerate(expected["profiles"])]}
-        with open(os.path.join(self.root, "profiles.json"), "w") as f:
-            json.dump(old, f)
-        self.c = self.sup.start()
-        self.assertEqual(self.c.call("profiles")["active"], sam)
-        self.assertTrue(self.c.call("sync")["ok"])
-        self.assertEqual(self.sup.profiles(), expected)
 
     def test_the_list_and_status(self):
         p = self.c.call("profiles")
@@ -5337,25 +5284,6 @@ class Restart(Base):
         self.assertTrue(os.path.exists(own), "a game's saves are its own")
         self.assertEqual(self.game(gid)["state"], "installed")
 
-    def test_a_wasm_cart_from_before_is_taken_out(self):
-        """A console that played wasmcart carts: each cart.wasc goes at the
-        first start, its game not installed (Download judges what its URL
-        serves now), its saves and history kept."""
-        gid = self.install("/game.cmx")
-        self.write_save(gid)
-        self.sup.kill()
-        d = os.path.join(self.sup.dirs["library"], gid)
-        shutil.rmtree(os.path.join(d, "root"))
-        os.remove(os.path.join(d, "installed.json"))
-        with open(os.path.join(d, "cart.wasc"), "wb") as f:
-            f.write(b"PK\x03\x04 an old wasm cart")
-        self.c = self.sup.start()
-        self.assertEqual(sorted(os.listdir(d)), ["game.json"])
-        g = self.game(gid)
-        self.assertEqual((g["state"], g["has_save"]), ("not_installed", True))
-        self.assertIn(("wasm_cart_removed", gid),
-                      [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"])
-
     def test_an_install_the_record_doesnt_know_is_adopted(self):
         # The worker put the tree and its installed.json in place and the
         # supervisor died before writing the record.
@@ -5429,44 +5357,6 @@ class Restart(Base):
                          ("unplayable", "runtime_unsupported", OTHER_RUNTIME))
         self.assertEqual((g["error"]["kind"], g["error"]["reason"], g["error"]["detail"]),
                          ("invalid_cart", "runtime_unsupported", OTHER_RUNTIME))
-
-    def refused_then(self, name, reason, detail):
-        """A game refused at its download (no tree kept), for this reason."""
-        self.srv.put(f"/{name}.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": name}))
-        gid = self.install(f"/{name}.cmx")
-        shutil.rmtree(self.sup.cart_path(gid))
-        self.rewrite(gid, state="unplayable", installed_at=None, size=None, sha256=None,
-                     unplayable={"reason": reason, "detail": detail, "source": "validation", "at": 1},
-                     error={"kind": "invalid_cart", "retryable": False, "reason": reason, "detail": detail})
-        return gid
-
-    def test_a_cart_refused_by_an_old_rule_can_be_downloaded_now(self):
-        # Refused before 2026-10-08 for an asset over 256 MiB, or for a
-        # wasm cart's reason no rule gives now: Download, not only Delete,
-        # and it's judged again.
-        lifted = [self.refused_then(f"lifted{i}", reason, detail) for i, (reason, detail) in enumerate((
-            ("file_too_large", "'payload/video.bin' unpacks to 300 MiB; the limit is 256 MiB"),
-            ("wasm_bad_import", "cart.wasm imports from 'wasi', which this console doesn't provide"),
-            ("abi_unsupported", "built for wasmcart ABI 3; this console plays ABI 4")))]
-        # Refused by today's rules too: left as they are.
-        kept = {self.refused_then(f"kept{i}", reason, detail): detail for i, (reason, detail) in enumerate((
-            ("file_too_large", "'payload/video.bin' unpacks to 600 MiB; the limit is 256 MiB"),
-            ("file_too_large", "'payload/video.bin' unpacks to 513 MiB; the limit is 512 MiB"),
-            ("static_binary", "the program bin/game is statically linked")))}
-        self.restart()
-        for gid in lifted:
-            g = self.game(gid)
-            self.assertEqual((g["state"], g["unplayable"], g["error"]), ("not_installed", None, None), gid)
-        for gid, detail in kept.items():
-            g = self.game(gid)
-            self.assertEqual((g["state"], g["unplayable"]["detail"], g["error"]["detail"]),
-                             ("unplayable", detail, detail))
-        notes = [(e["what"], e["detail"]) for e in self.sup.events() if e["kind"] == "reconcile"]
-        self.assertIn(("refusal_lifted", f"{lifted[1]}: wasm_bad_import"), notes)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("download", id=lifted[2])["ok"])
-        self.assertEqual(self.wait_download(lifted[2], m)["state"], "installed")
-        self.assertEqual(self.game(lifted[2])["runtime"], "couchmix-1")
 
     def test_the_supervisors_refusal_survives_a_restart(self):
         # A game that needs a library the console doesn't have: refused on

@@ -29,7 +29,7 @@ case $HOST in
 esac
 cd "$(dirname "$0")"
 ../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
-rsync -az --delete --exclude '__pycache__/' -- ./ "$HOST:couchmix-system/"
+rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ./ "$HOST:couchmix-system/"
 # The copy on the Pi has no .git: Settings > About reads this.
 git describe --always --dirty --abbrev=12 | ssh -- "$HOST" 'cat > couchmix-system/REVISION'
 ssh -- "$HOST" 'cp couchmix-system/systemd/couchmix-system.service ~/.config/systemd/user/ &&

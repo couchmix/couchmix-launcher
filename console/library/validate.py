@@ -155,55 +155,6 @@ def runtime_refusal(obj):
     return None
 
 
-# Refusals from rules since removed: the old wasm ABI checks, and the
-# native graphics dependency heuristic, which rejected dlopen-based
-# engines. A cart refused for one is judged again when downloaded.
-GONE_REASONS = frozenset((
-    "abi_unsupported", "abi_too_new", "no_wasm", "wasm_damaged", "wasm_missing_export", "wasm_bad_import",
-    "wasm_frame_yield", "wasm_memory", "memory_over_budget", "bad_net_domains", "save_invalid", "no_present",
-))
-# A size in a detail line, as mib() writes it.
-_SIZE = r"(\d+(?:\.\d+)?) (bytes|MiB|GiB)"
-_OVER_CAP = re.compile(rf"^(.+?) (is|unpacks to) {_SIZE}; the limit is {_SIZE}$")
-_UNITS = {"bytes": 1, "MiB": MiB, "GiB": GiB}
-
-
-def refusal_lifted(reason, detail, caps=None):
-    """Whether a cart refused for (reason, detail) may be taken by today's
-    rules (caps: the supervisor's): one file, the program or the whole cart
-    over a cap that's higher now, and not over today's, or a reason no rule
-    gives any more. Downloaded again, it's judged in full.
-    A refusal by today's rules is never lifted, so a game refused again
-    stays refused."""
-    caps = {**CAPS, **(caps or {})}
-    if reason in GONE_REASONS:
-        return True
-    if not isinstance(detail, str):
-        return False
-    if reason in ("file_too_large", "too_large"):
-        m = _OVER_CAP.match(detail)
-        if not m:
-            return False
-        what, verb = m.group(1), m.group(2)
-        size = float(m.group(3)) * _UNITS[m.group(4)]
-        limit = float(m.group(5)) * _UNITS[m.group(6)]
-        if reason == "file_too_large":
-            # An asset is named with its quotes, the program after "the
-            # program"; anything else was a wasm cart's cart.wasm.
-            if what.startswith("the program "):
-                cap = caps["program_bytes"]
-            elif what[:1] in "'\"":
-                cap = caps["entry_bytes"]
-            else:
-                return True
-        else:
-            # The download, or everything unpacked; not the directory.
-            cap = {("the cartridge", "is"): caps["cart_bytes"],
-                   ("the cartridge", "unpacks to"): caps["total_bytes"]}.get((what, verb))
-        return cap is not None and limit < cap and size <= cap
-    return False
-
-
 # ─── the zip ──────────────────────────────────────────────────────────────
 
 # An entry's 32-bit local header offset is checked against the archive's

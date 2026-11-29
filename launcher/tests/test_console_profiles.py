@@ -337,13 +337,6 @@ class Form(ProfileBase):
         self.switch_to(TWO, "p1")
         self.assertEqual((c.screen, c.profile, c.whos), ("home", "p1", None), "no Who's playing for the new one")
 
-    def test_add_with_an_older_supervisor(self):
-        c = self.open_add([dict(ONE[0], color=6)])
-        c.type_text("Sam")
-        self.press("start")
-        self.assertEqual(self.sup.last("add_profile")["color"], 0)
-        self.assertNotIn("fill", c.header_view())
-
     def test_focus_goes_round_field_avatar_and_keys(self):
         c = self.open_add()
         f = c.pform

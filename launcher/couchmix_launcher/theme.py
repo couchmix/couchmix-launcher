@@ -1,12 +1,9 @@
-"""The launcher's colours: the mockups' theme() (docs/design/, milestone
-014) ported line for line, for the graphite palette in light and dark.
+"""The launcher's light and dark graphite palettes and room themes.
 
 Every colour comes from the ground. Panels are the ground's hue stepped in
 oklch lightness (lighter on dark, darker on light); text, status colours
 and the focus ring are walked away from the ground until they clear their
-contrast floor (4.5:1 for text, 3:1 for the ring). The arithmetic is the
-mockups' own, in the same order, so the colours come out the same hex for
-hex (tests/test_theme.py holds the mockups' values).
+contrast floor (4.5:1 for text, 3:1 for the ring).
 
 Worked out once, when the module loads: THEMES["light"] and
 THEMES["dark"], each {name: "#RRGGBB"} plus "light" (a bool). scrim dims the

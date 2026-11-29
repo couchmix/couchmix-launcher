@@ -79,7 +79,7 @@ assets/...         anything else the game reads
   Mesa's cache).
 - Your game picks its own renderer: GLES, desktop GL or Vulkan are all
   there. The ROCK 5C's Mali-G610 runs Vulkan well; the Pi 5's is better
-  with GLES ([console/bench/ROCK5C_BENCHMARK.md](../console/bench/ROCK5C_BENCHMARK.md)).
+  with GLES.
 
 [console/carts](../console/carts/) has small examples in C (SDL2, SDL3,
 GLES), and [console/carts/godot](../console/carts/godot/) packs a Godot

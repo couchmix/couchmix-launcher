@@ -4,21 +4,14 @@
 # Dockerfile here):
 #
 #   docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens
-#   docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh design
 #
 # screens: the fake library supervisor, couchmix-bt's fake backend and a
 # fake couchmix-input socket; every screen, screenshotted with grim. In
 # dark with -e APPEARANCE=dark (into sim-screens-dark/).
-# design: the same with the fake's design seed (the milestone 014 mockups'
-# library): home, All games, a suspended game and its Options menu,
-# Settings and pairing in light and dark, each beside its mockup
-# (docs/design/shots).
-# Results, logs and screenshots land in launcher/results/sim-<mode>/.
-# launcher/sim/compare.py lays the screens and design shots out beside the
-# mockups, in docs/design/compare/.
+# Results, logs and screenshots land in launcher/results/sim-screens/.
 set -e
 MODE=${1:-screens}
-case "$MODE" in screens|design) ;; *) echo "Usage: $0 [screens|design]" >&2; exit 2 ;; esac
+case "$MODE" in screens) ;; *) echo "Usage: $0 [screens]" >&2; exit 2 ;; esac
 APPEARANCE=${APPEARANCE:-light}
 REPO=${REPO:-/repo}
 export CONSOLE=$REPO/console
@@ -36,32 +29,18 @@ OUT=$REPO/launcher/results/sim-$MODE
 rm -rf "$RESULTS" "$OUT" && mkdir -p "$RESULTS" "$OUT"
 
 python3 "$CONSOLE/bt/couchmix_bt.py" --backend fake --results "$RESULTS" > "$RESULTS/bt.out" 2>&1 &
-if [ "$MODE" = screens ]; then
-  python3 "$CONSOLE/tests/fake_library_supervisor.py" --play-seconds 120 \
-    > "$RESULTS/supervisor.out" 2>&1 &
-else
-  python3 "$CONSOLE/tests/fake_library_supervisor.py" --seed design --play-seconds 600 \
-    > "$RESULTS/supervisor.out" 2>&1 &
-fi
+python3 "$CONSOLE/tests/fake_library_supervisor.py" --play-seconds 120 \
+  > "$RESULTS/supervisor.out" 2>&1 &
 # couchmix-system (the repo's system/), with power as a dry run and a
 # stand-in PipeWire; for the screens, a recorded 4K30 TV's wlr-randr too
 # (the headless output lists just one mode).
 FAKES=/tmp/couchmix-fakes-bin
 rm -rf "$FAKES" && mkdir -p "$FAKES"
 ln -s "$REPO/system/sim/bin/wpctl" "$REPO/system/sim/bin/pw-dump" "$REPO/system/sim/bin/pw-play" "$FAKES/"
-# wlopm, for the screen going off (milestone 016): the image has none.
 ln -s "$REPO/system/sim/bin/wlopm" "$FAKES/"
-# nmcli, NetworkManager pretended (milestone 018): the image has neither.
 ln -s "$REPO/system/sim/bin/nmcli" "$FAKES/"
 rm -f /tmp/couchmix-first-setup
 ln -s "$REPO/system/sim/bin/wlr-randr" "$FAKES/"
-# design: the TV the Settings mockup lists (four modes, 1080p60 picked),
-# as the fake wlr-randr's state.
-if [ "$MODE" = design ]; then
-  export COUCHMIX_FAKE_DIR=/tmp/couchmix-fakes
-  rm -rf "$COUCHMIX_FAKE_DIR" && mkdir -p "$COUCHMIX_FAKE_DIR"
-  cp "$REPO/launcher/sim/design-tv.json" "$COUCHMIX_FAKE_DIR/wlr-randr.json"
-fi
 PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --results "$RESULTS" \
   --settings /tmp/couchmix-settings.json --power-dry-run --setup-marker /tmp/couchmix-first-setup \
   > "$RESULTS/system.out" 2>&1 &
@@ -69,7 +48,7 @@ PATH="$FAKES:$PATH" PYTHONPATH="$REPO/system" python3 -m couchmix_system --resul
 STATE=/tmp/couchmix-launcher-state.json
 rm -f "$STATE"
 scene=midday
-if [ "$MODE" = screens ] && [ "$APPEARANCE" = dark ]; then scene=late-night; fi
+if [ "$APPEARANCE" = dark ]; then scene=late-night; fi
 printf '{"background":"%s"}\n' "$scene" > "$STATE"
 # A keyboard on the seat before the launcher's window exists, for wtype.
 wtype -s 3600000 &

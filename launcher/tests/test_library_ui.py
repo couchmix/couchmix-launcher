@@ -91,7 +91,7 @@ class States(unittest.TestCase):
         # The library's and the supervisor's reasons (MILESTONE_021, "The
         # runner contract"), each its own plain sentence but the zip's.
         new = ["format_unsupported", "runtime_unsupported", "bad_exec", "bad_env", "bad_elf", "static_binary",
-               "no_present", "bad_tree", "save_too_large", "missing_library", "jail_failed"]
+               "bad_tree", "save_too_large", "missing_library", "jail_failed"]
         kept = ["not_a_zip", "zip_damaged", "zip_ambiguous", "zip_unsupported", "too_large", "file_too_large",
                 "manifest_damaged"]
         for kind in new + kept:
@@ -268,18 +268,17 @@ def store_record(**kw):
     rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.cmx",
            "normalized_url": "https://x.example/blocks.cmx", "state": "not_installed",
            "added": NOW - 60, "name": "blocks", "name_source": "url", "version": None, "players": None,
-           "endpoints": [], "notes": [], "runtime": None, "creator": None,
+           "notes": [], "runtime": None, "creator": None,
            "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
            "installed_at": None, "validation": None, "error": None, "unplayable": None,
            "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
-           "has_save": False, "download": None, "network": None}
+           "has_save": False, "download": None}
     rec.update(kw)
     return rec
 
 
 def installed(**kw):
-    meta = {"name": "Blocks", "version": "2.0", "players": 2, "endpoints": [{"host": "scores.example", "port": 443, "proto": "tcp"}],
-            "notes": []}
+    meta = {"name": "Blocks", "version": "2.0", "players": 2, "notes": []}
     fields = dict(state="installed", size=5_000_000, installed_at=NOW - 30,
                   final_url="https://cdn.x.example/blocks.cmx", validation={"ok": True, "meta": meta},
                   **{k: v for k, v in meta.items() if k != "notes"})
@@ -330,7 +329,7 @@ class StoreRecords(unittest.TestCase):
                                                         "source": "runner"})
         self.assertEqual(lib.status(rec)[1], lib.UNPLAYABLE["missing_library"])
         self.assertIn("Delete", [a[0] for a in lib.actions(rec)])
-        for reason in ("bad_tree", "zip_ambiguous", "no_present", "manifest_damaged"):
+        for reason in ("bad_tree", "zip_ambiguous", "manifest_damaged"):
             rec = store_record(state="unplayable", unplayable={"reason": reason, "detail": "x"})
             self.assertNotEqual(lib.status(rec)[1], lib.UNPLAYABLE_DEFAULT, reason)
 

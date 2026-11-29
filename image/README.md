@@ -1,6 +1,6 @@
 # The Couchmix Launcher SD card image
 
-One image per supported board (milestone 020 + ROCK 5C support):
+One image per supported board:
 - **`pi5`** (default): Raspberry Pi OS Lite (Debian trixie, arm64) for **Raspberry Pi 5**.
 - **`rock5c`**: Armbian Minimal (Debian trixie, arm64, `vendor` 6.1 LTS kernel with `overlays=panthor-gpu` and upstream Debian Trixie Mesa `panfrost`/`panvk`) for **Radxa ROCK 5C** (`RK3588S2`, 2 GB – 32 GB RAM; the GPU-less ROCK 5C Lite `RK3582` is not supported).
 
@@ -61,7 +61,7 @@ restarts). Around them, only what's the image's:
 - the time zone's never-chosen marker (`~/couchmix/time-zone-auto`):
   couchmix-system looks the zone up once, the first time the console is
   online (one HTTPS request to GeoJS, 8 at most if it keeps failing), and
-  sets it (decided 2026-10-08). Until then it's the base image's default
+  sets it. Until then it's the base image's default
   (Europe/London on Pi OS, UTC on Armbian). setup.sh writes no marker, so a dev
   console's zone is never changed by itself;
 - on `pi5`, `rpi-connect-lite` purged (Raspberry Pi Connect's remote shell, not
@@ -105,7 +105,7 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 | Path | What |
 |---|---|
 | `~/couchmix-console`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
-| `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | the runner's shim, preloaded into every game (milestone 021) |
+| `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | the runner's shim, preloaded into every game |
 | `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 

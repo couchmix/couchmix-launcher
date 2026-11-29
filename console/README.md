@@ -64,11 +64,11 @@ save-worker progress when that service provides a nonblocking snapshot.
    boots straight into labwc and the Qt launcher. Reboot if setup says so.
 4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
 The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run`
-exists: setup.sh makes it on the dev Pi. A console from the image has none
-(decided 2026-10-08), so a launcher or supervisor that keeps failing
-reboots it; developer mode's extras put the file there while it's on.
+exists: setup.sh makes it on the dev Pi. A console from the image has none,
+so a launcher or supervisor that keeps failing reboots it; developer mode's
+extras put the file there while it's on.
 
-Setup also trims the boot for a console (milestone 011): cloud-init off
+Setup also trims the boot for a console: cloud-init off
 after the Imager's first boot, the autologin no longer waits for idle jobs
 or for NetworkManager, and `quiet` on the kernel command line. The
 launcher's first frame comes about 8 s after the kernel starts.
@@ -119,8 +119,7 @@ To provision a development ROCK 5C:
    adds the GPU driver memory that the kernel does not charge (panthor's
    tiler heaps). `couchmix-lsto` uses
    standard Bluetooth Core Spec HCI opcodes (`0x0c36`/`0x0c37`) and works
-   without vendor-specific HCI commands. See
-   [`bench/ROCK5C_BENCHMARK.md`](bench/ROCK5C_BENCHMARK.md) for GPU benchmark results on ROCK 5C vs. Raspberry Pi 5 (measured with Godot 4.7.2).
+   without vendor-specific HCI commands.
 
 ## Sharing the Pi
 
@@ -170,25 +169,23 @@ pairing mode at -85 dBm or stronger, one at a time, until the screen sends
 for 2 minutes after the screen opens, a pad connects or a new one is
 heard, and 1.5 s once a minute otherwise. They're for the Pi 5's Wi-Fi,
 which shares the chip with Bluetooth: discovery nonstop took it off the
-network, and most of its packets wait out each burst (milestone 012).
-There's no discovery around a connection (milestone 013): a gamepad that
+network, and most of its packets wait out each burst.
+There's no discovery around a connection: a gamepad that
 BlueZ says is Connected or Paired ends a burst under way, and the next
 waits while its driver sets it up and 15 s after (`--settle`), or until
 it disconnects; bt-events logs each `hold` and each burst it holds back
 (`bursts_held`). A pad that
 fails is tried again a few seconds later, three times at most, and
 doesn't end the session. A `pair_start` without `multi` pairs the first
-gamepad and ends, for tools and tests. Milestone 005's background watch, which paired pads
-by itself and kept one only if A was pressed on it, is gone (milestone
-012): it disturbed connected pads, and the pairing screen replaced it.
+gamepad and ends, for tools and tests.
 
 A gamepad that's connected with no input device 12 s later (its driver's
 probe failed, as hid-nintendo's did on a choked radio) is disconnected
 once, so it reconnects and gets probed again; it's not done again to the
 same pad for a minute, then two, four, up to 16. So is one with a motion
 sensor that sends nothing at all in the 5 s after its input devices
-appear (`silent_pad`, `--silent-wait`): the 8BitDo came up like that after
-a pairing (milestone 013), while a still pad's sensor reports nonstop.
+appear (`silent_pad`, `--silent-wait`): the 8BitDo can come up like that after
+a pairing, while a still pad's sensor reports nonstop.
 couchmix-bt reads the pad's event nodes itself, read-only, for those
 seconds. A pad without a motion sensor reports nothing while it lies
 still, so it's never called silent. bt-events logs every checked

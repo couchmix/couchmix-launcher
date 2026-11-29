@@ -55,12 +55,6 @@ case $me in
     while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
     [ -n "$out" ] && printf 'couchmix-lsto, built\n' > "$out"
     exit 0 ;;
-  curl)
-    say "curl $*"
-    out=
-    while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
-    [ -n "$out" ] && printf 'fetched\n' > "$out"
-    exit 0 ;;
   python3)
     if [ "${1:-}" = -m ] && [ "${2:-}" = venv ]; then
       say "python3 $*"

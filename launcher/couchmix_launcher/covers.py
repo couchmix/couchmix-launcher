@@ -1,6 +1,5 @@
-"""A game's cover from its id alone: the mockups' cover() (docs/design/,
-milestone 014) ported line for line, so the same id gets the same palette
-family, the same big shape and the same scatter of small ones as there.
+"""A procedural cover generated deterministically from a game's id:
+palette family, hero shape, and scatter of secondary shapes.
 
 The mockups draw each shape as a box turned by a multiple of 90 degrees
 holding one CSS element (a disc, a quarter, a half, a ring, a triangle).
@@ -19,10 +18,6 @@ turn] it came from}]}. Cached: the views ask on every refresh.
 """
 
 import functools
-from pathlib import Path
-
-# Only packaged artwork may be selected by a library record.
-BUILTIN_ART = {p.stem: p.name for p in (Path(__file__).resolve().parents[1] / "assets" / "covers").glob("*.jpg")}
 
 FAMILIES = [
     {"bg": "#C4432E", "title": "#FBF6EE", "inks": ["#FFA48A", "#FFD36E", "#FBF6EE"], "deep": "#7A2618"},
