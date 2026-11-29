@@ -14,12 +14,9 @@ the bench runs: a live development console.
 The driver plays one game after another, with a fixed seed choosing what
 happens:
   - a cart from --carts, launched from the library: each cart is a copy
-    of a Godot cart from --list or --carts-dir, or, for a name neither
-    has, the Toybox template of that name (console/toybox/templates),
-    built as a source cart the way the Studio packs one: the default,
-    arcade_2d, needs nothing put on the console first. The copies are
-    served by an HTTP server the soak runs on 127.0.0.1 from --cache, and
-    added by that URL once (again when its file is a new build);
+    of a Godot cart from --carts-dir or --list, served by an
+    HTTP server the soak runs on 127.0.0.1 from --cache, and added by that
+    URL once (again when its file is a new build);
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
     sticks a few times a second;
   - Home 1-5 times per game: Resume (A on the suspended game, first on
@@ -79,7 +76,6 @@ import socket
 import statistics
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -93,11 +89,7 @@ from couchmix_bench import Pad, Sup, claim, read_jsonl  # noqa: E402
 from library import urls  # noqa: E402
 from runner.saves import scan as scan_saves  # noqa: E402
 
-# A Toybox template, built into the cache (toybox_cart): a fresh console has
-# no dev carts. A built probe (console/carts/godot/build.py) copied into
-# --carts-dir is --carts probe.
-DEFAULT_CARTS = ["arcade_2d"]
-TOYBOX = os.path.join(CONSOLE, "toybox")
+DEFAULT_CARTS = ["probe"]  # exported by console/carts/godot/build.py
 PAD_KEY = "couchmix-soak/pad0"
 GAME_COMM = "bwrap"  # a game's jail (milestone 021): bwrap and its reaper, the game under them
 DEFAULT_PORT = 8710  # fixed: a game's id is its URL's hash, port included
@@ -778,69 +770,31 @@ def load_list(path):
         return {c["name"]: c for c in json.load(f)["carts"]}
 
 
-def toybox_templates(toybox=TOYBOX):
-    d = os.path.join(toybox, "templates")
-    try:
-        return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "project.godot")))
-    except OSError:
-        return []
-
-
-def toybox_cart(name, out, toybox=TOYBOX):
-    """Build the Toybox template name as a source cart at out, as the
-    Studio packs and checks one (studio/verify.py). False when there's no
-    such template; RuntimeError when it doesn't build."""
-    tpl = os.path.join(toybox, "templates", name)
-    if name not in toybox_templates(toybox):
-        return False
-    from studio import verify  # only a run that builds a cart needs the Studio's packer
-    with tempfile.TemporaryDirectory(prefix="soak-toybox-") as d:
-        ws = os.path.join(d, name)  # the packer writes a cover into the workspace
-        shutil.copytree(tpl, ws)
-        rep = verify.verify_workspace(ws, out, run_sandbox=False)
-    if not rep.get("ok"):
-        raise RuntimeError(f"{name}: the Toybox template doesn't build: "
-                           + "; ".join(map(str, rep.get("errors") or ["no reason given"])))
-    return True
-
-
-def ensure_cache(cache, names, list_path, dev_carts, log=print, toybox=TOYBOX):
-    """Cache the selected carts, checking any digests in the supplied list.
-    A name the list and the dev carts don't have is built from the Toybox
-    template of that name."""
+def ensure_cache(cache, names, list_path, dev_carts, log=print):
+    """Cache the selected carts, checking any digests in the supplied list."""
     listed = load_list(list_path) if list_path else {}
     os.makedirs(cache, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="soak-build-") as built:
-        for name in names:
-            _cache_one(cache, name, listed.get(name), list_path, dev_carts, built, log, toybox)
-
-
-def _cache_one(cache, name, cart, list_path, dev_carts, built, log, toybox):
-    dst = os.path.join(cache, name + ".cmx")
-    if cart:
-        src = os.path.join(os.path.dirname(list_path), cart["file"])
-        if not os.path.isfile(src):
-            raise RuntimeError(f"{name}: {src} isn't there")
-    else:
-        src = os.path.join(dev_carts, name + ".cmx")
-        if not os.path.isfile(src):
-            dev = src
-            src = os.path.join(built, name + ".cmx")
-            if not toybox_cart(name, src, toybox):
-                have = ", ".join(toybox_templates(toybox)) or "none"
-                raise RuntimeError(f"{name}: not in --list, no {dev}, and no Toybox template of that "
-                                   f"name (the templates: {have}). Pass --carts with one of those, or "
-                                   f"copy a built cart to {dev}")
-    have = sha256(src)
-    want = cart and cart.get("sha256")
-    if want and have != want:
-        raise RuntimeError(f"{name}: {src} isn't the list's build (its sha256 differs): "
-                           "build it again, or put its sha256 in the list")
-    if os.path.isfile(dst) and sha256(dst) == have:
-        return
-    log(f"caching {name} from {src}")
-    shutil.copyfile(src, dst + ".part")
-    os.replace(dst + ".part", dst)
+    for name in names:
+        dst = os.path.join(cache, name + ".cmx")
+        cart = listed.get(name)
+        if cart:
+            src = os.path.join(os.path.dirname(list_path), cart["file"])
+            if not os.path.isfile(src):
+                raise RuntimeError(f"{name}: {src} isn't there")
+        else:
+            src = os.path.join(dev_carts, name + ".cmx")
+            if not os.path.isfile(src):
+                raise RuntimeError(f"{name}: {src} isn't there")
+        have = sha256(src)
+        want = cart and cart.get("sha256")
+        if want and have != want:
+            raise RuntimeError(f"{name}: {src} isn't the list's build (its sha256 differs): "
+                               "build it again, or put its sha256 in the list")
+        if os.path.isfile(dst) and sha256(dst) == have:
+            continue
+        log(f"caching {name} from {src}")
+        shutil.copyfile(src, dst + ".part")
+        os.replace(dst + ".part", dst)
 
 
 class CartHandler(http.server.SimpleHTTPRequestHandler):
@@ -2712,8 +2666,7 @@ def main(argv=None):
                    help="no kills after this fraction of the run (0.5, say), so the launcher and the "
                         "supervisor each have one long life to judge their trends on")
     r.add_argument("--play", default="20,120", help="seconds of play per game, MIN,MAX")
-    r.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS),
-                   help="comma-separated: names in --list, <name>.cmx in --carts-dir, or Toybox templates")
+    r.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
     r.add_argument("--list", help="optional JSON list of named Godot carts")
     r.add_argument("--cache", default=os.path.join(home, "soak-cache"), help="the carts the soak serves")
     r.add_argument("--port", type=int, default=DEFAULT_PORT)

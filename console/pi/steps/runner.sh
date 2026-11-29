@@ -67,20 +67,6 @@ step_runner() {
   fi
   say "runner: built-in runtimes"
   runner_install_adapters "$CONSOLE/runner/runtimes" /usr/lib/couchmix/runtimes "$CM/lib/couchmix-runtimes.stamp"
-  if [ -d "$CONSOLE/toybox" ]; then
-    local run=()
-    if live; then run=(sudo); fi
-    "${run[@]}" install -d -m 755 /usr/share/couchmix/toybox
-    "${run[@]}" rsync -a --delete "$CONSOLE/toybox/" /usr/share/couchmix/toybox/
-  fi
-  # The studio jails `t3 serve` and its agents itself (bwrap, plus a
-  # memory-capped `systemd-run --user --scope`: console/studio/t3_bridge.py).
-  # Earlier setups copied a couchmix-studio unit and slice that nothing ran.
-  if [ -e /etc/systemd/system/couchmix-studio.service ] || [ -e /etc/systemd/system/couchmix-studio.slice ]; then
-    local run=()
-    if live; then run=(sudo); fi
-    "${run[@]}" rm -f /etc/systemd/system/couchmix-studio.service /etc/systemd/system/couchmix-studio.slice
-  fi
   local godot_src="$CONSOLE/carts/godot"
   local dst=/usr/lib/couchmix/runtimes/bin/godot4-template
   local pin
@@ -99,24 +85,4 @@ step_runner() {
     "${run[@]}" mv -f "$dst.new" "$dst"
   )
   echo "$pin" > "$CM/lib/godot4-template.stamp"
-}
-
-# The studio's pinned tools (console/studio/tools_pin.json): T3 Code and the
-# Claude Code / Codex CLIs it runs, under /usr/lib/couchmix/studio and linked
-# into /usr/local/bin, where the supervisor's PATH finds them. Read-only to the
-# console user: the studio's jail binds them as they are, and they don't
-# update themselves.
-step_studio_tools() {
-  say "studio: T3 Code and the agent CLIs"
-  local src="$CONSOLE/studio" pin
-  pin=$(sha256sum "$src/tools_pin.json" "$src/fetch_tools.py" | sha256sum | cut -d' ' -f1)
-  if [ "$(cat "$CM/lib/studio-tools.stamp" 2>/dev/null)" = "$pin" ] && [ -x /usr/local/bin/t3 ]; then
-    echo "up to date"
-    return
-  fi
-  local run=()
-  if live; then run=(sudo); fi
-  "${run[@]}" python3 "$src/fetch_tools.py" --root /usr/lib/couchmix/studio --bin-dir /usr/local/bin
-  mkdir -p "$CM/lib"
-  echo "$pin" > "$CM/lib/studio-tools.stamp"
 }

@@ -7,15 +7,15 @@
 
 ## 1. Product Vision & Design Goals
 
-**One-liner:** Turn a Raspberry Pi 5 / Radxa ROCK 5C into a TV console where anyone on the couch can link their AI account once, conjure or remix real 2D & 3D controller games right from the TV using **dynamic AI-generated option menus** (no phone or typing needed), play them immediately with up to 4 controllers, and share the best ones with other Couchmix owners.
+**One-liner:** Turn a Raspberry Pi 5 / Radxa ROCK 5C into a TV console where anyone on the couch can attach their Claude or OpenAI/Codex account, conjure or remix real 2D & 3D controller games from their phone, play them immediately on the TV with up to 4 controllers, and share the best ones with other Couchmix owners.
 
 ### Core Design Goals
 1. **Best-in-class TV console games (not toy web demos):** Native 2D & 3D rendering, real physics, 4-player split-screen/co-op, rumble, low-latency audio, and 60 fps Wayland presentation on Pi 5 / ROCK 5C via **Godot 4.7**.
-2. **100% Controller-Native Creation & Remixing (Zero Phone Needed):** Never force prompt typing or pull people onto their phones mid-session. Fast remote models (e.g., **Claude Haiku**, **Codex Luna (`gpt-6-luna`)**, or OpenRouter fast models) dynamically generate living-room option cards (*Style → Look & World → Gameplay Twists → Playable Pitches*), while **Mix It Up** inspects any game's actual scripts and proposes tailored remix categories (*Arena & Hazards*, *Characters & Moves*, *Physics*, *Visuals*, *Tune & Fix*). Everyone on the couch picks together on the TV.
-3. **Remix > Blank Page:** Every shared game is **source-included** and one button away from *"Mix it up"*, dramatically raising the hit rate of genuinely fun games.
-4. **BYO AI via T3 server, zero T3 UX leakage:** Fast remote LLM calls drive the ~1s menu options; the local `127.0.0.1` T3 Code server executes the coding agent (Claude Code, Codex, OpenCode) only when the user hits **Build & Play** or **Build Remix**. **Couchmix owns 100% of the TV UI.**
+2. **Couch-native creation & remixing:** Never force prompt typing with a D-pad. The **TV is the stage**, and the **phone (via QR code)** is the creative controller (voice/text prompts, passkey sign-in, live tweaks while playing).
+3. **Remix > Blank Page:** Every shared game is **source-included** and one button away from *"Remix with AI"*, dramatically raising the hit rate of genuinely fun games.
+4. **BYO AI via T3 server, zero T3 UX leakage:** Run T3 Code's headless server locally on `127.0.0.1` to handle multi-provider agent execution (Claude Code, Codex, OpenCode, API keys), while **Couchmix owns 100% of the TV and phone UI**.
 5. **Unbreakable console safety:** Untrusted AI-generated and community-shared games can never brick the console, steal credentials, or freeze the TV. Bubblewrap, zero-network-by-default, `MemoryMax`, and Home-button recovery remain hard guarantees.
-6. **Radical simplicity:** Remove all non-Godot runtimes, ROM emulators, PC streaming, and third-party storefronts. Every line in the repo serves *Play, Create, Mix It Up, Share*.
+6. **Radical simplicity:** Remove all non-Godot runtimes, ROM emulators, PC streaming, and third-party storefronts. Every line in the repo serves *Play, Create, Remix, Share*.
 
 ### Explicit Non-Goals
 - No retro emulation (Libretro), PortMaster, itch.io, GOG, RetroAchievements, TIC-80, LÖVE, Ruffle, HTML5/WPE WebKit, or Moonlight PC streaming.
@@ -109,35 +109,33 @@ With Godot as the sole runtime, **`couchmix-1` (arbitrary native ARM64 ELF execu
   - Each agent run is jailed to `/var/lib/couchmix/studio/workspaces/<project-id>` with access **only** to that project, the read-only Toybox manifest, the `couchmix-verify` / `couchmix-launch` CLI bridge, and outbound HTTPS to the configured AI provider. It can **never** read host SSH keys, Wi-Fi passwords, other users' saves, or Couchmix system services.
 - **Pinned version:** Pin a known-good T3 Code server release (or thin internal fork) so upstream WS/RPC protocol shifts never break the Couchmix UI.
 
-### 3.5 Couchmix-Owned UI (100% Controller-Native TV Wizard + One-Time AI Setup)
+### 3.5 Couchmix-Owned UI (TV + QR Phone Companion)
 
-#### TV Launcher (Qt Quick)
-Keep the existing frosted-glass living-room design ([Main.qml](../launcher/qml/Main.qml), `Theme.qml`, `WidePane.qml`, `Ringed.qml`, `QrCode.qml`, `WhosPlaying.qml`, `Pairing.qml`, `Settings.qml`), adding controller-native creation and discovery:
+#### TV Launcher (Qt Quick, stripped down)
+Keep the existing graphite + signal-orange living-room design ([Main.qml](../launcher/qml/Main.qml), `Theme.qml`, `QrCode.qml`, `WhosPlaying.qml`, `Pairing.qml`, `Settings.qml`), focused on **three top-level concepts**:
 1. **Home Shelves:**
-   - **Continue Playing / Library / Couch Co-op** — installed games with per-profile saves.
-   - **Create & Popular** — **`Make a game`** as the first card, followed by discoverable community Godot games; select to **Download & Play** or **Mix it up**.
-   - **Browse by Genre** — quick genre filtering.
-2. **Controller-Native Create Wizard ([StudioCreate.qml](../launcher/qml/StudioCreate.qml)):**
-   - **No phone required.** Uses fast remote models (**Claude Haiku `claude-haiku-5-5`**, **Codex Luna `gpt-6-luna`**, or OpenRouter fast models) via [options.py](../console/studio/options.py) (with shuffleable curated fallbacks) to present frosted-glass controller option cards:
-     - **Step 1 — Style** (instant 0ms deck + `Y` Shuffle)
-     - **Step 2 — Look & World** (AI-generated visual themes for that style)
-     - **Step 3 — Gameplay Twists** (AI-generated multi-select mechanics, 1–2 picks)
-     - **Step 4 — Playable Pitches** (3 crisp pitches + `X` 1P/2P/4P toggle → **`A` Build & Play**)
-   - Once you press **Build & Play**, the local `127.0.0.1` T3 coding agent builds, verifies, installs, and shows live 4-step milestones before launching on the TV.
-3. **Controller-Native "Mix It Up" Remix Flow:**
-   - Opened from any installed or Popular game's page (**Mix it up**).
-   - Inspects the game's actual `manifest.json` + `.gd` scripts (fenced as untrusted source data) and asks the fast model for contextual remix categories (*Arena & Hazards*, *Characters & Moves*, *Physics & Pace*, *Look & Atmosphere*, *Rules & Chaos*, *Tune & Fix*).
-   - Pick an area → multi-select 1–3 tailored mutations (stackable across areas) → **`Start` / `A` Build Remix**.
-4. **Settings → AI Accounts (One-Time Setup):**
-   - Keeps a one-time LAN QR code strictly for linking Claude, OpenAI Codex, or OpenRouter credentials (plus optional `.cmx` LAN file drop). Once linked, all game creation and remixing happens purely on the TV controller.
+   - **My Creations & Remixes** — with **`+ Make a Game`** as the first tile.
+   - **Popular / Trending** — discoverable community Godot games; select to **Play** instantly or press secondary action to **Remix with AI**.
+   - **Jump Back In** — recently played games with per-profile saves.
+2. **Create / Build Screen (TV):**
+   - Shows the QR code to open the phone companion, live build milestones translated from T3's stream (*"Designing game… Writing GDScript… Self-testing on Couchmix… Launching!"*), and auto-launches the game on first playable frame.
+3. **Settings & Household:**
+   - Wi-Fi, Display/Overscan, Audio, Bluetooth Controllers, Profiles, and **AI Accounts** (console-wide linked Claude / OpenAI / API Key with optional parental PIN or daily creation limit).
+
+#### Phone Companion (Local LAN-Only Web App on the Box)
+Replaces/evolves the hardened session-token HTTP server in [lan_drop.py](../console/library/lan_drop.py). **LAN-only via QR code for v1** (no cloud relay or remote access):
+1. **Link AI Account:** Pick **Claude**, **OpenAI / Codex**, or **API Key**.
+   - Phone handles passkey/browser sign-in via CLI device-code (`codex login --device-auth`) or paste-back OAuth code (`claude` headless auth) — or pastes an API key — and hands the credential to the isolated `couchmix-studio` service so T3 server picks it up automatically.
+2. **Create / Remix:** Voice or text prompt + quick chips (1–4 players, 2D/3D, genre template).
+3. **Live Tweak Loop:** While playing on the TV, type/speak changes on the phone (*"make player 2 faster, add bouncy walls"*) → sends a follow-up turn to the same T3 thread → auto-verifies, repacks via [dev_install.py](../console/library/dev_install.py), and hot-reloads on the TV.
+4. **Publish:** Auto-attaches a cover screenshot / short gameplay clip captured from the TV, sets title/player count, and publishes to the Couchmix Catalog.
 
 ### 3.6 Sharing & Popular Discovery (Couchmix Catalog)
-A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WAL mode) + disk blobs for `.cmx` and `cover.png`. **Creator accounts / identity are deferred for now** — skip login/signup plumbing on the catalog side for v1:
-- **Publish gate:** Every uploaded `.cmx` is re-validated server-side via [validate.py](../console/library/validate.py) (`couchmix-godot` only, size-capped, valid `manifest.json` + source `.zip`/`.pck`).
-- **Silent anti-spam signing:** Each console generates a silent Ed25519 keypair ([device_key.py](../console/library/device_key.py)) on first boot to sign `POST /v1/games`, `POST /v1/games/:id/session`, and `POST /v1/games/:id/report` for rate-limiting and spam prevention without user accounts.
-- **Metadata stored per cart:** `id`, `parent_id` (for remix trees), `title`, `creator_name` (from local profile), `players` (1–4), `prompt_summary`, `cover_url`, `cmx_url` (Range-capable), `sha256`, `godot_version`.
-- **Anti-slop ranking:** Rank **Popular / Trending** by real anonymous play signals — **unique consoles**, **meaningful sessions (`>= 30s`)**, **median session duration**, **2+ controller couch sessions**, and **remix count** — rather than raw upload volume or easily gamed likes.
-- **Moderation & Safety:** Report endpoint with unique-device auto-hide threshold + `GET /v1/takedowns`, and zero-network-by-default on all downloaded community carts.
+A minimal backend service (can start as a simple REST API + object storage). **Creator accounts / identity are deferred for now** — skip login/signup plumbing on the catalog side for v1:
+- **Publish gate:** Only carts that pass automated sandbox verification (`couchmix-godot` boot + frame render + no immediate crash + size cap) can be published.
+- **Metadata stored per cart:** `id`, `parent_id` (for remix trees), `title`, `creator_display_name` (from local profile), `players` (1–4), `prompt_summary`, `cover_png` / `preview_clip`, `cmx_url`, `sha256`, `godot_version`.
+- **Anti-slop ranking:** Rank **Popular / Trending** by real opt-in play signals — **median session duration**, **2+ controller couch sessions**, **return plays across days**, and **remix count** — rather than raw upload volume or easily gamed likes.
+- **Moderation & Safety:** Report button on TV Game Page, instant takedown list synced by consoles, and zero-network-by-default on all downloaded community carts.
 
 ---
 
@@ -167,56 +165,6 @@ A tiny self-hosted Python + SQLite service (`catalog/`) storing `catalog.db` (WA
 - **Single runtime:** `couchmix-godot` (Godot 4.7) only; remove `couchmix-1` native ELF execution and all other adapters/stores/emulation/Moonlight.
 - **Zero on-box compilation / Blender:** Source-included GDScript `.zip` carts packed in milliseconds; pre-rigged CC0 Console Toybox with shared `AnimationLibrary` + procedural GDScript 3D/animation on day 1; optional off-box 3D mesh/auto-rig `.glb` loaded at runtime via `GLTFDocument`.
 - **2 GB ROCK 5C RAM discipline:** Park `couchmix-studio` during active gameplay on 2 GB SKUs; default to `mobile` (Vulkan) on ROCK 5C with `compatibility` (GLES 3.1) as low-RAM fallback.
-- **AI orchestration:** Fast remote models (Claude Haiku `claude-haiku-5-5`, Codex Luna `gpt-6-luna`, or OpenRouter) generate controller-selectable menu options; sandboxed `127.0.0.1` T3 Code server executes full Godot game builds/remixes on the box.
-- **Zero-phone creation & remixing:** All game creation (**Make a game**) and editing (**Mix it up**) runs natively in the frosted-glass TV controller UI; LAN QR is reserved for one-time AI account setup in Settings (and optional `.cmx` file drop).
-- **Creator identity / accounts:** Deferred for now (no Couchmix account/auth system required in v1; silent Ed25519 device-key signing for catalog anti-spam).
-
----
-
-## 7. Implementation Status (where the code differs from the plan above)
-
-- **Studio sandbox (3.4):** There is no `couchmix-studio` system user and no system slice yet. The supervisor's studio bridge runs `t3 serve` and every agent it starts inside bubblewrap ([t3_bridge.py](../console/studio/t3_bridge.py)), one server per active workspace, under `systemd-run --user --scope -p MemoryMax=1536M` where available. The jail binds:
-  - the system dirs, the t3 and agent CLI binaries, the console source and the Toybox read-only;
-  - the studio HOME, the T3 state and **only the active job's workspace** read-write.
-
-  It doesn't see the real home dir, SSH keys, `credentials.json`, saves or other workspaces. Still open:
-  - The network is shared, with no egress allowlist.
-  - The agent can read the active provider's key from its environment. Publish and pack refuse carts that contain API-key-shaped strings.
-  - The T3 state dir exposes other projects' thread history.
-  - Builds run as the console user, not a separate `couchmix-studio` uid.
-  - `couchmix-launch` isn't implemented.
-- **Studio tools:** T3 Code 0.1.11, Claude Code 2.1.332, Codex 0.172.0 and Node.js 26.13.1 are pinned with sha256s in [tools_pin.json](../console/studio/tools_pin.json). `step_studio_tools` installs them read-only under `/usr/lib/couchmix/studio`, linked from `/usr/local/bin`. T3 needs Node only to install and run Google Antigravity. OpenRouter builds need T3's disabled-by-default opencode provider plus the opencode CLI, and neither is set up yet.
-- **Google Antigravity (3.4, 3.5):** a third build provider, beside Claude and Codex. T3 installs `agy` itself into its state dir, from Google's manifest with a SHA-512 check, and runs the Google sign-in. Couchmix drives both through T3's WebSocket RPC ([t3_rpc.py](../console/studio/t3_rpc.py), [antigravity.py](../console/studio/antigravity.py)), using short-lived, scoped T3 sessions.
-  - **Sign-in:** the phone companion shows the Google link and a box for the code it returns, and the TV can show the link as a QR. A Gemini API key works instead of a Google sign-in, and it also powers the fast option cards (`gemini-3.8-flash`).
-  - **Isolation:** other providers' build jails see Antigravity's profile as empty.
-  - **Hardware:** checked on the ROCK 5C (4 KiB pages) up to the Google sign-in link. A Raspberry Pi 5 needs its 4 KiB-page kernel (`kernel=kernel8.img`).
-  - **Leftover key:** a Gemini key used for a build sits in T3's settings for that job.
-- **Agent-control files:** `validate.py` rejects source carts that contain `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/` and similar files, so a shared game can't instruct or hook a remixing agent.
-- **Self-test (3.1):** Every build runs `couchmix-verify` (static checks, a headless boot in the real game jail, and a GDScript parse when a Godot binary is present). The boot fails on script errors, early exit, or headless FPS below 15. Scripted pad input is used only where uinput is writable. There's no screenshot capture yet: the cover is a generated PNG.
-- **Source carts on the real template (3.1):** The official Godot export templates are built without path overrides, so they refuse `--main-pack` and load only `game.pck` beside the executable. A source cart keeps its plain `payload/game.zip`, which is what gets shared, remixed and validated. At launch the jail converts it to a Godot pack (format 4) with [godot_pck.py](../console/runner/godot_pck.py), cached in `~/.cache/couchmix/pck`, and binds it as `game.pck`. It also generates the global script class cache, so `class_name` works.
-- **Toybox (3.2):** Tier 1 ships 1,189 curated files, 64 MB, in `console/toybox/assets/`, from 106 packs: 96 CC0-1.0, 5 CC-BY-4.0 and 5 OFL-1.1. The license rule is any permissive license; share-alike, copyleft, non-commercial and no-derivatives terms are excluded. Each pack's source, license evidence and SHA-256 are recorded in `assets/sources.json`, `LICENSES.md` and `credits.json`, and `console/toybox/tools/` rebuilds everything byte for byte. It contains:
-  - **Characters:** 10 characters on the shared KayKit humanoid rig, with an 84-clip animation library. It combines KayKit Character Animations with Quaternius UAL clips that were checked and retargeted offline, covering dance, swim, climb, crouch and sneak, drive, wave and sit. There's also a casual rig family of 15 Kenney Mini Characters.
-  - **Creatures:** 27 with their own clips (Kenney Cube Pets and monsters, Quaternius dinosaurs and creatures).
-  - **Kits:** party-game kits (food, minigolf, racing, furniture, city roads, pirate, castle, holiday, graveyard, boats, board-game bits), plus the earlier platformer, nature, dungeon, arena, space and tower defense kits.
-  - **Skies and materials:** 7 Poly Haven skies and 17 ambientCG PBR materials.
-  - **Shaders:** 11, written for the console and CC0: toon, outline, water, dissolve, hologram, hit-flash, clouds, and 2D outline, flash, wave and dissolve.
-  - **2D:** sprites and tilesets, including cards, emotes, sports, racing, space and 1-Bit.
-  - **Fonts, music and SFX:** OFL fonts, 28 music loops plus jingles, and about 80 sound effects.
-
-  The SDK loads everything at runtime: `load_character`, `load_creature`, `play_anim`, `attach_to_socket`, `set_sky`, `load_material`, `apply_shader`, `load_texture`, `play_sfx`, `play_music`, `load_font`, and others. AnimationPlayers are deterministic, so a clip never inherits bones from the last one. The agent prompt carries a compact summary, and the full catalog is readable read-only in the studio jail. Settings → About → **Game asset credits** on the TV shows each pack's credit line, grouped by license, with the full license texts.
-- **Renderer presets (3.1):** The jail picks the renderer for each launch ([renderer.py](../console/runner/renderer.py)) and `couchmix-godot` turns it into Godot's `--rendering-method`/`--rendering-driver`:
-  - ROCK 5C (RK3588/RK3588S) gets **`mobile` (Vulkan)**.
-  - Raspberry Pi 5, the GPU-less RK3582 and unknown boards get **`compatibility`** (`gl_compatibility` on `opengl3_es`).
-  - Under 1.5 GiB of RAM, `compatibility` on any board.
-  - `forward_plus` only when a cart asks, on a Vulkan board with ≥3 GiB MemTotal. Never on 2 GB boards.
-
-  A cart's optional manifest `"renderer"` is a request, capped at what the board allows. `COUCHMIX_RENDERER` in the supervisor's environment forces a preset. An `override.cfg` beside the template turns on Godot's GL fallbacks, so a board with broken Vulkan still boots.
-- **Fast options (3.5):** AI option cards need a linked **API key**: Anthropic (`claude-haiku-5-5`), OpenAI (`gpt-6-luna`), OpenRouter, or Gemini (`gemini-3.8-flash`). Accounts linked only through a CLI, OAuth or Google sign-in get the curated decks.
-- **Phone companion (3.5):** Limited to AI account linking and `.cmx` LAN drop, as specified.
-- **Catalog (3.6):** The console's catalog address is set in Settings → AI Accounts (saved in `~/couchmix/catalog.json`, overridable with `COUCHMIX_CATALOG_URL`). Taken-down games are kept on the console but marked "Removed by the catalog", and they can't be played, remixed or published. Server-side anti-abuse covers:
-  - per-device and per-IP rate limits;
-  - remix counts derived on the server;
-  - minimum distinct devices before a game ranks;
-  - auto-hide that needs reports from multiple older devices and networks.
-
-  Without real identity, auto-hide can still be attacked by many networks and pre-registered keys (it hides a game pending review; it never pushes a takedown).
+- **AI orchestration:** Sandboxed `127.0.0.1` T3 Code server on the box; Couchmix owns the TV and Phone Companion UIs completely.
+- **Phone Companion:** Local LAN-only via QR code (no remote relay).
+- **Creator identity / accounts:** Deferred for now (no Couchmix account/auth system required in v1).

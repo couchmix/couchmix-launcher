@@ -1178,9 +1178,6 @@ class LanDropServer:
         max_connections=MAX_CONCURRENT_CONNECTIONS,
         on_drop=None,
         on_change=None,
-        companion_handler=None,
-        mode="drop",
-        context=None,
     ):
         self.staging_dir = staging_dir
         self.bind_host = bind_host
@@ -1193,9 +1190,6 @@ class LanDropServer:
         self.max_connections = max(1, int(max_connections))
         self.on_drop = on_drop
         self.on_change = on_change
-        self.companion_handler = companion_handler
-        self.mode = str(mode or "drop")
-        self.context = dict(context) if isinstance(context, dict) else {}
         self._lock = threading.RLock()
         self._handlers_cond = threading.Condition(self._lock)
         self._sockets_lock = threading.Lock()
@@ -1219,12 +1213,6 @@ class LanDropServer:
         self._url = None
         self._last_activity = 0.0
         self._drops = []
-
-    def _companion_on(self):
-        """The AI account page and its API: only for Settings' one-time AI
-        account QR (mode ai_auth). A plain LAN Drop serves its upload page
-        and nothing else."""
-        return self.companion_handler is not None and self.mode == "ai_auth"
 
     @property
     def active(self):
@@ -1480,7 +1468,6 @@ class LanDropServer:
                 "active": self._active,
                 "url": self._url,
                 "port": self._port,
-                "mode": self.mode,
                 "drops": [_public_drop(d) for d in self._drops],
             }
 
@@ -1718,44 +1705,22 @@ class LanDropServer:
                     return self._send_forbidden()
                 if sub == "":
                     parent._touch()
-                    if parent._companion_on():
-                        from library import companion as _comp
-                        page = _comp.render_companion_page(
-                            mode=parent.mode, context=parent.context, max_upload_bytes=parent.max_upload_bytes
-                        )
-                    else:
-                        page = _render_drop_page(parent.max_upload_bytes)
+                    page = _render_drop_page(parent.max_upload_bytes)
                     return self._send_html(200, page)
                 if sub == "status":
                     with parent._lock:
                         payload = {
                             "ok": True,
                             "active": parent._active,
-                            "mode": parent.mode,
                             "drops": [_public_drop(d) for d in parent._drops],
                         }
                     return self._send_json(200, payload)
-                if sub.startswith("api/") and parent._companion_on():
-                    parent._touch()
-                    status_code, payload = parent.companion_handler("GET", sub[4:], b"")
-                    return self._send_json(status_code, payload)
                 return self._send_json(404, {"ok": False, "error": "not_found"})
 
             def do_POST(self):
                 token, sub = self._parse_route()
                 if token is None:
                     return self._send_forbidden()
-                if sub.startswith("api/") and parent._companion_on():
-                    parent._touch()
-                    try:
-                        chunked, cl = self._parse_transfer_framing(64 * 1024)
-                    except UploadError as e:
-                        return self._send_json(e.status, {"ok": False, "error": e.code, "detail": e.detail})
-                    if chunked:
-                        return self._send_json(400, {"ok": False, "error": "chunked_not_supported"})
-                    body = self.rfile.read(cl) if cl and cl > 0 else b""
-                    status_code, payload = parent.companion_handler("POST", sub[4:], body)
-                    return self._send_json(status_code, payload)
                 if sub != "upload":
                     return self._send_json(404, {"ok": False, "error": "not_found"})
 

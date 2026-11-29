@@ -1,5 +1,5 @@
-"""Which Godot renderer a game gets on this console (docs/AI_FIRST_ARCHITECTURE.md
-3.1, numbers in console/bench/ROCK5C_BENCHMARK.md).
+"""Which Godot renderer a game gets on this console (docs/DEVELOPING.md,
+numbers in console/bench/ROCK5C_BENCHMARK.md).
 
 The jail decides, outside the game: the jail has no /proc/device-tree (it's
 /sys/firmware), and a cart mustn't be able to pick past the policy.

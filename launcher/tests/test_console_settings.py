@@ -108,7 +108,6 @@ class SettingsScreen(SystemBase):
         self.assertEqual((v["title"], v["focus"], v["pane"]), ("Settings", 0, False))
         self.assertEqual([(s["label"], s["detail"]) for s in v["sections"]],
                          [("Display", ""), ("Sound", ""), ("Controllers", ""), ("Network", ""),
-                          ("AI Accounts", "Not linked"),
                           ("Storage", "41.2 GB free"), ("Time zone", ""), ("About", ""),
                           ("Power", "")])
         modes, screen, background = v["groups"]
@@ -206,12 +205,7 @@ class SettingsScreen(SystemBase):
         self.press("confirm")
         self.assertEqual((c.pane, self.focused()), (True, "Launcher"))
         self.press("down")
-        # The other row that takes the focus: the asset credits, last
-        # (credits.py; tests/test_credits_ui.py).
-        self.assertEqual(self.focused(), "Game asset credits", "the only other row that takes the focus")
-        self.assertEqual(list(lines)[-1], "Game asset credits")
-        self.press("down")
-        self.assertEqual(self.focused(), "Game asset credits", "the end")
+        self.assertEqual(self.focused(), "Launcher", "the only row that takes the focus")
         self.assertEqual(Console.throttle_text({"now": ["under-voltage"], "since_boot": []}), "Yes: under-voltage")
         self.assertEqual(Console.throttle_text({"now": [], "since_boot": []}), "No")
 

@@ -3,8 +3,7 @@ from . import library_ui as lib, osk
 from .console import Console
 
 TABS = ("home", "library", "search", "avatar", "gear")
-SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Create & Popular", "Browse by Genre")
-CREATE_SHELF = SHELVES.index("Create & Popular")
+SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Browse by Genre")
 GENRES = ("Arcade", "Adventure", "Puzzle", "Action", "Racing", "Platformer")
 
 
@@ -37,17 +36,9 @@ class LauncherMenus(Console):
         self.first_shelf = self.shelf = self.item_index = 0
         super().to_home()
 
-    def visible_shelves(self):
-        """The shelves Home shows, as SHELVES indexes. With no games yet,
-        only Continue Playing and Create & Popular: Make a game (and the
-        Popular games) are how a fresh console gets its first one."""
-        if self.games or self.carts:
-            return list(range(len(SHELVES)))
-        return [0, CREATE_SHELF]
-
     def on_sup(self, msg):
         super().on_sup(msg)
-        if self.screen == "shelves" and self.shelf not in self.visible_shelves():
+        if self.screen == "shelves" and not (self.games or self.carts):
             self.to_home()
 
     def press_bar(self, action):
@@ -85,17 +76,14 @@ class LauncherMenus(Console):
                 return [(k, r) for k, r in games if r and
                         self.search_keys.text.casefold() in (r.get("title") or lib.display_name(r)).casefold() and
                         (not self.search_genre or self.search_genre.casefold() in game_tags(r))]
-            shelf = 4
+            shelf = 3
         if shelf == 0:
             return self.row_items()
+        if shelf == 3:
+            return [(("genre", g), {"name": g}) for g in GENRES]
         if shelf == 2:
             return [(k, r) for k, r in games if r
                     and isinstance(r.get("players"), int) and r["players"] > 1]
-        if shelf == 3:
-            popular = [(("catalog", g.get("id", "")), g) for g in (self.catalog_games or [])]
-            return [(("create", "new"), {"name": "Make a game"})] + popular
-        if shelf == 4:
-            return [(("genre", g), {"name": g}) for g in GENRES]
         return games
 
     def tile(self, key, rec):
@@ -111,19 +99,6 @@ class LauncherMenus(Console):
         for key, rec in entries:
             if key[0] in ("cart", "game", "all"):
                 cards.append(self.tile(key, rec))
-            elif key[0] == "catalog":
-                plays = int(rec.get("play_count") or 0)
-                badge = f"{plays} play{'s' if plays != 1 else ''}" if plays else "Popular"
-                cards.append({
-                    "kind": "catalog",
-                    "name": rec.get("title") or "Untitled Game",
-                    "badge": badge,
-                    "brief": rec.get("creator_name") or "",
-                    "tone": "",
-                    "icon": "",
-                    "progress": -2.0,
-                    "cover": {},
-                })
             else:
                 cards.append({"kind": key[0], "name": rec["name"]})
         return cards
@@ -131,15 +106,13 @@ class LauncherMenus(Console):
     def home_view(self):
         view = super().home_view()
         if self.screen in ("home", "shelves") and not self.pmenu:
-            shelves = self.visible_shelves()
-            # Rows count the visible shelves; self.shelf is a SHELVES index.
-            current = 0 if self.screen == "home" or self.shelf not in shelves else shelves.index(self.shelf)
+            current = 0 if self.screen == "home" else self.shelf
             self.first_shelf = max(current - 1, min(self.first_shelf, current))
             rows = []
-            for row, i in enumerate(shelves):
-                title = SHELVES[i]
+            shelves = SHELVES if self.games or self.carts else SHELVES[:1]
+            for i, title in enumerate(shelves):
                 entries = self.entries(i)
-                selected = view["focus"] if i == 0 else self.item_index if row == current else self.shelf_positions.get(i, 0)
+                selected = view["focus"] if i == 0 else self.item_index if i == current else self.shelf_positions.get(i, 0)
                 selected = min(selected, max(0, len(entries) - 1))
                 first = selected // 6 * 6
                 rows.append(dict(title=title, cards=self.cards(entries[first:first + 6]), index=selected - first))
@@ -159,9 +132,9 @@ class LauncherMenus(Console):
 
     def press_home(self, action):
         if self.screen not in ("shelves", "search"):
-            if self.screen == "home" and not self.bar and action == "down":
-                self.shelf = self.visible_shelves()[1]
-                self.item_index = self.shelf_positions.get(self.shelf, 0)
+            if self.screen == "home" and not self.bar and action == "down" and (self.games or self.carts):
+                self.shelf = 1
+                self.item_index = self.shelf_positions.get(1, 0)
                 return self.set_screen("shelves")
             if self.screen == "home" and not self.bar and action == "up":
                 self.log("focus_moved", screen="home", **{"from": self.row_index(), "to": "home"})
@@ -196,9 +169,7 @@ class LauncherMenus(Console):
             self.to_home()
         elif self.screen == "shelves" and action in ("up", "down"):
             self.shelf_positions[self.shelf] = self.item_index
-            shelves = self.visible_shelves()
-            row = shelves.index(self.shelf) if self.shelf in shelves else 0
-            self.shelf = shelves[max(0, min(len(shelves) - 1, row + (1 if action == "down" else -1)))]
+            self.shelf = max(0, min(len(SHELVES) - 1, self.shelf + (1 if action == "down" else -1)))
             self.item_index = self.shelf_positions.get(self.shelf, 0)
             if not self.shelf:
                 self.set_screen("home")
@@ -212,10 +183,6 @@ class LauncherMenus(Console):
             self.choose(key)
         elif kind == "genre":
             self.start_search(key[1])
-        elif kind == "create":
-            self.open_studio("create", back_to=self.screen)
-        elif kind == "catalog":
-            self.open_catalog_game(rec, back_to=self.screen)
 
     def typing(self):
         if self.screen == "search" and self.search_field and not self.browsing_tabs:

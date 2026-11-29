@@ -1,7 +1,7 @@
 /*
  * couchmix-godot: console adapter for Godot 4 .pck packs (MIT).
  *
- *   couchmix-godot --adapter godot-4 /app/payload/<game>.pck|.zip [--renderer <preset>]
+ *   couchmix-godot --adapter godot-4 /app/payload/<game>.pck [--renderer <preset>]
  *
  * Validates --adapter godot-4 and that the .pck path is strictly inside
  * /app/payload/ without traversal (rejecting '.' and '..' path segments),
@@ -64,7 +64,7 @@ static bool valid_rel_inside(const char *rel) {
 static bool valid_payload(const char *p) {
     if (!p || strncmp(p, PAYLOAD_PREFIX, PAYLOAD_PREFIX_LEN) != 0) return false;
     if (!valid_rel_inside(p + PAYLOAD_PREFIX_LEN)) return false;
-    return has_suffix_ci(p, ".pck") || has_suffix_ci(p, ".zip");
+    return has_suffix_ci(p, ".pck");
 }
 
 /* Open a relative path strictly under COUCHMIX_PAYLOAD_ROOT component-by-component with O_NOFOLLOW. */
@@ -197,8 +197,7 @@ int main(int argc, char **argv) {
     /* bin --display-driver wayland --rendering-method M --rendering-driver D
      * --fullscreen. The official templates are built without path overrides
      * (no --main-pack): they load /run/couchmix/game/game.pck beside the
-     * executable, which for a source .zip cart is the pack the jail made
-     * from it (runner/godot_pck.py). */
+     * executable, which the jail links to the cart's payload. */
     char *exec_argv[12];
     size_t n = 0;
     exec_argv[n++] = (char *)bin;

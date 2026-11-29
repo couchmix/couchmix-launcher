@@ -4,8 +4,6 @@
 !console/library
 !console/input
 !console/runner
-!console/studio
-!console/toybox
 !console/pi/labwc/environment
 !launcher/couchmix_launcher
 !launcher/qml

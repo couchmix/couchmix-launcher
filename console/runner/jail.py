@@ -23,7 +23,7 @@ import stat
 import threading
 import time
 
-from runner import godot_pck, manifest, pack, renderer as renderers, wayland
+from runner import manifest, pack, renderer as renderers, wayland
 
 try:
     import seccomp
@@ -73,13 +73,6 @@ SHIM_PLACES = (
 RUNTIMES_PLACES = (
     "/usr/lib/couchmix/runtimes",
     os.path.join(HERE, "runtimes"),
-)
-
-# Where the pre-imported Console Toybox lives (read-only mount into games).
-JAIL_TOYBOX = "/run/couchmix/toybox"
-TOYBOX_PLACES = (
-    "/usr/share/couchmix/toybox",
-    os.path.join(os.path.dirname(HERE), "toybox"),
 )
 
 # Files from the host's /etc a game's libraries read.
@@ -153,15 +146,6 @@ def find_runtimes_dir(environ=None):
     env = os.environ if environ is None else environ
     override = env.get("COUCHMIX_RUNTIMES_DIR") or ""
     for p in (override, *RUNTIMES_PLACES):
-        if p and os.path.isdir(p):
-            return p
-    return None
-
-
-def find_toybox_dir(environ=None):
-    env = os.environ if environ is None else environ
-    override = env.get("COUCHMIX_TOYBOX_DIR") or ""
-    for p in (override, *TOYBOX_PLACES):
         if p and os.path.isdir(p):
             return p
     return None
@@ -307,12 +291,8 @@ class Jail:
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
                  die_with_parent=True, cache_dir=None, require_shim=True, runtimes_dir=None, native_scale=None,
-                 renderer=None, pck_cache_dir=None):
+                 renderer=None):
         self.root = os.path.abspath(root)
-        # A source .zip cart runs as the Godot pack made from it
-        # (runner/godot_pck.py), kept here: see source_pck().
-        self.pck_cache_dir = pck_cache_dir
-        self._source_pck = None
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
@@ -333,7 +313,6 @@ class Jail:
         self.require_shim = require_shim
         self.shim = shim or find_shim(self.environ)
         self.runtimes_dir = os.path.abspath(runtimes_dir) if runtimes_dir else find_runtimes_dir(self.environ)
-        self.toybox_dir = find_toybox_dir(self.environ)
         # The Godot renderer preset (runner/renderer.py), decided here: the
         # jail has no device tree. renderer names one outright.
         if renderer is not None:
@@ -427,8 +406,6 @@ class Jail:
             e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
         e["XDG_DATA_HOME"] = "/save"
         e["XDG_CONFIG_HOME"] = "/save"
-        if self.toybox_dir:
-            e["COUCHMIX_TOYBOX"] = JAIL_TOYBOX
         e.update(self.extra_env)
         return e
 
@@ -502,22 +479,15 @@ class Jail:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
         if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
             raise RuntimeError("the console Godot runtime directory is missing")
-        # The official template loads only game.pck beside its executable
-        # (it's built without --main-pack). A .pck cart's is its payload; a
-        # source .zip cart's is the pack made from its zip.
+        # The stock template discovers game.pck beside its executable. Create the
+        # alias inside the namespace so a host-side mount never follows cart data.
         a += ["--ro-bind", os.path.join(self.runtimes_dir, manifest.RUNTIME), self.man.host_exec()[0],
               "--size", "4096", "--tmpfs", "/run/couchmix/game",
-              "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game"]
-        zip_payload = os.path.join(self.root, self.man.payload)
-        if getattr(self.man, "is_source_zip", False) and os.path.isfile(zip_payload):
-            a += ["--ro-bind", self.source_pck(), "/run/couchmix/game/game.pck"]
-        else:  # a .pck cart, or a zip that's gone: the adapter says so
-            a += ["--symlink", "/app/" + self.man.payload, "/run/couchmix/game/game.pck"]
+              "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game",
+              "--symlink", "/app/" + self.man.payload, "/run/couchmix/game/game.pck"]
         if self.godot_override_fd is not None:
             a += ["--file", str(self.godot_override_fd), JAIL_GODOT_OVERRIDE]
         a += ["--remount-ro", "/run/couchmix/game"]
-        if self.toybox_dir and os.path.isdir(self.toybox_dir):
-            a += ["--ro-bind", self.toybox_dir, JAIL_TOYBOX]
         audio = self.disk_audio()
         if audio:
             a += ["--bind", audio, JAIL_DISK_AUDIO]
@@ -530,14 +500,6 @@ class Jail:
         cmd = self.man.host_exec(self.renderer)
         a += ["--seccomp", str(seccomp_fd), "--info-fd", str(info_fd), "--"] + cmd
         return a
-
-    def source_pck(self):
-        """The Godot pack of a source .zip cart's payload, made (once per
-        version of the zip) in pck_cache_dir, else godot_pck's default."""
-        if self._source_pck is None or not os.path.isfile(self._source_pck):
-            self._source_pck = godot_pck.cached_pck(os.path.join(self.root, self.man.payload),
-                                                    self.pck_cache_dir)
-        return self._source_pck
 
     def build(self):
         """(argv, pass_fds): run argv with these fds inherited. With a

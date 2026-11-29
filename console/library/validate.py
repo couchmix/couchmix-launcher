@@ -1,6 +1,5 @@
 """Validate, inspect, and safely extract Godot cartridges."""
 import collections
-import contextlib
 import ctypes
 import errno
 import hashlib
@@ -12,7 +11,6 @@ import stat
 import string
 import struct
 import sys
-import tempfile
 import time
 import zipfile
 import zlib
@@ -38,21 +36,6 @@ CAPS = {
     "directory_bytes": 64 * MiB,
     "manifest_bytes": mf.MANIFEST_MAX,
 }
-# The payload's own caps, which a caller may pass in caps too.
-PAYLOAD_CAPS = {
-    # The payload entry: the .pck, or the source .zip.
-    "payload_bytes": mf.PAYLOAD_MAX,
-    # A source .zip payload is checked entry by entry, read from a spooled
-    # copy (never whole into RAM), and its games are KB-MB: a smaller cap.
-    "source_payload_bytes": 256 * MiB,
-    # Everything inside a source .zip, unpacked (declared sizes).
-    "source_unpacked_bytes": mf.PAYLOAD_MAX,
-}
-# The most of a source .zip held in memory while it's checked; past this the
-# copy spills to a file next to the cart.
-SOURCE_SPOOL_BYTES = 8 * MiB
-SOURCE_ENTRIES_MAX = 10_000
-SOURCE_DIRECTORY_MAX = 8 * MiB
 # A name the kernel takes: each part at most 255 bytes, the whole under PATH_MAX.
 NAME_PART_MAX = 255
 NAME_MAX = 4000
@@ -114,15 +97,9 @@ def page_meta(obj, url):
         # The console takes anything else as 1.
         notes.append(f"players is {players!r:.40} in the manifest; the console treats it as 1")
         players = None
-    meta = {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
+    return {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
             "creator": _line(m.get("creator"), 100), "description": _paragraphs(m.get("description"), 1000),
             "cover": None, "notes": notes, "runtime": None, "save_max": None}
-    for extra_key, limit in (("parent_id", 64), ("catalog_id", 64), ("prompt", 500),
-                             ("template", 40), ("studio_project", 64)):
-        val = _line(m.get(extra_key), limit)
-        if val is not None:
-            meta[extra_key] = val
-    return meta
 
 
 # ─── refusals judged again later ──────────────────────────────────────────
@@ -163,7 +140,7 @@ def refusal_lifted(reason, detail, caps=None):
     gives any more. Downloaded again, it's judged in full.
     A refusal by today's rules is never lifted, so a game refused again
     stays refused."""
-    caps = {**CAPS, **PAYLOAD_CAPS, **(caps or {})}
+    caps = {**CAPS, **(caps or {})}
     if reason in GONE_REASONS:
         return True
     if not isinstance(detail, str):
@@ -179,9 +156,7 @@ def refusal_lifted(reason, detail, caps=None):
             # An asset is named with its quotes, the program after "the
             # program"; anything else was a wasm cart's cart.wasm.
             if what.startswith("the payload "):
-                cap = caps["payload_bytes"]
-            elif what.startswith("the source payload "):
-                cap = min(caps["payload_bytes"], caps["source_payload_bytes"])
+                cap = mf.PAYLOAD_MAX
             elif what.startswith("the program "):
                 return False
             elif what[:1] in "'\"":
@@ -327,19 +302,6 @@ def _check_entries(infos, caps, *, defer_payload_cap=False):
     return by_fold, total
 
 
-def _refuse_elf(z, infos):
-    """bad_tree if any of these entries starts with the ELF magic."""
-    for i in infos:
-        try:
-            with z.open(i) as f:
-                head = f.read(len(ELF_MAGIC))
-        except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
-            raise Refused("zip_damaged", f"{i.filename!r} in the cartridge is damaged ({e})") from None
-        if head == ELF_MAGIC:
-            raise Refused("bad_tree", f"{i.filename!r} in the cartridge is a native ELF executable; "
-                                      f"community carts carry no compiled code")
-
-
 def _inflate_all(z, progress=None):
     """Read every entry to its end, output thrown away: zipfile checks each
     CRC there. Bounded by the declared sizes, which are under the caps.
@@ -420,195 +382,6 @@ def _read_manifest(z, files, caps):
         raise Refused("manifest_damaged", "manifest.json is nested too deeply") from None
 
 
-# Files a coding agent (Claude Code, Codex, Gemini, Cursor...) reads from its
-# working directory as trusted instructions, settings or hooks. A source cart
-# is a stranger's code that "Mix it up" unpacks into the agent's workspace, so
-# none of these may travel in one: refused at any depth, names compared
-# case-insensitively. studio/ skips them when it unpacks and packs, too.
-AGENT_CONTROL_NAMES = frozenset(n.casefold() for n in (
-    "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", "AGENT.md", "GEMINI.md",
-    ".mcp.json", ".cursorrules", ".windsurfrules", ".clinerules", ".goosehints", ".aider.conf.yml",
-))
-AGENT_CONTROL_DIRS = frozenset(n.casefold() for n in (
-    ".claude", ".codex", ".agents", ".agent", ".cursor", ".gemini", ".github", ".vscode", ".git",
-    ".windsurf", ".clinerules", ".roo", ".continue", ".amazonq", ".junie", ".kiro",
-))
-# Whole families: CLAUDE.md and CLAUDE.<anything>.md, AGENTS.override.md and
-# any other AGENTS.<x>.md (Codex reads AGENTS.override.md ahead of
-# AGENTS.md), AGENT.<x>.md, GEMINI.<x>.md; and every .mcp*.json.
-_AGENT_CONTROL_RE = re.compile(r"^(?:claude|agents?|gemini)(?:\.[^/]*)?\.md$|^\.mcp(?:\.[^/]*)?\.json$")
-
-
-def is_agent_control_path(relpath):
-    """Whether relpath (a path inside a source tree, '/' or '\\' separated)
-    is, or is inside, a file or directory a coding agent takes instructions,
-    settings or hooks from."""
-    parts = [p for p in str(relpath).replace("\\", "/").split("/") if p not in ("", ".")]
-    if not parts:
-        return False
-    folded = [p.casefold() for p in parts]
-    if any(p in AGENT_CONTROL_DIRS for p in folded):
-        return True
-    return any(p in AGENT_CONTROL_NAMES or _AGENT_CONTROL_RE.match(p) for p in folded)
-
-
-# What a Godot game could load native code or more packed content from. The
-# jail (no network, seccomp, read-only binds, MemoryMax) is the real boundary;
-# this keeps the "no compiled binaries in community carts" rule honest for the
-# cases it can see. A .pck payload's contents aren't inspected.
-_NATIVE_SUFFIXES = (".so", ".gdextension", ".gdnlib", ".dll", ".dylib", ".exe", ".a", ".o")
-_NATIVE_RE = re.compile(r"\.so(\.\d+)+$")
-# AI provider keys (Anthropic sk-ant-..., its OAuth sk-ant-oat..., OpenRouter
-# sk-or-..., OpenAI sk-proj-... or a long bare sk-...): the agent that wrote
-# a game can read the active provider's key from its own environment, so a
-# source cart carrying one is refused, whether it's packed, published or
-# downloaded.
-_SECRET_RE = re.compile(
-    rb"(?<![A-Za-z0-9])sk-(?:(?:ant|or|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,})")
-_SECRET_OVERLAP = 256
-
-
-def find_secret(f):
-    """True if the readable binary file f holds what looks like an AI
-    provider's API key. Read in chunks, never whole."""
-    tail = b""
-    while chunk := f.read(MiB):
-        buf = tail + chunk
-        if _SECRET_RE.search(buf):
-            return True
-        tail = buf[-_SECRET_OVERLAP:]
-    return False
-
-
-_ARCHIVE_SUFFIXES = (".zip", ".pck", ".apk", ".jar", ".7z", ".rar", ".tar", ".tgz", ".gz", ".xz", ".bz2", ".zst")
-
-
-def is_native_library_path(relpath):
-    low = str(relpath).casefold()
-    return low.endswith(_NATIVE_SUFFIXES) or bool(_NATIVE_RE.search(low))
-
-
-class _Spooled:
-    """A source payload's spooled copy, as _count_entries reads a cart."""
-
-    def __init__(self, f, size):
-        self.f, self.size = f, size
-
-    def open(self):
-        self.f.seek(0)
-        return contextlib.nullcontext(self.f)
-
-
-def _spool_dir(src):
-    """Where a source payload's copy spills to: next to the cart, which is
-    on the card (never tmpfs, which is RAM), when it's writable there."""
-    d = os.path.dirname(os.path.abspath(src.path)) if getattr(src, "path", None) else None
-    return d if d and os.access(d, os.W_OK) else None
-
-
-def _validate_godot_source_zip(outer_zip, info, caps, spool_dir=None):
-    """Validate an inner Godot 4 source .zip payload inside a .cmx cart.
-
-    Enforces valid ZIP framing, no symlinks or traversal, presence of
-    project.godot at the archive root, no embedded ELF binaries, native
-    libraries or nested archives, no coding-agent control files, and bounded
-    entry count / unpacked size. The payload is streamed into a spooled copy
-    (memory up to SOURCE_SPOOL_BYTES, then a file), never read whole into RAM.
-    """
-    limit = min(caps["payload_bytes"], caps["source_payload_bytes"])
-    if info.file_size > limit:
-        raise Refused("file_too_large", f"the source payload {info.filename!r} unpacks to "
-                                        f"{mib(info.file_size)}; the limit is {mib(limit)}")
-    with tempfile.SpooledTemporaryFile(max_size=SOURCE_SPOOL_BYTES, dir=spool_dir,
-                                       prefix=".cmx-src-") as spool:
-        try:
-            with outer_zip.open(info) as f:
-                got = 0
-                while chunk := f.read(MiB):
-                    got += len(chunk)
-                    if got > info.file_size:
-                        raise Refused("zip_damaged", f"source payload {info.filename!r} is longer than it says")
-                    spool.write(chunk)
-        except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
-            raise Refused("zip_damaged", f"source payload {info.filename!r} can't be read ({e})") from None
-        spool.seek(0)
-        if spool.read(4) != ZIP_MAGIC:
-            raise Refused("zip_damaged", f"source payload {info.filename!r} isn't a valid zip archive")
-        inner_caps = {"entries": min(caps["entries"], SOURCE_ENTRIES_MAX),
-                      "directory_bytes": min(caps["directory_bytes"], SOURCE_DIRECTORY_MAX)}
-        try:
-            _count_entries(_Spooled(spool, got), inner_caps)
-        except Refused as r:
-            raise Refused(r.reason, f"source payload {info.filename!r}: {r.detail}") from None
-        spool.seek(0)
-        try:
-            inner = zipfile.ZipFile(spool)
-        except (zipfile.BadZipFile, OSError, ValueError, EOFError) as e:
-            raise Refused("zip_damaged", f"source payload {info.filename!r} is damaged ({e})") from None
-        try:
-            _check_source_entries(inner, info.filename, caps, inner_caps)
-        finally:
-            inner.close()
-
-
-class _Prefixed:
-    """A file's first bytes, already read, then the rest of it."""
-
-    def __init__(self, head, f):
-        self.head, self.f = head, f
-
-    def read(self, n=-1):
-        if self.head:
-            out, self.head = self.head, b""
-            return out
-        return self.f.read(n)
-
-
-def _check_source_entries(inner, outer_name, caps, inner_caps):
-    infos = inner.infolist()
-    if not infos:
-        raise Refused("bad_exec", f"source payload {outer_name!r} is empty")
-    if len(infos) > inner_caps["entries"]:
-        raise Refused("too_large", f"source payload {outer_name!r} has too many files")
-    files, dirs = _check_tree(infos)
-    for rel in sorted(dirs | files.keys()):
-        if is_agent_control_path(rel):
-            raise Refused("bad_tree", f"{rel!r} inside {outer_name!r} is a coding-agent control file; "
-                                      f"source carts may not carry agent instructions, settings or hooks")
-    entry_limit = min(caps["entry_bytes"], caps["source_unpacked_bytes"])
-    total_limit = min(caps["total_bytes"], caps["source_unpacked_bytes"])
-    total = 0
-    for rel, fi in files.items():
-        if fi.flag_bits & 0x1:
-            raise Refused("zip_unsupported", f"{rel!r} inside {outer_name!r} is encrypted")
-        if fi.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-            raise Refused("zip_unsupported", f"{rel!r} inside {outer_name!r} uses unsupported compression")
-        if fi.file_size > entry_limit:
-            raise Refused("file_too_large", f"{rel!r} inside {outer_name!r} unpacks to "
-                                            f"{mib(fi.file_size)}; the limit is {mib(entry_limit)}")
-        total += fi.file_size
-        if total > total_limit:
-            raise Refused("file_too_large", f"source payload {outer_name!r} unpacks over limit")
-        if is_native_library_path(rel):
-            raise Refused("bad_tree", f"{rel!r} inside {outer_name!r} is a native library; "
-                                      f"community carts carry no compiled code")
-        if rel.casefold().endswith(_ARCHIVE_SUFFIXES):
-            raise Refused("bad_tree", f"{rel!r} inside {outer_name!r} is an archive inside the source")
-        try:
-            with inner.open(fi) as ef:
-                head = ef.read(4)
-                if head == ELF_MAGIC:
-                    raise Refused("bad_tree", f"{rel!r} inside {outer_name!r} is a native ELF executable")
-                secret = find_secret(_Prefixed(head, ef))
-        except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
-            raise Refused("zip_damaged", f"{rel!r} inside {outer_name!r} is damaged ({e})") from None
-        if secret:
-            raise Refused("bad_tree", f"{rel!r} inside {outer_name!r} looks like it holds an AI provider's "
-                                      f"API key; take it out before sharing the game")
-    if "project.godot" not in files:
-        raise Refused("bad_exec", f"source payload {outer_name!r} has no project.godot at its root")
-
-
 def _cover(obj, files, z, notes):
     """The cover's path in the tree, if it's a PNG or JPEG file there; a
     note on the game page if it isn't."""
@@ -633,15 +406,9 @@ def _cover(obj, files, z, notes):
     return c
 
 
-def validate(path, url=None, caps=None, full=True, progress=None, source=None, *,
-             max_payload_bytes=None, max_entry_bytes=None, max_total_uncompressed=None):
+def validate(path, url=None, caps=None, full=True, progress=None, source=None):
     """Validate a .cmx. Never raises for a bad cart: returns the dict the
     module's docstring describes.
-
-    max_payload_bytes, max_entry_bytes and max_total_uncompressed tighten
-    the caps (the payload entry, any other one entry, everything unpacked,
-    the inside of a source .zip included) for a caller that takes carts
-    from strangers, such as the catalog's publish gate.
 
     full=False skips inflating every entry (the CRC check), for a caller
     holding the supervisor's lock: that's a pass over the whole file, a
@@ -650,11 +417,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None, *
     pass (see _inflate_all). source, in place of path: where else the cart
     is read from (see _File); a BaseException it raises isn't a refusal,
     and passes through."""
-    caps = {**CAPS, **PAYLOAD_CAPS, **(caps or {})}
-    for key, val in (("payload_bytes", max_payload_bytes), ("entry_bytes", max_entry_bytes),
-                     ("total_bytes", max_total_uncompressed)):
-        if val is not None:
-            caps[key] = min(caps[key], int(val))
+    caps = {**CAPS, **(caps or {})}
     t0 = time.monotonic()
     res = {"ok": False, "reason": None, "detail": None, "size": None, "full": full, "took_s": None,
            "manifest": None, "meta": None, "program": None, "save_max": None, "runtime": None,
@@ -680,7 +443,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None, *
         res["runtime"] = meta["runtime"] = m.runtime
         meta["adapter"] = m.adapter
         res["save_max"] = meta["save_max"] = m.save_max
-        max_payload = min(mf.PAYLOAD_MAX, caps["payload_bytes"])
+        max_payload = mf.PAYLOAD_MAX
         payload = m.payload
         cover_rel = obj.get("cover") if isinstance(obj.get("cover"), str) and mf.path_inside(obj.get("cover")) else None
         for rel in sorted(files):
@@ -698,46 +461,20 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None, *
                           f"the payload {payload!r} unpacks to {mib(info.file_size)}; "
                           f"the limit is {mib(max_payload)}")
         entry_limit = min(max_payload, caps["entry_bytes"])
-        no_elf = set()
         for rel, f_info in sorted(files.items()):
-            if rel == payload or not rel.startswith("payload/"):
-                continue
-            if m.is_source_zip:
-                # A source cart is its .zip: anything beside it would be
-                # bound into the jail at /app/payload and never inspected.
-                raise Refused("bad_tree", f"a source cartridge may not include {rel!r} beside its payload")
-            if is_native_library_path(rel):
-                raise Refused("bad_tree", f"{rel!r} in the cartridge is a native library; "
-                                          f"community carts carry no compiled code")
-            if f_info.file_size > entry_limit:
+            if rel != payload and rel.startswith("payload/") and f_info.file_size > entry_limit:
                 raise Refused("file_too_large",
                               f"{rel!r} unpacks to {mib(f_info.file_size)}; "
                               f"the limit is {mib(entry_limit)}")
-            # Whatever its name, an ELF file here is refused: a .gdextension
-            # inside the .pck could load it from /app/payload. The full
-            # check looks, as it reads every entry; the quick one reads none.
-            if f_info.file_size >= len(ELF_MAGIC):
-                no_elf.add(rel)
         m.check_files((rel, item.file_size) for rel, item in files.items())
-        src_limit = min(max_payload, caps["source_payload_bytes"])
-        if m.is_source_zip and info.file_size > src_limit:
-            raise Refused("file_too_large", f"the source payload {payload!r} unpacks to "
-                                            f"{mib(info.file_size)}; the limit is {mib(src_limit)}")
-        if m.is_source_zip and isinstance(src, _File):
-            # Only a cart on disk: the fetch worker's precheck (a cart still
-            # on its server) would fetch the whole payload for this, and the
-            # downloaded cart is judged in full anyway.
-            _validate_godot_source_zip(z, info, caps, spool_dir=_spool_dir(src))
         res["program"] = {"path": payload, "bytes": info.file_size,
                           "compressed_bytes": info.compress_size,
                           "runtime": m.runtime, "adapter": m.adapter,
-                          "source_zip": m.is_source_zip,
                           # The cart's renderer request (manifest.Manifest
                           # refused any other value); None: the board's default.
                           "renderer": m.renderer}
         meta["cover"] = _cover(obj, files, z, meta["notes"])
         if full:
-            _refuse_elf(z, [files[rel] for rel in sorted(no_elf)])
             _inflate_all(z, progress)
         res["ok"] = True
     except Refused as r:

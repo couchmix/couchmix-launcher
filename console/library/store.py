@@ -59,14 +59,12 @@ import subprocess
 import threading
 import time
 import traceback
-import urllib.parse
 
-from library import catalog_client, companion, device_key, fetch, lan_drop, urls, validate
-from runner import manifest as mf, pack as cart_pack
-from studio import service as studio_service
+from library import fetch, lan_drop, urls, validate
+from runner import manifest as mf
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
-NON_URL_SOURCE_KINDS = frozenset(("lan_drop", "studio"))
+NON_URL_SOURCE_KINDS = frozenset(("lan_drop",))
 _SAFE_CACHE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
@@ -74,41 +72,6 @@ KILL_GRACE = 3.0
 PROFILE_MAX = 8
 PROFILE_AVATARS = 32  # stable catalogue indices shared with the launcher
 PROFILE_NAME_MAX = 16
-# The catalog's takedown list: fetched at most this often, and again on a
-# Popular refresh (but never more than once a TAKEDOWNS_MIN_S).
-TAKEDOWNS_EVERY_S = 3 * 3600
-TAKEDOWNS_MIN_S = 60
-REMOVED_BY_CATALOG = "Removed by the catalog"
-# How long a command that needs a game installed (a remix of a Popular game)
-# waits for its download before it gives up.
-INSTALL_WAIT_S = 6 * 3600
-
-
-def url_origin(url):
-    """(scheme, host, port) of an http(s) URL, the port filled in; or None."""
-    try:
-        u = urllib.parse.urlsplit(url or "")
-        scheme = u.scheme.lower()
-        if scheme not in ("http", "https") or not u.hostname:
-            return None
-        return scheme, u.hostname.lower(), u.port or (443 if scheme == "https" else 80)
-    except ValueError:
-        return None
-
-
-class _LazyDeviceKey:
-    """The console's device key, made (openssl) only when a request is signed:
-    not on the supervisor's loop the first time anything asks whether a
-    catalog is configured."""
-
-    def __init__(self, get):
-        self._get = get
-
-    def sign_request(self, *args, **kwargs):
-        return self._get().sign_request(*args, **kwargs)
-
-    def __getattr__(self, name):
-        return getattr(self._get(), name)
 
 
 def game_tags(*records):
@@ -421,20 +384,6 @@ class Download:
         self.started = time.monotonic()
 
 
-def _catalog_pin(game):
-    """{sha256, size} from a catalog listing, when it has well-formed ones."""
-    sha = game.get("sha256")
-    size = game.get("size_bytes")
-    sha = sha.strip().lower() if isinstance(sha, str) else None
-    if not (sha and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)):
-        sha = None
-    if type(size) is not int or size <= 0:
-        size = None
-    if sha is None and size is None:
-        return None
-    return {"sha256": sha, "size": size}
-
-
 class Library:
     def __init__(self, sup):
         self.sup = sup
@@ -448,37 +397,6 @@ class Library:
         self._lan_drop_server = None
         self._lan_drop_lock = threading.Lock()
         self._install_lock = threading.Lock()
-        self._state_root = os.path.dirname(os.path.abspath(a.saves))
-        self._device_key = None
-        self._catalog = None
-        self._studio = None
-        self._studio_lock = threading.RLock()
-        # catalog.json beside profiles.json: the catalog URL set on the
-        # console, and its takedown list as last fetched.
-        self.catalog_state_path = os.path.join(self._state_root, "catalog.json")
-        self._catalog_saved_url = ""
-        self._takedowns = set()
-        self._takedowns_at = 0.0
-        self._takedowns_url = ""
-        self._takedowns_lock = threading.Lock()  # one fetch at a time
-        self._takedowns_tried = 0.0  # monotonic, the last fetch begun
-        self._catalog_sync = None  # the periodic takedown thread (start_catalog_sync)
-        self._catalog_stop = threading.Event()
-        # A command waiting on a download (a remix of a Popular game): gid ->
-        # [Event], set when that download ends, however it ends.
-        self._install_waiters = {}
-        self._launch_after_install = set()  # catalog_install launch=True, until installed
-        # A build of the game that is running (a tweak): its tree waits in
-        # root.pending until the game is over (apply_pending_install).
-        self._pending_installs = {}
-        self._archive_lock = threading.Lock()  # one cart.cmx pack at a time
-        # Parking the studio while a game runs (low-RAM boards), on a thread
-        # of its own: stopping T3 and its agents can take seconds, never
-        # under the supervisor's lock.
-        self._park_cond = threading.Condition()
-        self._park_want = False  # a game is launching or running
-        self._park_have = False  # what the studio was last told
-        self._park_thread = None
 
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
         self.active = a.profile
@@ -490,7 +408,6 @@ class Library:
         self.game_front = False  # a game is launching or in front: verifying goes slow (set_front)
         unlink(self.front_flag())  # a supervisor before us may have left it
         self.load_profiles()
-        self.load_catalog_state()
 
     # ── paths ──
     def dir(self, gid):
@@ -509,75 +426,6 @@ class Library:
 
     def record_path(self, gid):
         return os.path.join(self.root, gid, "game.json")
-
-    def cart_archive(self, gid):
-        """A .cmx of the installed cart, for Publish and Remix: the file a
-        LAN drop or a build installed, or packed from the tree. Its sidecar
-        (cart_archive_for) names the install it is of."""
-        return os.path.join(self.root, gid, "cart.cmx")
-
-    def cart_archive_for(self, gid):
-        return os.path.join(self.root, gid, "cart.cmx.sha256")
-
-    def pending_root(self, gid):
-        """A build of a game that was running, waiting for it to end."""
-        return os.path.join(self.root, gid, "root.pending")
-
-    def pending_installed_path(self, gid):
-        return os.path.join(self.root, gid, "installed.json.pending")
-
-    @property
-    def device_key(self):
-        with self._studio_lock:
-            if self._device_key is None:
-                self._device_key = device_key.DeviceKey(os.path.join(self._state_root, "device"))
-            return self._device_key
-
-    def catalog_url_setting(self):
-        """(the catalog URL, where it's from): --catalog-url, then
-        COUCHMIX_CATALOG_URL, then the one set on the console
-        (set_catalog_url, kept in catalog.json); ("", "none") for none."""
-        flag = (getattr(self.sup.args, "catalog_url", None) or "").strip()
-        if flag:
-            return flag, "flag"
-        env = os.environ.get("COUCHMIX_CATALOG_URL", "").strip()
-        if env:
-            return env, "env"
-        if self._catalog_saved_url:
-            return self._catalog_saved_url, "setting"
-        return "", "none"
-
-    @property
-    def catalog(self):
-        with self._studio_lock:
-            if self._catalog is None:
-                url, _ = self.catalog_url_setting()
-                self._catalog = catalog_client.CatalogClient(
-                    url, device_key=_LazyDeviceKey(lambda: self.device_key))
-            return self._catalog
-
-    @property
-    def studio(self):
-        with self._studio_lock:
-            if self._studio is None:
-                studio_dir = getattr(self.sup.args, "studio_dir", None) or os.path.join(self._state_root, "studio")
-                self._studio = studio_service.StudioService(
-                    studio_dir,
-                    on_event=self._on_studio_job_event,
-                    on_built=self._on_studio_built,
-                )
-                with self._park_cond:
-                    # A new studio isn't parked: if a game is running, the
-                    # park thread parks it too.
-                    self._park_have = False
-                    self._park_cond.notify_all()
-                if self._park_want:
-                    self._start_park_thread()
-            return self._studio
-
-    def active_profile_name(self):
-        p = next((x for x in self.profiles if x.get("id") == self.active), None)
-        return (p.get("name") if p else None) or "Player"
 
     @property
     def saves(self):
@@ -694,12 +542,6 @@ class Library:
             ):
                 rec[k] = meta[k]
         rec["validation"] = res
-        # The cart's own cover, as a path the launcher can open: only while
-        # it's a file in the installed tree.
-        cover = rec.get("cover")
-        gid = rec.get("id")
-        rec["cover_file"] = (os.path.join(self.cart(gid), *cover.split("/"))
-                             if gid and isinstance(cover, str) and self.tree_file(gid, cover) else None)
 
     def set_unplayable(self, rec, reason, detail, source):
         rec["state"] = "unplayable"
@@ -739,11 +581,7 @@ class Library:
                "runtime": rec.get("runtime"), "adapter": rec.get("adapter"),
                "runtime_label": self._runtime_label(rec),
                "source": source,
-               "cover_file": rec.get("cover_file") if rec["state"] == "installed" else None,
-               "catalog_id": rec.get("catalog_id"),
-               "catalog_removed": self.catalog_removed(gid),
-               "parent_id": rec.get("parent_id"),
-               "studio_project": rec.get("studio_project"),
+               "cover_file": rec.get("cover_file"),
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
                "partial": rec["partial"]}
@@ -805,9 +643,6 @@ class Library:
         game["running"] = self.sup.running_game_id() == gid
         game["failures"] = self.sup.failures.get(gid, 0)
         game["playtime_s"] = self.playtime(gid)
-        if rec["state"] != "installed":
-            game["cover_file"] = None
-        game["catalog_removed"] = self.catalog_removed(gid)
         game["download"] = None
         if self.dl and self.dl.gid == gid:
             game["download"] = self.download_view(self.dl)
@@ -883,8 +718,7 @@ class Library:
         # not_installed. The other order would bring the tree back. The
         # writer syncs the directory before it renames the record in.
         removed = self.remove_tree(gid)
-        rec.update(state="not_installed", error=None, partial=None, unplayable=None, installed_at=None,
-                   cover_file=None)
+        rec.update(state="not_installed", error=None, partial=None, unplayable=None, installed_at=None)
         self.write(rec)
         self.sup.events.write("uninstalled", id=gid, removed_cart=removed)
         self.changed(gid)
@@ -950,12 +784,6 @@ class Library:
         # What the trees unpacked to, as their install recorded it: not a
         # walk of every file, under the lock.
         carts = sum(self.tree_bytes(r) for g, r in self.games.items() if os.path.isdir(self.cart(g)))
-        # And the .cmx kept beside a tree for Publish and Remix: one stat each.
-        for g in self.games:
-            try:
-                carts += os.stat(self.cart_archive(g)).st_size
-            except OSError:
-                pass
         # The total is what's used plus what's free to use: not the blocks
         # ext4 keeps for root (5%, about 6 GB of the Pi's card), which no
         # game can ever have.
@@ -1222,7 +1050,126 @@ class Library:
             unlink(staged_path)
 
     def _install_lan_cart(self, staged_path, ident):
-        return self._install_local_cart(staged_path, ident, source_kind="lan_drop")
+        sha = ident.get("sha256") or ""
+        if len(sha) < 16:
+            return {"ok": False, "error": "bad_hash", "detail": "Missing file hash"}
+        ident_uri = f"landrop://{sha[:16]}"
+        gid = urls.game_id(ident_uri)
+        fname = os.path.basename(staged_path)
+        staged_size = int(ident.get("size") or os.path.getsize(staged_path))
+
+        created_new_record = False
+        new_record = None
+        with self.sup.lock:
+            existing = self.games.get(gid)
+            if existing is not None and existing.get("state") == "installed" and self.installed_info(gid) is not None:
+                return {"ok": True, "id": gid, "game_id": gid, "duplicate": True, "status": "installed"}
+            if self.dl and self.dl.gid == gid:
+                return {"ok": False, "error": "downloading", "detail": "Game is currently downloading"}
+            os.makedirs(self.dir(gid), exist_ok=True)
+            self.writer.dirty(self.root)
+            # Record-before-tree (#38): persist game.json BEFORE committing root/ so a crash
+            # never leaves an orphaned cart tree without a library record.
+            if existing is None:
+                rec = self.new_record(ident_uri, ident_uri, gid)
+                rec["name"] = urls.display_text(str(ident.get("title") or fname), 100)
+                rec["name_source"] = "lan_drop"
+                rec["source"] = {"kind": "lan_drop", "sha256": sha, "filename": fname}
+                self.games[gid] = new_record = rec
+                self.write(rec)
+                created_new_record = True
+        if created_new_record:
+            self.writer.flush(timeout=5.0)
+
+        pacer = self._make_local_pacer()
+        root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
+        try:
+            res = validate.validate(staged_path, url=ident_uri, caps=self.sup.caps, progress=pacer)
+            if not res["ok"]:
+                raise validate.Refused(res["reason"], res["detail"])
+            needed = res["unpacked_total"] + res["files"] * fetch.BLOCK + self.sup.args.download_reserve
+            if fetch.free_bytes(self.dir(gid)) < needed:
+                raise validate.Refused("no_space", "Not enough free space to install the cartridge")
+            validate.extract(staged_path, root_part, progress=pacer)
+
+            now = time.time()
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+            source_rec = {
+                "kind": "lan_drop",
+                "sha256": sha,
+                "filename": fname,
+                "runtime": res.get("runtime") or ident.get("runtime"),
+                "adapter": (res.get("meta") or {}).get("adapter") or ident.get("adapter"),
+                "dropped_at": now_iso,
+            }
+            installed_payload = {
+                "version": 1,
+                "url": ident_uri,
+                "size": staged_size,
+                "sha256": sha,
+                "etag": None,
+                "last_modified": None,
+                "final_url": None,
+                "redirects": [],
+                "insecure": False,
+                "installed_at": now,
+                "source": source_rec,
+                "validation": res,
+            }
+            inst_new = self.installed_path(gid) + ".new"
+            old_backup = None
+            with self.sup.lock:
+                rec = self.games.get(gid)
+                if rec is not (existing if existing is not None else new_record):
+                    # The upload must not resurrect a removed tile.
+                    shutil.rmtree(root_part, ignore_errors=True)
+                    return {"ok": False, "error": "no_such_game", "detail": "Game was removed before commit"}
+                fetch.write_json_atomic(inst_new, installed_payload, sync=True)
+                root_dest = self.cart(gid)
+                if os.path.lexists(root_dest):
+                    old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
+                    os.rename(root_dest, old_backup)
+                os.rename(root_part, root_dest)
+                os.replace(inst_new, self.installed_path(gid))
+                self.apply_validation(rec, res)
+                if ident.get("title") and rec.get("name_source") != "manifest":
+                    rec["name"] = ident["title"]
+                    rec["name_source"] = "lan_drop"
+                rec.update(
+                    state="installed",
+                    source=source_rec,
+                    size=installed_payload["size"],
+                    sha256=sha,
+                    installed_at=now,
+                    error=None,
+                    unplayable=None,
+                )
+                self.write(rec)
+                self.sup.events.write("lan_drop_installed", id=gid, runtime=rec.get("runtime"),
+                                      adapter=rec.get("adapter"), title=rec.get("name"))
+                self.changed(gid)
+            fsync_dir(self.dir(gid))
+            if old_backup and os.path.lexists(old_backup):
+                shutil.rmtree(old_backup, ignore_errors=True)
+        except validate.Refused as e:
+            if os.path.lexists(root_part):
+                shutil.rmtree(root_part, ignore_errors=True)
+            if created_new_record:
+                with self.sup.lock:
+                    if self.games.get(gid) is new_record:
+                        self.games.pop(gid, None)
+                        unlink(self.record_path(gid))
+            return {"ok": False, "error": getattr(e, "kind", None) or getattr(e, "reason", "invalid_cart"), "detail": e.detail}
+        except OSError as e:
+            if os.path.lexists(root_part):
+                shutil.rmtree(root_part, ignore_errors=True)
+            if created_new_record:
+                with self.sup.lock:
+                    if self.games.get(gid) is new_record:
+                        self.games.pop(gid, None)
+                        unlink(self.record_path(gid))
+            return {"ok": False, "error": "io_error", "detail": str(e)}
+        return {"ok": True, "id": gid, "game_id": gid, "status": "installed", "duplicate": False}
 
     def _release_sup_lock_all(self):
         """Release self.sup.lock if owned by the current thread (RLock), returning count."""
@@ -1247,1008 +1194,14 @@ class Library:
             for _ in range(count):
                 lock.acquire()
 
-    def _on_companion_api(self, method, api_path, body_bytes):
-        return companion.handle_companion_api(method, api_path, body_bytes, self)
-
-    def _on_studio_job_event(self, job):
-        self.sup.broadcast({"event": "studio_job", "job": job})
-
-    def _on_studio_built(self, proj, cmx_path, auto_launch=True):
-        sha = validate.sha256_file(cmx_path)
-        ident = {
-            "sha256": sha,
-            "size": os.path.getsize(cmx_path),
-            "title": proj.get("title") or "AI Game",
-            "filename": os.path.basename(cmx_path),
-            "kind": "studio",
-            "studio_project": proj.get("project_id"),
-            "parent_id": proj.get("parent_id"),
-            "prompt": proj.get("prompt"),
-        }
-        with self._install_lock:
-            res = self._install_local_cart(cmx_path, ident, source_kind="studio",
-                                           fixed_uri=f"studio://{proj['project_id']}")
-        gid = res.get("game_id") or res.get("id")
-        if res.get("ok") and auto_launch and gid:
-            if res.get("pending"):
-                self._reload_running(gid)
-            else:
-                self._request_launch(gid)
-        return res
-
-    def _request_launch(self, gid):
-        """Ask for gid to be played (the launcher starts it, if it's on its
-        screens): a build's auto-launch, a catalog Download & Play."""
-        if hasattr(self.sup, "request_studio_launch"):
-            self.sup.request_studio_launch(gid)
-
-    def _reload_running(self, gid):
-        """A new build of the game that's running: Reload TV. The game is
-        quit with a save and launched again (the supervisor's restart),
-        and the build goes in between (apply_pending_install). A game that
-        can't restart now (still starting) gets the new build when it's
-        over, and is played again then."""
-        restart = getattr(self.sup, "restart", None)
-        with self.sup.lock:
-            r = restart() if callable(restart) and self.game_in_use(gid) else None
-            if isinstance(r, dict) and r.get("ok"):
-                return
-            pending = self._pending_installs.get(gid)
-            if pending is not None:
-                pending["launch"] = True
-            elif not self.game_in_use(gid):
-                # It ended meanwhile, and the build went in with it.
-                self._request_launch(gid)
-
-    def _install_local_cart(self, staged_path, ident, *, source_kind="lan_drop", fixed_uri=None):
-        sha = ident.get("sha256") or ""
-        if len(sha) < 16:
-            return {"ok": False, "error": "bad_hash", "detail": "Missing file hash"}
-        ident_uri = fixed_uri or f"landrop://{sha[:16]}"
-        gid = urls.game_id(ident_uri)
-        fname = os.path.basename(staged_path)
-        staged_size = int(ident.get("size") or os.path.getsize(staged_path))
-
-        created_new_record = False
-        new_record = None
-        with self.sup.lock:
-            existing = self.games.get(gid)
-            if (source_kind == "lan_drop" and existing is not None
-                    and existing.get("state") == "installed" and self.installed_info(gid) is not None):
-                return {"ok": True, "id": gid, "game_id": gid, "duplicate": True, "status": "installed"}
-            if self.dl and self.dl.gid == gid:
-                return {"ok": False, "error": "downloading", "detail": "Game is currently downloading"}
-            os.makedirs(self.dir(gid), exist_ok=True)
-            self.writer.dirty(self.root)
-            if existing is None:
-                rec = self.new_record(ident_uri, ident_uri, gid)
-                rec["name"] = urls.display_text(str(ident.get("title") or fname), 100)
-                rec["name_source"] = source_kind
-                rec["source"] = {"kind": source_kind, "sha256": sha, "filename": fname}
-                self.games[gid] = new_record = rec
-                self.write(rec)
-                created_new_record = True
-        if created_new_record:
-            self.writer.flush(timeout=5.0)
-
-        pacer = self._make_local_pacer()
-        root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
-        inst_new = self.installed_path(gid) + ".new"
-        try:
-            res = validate.validate(staged_path, url=ident_uri, caps=self.sup.caps, progress=pacer)
-            if not res["ok"]:
-                raise validate.Refused(res["reason"], res["detail"])
-            needed = res["unpacked_total"] + res["files"] * fetch.BLOCK + self.sup.args.download_reserve
-            if fetch.free_bytes(self.dir(gid)) < needed:
-                raise validate.Refused("no_space", "Not enough free space to install the cartridge")
-            validate.extract(staged_path, root_part, progress=pacer)
-            # Keep an archive copy for one-tap Publish and Remix without re-downloading.
-            self._keep_archive(gid, staged_path, sha)
-
-            now = time.time()
-            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-            source_rec = {
-                "kind": source_kind,
-                "sha256": sha,
-                "filename": fname,
-                "runtime": res.get("runtime") or ident.get("runtime"),
-                "adapter": (res.get("meta") or {}).get("adapter") or ident.get("adapter"),
-                "dropped_at": now_iso,
-            }
-            if ident.get("studio_project"):
-                source_rec["studio_project"] = ident["studio_project"]
-            installed_payload = {
-                "version": 1, "url": ident_uri, "size": staged_size, "sha256": sha,
-                "etag": None, "last_modified": None, "final_url": None, "redirects": [],
-                "insecure": False, "installed_at": now, "source": source_rec, "validation": res,
-            }
-            # Synced here, off the lock: an fsync on the card can take
-            # seconds. A crash before the rename below leaves root.part-*
-            # beside it, and clear_half_install takes both away.
-            fetch.write_json_atomic(inst_new, installed_payload, sync=True)
-            old_backup = None
-            with self.sup.lock:
-                rec = self.games.get(gid)
-                if rec is not (existing if existing is not None else new_record):
-                    shutil.rmtree(root_part, ignore_errors=True)
-                    unlink(inst_new)
-                    return {"ok": False, "error": "no_such_game", "detail": "Game was removed before commit"}
-                if self.game_in_use(gid):
-                    # The game is running (a tweak while it plays): its
-                    # tree is its /app, read by path as it loads. Never
-                    # changed under it: the build waits beside it, and goes
-                    # in once the game is over (apply_pending_install).
-                    self._discard_pending(gid)
-                    os.rename(root_part, self.pending_root(gid))
-                    os.replace(inst_new, self.pending_installed_path(gid))
-                    self.writer.dirty(self.dir(gid))
-                    self._pending_installs[gid] = {"res": res, "ident": dict(ident), "source_kind": source_kind,
-                                                   "source": source_rec, "size": staged_size, "sha256": sha,
-                                                   "installed_at": now, "launch": False}
-                    self.sup.events.write(f"{source_kind}_pending", id=gid, title=ident.get("title"))
-                    return {"ok": True, "id": gid, "game_id": gid, "status": "pending", "pending": True,
-                            "duplicate": False}
-                root_dest = self.cart(gid)
-                if os.path.lexists(root_dest):
-                    old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
-                    os.rename(root_dest, old_backup)
-                os.rename(root_part, root_dest)
-                os.replace(inst_new, self.installed_path(gid))
-                self._discard_pending(gid)  # an older build that waited: this one's newer
-                self._installed_local(rec, res, ident, source_kind, source_rec, staged_size, sha, now)
-            fsync_dir(self.dir(gid))
-            if old_backup and os.path.lexists(old_backup):
-                shutil.rmtree(old_backup, ignore_errors=True)
-        except validate.Refused as e:
-            if os.path.lexists(root_part):
-                shutil.rmtree(root_part, ignore_errors=True)
-            if created_new_record:
-                with self.sup.lock:
-                    if self.games.get(gid) is new_record:
-                        self.games.pop(gid, None)
-                        unlink(self.record_path(gid))
-            return {"ok": False, "error": getattr(e, "kind", None) or getattr(e, "reason", "invalid_cart"), "detail": e.detail}
-        except OSError as e:
-            if os.path.lexists(root_part):
-                shutil.rmtree(root_part, ignore_errors=True)
-            unlink(inst_new)
-            if created_new_record:
-                with self.sup.lock:
-                    if self.games.get(gid) is new_record:
-                        self.games.pop(gid, None)
-                        unlink(self.record_path(gid))
-            return {"ok": False, "error": "io_error", "detail": str(e)}
-        return {"ok": True, "id": gid, "game_id": gid, "status": "installed", "duplicate": False}
-
-    def _installed_local(self, rec, res, ident, source_kind, source_rec, size, sha, now):
-        """The record of a LAN-drop or studio install whose tree is now in
-        place. Under the lock."""
-        gid = rec["id"]
-        self.apply_validation(rec, res)
-        if ident.get("title") and rec.get("name_source") != "manifest":
-            rec["name"] = ident["title"]
-            rec["name_source"] = source_kind
-        if ident.get("studio_project"):
-            rec["studio_project"] = ident["studio_project"]
-        if ident.get("parent_id"):
-            rec["parent_id"] = ident["parent_id"]
-        if ident.get("prompt"):
-            rec["prompt"] = ident["prompt"]
-        rec.update(
-            state="installed", source=source_rec, size=size,
-            sha256=sha, installed_at=now, error=None, unplayable=None,
-        )
-        self.write(rec)
-        self.sup.events.write(f"{source_kind}_installed", id=gid, runtime=rec.get("runtime"),
-                              adapter=rec.get("adapter"), title=rec.get("name"))
-        self.changed(gid)
-
-    def game_in_use(self, gid):
-        """The supervisor's game is gid: launching, running, paused, or
-        over but not yet ended (its jail may still have /app)."""
-        g = getattr(self.sup, "game", None)
-        return g is not None and getattr(g, "game_id", None) == gid
-
-    def _discard_pending(self, gid):
-        """A build that was waiting for its game to end, gone (a newer one,
-        an uninstall). Under the lock."""
-        self._pending_installs.pop(gid, None)
-        unlink(self.pending_installed_path(gid))
-        self.trash(self.pending_root(gid))
-
-    def apply_pending_install(self, gid):
-        """The game is over (the supervisor, as it ends it, with its jail
-        gone), or about to launch: a build that waited for it goes in now,
-        as _install_local_cart would have put it. Under the lock; renames
-        only, the old tree deleted by the writer. Returns None, or
-        {"applied": True, "launch": bool} (launch: a Reload that couldn't
-        restart the game asked to play the new build once it's in)."""
-        pending = self._pending_installs.get(gid)
-        proot, pinst = self.pending_root(gid), self.pending_installed_path(gid)
-        if pending is None and not os.path.lexists(proot) and not os.path.lexists(pinst):
-            return None
-        rec = self.games.get(gid)
-        if rec is None or not os.path.isdir(proot) or not os.path.isfile(pinst):
-            self._discard_pending(gid)
-            return None
-        self._pending_installs.pop(gid, None)
-        try:
-            old_backup = None
-            if os.path.lexists(self.cart(gid)):
-                old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
-                os.rename(self.cart(gid), old_backup)
-            os.rename(proot, self.cart(gid))
-            os.replace(pinst, self.installed_path(gid))
-        except OSError as e:
-            self.sup.events.write("pending_install_failed", id=gid, error=str(e))
-            # The disk decides, as after a restart: reconcile_one puts back
-            # the old tree or adopts the new one.
-            self.reconcile_one(rec, [])
-            self.write(rec)
-            self.changed(gid)
-            return None
-        self.writer.dirty(self.dir(gid))
-        if old_backup:
-            self.trash(old_backup)
-        if pending is not None:
-            self._installed_local(rec, pending["res"], pending["ident"], pending["source_kind"],
-                                  pending["source"], pending["size"], pending["sha256"], pending["installed_at"])
-        else:
-            # From before a restart: its installed.json says what it is.
-            self.reconcile_one(rec, [])
-            self.write(rec)
-            self.changed(gid)
-        self.sup.events.write("pending_install_applied", id=gid)
-        return {"applied": True, "launch": bool(pending and pending.get("launch"))}
-
-    def _keep_archive(self, gid, src, sha):
-        """src (the cart a drop or a build installed) kept as cart.cmx, for
-        the install of sha."""
-        with self._archive_lock:
-            tmp = f"{self.cart_archive(gid)}.tmp-{secrets.token_hex(4)}"
-            try:
-                shutil.copyfile(src, tmp)
-                os.replace(tmp, self.cart_archive(gid))
-            except BaseException:
-                unlink(tmp)
-                raise
-            with open(self.cart_archive_for(gid), "w") as f:
-                f.write(sha + "\n")
-
-    def _drop_archive(self, gid):
-        unlink(self.cart_archive_for(gid))
-        if unlink(self.cart_archive(gid)):
-            self.writer.dirty(self.dir(gid))
-
-    def _fresh_archive(self, gid):
-        """cart.cmx, if it is of the install that's there now; else None."""
-        inst = self.installed_info(gid)
-        arch = self.cart_archive(gid)
-        if inst is None or not os.path.isfile(arch):
-            return None
-        try:
-            with open(self.cart_archive_for(gid)) as f:
-                made_for = f.read().strip()
-        except OSError:
-            return None
-        return arch if made_for == inst["sha256"] else None
-
-    def _ensure_game_cmx(self, gid):
-        """A .cmx of the installed cart: the one kept, if it's of this
-        install, or packed from the tree (and kept). Off the lock: packing
-        reads the whole tree."""
-        arch = self._fresh_archive(gid)
-        if arch:
-            return arch
-        inst = self.installed_info(gid)
-        root = self.cart(gid)
-        if inst is None or not os.path.isdir(root):
-            return None
-        with self._archive_lock:
-            arch = self.cart_archive(gid)
-            tmp = f"{arch}.tmp-{secrets.token_hex(4)}"
-            try:
-                cart_pack.pack(root, tmp)
-                os.replace(tmp, arch)
-            except BaseException:
-                unlink(tmp)
-                raise
-            with open(self.cart_archive_for(gid), "w") as f:
-                f.write(inst["sha256"] + "\n")
-        return arch
-
-    # ── Studio & Catalog commands ──
-    #
-    # Whatever goes to the network (the catalog, an AI sign-in) or reads or
-    # writes whole carts (packing, a workspace) runs on a thread of its own
-    # when the supervisor gives a reply to send (ASYNC_LIBRARY_COMMANDS): on
-    # its loop, under its lock, it would hold up Home, quit and every other
-    # command, and stop the watchdog's pings. Those threads take the lock
-    # only to read and change the library, never across the work.
-
-    def _run_async(self, reply, name, work, error, **err_extra):
-        """work() -> its reply, or (reply, after): after runs once the reply
-        is sent. With no reply to send (the companion, tests), inline."""
-        def run():
-            out = work()
-            return out if isinstance(out, tuple) else (out, None)
-
-        if reply is None:
-            res, after = run()
-            if after is not None:
-                after()
-            return res
-
-        def bg():
-            after = None
-            try:
-                res, after = run()
-            except Exception as e:  # noqa: BLE001
-                self.sup.events.write("command_crashed", cmd=name, error=repr(e), trace=traceback.format_exc())
-                res = {"ok": False, "error": error, "detail": str(e), **err_extra}
-            reply(res)
-            if after is not None:
-                after()
-
-        threading.Thread(target=bg, daemon=True, name=f"couchmix-{name}").start()
-        return None
-
-    def cmd_studio_status(self, msg=None):
-        st = self.studio.status()
-        with self._lan_drop_lock:
-            srv = self._lan_drop_server
-            comp = srv.status() if srv is not None and srv.active else None
-        return {
-            "ok": True,
-            **st,
-            "companion_url": comp.get("url") if comp else "",
-            "catalog_configured": self.catalog.is_configured(),
-            "catalog_url": self.catalog.base_url,
-        }
-
-    def _studio_changed(self):
-        self.sup.broadcast({"event": "studio", **self.cmd_studio_status()})
-
-    def cmd_studio_link_key(self, msg, reply=None):
-        provider, key = msg.get("provider"), msg.get("api_key")
-
-        def work():
-            res = self.studio.auth.set_api_key(provider, key)
-            if res.get("ok"):
-                self._studio_changed()
-            return res
-
-        return self._run_async(reply, "studio_link_key", work, "link_failed")
-
-    def cmd_studio_link_start(self, msg, reply=None):
-        provider = msg.get("provider")
-        auth = self.studio.auth
-        if getattr(auth, "on_login_update", "missing") is None:
-            # A sign-in that runs on in the background (Google Antigravity:
-            # the agy download, then Google) announces its progress and its
-            # end as "studio" events, whose status carries it.
-            auth.on_login_update = self._studio_changed
-        return self._run_async(reply, "studio_link_start",
-                               lambda: auth.start_cli_login(provider), "link_failed")
-
-    def cmd_studio_link_complete(self, msg, reply=None):
-        sid, code = msg.get("session_id"), msg.get("code") or ""
-
-        def work():
-            res = self.studio.auth.complete_cli_login(sid, code)
-            if res.get("ok"):
-                self._studio_changed()
-            return res
-
-        return self._run_async(reply, "studio_link_complete", work, "link_failed")
-
-    def cmd_studio_set_active_provider(self, msg, reply=None):
-        """The TV's "Use <account> for builds" (Google Antigravity's may
-        start agy's download, so it's answered from a thread)."""
-        provider = msg.get("provider")
-
-        def work():
-            res = self.studio.auth.set_active_provider(provider)
-            if res.get("ok"):
-                self._studio_changed()
-            return res
-
-        return self._run_async(reply, "studio_set_active_provider", work, "link_failed")
-
-    def cmd_studio_link_cancel(self, msg, reply=None):
-        """B on the TV's sign-in screen (the phone page's Cancel)."""
-        sid = msg.get("session_id")
-
-        def work():
-            res = self.studio.auth.cancel_login(sid)
-            if res.get("ok"):
-                self._studio_changed()
-            return res
-
-        return self._run_async(reply, "studio_link_cancel", work, "link_failed")
-
-    def cmd_studio_unlink(self, msg, reply=None):
-        provider = msg.get("provider")
-
-        def work():
-            res = self.studio.auth.unlink(provider)
-            if res.get("ok"):
-                self._studio_changed()
-            return res
-
-        return self._run_async(reply, "studio_unlink", work, "unlink_failed")
-
-    def cmd_studio_create(self, msg, reply=None):
-        m = dict(msg or {})
-        creator = m.get("creator_name") or self.active_profile_name()
-        return self._run_async(reply, "studio_create", lambda: self.studio.create_game(
-            m.get("prompt"),
-            template=m.get("template") or "arena_3d",
-            players=m.get("players") or 2,
-            title=m.get("title"),
-            creator_name=creator,
-            provider=m.get("provider"),
-            auto_launch=bool(m.get("auto_launch", True)),
-        ), "create_failed")
-
-    def _local_for_catalog(self, cid):
-        """The library's game for a catalog id: an installed one first.
-        Under the lock."""
-        found = [r for r in self.games.values() if cid and r.get("catalog_id") == cid]
-        found.sort(key=lambda r: r.get("state") != "installed")
-        return found[0]["id"] if found else None
-
-    def _wait_installed(self, gid, timeout=INSTALL_WAIT_S):
-        """Off the lock: wait for gid's download, if it has one, to end.
-        True if gid is installed then."""
-        with self.sup.lock:
-            rec = self.games.get(gid)
-            if rec is None:
-                return False
-            if rec["state"] == "installed" or not (self.dl and self.dl.gid == gid):
-                return rec["state"] == "installed"
-            ev = threading.Event()
-            self._install_waiters.setdefault(gid, []).append(ev)
-        ev.wait(timeout)
-        with self.sup.lock:
-            rec = self.games.get(gid)
-            return bool(rec and rec["state"] == "installed")
-
-    def _download_ended(self, gid):
-        """gid's download is over (installed, failed, cancelled, dropped):
-        whatever waited for it goes on. Under the lock."""
-        for ev in self._install_waiters.pop(gid, ()):
-            ev.set()
-        rec = self.games.get(gid)
-        if gid in self._launch_after_install:
-            self._launch_after_install.discard(gid)
-            if rec is not None and rec["state"] == "installed" and not self.catalog_removed(gid):
-                self._request_launch(gid)
-
-    def _not_installed(self, gid):
-        with self.sup.lock:
-            rec = self.games.get(gid) if gid else None
-            if rec is not None and self.dl and self.dl.gid == gid:
-                return {"ok": False, "error": "downloading", "game_id": gid,
-                        "detail": "The game is still downloading; try again once it's in."}
-        return {"ok": False, "error": "not_installed", "detail": "Install the game before remixing it."}
-
-    def cmd_studio_remix(self, msg, reply=None):
-        """A remix of a library game ({game_id}), or of a Popular one
-        ({catalog_id}): installed from the catalog first, if it isn't, and
-        remixed once its download is in."""
-        m = dict(msg or {})
-        creator = m.get("creator_name") or self.active_profile_name()
-        can_wait = reply is not None
-
-        def work():
-            gid = m.get("game_id")
-            cid = m.get("catalog_id")
-            if not gid and cid:
-                with self.sup.lock:
-                    gid = self._local_for_catalog(cid)
-                    have = gid is not None and self.games[gid]["state"] in ("installed", "downloading")
-                if not have:  # not in the library, or not installed: Download it
-                    added = self._catalog_install(cid)
-                    if not added.get("ok"):
-                        return added
-                    gid = added.get("game_id")
-            if gid and can_wait:
-                self._wait_installed(gid)
-            with self.sup.lock:
-                rec = self.games.get(gid) if gid else None
-                if not rec or rec.get("state") != "installed":
-                    rec = None
-                elif self.catalog_removed(gid):
-                    return {"ok": False, "error": "removed_by_catalog", "detail": REMOVED_BY_CATALOG}
-                else:
-                    parent = rec.get("catalog_id") or rec.get("parent_id")
-            if rec is None:
-                return self._not_installed(gid)
-            cmx_path = self._ensure_game_cmx(gid)
-            if not cmx_path:
-                return {"ok": False, "error": "missing_cart", "detail": "Cartridge files are missing."}
-            return self.studio.remix_game(
-                cmx_path,
-                m.get("prompt"),
-                parent_id=parent,
-                title=m.get("title"),
-                creator_name=creator,
-                players=m.get("players"),
-                provider=m.get("provider"),
-                auto_launch=bool(m.get("auto_launch", True)),
-            )
-
-        return self._run_async(reply, "studio_remix", work, "remix_failed")
-
-    def cmd_studio_tweak(self, msg, reply=None):
-        m = dict(msg or {})
-
-        def work():
-            pid = m.get("project_id")
-            if not pid and m.get("game_id"):
-                found = self.studio.find_project_by_game_id(m.get("game_id"))
-                pid = found["project_id"] if found else None
-            return self.studio.tweak_game(
-                pid,
-                m.get("prompt"),
-                provider=m.get("provider"),
-                auto_launch=bool(m.get("auto_launch", True)),
-            )
-
-        return self._run_async(reply, "studio_tweak", work, "tweak_failed")
-
-    def cmd_studio_cancel(self, msg=None):
-        return self.studio.cancel_job((msg or {}).get("job_id"))
-
-    def cmd_studio_options(self, msg, reply=None):
-        step = (msg or {}).get("step") or "genre"
-        selections = (msg or {}).get("selections") or {}
-        shuffle = int((msg or {}).get("shuffle") or 0)
-        provider = (msg or {}).get("provider")
-        req_id = (msg or {}).get("req_id")
-
-        def _work():
-            res = self.studio.get_create_options(
-                step=step, selections=selections, shuffle=shuffle, provider=provider,
-            )
-            if req_id is not None:
-                res["req_id"] = req_id
-            return res
-
-        if reply is None:
-            return _work()
-
-        def _bg():
-            try:
-                reply(_work())
-            except Exception as e:  # noqa: BLE001
-                reply({"ok": False, "error": "options_failed", "detail": str(e), "req_id": req_id})
-
-        threading.Thread(target=_bg, daemon=True, name="couchmix-studio-opts").start()
-        return None
-
-    def cmd_studio_remix_options(self, msg, reply=None):
-        """The remix wizard's cards, from the game's own scripts: for a game
-        still downloading (a Popular game's Mix it up), once it's in."""
-        m = msg or {}
-        step = m.get("step") or "areas"
-        selections = m.get("selections") or {}
-        shuffle = int(m.get("shuffle") or 0)
-        provider = m.get("provider")
-        req_id = m.get("req_id")
-        can_wait = reply is not None
-
-        def _work():
-            gid = m.get("game_id")
-            with self.sup.lock:
-                if not gid and m.get("catalog_id"):
-                    gid = self._local_for_catalog(m["catalog_id"])
-                known = bool(gid and gid in self.games)
-            if known and can_wait:
-                self._wait_installed(gid)
-            game_title = m.get("game_name") or ""
-            source_path = None
-            with self.sup.lock:
-                rec = self.games.get(gid) if gid else None
-                if rec is not None:
-                    if self.catalog_removed(gid):
-                        out = {"ok": False, "error": "removed_by_catalog", "detail": REMOVED_BY_CATALOG}
-                        if req_id is not None:
-                            out["req_id"] = req_id
-                        return out
-                    game_title = game_title or rec.get("name") or ""
-                    installed = rec.get("state") == "installed"
-            if rec is not None and installed:
-                source_path = self._fresh_archive(gid)
-                if source_path is None and os.path.isdir(self.cart(gid)):
-                    source_path = self.cart(gid)
-            res = self.studio.get_remix_options(
-                source_path, step=step, selections=selections, shuffle=shuffle,
-                provider=provider, game_title=game_title,
-            )
-            if req_id is not None:
-                res["req_id"] = req_id
-            return res
-
-        return self._run_async(reply, "studio_remix_options", _work, "remix_options_failed", req_id=req_id)
-
-    # ── the catalog ──
-    def cmd_catalog_config(self, msg=None):
-        url, source = self.catalog_url_setting()
-        client = self.catalog
-        return {"ok": True, "catalog_url": url, "source": source, "saved_url": self._catalog_saved_url,
-                "configured": client.is_configured(),
-                "secure": bool(getattr(client, "is_secure", lambda: client.is_configured())())}
-
-    def cmd_set_catalog_url(self, msg):
-        """The catalog this console uses, kept in catalog.json (empty: none).
-        --catalog-url or COUCHMIX_CATALOG_URL, when given, still win."""
-        url = str((msg or {}).get("url") or "").strip().rstrip("/")
-        if url and (url_origin(url) is None or len(url) > 2048 or not url.isprintable()
-                    or any(c.isspace() for c in url)):
-            return {"ok": False, "error": "bad_url", "detail": "The catalog's address must be an http:// or https:// URL."}
-        if url != self._catalog_saved_url:
-            self._catalog_saved_url = url
-            with self._studio_lock:
-                self._catalog = None
-            self.write_catalog_state()
-            self.sup.events.write("catalog_url_set", url=url)
-            self._poke_takedowns(force=True)
-        self._studio_changed()  # its catalog_configured and catalog_url
-        return self.cmd_catalog_config()
-
-    def load_catalog_state(self):
-        try:
-            with open(self.catalog_state_path, "rb") as f:
-                data = json.loads(f.read())
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError, RecursionError) as e:
-            self.sup.events.write("catalog_state_unreadable", error=str(e))
-            return
-        if not isinstance(data, dict):
-            return
-        url = data.get("catalog_url")
-        if isinstance(url, str) and (not url or url_origin(url)):
-            self._catalog_saved_url = url.strip().rstrip("/")
-        ids = data.get("takedowns")
-        if isinstance(ids, list):
-            self._takedowns = {x for x in ids if isinstance(x, str)}
-        at = data.get("takedowns_at")
-        self._takedowns_at = float(at) if type(at) in (int, float) else 0.0
-        turl = data.get("takedowns_url")
-        self._takedowns_url = turl if isinstance(turl, str) else ""
-
-    def write_catalog_state(self):
-        data = {"version": 1, "catalog_url": self._catalog_saved_url,
-                "takedowns": sorted(self._takedowns), "takedowns_at": self._takedowns_at,
-                "takedowns_url": self._takedowns_url}
-        self.writer.write(self.catalog_state_path, (json.dumps(data, indent=1) + "\n").encode())
-
-    def _takedown_ids(self):
-        """The catalog ids the configured catalog took down, as last
-        fetched from it (a list from another catalog doesn't count)."""
-        url, _ = self.catalog_url_setting()
-        return self._takedowns if url and self._takedowns_url == url.rstrip("/") else frozenset()
-
-    def catalog_removed(self, gid):
-        """gid came from the catalog, which has taken it down since: it
-        stays in the library (and its saves with it), but isn't launched
-        or remixed again. A game made here and published keeps playing."""
-        rec = self.games.get(gid)
-        if not rec or not rec.get("catalog_id"):
-            return False
-        if ((rec.get("source") or {}).get("kind") or "url") in NON_URL_SOURCE_KINDS:
-            return False
-        return rec["catalog_id"] in self._takedown_ids()
-
-    def start_catalog_sync(self):
-        """The supervisor, once it's serving: the takedown list fetched every
-        TAKEDOWNS_EVERY_S (it was kept in catalog.json, so a restart doesn't
-        fetch it again early)."""
-        if self._catalog_sync is not None:
-            return
-
-        def loop():
-            while not self._catalog_stop.wait(min(600.0, TAKEDOWNS_EVERY_S)):
-                if self.closing:
-                    return
-                self._poke_takedowns(force=False)
-
-        self._catalog_sync = threading.Thread(target=loop, daemon=True, name="couchmix-takedowns")
-        self._catalog_sync.start()
-        self._poke_takedowns(force=False)
-
-    def _poke_takedowns(self, force=False):
-        """Fetch the takedown list on a thread of its own if it's due (or,
-        forced, if the last try was over TAKEDOWNS_MIN_S ago)."""
-        now = time.monotonic()
-        if self._takedowns_tried and now - self._takedowns_tried < TAKEDOWNS_MIN_S:
-            return False
-        url, _ = self.catalog_url_setting()
-        if not url:
-            return False
-        if not force and self._takedowns_url == url.rstrip("/") and 0 <= time.time() - self._takedowns_at < TAKEDOWNS_EVERY_S:
-            return False
-        self._takedowns_tried = now
-        threading.Thread(target=self.refresh_takedowns, daemon=True, name="couchmix-takedowns-fetch").start()
-        return True
-
-    def refresh_takedowns(self):
-        """Off the lock: the catalog's takedown list, now. A catalog that
-        can't say (offline, a bad reply) leaves the list as it was. True if
-        any game in the library changed."""
-        with self._takedowns_lock:
-            client = self.catalog
-            if not client.is_configured():
-                return False
-            fetch_ids = getattr(client, "fetch_takedowns", None)
-            ids = fetch_ids() if callable(fetch_ids) else client.takedowns()
-            if not isinstance(ids, list):
-                return False
-            with self.sup.lock:
-                old = self._takedown_ids()
-                new = {x for x in ids if isinstance(x, str)}
-                self._takedowns, self._takedowns_url = new, client.base_url
-                self._takedowns_at = time.time()
-                self.write_catalog_state()
-                touched = [g for g, r in self.games.items() if r.get("catalog_id") in (old ^ new)]
-                if old != new:
-                    self.sup.events.write("takedowns", count=len(new), changed=touched)
-                for g in touched:
-                    self.changed(g)
-                return bool(touched)
-
-    def cmd_catalog_list(self, msg=None, reply=None):
-        m = dict(msg or {})
-        if not self.catalog.is_configured():
-            return {"ok": True, "configured": False, "games": [], "total": 0}
-
-        def work():
-            res = self.catalog.list_games(
-                sort=m.get("sort") or "popular",
-                query=m.get("query") or "",
-                limit=int(m.get("limit") or 24),
-                offset=int(m.get("offset") or 0),
-            )
-            # A Popular refresh is when the takedown list is looked at again.
-            self._poke_takedowns(force=True)
-            with self.sup.lock:
-                hidden = self._takedown_ids()
-            if hidden and isinstance(res.get("games"), list):
-                res["games"] = [g for g in res["games"] if not (isinstance(g, dict) and g.get("id") in hidden)]
-            res.setdefault("configured", True)
-            return res
-
-        return self._run_async(reply, "catalog_list", work, "catalog_failed")
-
-    def _catalog_install(self, cid, *, launch=False):
-        """A catalog game into the library (its download started), off the
-        lock: -> {ok, game_id (the library's id), catalog_id, ...}."""
-        with self.sup.lock:
-            if cid in self._takedown_ids():
-                return {"ok": False, "error": "removed_by_catalog", "detail": REMOVED_BY_CATALOG}
-            gid = self._local_for_catalog(cid)
-            if gid is not None and self.games[gid]["state"] in ("installed", "downloading"):
-                return {"ok": True, "id": gid, "game_id": gid, "catalog_id": cid, "duplicate": True,
-                        "state": self.games[gid]["state"]}
-        info = self.catalog.get_game(cid)
-        if not info.get("ok") or not isinstance(info.get("game"), dict):
-            return info if not info.get("ok") else {"ok": False, "error": "not_found"}
-        g = info["game"]
-        cmx_url = g.get("cmx_url")
-        if not cmx_url:
-            return {"ok": False, "error": "missing_url"}
-        cat_id = str(g.get("id") or cid)
-        with self.sup.lock:
-            added = self.cmd_add({"url": cmx_url})
-            gid = added.get("id")
-            if gid and gid in self.games:
-                rec = self.games[gid]
-                # Before its worker starts (it waits for the writer, and the
-                # lock): it's a catalog game, from the catalog's own address.
-                rec["catalog_id"] = cat_id
-                # What the catalog says the cart is: the worker refuses any
-                # other file at its address (spawn passes it on).
-                pin = _catalog_pin(g)
-                if pin is not None:
-                    rec["catalog_pin"] = pin
-                else:
-                    rec.pop("catalog_pin", None)
-                if g.get("parent_id"):
-                    rec["parent_id"] = g["parent_id"]
-                if g.get("title") and rec.get("name_source") != "manifest":
-                    rec["name"] = urls.display_text(str(g["title"]), 100)
-                self.write(rec)
-                if added.get("duplicate") and rec["state"] not in ("installed", "downloading"):
-                    # In the library, but not installed (uninstalled, or
-                    # a download that failed): Download it again.
-                    started = self.start_download(gid)
-                    added = {**added, "started": started.get("ok", False), "state": rec["state"]}
-                    if not started.get("ok"):
-                        added["not_started"] = started.get("error")
-                self.changed(gid)
-            return {**added, "game_id": gid, "catalog_id": cat_id}
-
-    def cmd_catalog_install(self, msg, reply=None):
-        """-> {ok, game_id: the library's id, ...} once its download has
-        started. launch: the game is played once it's installed (now, if it
-        was already), as a studio build's auto-launch is."""
-        cid = msg.get("catalog_id")
-        if not cid:
-            return {"ok": False, "error": "missing_catalog_id"}
-        launch = bool(msg.get("launch"))
-
-        def work():
-            res = self._catalog_install(str(cid), launch=launch)
-            gid = res.get("game_id")
-            if not (launch and res.get("ok") and gid):
-                return res
-            with self.sup.lock:
-                rec = self.games.get(gid)
-                if rec is not None and rec["state"] == "installed":
-                    return res, lambda: self._request_launch(gid)
-                if self.dl and self.dl.gid == gid:
-                    self._launch_after_install.add(gid)
-            return res
-
-        return self._run_async(reply, "catalog_install", work, "install_failed")
-
-    def cmd_catalog_publish(self, msg, reply=None):
-        m = dict(msg or {})
-        creator = m.get("creator_name") or self.active_profile_name()
-
-        def work():
-            gid = m.get("game_id")
-            with self.sup.lock:
-                rec = self.games.get(gid) if gid else None
-                if not rec or rec.get("state") != "installed":
-                    return {"ok": False, "error": "not_installed", "detail": "Only installed games can be published."}
-                if not self.catalog.is_configured():
-                    return {"ok": False, "error": "catalog_unconfigured",
-                            "detail": "No catalog server is configured on this console."}
-                hidden = self._takedown_ids()
-                if rec.get("catalog_id") in hidden or rec.get("parent_id") in hidden:
-                    return {"ok": False, "error": "removed_by_catalog", "detail": REMOVED_BY_CATALOG}
-                fields = dict(
-                    title=m.get("title") or rec.get("name"),
-                    description=m.get("description") or rec.get("description") or "",
-                    creator_name=creator,
-                    players=rec.get("players") or 1,
-                    parent_id=rec.get("parent_id"),
-                    prompt_summary=m.get("prompt_summary") or rec.get("prompt") or "",
-                )
-                cover = rec.get("cover")
-                cover_path = (os.path.join(self.cart(gid), *cover.split("/"))
-                              if isinstance(cover, str) and self.tree_file(gid, cover) else None)
-            cmx_path = self._ensure_game_cmx(gid)
-            if not cmx_path:
-                return {"ok": False, "error": "missing_cart", "detail": "Cartridge archive is missing."}
-            res = self.catalog.publish_game(cmx_path, cover_path=cover_path, **fields)
-            if not res.get("ok") and res.get("error") in ("parent_removed", "removed"):
-                # The catalog took this game (or the game it remixes) down.
-                return {**res, "error": "removed_by_catalog", "catalog_error": res.get("error"),
-                        "detail": REMOVED_BY_CATALOG}
-            if res.get("ok") and isinstance(res.get("game"), dict):
-                with self.sup.lock:
-                    rec = self.games.get(gid)
-                    if rec is not None:
-                        rec["catalog_id"] = res["game"]["id"]
-                        self.write(rec)
-                        self.changed(gid)
-            return res
-
-        return self._run_async(reply, "catalog_publish", work, "publish_failed")
-
-    def cmd_catalog_report(self, msg, reply=None):
-        cid = msg.get("catalog_id")
-        if not cid:
-            return {"ok": False, "error": "missing_catalog_id"}
-        reason, detail = msg.get("reason") or "inappropriate", msg.get("detail") or ""
-        return self._run_async(reply, "catalog_report",
-                               lambda: self.catalog.report_game(cid, reason, detail), "report_failed")
-
-    # ── parking the studio while a game runs ──
-    def park_studio_for_gameplay(self):
-        """A game is launching: on a low-RAM board the studio's T3 server
-        and its agents stop until it's over (StudioService decides). Asked
-        of the park thread, so the launch never waits for it."""
-        self._set_park(True)
-        return True
-
-    def resume_studio_after_gameplay(self):
-        """The game is over, however it ended."""
-        self._set_park(False)
-        return True
-
-    def _set_park(self, want):
-        with self._park_cond:
-            if self._park_want == want:
-                return
-            self._park_want = want
-            self._park_cond.notify_all()
-        self._start_park_thread()
-
-    def _start_park_thread(self):
-        with self._park_cond:
-            if self._park_thread is None:
-                self._park_thread = threading.Thread(target=self._park_loop, daemon=True,
-                                                     name="couchmix-studio-park")
-                self._park_thread.start()
-
-    def _park_loop(self):
-        while True:
-            with self._park_cond:
-                while self._park_want == self._park_have and not self.closing:
-                    self._park_cond.wait()
-                if self.closing:
-                    return
-                want = self._park_want
-            with self._studio_lock:
-                st = self._studio
-            try:
-                if st is not None:
-                    self._tell_studio(st, want)
-            except Exception as e:  # noqa: BLE001
-                self.sup.events.write("studio_park_failed", park=want, error=repr(e),
-                                      trace=traceback.format_exc())
-            with self._park_cond:
-                self._park_have = want
-                self._park_cond.notify_all()
-
-    @staticmethod
-    def _tell_studio(st, park):
-        if park:
-            should = getattr(st, "should_park_for_gameplay", None)
-            if callable(should) and not should():
-                return
-            fn = getattr(st, "park", None) if callable(should) else None
-            (fn if callable(fn) else st.park_for_gameplay)()
-        else:
-            fn = getattr(st, "resume", None)
-            (fn if callable(fn) else st.resume_after_gameplay)()
-
-    def wait_studio_parked(self, timeout=10.0):
-        """Until the studio has been told what the games ask (tests)."""
-        deadline = time.monotonic() + timeout
-        with self._park_cond:
-            while self._park_want != self._park_have:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    return False
-                self._park_cond.wait(left)
-        return True
-
-    def record_play_session(self, gid, duration_s, players_connected=1):
-        rec = self.games.get(gid) if gid else None
-        cid = rec.get("catalog_id") if rec else None
-        if not cid or duration_s < 5.0 or cid in self._takedown_ids() or not self.catalog.is_configured():
-            return
-        client = self.catalog
-        threading.Thread(
-            target=lambda: client.send_session(cid, duration_s, players_connected=players_connected),
-            daemon=True,
-        ).start()
-
     def cmd_lan_drop_start(self, msg, reply=None):
         bind_host = getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
-        # The LAN QR is for one-time AI account setup (Settings, ai_auth) and
-        # for sending a .cmx (drop): nothing else. Creating, remixing,
-        # tweaking, publishing and launching are the TV's, with a controller.
-        mode = "ai_auth" if msg.get("mode") == "ai_auth" else "drop"
-        ctx = {
-            "game_id": msg.get("game_id") or "",
-            "game_name": msg.get("game_name") or "",
-            "project_id": msg.get("project_id") or "",
-        }
+
         self.stop_lan_drop()
         staging_dir = os.path.join(self.caches_root, "lan-drop-staging", secrets.token_hex(6))
         srv = lan_drop.LanDropServer(
             staging_dir=staging_dir, bind_host=bind_host,
             on_drop=self._on_lan_drop_file, on_change=self._on_lan_drop_change,
-            companion_handler=self._on_companion_api if mode == "ai_auth" else None,
-            mode=mode, context=ctx,
         )
         try:
             st = srv.start()
@@ -2270,15 +1223,6 @@ class Library:
         released = self._release_sup_lock_all()
         try:
             srv.stop()
-            # A sign-in the phone page started and never finished: its CLI
-            # goes with the page.
-            studio = getattr(self, "_studio", None)
-            cancel = getattr(getattr(studio, "auth", None), "cancel_cli_logins", None)
-            if callable(cancel):
-                try:
-                    cancel()
-                except Exception as e:  # noqa: BLE001
-                    self.sup.events.write("cli_login_cancel_failed", error=str(e))
         finally:
             if staging_dir:
                 shutil.rmtree(staging_dir, ignore_errors=True)
@@ -2313,18 +1257,7 @@ class Library:
 
     def close(self):
         self.closing = True
-        self._catalog_stop.set()
-        with self._park_cond:
-            self._park_cond.notify_all()
-        with self.sup.lock:
-            for gid in list(self._install_waiters):
-                for ev in self._install_waiters.pop(gid, ()):
-                    ev.set()
         self.stop_lan_drop()
-        with self._studio_lock:
-            st = self._studio
-        if st is not None:
-            st.close()
 
     shutdown = close
 
@@ -2335,8 +1268,8 @@ class Library:
         if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        if src.get("kind") in NON_URL_SOURCE_KINDS:
-            return {"ok": False, "error": "local_only", "detail": "This game was installed locally on the console."}
+        if src.get("kind") == "lan_drop":
+            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
             return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be downloaded directly."}
@@ -2373,17 +1306,6 @@ class Library:
             cmd += ["--front-flag", self.front_flag()]
             if getattr(a, "allow_private", False):
                 cmd.append("--allow-private")
-            pin = self.games[gid].get("catalog_pin")
-            if isinstance(pin, dict) and self.games[gid].get("catalog_id"):
-                if pin.get("sha256"):
-                    cmd += ["--expect-sha256", pin["sha256"]]
-                if pin.get("size") is not None:
-                    cmd += ["--expect-size", str(pin["size"])]
-            origin = self.catalog_origin_for(self.games[gid])
-            if origin:
-                # A self-hosted catalog on the LAN or this machine: its own
-                # address (host and port) is allowed, nothing else private.
-                cmd += ["--allow-private-origin", origin]
             unit = None
             self.seq += 1
             if a.scope:
@@ -2416,18 +1338,6 @@ class Library:
             # Never log job/tokens: cmd contains only --job-stdin, never secrets or signed URLs.
             self.sup.events.write("download_start", id=gid, pid=dl.proc.pid, unit=unit, cmd=cmd)
             threading.Thread(target=self.read_worker, args=(dl,), daemon=True).start()
-
-    def catalog_origin_for(self, rec):
-        """scheme://host:port of the configured catalog, if rec is a catalog
-        game served from there; else None."""
-        if not rec.get("catalog_id"):
-            return None
-        base, _ = self.catalog_url_setting()
-        mine = url_origin(base)
-        if mine is None or url_origin(rec.get("normalized_url")) != mine:
-            return None
-        scheme, host, port = mine
-        return f"{scheme}://{'[' + host + ']' if ':' in host else host}:{port}"
 
     def write_pidfile(self):
         try:
@@ -2482,7 +1392,6 @@ class Library:
         self.write_pidfile()
         self.sup.events.write("download_dropped", id=gid)
         self.event(dl, "cancelled")
-        self._download_ended(gid)
 
     def event(self, dl, state, error=None, progress=False):
         """progress: the same state as the last event, further on."""
@@ -2526,13 +1435,6 @@ class Library:
             self.event(dl, state, progress=not changed)
 
     def on_exit(self, dl, rc):
-        try:
-            self._on_exit(dl, rc)
-        finally:
-            if not dl.dropped:  # drop_download said so already
-                self._download_ended(dl.gid)
-
-    def _on_exit(self, dl, rc):
         if self.dl is dl:
             self.dl = None
             self.write_pidfile()
@@ -2561,8 +1463,6 @@ class Library:
         self.clear_half_install(dl.gid)
         inst = self.installed_info(dl.gid)
         if state == "installed" and inst is not None:
-            if self._fresh_archive(dl.gid) is None:
-                self._drop_archive(dl.gid)  # of an install before this one
             self.apply_validation(rec, msg.get("validation") or {})
             rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
                        etag=msg.get("etag"), last_modified=msg.get("last_modified"),
@@ -2760,10 +1660,6 @@ class Library:
         self.writer.dirty(self.dir(gid))
         had = self.trash(self.cart(gid)) or had
         self.trash(self.root_part(gid))
-        # The .cmx kept for Publish and Remix (a whole cart's worth), and a
-        # build that waited for the game to end, go with the tree.
-        self._drop_archive(gid)
-        self._discard_pending(gid)
         self.drop_cache(gid)
         return had
 
@@ -2946,7 +1842,7 @@ class Library:
             if not os.path.isdir(path):
                 continue
             for f in os.listdir(path):
-                if f.startswith(("game.json.tmp", "installed.json.tmp", "cart.wasc.tmp", "cart.cmx.tmp")):
+                if f.startswith(("game.json.tmp", "installed.json.tmp", "cart.wasc.tmp")):
                     unlink(os.path.join(path, f))
                     notes.append(("temp_removed", f"{name}/{f}"))
                 elif f == "root.part" or f.startswith("root.part-"):
@@ -2988,10 +1884,6 @@ class Library:
             rec = {**self.new_record(rec.get("url") or url, url, name), **rec}
             self.games[name] = rec
             before = json.dumps(rec, sort_keys=True)
-            # A build that waited for its game to end, and the supervisor
-            # went first: no game runs now, so it goes in.
-            if self.apply_pending_install(name):
-                notes.append(("pending_install_applied", name))
             self.reconcile_one(rec, notes)
             if migrated or json.dumps(rec, sort_keys=True) != before:
                 self.write(rec)

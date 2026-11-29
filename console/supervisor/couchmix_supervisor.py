@@ -350,24 +350,9 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
                     "uninstall", "remove",
                     "clear_save", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile",
-                    "lan_drop_start", "lan_drop_stop", "lan_drop_status",
-                    "studio_status", "studio_link_key", "studio_link_start",
-                    "studio_link_complete", "studio_link_cancel", "studio_unlink",
-                    "studio_set_active_provider",
-                    "studio_create", "studio_remix", "studio_tweak", "studio_cancel",
-                    "studio_options", "studio_remix_options",
-                    "catalog_list", "catalog_install", "catalog_publish", "catalog_report",
-                    "catalog_config", "set_catalog_url")
+                    "lan_drop_start", "lan_drop_stop", "lan_drop_status")
 
-# Answered later, from a thread of their own (the reply callback): the
-# catalog's network calls, AI sign-ins, and packing or unpacking whole carts
-# and workspaces. On the loop, under the lock, they'd hold up Home, quit and
-# every other command, and the watchdog's pings with them.
-ASYNC_LIBRARY_COMMANDS = ("add", "download", "studio_options", "studio_remix_options",
-                          "studio_link_key", "studio_link_start", "studio_link_complete", "studio_link_cancel",
-                          "studio_unlink", "studio_set_active_provider",
-                          "studio_create", "studio_remix", "studio_tweak",
-                          "catalog_list", "catalog_install", "catalog_publish", "catalog_report")
+ASYNC_LIBRARY_COMMANDS = ("add", "download")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
@@ -1035,8 +1020,6 @@ class Supervisor:
         self.state = state
         # A download's verifying goes slow while a game loads or plays.
         self.library.set_front(state in ("launching", "running"))
-        if state == "idle" and getattr(self, "game", None) is None:
-            self.resume_studio()  # whatever way the game went
         cart = self.game.cart if self.game else None
         gid = self.game.game_id if self.game else None
         self.events.write("state", state=state, cart=cart, game=gid)
@@ -1550,8 +1533,6 @@ class Supervisor:
             return rec, None, ("unplayable", u.get("detail") or u.get("reason") or "this game can't run here")
         if rec["state"] != "installed":
             return None, None, f"not installed (state {rec['state']})"
-        if getattr(self.library, "catalog_removed", None) and self.library.catalog_removed(gid):
-            return rec, None, ("removed_by_catalog", store.REMOVED_BY_CATALOG)
         problem = self.library.check_installed(gid)
         if problem:
             return rec, None, problem
@@ -1591,8 +1572,6 @@ class Supervisor:
                 dl = getattr(self.library, "dl", None)
                 if dl and dl.gid == game:
                     return {"ok": False, "error": "downloading", "detail": "wait for the download or update to finish"}
-                if hasattr(self.library, "apply_pending_install"):
-                    self.library.apply_pending_install(game)  # one game_ended couldn't put in
                 rec, info, problem = self.check_library_game(game)
                 if rec is None:
                     return {"ok": False, "error": problem}
@@ -1739,15 +1718,6 @@ class Supervisor:
             if conn is not None:
                 self.reply(conn, {**r, "reply_to": "launch"})
 
-    def request_studio_launch(self, gid):
-        """Notify launcher that a freshly built/tweaked AI game is ready to launch."""
-        self.broadcast({"event": "studio_launch", "game_id": gid})
-
-    def resume_studio(self):
-        """No game now: the studio parked for one goes on. Idempotent."""
-        if hasattr(self.library, "resume_studio_after_gameplay"):
-            self.library.resume_studio_after_gameplay()
-
     def start_game(self, g):
         """spawn_game, whose own failures are refusals. Anything else it
         raises before wait_game follows the game ends the launch here as an
@@ -1757,18 +1727,10 @@ class Supervisor:
         it, and a launch that waited for its pads would be launching for
         ever."""
         try:
-            if hasattr(self.library, "park_studio_for_gameplay"):
-                # Low-RAM boards: the studio's agents stop while it plays
-                # (the library's park thread does it; nothing waits here).
-                self.library.park_studio_for_gameplay()
-            r = self.spawn_game(g)
-            if not r.get("ok"):
-                self.resume_studio()  # it never started: no game_ended to do it
-            return r
+            return self.spawn_game(g)
         except Exception as e:  # noqa: BLE001
             if g.waiter is not None:
                 raise  # wait_game ends it, as it ends any game
-            self.resume_studio()
             self.events.write("command_crashed", cmd="launch", cart=g.cart, game=g.game_id, error=repr(e),
                               trace=traceback.format_exc())
             if g.proc is not None:
@@ -2811,16 +2773,6 @@ class Supervisor:
                 return
             game.reaped = True
             game.scope_cleanup_error = None
-            # First, so nothing below that fails keeps the studio parked.
-            self.resume_studio()
-            # A build of this game made while it ran (a tweak) goes in now,
-            # its jail gone, before a restart launches it again.
-            pending = None
-            if game.game_id and hasattr(self.library, "apply_pending_install"):
-                try:
-                    pending = self.library.apply_pending_install(game.game_id)
-                except OSError as e:
-                    self.events.write("pending_install_failed", id=game.game_id, error=str(e))
             reason, detail = game.kill_reason, game.kill_detail
             if not reason:
                 reason, detail = self.classify_exit(game, rc)
@@ -2855,10 +2807,6 @@ class Supervisor:
             if game.game_id:
                 self.library.record_run(game.game_id, game.started_wall, ran_s, reason, detail, rc,
                                         game.mem_peak, tasks_peak=game.tasks_peak)
-                if hasattr(self.library, "record_play_session"):
-                    pads_connected = max(1, sum(1 for v in self.slots.values()
-                                                if isinstance(v, dict) and v.get("connected", True)))
-                    self.library.record_play_session(game.game_id, ran_s, players_connected=pads_connected)
             if self.game is game:
                 self.game = None
             if game.paused and (self.args.pause == "sigstop" or game.sigstop_fallback):
@@ -2875,10 +2823,6 @@ class Supervisor:
                     daemon=True,
                 ).start()
             self.back_to_idle()
-            if pending and pending.get("launch"):
-                # A Reload asked for while it couldn't restart: the new
-                # build is in, and played now.
-                self.request_studio_launch(game.game_id)
 
     def back_to_idle(self):
         """No game, and none coming: the library's again. Under the lock."""
@@ -3865,8 +3809,6 @@ class Supervisor:
             # What reconcile repaired, and the launches load_failures counted,
             # are on disk before anyone is answered.
             self.library.writer.flush()
-            if hasattr(self.library, "start_catalog_sync"):
-                self.library.start_catalog_sync()  # the takedown list, every few hours
             threading.Thread(target=self.watchdog, daemon=True).start()
             self.events.write("supervisor_start", pid=os.getpid(), args=vars(self.args))
             sd_notify("READY=1")
@@ -4053,8 +3995,6 @@ def arg_parser():
     p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
     p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--system-socket", default=None, help=argparse.SUPPRESS)
-    p.add_argument("--catalog-url", default=None, help="Couchmix SQLite catalog base URL (or COUCHMIX_CATALOG_URL)")
-    p.add_argument("--studio-dir", default=None, help="Couchmix Studio workspaces & T3 state directory")
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")
@@ -4097,8 +4037,7 @@ def main():
             sup.dev_prepares.clear()
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
-        if hasattr(sup.library, "close"):
-            sup.library.close()
+        sup.library.stop_lan_drop()
         sup.library.writer.flush()
         sup.events.close()  # what it had queued is in events.jsonl
 

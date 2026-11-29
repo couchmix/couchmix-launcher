@@ -1,12 +1,10 @@
-"""The renderer presets (docs/AI_FIRST_ARCHITECTURE.md 3.1): which Godot
+"""The renderer presets (docs/DEVELOPING.md): which Godot
 renderer the jail picks per board, RAM, cart request and override
 (runner/renderer.py), the manifest's "renderer" field, couchmix-godot's
---renderer flags, the jail's override.cfg, and the templates' settings."""
+--renderer flags, and the jail's override.cfg."""
 
-import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -22,12 +20,9 @@ if CONSOLE not in sys.path:
 from library import validate  # noqa: E402
 from runner import jail, manifest, renderer  # noqa: E402
 from runner.renderer import COMPATIBILITY, FORWARD_PLUS, MOBILE  # noqa: E402
-from studio import verify  # noqa: E402
 
 MiB = 1 << 20
 ADAPTER_SRC = os.path.join(CONSOLE, "runner", "runtimes", "couchmix_godot.c")
-TEMPLATES = os.path.join(CONSOLE, "toybox", "templates")
-TEMPLATE_NAMES = ("arcade_2d", "arena_3d", "party_4p")
 CART = {"couchmix": 1, "runtime": "couchmix-godot", "adapter": "godot-4", "payload": "payload/game.pck"}
 
 ROCK5C = renderer.Board("rk3588", True, "Radxa ROCK 5C")
@@ -300,92 +295,6 @@ class Adapter(unittest.TestCase):
         r = self.run_adapter("--adapter", "godot-4", pck, "--renderer", "vulkan")
         self.assertEqual(r.returncode, 2)
         self.assertIn("unknown renderer", r.stderr)
-
-    def test_a_template_cart_end_to_end(self):
-        name = "arena_3d"
-        with tempfile.TemporaryDirectory() as d:
-            ws = os.path.join(d, name)
-            shutil.copytree(os.path.join(TEMPLATES, name), ws)
-            shutil.copyfile(os.path.join(CONSOLE, "toybox", "sdk", "couchmix_sdk.gd"),
-                            os.path.join(ws, "couchmix_sdk.gd"))
-            out = os.path.join(d, f"{name}.cmx")
-            rep = verify.verify_workspace(ws, out, run_sandbox=False, parse_scripts=False)
-            self.assertTrue(rep["ok"], rep)
-            with zipfile.ZipFile(out) as z:
-                man = manifest.Manifest(manifest.loads(z.read("manifest.json")))
-                payload = z.read(man.payload)
-            self.assertTrue(man.is_source_zip)
-            j = jail.Jail("/carts/x", "/saves/x", man, environ={"COUCHMIX_RENDERER": "mobile"}, dri=[],
-                          shim="/opt/shim.so", runtimes_dir=CONSOLE)
-            a = j.argv(10, 11, 12, 13)
-            cmd = a[a.index("--") + 1:]
-            self.assertEqual(cmd, [f"{manifest.JAIL_RUNTIMES}/couchmix-godot", "--adapter", "godot-4",
-                                   "/app/" + man.payload, "--renderer", "mobile"])
-        # The adapter, given that command (its payload root here, not /app/payload).
-        rel = man.payload[len("payload/"):]
-        os.makedirs(os.path.dirname(os.path.join(self.payload, rel)), exist_ok=True)
-        with open(os.path.join(self.payload, rel), "wb") as f:
-            f.write(payload)
-        r = self.run_adapter("--adapter", "godot-4", os.path.join(self.payload, rel), *cmd[4:])
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.split(), [
-            "--display-driver", "wayland", "--rendering-method", "mobile", "--rendering-driver", "vulkan",
-            "--fullscreen"])
-
-
-def _rendering(text):
-    """project.godot's [rendering] section as {key: raw value}."""
-    out, section = {}, None
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith(";"):
-            continue
-        m = re.fullmatch(r"\[(.+)\]", line)
-        if m:
-            section = m.group(1)
-        elif section == "rendering" and "=" in line:
-            k, _, v = line.partition("=")
-            out[k] = v
-    return out
-
-
-class Templates(unittest.TestCase):
-    def test_settings_follow_the_policy(self):
-        for name in TEMPLATE_NAMES:
-            with self.subTest(template=name):
-                with open(os.path.join(TEMPLATES, name, "project.godot"), encoding="utf-8") as f:
-                    text = f.read()
-                r = _rendering(text)
-                # Mobile (the ROCK 5C default; the console's flags decide on
-                # the TV), with the GL fallback, and never Forward+.
-                self.assertEqual(r.get("renderer/rendering_method"), '"mobile"')
-                self.assertEqual(r.get("rendering_device/fallback_to_opengl3"), "true")
-                self.assertEqual(r.get("gl_compatibility/fallback_to_gles"), "true")
-                self.assertEqual(r.get("gl_compatibility/driver.linuxbsd"), '"opengl3_es"')
-                self.assertNotIn("forward_plus", text)
-                self.assertIn('config/features=PackedStringArray("4.7", "Mobile")', text)
-
-    @unittest.skipUnless(find_godot(), "no Godot 4.7 binary (set COUCHMIX_GODOT)")
-    def test_templates_load_headless_with_the_renderer_flags(self):
-        """Studio verify boots headless; the flags couchmix-godot passes
-        don't stop a headless Godot (it renders with its dummy driver)."""
-        godot = find_godot()
-        with tempfile.TemporaryDirectory() as d:
-            env = dict(os.environ, XDG_DATA_HOME=os.path.join(d, "data"),
-                       XDG_CONFIG_HOME=os.path.join(d, "config"), XDG_CACHE_HOME=os.path.join(d, "cache"))
-            for name in TEMPLATE_NAMES:
-                ws = os.path.join(d, name)
-                shutil.copytree(os.path.join(TEMPLATES, name), ws)
-                shutil.copyfile(os.path.join(CONSOLE, "toybox", "sdk", "couchmix_sdk.gd"),
-                                os.path.join(ws, "couchmix_sdk.gd"))
-                for preset in renderer.PRESETS:
-                    with self.subTest(template=name, preset=preset):
-                        r = subprocess.run([godot, "--headless", *renderer.godot_args(preset), "--path", ws,
-                                            "--quit-after", "5"],
-                                           capture_output=True, text=True, timeout=120, env=env)
-                        out = r.stdout + r.stderr
-                        self.assertEqual(r.returncode, 0, out)
-                        self.assertNotRegex(out, r"SCRIPT ERROR|Parse Error|ERROR:", out)
 
 
 if __name__ == "__main__":

@@ -80,7 +80,7 @@ class States(unittest.TestCase):
     def test_a_sentence_for_every_error_kind(self):
         kinds = ["offline", "host_not_found", "publisher_unavailable", "not_found", "access_denied",
                  "secure_connection_failed", "too_many_redirects", "not_a_cart", "too_large",
-                 "no_space", "interrupted", "invalid_cart", "hash_mismatch"]
+                 "no_space", "interrupted", "invalid_cart"]
         self.assertEqual(sorted(lib.ERRORS), sorted(kinds))
         self.assertEqual(lib.error_sentence("not_a_cart"), "This address is a web page, not a cartridge.")
         self.assertEqual(lib.error_sentence("something_new"), lib.ERROR_DEFAULT)

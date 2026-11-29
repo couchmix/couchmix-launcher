@@ -72,7 +72,7 @@ Item {
                 readonly property var modelData: strip.cards[index] || ({})
                 required property int index
                 readonly property bool selected: strip.current && index === strip.selectedIndex && root.tabFocus === "" && !(browse.search && browse.info.field)
-                readonly property bool jacket: ["game", "cart", "catalog"].includes(modelData.kind)
+                readonly property bool jacket: ["game", "cart"].includes(modelData.kind)
                 width: browse.cardSide
                 height: width
                 Tile {
@@ -102,7 +102,7 @@ Item {
                         y: x
                         width: 55 * browse.u
                         height: width
-                        path: Theme.icons[({genre:"all",all:"all",create:"add"})[entry.modelData.kind]] || ""
+                        path: Theme.icons[({genre:"all",all:"all"})[entry.modelData.kind]] || ""
                         color: parent.labelColor
                     }
                     Label {

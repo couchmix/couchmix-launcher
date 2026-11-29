@@ -12,8 +12,6 @@ Fader {
     readonly property bool shift: kb.shift === true
 
     readonly property bool choosing: kb.sources !== undefined
-    // A sign-in code (Google Antigravity's) has keys of its own.
-    readonly property var layout: kb.layout === "code" ? backend.codeLayout : backend.kbLayout
 
     function toneColor(t) {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
@@ -26,7 +24,7 @@ Fader {
 
     PaneHeading {
         pane: surface
-        text: kbs.choosing ? "Add a game" : (kbs.kb.heading || "Enter a game link")
+        text: kbs.choosing ? "Add a game" : "Enter a game link"
     }
     Column {
         id: sources
@@ -76,7 +74,7 @@ Fader {
         elide: Text.ElideRight
         textFormat: Text.PlainText
         visible: !kbs.choosing
-        text: kbs.kb.caption || "Enter a link to a .cmx cartridge."
+        text: "Enter a link to a .cmx cartridge."
         color: Theme.text
         font.family: Theme.sans
         font.weight: Theme.medium
@@ -198,7 +196,7 @@ Fader {
         height: 6 * kbs.keyH + 5 * kbs.gap
 
         Repeater {
-            model: kbs.active && !kbs.choosing ? kbs.layout : []
+            model: kbs.active && !kbs.choosing ? backend.kbLayout : []
             delegate: Rectangle {
                 id: key
                 required property var modelData

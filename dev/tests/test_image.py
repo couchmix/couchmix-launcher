@@ -71,9 +71,8 @@ class Image(unittest.TestCase):
 
     def test_the_console_has_the_packages_it_imports(self):
         # The supervisor puts ~/couchmix-console on sys.path and imports
-        # library/, which imports studio/ (and the jail mounts toybox/): a
-        # console package the copied code imports but the image leaves out
-        # kills the supervisor at import.
+        # library/ and runner/: a console package the copied code imports
+        # but the image leaves out kills the supervisor at import.
         copied = copies()
         packages = {n for n in os.listdir(os.path.join(REPO, "console"))
                     if os.path.isdir(os.path.join(REPO, "console", n))}
@@ -91,9 +90,6 @@ class Image(unittest.TestCase):
                         self.assertTrue(under(f"console/{mod}", copied),
                                         f"{os.path.relpath(path, REPO)} imports {mod}; dev/Dockerfile "
                                         f"doesn't copy console/{mod}")
-
-    def test_the_jail_has_the_toybox(self):
-        self.assertIn("console/toybox", copies())
 
     def test_images_built_on_a_base_take_it_as_a_build_arg(self):
         # couchmix-dev passes --build-arg BASE=<the image it just built>; a
