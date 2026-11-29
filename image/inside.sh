@@ -7,8 +7,8 @@
 # Decompresses the base image, grows its root filesystem for the build,
 # runs image/customize.sh in an arm64 chroot of it, then shrinks the root
 # filesystem back to what it holds (grown to the card on first boot),
-# zeroes its free blocks and compresses it. Supports both MBR (pi5) and GPT
-# with raw Rockchip U-Boot sectors (rock5c).
+# zeroes its free blocks and compresses it. Supports both MBR (the rpi
+# family) and GPT with raw Rockchip U-Boot sectors (armbian-rk3588).
 set -euo pipefail
 : "${BASE_XZ:?}" "${BASE_SHA256:?}" "${OUT_NAME:?}" "${CM_REVISION:?}"
 BOARD=${BOARD:-pi5}
@@ -23,6 +23,7 @@ cli_url=${BASE_URL:-}
 cli_sha=$BASE_SHA256
 # shellcheck source=image/boards/pi5.conf
 . "$REPO/image/boards/$BOARD.conf"
+: "${BOARD_FAMILY:?image/boards/$BOARD.conf names no BOARD_FAMILY}"
 BASE_URL=${cli_url:-$BASE_URL}
 BASE_SHA256=$cli_sha
 . "$REPO/image/loop.sh"
@@ -46,7 +47,7 @@ if [ "$first_start" -lt "${MIN_FIRST_SECTOR:-2048}" ]; then
   exit 1
 fi
 uboot_sum=
-if [ "$BOARD" = rock5c ]; then
+if [ "$BOARD_FAMILY" = armbian-rk3588 ]; then
   uboot_sum=$(dd if="$IMG" bs=512 skip=64 count=$((first_start - 64)) status=none | sha256sum | cut -d' ' -f1)
 fi
 if [ "$nparts" -ge 2 ]; then
@@ -106,7 +107,7 @@ chmod 755 "$MNT/usr/sbin/policy-rc.d"
 step "customize.sh"
 chroot "$MNT" /usr/bin/env -i \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb LANG=C.UTF-8 \
-  BOARD="$BOARD" BOOT_MNT="$BOOT_MNT" \
+  BOARD="$BOARD" BOARD_FAMILY="$BOARD_FAMILY" BOOT_MNT="$BOOT_MNT" \
   CM_REPO=/tmp/couchmix-repo CM_REVISION="$CM_REVISION" CM_IMAGE_NAME="$OUT_NAME" \
   BASE_URL="${BASE_URL:-}" BASE_SHA256="$BASE_SHA256" \
   /bin/bash /tmp/couchmix-repo/image/customize.sh

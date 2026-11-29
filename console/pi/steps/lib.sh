@@ -46,8 +46,10 @@ EXTLINUX_CONF=${EXTLINUX_CONF:-/boot/extlinux/extlinux.conf}
 need_reboot=0
 
 say() { printf '\n== %s\n' "$*"; }
-# Target board ("pi5" or "rock5c"): explicit CM_BOARD (image chroot), then
-# BOARD= in /etc/couchmix-release, then /proc/device-tree/compatible.
+# Target board, one of image/boards/*.conf's names ("pi5", "rock5c",
+# "orangepi5plus"): explicit CM_BOARD (image chroot), then BOARD= in
+# /etc/couchmix-release, then the device tree. Only its family changes what
+# setup.sh does (board_family).
 board() {
   if [ -n "${CM_BOARD:-}" ]; then
     printf '%s\n' "$CM_BOARD"
@@ -65,12 +67,59 @@ board() {
   if [ -r "$dt_compat" ]; then
     local compat
     compat=$(tr '\0' '\n' < "$dt_compat" 2> /dev/null || true)
+    # Radxa's names are the same in Armbian's vendor kernel and mainline.
+    # Orange Pi's aren't: "rockchip,rk3588s-orangepi-5" in the vendor kernel,
+    # "xunlong,orangepi-5" in mainline, so those match on the board's part.
     case $compat in
-      *radxa,rock-5c*|*rockchip,rk3588*|*rockchip,rk3582*) printf 'rock5c\n'; return ;;
-      *raspberrypi,*) printf 'pi5\n'; return ;;
+      *radxa,rock-5a*) printf 'rock5a\n'; return ;;
+      *radxa,rock-5b-plus*) printf 'rock5bplus\n'; return ;;
+      *radxa,rock-5b*) printf 'rock5b\n'; return ;;
+      *radxa,rock-5c*) printf 'rock5c\n'; return ;;
+      *orangepi-5-plus*) printf 'orangepi5plus\n'; return ;;
+      *orangepi-5-pro*) printf 'orangepi5pro\n'; return ;;
+      *orangepi-5-max*) printf 'orangepi5max\n'; return ;;
+      *orangepi-5-ultra*) printf 'orangepi5ultra\n'; return ;;
+      *orangepi-5b*) printf 'orangepi5b\n'; return ;;
+      *orangepi-5*)
+        # The vendor kernel gives the 5B the 5's compatible: its model says.
+        if grep -aq 'Orange Pi 5B' "$(dirname "$dt_compat")/model" 2> /dev/null; then
+          printf 'orangepi5b\n'
+        else
+          printf 'orangepi5\n'
+        fi
+        return ;;
+      # Any other RK3588 board (and the GPU-less RK3582, which
+      # check_hardware_gpu turns away) is set up as the family's first.
+      *rockchip,rk3588*|*rockchip,rk3582*) printf 'rock5c\n'; return ;;
+      # 4-model-b, 400 and 4-compute-module; anything else is set up as a Pi 5.
+      *raspberrypi,4*) printf 'pi4\n'; return ;;
     esac
   fi
   printf 'pi5\n'
+}
+
+# Board family, which base OS and boot setup the board has: "rpi"
+# (Raspberry Pi OS) or "armbian-rk3588" (Armbian's vendor kernel on an
+# RK3588). Explicit CM_BOARD_FAMILY, then BOARD_FAMILY= in
+# /etc/couchmix-release (unless CM_BOARD names another board), else the
+# family of board().
+board_family() {
+  if [ -n "${CM_BOARD_FAMILY:-}" ]; then
+    printf '%s\n' "$CM_BOARD_FAMILY"
+    return
+  fi
+  if [ -z "${CM_BOARD:-}" ] && [ -f /etc/couchmix-release ]; then
+    local fam
+    fam=$(sed -n 's/^BOARD_FAMILY=//p' /etc/couchmix-release | head -n 1)
+    if [ -n "$fam" ]; then
+      printf '%s\n' "$fam"
+      return
+    fi
+  fi
+  case $(board) in
+    rock5*|orangepi5*) printf 'armbian-rk3588\n' ;;
+    *) printf 'rpi\n' ;;
+  esac
 }
 # True on a running console; false while building the image.
 live() { [ "$CM_MODE" = device ]; }

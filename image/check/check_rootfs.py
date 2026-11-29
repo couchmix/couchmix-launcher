@@ -228,13 +228,50 @@ def check_user(img):
     check("hostname couchmix", img.read("/etc/hostname").strip() == "couchmix", img.read("/etc/hostname").strip())
 
 
+# Raspberry Pi OS starts every radio blocked (rfkill default_state=0) but the
+# on-board Bluetooth adapters its image saves as unblocked (pi-gen's
+# stage2/02-net-tweaks): the Pi 5's, and a Pi 4's on its mini UART or its
+# PL011 ("soc").
+RPI_BLUETOOTH = {
+    "pi5": ("platform-107d50c000.serial:bluetooth",),
+    "pi4": ("platform-fe215040.serial:bluetooth", "platform-soc:bluetooth"),
+}
+
+
+def load_boards(repo):
+    """Parse image/boards/*.conf -> {board: {key: value}}."""
+    boards = {}
+    for path in sorted(glob.glob(os.path.join(repo, "image", "boards", "*.conf"))):
+        name = os.path.splitext(os.path.basename(path))[0]
+        meta = {}
+        with open(path) as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                meta[k.strip()] = v.strip()
+        boards[meta.get("BOARD", name)] = meta
+    return boards
+
+
 def image_board(img):
     release = img.read("/etc/couchmix-release", "")
     m = re.search(r"^BOARD=(\S+)$", release, re.M)
     return m.group(1) if m else "pi5"
 
 
-def check_units(img, board):
+def image_family(img, board, boards):
+    release = img.read("/etc/couchmix-release", "")
+    m = re.search(r"^BOARD_FAMILY=(\S+)$", release, re.M)
+    if m:
+        return m.group(1)
+    if board in boards and boards[board].get("BOARD_FAMILY"):
+        return boards[board]["BOARD_FAMILY"]
+    return "rpi" if board in ("pi4", "pi5") else "armbian-rk3588"
+
+
+def check_units(img, family):
     check("default target multi-user", (img.link("/etc/systemd/system/default.target") or "").endswith(
         "multi-user.target"), img.link("/etc/systemd/system/default.target") or "none")
     check("getty@tty1 enabled", bool(img.wanted("getty@tty1.service")), ", ".join(img.wanted("getty@tty1.service")))
@@ -269,7 +306,7 @@ def check_units(img, board):
     fbs = img.p("/usr/local/libexec/couchmix-firstboot")
     check("couchmix-firstboot root's", os.path.exists(fbs) and os.stat(fbs).st_uid == 0
           and stat.S_IMODE(os.stat(fbs).st_mode) == 0o755)
-    if board == "pi5":
+    if family == "rpi":
         nf = img.wanted("couchmix-no-firstrun.service")
         check("couchmix-no-firstrun enabled (Imager's OS customisation ignored)",
               nf == ["sysinit.target.wants/couchmix-no-firstrun.service"], ", ".join(nf))
@@ -279,7 +316,7 @@ def check_units(img, board):
               and "Before=sysinit.target kernel-command-line.service" in unit)
     for u in ("ssh.service", "sshd.service", "ssh.socket"):
         check(f"{u} not enabled", not img.wanted(u), ", ".join(img.wanted(u)))
-    if board == "pi5":
+    if family == "rpi":
         check("sshswitch masked", img.link("/etc/systemd/system/sshswitch.service") == "/dev/null",
               img.link("/etc/systemd/system/sshswitch.service") or "not masked")
         check("userconfig (the rename wizard) not enabled", not img.wanted("userconfig.service"))
@@ -303,7 +340,7 @@ def check_units(img, board):
         check(f"{u} not enabled (started through polkit only)", not img.wanted(u.replace("@", "@*")))
 
 
-def check_session(img, repo, board):
+def check_session(img, repo, family):
     units = f"{HOME}/.config/systemd/user"
     for u in USER_UNITS:
         check(f"user unit {u}", img.exists(f"{units}/{u}"))
@@ -340,13 +377,13 @@ def check_session(img, repo, board):
     check("the time zone's never-chosen marker, the user's", os.path.isfile(marker)
           and os.stat(marker).st_uid == UID)
     zone = img.link("/etc/localtime") or ""
-    if board == "pi5":
+    if family == "rpi":
         check("the time zone Raspberry Pi OS's own (none baked in)", zone.endswith("/zoneinfo/Europe/London"), zone)
     else:
         check("the time zone the base OS's own (none baked in)", "/zoneinfo/" in zone, zone)
 
 
-def check_code(img, repo, board):
+def check_code(img, repo, board, family, boards):
     revs = {}
     for d in ("couchmix-console", "couchmix-launcher", "couchmix-system"):
         revs[d] = img.read(f"{HOME}/{d}/REVISION", "").strip()
@@ -355,8 +392,10 @@ def check_code(img, repo, board):
     release = img.read("/etc/couchmix-release", "")
     check("/etc/couchmix-release", f"REVISION={revs['couchmix-console']}\n" in release,
           release.replace("\n", " | ").strip())
-    check("/etc/couchmix-release names the board", board in ("pi5", "rock5c") and f"\nBOARD={board}\n" in release,
+    check("/etc/couchmix-release names the board", board in boards and f"\nBOARD={board}\n" in release,
           board)
+    check("/etc/couchmix-release names the board family", f"\nBOARD_FAMILY={family}\n" in release,
+          family)
     check("/etc/couchmix-release names the runtime", "\nRUNTIME=couchmix-1\n" in release)
     not_users, caches = [], []
     for top in (HOME,):
@@ -380,7 +419,7 @@ def check_code(img, repo, board):
         check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))
     r = img.run("sh", "-c", "command -v bwrap && python3 -c 'import seccomp'")
     check("the jail's bwrap and python3-seccomp", r.returncode == 0, r.stderr.strip()[-200:])
-    if board == "pi5":
+    if family == "rpi":
         for path, src in (("/usr/local/libexec/couchmix-no-firstrun", "image/firstboot/couchmix-no-firstrun"),
                           ("/etc/systemd/system/couchmix-no-firstrun.service",
                            "image/firstboot/couchmix-no-firstrun.service")):
@@ -412,7 +451,7 @@ def check_code(img, repo, board):
           r.stderr.strip()[-300:])
 
 
-def check_system(img, repo, board):
+def check_system(img, repo, board, family):
     for r in UDEV_RULES:
         check(f"udev {r}", img.exists(f"/etc/udev/rules.d/{r}"))
     check("no 60-couchmix-uhid.rules (developer mode's)", not img.exists("/etc/udev/rules.d/60-couchmix-uhid.rules"))
@@ -469,9 +508,10 @@ def check_system(img, repo, board):
     wlan = {k: v for k, v in rfkill.items() if k.endswith(":wlan")}
     check("Wi-Fi not unblocked by a saved state (the country's helper does it)", all(v != "0" for v in wlan.values()),
           ", ".join(f"{k}={v}" for k, v in wlan.items()))
-    if board == "pi5":
-        bt = rfkill.get("platform-107d50c000.serial:bluetooth")
-        check("Bluetooth unblocked at boot on a Pi 5 (Raspberry Pi OS's saved state)", bt == "0", repr(bt))
+    if family == "rpi":
+        bt = {k: rfkill.get(k) for k in RPI_BLUETOOTH.get(board, RPI_BLUETOOTH["pi5"])}
+        check(f"Bluetooth unblocked at boot on a {board} (Raspberry Pi OS's saved state)",
+              all(v == "0" for v in bt.values()), ", ".join(f"{k}={v}" for k, v in bt.items()))
     else:
         bt_blocked = {k: v for k, v in rfkill.items() if k.endswith(":bluetooth") and v != "0"}
         check("Bluetooth not blocked by a saved rfkill state", not bt_blocked,
@@ -494,7 +534,7 @@ def check_system(img, repo, board):
     check("no wpa_supplicant networks", not wpa, ", ".join(wpa))
     state = img.read("/var/lib/NetworkManager/NetworkManager.state", "")
     check("Wi-Fi radio on (world regulatory domain)", "WirelessEnabled=true" in state, state.strip().replace("\n", " | "))
-    if board == "pi5":
+    if family == "rpi":
         cmdline = open(os.path.join(img.boot, "cmdline.txt")).read().split()
         for want in ("cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet", "resize", "console=tty1"):
             check(f"cmdline.txt {want}", want in cmdline)
@@ -529,7 +569,7 @@ def check_system(img, repo, board):
                 check(f"extlinux.conf {want}", want in ext)
             check("extlinux.conf: no Wi-Fi country", "cfg80211.ieee80211_regdom=" not in ext)
         else:
-            check("ROCK 5C boot configuration (armbianEnv.txt or extlinux.conf)", False, f"none in {img.boot}")
+            check("RK3588 boot configuration (armbianEnv.txt or extlinux.conf)", False, f"none in {img.boot}")
     seeds = [s for s in SEEDS if os.path.lexists(os.path.join(img.boot, s))]
     check("no Imager or cloud-init seed files on the boot partition", not seeds, ", ".join(seeds))
     # Per-device state, which the first boot makes.
@@ -549,7 +589,7 @@ def check_system(img, repo, board):
     for f in ("/root/.cache", "/var/lib/couchmix-image", "/usr/sbin/policy-rc.d"):
         check(f"no {f}", not img.exists(f))
     resolv = img.read("/etc/resolv.conf", "")
-    if board == "pi5":
+    if family == "rpi":
         check("resolv.conf as the base image had it", resolv == "nameserver 8.8.8.8\n", repr(resolv))
     else:
         check("resolv.conf not Docker's build resolver", "127.0.0.11" not in resolv, repr(resolv))
@@ -560,11 +600,11 @@ def check_system(img, repo, board):
     check("/tmp and /var/tmp empty", not tmp, ", ".join(tmp))
 
 
-def check_packages(img, repo, records, devpi_packages, board):
+def check_packages(img, repo, records, devpi_packages, board, family, boards):
     steps = open(os.path.join(repo, "console/pi/steps/packages.sh")).read()
     console = shell_array(steps, "PKGS_CONSOLE")
-    if board == "rock5c":
-        console += shell_array(steps, "PKGS_ROCK5C")
+    if family == "armbian-rk3588":
+        console += shell_array(steps, "PKGS_ARMBIAN_RK3588")
     build = shell_array(steps, "PKGS_BUILD")
     bench = shell_array(steps, "PKGS_BENCH")
     with open(os.path.join(repo, "launcher/packages.txt")) as f:
@@ -577,7 +617,7 @@ def check_packages(img, repo, records, devpi_packages, board):
     if has_build_record:
         build_only = open(os.path.join(records, "build-only-packages.txt")).read().split()
     kept = sorted(p for p in set(build_only) if p in have)
-    has_dkms = board == "rock5c" and "dkms" in have
+    has_dkms = family == "armbian-rk3588" and "dkms" in have
     check("the build's packages gone, but libraries the image uses",
           (bool(build_only) or (has_build_record and has_dkms))
           and all(not p.endswith("-dev") and p not in build for p in kept),
@@ -590,7 +630,7 @@ def check_packages(img, repo, records, devpi_packages, board):
     check("openssh-server installed (developer mode starts it)", "openssh-server" in have)
     for p in ("sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"):
         check(f"{p} installed", p in have)
-    if board == "pi5":
+    if family == "rpi":
         removed = list(REMOVED_FROM_BASE)
         if records and os.path.exists(os.path.join(records, "removed-from-base.txt")):
             removed = sorted(set(removed) | set(open(os.path.join(records, "removed-from-base.txt")).read().split()))
@@ -607,12 +647,13 @@ def check_packages(img, repo, records, devpi_packages, board):
         mali_fw = (img.exists("/lib/firmware/arm/mali/arch10.8/mali_csffw.bin")
                    or img.exists("/usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin"))
         check("Mali-G610 CSF firmware (mali_csffw.bin) installed for panthor", mali_fw)
-        aic_wifi = bool(glob.glob(img.p("/lib/modules/*/updates/dkms/aic8800_fdrv_usb.ko"))
-                        or glob.glob(img.p("/usr/lib/modules/*/updates/dkms/aic8800_fdrv_usb.ko")))
-        aic_bt = bool(glob.glob(img.p("/lib/modules/*/updates/dkms/aic_btusb_usb.ko"))
-                      or glob.glob(img.p("/usr/lib/modules/*/updates/dkms/aic_btusb_usb.ko")))
-        check("AIC8800D80 Wi-Fi and Bluetooth kernel modules installed", aic_wifi and aic_bt,
-              f"wifi={aic_wifi} bt={aic_bt}")
+        if boards.get(board, {}).get("HAS_AIC8800") == "1":
+            aic_wifi = bool(glob.glob(img.p("/lib/modules/*/updates/dkms/aic8800_fdrv_usb.ko"))
+                            or glob.glob(img.p("/usr/lib/modules/*/updates/dkms/aic8800_fdrv_usb.ko")))
+            aic_bt = bool(glob.glob(img.p("/lib/modules/*/updates/dkms/aic_btusb_usb.ko"))
+                          or glob.glob(img.p("/usr/lib/modules/*/updates/dkms/aic_btusb_usb.ko")))
+            check("AIC8800D80 Wi-Fi and Bluetooth kernel modules installed", aic_wifi and aic_bt,
+                  f"wifi={aic_wifi} bt={aic_bt}")
         libmali = [p for p in have if p.startswith("libmali")]
         check("no proprietary Rockchip libmali blob (upstream Mesa panfrost/panvk used)", not libmali,
               ", ".join(libmali))
@@ -660,14 +701,14 @@ def check_git_files(img, git_files):
           f"not git's: {' '.join(extra[:8])}; missing: {' '.join(missing[:8])}")
 
 
-def check_devpi_files(img, devpi_files, board):
+def check_devpi_files(img, devpi_files, family):
     if not devpi_files:
         return
     pi = set(open(devpi_files).read().split())
     print("\n-- Couchmix's files: dev Pi | image | expected")
     bad, behind = [], []
     for path, where in COUCHMIX_FILES:
-        if board != "pi5" and "couchmix-no-firstrun" in path:
+        if family != "rpi" and "couchmix-no-firstrun" in path:
             continue
         on_pi, in_img = path in pi, img.exists(path)
         want_pi, want_img = where in ("both", "devpi"), where in ("both", "image")
@@ -703,15 +744,17 @@ def main():
     if not (a.root and a.boot and a.repo):
         ap.error("--root, --boot and --repo")
     img = Image(a.root, a.boot)
+    boards = load_boards(a.repo)
     board = image_board(img)
-    print(f"-- board: {board}")
+    family = image_family(img, board, boards)
+    print(f"-- board: {board} ({family})")
     print("-- user"); check_user(img)
-    print("-- units"); check_units(img, board)
-    print("-- session"); check_session(img, a.repo, board)
-    print("-- code"); check_code(img, a.repo, board); check_git_files(img, a.git_files)
-    print("-- system"); check_system(img, a.repo, board)
-    print("-- packages"); check_packages(img, a.repo, a.records, a.devpi_packages, board)
-    check_devpi_files(img, a.devpi_files, board)
+    print("-- units"); check_units(img, family)
+    print("-- session"); check_session(img, a.repo, family)
+    print("-- code"); check_code(img, a.repo, board, family, boards); check_git_files(img, a.git_files)
+    print("-- system"); check_system(img, a.repo, board, family)
+    print("-- packages"); check_packages(img, a.repo, a.records, a.devpi_packages, board, family, boards)
+    check_devpi_files(img, a.devpi_files, family)
     fails, warns = results.count("FAIL"), results.count("WARN")
     print(f"\n{len(results)} checks: {results.count('PASS')} passed, {fails} failed, {warns} warnings")
     return 1 if fails else 0

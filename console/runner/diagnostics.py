@@ -99,7 +99,7 @@ def file_sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-CONSOLE_COMPATIBLE = ("raspberrypi,", "radxa,rock-5c", "rockchip,rk3588", "rockchip,rk3582")
+CONSOLE_COMPATIBLE = ("raspberrypi,", "radxa,rock-5", "xunlong,orangepi-5", "rockchip,rk3588", "rockchip,rk3582")
 
 
 def _is_console_hardware(release="/etc/couchmix-release", dt_compatible="/proc/device-tree/compatible"):

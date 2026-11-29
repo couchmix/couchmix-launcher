@@ -1,7 +1,7 @@
 # Couchmix Launcher console services and console tooling
 
 This directory holds Couchmix Launcher's supervisor, sandboxed runner, library, input and
-Bluetooth services, device setup (`pi/`, supporting both Raspberry Pi 5 and Radxa ROCK 5C), and test infrastructure. The cart format is in [Making games for Couchmix](../docs/DEVELOPING.md).
+Bluetooth services, device setup (`pi/`, for Raspberry Pi 5 and Radxa ROCK 5C, and their sibling boards), and test infrastructure. The cart format is in [Making games for Couchmix](../docs/DEVELOPING.md).
 
 The library validates, installs and tracks carts: each a game's own
 aarch64 program, from any engine (`couchmix-1`). The supervisor runs them
@@ -73,14 +73,22 @@ after the Imager's first boot, the autologin no longer waits for idle jobs
 or for NetworkManager, and `quiet` on the kernel command line. The
 launcher's first frame comes about 8 s after the kernel starts.
 
-## On a Radxa ROCK 5C
+## On a Radxa ROCK 5C or another RK3588 board
 
 Couchmix supports the standard **Radxa ROCK 5C** (`RK3588S2`, Mali-G610 MC4 GPU,
 2 GB – 32 GB RAM). The cost-down **ROCK 5C Lite** (`RK3582`) fuses off the Mali
 GPU and has no hardware 3D acceleration; `pi/steps/devices.sh` and runner
 diagnostics require `/dev/dri/renderD*` and reject GPU-less boards.
 
-Hardware setup before booting:
+The other Radxa ROCK 5 boards (5A, 5B, 5B+) and the Orange Pi 5 family (5,
+5B, 5 Plus, 5 Pro, 5 Max, 5 Ultra) are the same `RK3588`/`RK3588S` with the
+same GPU on the same Armbian base, and setup takes the same steps for them
+(the `armbian-rk3588` family). None of them has been set up or booted yet;
+[the image's README](../image/README.md#other-boards) lists what's known to
+differ. A Raspberry Pi 4 is set up as [a Pi 5 is](#on-a-pi-5), and is
+untested too.
+
+Hardware setup before booting a ROCK 5C:
 - **External IPEX antenna (mandatory)**: ROCK 5C has no PCB trace antenna for
   its soldered AIC8800D80 Wi-Fi 6 / Bluetooth chip. Attach a 2.4/5 GHz IPEX
   antenna, or Wi-Fi scans and Bluetooth pairing (`-85 dBm` floor) will fail.
@@ -89,9 +97,10 @@ Hardware setup before booting:
 - **Cooling**: Attach a heatsink (and PWM fan on the 2-pin header for sustained
   3D play).
 
-To provision a development ROCK 5C:
+To provision a development ROCK 5C (or another of these boards):
 1. Flash **Armbian Debian 13 (Trixie) Minimal** (`vendor` 6.1 LTS kernel) for
-   `rock-5c` (or build a ready-to-boot image with `image/build.sh --board rock5c`).
+   the board (or build a ready-to-boot image with
+   `image/build.sh --board rock5c`, or the board's own profile).
    Create your console user (`couchmix`) with SSH key access and passwordless sudo:
 
    ```sh
@@ -104,14 +113,15 @@ To provision a development ROCK 5C:
    pi/deploy.sh couchmix@<host>
    ```
 
-   `pi/setup.sh` detects `rock5c` via `/etc/couchmix-release` or
-   `/proc/device-tree/compatible`, enables `overlays=panthor-gpu` in
-   `/boot/armbianEnv.txt`, ensures Mali-G610 CSF firmware (`mali_csffw.bin`
-   from `armbian-firmware` or `firmware-misc-nonfree`)
-   and upstream Debian Trixie Mesa (`panfrost` + `panvk`, without proprietary
-   `libmali`), disables USB autosuspend for the AIC8800D80 wireless module, and
-   sets up `labwc` and the Qt launcher. Reboot when `setup.sh` asks so the
-   `panthor-gpu` overlay and kernel args take effect.
+   `pi/setup.sh` finds the board, and with it the `armbian-rk3588` family,
+   from `/etc/couchmix-release` or `/proc/device-tree/compatible`, enables
+   `overlays=panthor-gpu` in `/boot/armbianEnv.txt`, ensures Mali-G610 CSF
+   firmware (`mali_csffw.bin` from `armbian-firmware` or
+   `firmware-misc-nonfree`) and upstream Debian Trixie Mesa (`panfrost` +
+   `panvk`, without proprietary `libmali`), disables USB autosuspend for the
+   ROCK 5C's AIC8800D80 wireless module, and sets up `labwc` and the Qt launcher. Reboot
+   when `setup.sh` asks so the `panthor-gpu` overlay and kernel args take
+   effect.
 3. The supervisor automatically scales each game scope's `MemoryMax` from
    `/proc/meminfo` (`~1.2 GiB` on 2 GB boards, `~3 GiB` on 4 GB boards,
    capped at `3.5 GiB` on 8 GB – 32 GB boards). The cap includes the game's

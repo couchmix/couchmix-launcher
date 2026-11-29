@@ -14,15 +14,15 @@ launcher even when a game stops responding.
 | [launcher/](launcher/README.md) | The Qt Quick UI and its Python backend. |
 | [system/](system/README.md) | Display, sound, networking, power, and other device services. |
 | [console/](console/README.md) | The supervisor, sandboxed runner, library, input and Bluetooth services, console setup (`pi/`), and test infrastructure. |
-| [image/](image/README.md) | The Raspberry Pi 5 and Radxa ROCK 5C SD card image builds (`--board pi5\|rock5c`) and checks. |
+| [image/](image/README.md) | The Raspberry Pi (4/5), Radxa ROCK 5, and Orange Pi 5 SD card image builds (`--board <board>`) and checks. |
 | [dev/](dev/README.md) | The Mac development client, console simulator, and cartridge packer. |
 | [docs/](docs/) | [Making games for Couchmix](docs/DEVELOPING.md). |
 
 ## Getting started
 
 - [Run the development console on a Mac](dev/README.md).
-- [Build and flash the console SD card image](image/README.md) (`pi5` or `rock5c`).
-- [Set up a development Pi 5](console/README.md#on-a-pi-5) or [Radxa ROCK 5C](console/README.md#on-a-radxa-rock-5c).
+- [Build and flash the console SD card image](image/README.md) (`pi5` or `rock5c`; other Raspberry Pi, Radxa ROCK 5 and Orange Pi 5 boards have profiles that haven't been booted yet).
+- [Set up a development Pi 5](console/README.md#on-a-pi-5) or [Radxa ROCK 5C](console/README.md#on-a-radxa-rock-5c-or-another-rk3588-board).
 - [Make a game for it](docs/DEVELOPING.md): the cart format, what a game can
   count on, and the developer loop.
 - [Claim the shared Pi](CLAUDE.md#claim-the-pi-before-you-use-it) before deploying

@@ -45,7 +45,7 @@ check_hardware_gpu() {
     fi
   done
   if [ "$any_gpu" = 1 ] && [ "$any_enabled" = 0 ]; then
-    if [ "$need_reboot" = 1 ] && [ "$(board)" = rock5c ]; then
+    if [ "$need_reboot" = 1 ] && [ "$(board_family)" = armbian-rk3588 ]; then
       echo "WARNING: GPU node $bad_node is '$bad_status' before reboot; reboot required for overlays=panthor-gpu"
       return 0
     fi

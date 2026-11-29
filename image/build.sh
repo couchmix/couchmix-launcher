@@ -1,14 +1,16 @@
 #!/bin/bash
 # Build the Couchmix Launcher SD card image from this checkout (milestone 020), in
-# Docker: Raspberry Pi OS Lite (pi5) or Armbian Debian trixie (rock5c) at the
-# pin in image/boards/<board>.conf, made into a household console by
+# Docker: Raspberry Pi OS Lite (the rpi boards) or Armbian Debian trixie (the
+# armbian-rk3588 ones) at the pin in image/boards/<board>.conf, made into a
+# household console by
 # image/customize.sh in an arm64 chroot. Needs Docker on an Apple silicon Mac
 # (an x86 host would emulate arm64: slow); nothing is installed on the Mac, and
 # no disk of the Mac's is written.
 #
-#   image/build.sh [--board pi5|rock5c] [--out DIR] [--cache DIR]
+#   image/build.sh [--board BOARD] [--out DIR] [--cache DIR]
 #                  [--base-url URL --base-sha256 SHA256]
 #
+# BOARD is one of image/boards/*.conf (pi5 by default).
 # --out (image/out by default) gets couchmix-launcher-<board>-<date>-<rev>.img.xz,
 # its .sha256, the build's log, an .info with the time and sizes, and the
 # records (the package list, what was installed for the build only, the
@@ -20,9 +22,14 @@
 # check it first with image/check-rootfs.sh.
 set -euo pipefail
 
-usage="usage: image/build.sh [--board pi5|rock5c] [--out DIR] [--cache DIR] [--base-url URL --base-sha256 SHA256]"
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
+boards=()
+for f in "$REPO"/image/boards/*.conf; do
+  boards+=("$(basename "$f" .conf)")
+done
+board_list=$(IFS='|'; echo "${boards[*]}")
+usage="usage: image/build.sh [--board $board_list] [--out DIR] [--cache DIR] [--base-url URL --base-sha256 SHA256]"
 BOARD=pi5
 OUT=image/out
 CACHE=image/cache
@@ -38,10 +45,14 @@ while [ $# -gt 0 ]; do
     *) echo "$usage" >&2; exit 2 ;;
   esac
 done
-case $BOARD in
-  pi5|rock5c) ;;
-  *) echo "unknown board '$BOARD' (expected pi5 or rock5c)" >&2; exit 2 ;;
-esac
+known=0
+for b in "${boards[@]}"; do
+  [ "$b" != "$BOARD" ] || known=1
+done
+if [ "$known" = 0 ]; then
+  echo "unknown board '$BOARD' (expected one of: ${boards[*]})" >&2
+  exit 2
+fi
 if [ -n "$OVERRIDE_URL" ] || [ -n "$OVERRIDE_SHA256" ]; then
   if [ -z "$OVERRIDE_URL" ] || [ -z "$OVERRIDE_SHA256" ]; then
     echo "--base-url and --base-sha256 must be given together" >&2

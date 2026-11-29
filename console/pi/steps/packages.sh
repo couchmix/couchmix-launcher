@@ -32,11 +32,12 @@ PKGS_CONSOLE=(
 PKGS_BUILD=(make gcc libc6-dev)
 # The bench's: not in the image, where developer mode adds them.
 PKGS_BENCH=(evtest iperf3 python3-venv)
-# Board-specific packages for Radxa ROCK 5C (GPT partitioning tools for
-# first-boot rootfs expansion, and base system services omitted from
-# Armbian's minimal image; Mali-G610 CSF firmware comes from armbian-firmware
-# on Armbian or firmware-misc-nonfree on plain Debian trixie).
-PKGS_ROCK5C=(
+# Board-family packages for Armbian RK3588/RK3588S boards (Radxa ROCK 5 series
+# and Orange Pi 5 series): GPT partitioning tools for first-boot rootfs
+# expansion, and base system services omitted from Armbian's minimal image;
+# Mali-G610 CSF firmware comes from armbian-firmware on Armbian or
+# firmware-misc-nonfree on plain Debian trixie.
+PKGS_ARMBIAN_RK3588=(
   gdisk cloud-guest-utils
   network-manager avahi-daemon libnss-mdns iw sudo polkitd
 )
@@ -72,8 +73,8 @@ step_packages() {
     wait_for_devmode_extras
   fi
   local board_pkgs=()
-  if [ "$(board)" = rock5c ]; then
-    board_pkgs=("${PKGS_ROCK5C[@]}")
+  if [ "$(board_family)" = armbian-rk3588 ]; then
+    board_pkgs=("${PKGS_ARMBIAN_RK3588[@]}")
     if [ ! -f /lib/firmware/arm/mali/arch10.8/mali_csffw.bin ] \
         && [ ! -f /usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin ]; then
       board_pkgs=(firmware-misc-nonfree "${board_pkgs[@]}")

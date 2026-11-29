@@ -35,7 +35,7 @@ case $IMAGE in
 esac
 DIR=$(cd "$(dirname "$IMAGE")" && pwd)
 NAME=$(basename "$IMAGE" .img.xz)
-if [ "$DEVPI_EXPLICIT" = 0 ] && [[ $NAME == couchmix-launcher-rock5c-* ]]; then
+if [ "$DEVPI_EXPLICIT" = 0 ] && [[ $NAME != couchmix-launcher-pi5-* && $NAME != couchmix-launcher-pi4-* ]]; then
   DEVPI=
 fi
 cd "$(dirname "$0")/.."

@@ -205,10 +205,12 @@ step_console_mode() {
   # adds this mode even to a TV that doesn't list it; couchmix-system reads
   # the EDID and leaves such a made-up mode out (system/couchmix_system/edid.py).
   boot_ensure_karg video=HDMI-A-1:1920x1080@60 video=HDMI-A-1:
-  if [ "$(board)" = rock5c ] || [ -f "${ARMBIAN_ENV:-/boot/armbianEnv.txt}" ]; then
+  if [ "$(board_family)" = armbian-rk3588 ] || [ -f "${ARMBIAN_ENV:-/boot/armbianEnv.txt}" ]; then
     armbian_ensure_overlay panthor-gpu
-    # Keep ROCK 5C off the TV's shared HDMI-CEC bus (Pin 13) so it doesn't
-    # break HDMI ARC soundbars or CEC standby from other HDMI devices.
+    # Keep the board off the TV's shared HDMI-CEC bus (Pin 13) so it doesn't
+    # break HDMI ARC soundbars or CEC standby from other HDMI devices (found
+    # on the ROCK 5C; the overlay's hdmi0 and its CEC pin are the RK3588's,
+    # so it goes on every board of the family).
     armbian_ensure_user_overlay couchmix-no-hdmi-cec "$CONSOLE/pi/boot/couchmix-no-hdmi-cec.dtbo"
   fi
 }

@@ -76,9 +76,16 @@ links() { "$@" find /etc/systemd -type l -printf '%p -> %l\n' | sort; }
 before=$(links docker run --rm --platform linux/arm64 "$TAG")
 BOARD=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD=//p" /etc/couchmix-release' | head -n 1)
 BOARD=${BOARD:-pi5}
+BOARD_FAMILY=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD_FAMILY=//p" /etc/couchmix-release' | head -n 1)
+if [ -z "$BOARD_FAMILY" ]; then
+  case $BOARD in
+    pi4|pi5) BOARD_FAMILY=rpi ;;
+    *) BOARD_FAMILY=armbian-rk3588 ;;
+  esac
+fi
 BOOT_DIR=/boot/firmware
-[ "$BOARD" = rock5c ] && BOOT_DIR=/boot
-echo "== first boot ($BOARD)"
+[ "$BOARD_FAMILY" = armbian-rk3588 ] && BOOT_DIR=/boot
+echo "== first boot ($BOARD, $BOARD_FAMILY)"
 # The container is privileged and shares the Docker VM's kernel: what
 # would change the VM rather than the container (swap on a loop device,
 # sysctls, kernel modules, AppArmor profiles, the clock, its consoles) is
@@ -121,7 +128,7 @@ check "the user manager is up (linger)" 'systemctl is-active user@1000.service'
 check "couchmix-firstboot disabled itself" 'test "$(systemctl is-enabled couchmix-firstboot.service)" = disabled'
 check "SSH off and disabled" '! systemctl is-active -q ssh.service && ! systemctl is-active -q ssh.socket &&
    test "$(systemctl is-enabled ssh.service ssh.socket | sort -u)" = disabled'
-if [ "$BOARD" = pi5 ]; then
+if [ "$BOARD_FAMILY" = rpi ]; then
   check "userconfig and systemd-networkd stay disabled" \
     'test "$(systemctl is-enabled userconfig.service systemd-networkd.service | sort -u)" = disabled'
 else
@@ -131,13 +138,13 @@ else
 fi
 check "nothing listens on port 22" '! ss -Hltn "sport = :22" | grep -q .'
 check "SSH host keys made on the first boot" 'ls /etc/ssh/ssh_host_*_key.pub'
-if [ "$BOARD" = pi5 ]; then
+if [ "$BOARD_FAMILY" = rpi ]; then
   check "the rename wizard didn't run" 'test "$(systemctl show -P ExecMainStartTimestampMonotonic userconfig.service)" = 0'
 fi
 check "the first-time setup's marker is still there" 'test -f /home/couchmix/couchmix/first-setup'
 check "the time zone's never-chosen marker, the user's" \
   'test "$(stat -c %U /home/couchmix/couchmix/time-zone-auto)" = couchmix'
-if [ "$BOARD" = pi5 ]; then
+if [ "$BOARD_FAMILY" = rpi ]; then
   check "the time zone Raspberry Pi OS's until it's looked up" 'readlink /etc/localtime | grep "/Europe/London$"'
 else
   check "the time zone the base OS's until it's looked up" 'readlink /etc/localtime | grep "/zoneinfo/"'
@@ -239,7 +246,7 @@ docker run --rm --privileged --platform linux/arm64 -v "$REPO":/repo:ro -v "$DIR
 python3 image/check/devmode_boot.py --container "$C" --network "$NET" --image "$TAG" --keys "$KEYS" --repo "$REPO" \
   --boot-dir "$BOOT_DIR" || fails=$((fails + 1))
 
-if [ "$BOARD" = pi5 ]; then
+if [ "$BOARD_FAMILY" = rpi ]; then
 echo "== Raspberry Pi Imager's OS customisation (Imager 1's firstrun.sh)"
 # A boot as Imager 1 leaves the card: its words on cmdline.txt, its
 # firstrun.sh beside it (renaming the user, SSH on, as Imager's does, and

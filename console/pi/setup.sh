@@ -1,5 +1,6 @@
 #!/bin/bash
-# Set up a Raspberry Pi 5 as a Couchmix console. Run on the Pi as the
+# Set up a board (a Raspberry Pi, or an RK3588 one running Armbian) as a
+# Couchmix console. Run on it as the
 # console user (it uses sudo), from ~/couchmix-console after deploy.sh copied it.
 # Safe to re-run. Prints whether a reboot is needed at the end.
 #

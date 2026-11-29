@@ -1,6 +1,7 @@
 #!/bin/bash
-# Makes the base OS (Raspberry Pi OS Lite on pi5, Armbian Debian trixie on
-# rock5c) into a Couchmix Launcher console for a household: runs in the
+# Makes the base OS (Raspberry Pi OS Lite in the rpi family, Armbian Debian
+# trixie in armbian-rk3588) into a Couchmix Launcher console for a
+# household: runs in the
 # image's arm64 chroot, as root (image/inside.sh), with the checkout at
 # $CM_REPO. The console's own steps are setup.sh's (console/pi/steps, in
 # image mode); what's here is only the image's: its user, Couchmix's code,
@@ -8,23 +9,23 @@
 # the time zone's never-chosen marker, base bloat out, and leaving
 # nothing behind (caches, seed files, per-device state).
 set -euo pipefail
-: "${CM_REPO:?}" "${CM_REVISION:?}" "${CM_IMAGE_NAME:?}"
+: "${CM_REPO:?}" "${CM_REVISION:?}" "${CM_IMAGE_NAME:?}" "${BOARD:?}" "${BOARD_FAMILY:?}"
 if ! ischroot; then
   echo "customize.sh runs in the image's chroot (image/build.sh), never on a console" >&2
   exit 1
 fi
 export DEBIAN_FRONTEND=noninteractive
-BOARD=${BOARD:-pi5}
 BOOT_MNT=${BOOT_MNT:-/boot/firmware}
 export CM_BOARD=$BOARD
+export CM_BOARD_FAMILY=$BOARD_FAMILY
 CM_USER=couchmix
 RECORD=/var/lib/couchmix-image   # image/inside.sh moves it to the output
 
 say() { printf '\n== %s\n' "$*"; }
 
-say "the console's user: $CM_USER ($BOARD)"
+say "the console's user: $CM_USER ($BOARD, $BOARD_FAMILY)"
 systemctl set-default multi-user.target
-if [ "$BOARD" = pi5 ]; then
+if [ "$BOARD_FAMILY" = rpi ]; then
   # Raspberry Pi OS ships a placeholder user (pi, uid 1000, no login) for its
   # first-boot wizard to rename. userconf renames it, as a userconf.txt on the
   # boot partition would, and turns the wizard off (cancel-rename). It has no
@@ -37,7 +38,7 @@ else
   # is present (armbian-firstrun / armbian-firstlogin), autologging in root via
   # getty@.service.d and serial-getty@.service.d override.conf and shipping a
   # default root password; armbian-ramlog puts /var/log in RAM, taking memory
-  # away from games on 2 GB ROCK 5C boards. Clear the overrides, lock root (as
+  # away from games on 2 GB boards. Clear the overrides, lock root (as
   # Raspberry Pi OS does), and turn both services off.
   rm -f /root/.not_logged_in_yet \
     /etc/systemd/system/getty@.service.d/override.conf \
@@ -97,7 +98,7 @@ say "up to date"
 if [ -f /boot/armbianEnv.txt ]; then
   cp -a /boot/armbianEnv.txt /tmp/armbianEnv.txt.before-upgrade
 fi
-if [ "$BOARD" = rock5c ]; then
+if [ "$BOARD_FAMILY" = armbian-rk3588 ]; then
   # Keep the SHA-256-pinned Armbian vendor kernel, DTB overlays, U-Boot,
   # prebuilt DKMS Wi-Fi/BT modules and Armbian's rolling configng package
   # frozen across Debian userland upgrades (upgrading linux-image +
@@ -105,13 +106,18 @@ if [ "$BOARD" = rock5c ]; then
   # before linux-headers finishes rebuilding scripts, and configng's trunk
   # armbian-config .deb rolls out from under CDN-cached Packages indexes).
   hold_pkgs=()
-  for p in linux-image-vendor-rk35xx linux-dtb-vendor-rk35xx linux-headers-vendor-rk35xx \
-      linux-u-boot-rock-5c-vendor armbian-bsp-cli-rock-5c-vendor armbian-firmware \
-      armbian-config aic8800-firmware aic8800-usb-dkms v4l2loopback-dkms; do
-    if dpkg-query -W -f '${db:Status-Abbrev}' "$p" 2> /dev/null | grep -q '^ii'; then
-      hold_pkgs+=("$p")
-    fi
-  done
+  while IFS= read -r p; do
+    [ -n "$p" ] && hold_pkgs+=("$p")
+  done < <(dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\n' 2> /dev/null | awk -F'\t' '
+    $1 ~ /^ii/ {
+      p = $2
+      if (p == "linux-image-vendor-rk35xx" || p == "linux-dtb-vendor-rk35xx" ||
+          p == "linux-headers-vendor-rk35xx" || p == "armbian-firmware" ||
+          p == "armbian-config" || p == "aic8800-firmware" ||
+          p ~ /^linux-u-boot-.*-vendor$/ || p ~ /^armbian-bsp-cli-.*-vendor$/ ||
+          p ~ /-dkms$/) print p
+    }
+  ')
   if [ ${#hold_pkgs[@]} -gt 0 ]; then
     apt-mark hold "${hold_pkgs[@]}"
   fi
@@ -125,7 +131,7 @@ if [ -f /tmp/armbianEnv.txt.before-upgrade ]; then
 fi
 
 mkdir -p "$RECORD"
-if [ "$BOARD" = pi5 ]; then
+if [ "$BOARD_FAMILY" = rpi ]; then
   say "rpi-connect-lite out, with what only it brought"
   # Raspberry Pi Connect's remote shell comes with Raspberry Pi OS Lite, not
   # signed in and not enabled. A household's console has no use for a way in
@@ -181,7 +187,7 @@ step_lsto
 step_watchdog
 step_launcher
 
-if [ "$BOARD" = rock5c ]; then
+if [ "$BOARD_FAMILY" = armbian-rk3588 ]; then
   say "NetworkManager, Bluetooth and mDNS services (replacing Armbian minimal's networkd)"
   rm -f /etc/netplan/*.yaml
   systemctl disable systemd-networkd.service systemd-networkd.socket \
@@ -197,6 +203,7 @@ cat > /etc/couchmix-release <<EOF
 # The Couchmix Launcher image this console was made from (image/build.sh).
 IMAGE=$CM_IMAGE_NAME
 BOARD=$BOARD
+BOARD_FAMILY=$BOARD_FAMILY
 REVISION=$CM_REVISION
 RUNTIME=couchmix-1
 BASE=${BASE_URL:-}
@@ -224,7 +231,7 @@ sed "s/@USER@/$CM_USER/" "$CM_REPO/image/firstboot/couchmix-firstboot.service" \
   > /etc/systemd/system/couchmix-firstboot.service
 systemctl enable couchmix-firstboot.service
 
-if [ "$BOARD" = pi5 ]; then
+if [ "$BOARD_FAMILY" = rpi ]; then
   say "Raspberry Pi Imager's OS customisation ignored"
   # The card is flashed with no OS customisation (image/README.md). Imager 2
   # writes none for a custom image, but Imager 1 can (its remembered settings
@@ -243,7 +250,7 @@ say "SSH off"
 # Off in the console image until developer mode turns it on. On Raspberry Pi
 # OS, sshswitch would turn it on for a file named ssh on the boot partition.
 systemctl disable ssh.service ssh.socket 2> /dev/null || true
-if [ "$BOARD" = pi5 ]; then
+if [ "$BOARD_FAMILY" = rpi ]; then
   systemctl mask sshswitch.service
 fi
 

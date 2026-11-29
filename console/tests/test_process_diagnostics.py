@@ -270,14 +270,19 @@ class ProcBoundsTests(unittest.TestCase):
             self.assertIn("renderD*", lite["gpu_render_error"])
             self.assertIn("ROCK 5C Lite", lite["gpu_render_error"])
 
-            # Console device-tree compatible with /dev/dri completely absent.
-            dt = root / "compatible"
-            dt.write_bytes(b"radxa,rock-5c\0rockchip,rk3588s\0")
-            missing_dri = diagnostics.gpu_render_status(
-                str(root / "missing-dri"), environ={}, release=no_release, dt_compatible=str(dt)
-            )
-            self.assertIs(missing_dri["gpu_render_ok"], False)
-            self.assertIn("renderD*", missing_dri["gpu_render_error"])
+            # Console device-tree compatible with /dev/dri completely absent (ROCK 5 and Orange Pi 5 families).
+            for compat in (
+                b"radxa,rock-5c\0rockchip,rk3588s\0",
+                b"xunlong,orangepi-5-plus\0rockchip,rk3588\0",
+                b"raspberrypi,4-model-b\0brcm,bcm2711\0",
+            ):
+                dt = root / "compatible"
+                dt.write_bytes(compat)
+                missing_dri = diagnostics.gpu_render_status(
+                    str(root / "missing-dri"), environ={}, release=no_release, dt_compatible=str(dt)
+                )
+                self.assertIs(missing_dri["gpu_render_ok"], False, compat)
+                self.assertIn("renderD*", missing_dri["gpu_render_error"])
 
             # Software/headless sim suppresses hardware renderD* errors even when card0 is bound in.
             sim = diagnostics.gpu_render_status(

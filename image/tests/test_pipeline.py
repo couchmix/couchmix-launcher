@@ -246,6 +246,7 @@ class Build(unittest.TestCase):
         build_sh = os.path.join(REPO, "image", "build.sh")
         for args, msg in (
             (["--board", "rk3588-unknown"], "unknown board"),
+            (["--board", "../pi5"], "unknown board"),
             (["--base-url", "https://example.com/os.img.xz"], "must be given together"),
             (["--base-sha256", "0" * 64], "must be given together"),
             (["--base-url", "https://example.com/os.img.xz", "--base-sha256", "not-a-sha"], "invalid sha256"),
@@ -323,27 +324,51 @@ class ImagerGuard(unittest.TestCase):
 
 
 class Pins(unittest.TestCase):
+    EXPECTED_RPI = ("pi4", "pi5")
+    EXPECTED_RK3588 = (
+        "orangepi5", "orangepi5b", "orangepi5max", "orangepi5plus", "orangepi5pro", "orangepi5ultra",
+        "rock5a", "rock5b", "rock5bplus", "rock5c",
+    )
+
     def test_the_base_images_are_pinned(self):
         build = read("image", "build.sh")
         self.assertIn("BOARD=pi5", build)
         self.assertIn('. "$REPO/image/boards/$BOARD.conf"', build)
 
-        pi5 = read("image", "boards", "pi5.conf")
-        pi_url = re.search(r"^BASE_URL=(\S+)$", pi5, re.M).group(1)
-        pi_sha = re.search(r"^BASE_SHA256=(\S+)$", pi5, re.M).group(1)
-        self.assertTrue(pi_url.startswith("https://downloads.raspberrypi.com/raspios_lite_arm64/images/"), pi_url)
-        self.assertRegex(pi_url, r"/\d{4}-\d{2}-\d{2}-raspios-trixie-arm64-lite\.img\.xz$")
-        self.assertRegex(pi_sha, r"^[0-9a-f]{64}$")
-        self.assertIn("BOOT_MNT=/boot/firmware\n", pi5)
+        sys.path.insert(0, os.path.join(REPO, "image", "check"))
+        import check_rootfs
+        boards = check_rootfs.load_boards(REPO)
+        self.assertEqual(sorted(boards), sorted(self.EXPECTED_RPI + self.EXPECTED_RK3588))
 
-        rock5c = read("image", "boards", "rock5c.conf")
-        rk_url = re.search(r"^BASE_URL=(\S+)$", rock5c, re.M).group(1)
-        rk_sha = re.search(r"^BASE_SHA256=(\S+)$", rock5c, re.M).group(1)
-        self.assertTrue(rk_url.startswith("https://dl.armbian.com/rock-5c/"), rk_url)
-        self.assertRegex(rk_url, r"_Rock-5c_trixie_vendor_[\d.]+_minimal\.img\.xz$")
-        self.assertRegex(rk_sha, r"^[0-9a-f]{64}$")
-        self.assertIn("BOOT_MNT=/boot\n", rock5c)
-        self.assertIn("MIN_FIRST_SECTOR=32768\n", rock5c)
+        for name in self.EXPECTED_RPI:
+            meta = boards[name]
+            self.assertEqual(meta.get("BOARD"), name)
+            self.assertEqual(meta.get("BOARD_FAMILY"), "rpi")
+            self.assertTrue(meta["BASE_URL"].startswith(meta["ALLOWED_URL_PREFIX"]), name)
+            self.assertTrue(meta["BASE_URL"].startswith("https://downloads.raspberrypi.com/raspios_lite_arm64/images/"), name)
+            self.assertRegex(meta["BASE_URL"], r"/\d{4}-\d{2}-\d{2}-raspios-trixie-arm64-lite\.img\.xz$")
+            self.assertRegex(meta["BASE_SHA256"], r"^[0-9a-f]{64}$")
+            self.assertEqual(meta.get("BOOT_MNT"), "/boot/firmware")
+            self.assertEqual(meta.get("MIN_FIRST_SECTOR"), "2048")
+
+        for name in self.EXPECTED_RK3588:
+            meta = boards[name]
+            self.assertEqual(meta.get("BOARD"), name)
+            self.assertEqual(meta.get("BOARD_FAMILY"), "armbian-rk3588")
+            self.assertTrue(meta["BASE_URL"].startswith(meta["ALLOWED_URL_PREFIX"]), name)
+            self.assertTrue(
+                meta["BASE_URL"].startswith("https://dl.armbian.com/")
+                or meta["BASE_URL"].startswith("https://github.com/armbian/community/releases/download/"),
+                meta["BASE_URL"],
+            )
+            self.assertRegex(meta["BASE_URL"], r"_trixie_vendor_[\d.]+_minimal\.img\.xz$")
+            self.assertRegex(meta["BASE_SHA256"], r"^[0-9a-f]{64}$")
+            self.assertEqual(meta.get("BOOT_MNT"), "/boot")
+            self.assertEqual(meta.get("MIN_FIRST_SECTOR"), "32768")
+            if name == "rock5c":
+                self.assertEqual(meta.get("HAS_AIC8800"), "1")
+            else:
+                self.assertNotEqual(meta.get("HAS_AIC8800"), "1")
 
 
 class ImageMode(unittest.TestCase):
@@ -372,26 +397,66 @@ class MultiBoard(unittest.TestCase):
     def test_board_detection(self):
         tmp = tempfile.mkdtemp(prefix="m-board-")
         self.addCleanup(shutil.rmtree, tmp)
-        rk_dt = os.path.join(tmp, "rk-compat")
-        pi_dt = os.path.join(tmp, "pi-compat")
-        with open(rk_dt, "wb") as f:
-            f.write(b"radxa,rock-5c\x00rockchip,rk3588s\x00")
-        with open(pi_dt, "wb") as f:
-            f.write(b"raspberrypi,5-model-b\x00brcm,bcm2712\x00")
+
+        def write_dt(name, compatible, model=None):
+            d = os.path.join(tmp, name)
+            os.mkdir(d)
+            with open(os.path.join(d, "compatible"), "wb") as f:
+                f.write(b"".join(c.encode() + b"\x00" for c in compatible))
+            if model:
+                with open(os.path.join(d, "model"), "wb") as f:
+                    f.write(model.encode() + b"\x00")
+            return os.path.join(d, "compatible")
 
         def detect(extra_env):
             r = subprocess.run(
-                ["bash", "-c", f'. "{STEPS}/lib.sh"; board'],
+                ["bash", "-c", f'. "{STEPS}/lib.sh"; printf "%s %s\\n" "$(board)" "$(board_family)"'],
                 capture_output=True, text=True,
                 env={**os.environ, "USER": os.environ.get("USER", "x"), **extra_env},
             )
             self.assertEqual(r.returncode, 0, r.stderr)
-            return r.stdout.strip()
+            return tuple(r.stdout.strip().split())
 
-        self.assertEqual(detect({"CM_BOARD": "rock5c", "CM_DT_COMPATIBLE": pi_dt}), "rock5c")
-        self.assertEqual(detect({"CM_DT_COMPATIBLE": rk_dt}), "rock5c")
-        self.assertEqual(detect({"CM_DT_COMPATIBLE": pi_dt}), "pi5")
-        self.assertEqual(detect({"CM_DT_COMPATIBLE": os.path.join(tmp, "missing")}), "pi5")
+        rk = "armbian-rk3588"
+        # The compatibles are the kernels' own: Raspberry Pi OS's, Armbian's
+        # vendor 6.1 kernel's (rk-6.1-rkr5.1, where the Orange Pis are
+        # "rockchip,...-orangepi-5..." and the 5B has the 5's), and mainline's.
+        cases = (
+            ("pi5", ["raspberrypi,5-model-b", "brcm,bcm2712"], None, ("pi5", "rpi")),
+            ("pi500", ["raspberrypi,500", "brcm,bcm2712"], None, ("pi5", "rpi")),
+            ("cm5", ["raspberrypi,5-compute-module", "brcm,bcm2712"], None, ("pi5", "rpi")),
+            ("pi4", ["raspberrypi,4-model-b", "brcm,bcm2711"], None, ("pi4", "rpi")),
+            ("pi400", ["raspberrypi,400", "brcm,bcm2711"], None, ("pi4", "rpi")),
+            ("cm4", ["raspberrypi,4-compute-module", "brcm,bcm2711"], None, ("pi4", "rpi")),
+            ("rock5a", ["radxa,rock-5a", "rockchip,rk3588"], None, ("rock5a", rk)),
+            ("rock5b", ["radxa,rock-5b", "rockchip,rk3588"], None, ("rock5b", rk)),
+            ("rock5bplus", ["radxa,rock-5b-plus", "rockchip,rk3588"], None, ("rock5bplus", rk)),
+            ("rock5c", ["radxa,rock-5c", "rockchip,rk3588"], None, ("rock5c", rk)),
+            ("opi5", ["rockchip,rk3588s-orangepi-5", "rockchip,rk3588"], "Orange Pi 5", ("orangepi5", rk)),
+            ("opi5b", ["rockchip,rk3588s-orangepi-5", "rockchip,rk3588"], "Orange Pi 5B", ("orangepi5b", rk)),
+            ("opi5plus", ["rockchip,rk3588-orangepi-5-plus", "rockchip,rk3588"], "Orange Pi 5 Plus",
+             ("orangepi5plus", rk)),
+            ("opi5pro", ["rockchip,rk3588s-orangepi-5-pro", "rockchip,rk3588"], "Orange Pi 5 Pro",
+             ("orangepi5pro", rk)),
+            ("opi5max", ["rockchip,rk3588-orangepi-5-max", "rockchip,rk3588"], "Orange Pi 5 Max",
+             ("orangepi5max", rk)),
+            ("opi5ultra", ["rockchip,rk3588-orangepi-5-ultra", "rockchip,rk3588"], "Orange Pi 5 Ultra",
+             ("orangepi5ultra", rk)),
+            ("opi5-mainline", ["xunlong,orangepi-5", "rockchip,rk3588s"], "Xunlong Orange Pi 5", ("orangepi5", rk)),
+            ("opi5b-mainline", ["xunlong,orangepi-5b", "rockchip,rk3588s"], None, ("orangepi5b", rk)),
+            ("opi5plus-mainline", ["xunlong,orangepi-5-plus", "rockchip,rk3588"], None, ("orangepi5plus", rk)),
+            ("other-rk3588", ["vendor,custom-board", "rockchip,rk3588"], None, ("rock5c", rk)),
+        )
+        for label, compatible, model, expected in cases:
+            dt = write_dt(label, compatible, model)
+            self.assertEqual(detect({"CM_DT_COMPATIBLE": dt}), expected, label)
+
+        pi_dt = os.path.join(tmp, "pi5", "compatible")
+        self.assertEqual(detect({"CM_BOARD": "rock5c", "CM_DT_COMPATIBLE": pi_dt}), ("rock5c", rk))
+        self.assertEqual(detect({"CM_BOARD": "orangepi5plus", "CM_DT_COMPATIBLE": pi_dt}), ("orangepi5plus", rk))
+        self.assertEqual(detect({"CM_BOARD": "pi4", "CM_DT_COMPATIBLE": pi_dt}), ("pi4", "rpi"))
+        self.assertEqual(detect({"CM_BOARD": "pi4", "CM_BOARD_FAMILY": rk, "CM_DT_COMPATIBLE": pi_dt}), ("pi4", rk))
+        self.assertEqual(detect({"CM_DT_COMPATIBLE": os.path.join(tmp, "missing")}), ("pi5", "rpi"))
 
     def test_check_hardware_gpu_rejects_gpuless_rk3582_and_missing_render_node(self):
         tmp = tempfile.mkdtemp(prefix="m-gpu-")
@@ -428,10 +493,11 @@ class MultiBoard(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("ROCK 5C Lite / RK3582", r.stderr)
 
-        # First setup.sh run on ROCK 5C before rebooting for overlays=panthor-gpu: warns, exits 0.
-        r = run_gpu_check(b"disabled\x00", has_render=False, need_reboot=1)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("WARNING", r.stdout)
+        # First setup.sh run on RK3588 boards before rebooting for overlays=panthor-gpu: warns, exits 0.
+        for rk_board in ("rock5c", "orangepi5", "orangepi5plus", "rock5b"):
+            r = run_gpu_check(b"disabled\x00", has_render=False, need_reboot=1, board=rk_board)
+            self.assertEqual(r.returncode, 0, f"{rk_board}: {r.stderr}")
+            self.assertIn("WARNING", r.stdout, rk_board)
 
         # GPU enabled in DT, no reboot pending, but missing /dev/dri/renderD* (e.g. missing firmware): rejected!
         r = run_gpu_check(b"okay\x00", has_render=False, need_reboot=0)
@@ -483,6 +549,9 @@ class MultiBoard(unittest.TestCase):
     def test_rock5c_customize_and_firstboot_contracts(self):
         custom = read("image", "customize.sh")
         self.assertIn("BOARD=$BOARD\n", custom)
+        self.assertIn("BOARD_FAMILY=$BOARD_FAMILY\n", custom)
+        self.assertIn("linux-u-boot-.*-vendor", custom)
+        self.assertIn("armbian-bsp-cli-.*-vendor", custom)
         self.assertIn("systemctl mask armbian-firstrun.service armbian-ramlog.service", custom)
         self.assertIn("/etc/systemd/system/getty@.service.d/override.conf", custom)
         self.assertIn("/etc/systemd/system/serial-getty@.service.d/override.conf", custom)
