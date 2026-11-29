@@ -182,7 +182,10 @@ class DevModeScreen:
             self.toast = None
 
     # ── the screen ──
-    def open_devmode(self):
+    def open_devmode(self, back_to="settings"):
+        """Developer mode's screen, from Settings > About or, with nothing
+        in the library yet, from Home's Get started (back_to "home")."""
+        self.devmode_from = back_to
         self.devscreen = {"key": None, "want_code": False, "error": None}
         self.picker = None
         self.set_screen("devmode")
@@ -198,7 +201,10 @@ class DevModeScreen:
 
     def close_devmode(self):
         self.log("devmode_close")
-        self.set_screen("settings")  # About, as it was (set_screen ends the code)
+        if getattr(self, "devmode_from", "settings") == "home":
+            self.to_home()
+        else:
+            self.set_screen("settings")  # About, as it was (set_screen ends the code)
 
     def devmode_state(self):
         """What the screen shows: "nosystem", "unavailable", "busy",

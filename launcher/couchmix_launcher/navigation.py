@@ -4,6 +4,10 @@ from .console import Console
 
 TABS = ("home", "library", "search", "avatar", "gear")
 SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Browse by Genre")
+# Home with nothing to play yet: one shelf, of how to get a game on.
+EMPTY_SHELF = "Get started"
+EMPTY_HINT = ("Couchmix plays the games you make. Add one from a link or another device on your network, "
+              "or turn on developer mode to send builds straight from your computer.")
 GENRES = ("Arcade", "Adventure", "Puzzle", "Action", "Racing", "Platformer")
 
 
@@ -97,7 +101,7 @@ class LauncherMenus(Console):
     def cards(self, entries):
         cards = []
         for key, rec in entries:
-            if key[0] in ("cart", "game", "all"):
+            if key[0] in ("cart", "game", "all", "add", "devmode"):
                 cards.append(self.tile(key, rec))
             else:
                 cards.append({"kind": key[0], "name": rec["name"]})
@@ -109,14 +113,16 @@ class LauncherMenus(Console):
             current = 0 if self.screen == "home" else self.shelf
             self.first_shelf = max(current - 1, min(self.first_shelf, current))
             rows = []
-            shelves = SHELVES if self.games or self.carts else SHELVES[:1]
+            empty = self.empty_library()
+            shelves = SHELVES if self.games or self.carts else (EMPTY_SHELF,) if empty else SHELVES[:1]
             for i, title in enumerate(shelves):
                 entries = self.entries(i)
                 selected = view["focus"] if i == 0 else self.item_index if i == current else self.shelf_positions.get(i, 0)
                 selected = min(selected, max(0, len(entries) - 1))
                 first = selected // 6 * 6
                 rows.append(dict(title=title, cards=self.cards(entries[first:first + 6]), index=selected - first))
-            view["browse"] = dict(rows=rows, current=current, first=self.first_shelf)
+            view["browse"] = dict(rows=rows, current=current, first=self.first_shelf,
+                                  hint=EMPTY_HINT if empty else "")
             return view
         if self.screen != "search":
             return view

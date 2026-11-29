@@ -102,7 +102,7 @@ Item {
                         y: x
                         width: 55 * browse.u
                         height: width
-                        path: Theme.icons[({genre:"all",all:"all"})[entry.modelData.kind]] || ""
+                        path: Theme.icons[({genre:"all",all:"all",add:"add",devmode:"code"})[entry.modelData.kind]] || ""
                         color: parent.labelColor
                     }
                     Label {
@@ -193,6 +193,18 @@ Item {
                         visible: (shelfRow.row.cards || []).length === 0
                         y: 100 * browse.u
                         text: "No games in this collection yet"
+                        color: Theme.muted
+                    }
+                    // Nothing to play yet (navigation.py, EMPTY_HINT): what
+                    // the Get started tiles are for.
+                    Label {
+                        objectName: "homeEmptyHint"
+                        visible: shelfRow.index === 0 && (browse.info.hint || "") !== ""
+                        y: viewport.cardTop + browse.cardSide + 40 * browse.u
+                        width: Math.min(parent.width, 1100 * browse.u)
+                        text: browse.info.hint || ""
+                        wrapMode: Text.WordWrap
+                        font.weight: Theme.medium
                         color: Theme.muted
                     }
                 }

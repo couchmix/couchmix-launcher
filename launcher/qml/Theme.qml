@@ -46,6 +46,8 @@ QtObject {
         check: "M5 12.5l4.5 4.5L19 7.5",
         all: "M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z",
         add: "M12 5v14M5 12h14",
+        // Developer mode: code's angle brackets.
+        code: "M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5",
         busy: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14",
         pause: "M9 6v12M15 6v12",
         bad: "M12 7v6M12 17h.01M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z",

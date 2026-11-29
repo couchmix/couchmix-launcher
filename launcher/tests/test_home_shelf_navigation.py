@@ -1,6 +1,9 @@
 """Controller navigation within and across the Home viewport in the launcher."""
 import os
 import sys
+import threading
+import time
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -11,6 +14,52 @@ from test_library_screens import Base, qt  # noqa: E402
 
 @unittest.skipIf(qt is None, "requires PySide6")
 class HomeShelfNavigation(Base, unittest.TestCase):
+
+    def start_empty(self):
+        """The launcher on a library with nothing in it: no game, no dev cart."""
+        import fake_library_supervisor as fls
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="empty", play_seconds=600,
+                                                   launch_seconds=0.2))
+        threading.Thread(target=self.fake.serve, daemon=True).start()
+        for _ in range(100):
+            if os.path.exists(self.sock):
+                break
+            time.sleep(0.02)
+        la = self.launcher()
+        self.input({"event": "pads", "pads": [dict(self.PAD, layout="nintendo")]})
+        self.assertTrue(self.pump(lambda: la.has_library and la.look() == "content"))
+        return la
+
+    def test_an_empty_library_says_how_to_get_a_game_on(self):
+        la = self.start_empty()
+        browse = la.home_view()["browse"]
+        self.assertEqual([r["title"] for r in browse["rows"]], ["Get started"])
+        self.assertEqual([c["kind"] for c in browse["rows"][0]["cards"]], ["add", "devmode"])
+        self.assertIn("developer mode", browse["hint"])
+        self.draw()
+        feed = self.item("homeShelfFeed")
+        hint = next(child for row in feed.childItems() for child in row.childItems()
+                    if child.objectName() == "homeEmptyHint")
+        self.assertTrue(hint.isVisible())
+        self.assertEqual(hint.property("text"), browse["hint"])
+        self.assertTrue(hint.property("lineCount") <= 3, hint.property("lineCount"))
+        # Add a game opens Add a game; B comes back to Home.
+        self.tap("a")
+        self.assertEqual(la.screen, "add")
+        self.tap("home")
+        self.assertEqual(la.screen, "home")
+        # Developer mode opens its screen, and B goes back Home, not to
+        # Settings.
+        self.tap("right")
+        self.tap("a")
+        self.assertEqual(la.screen, "devmode")
+        self.tap("b")
+        self.assertEqual(la.screen, "home")
+
+    def test_a_library_with_games_has_no_hint(self):
+        la = self.start(seed="design")
+        self.assertEqual(la.home_view()["browse"]["hint"], "")
+        self.assertNotIn("Get started", [r["title"] for r in la.home_view()["browse"]["rows"]])
 
     def test_library_and_search_from_the_home_header(self):
         la = self.start(seed="design")

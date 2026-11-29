@@ -1097,9 +1097,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             items.sort(key=lambda item: item[0] != paused)
         return items
 
+    def empty_library(self):
+        """Nothing to play yet: no game in the library and no dev cart."""
+        return self.has_library and not self.games and not self.carts
+
     def row_items(self):
         """Home's row: the suspended game first, then up to HOME_MAX games
-        in all, then All games."""
+        in all, then All games. With nothing to play yet, how to get a
+        game on: Add a game, and developer mode."""
+        if self.empty_library():
+            return [(("add",), None), (("devmode",), None)]
         return self.game_items()[:HOME_MAX] + [(("all",), None)]
 
     def all_items(self):
@@ -1234,6 +1241,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.open_all()
         if kind == "add":
             return self.open_add()
+        if kind == "devmode":
+            return self.open_devmode(back_to="home")
         if key == self.paused_key():
             return self.resume("tile")
         if kind == "cart":
@@ -3210,6 +3219,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1]))
         elif key[0] == "all":
             t.update(name="All games")
+        elif key[0] == "devmode":
+            t.update(name="Developer mode")
         else:
             t.update(name="Add a game")
         if key == self.paused_key():

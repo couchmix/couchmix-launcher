@@ -202,12 +202,12 @@ class Home(Base):
         self.assertEqual(c.row_items()[0][0], ("game", "c3"))
 
     def test_empty_library(self):
+        # Get started: Add a game, and developer mode.
         c = self.connect(games=[])
-        self.assertEqual(keys(c.row_items()), [("all",)])
-        self.press("confirm")
-        self.assertEqual((c.screen, keys(c.all_items())), ("all", [("add",)]))
+        self.assertEqual(keys(c.row_items()), [("add",), ("devmode",)])
         self.press("confirm")
         self.assertEqual(c.screen, "add")
+        self.assertEqual(keys(c.all_items()), [("add",)])
 
     def test_a_pushed_cart_gets_a_tile_at_once(self):
         c = self.connect(carts=["probe.cmx"])
