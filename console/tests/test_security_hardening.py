@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_library_kit  # noqa: F401 -- puts console/ on sys.path
-from test_library_kit import DEFAULT_MANIFEST, cart, pck
+from test_library_kit import DEFAULT_MANIFEST, cart, elf
 from test_library_supervisor import load_supervisor
 
 from library import dev_install, dev_retirement, fetch, store, urls, validate
@@ -538,9 +538,9 @@ class SupervisorHardeningTests(unittest.TestCase):
 
     def test_dev_cart_traversal_symlinks_and_shared_lib_validation(self):
         outside_dir = os.path.join(self.tmp, "outside-cart")
-        os.makedirs(os.path.join(outside_dir, "payload"), exist_ok=True)
+        os.makedirs(os.path.join(outside_dir, "bin"), exist_ok=True)
         Path(outside_dir, "manifest.json").write_text(json.dumps(DEFAULT_MANIFEST))
-        Path(outside_dir, "payload", "game.pck").write_bytes(pck())
+        Path(outside_dir, "bin", "game").write_bytes(elf())
         os.symlink(outside_dir, os.path.join(self.carts, "linked_dir"))
 
         outside_cmx = os.path.join(self.tmp, "outside.cmx")
@@ -568,9 +568,9 @@ class SupervisorHardeningTests(unittest.TestCase):
 
     def test_launch_extra_args_set_pads_and_pad_lost_validation(self):
         tree = os.path.join(self.carts, "argtree")
-        os.makedirs(os.path.join(tree, "payload"), exist_ok=True)
+        os.makedirs(os.path.join(tree, "bin"), exist_ok=True)
         Path(tree, "manifest.json").write_text(json.dumps(DEFAULT_MANIFEST))
-        Path(tree, "payload", "game.pck").write_bytes(pck())
+        Path(tree, "bin", "game").write_bytes(elf())
 
         bad_arg_cases = [
             "not-a-list",
@@ -628,9 +628,9 @@ class SupervisorHardeningTests(unittest.TestCase):
 
     def test_spawn_game_passes_devnull_stdin_and_closes_fds_on_popen_exception(self):
         tree = os.path.join(self.carts, "spawntree")
-        os.makedirs(os.path.join(tree, "payload"), exist_ok=True)
+        os.makedirs(os.path.join(tree, "bin"), exist_ok=True)
         Path(tree, "manifest.json").write_text(json.dumps(DEFAULT_MANIFEST))
-        Path(tree, "payload", "game.pck").write_bytes(pck())
+        Path(tree, "bin", "game").write_bytes(elf())
         man = cartmanifest.Manifest(DEFAULT_MANIFEST)
         save_dir = os.path.join(self.saves, "default", "dev-spawntree")
         cache_dir = os.path.join(self.library, "caches", "dev-spawntree")

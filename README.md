@@ -2,7 +2,7 @@
 
 Couchmix Launcher turns a Raspberry Pi 5 or Radxa ROCK 5C into a game console
 for the TV. It's just the launcher: you make the games, with any engine that
-builds for aarch64 Linux or as a Godot 4 pack, and add them by link, from
+builds for aarch64 Linux, and add them by link, from
 another device on the network, or with developer mode. Players play with
 controllers and keep their saves, and the Home button returns to the
 launcher even when a game stops responding.

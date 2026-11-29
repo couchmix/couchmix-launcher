@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Export the stock Godot probe and pack a Godot Couchmix cart."""
+"""Export the stock Godot probe and pack it as a Couchmix cart.
+
+A Godot game ships as any engine's does: its own program. Here that's the
+official Godot export template for linux arm64, as bin/probe, with the
+exported pack beside it as bin/probe.pck, where the template looks for it.
+The renderer is the game's choice: its project settings, and the
+--rendering-method and --rendering-driver in the manifest's "exec"."""
 
 import argparse
 import json
@@ -34,7 +40,7 @@ def main():
     if args.lighting != "pbr" and args.scene != "lit":
         parser.error("--lighting vertex and --lighting lambert require --scene lit")
     pin = json.loads((HERE / "pin.json").read_text())
-    cache = fetch(("editor",)).resolve()
+    cache = fetch(("editor", "templates")).resolve()
     profile_cache = cache / args.renderer / "release"
     if args.scene != "unshaded" or args.lighting != "pbr":
         profile_cache = profile_cache / args.scene / args.lighting
@@ -63,7 +69,7 @@ def main():
         settings += f'probe/scene="{args.scene}"\n'
         settings_path.write_text(settings)
         tree = work / "tree"
-        (tree / "payload").mkdir(parents=True)
+        (tree / "bin").mkdir(parents=True)
         command = ["docker", "run", "--rm", "--name", f"couchmix-godot-export-{uuid.uuid4().hex[:12]}",
                    "--platform", "linux/arm64", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
                    "--env", "HOME=/tmp", "--env", "XDG_DATA_HOME=/tmp/godot-data",
@@ -71,14 +77,19 @@ def main():
                    "--mount", f"type=bind,source={project},target=/project",
                    "--mount", f"type=bind,source={tree},target=/out",
                    "--workdir", "/project", args.image, f"/cache/{editor}", "--headless",
-                   "--path", "/project", "--export-pack", "Couchmix ARM64", "/out/payload/probe.pck"]
+                   "--path", "/project", "--export-pack", "Couchmix ARM64", "/out/bin/probe.pck"]
         subprocess.run(command, check=True)
-        packed_content = tree / "payload/probe.pck"
+        packed_content = tree / "bin/probe.pck"
+        # The unmodified release template is the game's program.
+        shutil.copyfile(cache / "linux_release.arm64", tree / "bin/probe")
+        (tree / "bin/probe").chmod(0o755)
         manifest = {
             "couchmix": 1, "name": "Godot Probe", "version": "1.0.0", "creator": "Couchmix",
             "description": f"Stock Godot: native Wayland, {feature} ({driver}), 3D, audio, four pads, rumble and saves.",
-            "players": 4, "runtime": "couchmix-godot", "adapter": "godot-4",
-            "payload": "payload/probe.pck", "save": {"max_bytes": 16777216},
+            "players": 4,
+            "exec": ["bin/probe", "--display-driver", "wayland", "--rendering-method", method,
+                     "--rendering-driver", driver, "--fullscreen"],
+            "save": {"max_bytes": 16777216},
         }
         (tree / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         build = {"builder": "console/carts/godot/build.py", "godot": pin["version"], "release": pin["release"],
@@ -86,9 +97,9 @@ def main():
                  "graphics": f"{method}/{driver}", "rendering_thread_model": args.thread_model, "fallback_to_opengl3": False,
                  "default_scene": args.scene, "scene": args.scene, "lighting": args.lighting,
                  "force_vertex_shading": force_vertex_shading,
-                 "pck_sha256": sha256(packed_content),
+                 "pck_sha256": sha256(packed_content), "template_sha256": sha256(tree / "bin/probe"),
                  "editor_archive_sha256": pin["editor"]["sha256"], "templates_archive_sha256": pin["templates"]["sha256"]}
-        (tree / "payload/gamebox-build.json").write_text(json.dumps(build, indent=2) + "\n")
+        (tree / "gamebox-build.json").write_text(json.dumps(build, indent=2) + "\n")
         subprocess.run(["python3", str(REPO / "dev/couchmix-pack"), str(tree), "-o", str(output)], check=True)
         retained = profile_cache / "tree"
         if retained.exists():

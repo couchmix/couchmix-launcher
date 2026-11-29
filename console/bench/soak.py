@@ -14,7 +14,7 @@ the bench runs: a live development console.
 The driver plays one game after another, with a fixed seed choosing what
 happens:
   - a cart from --carts, launched from the library: each cart is a copy
-    of a Godot cart from --carts-dir or --list, served by an
+    of a cart from --carts-dir or --list, served by an
     HTTP server the soak runs on 127.0.0.1 from --cache, and added by that
     URL once (again when its file is a new build);
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
@@ -89,7 +89,7 @@ from couchmix_bench import Pad, Sup, claim, read_jsonl  # noqa: E402
 from library import urls  # noqa: E402
 from runner.saves import scan as scan_saves  # noqa: E402
 
-DEFAULT_CARTS = ["probe"]  # exported by console/carts/godot/build.py
+DEFAULT_CARTS = ["probe"]  # carts/out/probe.cmx, or the Godot probe (carts/godot/build.py)
 PAD_KEY = "couchmix-soak/pad0"
 GAME_COMM = "bwrap"  # a game's jail (milestone 021): bwrap and its reaper, the game under them
 DEFAULT_PORT = 8710  # fixed: a game's id is its URL's hash, port included
@@ -2667,7 +2667,7 @@ def main(argv=None):
                         "supervisor each have one long life to judge their trends on")
     r.add_argument("--play", default="20,120", help="seconds of play per game, MIN,MAX")
     r.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
-    r.add_argument("--list", help="optional JSON list of named Godot carts")
+    r.add_argument("--list", help="optional JSON list of named carts")
     r.add_argument("--cache", default=os.path.join(home, "soak-cache"), help="the carts the soak serves")
     r.add_argument("--port", type=int, default=DEFAULT_PORT)
     r.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
@@ -2692,7 +2692,7 @@ def main(argv=None):
     f = sub.add_parser("fetch", help="fill the cart cache from the list's files")
     f.add_argument("--cache", default=os.path.join(home, "soak-cache"))
     f.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
-    f.add_argument("--list", help="optional JSON list of named Godot carts")
+    f.add_argument("--list", help="optional JSON list of named carts")
     f.add_argument("--carts-dir", dest="carts", default=os.path.join(home, "carts"))
     c = sub.add_parser("clean", help="remove the soak's games from the library (saves stay)")
     c.add_argument("--port", type=int, default=DEFAULT_PORT)

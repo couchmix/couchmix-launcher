@@ -32,16 +32,15 @@ import unittest
 import zipfile
 from unittest import mock
 
-from test_library_kit import (DEFAULT_MANIFEST, CONSOLE, SUPERVISOR, MiB, Supervisor, pck, cart,
+from test_library_kit import (DEFAULT_MANIFEST, CONSOLE, SUPERVISOR, MiB, Supervisor, elf, cart,
                               countcart, countcart_count, fake_pids, fake_runner, fake_starts, fake_wlrctl,
                               fake_wlrctl_calls, jail_works, patch_declared_size, put_cart, put_tree, set_fake_mode)
 
 from fault_server import FaultServer
 from library import store, urls
-from runner import renderer
 
 DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
-OTHER_RUNTIME = "built for runtime couchmix-2; this console has couchmix-1 and couchmix-godot"
+OTHER_RUNTIME = "built for runtime couchmix-2; this console has couchmix-1"
 
 # A --fetch-python that runs the real worker, passes on all it says but its
 # outcome, and dies as if SIGKILLed between its rename and its last line.
@@ -225,7 +224,7 @@ class Add(Base):
 
         g = self.game(gid)
         self.assertEqual(g["state"], "installed")
-        self.assertEqual((g["name"], g["version"], g["players"], g["runtime"]), ("Big Game", "2.0", 2, "couchmix-godot"))
+        self.assertEqual((g["name"], g["version"], g["players"], g["runtime"]), ("Big Game", "2.0", 2, "couchmix-1"))
         self.assertEqual(g["size"], len(self.big))
         self.assertEqual((g["creator"], g["description"], g["cover"]), (None, None, None))
         self.assertEqual(g["save"]["state"], "none")
@@ -237,7 +236,7 @@ class Add(Base):
         # Installed by extraction: the tree, its installed.json, and the
         # archive gone from downloads/.
         tree = self.sup.cart_path(gid)
-        self.assertEqual(os.stat(os.path.join(tree, "payload", "game.pck")).st_mode & 0o777, 0o644)
+        self.assertEqual(os.stat(os.path.join(tree, "bin", "game")).st_mode & 0o777, 0o755)
         self.assertEqual(os.stat(os.path.join(tree, "payload", "blob.bin")).st_size, 3 * MiB)
         self.assertEqual(sorted(os.listdir(os.path.join(self.sup.dirs["library"], gid))),
                          ["game.json", "installed.json", "root"])
@@ -1062,7 +1061,7 @@ class ClassifyExit(unittest.TestCase):
         return self.mod.Supervisor.classify_exit(self.sup, game, rc)
 
     def test_the_cases(self):
-        loader = ("/app/payload/game.pck: error while loading shared libraries: libfoo.so.1: cannot open shared object "
+        loader = ("/app/bin/game: error while loading shared libraries: libfoo.so.1: cannot open shared object "
                   "file: No such file or directory\n")
         jail = "bwrap: Creating new namespace failed: Operation not permitted\n"
         self.assertEqual(self.classify(0), ("exited", None))
@@ -1609,7 +1608,7 @@ class MemoryMaxScaling(unittest.TestCase):
         # 4 GB ROCK 5C / Pi 5 (~3.70 GiB usable -> ~2.95 GiB = 3020 MiB; raw 4 GiB -> 3328 MiB).
         self.assertEqual(resolve("auto", self.meminfo(3788 * 1024)), 3020 << 20)
         self.assertEqual(resolve("auto", self.meminfo(4096 * 1024)), 3328 << 20)
-        # 8 GB, 16 GB, and 32 GB boards all cap at the 3.5 GiB couchmix-godot ceiling.
+        # 8 GB, 16 GB, and 32 GB boards all cap at the 3.5 GiB ceiling.
         for gib in (8, 16, 32):
             with self.subTest(gib=gib):
                 self.assertEqual(resolve("auto", self.meminfo(gib * 1024 * 1024)), 3758096384)
@@ -1784,8 +1783,7 @@ class Launch(Base):
         self.assertEqual((a["binds"]["/app"], a["binds"]["/save"]), (self.sup.cart_path(gid), self.sup.save_path(gid)))
         self.assertIn("/app", a["ro"])
         self.assertNotIn("/save", a["ro"])
-        self.assertEqual(a["cmd"], ["/run/couchmix/runtimes/couchmix-godot", "--adapter", "godot-4", "/app/payload/game.pck",
-                                    "--renderer", renderer.decide(None, self.sup.env)[0]])
+        self.assertEqual(a["cmd"], ["/app/bin/game"])
         for flag in ("--unshare-user", "--unshare-pid", "--unshare-net", "--clearenv"):
             self.assertIn(flag, a["flags"])
         self.assertNotIn("--die-with-parent", a["flags"])  # it outlives a supervisor's crash
@@ -1809,7 +1807,7 @@ class Launch(Base):
         self.assertEqual([e["bytes"] for e in logged], [len(b"fakesave")])
         self.assertEqual(self.c.events("save_failed", m), [])
         g = self.game(gid)
-        self.assertEqual((g["save_size"], g["runtime"]), (64 * MiB, "couchmix-godot"))
+        self.assertEqual((g["save_size"], g["runtime"]), (64 * MiB, "couchmix-1"))
         self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(g["last_played"])
         self.assertEqual(g["play_count"], 1)
@@ -2001,7 +1999,7 @@ class Launch(Base):
             digest = hashlib.sha256(archive.read()).hexdigest()
         tree = os.path.join(self.root, "dev-trees", ".installed-v1", digest, "root")
         self.assertEqual((a["binds"]["/app"], a["binds"]["/save"]), (tree, save))
-        self.assertTrue(os.path.isfile(os.path.join(tree, "payload", "game.pck")))
+        self.assertTrue(os.path.isfile(os.path.join(tree, "bin", "game")))
         self.assertEqual([e["cart"] for e in self.c.events("saved", m)], ["probe.cmx"])
         self.assertEqual(self.c.events("loaded", m)[0]["cart"], "probe.cmx")
 
@@ -2015,8 +2013,7 @@ class Launch(Base):
         [a] = self.starts()
         self.assertEqual(a["binds"]["/app"], os.path.join(self.sup.dirs["carts"], "mytree"))
         self.assertEqual(a["binds"]["/save"], os.path.join(self.sup.dirs["saves"], "default", "dev-mytree"))
-        self.assertEqual(a["cmd"], ["/run/couchmix/runtimes/couchmix-godot", "--adapter", "godot-4", "/app/payload/game.pck",
-                                    "--renderer", renderer.decide(None, self.sup.env)[0]])
+        self.assertEqual(a["cmd"], ["/app/bin/game"])
         self.assertFalse(os.path.exists(os.path.join(self.root, "dev-trees", "mytree")))
 
 
@@ -2144,7 +2141,7 @@ class Launch(Base):
         for damage in ("program", "manifest", "installed.json"):
             gid = self.install("/game.cmx")
             tree = self.sup.cart_path(gid)
-            os.remove({"program": os.path.join(tree, "payload", "game.pck"), "manifest": os.path.join(tree, "manifest.json"),
+            os.remove({"program": os.path.join(tree, "bin", "game"), "manifest": os.path.join(tree, "manifest.json"),
                        "installed.json": os.path.join(self.sup.dirs["library"], gid, "installed.json")}[damage])
             r = self.c.call("launch", game=gid)
             self.assertEqual((r["ok"], r["reason"]), (False, "cart_changed"), damage)
@@ -5406,7 +5403,7 @@ class Restart(Base):
     def test_a_runtime_refusal_this_console_can_play_now_is_lifted(self):
         gid = self.install("/game.cmx")
         shutil.rmtree(self.sup.cart_path(gid))
-        then = "built for runtime couchmix-godot; this console has couchmix-0"
+        then = "built for runtime couchmix-1; this console has couchmix-0"
         self.rewrite(gid, state="unplayable", installed_at=None, size=None, sha256=None,
                      unplayable={"reason": "runtime_unsupported", "detail": then, "source": "validation", "at": 1},
                      error={"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
@@ -5455,7 +5452,7 @@ class Restart(Base):
         kept = {self.refused_then(f"kept{i}", reason, detail): detail for i, (reason, detail) in enumerate((
             ("file_too_large", "'payload/video.bin' unpacks to 600 MiB; the limit is 256 MiB"),
             ("file_too_large", "'payload/video.bin' unpacks to 513 MiB; the limit is 512 MiB"),
-            ("static_binary", "the program payload/game.pck is statically linked")))}
+            ("static_binary", "the program bin/game is statically linked")))}
         self.restart()
         for gid in lifted:
             g = self.game(gid)
@@ -5469,7 +5466,7 @@ class Restart(Base):
         m = self.c.mark()
         self.assertTrue(self.c.call("download", id=lifted[2])["ok"])
         self.assertEqual(self.wait_download(lifted[2], m)["state"], "installed")
-        self.assertEqual(self.game(lifted[2])["runtime"], "couchmix-godot")
+        self.assertEqual(self.game(lifted[2])["runtime"], "couchmix-1")
 
     def test_the_supervisors_refusal_survives_a_restart(self):
         # A game that needs a library the console doesn't have: refused on
@@ -5499,7 +5496,7 @@ class Restart(Base):
         # this one has it: installed again at start.
         gid = self.install("/game.cmx")
         self.rewrite(gid, state="unplayable", unplayable={
-            "reason": "runtime_unsupported", "detail": "built for runtime couchmix-godot; this console has couchmix-0",
+            "reason": "runtime_unsupported", "detail": "built for runtime couchmix-1; this console has couchmix-0",
             "source": "runner", "at": 1})
         self.restart()
         g = self.game(gid)
@@ -5778,7 +5775,7 @@ class RealJail(Base):
         self.assertGreater(countcart_count(launch["save"]), 0)
 
     def test_a_tree_dev_cart_runs_where_it_is(self):
-        put_tree(self.sup.dirs["carts"], "savetree", program=pck())
+        put_tree(self.sup.dirs["carts"], "savetree", program=elf())
         m = self.c.mark()
         self.assertTrue(self.c.call("launch", cart="savetree")["ok"])
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())

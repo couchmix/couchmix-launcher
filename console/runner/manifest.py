@@ -1,20 +1,13 @@
 """A cart's manifest.json and its program, as the packer, the validator
 and the runner read them (docs/DEVELOPING.md, "The cart").
 
-A native cart (couchmix-1, the default) runs its own aarch64 Linux
-program, whatever engine built it:
+A cart runs its own aarch64 Linux program, whatever engine built it:
 
   {"couchmix": 1, "name": ..., "version": ..., "creator": ..., "description": ...,
    "cover": "cover.png", "players": 2,
    "exec": ["bin/game", "--fullscreen"], "env": {"GAME_DATA": "/app/assets"},
-   "save": {"max_bytes": 67108864},
+   "runtime": "couchmix-1", "save": {"max_bytes": 67108864},
    "native_scale": false}            (true: the game sees a 4K TV as it is, not as 1920x1080)
-
-A Godot cart (couchmix-godot) is a Godot 4 pack the console's own export
-template runs, so it ships no program:
-
-  {"couchmix": 1, "runtime": "couchmix-godot", "adapter": "godot-4",
-   "payload": "payload/game.pck", "renderer": "mobile", ...}
 
 Every cart runs offline. The library's validator checks a cart against
 these at install, from the zip; the supervisor checks them again at each
@@ -23,19 +16,14 @@ library only.
 """
 
 import json
-import os
 import struct
 
-from runner import renderer as _renderer
-
 FORMAT = 1
-NATIVE = "couchmix-1"      # the cart's own program, any engine
-GODOT = "couchmix-godot"   # a Godot 4 .pck on the console's template
-RUNTIMES = (NATIVE, GODOT)
-ADAPTER = "godot-4"
-PAYLOAD_MAX = 1024 << 20   # a Godot cart's payload/
-RUNTIMES_DIR = "/usr/lib/couchmix/runtimes"
-JAIL_RUNTIMES = "/run/couchmix/runtimes"
+# The libraries a cart's program may take for granted (docs/DEVELOPING.md,
+# "What a cart can count on"). A console that gains another set names it
+# here too.
+NATIVE = "couchmix-1"
+RUNTIMES = (NATIVE,)
 MiB = 1 << 20
 SAVE_DEFAULT = 64 * MiB
 SAVE_CAP = 256 * MiB
@@ -139,66 +127,35 @@ class Manifest:
             raise Refused("manifest_damaged", "\"runtime\" isn't a string")
         if runtime not in RUNTIMES:
             raise Refused("runtime_unsupported",
-                          f"built for runtime {runtime[:64]}; this console has {NATIVE} and {GODOT}")
+                          f"built for runtime {runtime[:64]}; this console has {', '.join(RUNTIMES)}")
         self.runtime = runtime
-        self.is_native = runtime == NATIVE
         # No cart reaches the network: the jail has none to give it.
         if obj.get("net") not in (None, {}, {"endpoints": []}):
             raise Refused("manifest_damaged", "carts run offline; \"net\" can't name endpoints")
-        if obj.get("keymap") is not None:
-            raise Refused("manifest_damaged", "\"keymap\" isn't a field this console reads")
-        self.adapter = None
-        self.payload = None
-        self.renderer = None
 
-        if self.is_native:
-            exe = obj.get("exec")
-            if not isinstance(exe, list) or not exe:
-                raise Refused("bad_exec", "\"exec\" isn't a list with the program first")
-            if len(exe) > MAX_ARGS:
-                raise Refused("bad_exec", f"\"exec\" has more than {MAX_ARGS} items")
-            for a in exe:
-                if not isinstance(a, str) or len(a.encode()) > MAX_ARG_LEN or "\0" in a:
-                    raise Refused("bad_exec", f"\"exec\" has an item that isn't a string of at most {MAX_ARG_LEN} bytes")
-            if not path_inside(exe[0]):
-                raise Refused("bad_exec", f"the program {exe[0][:200]!r} isn't a path inside the cart")
-            self.exec = list(exe)
-            env = obj.get("env", {})
-            if not isinstance(env, dict):
-                raise Refused("bad_env", "\"env\" isn't an object")
-            if len(env) > MAX_ENV:
-                raise Refused("bad_env", f"\"env\" has more than {MAX_ENV} keys")
-            for k, v in env.items():
-                if not env_key_allowed(k):
-                    raise Refused("bad_env", f"\"env\" may not set {k[:128]}")
-                if not isinstance(v, str) or len(v.encode()) > MAX_ARG_LEN or "\0" in v:
-                    raise Refused("bad_env", f"\"env\": {k} isn't a string of at most {MAX_ARG_LEN} bytes")
-            self.env = dict(env)
-            for key in ("adapter", "payload", "renderer"):
-                if obj.get(key) is not None:
-                    raise Refused("manifest_damaged", f"\"{key}\" is for {GODOT} carts; this one runs its own program")
-        else:
-            if "exec" in obj:
-                raise Refused("bad_exec", "a Godot cart runs the console's template, not a program of its own")
-            if obj.get("env", {}) != {}:
-                raise Refused("bad_env", "a Godot cart cannot set environment variables")
-            self.exec = None
-            self.env = {}
-            self.adapter = obj.get("adapter")
-            if self.adapter != ADAPTER:
-                raise Refused("runtime_unsupported", f"a {GODOT} cart needs adapter {ADAPTER}")
-            self.payload = obj.get("payload")
-            if (not path_inside(self.payload) or not self.payload.startswith("payload/")
-                    or not self.payload.lower().endswith(".pck")):
-                raise Refused("bad_exec", "a Godot cart needs a .pck file under payload/")
-            # The renderer the cart asks for (runner/renderer.py): a request
-            # the console grants up to what the board allows. None: the
-            # board's default. Anything but a preset's name is refused.
-            r = obj.get("renderer")
-            self.renderer = None if r is None else _renderer.normalize(r)
-            if r is not None and self.renderer is None:
-                raise Refused("manifest_damaged",
-                              "\"renderer\" isn't \"compatibility\", \"mobile\" or \"forward_plus\"")
+        exe = obj.get("exec")
+        if not isinstance(exe, list) or not exe:
+            raise Refused("bad_exec", "\"exec\" isn't a list with the program first")
+        if len(exe) > MAX_ARGS:
+            raise Refused("bad_exec", f"\"exec\" has more than {MAX_ARGS} items")
+        for a in exe:
+            if not isinstance(a, str) or len(a.encode()) > MAX_ARG_LEN or "\0" in a:
+                raise Refused("bad_exec", f"\"exec\" has an item that isn't a string of at most {MAX_ARG_LEN} bytes")
+        if not path_inside(exe[0]):
+            raise Refused("bad_exec", f"the program {exe[0][:200]!r} isn't a path inside the cart")
+        self.exec = list(exe)
+
+        env = obj.get("env", {})
+        if not isinstance(env, dict):
+            raise Refused("bad_env", "\"env\" isn't an object")
+        if len(env) > MAX_ENV:
+            raise Refused("bad_env", f"\"env\" has more than {MAX_ENV} keys")
+        for k, v in env.items():
+            if not env_key_allowed(k):
+                raise Refused("bad_env", f"\"env\" may not set {k[:128]}")
+            if not isinstance(v, str) or len(v.encode()) > MAX_ARG_LEN or "\0" in v:
+                raise Refused("bad_env", f"\"env\": {k} isn't a string of at most {MAX_ARG_LEN} bytes")
+        self.env = dict(env)
 
         save = obj.get("save", {})
         if not isinstance(save, dict):
@@ -222,45 +179,27 @@ class Manifest:
 
     @property
     def program(self):
-        """The file in the tree the cart is: a native cart's program, a
-        Godot cart's pack."""
-        return self.exec[0] if self.is_native else self.payload
+        """The program's path in the tree."""
+        return self.exec[0]
 
     def check_files(self, files):
-        """The tree's (rel, size) pairs checked against the manifest; the
-        bytes the cart's own files take. A native cart's tree is its own:
-        the program must be there and not empty. A Godot cart is its
-        manifest, its cover and payload/, the pack among it."""
-        cover = self.raw.get("cover")
+        """The tree's (rel, size) pairs checked against the manifest: the
+        program there and not empty. Returns the bytes the files take."""
         total = 0
         found = False
         for rel, size in files:
+            total += size
             if rel == self.program:
                 found = True
                 if not size:
-                    raise Refused("bad_exec", f"the {'program' if self.is_native else 'payload'} {rel} is empty")
-            if self.is_native:
-                total += size
-            elif rel.startswith("payload/"):
-                total += size
-            elif rel != "manifest.json" and rel != cover:
-                raise Refused("bad_tree", f"{rel} is outside the cart's payload")
+                    raise Refused("bad_exec", f"the program {rel} is empty")
         if not found:
-            raise Refused("bad_exec", f"the {'program' if self.is_native else 'payload'} {self.program} is missing")
-        if not self.is_native and total > PAYLOAD_MAX:
-            raise Refused("file_too_large", f"payload exceeds the {GODOT} size cap")
+            raise Refused("bad_exec", f"the program {self.program} is missing")
         return total
 
-    def host_exec(self, renderer=None):
-        """The game's command in the jail. A native cart's is its exec, from
-        /app; a Godot cart's is the adapter's, and renderer, a preset the
-        jail chose (runner/renderer.py), becomes its --renderer."""
-        if self.is_native:
-            return ["/app/" + self.exec[0], *self.exec[1:]]
-        cmd = [os.path.join(JAIL_RUNTIMES, GODOT), "--adapter", self.adapter, "/app/" + self.payload]
-        if renderer is not None:
-            cmd += ["--renderer", renderer]
-        return cmd
+    def host_exec(self):
+        """The game's command in the jail: its exec, from /app."""
+        return ["/app/" + self.exec[0], *self.exec[1:]]
 
 
 # ─── the program ──────────────────────────────────────────────────────────
@@ -270,7 +209,7 @@ DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
 ELF_HEAD = 64
 MAX_PHDRS = 256
 MAX_DYNAMIC = 64 * 1024
-MIN_PAGE_ALIGN = 16 * 1024  # 16 KiB: Pi 5's kernel_2712 page size, so couchmix-1 carts run on every board
+MIN_PAGE_ALIGN = 16 * 1024  # 16 KiB: Pi 5's kernel_2712 page size, so a cart runs on every board
 
 
 def is_bundled_lib(rel):

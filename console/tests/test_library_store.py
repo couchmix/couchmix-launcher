@@ -579,8 +579,8 @@ class KeptDownloads(StoreCase):
         with self.sup.lock:
             rec = self.lib.games[c]
             self.assertEqual((rec["state"], rec["name"], rec["runtime"], rec["size"]),
-                             ("installed", "Installed", "couchmix-godot", len(data)))
-            self.assertEqual(rec["validation"]["program"]["path"], "payload/game.pck")
+                             ("installed", "Installed", "couchmix-1", len(data)))
+            self.assertEqual(rec["validation"]["program"]["path"], "bin/game")
             self.assertIsNone(self.lib.check_installed(c))
         self.assertTrue(self.lib.writer.flush(10))
         self.assertEqual(self.on_disk(c)["state"], "installed")
@@ -723,13 +723,13 @@ class Trees(unittest.TestCase):
             gid, rec = self.put(how)
             root = self.lib.cart(gid)
             if how == "no_program":
-                os.unlink(os.path.join(root, "payload", "game.pck"))
+                os.unlink(os.path.join(root, "bin", "game"))
             elif how == "program_a_dir":
-                os.unlink(os.path.join(root, "payload", "game.pck"))
-                os.mkdir(os.path.join(root, "payload", "game.pck"))
+                os.unlink(os.path.join(root, "bin", "game"))
+                os.mkdir(os.path.join(root, "bin", "game"))
             elif how == "program_a_link":
-                os.unlink(os.path.join(root, "payload", "game.pck"))
-                os.symlink("/bin/true", os.path.join(root, "payload", "game.pck"))
+                os.unlink(os.path.join(root, "bin", "game"))
+                os.symlink("/bin/true", os.path.join(root, "bin", "game"))
             elif how == "no_manifest":
                 os.unlink(os.path.join(root, "manifest.json"))
             elif how == "no_installed_json":
@@ -767,7 +767,7 @@ class Trees(unittest.TestCase):
             inst = json.load(f)
         self.assertEqual((rec["state"], rec["size"], rec["sha256"], rec["etag"]),
                          ("installed", inst["size"], inst["sha256"], '"e"'))
-        self.assertEqual((rec["name"], rec["runtime"], rec["installed_at"]), ("Test Cart", "couchmix-godot", 1700000000.0))
+        self.assertEqual((rec["name"], rec["runtime"], rec["installed_at"]), ("Test Cart", "couchmix-1", 1700000000.0))
         self.assertIn(("cart_adopted", gid), notes)
         self.assertEqual(os.listdir(self.lib.downloads), [])
         self.assertEqual(self.hashed, [])

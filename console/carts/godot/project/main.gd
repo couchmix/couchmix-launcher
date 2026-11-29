@@ -35,8 +35,8 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
 	lighting = str(ProjectSettings.get_setting("couchmix/probe/lighting", "pbr"))
 	scene = str(ProjectSettings.get_setting("couchmix/probe/scene", "unshaded"))
-	if FileAccess.file_exists("/app/payload/probe-mode.txt"):
-		mode = FileAccess.get_file_as_string("/app/payload/probe-mode.txt").strip_edges()
+	if FileAccess.file_exists("/app/probe-mode.txt"):
+		mode = FileAccess.get_file_as_string("/app/probe-mode.txt").strip_edges()
 	if mode not in ["normal", "idle", "hang"]:
 		emit("error", {"message": "unknown mode", "mode": mode})
 		get_tree().quit(2)

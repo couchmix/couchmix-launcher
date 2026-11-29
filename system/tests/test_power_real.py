@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Restart over a paused game, against the real supervisor and runner
-(console/supervisor running a count cart in its jail through couchmix-godot,
-on the Godot test template, console/tests/fixtures/godot_stub.c): couchmix-system
+(console/supervisor running the test kit's countcart, a native cart built
+here, in its jail): couchmix-system
 has the supervisor quit the game the way Quit does, the game writes its
 save on the way out, and only then is logind called. Needs bwrap with user
 namespaces, so it runs in the sim image with --privileged; from the repo
@@ -12,6 +12,7 @@ root:
 """
 
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -28,7 +29,8 @@ from test_service import Base  # noqa: E402
 
 
 def jail_works():
-    if not shutil.which("bwrap"):
+    # countcart is built here, and the console takes only aarch64 programs.
+    if platform.machine() not in ("aarch64", "arm64") or not shutil.which("bwrap"):
         return False
     return subprocess.run(["bwrap", "--unshare-user", "--ro-bind", "/", "/", "true"],
                           capture_output=True).returncode == 0
@@ -72,7 +74,7 @@ class RestartOverAGame(Base):
         # console (SDL's offscreen driver with Mesa's llvmpipe never
         # finishes exiting, in the jail or out of it).
         real = self.real = Supervisor(os.path.join(self.tmp, "real"), extra=("--video-driver", "wayland"))
-        # The Godot test template's count cart, saving only as it quits.
+        # countcart, saving only as it quits.
         put_cart(real.dirs["carts"], "savecart.cmx", countcart("--save-every", "0", name="Save Cart"))
         self.save_at_logind = "not asked"
         sup = real.start()

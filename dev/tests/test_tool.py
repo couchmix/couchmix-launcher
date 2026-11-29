@@ -56,16 +56,40 @@ def load_tool():
 cmdev = load_tool()
 
 
+
+def elf(machine=183, interp=True, needed=("libSDL2-2.0.so.0", "libc.so.6"), align=0x10000):
+    """A program's ELF header, program headers and dynamic section, as
+    console/runner/manifest.py reads them: enough for pack.py's checks, not
+    to run. 183 is aarch64, 62 x86-64; no interp is a static program."""
+    interp_s = b"/lib/ld-linux-aarch64.so.1\0"
+    strtab = b"\0" + b"".join(n.encode() + b"\0" for n in needed)
+    offs = [strtab.index(b"\0" + n.encode() + b"\0") + 1 for n in needed]
+    nph = 3 if interp else 2
+    interp_off = 64 + nph * 56
+    str_off = interp_off + len(interp_s)
+    dyn = b"".join(struct.pack("<qQ", 1, o) for o in offs)  # DT_NEEDED
+    dyn += struct.pack("<qQ", 5, str_off) + struct.pack("<qQ", 10, len(strtab)) + struct.pack("<qQ", 0, 0)
+    dyn_off = str_off + len(strtab)
+    size = dyn_off + len(dyn)
+    head = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
+    head += struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, nph, 0, 0, 0)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, align)  # PT_LOAD: the whole file
+    if interp:
+        ph += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off, 0, len(interp_s), len(interp_s), 1)
+    ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off, 0, len(dyn), len(dyn), 8)
+    return head + ph + interp_s + strtab + dyn
+
+
 def make_tree(d, program=None, manifest=None, files=()):
-    """A cart's tree in d: manifest.json, payload/game.pck (an executable) and
+    """A cart's tree in d: manifest.json, bin/game (an executable) and
     files, [(relative path, bytes)]."""
-    os.makedirs(os.path.join(d, "payload"), exist_ok=True)
+    os.makedirs(os.path.join(d, "bin"), exist_ok=True)
     with open(os.path.join(d, "manifest.json"), "w") as f:
-        json.dump(manifest or {"couchmix": 1, "name": "Tree Game", "runtime": "couchmix-godot", "adapter": "godot-4", "payload": "payload/game.pck"}, f)
-    prog = os.path.join(d, "payload", "game.pck")
+        json.dump(manifest or {"couchmix": 1, "name": "Tree Game", "exec": ["bin/game"]}, f)
+    prog = os.path.join(d, "bin", "game")
     with open(prog, "wb") as f:
-        f.write(b"GDPCfixture" if program is None else program)
-    os.chmod(prog, 0o644)
+        f.write(elf() if program is None else program)
+    os.chmod(prog, 0o755)
     for rel, data in files:
         os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
         with open(os.path.join(d, rel), "wb") as f:
@@ -179,7 +203,7 @@ class Offline(unittest.TestCase):
             json.dump({"cart": "cart"}, f)
         p = cmdev.Project(path)
         self.assertEqual(p.watch, ["cart/**/*"])
-        self.assertEqual(sorted(p.scan()), ["cart/manifest.json", "cart/payload/assets/level.txt", "cart/payload/game.pck"])
+        self.assertEqual(sorted(p.scan()), ["cart/bin/game", "cart/manifest.json", "cart/payload/assets/level.txt"])
 
     def test_a_failed_build_says_why(self):
         scratch.make(self.dir, "123456")
@@ -201,11 +225,11 @@ class Offline(unittest.TestCase):
         out, tmp = cmdev.pack_tree(tree, "g.cmx")
         self.addCleanup(shutil.rmtree, tmp, True)
         with zipfile.ZipFile(out) as z:
-            self.assertEqual(z.namelist(), ["manifest.json", "payload/assets/a.txt", "payload/game.pck"])
-            self.assertEqual(stat.S_IMODE(z.getinfo("payload/game.pck").external_attr >> 16), 0o644)
-            self.assertEqual(z.read("payload/game.pck"), b"GDPCfixture")
+            self.assertEqual(z.namelist(), ["bin/game", "manifest.json", "payload/assets/a.txt"])
+            self.assertEqual(stat.S_IMODE(z.getinfo("bin/game").external_attr >> 16), 0o755)
+            self.assertEqual(z.read("bin/game"), elf())
         time.sleep(0.01)
-        os.utime(os.path.join(tree, "payload", "game.pck"))  # rebuilt, the same bytes
+        os.utime(os.path.join(tree, "bin", "game"))  # rebuilt, the same bytes
         again, tmp2 = cmdev.pack_tree(tree, "g.cmx")
         self.addCleanup(shutil.rmtree, tmp2, True)
         self.assertEqual(cmdev.file_digest(again), cmdev.file_digest(out))
@@ -784,7 +808,7 @@ class Cycle(unittest.TestCase):
         self.assertTrue(ok, self.lines)
         self.assertEqual(self.sup.cmds[-1], "launch")
         with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
-            self.assertEqual(z.namelist(), ["manifest.json", "payload/assets/level.txt", "payload/game.pck"])
+            self.assertEqual(z.namelist(), ["bin/game", "manifest.json", "payload/assets/level.txt"])
             self.assertEqual(z.read("payload/assets/level.txt"), b"level 1")
         self.assertEqual(last, hashlib.sha256(self.sup.played[0]).hexdigest())
         self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), ["g.cmx"])
@@ -811,7 +835,7 @@ class Cycle(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), ["My-Tree.cmx"])
         self.assertIn("My-Tree.cmx launched: first frame", self.lines[-1])
         with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
-            self.assertEqual(z.namelist(), ["manifest.json", "payload/game.pck"])
+            self.assertEqual(z.namelist(), ["bin/game", "manifest.json"])
         self.write("old.zip", "x")
         with self.assertRaisesRegex(cmdev.Fail, r"old\.zip isn't a \.cmx: push takes a cart, or a directory"):
             cmdev.cmd_push(argparse.Namespace(cart=os.path.join(self.dir, "old.zip"), launch=False),

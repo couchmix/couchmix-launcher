@@ -4,7 +4,7 @@ One image per supported board (milestone 020 + ROCK 5C support):
 - **`pi5`** (default): Raspberry Pi OS Lite (Debian trixie, arm64) for **Raspberry Pi 5**.
 - **`rock5c`**: Armbian Minimal (Debian trixie, arm64, `vendor` 6.1 LTS kernel with `overlays=panthor-gpu` and upstream Debian Trixie Mesa `panfrost`/`panvk`) for **Radxa ROCK 5C** (`RK3588S2`, 2 GB – 32 GB RAM; the GPU-less ROCK 5C Lite `RK3582` is not supported).
 
-Both boot straight into the first-time setup with the Godot runtime, SSH off, and no sudo. Built in Docker on an Apple silicon Mac; nothing is installed on the Mac and none of its disks is written.
+Both boot straight into the first-time setup with the couchmix-1 runtime's libraries, SSH off, and no sudo. Built in Docker on an Apple silicon Mac; nothing is installed on the Mac and none of its disks is written.
 
 ```sh
 image/build.sh [--board pi5|rock5c] [--out DIR] [--cache DIR]   # pi5, image/out and image/cache by default
@@ -75,10 +75,9 @@ restarts). Around them, only what's the image's:
 - SSH off (`sshswitch` masked on `pi5`), the Wi-Fi radio on with no country
   (the world regulatory domain), and a preset that stops the first boot
   enabling anything (`00-couchmix.preset`);
-- the build's packages removed (Godot's libraries kept), and no
+- the build's packages removed (the couchmix-1 runtime's libraries kept), and no
   caches, logs, seed files, Wi-Fi networks or per-device state left;
-- the Godot adapter and pinned export template installed in
-  `/usr/lib/couchmix/runtimes` and checked for missing libraries.
+- no built-in runtimes: every game is a cart that brings its own program.
 
 Among setup.sh's steps are the two narrow root helpers couchmix-system
 starts through polkit (`steps/helpers.sh`): the Wi-Fi country's
@@ -107,7 +106,6 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 |---|---|
 | `~/couchmix-console`, `~/couchmix-launcher`, `~/couchmix-system` | the code, each with a `REVISION` |
 | `~/couchmix/lib/couchmix-shim.so` (+ `.stamp`) | the runner's shim, preloaded into every game (milestone 021) |
-| `~/couchmix/lib/couchmix-runtimes.stamp`, `godot4-template.stamp` | Installed Godot adapter and template revisions |
 | `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 
@@ -118,6 +116,6 @@ root's, and changes only with the image: the udev rules, the polkit rules,
 (`/usr/local/libexec/couchmix-devmode` and `couchmix-wifi-country`, their
 units, `/etc/couchmix/devmode.conf`), the getty and systemd drop-ins, the
 watchdog and NetworkManager config, the first-boot unit,
-`/etc/couchmix-release`, the Godot adapter and export template in `/usr/lib/couchmix/runtimes`. A root helper never runs anything from the
+`/etc/couchmix-release`. A root helper never runs anything from the
 user's directories: an update of Couchmix's code can't change what runs
 as root.

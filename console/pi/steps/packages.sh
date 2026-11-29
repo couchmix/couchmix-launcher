@@ -3,7 +3,7 @@
 
 # The couchmix-1 runtime (docs/DEVELOPING.md, "What a native cart can
 # count on"): the libraries a native cart's program may take for granted,
-# at trixie's versions, and what the Godot template links. Anything else a
+# at trixie's versions. Anything else a
 # game needs it ships in its lib/.
 PKGS_RUNTIME=(
   libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0

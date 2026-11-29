@@ -23,7 +23,7 @@ import stat
 import threading
 import time
 
-from runner import manifest, pack, renderer as renderers, wayland
+from runner import manifest, pack, wayland
 
 try:
     import seccomp
@@ -34,15 +34,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
 JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
-# Beside the template and its pack, where Godot reads an override.cfg after
-# the game's project settings (game.pck beside the executable): a renderer that can't start falls back to GL, and GL
-# to GLES, whatever the cart's project says. A mobile launch on a board whose
-# Vulkan is broken still boots, in compatibility.
-JAIL_GODOT_OVERRIDE = "/run/couchmix/game/override.cfg"
-GODOT_OVERRIDE = (b"; couchmix runner/jail.py: the console's project setting overrides\n"
-                  b"[rendering]\n"
-                  b"rendering_device/fallback_to_opengl3=true\n"
-                  b"gl_compatibility/fallback_to_gles=true\n")
 TMP_BYTES = 256 << 20
 RUN_BYTES = 16 << 20
 # The game's own cache directory (the supervisor's caches/<id>/), split into
@@ -67,12 +58,6 @@ SHIM_PLACES = (
     os.path.join(HERE, "couchmix-shim.so"),
     os.path.expanduser("~/couchmix/lib/couchmix-shim.so"),
     "/usr/local/lib/couchmix/couchmix-shim.so",
-)
-
-# Where console-owned built-in runtime adapters live, first found wins.
-RUNTIMES_PLACES = (
-    "/usr/lib/couchmix/runtimes",
-    os.path.join(HERE, "runtimes"),
 )
 
 # Files from the host's /etc a game's libraries read.
@@ -142,15 +127,6 @@ TIOCLINUX = 0x541C
 FALLOC_FL_KEEP_SIZE = 0x01
 
 
-def find_runtimes_dir(environ=None):
-    env = os.environ if environ is None else environ
-    override = env.get("COUCHMIX_RUNTIMES_DIR") or ""
-    for p in (override, *RUNTIMES_PLACES):
-        if p and os.path.isdir(p):
-            return p
-    return None
-
-
 def _open_in_tree(root, rel, what):
     """An O_RDONLY fd on root/rel, refusing a symlink anywhere on the way."""
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -171,45 +147,24 @@ def _open_in_tree(root, rel, what):
         os.close(fd)
 
 
-def check_program(root, man, runtimes_dir=None):
-    """The tree's program checked as the validator does: for a native cart,
-    a regular file in the tree (no symlink on the way), a dynamically
-    linked aarch64 ELF with the console's loader, and every lib/*.so* an
-    aarch64 library; for a Godot cart, its pack, and the console's Godot
-    adapter installed."""
+def check_program(root, man):
+    """The tree's program checked as the validator does: a regular file in
+    the tree (no symlink on the way), a dynamically linked aarch64 ELF
+    with the console's loader and 16 KiB-aligned segments, and every
+    lib/*.so* an aarch64 library aligned the same way."""
     man.check_files((rel, os.path.getsize(full)) for rel, full, _ in pack.entries(root))
-    if man.is_native:
-        what = f"the program {man.exec[0]}"
-        pfd = _open_in_tree(root, man.exec[0], what)
-        try:
-            st = os.fstat(pfd)
-            if not stat.S_ISREG(st.st_mode):
-                raise manifest.Refused("bad_exec", f"{what} isn't a file")
-            info = manifest.elf_info(lambda off, n: os.pread(pfd, n, off), st.st_size, what)
-        finally:
-            os.close(pfd)
-        manifest.check_interp(info, what)
-        check_bundled_libs(root, man)
-        return {"runtime": man.runtime, "exec": man.exec, "bytes": st.st_size, **info}
-    what = f"the payload {man.payload}"
-    pfd = _open_in_tree(root, man.payload, what)
+    what = f"the program {man.exec[0]}"
+    pfd = _open_in_tree(root, man.exec[0], what)
     try:
         st = os.fstat(pfd)
         if not stat.S_ISREG(st.st_mode):
-            raise manifest.Refused("bad_exec", f"{what} isn't a regular file")
-        if st.st_size <= 0:
-            raise manifest.Refused("bad_exec", f"{what} is empty")
-        if st.st_size > manifest.PAYLOAD_MAX:
-            raise manifest.Refused("file_too_large", f"{what} exceeds the runtime cap")
+            raise manifest.Refused("bad_exec", f"{what} isn't a file")
+        info = manifest.elf_info(lambda off, n: os.pread(pfd, n, off), st.st_size, what)
     finally:
         os.close(pfd)
-    rdir = runtimes_dir or find_runtimes_dir()
-    binary = os.path.join(rdir, manifest.GODOT) if rdir else None
-    if not binary or not os.path.isfile(binary):
-        raise manifest.Refused("runtime_unsupported",
-                               f"built-in runtime {man.runtime} isn't installed on this console")
-    return {"runtime": man.runtime, "adapter": man.adapter, "payload": man.payload,
-            "bytes": st.st_size}
+    manifest.check_interp(info, what)
+    check_bundled_libs(root, man)
+    return {"runtime": man.runtime, "exec": man.exec, "bytes": st.st_size, **info}
 
 
 def check_bundled_libs(root, man):
@@ -349,8 +304,7 @@ class Jail:
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
                  environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, require_shim=True, runtimes_dir=None, native_scale=None,
-                 renderer=None):
+                 die_with_parent=True, cache_dir=None, require_shim=True, native_scale=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
@@ -371,18 +325,6 @@ class Jail:
         self.die_with_parent = die_with_parent
         self.require_shim = require_shim
         self.shim = shim or find_shim(self.environ)
-        self.runtimes_dir = os.path.abspath(runtimes_dir) if runtimes_dir else find_runtimes_dir(self.environ)
-        # The Godot renderer preset (runner/renderer.py), decided here: the
-        # jail has no device tree. renderer names one outright.
-        if man.is_native:
-            self.renderer, self.renderer_why = None, "a native cart draws as it likes"
-        elif renderer is not None:
-            if renderer not in renderers.PRESETS:
-                raise ValueError(f"unknown renderer {renderer!r}")
-            self.renderer, self.renderer_why = renderer, "the caller's choice"
-        else:
-            self.renderer, self.renderer_why = renderers.decide(getattr(man, "renderer", None), self.environ)
-        self.godot_override_fd = None  # build()'s override.cfg memfd
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
             self.user = pwd.getpwuid(self.uid).pw_name
@@ -465,12 +407,8 @@ class Jail:
             # to its working directory, /app, read-only).
             e["SDL_DISKAUDIOFILE"] = JAIL_DISK_AUDIO
             e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
-        if self.man.is_native:
-            # A native cart's own shared libraries, in its lib/.
-            e["LD_LIBRARY_PATH"] = "/app/lib"
-        else:
-            e["XDG_DATA_HOME"] = "/save"
-            e["XDG_CONFIG_HOME"] = "/save"
+        # The cart's own shared libraries, in its lib/.
+        e["LD_LIBRARY_PATH"] = "/app/lib"
         e.update(self.extra_env)
         e.update(self.man.env)  # the manifest can't set any key above (manifest.env_key_allowed)
         return e
@@ -543,23 +481,6 @@ class Jail:
         a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
-        if self.man.is_native:
-            # A native cart runs its own program and never sees the
-            # console's runtimes.
-            if os.path.isdir(manifest.RUNTIMES_DIR):
-                a += ["--size", "4096", "--tmpfs", manifest.RUNTIMES_DIR]
-        else:
-            if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
-                raise RuntimeError("the console Godot runtime directory is missing")
-            # The stock template discovers game.pck beside its executable. Create the
-            # alias inside the namespace so a host-side mount never follows cart data.
-            a += ["--ro-bind", os.path.join(self.runtimes_dir, manifest.GODOT), self.man.host_exec()[0],
-                  "--size", "4096", "--tmpfs", "/run/couchmix/game",
-                  "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game",
-                  "--symlink", "/app/" + self.man.payload, "/run/couchmix/game/game.pck"]
-            if self.godot_override_fd is not None:
-                a += ["--file", str(self.godot_override_fd), JAIL_GODOT_OVERRIDE]
-            a += ["--remount-ro", "/run/couchmix/game"]
         audio = self.disk_audio()
         if audio:
             a += ["--bind", audio, JAIL_DISK_AUDIO]
@@ -569,7 +490,7 @@ class Jail:
         a += ["--remount-ro", "/", "--chdir", "/app"]
         for k, v in sorted(self.env().items()):
             a += ["--setenv", k, v]
-        cmd = self.man.host_exec(self.renderer)
+        cmd = self.man.host_exec()
         a += ["--seccomp", str(seccomp_fd), "--info-fd", str(info_fd), "--"] + cmd
         return a
 
@@ -597,14 +518,11 @@ class Jail:
         sec = seccomp_filter_fd()
         pw = _memfd("couchmix-passwd", passwd)
         gr = _memfd("couchmix-group", group)
-        if not self.man.is_native:
-            self.godot_override_fd = _memfd("couchmix-godot-override", GODOT_OVERRIDE)
         self.info_r, info_w = os.pipe()
         os.set_inheritable(info_w, True)
-        extra = [] if self.godot_override_fd is None else [self.godot_override_fd]
-        for fd in (sec, pw, gr, *extra):
+        for fd in (sec, pw, gr):
             os.set_inheritable(fd, True)
-        self.fds = [sec, pw, gr, *extra, info_w]
+        self.fds = [sec, pw, gr, info_w]
         argv = self.argv(sec, pw, gr, info_w)
         fds = list(self.fds)
         for fd in (self.heartbeat_fd, self.control_fd):
@@ -635,7 +553,6 @@ class Jail:
             except OSError:
                 pass
         self.fds = []
-        self.godot_override_fd = None
 
     def read_info(self, timeout):
         """The jail's first process's pid outside it, from bwrap's info fd,

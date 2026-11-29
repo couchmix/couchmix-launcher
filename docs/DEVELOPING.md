@@ -9,7 +9,7 @@ how to get it onto the TV while you work on it.
 
 ## The short version
 
-1. Build your game for **aarch64 Linux** (or export a **Godot 4** pack).
+1. Build your game for **aarch64 Linux**, with any engine.
 2. Put it in a directory with a `manifest.json` (below), and pack it:
    `dev/couchmix-pack DIR -o game.cmx`.
 3. Get it onto the console, by any of:
@@ -25,14 +25,9 @@ how to get it onto the TV while you work on it.
 
 ## The cart
 
-A cart is a zip, stored or deflate, of a directory tree. There are two
-kinds.
-
-### Native carts (any engine)
-
-The game is its own program. Use this for SDL, raylib, Bevy, Love2D or
-Defold exports, your own engine, or a Godot export template you built
-yourself.
+A cart is a zip, stored or deflate, of a directory tree: your game's own
+program and whatever it reads. Every engine ships the same way: SDL,
+raylib, Bevy, LÖVE, Defold, Godot, or your own.
 
 ```
 manifest.json
@@ -57,12 +52,18 @@ assets/...         anything else the game reads
 }
 ```
 
-- `runtime` is `"couchmix-1"`, the default when it's left out.
-- `exec` is the command line. Its first item is a path inside the cart,
-  and it may have at most 32 items.
-- `env` holds up to 32 variables of the game's own. It can't set what the
-  console sets (`LD_*`, `XDG_*`, `WAYLAND_*`, `PULSE_*`, `COUCHMIX_*`,
-  `HOME`, `PATH`, the `SDL_*` keys the jail sets, Mesa's cache).
+| Field | Meaning |
+|---|---|
+| `couchmix` | The cart format. Always `1`. |
+| `exec` | The command line. Its first item is the program, a path inside the cart; at most 32 items. |
+| `env` | Up to 32 variables of the game's own (below). |
+| `runtime` | `"couchmix-1"`, the default: the libraries the game can count on (below). |
+| `name`, `version`, `creator`, `description` | The game's page. Without `name`, the link's file name is used. |
+| `cover` | A PNG or JPEG in the cart, for the tile and the page. |
+| `players` | How many play at once. Over 1 puts the game on the Couch Co-op shelf. |
+| `save.max_bytes` | The most `/save` may hold: 64 MiB by default, 256 MiB at most. |
+| `native_scale` | `true` to see a 4K TV as 3840x2160 instead of 1920x1080 (below). |
+
 - The program must be an **ELF64 aarch64 executable, dynamically linked**
   with `/lib/ld-linux-aarch64.so.1` as its interpreter. Static binaries
   are refused, because the console sees a game's frames through the
@@ -73,60 +74,30 @@ assets/...         anything else the game reads
   applies to every `lib/*.so*`.
 - `lib/` is on the game's `LD_LIBRARY_PATH`, so ship whatever the console
   doesn't have (below) there.
+- `env` can't set what the console sets (`LD_*`, `XDG_*`, `WAYLAND_*`,
+  `PULSE_*`, `COUCHMIX_*`, `HOME`, `PATH`, the `SDL_*` keys the jail sets,
+  Mesa's cache).
+- Your game picks its own renderer: GLES, desktop GL or Vulkan are all
+  there. The ROCK 5C's Mali-G610 runs Vulkan well; the Pi 5's is better
+  with GLES ([console/bench/ROCK5C_BENCHMARK.md](../console/bench/ROCK5C_BENCHMARK.md)).
 
-### Godot carts
-
-A Godot 4 project needs no program of its own: export a `.pck`, and the
-console runs it on its own copy of the official Godot 4.7 export template.
-
-```json
-{
-  "couchmix": 1,
-  "name": "Lava Sumo",
-  "runtime": "couchmix-godot",
-  "adapter": "godot-4",
-  "payload": "payload/game.pck",
-  "renderer": "mobile",
-  "players": 4
-}
-```
-
-- The cart is `manifest.json`, an optional cover, and `payload/` holding
-  the `.pck` (at most 1 GiB). Nothing else is allowed outside `payload/`.
-- `renderer` is optional and is only a request: `compatibility` (GLES 3),
-  `mobile` (Vulkan) or `forward_plus` (Vulkan). The console grants it up
-  to what the board allows ([runner/renderer.py](../console/runner/renderer.py)).
-  The ROCK 5C defaults to `mobile`; the Pi 5, boards with less than
-  1.5 GiB and unknown boards get `compatibility`. `forward_plus` is only
-  granted on Vulkan boards with 3 GiB or more. If a Vulkan renderer can't
-  start, Godot falls back to GL.
-- Godot's `user://` is under `/save`, so `ConfigFile` and `FileAccess`
-  saves just work.
-- [console/carts/godot](../console/carts/godot/) is a working project: it
-  draws, plays a tone, reads the pads and saves.
-
-### Fields both kinds share
-
-| Field | Meaning |
-|---|---|
-| `couchmix` | The cart format. Always `1`. |
-| `name`, `version`, `creator`, `description` | The game's page. Without `name`, the link's file name is used. |
-| `cover` | A PNG or JPEG in the cart, for the tile and the page. |
-| `players` | How many play at once. Over 1 puts the game on the Couch Co-op shelf. |
-| `save.max_bytes` | The most `/save` may hold: 64 MiB by default, 256 MiB at most. |
-| `native_scale` | `true` to see a 4K TV as 3840x2160 instead of 1920x1080 (below). |
+[console/carts](../console/carts/) has small examples in C (SDL2, SDL3,
+GLES), and [console/carts/godot](../console/carts/godot/) packs a Godot
+project: the official Linux arm64 export template as the program, with
+its `.pck` beside it.
 
 No cart can name network endpoints: every game runs offline.
 
 ## What the game runs in
 
-Every game, native or Godot, runs in the same jail (bubblewrap and a
-seccomp filter):
+Every game runs in the same jail (bubblewrap and a seccomp filter):
 
 - **Its files:** the cart's tree at `/app`, read-only. The working
   directory is `/app`.
 - **Its saves:** `/save` is the game's own directory for the active
-  profile, writable (`$HOME` too, and `COUCHMIX_SAVE_DIR`). The console
+  profile, writable. It's the game's `$HOME` too (and `COUCHMIX_SAVE_DIR`),
+  so an engine that saves under `~/.local/share` (Godot's `user://`, say)
+  saves there. The console
   watches it: each change that settles is synced to the card, and going
   over `save.max_bytes` (or 10,000 files) ends the game. Clear save in the
   game's options moves it aside.
@@ -140,7 +111,7 @@ seccomp filter):
   the board's RAM: about 1.2 GiB on 2 GB boards, about 3 GiB on 4 GB
   boards, and at most 3.5 GiB above that. A game that goes over is killed.
 
-## What a native cart can count on
+## What a cart can count on
 
 The console has Debian trixie's aarch64 libraries (the `couchmix-1`
 runtime, `PKGS_RUNTIME` in
@@ -222,11 +193,11 @@ The game's page says why, in a sentence. The reasons:
 |---|---|
 | `bad_elf` | Not an aarch64 ELF, the wrong loader, or segments not aligned for 16 KiB pages (in the program or a `lib/*.so*`). |
 | `static_binary` | Link dynamically. |
-| `bad_exec` | `exec` (or `payload`) doesn't name a file in the cart. |
+| `bad_exec` | `exec` doesn't name a file in the cart. |
 | `bad_env` | `env` sets something the console owns. |
-| `bad_tree` | A symlink, a special file, or (in a Godot cart) a file outside `payload/`. |
-| `runtime_unsupported` | A `runtime` other than `couchmix-1` or `couchmix-godot`. |
-| `manifest_damaged` | `manifest.json` isn't valid, or has a field of the wrong kind or of the other runtime's. |
+| `bad_tree` | A symlink or a special file in the cart. |
+| `runtime_unsupported` | A `runtime` other than `couchmix-1`. |
+| `manifest_damaged` | `manifest.json` isn't valid, or has a field of the wrong kind. |
 | `missing_library` | The program needs a library neither the console nor `lib/` has. |
 | `save_too_large` | `/save` went over `save.max_bytes`. |
-| `file_too_large`, `too_large` | A file over 512 MiB (a native program over 256 MiB), or a cart over 16 GiB. |
+| `file_too_large`, `too_large` | A file over 512 MiB (the program over 256 MiB), or a cart over 16 GiB. |

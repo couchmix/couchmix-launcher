@@ -74,7 +74,7 @@ DETAILS = {
     "too_large": "the cartridge is 20 GiB; the limit is 16 GiB",
     "no_space": "needs 2.4 GiB more and 256 MiB kept free; 1.9 GiB is free",
     "interrupted": "the connection closed early",
-    "invalid_cart": "built for runtime couchmix-2; this console has couchmix-godot",
+    "invalid_cart": "built for runtime couchmix-2; this console has couchmix-1",
 }
 SPEED = 2_000_000  # bytes a second
 
@@ -146,8 +146,8 @@ def design_seed(now):
 
 
 def manifest_of(name, version, players):
-    return {"couchmix": 1, "name": name, "version": version, "players": players, "payload": "payload/game.pck",
-            "runtime": "couchmix-godot", "adapter": "godot-4"}
+    return {"couchmix": 1, "name": name, "version": version, "players": players, "exec": ["bin/game"],
+            "runtime": "couchmix-1"}
 
 
 def seed(kind):

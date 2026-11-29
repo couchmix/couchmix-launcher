@@ -3,11 +3,10 @@
   python3 -m runner.pack DIR -o OUT.cmx        (from console/)
   dev/couchmix-pack DIR -o OUT.cmx             (the same, from the repo)
 
-The tree needs a manifest.json the runner accepts and what it names: a
-native cart's program (an aarch64 ELF, dynamically linked, and any
-lib/*.so* it bundles) or a Godot cart's pack. The zip is deterministic
-(sorted names, a fixed date), deflated, with a native cart's executables
-kept executable. Symlinks, special files and anything else the validator
+The tree needs a manifest.json the runner accepts and the program it
+names (an aarch64 ELF, dynamically linked, and any lib/*.so* it bundles).
+The zip is deterministic (sorted names, a fixed date), deflated, with
+executables kept executable. Symlinks, special files and anything else the validator
 would refuse are refused here first. Standard library only.
 """
 
@@ -52,14 +51,12 @@ def entries(src):
 
 
 def check(src, check_program=True):
-    """The tree's manifest and what it names, checked as the runner would.
-    check_program=False skips a native program's ELF checks (a cart built
-    for tests on another machine)."""
+    """The tree's manifest and program, checked as the runner would.
+    check_program=False skips the program's ELF checks (a cart built for
+    tests on another machine)."""
     with open(os.path.join(src, "manifest.json"), "rb") as f:
         m = manifest.Manifest(manifest.loads(f.read(manifest.MANIFEST_MAX + 1)))
     payload_total = m.check_files((rel, os.path.getsize(full)) for rel, full, _ in entries(src))
-    if not m.is_native:
-        return m, {"runtime": m.runtime, "adapter": m.adapter, "payload": m.payload, "bytes": payload_total}
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
         raise manifest.Refused("bad_exec", f"the program {m.exec[0]} isn't a file in the tree")
@@ -90,7 +87,7 @@ def pack(src, out, check_program=True):
             zi = zipfile.ZipInfo(rel, DATE)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.create_system = 3  # unix: the mode below is read back
-            executable = m.is_native and (mode & 0o111 or rel == m.exec[0])
+            executable = mode & 0o111 or rel == m.exec[0]
             zi.external_attr = (stat.S_IFREG | (0o755 if executable else 0o644)) << 16
             zi.file_size = os.path.getsize(full)
             with open(full, "rb") as f, z.open(zi, "w", force_zip64=zi.file_size >= (1 << 31)) as entry_out:
@@ -101,10 +98,10 @@ def pack(src, out, check_program=True):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Pack a cart tree into a .cmx.")
-    p.add_argument("src", help="the tree: manifest.json and the program or Godot pack it names")
+    p.add_argument("src", help="the tree: manifest.json and the program it names")
     p.add_argument("-o", "--output", required=True, help="the .cmx to write")
     p.add_argument("--no-check-program", action="store_true",
-                   help="skip a native program's ELF checks (a cart built for tests)")
+                   help="skip the program's ELF checks (a cart built for tests)")
     a = p.parse_args(argv)
     try:
         m = pack(a.src, a.output, check_program=not a.no_check_program)

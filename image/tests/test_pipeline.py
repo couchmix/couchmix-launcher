@@ -199,34 +199,17 @@ class Steps(unittest.TestCase):
             for word in ("WASMCART", "LIBNODE", "wasmcart-native", "libnode"):
                 self.assertNotIn(word, text, "/".join(path))
 
-    def test_the_shim_and_builtin_runtimes_are_built_pinned_and_checked(self):
+    def test_the_shim_is_built_and_there_are_no_builtin_runtimes(self):
         runner = read("console", "pi", "steps", "runner.sh")
         self.assertIn("make -s -C", runner)
         self.assertIn("couchmix-shim.stamp", runner)
-        self.assertIn("--templates-only", runner)
+        # Every cart is native: an upgrade takes away the old runtimes.
+        self.assertIn("rm -rf /usr/lib/couchmix/runtimes", runner)
+        self.assertNotIn("fetch.py", runner)
         custom = read("image", "customize.sh")
-        self.assertIn("RUNTIME=couchmix-1 couchmix-godot", custom)
-        self.assertIn("bin/godot4-template", custom)
-        self.assertIn("bin/godot4-template", read("image", "check", "check_rootfs.py"))
-
-    def test_adapter_inventory_and_cached_install_upgrade(self):
-        src = os.path.join(REPO, "console/runner/runtimes")
-        adapters = read(src, "adapters.list").splitlines()
-        self.assertEqual(adapters, ["couchmix-godot"])
-
-        with tempfile.TemporaryDirectory() as dst:
-            for binary in adapters + ["couchmix-chiaki", "couchmix-cloud", "other-engine"]:
-                path = os.path.join(dst, binary)
-                open(path, "wb").close()
-                os.chmod(path, 0o755)
-            subprocess.run(["bash", "-euc", """
-                . "$1/runner.sh"
-                live() { return 1; }
-                runner_adapters_stamp "$2" > "$3/stamp"
-                runner_install_adapters "$2" "$3" "$3/stamp"
-                runner_install_adapters "$2" "$3" "$3/stamp"
-            """, "bash", STEPS, src, dst], check=True, capture_output=True)
-            self.assertCountEqual(os.listdir(dst), adapters + ["other-engine", "stamp"])
+        self.assertIn("RUNTIME=couchmix-1\n", custom)
+        self.assertNotIn("godot", custom.lower())
+        self.assertIn("no built-in runtimes", read("image", "check", "check_rootfs.py"))
 
 
 class Layout(unittest.TestCase):

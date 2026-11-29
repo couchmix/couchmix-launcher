@@ -2,49 +2,6 @@
 # runs games with, and its one compiled piece, the shim preloaded into
 # every game, built here into $CM/lib (where runner/jail.py looks).
 
-runner_adapters_stamp() {
-  local src=$1
-  {
-    cat "$src/Makefile" "$src/adapters.list" "$src/couchmix_godot.c"
-  } | sha256sum | cut -d' ' -f1
-}
-
-runner_install_adapters() (
-  local src=$1 dst=$2 stamp_file=$3 stamp adapter complete=true
-  stamp=$(runner_adapters_stamp "$src")
-  while IFS= read -r adapter; do
-    if [ ! -x "$dst/$adapter" ] || [ ! -f "$dst/$adapter" ]; then
-      complete=false
-      break
-    fi
-  done < "$src/adapters.list"
-  if [ "$complete" = true ] && [ "$(cat "$stamp_file" 2>/dev/null)" = "$stamp" ]; then
-    echo "runtimes up to date"
-  else
-    local build
-    build=$(mktemp -d)
-    trap 'rm -rf "$build"' EXIT
-    cp "$src/Makefile" "$src/adapters.list" "$src/couchmix_godot.c" "$build/"
-    make -s -C "$build" couchmix-godot
-    local run=()
-    if live; then run=(sudo); fi
-    "${run[@]}" install -D -m 755 "$build/couchmix-godot" "$dst/couchmix-godot.new"
-    "${run[@]}" mv -f "$dst/couchmix-godot.new" "$dst/couchmix-godot"
-    echo "$stamp" > "$stamp_file"
-    echo "runtimes installed: $dst"
-  fi
-  # An upgrade can leave the previous console streaming adapters installed.
-  local run=()
-  if live; then
-    run=(sudo)
-  fi
-  for adapter in couchmix-chiaki couchmix-cloud couchmix-libretro couchmix-tic80 couchmix-love couchmix-web couchmix-ruffle couchmix-portmaster couchmix-moonlight; do
-    if [ -e "$dst/$adapter" ] || [ -L "$dst/$adapter" ]; then
-      "${run[@]}" rm -f -- "$dst/$adapter"
-    fi
-  done
-)
-
 step_runner() {
   say "runner: the shim"
   mkdir -p "$CM/lib" "$CM/carts" "$CM/results"
@@ -65,24 +22,14 @@ step_runner() {
     echo "$stamp" > "$CM/lib/couchmix-shim.stamp"
     echo "shim built: $CM/lib/couchmix-shim.so"
   fi
-  say "runner: built-in runtimes"
-  runner_install_adapters "$CONSOLE/runner/runtimes" /usr/lib/couchmix/runtimes "$CM/lib/couchmix-runtimes.stamp"
-  local godot_src="$CONSOLE/carts/godot"
-  local dst=/usr/lib/couchmix/runtimes/bin/godot4-template
-  local pin
-  pin=$(sha256sum "$godot_src/pin.json" | cut -d' ' -f1)
-  if [ -x "$dst" ] && [ "$(cat "$CM/lib/godot4-template.stamp" 2>/dev/null)" = "$pin" ]; then
-    return
-  fi
-  (
-    set -e
-    cache=$(mktemp -d -p /var/tmp couchmix-godot.XXXXXX)
-    trap 'rm -rf "$cache"' EXIT
-    template_dir=$(COUCHMIX_GODOT_CACHE="$cache" python3 "$godot_src/fetch.py" --templates-only)
+  # Every game is a native cart now, its own program: the console has no
+  # built-in runtimes. An upgrade takes away those an older setup
+  # installed (the Godot adapter and template, and earlier ones).
+  if [ -e /usr/lib/couchmix/runtimes ]; then
+    say "runner: the old built-in runtimes go"
     local run=()
     if live; then run=(sudo); fi
-    "${run[@]}" install -D -m 755 "$template_dir/linux_release.arm64" "$dst.new"
-    "${run[@]}" mv -f "$dst.new" "$dst"
-  )
-  echo "$pin" > "$CM/lib/godot4-template.stamp"
+    "${run[@]}" rm -rf /usr/lib/couchmix/runtimes
+  fi
+  rm -f "$CM/lib/couchmix-runtimes.stamp" "$CM/lib/godot4-template.stamp"
 }

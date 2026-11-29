@@ -357,7 +357,7 @@ def check_code(img, repo, board):
           release.replace("\n", " | ").strip())
     check("/etc/couchmix-release names the board", board in ("pi5", "rock5c") and f"\nBOARD={board}\n" in release,
           board)
-    check("/etc/couchmix-release names the runtimes", "\nRUNTIME=couchmix-1 couchmix-godot\n" in release)
+    check("/etc/couchmix-release names the runtime", "\nRUNTIME=couchmix-1\n" in release)
     not_users, caches = [], []
     for top in (HOME,):
         for dirpath, dirnames, filenames in os.walk(img.p(top)):
@@ -374,18 +374,7 @@ def check_code(img, repo, board):
     r = img.run("ldd", f"{HOME}/couchmix/lib/couchmix-shim.so")
     missing = [l.strip() for l in r.stdout.splitlines() if "not found" in l]
     check("the shim's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
-    with open(os.path.join(repo, "console/runner/runtimes/adapters.list")) as f:
-        adapters = f.read().splitlines()
-    for binary in [*adapters, "bin/godot4-template"]:
-        rt_bin = f"/usr/lib/couchmix/runtimes/{binary}"
-        host_bin = img.p(rt_bin)
-        ok_bin = os.path.isfile(host_bin) and os.access(host_bin, os.X_OK)
-        check(f"built-in runtime {rt_bin} present", ok_bin)
-        if ok_bin:
-            rr = img.run("ldd", rt_bin)
-            rmiss = [l.strip() for l in rr.stdout.splitlines() if "not found" in l]
-            check(f"{rt_bin} libraries all there", rr.returncode == 0 and not rmiss,
-                  "; ".join(rmiss) or rr.stderr.strip())
+    check("no built-in runtimes", not img.exists("/usr/lib/couchmix/runtimes"))
     for lib in ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libGLESv2.so.2", "libvulkan.so.1",
                 "libopenal.so.1", "libSDL2_mixer-2.0.so.0", "libSDL2_image-2.0.so.0", "libSDL2_ttf-2.0.so.0"):
         check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))

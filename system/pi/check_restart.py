@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Restart for real, over a game with a save (milestone 006, task 5).
 
-On the Pi, with the console up and a game with a save running (the stock
-Godot probe, whose user://probe-save.json counts its frames, or the test
-stub's countcart, whose /save/counter is a number in text):
+On the Pi, with the console up and a game with a save running (the Godot
+probe, whose user://probe-save.json counts its frames, or the test kit's
+countcart, whose /save/counter is a number in text):
 
   python3 check_restart.py press     notes the save's counter, the time and
                                      the launcher's place, then asks
@@ -50,9 +50,10 @@ def call(sock, msg, timeout=10):
 
 def save_path(st):
     # The game's profile is the active one (milestone 017). A game's saves
-    # are a directory (milestone 021), its /save. A Godot game's user:// is
-    # /save/godot/app_userdata/<project>/, where the probe keeps
-    # probe-save.json; countcart keeps /save/counter.
+    # are a directory (milestone 021), its /save, which is its $HOME. A
+    # Godot game's user:// is ~/.local/share/godot/app_userdata/<project>/,
+    # where the Godot probe keeps probe-save.json; countcart keeps
+    # /save/counter.
     saves = os.path.join(HOME, "couchmix", "saves", st.get("profile") or "default")
     if st.get("game"):
         d = os.path.join(saves, st["game"])
@@ -60,7 +61,8 @@ def save_path(st):
         d = os.path.join(saves, "dev-" + st["cart"].rsplit(".", 1)[0])
     else:
         return None
-    probes = sorted(glob.glob(os.path.join(glob.escape(d), "godot", "app_userdata", "*", "probe-save.json")))
+    probes = sorted(glob.glob(os.path.join(glob.escape(d), ".local", "share", "godot", "app_userdata", "*",
+                                           "probe-save.json")))
     if probes:
         return probes[0]
     return os.path.join(d, "counter")

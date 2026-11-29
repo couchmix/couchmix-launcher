@@ -1,15 +1,16 @@
 # Headless stand-in for the Pi: Debian trixie arm64 (what current Raspberry Pi
-# OS is built on), the runner's jail (bubblewrap, python3-seccomp) and shim,
-# the Godot runtime, labwc on the headless wlroots backend, and
-# software GL. Good for checking that the pieces fit together, and for
-# testing Godot carts. Says nothing about Pi performance.
+# OS is built on), the couchmix-1 runtime's libraries, the runner's jail
+# (bubblewrap, python3-seccomp) and shim, labwc on the headless wlroots
+# backend, and software GL. Good for checking that the pieces fit together,
+# for building native carts against the console's libraries, and for running
+# them. Says nothing about Pi performance.
 #
 #   docker build -t couchmix-sim -f sim/Dockerfile .     (from console/)
 #
 # Tag it couchmix-sim:m021 too (docker tag couchmix-sim couchmix-sim:m021):
-# the Godot probe builder and Godot.Dockerfile default
-# to that tag, while tests/run-library-tests.sh and dev/couchmix-dev take the
-# image from COUCHMIX_SIM_IMAGE (default couchmix-sim).
+# the Godot probe builder defaults to that tag, while
+# tests/run-library-tests.sh and dev/couchmix-dev take the image from
+# COUCHMIX_SIM_IMAGE (default couchmix-sim).
 
 FROM debian:trixie
 
@@ -27,20 +28,11 @@ RUN bash -c '. /tmp/couchmix-packages.sh && apt-get update \
       && apt-get install -y --no-install-recommends "${PKGS_RUNTIME[@]}"' \
     && rm -rf /var/lib/apt/lists/* /tmp/couchmix-packages.sh
 
-# The shim and built-in runtime adapters, where the runner looks for them
-# when they aren't beside runner/ (the repo is mounted read-only for some suites).
+# The shim, where the runner looks for it when it isn't beside runner/ (the
+# repo is mounted read-only for some suites).
 COPY runner/shim.c runner/shim_pulse.c runner/shim_pulse.h runner/Makefile /build/shim/
 RUN make -C /build/shim couchmix-shim.so \
     && install -D -m 644 /build/shim/couchmix-shim.so /usr/local/lib/couchmix/couchmix-shim.so
-COPY runner/runtimes/ /build/runtimes/
-RUN make -C /build/runtimes install
-
-COPY carts/godot/fetch.py carts/godot/pin.json /build/godot/
-RUN case "$(uname -m)" in aarch64) arch=arm64 ;; x86_64) arch=x86_64 ;; *) exit 1 ;; esac \
-    && template_dir=$(python3 /build/godot/fetch.py --templates-only --template-arch "$arch") \
-    && install -D -m 755 "$template_dir/linux_release.$arch" /usr/lib/couchmix/runtimes/bin/godot4-template \
-    && rm -rf /tmp/couchmix-godot
-
 RUN useradd -m couch
 USER couch
 WORKDIR /home/couch

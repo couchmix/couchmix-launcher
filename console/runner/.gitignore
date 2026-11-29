@@ -19,5 +19,6 @@ tests/shim_pulse_test
 tests/shim_vulkan_test
 tests/shim_vulkan_direct_test
 tests/vulkan/
-runtimes/couchmix-*
+tests/toplevel/
+tests/density/
 

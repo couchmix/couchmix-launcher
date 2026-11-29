@@ -35,8 +35,6 @@ exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" 
     cp -R /repo/console /tmp/cmx-tests/
     ln -s /repo/dev /tmp/cmx-tests/dev
     chown -R couch /tmp/cmx-tests/console
-    export COUCHMIX_RUNTIMES_DIR=/tmp/cmx-tests/console/tests/fixtures/runtimes
-    runuser -u couch -- make -Bs -C /tmp/cmx-tests/console/tests/fixtures runtimes
     python3 -B /tmp/cmx-tests/console/tests/fault_server.py dns > /tmp/dns.log 2>&1 &
     for _ in $(seq 1 50); do grep -q "fake dns" /tmp/dns.log 2>/dev/null && break; sleep 0.1; done
     cd /tmp/cmx-tests/console/tests

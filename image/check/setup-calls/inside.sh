@@ -47,20 +47,12 @@ for d in console:couchmix-console launcher:couchmix-launcher system:couchmix-sys
 done
 find "$H" -name __pycache__ -prune -exec rm -rf {} +
 rm -rf "$H/couchmix-console/results" "$H/couchmix-launcher/results"
-# What's there already: the shim and built-in runtimes built from this source,
+# What's there already: the shim built from this source,
 # cloud-init off, and the board's boot configuration with what setup.sh adds.
-mkdir -p "$H/couchmix/lib" /usr/lib/couchmix/runtimes/bin /usr/lib/couchmix/runtimes/lib
+mkdir -p "$H/couchmix/lib"
 touch "$H/couchmix/lib/couchmix-shim.so"
 cat "$H/couchmix-console/runner/shim.c" "$H/couchmix-console/runner/shim_pulse.c" "$H/couchmix-console/runner/shim_pulse.h" "$H/couchmix-console/runner/Makefile" | sha256sum | cut -d' ' -f1 \
   > "$H/couchmix/lib/couchmix-shim.stamp"
-. "$H/couchmix-console/pi/steps/runner.sh"
-src="$H/couchmix-console/runner/runtimes"
-runner_adapters_stamp "$src" > "$H/couchmix/lib/couchmix-runtimes.stamp"
-while IFS= read -r adapter; do
-  install -m 755 /dev/null "/usr/lib/couchmix/runtimes/$adapter"
-done < "$src/adapters.list"
-install -m 755 /dev/null /usr/lib/couchmix/runtimes/bin/godot4-template
-sha256sum "$H/couchmix-console/carts/godot/pin.json" | cut -d' ' -f1 > "$H/couchmix/lib/godot4-template.stamp"
 chown -R "$U:$U" "$H"
 mkdir -p /etc/cloud
 touch /etc/cloud/cloud-init.disabled

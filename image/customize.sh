@@ -84,9 +84,9 @@ say "Couchmix's code, as console/pi/deploy.sh lays it out"
 # without root. The excludes
 # are deploy.sh's (image/tests checks they stay the same).
 rsync -a --exclude results/ --exclude '__pycache__/' \
-  --exclude 'runner/couchmix-shim.so' --exclude 'tests/fixtures/runtimes/' --exclude 'runner/tests/*-stub.so' \
+  --exclude 'runner/couchmix-shim.so' --exclude 'runner/tests/*-stub.so' \
   --exclude 'runner/tests/shim*_test' --exclude 'runner/tests/local/' \
-  --exclude 'runner/runtimes/couchmix-godot' \
+  --exclude 'runner/tests/walls/' --exclude 'runner/tests/toplevel/' --exclude 'runner/tests/density/' \
   "$CM_REPO/console/" "$CM_HOME/couchmix-console/"
 rsync -a --exclude results/ --exclude '__pycache__/' "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
 rsync -a --exclude '__pycache__/' "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
@@ -199,7 +199,7 @@ cat > /etc/couchmix-release <<EOF
 IMAGE=$CM_IMAGE_NAME
 BOARD=$BOARD
 REVISION=$CM_REVISION
-RUNTIME=couchmix-1 couchmix-godot
+RUNTIME=couchmix-1
 BASE=${BASE_URL:-}
 BASE_SHA256=${BASE_SHA256:-}
 EOF
@@ -309,18 +309,6 @@ if ldd "$CM/lib/couchmix-shim.so" | grep 'not found'; then
   echo "the shim is missing libraries" >&2
   exit 1
 fi
-mapfile -t adapters < "$CM_REPO/console/runner/runtimes/adapters.list"
-for binary in "${adapters[@]}" bin/godot4-template; do
-  rt_bin="/usr/lib/couchmix/runtimes/$binary"
-  if [ ! -f "$rt_bin" ] || [ ! -x "$rt_bin" ]; then
-    echo "missing built-in runtime binary: $rt_bin" >&2
-    exit 1
-  fi
-  if ! libs=$(ldd "$rt_bin") || [[ $libs == *"not found"* ]]; then
-    printf 'cannot resolve libraries for %s:\n%s\n' "$rt_bin" "$libs" >&2
-    exit 1
-  fi
-done
 
 say "records"
 mkdir -p "$RECORD"

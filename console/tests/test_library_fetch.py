@@ -34,7 +34,7 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import (DEFAULT_MANIFEST, PNG, CONSOLE, MiB, big_zip, bomb_cart, cart, pck)
+from test_library_kit import (DEFAULT_MANIFEST, PNG, CONSOLE, MiB, big_zip, bomb_cart, cart, elf)
 
 from fault_server import FaultServer
 from library import fetch, urls, validate
@@ -316,10 +316,10 @@ class Success(FetchBase):
         self.assertInstalled(r, data)
         v = r.last["validation"]
         self.assertEqual((v["meta"]["name"], v["meta"]["cover"], v["program"]["path"]),
-                         ("Tree", "cover.png", "payload/game.pck"))
+                         ("Tree", "cover.png", "bin/game"))
         modes = {rel: stat.S_IMODE(os.stat(os.path.join(self.root(), rel)).st_mode)
-                 for rel in ("payload/game.pck", "payload/audio.wav", "cover.png", "payload", "empty", ".")}
-        self.assertEqual(modes, {"payload/game.pck": 0o644, "payload/audio.wav": 0o644, "cover.png": 0o644,
+                 for rel in ("bin/game", "payload/audio.wav", "cover.png", "payload", "empty", ".")}
+        self.assertEqual(modes, {"bin/game": 0o755, "payload/audio.wav": 0o755, "cover.png": 0o644,
                                  "payload": 0o755, "empty": 0o755, ".": 0o755})
 
     def test_progress_is_throttled(self):
@@ -568,7 +568,7 @@ class Caps(FetchBase):
         r = self.run_worker(self.srv.url("/caps.cmx"), extra=["--caps", json.dumps(caps)])
         self.assertInstalled(r, data)
         self.assertEqual(r.last["validation"]["unpacked_total"],
-                         4096 + len(pck()) + len(json.dumps(DEFAULT_MANIFEST)))
+                         4096 + len(elf()) + len(json.dumps(DEFAULT_MANIFEST)))
 
     def test_max_bytes_is_the_downloads_and_the_validators(self):
         r = self.run_worker(self.srv.url("/big.cmx"), extra=["--caps", json.dumps({"cart_bytes": MiB})])
@@ -705,7 +705,7 @@ class Install(FetchBase):
         r = self.run_worker(self.srv.url("/zeros.cmx"))
         self.assertFailed(r, "no_space")
         # Its bytes, and a block for each of its 4 files.
-        unpacked = 20 * MiB + len(pck()) + len(json.dumps(DEFAULT_MANIFEST)) + 4 * 4096
+        unpacked = 20 * MiB + len(elf()) + len(json.dumps(DEFAULT_MANIFEST)) + 4 * 4096
         self.assertEqual(r.error["need"], unpacked)
         self.assertIn("unpacks to 20 MiB", r.error["detail"])
         self.assertEqual(os.path.getsize(self.part()), len(data))
@@ -724,7 +724,7 @@ class Install(FetchBase):
         self.srv.put("/many.cmx", data)
         r = self.run_worker(self.srv.url("/many.cmx"))
         self.assertFailed(r, "no_space")
-        unpacked = 5000 + len(pck()) + len(json.dumps(DEFAULT_MANIFEST))
+        unpacked = 5000 + len(elf()) + len(json.dumps(DEFAULT_MANIFEST))
         self.assertEqual(r.error["need"], unpacked + 5002 * 4096)
         self.assertIn("the game unpacks to", r.error["detail"])
         self.assertEqual(os.path.getsize(self.part()), len(data))

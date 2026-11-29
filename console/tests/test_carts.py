@@ -1,7 +1,7 @@
-"""Native (couchmix-1) carts: a game's own aarch64 program, from any
-engine, in the same jail as a Godot cart (docs/DEVELOPING.md, "Native
-carts"). The manifest's rules, the validator's ELF checks, the packer, the
-runner's unpack, the jail's command line, and the test carts in carts/out.
+"""Carts (couchmix-1): a game's own aarch64 program, from any engine
+(docs/DEVELOPING.md, "The cart"). The manifest's rules, the validator's ELF
+checks, the packer, the runner's unpack, the jail's command line, and the
+test carts in carts/out.
 
 The programs here are built by test_library_kit.elf(): an aarch64 ELF as
 far as the checks read one, never run. Running a native cart needs an
@@ -21,8 +21,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from test_library_kit import (CARTS, DEFAULT_MANIFEST, EM_X86_64, NATIVE_MANIFEST, cart, elf,  # noqa: E402
-                              native_cart, static_program, write, x86_program)
+from test_library_kit import (CARTS, EM_X86_64, NATIVE_MANIFEST, elf, native_cart,  # noqa: E402
+                              static_program, write, x86_program)
 from library import validate  # noqa: E402
 from runner import jail, manifest, pack, run  # noqa: E402
 
@@ -53,9 +53,9 @@ def unaligned_program():
 class Manifest(unittest.TestCase):
     def test_the_default_runtime_is_native(self):
         m = man()
-        self.assertEqual((m.runtime, m.is_native), (manifest.NATIVE, True))
-        self.assertEqual((m.exec, m.env, m.program), (["bin/game"], {}, "bin/game"))
-        self.assertIsNone(m.renderer)
+        self.assertEqual(manifest.Manifest({k: v for k, v in NATIVE_MANIFEST.items() if k != "runtime"}).runtime,
+                         manifest.NATIVE)
+        self.assertEqual((m.runtime, m.exec, m.env, m.program), (manifest.NATIVE, ["bin/game"], {}, "bin/game"))
 
     def test_exec_and_env(self):
         m = man(exec=["bin/game", "--fullscreen"], env={"GAME_DATA": "/app/assets"})
@@ -76,20 +76,14 @@ class Manifest(unittest.TestCase):
         self.assertEqual(refused({**NATIVE_MANIFEST, "env": {"OK": 1}}), "bad_env")
         self.assertEqual(refused({**NATIVE_MANIFEST, "env": []}), "bad_env")
 
-    def test_godot_fields_are_refused(self):
-        for key, value in (("adapter", "godot-4"), ("payload", "payload/game.pck"), ("renderer", "mobile")):
-            with self.subTest(key=key):
-                self.assertEqual(refused({**NATIVE_MANIFEST, key: value}), "manifest_damaged")
-
-    def test_a_godot_cart_still_cant_bring_a_program(self):
-        self.assertEqual(refused({**DEFAULT_MANIFEST, "exec": ["bin/game"]}), "bad_exec")
-        self.assertEqual(refused({**DEFAULT_MANIFEST, "env": {"A": "b"}}), "bad_env")
+    def test_the_old_godot_runtime_is_refused(self):
+        # couchmix-godot carts are gone: a Godot game ships its own export.
+        self.assertEqual(refused({"couchmix": 1, "runtime": "couchmix-godot", "adapter": "godot-4",
+                                  "payload": "payload/game.pck"}), "runtime_unsupported")
 
     def test_no_cart_names_the_network(self):
         net = {"endpoints": [{"host": "example.com", "port": 443, "proto": "tcp"}]}
-        for obj in (NATIVE_MANIFEST, DEFAULT_MANIFEST):
-            with self.subTest(runtime=obj.get("runtime", manifest.NATIVE)):
-                self.assertEqual(refused({**obj, "net": net}), "manifest_damaged")
+        self.assertEqual(refused({**NATIVE_MANIFEST, "net": net}), "manifest_damaged")
         man(net={"endpoints": []})
 
     def test_another_runtime_is_refused(self):
@@ -147,12 +141,9 @@ class Validator(unittest.TestCase):
         self.assertEqual(res["reason"], "file_too_large", res)
         self.assertIn("the program", res["detail"])
 
-    def test_a_native_cart_may_have_files_anywhere(self):
-        # A Godot cart is its payload/; a native cart's tree is its own.
+    def test_a_cart_may_have_files_anywhere(self):
         res = self.check(native_cart(files=[("data/x.bin", b"x"), ("README.txt", b"hi")]))
         self.assertTrue(res["ok"], res)
-        res = self.check(cart(files=[("data/x.bin", b"x")]))
-        self.assertEqual(res["reason"], "bad_tree", res)
 
     def test_extract_keeps_the_program_executable(self):
         path = os.path.join(self.tmp.name, "game.cmx")
@@ -164,13 +155,6 @@ class Validator(unittest.TestCase):
         mode = lambda rel: stat.S_IMODE(os.stat(os.path.join(dest, rel)).st_mode)  # noqa: E731
         self.assertEqual((mode("bin/game"), mode("bin/helper"), mode("assets/a.dat"), mode("manifest.json")),
                          (0o755, 0o755, 0o644, 0o644))
-
-    def test_a_godot_cart_extracts_without_exec_bits(self):
-        path = os.path.join(self.tmp.name, "game.cmx")
-        write(path, cart())  # its pack is 0755 in the zip
-        dest = os.path.join(self.tmp.name, "root")
-        validate.extract(path, dest)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(dest, "payload/game.pck")).st_mode), 0o644)
 
 
 class TestCarts(unittest.TestCase):
@@ -206,7 +190,7 @@ class Tree(unittest.TestCase):
     def test_pack_then_unpack(self):
         out = os.path.join(self.tmp.name, "game.cmx")
         m = pack.pack(self.src, out)
-        self.assertTrue(m.is_native)
+        self.assertEqual(m.exec, ["bin/game"])
         with zipfile.ZipFile(out) as z:
             modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
         self.assertEqual(modes, {"bin/game": 0o755, "data.bin": 0o644, "lib/libengine.so": 0o644,
@@ -214,7 +198,7 @@ class Tree(unittest.TestCase):
         self.assertTrue(validate.validate(out)["ok"])
         root = os.path.join(self.tmp.name, "root")
         os.makedirs(root)
-        self.assertTrue(run.unpack(out, root).is_native)
+        self.assertEqual(run.unpack(out, root).exec, ["bin/game"])
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, "bin", "game")).st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, "data.bin")).st_mode), 0o644)
 
@@ -227,7 +211,7 @@ class Tree(unittest.TestCase):
         pack.pack(self.src, os.path.join(self.tmp.name, "game.cmx"), check_program=False)
 
     def test_check_program(self):
-        info = jail.check_program(self.src, man(), runtimes_dir=self.tmp.name)  # no runtime needed
+        info = jail.check_program(self.src, man())
         self.assertEqual((info["runtime"], info["interp"]), (manifest.NATIVE, manifest.INTERP))
         write(os.path.join(self.src, "lib", "libengine.so"), elf(machine=EM_X86_64, interp=None))
         with self.assertRaises(manifest.Refused) as cm:
@@ -250,31 +234,18 @@ class Jail(unittest.TestCase):
         os.makedirs(self.root)
         self.save = os.path.join(self.tmp.name, "save")
         os.makedirs(self.save)
-        self.runtimes = os.path.join(self.tmp.name, "runtimes")
-        os.makedirs(self.runtimes)
 
     def jail(self, m, **kw):
-        return jail.Jail(self.root, self.save, m, dri=[], shim="/opt/shim.so", runtimes_dir=self.runtimes,
-                         environ={"COUCHMIX_RENDERER": "mobile"}, **kw)
+        return jail.Jail(self.root, self.save, m, dri=[], shim="/opt/shim.so", environ={}, **kw)
 
     def test_the_command_is_the_carts_own(self):
         j = self.jail(man(exec=["bin/game", "--level", "1"]))
         a = j.argv(10, 11, 12, 13)
         self.assertEqual(a[a.index("--") + 1:], ["/app/bin/game", "--level", "1"])
-        self.assertIsNone(j.renderer)
         joined = " ".join(a)
-        self.assertNotIn("godot4-template", joined)
-        self.assertNotIn(manifest.JAIL_RUNTIMES, joined)
-        self.assertNotIn(jail.JAIL_GODOT_OVERRIDE, joined)
+        self.assertNotIn("/usr/lib/couchmix/runtimes", joined)
         self.assertIn(f"--ro-bind {self.root} /app", joined)
         self.assertIn("--unshare-net", a)
-
-    def test_the_runtimes_are_hidden_from_a_native_cart(self):
-        a = self.jail(man()).argv(10, 11, 12, 13)
-        if os.path.isdir(manifest.RUNTIMES_DIR):
-            self.assertIn(f"--tmpfs {manifest.RUNTIMES_DIR}", " ".join(a))
-        else:
-            self.assertNotIn(manifest.RUNTIMES_DIR, " ".join(a))
 
     def test_environment(self):
         env = self.jail(man(env={"GAME_DATA": "/app/assets"})).env()
@@ -284,14 +255,13 @@ class Jail(unittest.TestCase):
         self.assertEqual(env["LD_PRELOAD"], jail.JAIL_SHIM)
         self.assertNotIn("XDG_DATA_HOME", env)
 
-    def test_build_passes_no_godot_override(self):
+    def test_build_passes_its_fds(self):
         j = self.jail(man())
         try:
             j.build()
         except RuntimeError:  # no seccomp in this interpreter
             self.skipTest("needs python3-seccomp")
         try:
-            self.assertIsNone(j.godot_override_fd)
             self.assertEqual(len(j.fds), 4)  # seccomp, passwd, group, info
         finally:
             j.release()

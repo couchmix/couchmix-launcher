@@ -3,8 +3,7 @@
   python3 -m runner.run CART [--save-dir DIR] [--cache-dir DIR] [--fullscreen] [--print]
                                                                      (from console/)
 
-CART is a cart's tree (manifest.json and its program or Godot pack) or a
-.cmx, which is unpacked to a temporary directory first. The game's
+CART is a cart's tree (manifest.json and its program) or a .cmx, which is unpacked to a temporary directory first. The game's
 heartbeat goes to COUCHMIX_HEARTBEAT_FD when that's set (a fd this process
 inherited), as the supervisor's does. SIGUSR1 pauses the game and SIGUSR2
 resumes it, through the shim; SIGTERM and SIGINT quit it (SIGTERM to the
@@ -37,6 +36,8 @@ except ImportError:
 
 MiB = 1 << 20
 GiB = 1 << 30
+# Every lib/*.so* a cart bundles, checked as the validator does.
+check_bundled_libs = jail.check_bundled_libs
 CART_MAX_BYTES = 16 * GiB
 ENTRY_MAX_BYTES = 512 * MiB
 TOTAL_MAX_BYTES = 64 * GiB
@@ -114,7 +115,7 @@ def read_manifest(root):
 
 
 def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
-           max_entry_bytes=None, max_total_bytes=TOTAL_MAX_BYTES,
+           max_entry_bytes=ENTRY_MAX_BYTES, max_total_bytes=TOTAL_MAX_BYTES,
            max_directory_bytes=DIRECTORY_MAX_BYTES):
     """A .cmx into dest: archive and manifest caps enforced."""
     archive_size = os.path.getsize(cmx)
@@ -145,10 +146,9 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
             if zi.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                 raise manifest.Refused("zip_unsupported",
                                        f"{zi.filename!r} uses unsupported compression method {zi.compress_type}")
-            entry_cap = manifest.PAYLOAD_MAX if max_entry_bytes is None else max_entry_bytes
-            if zi.file_size > entry_cap:
+            if zi.file_size > max_entry_bytes:
                 raise manifest.Refused("file_too_large",
-                                       f"{zi.filename!r} unpacks to {zi.file_size} bytes; the limit is {entry_cap}")
+                                       f"{zi.filename!r} unpacks to {zi.file_size} bytes; the limit is {max_entry_bytes}")
             declared_total += zi.file_size
             if declared_total > max_total_bytes:
                 raise manifest.Refused("too_large",
@@ -201,12 +201,7 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
             if zi.filename.endswith("/"):
                 continue
             rel = zi.filename
-            if max_entry_bytes is None:
-                entry_cap = manifest.PAYLOAD_MAX if rel == man.payload else ENTRY_MAX_BYTES
-            else:
-                entry_cap = max_entry_bytes
-            if zi.file_size > entry_cap:
-                raise manifest.Refused("file_too_large", f"{rel!r} exceeds the {entry_cap} byte file limit")
+            entry_cap = max_entry_bytes
             path = os.path.join(dest, *rel.split("/"))
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             with os.fdopen(fd, "wb") as out:
@@ -246,10 +241,11 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
                     raise manifest.Refused("zip_damaged",
                                            f"{rel!r} in the cartridge is shorter than its declared size")
                 out.flush()
-                # A native cart's program, and what its zip marks
-                # executable, run; everything else is data.
-                executable = man.is_native and ((zi.external_attr >> 16) & 0o111 or rel == man.exec[0])
+                # The program, and what its zip marks executable, run;
+                # everything else is data.
+                executable = (zi.external_attr >> 16) & 0o111 or rel == man.exec[0]
                 os.fchmod(out.fileno(), 0o755 if executable else 0o644)
+        check_bundled_libs(dest, man)
         return man
 
 

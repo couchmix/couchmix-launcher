@@ -251,8 +251,8 @@ docker run --rm -v "$PWD/system":/system:ro m6-pw sh /system/sim/pipewire/check.
 ```
 
 Restart over a paused game against the real supervisor and runner (the
-save is on disk before logind is asked) needs bwrap and the Godot stub's
-countcart, a Godot cart whose `/save/counter` counts its frames, so it runs in
+save is on disk before logind is asked) needs bwrap and the test kit's
+countcart, a native cart whose `/save/counter` counts its frames, so it runs in
 the sim image (skipped elsewhere):
 
 ```sh

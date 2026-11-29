@@ -23,9 +23,7 @@ for _ in $(seq 1 100); do
   docker exec "$NAME" test -S /run/user/$UID_/bus && break
   sleep 0.2
 done
-docker exec "$NAME" sh -ec 'cp -R /console /tmp/test-console && chown -R couch /tmp/test-console'
-docker exec -u couch "$NAME" make -Bs -C /tmp/test-console/tests/fixtures runtimes
-docker exec -w /tmp/test-console/tests "$NAME" runuser -u couch -- env HOME=/home/couch PYTHONDONTWRITEBYTECODE=1 \
+docker exec -w /console/tests "$NAME" runuser -u couch -- env HOME=/home/couch PYTHONDONTWRITEBYTECODE=1 \
   XDG_RUNTIME_DIR=/run/user/$UID_ DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID_/bus \
-  COUCHMIX_RUNTIMES_DIR=/tmp/test-console/tests/fixtures/runtimes COUCHMIX_TEST_SCOPE=1 COUCHMIX_TEST_VERBOSE="${COUCHMIX_TEST_VERBOSE:-}" \
+  COUCHMIX_TEST_SCOPE=1 COUCHMIX_TEST_VERBOSE="${COUCHMIX_TEST_VERBOSE:-}" \
   python3 -m unittest -v "$@"

@@ -261,7 +261,7 @@ class Errors(Base, unittest.TestCase):
         self.assertTrue(os.listdir(self.sup.dirs["downloads"]))
 
 
-@unittest.skipUnless(jail_works(), "requires the game sandbox and test Godot template")
+@unittest.skipUnless(jail_works(), "requires the game sandbox (bwrap, seccomp, an aarch64 machine)")
 @unittest.skipUnless(compositor(), "requires a Wayland compositor")
 class Play(Base, unittest.TestCase):
     runner = "bwrap"

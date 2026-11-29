@@ -560,10 +560,6 @@ class Library:
             return {"state": "cleared", "last_saved": None, "cleared_at": played["save_cleared_at"]}
         return {"state": "none", "last_saved": None}
 
-    @staticmethod
-    def _runtime_label(rec):
-        return "Godot 4" if rec.get("runtime") == "couchmix-godot" else None
-
     def summary(self, rec):
         """What the library's lists show: the save and the history are the
         active profile's."""
@@ -579,7 +575,6 @@ class Library:
                "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
                "runtime": rec.get("runtime"), "adapter": rec.get("adapter"),
-               "runtime_label": self._runtime_label(rec),
                "source": source,
                "cover_file": rec.get("cover_file"),
                # What a stopped download kept: its tile's Options offer
@@ -639,7 +634,6 @@ class Library:
         game["save"] = self.save_status(gid)
         game["has_save"] = game["save"]["state"] == "saved"
         game["save_path"] = self.save_dir(gid)
-        game["runtime_label"] = self._runtime_label(rec)
         game["running"] = self.sup.running_game_id() == gid
         game["failures"] = self.sup.failures.get(gid, 0)
         game["playtime_s"] = self.playtime(gid)

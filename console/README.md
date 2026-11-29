@@ -3,13 +3,11 @@
 This directory holds Couchmix Launcher's supervisor, sandboxed runner, library, input and
 Bluetooth services, device setup (`pi/`, supporting both Raspberry Pi 5 and Radxa ROCK 5C), and test infrastructure. The cart format is in [Making games for Couchmix](../docs/DEVELOPING.md).
 
-The library validates, installs and tracks carts: native ones (`couchmix-1`,
-a game's own aarch64 program from any engine) and Godot ones
-(`couchmix-godot`, a `.pck` run on the console's export template). The
-supervisor runs them in systemd scopes using the runner's bubblewrap jail.
-`carts/` has the native test carts (C, built in the sim image by its
-`Makefile` and committed in `carts/out/`) and the Godot probe
-(`carts/godot/`). The input and
+The library validates, installs and tracks carts: each a game's own
+aarch64 program, from any engine (`couchmix-1`). The supervisor runs them
+in systemd scopes using the runner's bubblewrap jail. `carts/` has the
+test carts (C, built in the sim image by its `Makefile` and committed in
+`carts/out/`) and the Godot probe (`carts/godot/`), the sample game. The input and
 Bluetooth services route controllers and handle the Home button.
 
 ## Failure evidence
@@ -122,7 +120,7 @@ To provision a development ROCK 5C:
    tiler heaps). `couchmix-lsto` uses
    standard Bluetooth Core Spec HCI opcodes (`0x0c36`/`0x0c37`) and works
    without vendor-specific HCI commands. See
-   [`bench/ROCK5C_BENCHMARK.md`](bench/ROCK5C_BENCHMARK.md) for Godot 4.7.2 hardware benchmark results on ROCK 5C vs. Raspberry Pi 5.
+   [`bench/ROCK5C_BENCHMARK.md`](bench/ROCK5C_BENCHMARK.md) for GPU benchmark results on ROCK 5C vs. Raspberry Pi 5 (measured with Godot 4.7.2).
 
 ## Sharing the Pi
 

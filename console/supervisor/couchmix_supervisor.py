@@ -151,7 +151,7 @@ Events (supervisor -> every client):
   {"event": "rejected", "cart": ..., "game": ..., "reason": ..., "detail": ...}
   {"event": "loaded", "cart": ..., "game": ...}   the runner has loaded the cart
       (its I line); its window maps with its first frame, which can be
-      moments or seconds later (a Godot cart)
+      moments or seconds later (a big engine loading its data)
   {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
   {"event": "download", "id", "state", "got", "total", "rate", "error"}
       state: connecting, downloading, verifying, installed, failed,
@@ -1643,10 +1643,6 @@ class Supervisor:
             if problem:
                 return self.reject(key, gid, *problem)
             if extra_args:
-                # A native cart's own command line takes more; a Godot
-                # cart's is the console's adapter's.
-                if not man.is_native:
-                    return {"ok": False, "error": "bad_args", "detail": "Godot games do not accept extra arguments"}
                 if len(man.exec) + len(extra_args) > cartmanifest.MAX_ARGS:
                     return {"ok": False, "error": "bad_args",
                             "detail": f"command line exceeds {cartmanifest.MAX_ARGS} items"}
