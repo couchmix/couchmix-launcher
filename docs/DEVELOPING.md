@@ -169,9 +169,9 @@ on Apple silicon. [console/carts](../console/carts/) has small C examples
 
 ## Working on a game
 
-Developer mode is the fast loop. Turn it on from Settings > About (press A
-on the version line 7 times), or from Home's **Get started** tile on a
-console with nothing installed. Then use `couchmix-dev` from your computer:
+Developer mode is the fast loop. Turn it on from Settings > About >
+**Developer mode**, or from Home's **Get started** tile on a console with
+nothing installed. Then use `couchmix-dev` from your computer:
 
 ```sh
 couchmix-dev init --build ./build.sh --cart build/cart   # once, in your project

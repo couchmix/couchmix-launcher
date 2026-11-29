@@ -67,8 +67,8 @@ Settings > Network, the password keyboard (wifipass), the join screen
 (wifijoin), and the setup's own steps (setupwifi, setuptv) around the
 pairing screen and the profile form.
 
-Developer mode (milestone 020) is devmode.py's, mixed in too: A pressed 7
-times on Settings > About's version line opens its screen (devmode). And
+Developer mode (milestone 020) is devmode.py's, mixed in too: Settings >
+About's Developer mode row opens its screen (devmode). And
 the time zone (decided 2026-10-08) is timezone.py's: Settings > Time zone,
 its region and city pickers, and the zone on the setup's last step.
 """
@@ -3959,7 +3959,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     # the sections goes back to the gear.
     def open_settings(self, section="display"):
         self.set_sel = [s for s, _ in SECTIONS].index(section)
-        self.dev_taps = 0  # the version line's count starts again
         self.pane = False
         self.pane_key, self.pane_idx = None, 0
         self.rows_first = 0
@@ -4059,8 +4058,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.ask_power(act[1])
         elif what == "netmenu":
             self.open_picker("net", ssid=act[1])
-        elif what == "version":
-            self.version_press()  # developer mode's way in (devmode.py)
+        elif what == "devmode":
+            self.open_devmode()  # devmode.py
         elif what == "tz":
             self.open_tz()  # the regions, then the cities (timezone.py)
         elif what == "netjoin":
@@ -4394,12 +4393,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                   ("Temperature", None if temp is None else f"{temp:.0f} °C")]
         if throttled is not None or not self.sys_info:
             facts.append(("Throttled", throttled))
-        # The first, the launcher's version, is the version line: A on it 7
-        # times opens developer mode (milestone 020), as a phone's build
-        # number does. Nothing says so.
-        return [G(rows=[R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
-                          act=("version",) if i == 0 else None, tone="" if isinstance(val, str) and val else "muted")
-                        for i, (k, val) in enumerate(facts)])]
+        # Developer mode (milestone 020): its screen, from the row above
+        # the facts, which take no focus.
+        dev = R("action", devmode.TITLE, "On" if self.dev.get("on") else "Off", act=("devmode",), icon="code")
+        return [G(rows=[dev]),
+                G(rows=[R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
+                          tone="" if isinstance(val, str) and val else "muted") for k, val in facts])]
 
     def power_groups(self):
         R, G = self.setting_row, self.setting_group

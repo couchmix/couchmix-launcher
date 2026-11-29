@@ -119,8 +119,7 @@ passes ssh options, such as `-F` and a config file. `up` and `down` don't
 apply: a hardware console starts at boot.
 
 A console from the Couchmix image has no SSH until you turn on developer
-mode: Settings > About, press A on the version line (the first row) 7
-times, then Turn on. The TV shows a 6-digit code; with the console on
+mode: Settings > About > Developer mode (the first row), then Turn on. The TV shows a 6-digit code; with the console on
 your network:
 
 ```

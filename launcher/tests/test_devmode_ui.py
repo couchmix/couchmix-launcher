@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Developer mode's screens in the launcher, headless (milestone 020; as
-test_network_ui): the version line's presses from the pad, the Developer
+test_network_ui): About's Developer mode row from the pad, the Developer
 mode screen off, turning on, showing a code, a key sent with it over TCP
 on the TV with its fingerprint for Add key, then added, on, Turn off's question, a code run out, a console set up by
 setup.sh, and one without developer mode, in light and dark, each on the
@@ -180,15 +180,10 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertEqual(la.section(), "about")
         return la
 
-    def seven(self):
+    def open_it(self):
         la = self.la
-        self.tap("a")  # in, on the version line
-        for n in range(devmode.VERSION_TAPS):
-            self.tap("a")
-            if n == 3:
-                self.assertTrue(self.pump(lambda: self.backend.views["toast"] ==
-                                          "Press A 3 more times for developer mode."))
-                self.shot("devmode-count-down")
+        self.tap("a")  # in, on Developer mode
+        self.tap("a")
         self.assertTrue(self.pump(lambda: la.screen == "devmode"))
         self.assertTrue(self.pump(lambda: self.backend.views["devmode"].get("title") == "Developer mode"))
 
@@ -209,8 +204,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         la = self.ready()
         self.to_about()
         self.both("settings-about-devmode-off", lambda m: self.assertTrue(self.item("setPane").isVisible()))
-        self.seven()
-        self.assertFalse(self.backend.views["toast"].startswith("Press A"), "the count-down is gone")
+        self.open_it()
         self.assertEqual(self.backend.views["devmode"]["buttons"], ["Turn on", "Cancel"])
         self.checked("devmode-off")
         # Turn on, held a moment to see it turning.
@@ -280,7 +274,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.addCleanup(setattr, sysdev, "CODE_S", old)
         la = self.ready()
         self.to_about()
-        self.seven()
+        self.open_it()
         self.tap("left")
         self.tap("a")
         self.assertTrue(self.pump(lambda: (la.dev.get("enroll") or {}).get("ended") == "expired", timeout=10))
@@ -293,9 +287,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         sections = {s["label"]: s["detail"] for s in la.settings_view()["sections"]}
         self.assertEqual(sections["About"], "Developer mode on")
         self.both("settings-about-devmode-on")
-        self.tap("a")
-        self.tap("a")  # once: it's on
-        self.assertTrue(self.pump(lambda: la.screen == "devmode"))
+        self.open_it()
         v = self.backend.views["devmode"]
         self.assertEqual((v["rows"][0]["detail"], v["buttons"]), ("On, set up by setup.sh", ["Add a key", "Done"]))
         self.checked("devmode-setup-sh")
@@ -303,7 +295,7 @@ class DevModeScreens(Driver, unittest.TestCase):
     def test_a_console_without_it(self):
         self.ready(installed=False)
         self.to_about()
-        self.seven()
+        self.open_it()
         self.assertEqual(self.backend.views["devmode"]["line"], devmode.NOT_INSTALLED)
         self.checked("devmode-unavailable")
 

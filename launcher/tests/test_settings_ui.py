@@ -163,7 +163,7 @@ class Headless(Driver, unittest.TestCase):
             self.on_screen("setPane")
             self.on_screen("setSections")
         self.to("about")
-        facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][0]["rows"]}
+        facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][1]["rows"]}
         self.assertEqual((facts["labwc"], facts["Throttled"]), ("0.8.4", "No"))
 
     def test_volume_and_mute_through_couchmix_system(self):

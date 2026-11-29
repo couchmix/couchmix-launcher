@@ -193,19 +193,20 @@ class SettingsScreen(SystemBase):
                                   "console": "11c2ae0f00ba-dirty", "os": "Debian GNU/Linux 13 (trixie)",
                                   "kernel": "6.12.47+rpt-rpi-2712", "labwc": None}})
         self.to("about")
-        lines = self.rows()
+        lines = self.rows(1)
         self.assertEqual(list(lines)[:3], ["Launcher", "System", "Runner"])
         self.assertEqual(lines["Runner"], "440d811b6b0a")
         self.assertEqual(lines["labwc"], "Not known")
         self.assertEqual(lines["Uptime"], "1 day, 2 hours")
         self.assertEqual(lines["Temperature"], "57 °C")
         self.assertEqual(lines["Throttled"], "Not now. Since it started: under-voltage, throttled")
-        # A goes in, on the version line: developer mode's hidden way in
-        # (milestone 020, test_console_devmode), so its A isn't a hint.
+        # A goes in, on Developer mode, above the facts (milestone 020,
+        # test_console_devmode): the facts take no focus.
+        self.assertEqual(self.rows(0), {"Developer mode": "Off"})
         self.press("confirm")
-        self.assertEqual((c.pane, self.focused()), (True, "Launcher"))
+        self.assertEqual((c.pane, self.focused()), (True, "Developer mode"))
         self.press("down")
-        self.assertEqual(self.focused(), "Launcher", "the only row that takes the focus")
+        self.assertEqual(self.focused(), "Developer mode", "the only row that takes the focus")
         self.assertEqual(Console.throttle_text({"now": ["under-voltage"], "since_boot": []}), "Yes: under-voltage")
         self.assertEqual(Console.throttle_text({"now": [], "since_boot": []}), "No")
 
@@ -217,7 +218,7 @@ class SettingsScreen(SystemBase):
                                   "console": "11c2ae0f00ba", "model": "Radxa ROCK 5C",
                                   "os": "Armbian 25.02 (trixie)", "kernel": "6.12.20-rockchip64", "labwc": "0.8.4"}})
         self.to("about")
-        lines = self.rows()
+        lines = self.rows(1)
         self.assertEqual(list(lines)[:3], ["Launcher", "System", "Runner"])
         self.assertEqual(lines["Model"], "Radxa ROCK 5C")
         self.assertEqual(lines["Temperature"], "44 °C")

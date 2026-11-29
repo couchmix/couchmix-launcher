@@ -163,8 +163,8 @@ repairs the observed scanout mismatch rather than patching labwc itself.
 
 Every console runs the same image: SSH off, and the console's user can't
 sudo. Developer mode turns both on, for working on
-Couchmix, and off again. In the launcher it's hidden: Settings > About, A
-pressed 7 times on the version line (the first row), then Turn on.
+Couchmix, and off again. In the launcher: Settings > About > Developer
+mode (the first row), then Turn on.
 
 - **Root work** is the helper's alone (`devhelper.py`), run as
   `couchmix-devmode@on.service` and `@off.service`. The polkit rule

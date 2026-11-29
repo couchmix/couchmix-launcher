@@ -726,8 +726,7 @@ class Backend(QObject):
             self.toast_timer.stop()
             self.toast_timed = None
         elif not self.toast_timer.isActive() or c.toast != self.toast_timed:
-            # A toast that took another's place (developer mode's count-down)
-            # gets its whole time.
+            # A toast that took another's place gets its whole time.
             self.toast_timed = c.toast
             self.toast_timer.start()
 

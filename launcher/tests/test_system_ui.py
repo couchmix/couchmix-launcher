@@ -208,7 +208,7 @@ class Screens(Driver, unittest.TestCase):
         self.assertFalse(la.pane)
         self.to_section("about")
         self.assertTrue(self.pump(lambda: la.sys_info))
-        facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][0]["rows"]}
+        facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][1]["rows"]}
         self.assertEqual((facts["labwc"], facts["Throttled"]), ("0.8.4", "No"))
         self.both("settings-about", lambda m: self.on_screen("setPane"))
         self.to_section("power")

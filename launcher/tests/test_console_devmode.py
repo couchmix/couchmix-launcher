@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for developer mode in the launcher (milestone 020,
-couchmix_launcher/devmode.py): the version line's seven presses and the
-count-down, the Developer mode screen in each state (off, turning on, the
+couchmix_launcher/devmode.py): About's Developer mode row, the
+Developer mode screen in each state (off, turning on, the
 code, a key in, a code run out, on, set up by setup.sh, not there at all),
 Turn off's question, the code ended whenever the screen goes, and what
 About says. couchmix-system's side is faked: its state, as devmode.py in
@@ -50,14 +50,11 @@ class DevBase(SystemBase):
         return c
 
     def to_screen(self, **d):
-        """Developer mode's screen, the hidden way."""
+        """Developer mode's screen, from About's row."""
         c = self.about(**d)
         self.press("confirm")
-        self.assertEqual(self.focused(), "Launcher")
-        for _ in range(devmode.VERSION_TAPS):
-            self.press("confirm")
-            if c.screen == "devmode":
-                break
+        self.assertEqual(self.focused(), "Developer mode")
+        self.press("confirm")
         self.assertEqual(c.screen, "devmode")
         return c
 
@@ -68,61 +65,34 @@ class DevBase(SystemBase):
         return [m for m in self.system.sent if m["cmd"] == cmd]
 
 
-class VersionLine(DevBase):
-    def test_seven_presses_and_a_count_down_from_the_third(self):
+class AboutRow(DevBase):
+    def test_one_press_opens_it(self):
         c = self.about()
-        self.press("confirm")  # in among About's rows, on the version line
-        toasts = []
-        for n in range(1, 7):
-            self.press("confirm")
-            self.assertEqual(c.screen, "settings", n)
-            toasts.append(c.toast or (c.toast_queue[-1] if c.toast_queue else None))
-            self.assertLessEqual(len([t for t in c.toast_queue + [c.toast] if t in c.dev_toasts]), 1,
-                                 "each takes the last one's place")
-            if c.toast is None:
-                c.next_toast()  # as the backend shows the first
-        self.assertEqual(toasts, [None, None, "Press A 4 more times for developer mode.",
-                                  "Press A 3 more times for developer mode.",
-                                  "Press A 2 more times for developer mode.",
-                                  "Press A once more for developer mode."])
+        self.assertEqual(self.rows(0), {"Developer mode": "Off"})
+        self.press("confirm")  # in among About's rows, on Developer mode
+        self.assertEqual((c.pane, self.focused()), (True, "Developer mode"))
         self.press("confirm")
         self.assertEqual(c.screen, "devmode")
-        self.assertNotIn(c.toast, c.dev_toasts, "the count-down's last goes as the screen comes")
+        self.assertEqual(c.toast, None, "no hints, no count-down")
         self.assertEqual(self.system.sent[-1], {"cmd": "devmode"}, "asked how it is now")
-        self.assertEqual([r["n"] for r in self.kinds("version_press")], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(self.kinds("devmode_open")[-1]["on"], False)
 
-    def test_presses_far_apart_start_again(self):
+    def test_the_facts_take_no_focus(self):
         c = self.about()
         self.press("confirm")
-        for _ in range(5):
-            self.press("confirm")
-        self.clock.t += devmode.TAP_GAP_S + 0.1
-        for _ in range(5):
-            self.press("confirm")
+        self.press("down", "down")
+        self.assertEqual(self.focused(), "Developer mode", "the only row that takes the focus")
         self.assertEqual(c.screen, "settings")
-        self.press("confirm", "confirm")
-        self.assertEqual(c.screen, "devmode")
 
-    def test_other_rows_and_sections_dont_count(self):
-        c = self.about()
-        self.press("confirm")
-        for _ in range(4):
-            self.press("confirm")
-        self.press("back", "up", "down")  # out to the sections and back
-        self.assertEqual(c.dev_taps, 4, "still counting within the gap")
-        c.open_settings("about")
-        self.assertEqual(c.dev_taps, 0, "Settings again: from the start")
-
-    def test_once_its_on_one_press_opens_it_and_about_says_so(self):
+    def test_once_its_on_about_says_so(self):
         c = self.settings()
         self.state(on=True, keys=1, extras="installed")
         sections = {s["label"]: s["detail"] for s in c.settings_view()["sections"]}
         self.assertEqual(sections["About"], "Developer mode on")
         self.to("about")
-        self.press("confirm")
-        self.press("confirm")
+        self.assertEqual(self.rows(0), {"Developer mode": "On"})
+        self.press("confirm", "confirm")
         self.assertEqual(c.screen, "devmode")
-        self.assertEqual(c.toast, None)
 
     def test_off_about_says_nothing(self):
         c = self.about()
@@ -328,7 +298,7 @@ class TheCodeGoesWithTheScreen(DevBase):
         self.press("back")
         self.assertEqual(c.screen, "settings")
         n = len(self.sent("devmode_enroll"))
-        self.press("confirm")  # the version line, on: straight back in
+        self.press("confirm")  # About's Developer mode row: straight back in
         self.assertEqual(c.screen, "devmode")
         self.assertEqual(self.view()["status"], {})
         self.assertEqual(len(self.sent("devmode_enroll")), n)

@@ -7,12 +7,11 @@ sudo. Developer mode turns them on, for someone working on Couchmix Launcher, an
 couchmix-system does it (its devmode.py, and a root helper it starts
 through polkit); the launcher only draws and asks.
 
-The way in is hidden, as a phone's is: in Settings > About, A pressed
-VERSION_TAPS times on the version line (its first row, the launcher's
-version), with a toast counting down from the third press. The Developer
-mode screen (devmode) says whether it's on, and:
+The way in is About's first row in Settings, Developer mode (saying On
+or Off), or Home's Get started with nothing in the library yet. The
+Developer mode screen (devmode) says whether it's on, and:
 
-- off: Turn on (focus on Cancel: the presses that got here mustn't carry
+- off: Turn on (focus on Cancel: the press that got here mustn't carry
   on into it). Once it's on it shows a code at once.
 - the code: 6 digits, big, and the command that sends a key with it
   (couchmix-dev enroll, on a computer on this network). It works for
@@ -29,14 +28,10 @@ mode screen (devmode) says whether it's on, and:
 - on a console set up by console/pi/setup.sh (the dev Pi, or one whose user
   can sudo anyway): "On, set up by setup.sh", and no Turn off.
 
-Once it's on, Settings says so (About's section: "Developer mode on"),
-and one A on the version line opens the screen.
+Once it's on, Settings says so (About's section: "Developer mode on").
 """
 
-VERSION_TAPS = 7
 CONFIRM_SETTLE_S = 0.6  # A on a key that's just come up isn't taken before this
-TAPS_SHOWN = 3  # the count-down's toast from this press on
-TAP_GAP_S = 4.0  # presses further apart than this start again
 TITLE = "Developer mode"
 OFF_LINE = ("Developer mode turns on SSH for a computer on this network, and gives it full control of the "
             "console. It's for working on Couchmix Launcher.")
@@ -94,14 +89,11 @@ def spaced(code):
 
 
 class DevModeScreen:
-    """Mixed into Console: the version line's presses, the Developer mode
-    screen, and Turn off's question."""
+    """Mixed into Console: the Developer mode screen, and Turn off's
+    question."""
 
     def init_devmode(self):
         self.dev = {}  # couchmix-system's devmode, cleaned
-        self.dev_taps = 0
-        self.dev_tap_at = None
-        self.dev_toasts = set()  # the count-down's toasts: each takes the last one's place
         self.dev_stopped = None  # a code off the screen that couchmix-system was asked to end
         # The screen, while it's up: {"key": the focused button, "state":
         # the state it was focused in, "want_code": Turn on was pressed, so
@@ -144,42 +136,6 @@ class DevModeScreen:
     def dev_enroll(self, start, why):
         self.log("devmode_enroll", start=start, why=why)
         self.system.send(cmd="devmode_enroll", **({"start": True} if start else {"stop": True}))
-
-    # ── About's version line ──
-    def version_press(self):
-        now = self.clock()
-        if self.dev.get("on") or self.dev.get("busy"):
-            return self.open_devmode()  # nothing hidden about it any more
-        if self.dev_tap_at is None or now - self.dev_tap_at > TAP_GAP_S:
-            self.dev_taps = 0
-        self.dev_taps += 1
-        self.dev_tap_at = now
-        self.log("version_press", n=self.dev_taps)
-        left = VERSION_TAPS - self.dev_taps
-        if left <= 0:
-            self.dev_taps, self.dev_tap_at = 0, None
-            self.drop_countdown()
-            return self.open_devmode()
-        if self.dev_taps >= TAPS_SHOWN:
-            self.countdown("Press A once more for developer mode." if left == 1 else
-                           f"Press A {left} more times for developer mode.")
-
-    def countdown(self, text):
-        """A toast that takes the place of the count-down's last, rather
-        than queueing behind it."""
-        if self.toast in self.dev_toasts:
-            self.toast = self.safe_text(text, 300)
-            self.toasts_said.append(self.toast)
-            self.log("toast", text=self.toast)
-        else:
-            self.toast_queue[:] = [t for t in self.toast_queue if t not in self.dev_toasts]
-            self.say(text)
-        self.dev_toasts.add(self.safe_text(text, 300))
-
-    def drop_countdown(self):
-        self.toast_queue[:] = [t for t in self.toast_queue if t not in self.dev_toasts]
-        if self.toast in self.dev_toasts:
-            self.toast = None
 
     # ── the screen ──
     def open_devmode(self, back_to="settings"):

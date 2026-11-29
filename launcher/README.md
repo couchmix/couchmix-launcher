@@ -187,14 +187,12 @@ node as the runner does).
 
 ## Developer mode
 
-Hidden, as a phone's is: in Settings > About, A on the
-version line (its first row, the launcher's version) 7 times, a toast
-counting down from the third ("Press A 4 more times for developer
-mode."), each taking the last one's place. Presses 4 s apart start again.
-The Developer mode screen, laid out as the pairing screen:
+Settings > About's first row, Developer mode (saying On or Off), opens
+its screen; so does Home's Get started on a console with nothing
+installed. The Developer mode screen, laid out as the pairing screen:
 
 - **Off:** what it does, Turn on and Cancel, the focus on Cancel (so the
-  presses that got there don't turn it on). Turning on shows the pairing
+  press that got there doesn't turn it on). Turning on shows the pairing
   screen's spinner, then a code at once.
 - **The code:** six digits, big, and `dev/couchmix-dev enroll 482913`
   under them; it works for 5 minutes, and says when a wrong code has been
@@ -208,9 +206,8 @@ The Developer mode screen, laid out as the pairing screen:
 - **Set up by setup.sh** (the dev Pi): "On, set up by setup.sh", and no
   Turn off.
 
-With it on, Settings says so beside About ("Developer mode on"), and one
-A on the version line opens the screen. couchmix-system does the work
-(its `devmode.py`). About also shows the board's `Model` (from
+With it on, Settings says so beside About ("Developer mode on").
+couchmix-system does the work (its `devmode.py`). About also shows the board's `Model` (from
 `/proc/device-tree/model`, such as Raspberry Pi 5 or Radxa ROCK 5C) when
 known, along with uptime, temperature, and throttling on boards that report it.
 

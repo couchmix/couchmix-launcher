@@ -520,7 +520,7 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
             self.assertTrue(notifier.deleted)
             self.assertTrue(watcher.deleted)
 
-    def test_backend_close_and_schedule_toast_drop_countdown(self):
+    def test_backend_close_and_schedule_toast_dropped(self):
         if backend.QGuiApplication is not None:
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
             backend.QGuiApplication.instance() or backend.QGuiApplication([])
@@ -557,15 +557,14 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
             b.look_ = "content"
             b.console.sleep = "awake"
             b.console.on_system({"event": "devmode", "devmode": {"available": True, "on": False}})
-            # Tap version 6 times -> countdown toast active; 7th tap drops countdown and opens devmode!
-            for _ in range(6):
-                b.console.version_press()
-                b.schedule_toast()
+            # A toast up and timed; once it's dropped, its timer stops.
+            b.console.say("Saved.")
+            b.schedule_toast()
             self.assertIsNotNone(b.console.toast)
             self.assertTrue(b.toast_timer.isActive())
             self.assertEqual(b.toast_timed, b.console.toast)
 
-            b.console.version_press()
+            b.console.toast = None
             self.assertIsNone(b.console.toast)
             b.schedule_toast()
             self.assertFalse(b.toast_timer.isActive())
