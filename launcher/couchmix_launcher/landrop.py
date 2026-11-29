@@ -1,4 +1,4 @@
-"""QR uploads of Godot cartridges from another device on the LAN."""
+"""QR uploads of cartridges from another device on the LAN."""
 from . import qr
 
 

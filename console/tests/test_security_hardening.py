@@ -578,8 +578,8 @@ class SupervisorHardeningTests(unittest.TestCase):
             None,
             [123],
             ["bad\x00arg"],
-            ["--script-budget-profile"],
-            ["--script-budget-profile=unlimited"],
+            ["x" * 4097],
+            ["a"] * 33,
         ]
         for bad_args in bad_arg_cases:
             with self.subTest(bad_args=repr(bad_args)[:60]):

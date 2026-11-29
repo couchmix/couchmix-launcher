@@ -151,41 +151,100 @@ def find_runtimes_dir(environ=None):
     return None
 
 
-def check_program(root, man, runtimes_dir=None):
-    man.check_files((rel, os.path.getsize(full)) for rel, full, _ in pack.entries(root))
+def _open_in_tree(root, rel, what):
+    """An O_RDONLY fd on root/rel, refusing a symlink anywhere on the way."""
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        parts = man.payload.split("/")
+        parts = rel.split("/")
         for part in parts[:-1]:
             try:
                 nfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             except OSError:
-                raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't in the cart") from None
+                raise manifest.Refused("bad_exec", f"{what} isn't in the cart") from None
             os.close(fd)
             fd = nfd
         try:
-            pfd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
         except OSError:
-            raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't in the cart") from None
+            raise manifest.Refused("bad_exec", f"{what} isn't in the cart") from None
     finally:
         os.close(fd)
+
+
+def check_program(root, man, runtimes_dir=None):
+    """The tree's program checked as the validator does: for a native cart,
+    a regular file in the tree (no symlink on the way), a dynamically
+    linked aarch64 ELF with the console's loader, and every lib/*.so* an
+    aarch64 library; for a Godot cart, its pack, and the console's Godot
+    adapter installed."""
+    man.check_files((rel, os.path.getsize(full)) for rel, full, _ in pack.entries(root))
+    if man.is_native:
+        what = f"the program {man.exec[0]}"
+        pfd = _open_in_tree(root, man.exec[0], what)
+        try:
+            st = os.fstat(pfd)
+            if not stat.S_ISREG(st.st_mode):
+                raise manifest.Refused("bad_exec", f"{what} isn't a file")
+            info = manifest.elf_info(lambda off, n: os.pread(pfd, n, off), st.st_size, what)
+        finally:
+            os.close(pfd)
+        manifest.check_interp(info, what)
+        check_bundled_libs(root, man)
+        return {"runtime": man.runtime, "exec": man.exec, "bytes": st.st_size, **info}
+    what = f"the payload {man.payload}"
+    pfd = _open_in_tree(root, man.payload, what)
     try:
         st = os.fstat(pfd)
         if not stat.S_ISREG(st.st_mode):
-            raise manifest.Refused("bad_exec", f"the payload {man.payload} isn't a regular file")
+            raise manifest.Refused("bad_exec", f"{what} isn't a regular file")
         if st.st_size <= 0:
-            raise manifest.Refused("bad_exec", f"the payload {man.payload} is empty")
+            raise manifest.Refused("bad_exec", f"{what} is empty")
         if st.st_size > manifest.PAYLOAD_MAX:
-            raise manifest.Refused("file_too_large", f"the payload {man.payload} exceeds the runtime cap")
+            raise manifest.Refused("file_too_large", f"{what} exceeds the runtime cap")
     finally:
         os.close(pfd)
     rdir = runtimes_dir or find_runtimes_dir()
-    binary = os.path.join(rdir, manifest.RUNTIME) if rdir else None
+    binary = os.path.join(rdir, manifest.GODOT) if rdir else None
     if not binary or not os.path.isfile(binary):
         raise manifest.Refused("runtime_unsupported",
                                f"built-in runtime {man.runtime} isn't installed on this console")
     return {"runtime": man.runtime, "adapter": man.adapter, "payload": man.payload,
             "bytes": st.st_size}
+
+
+def check_bundled_libs(root, man):
+    """Every lib/*.so* a native cart bundles, checked with
+    manifest.check_shared_lib: aarch64, aligned for 16 KiB pages. lib/ and
+    what's in it are regular files and directories, no symlink."""
+    lib_root = os.path.join(root, "lib")
+    try:
+        st_lib = os.lstat(lib_root)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st_lib.st_mode) or not stat.S_ISDIR(st_lib.st_mode):
+        raise manifest.Refused("bad_tree", "lib isn't a directory")
+    for dirpath, dirnames, filenames in os.walk(lib_root, followlinks=False):
+        for d in list(dirnames):
+            full_d = os.path.join(dirpath, d)
+            if os.path.islink(full_d):
+                rel_d = os.path.relpath(full_d, root).replace(os.sep, "/")
+                raise manifest.Refused("bad_tree", f"{rel_d} is a symlink")
+        dirnames.sort()
+        for fn in sorted(filenames):
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
+                raise manifest.Refused("bad_tree", f"{rel} is a symlink")
+            if not stat.S_ISREG(st.st_mode):
+                raise manifest.Refused("bad_tree", f"{rel} isn't a regular file")
+            if rel != man.exec[0] and manifest.is_bundled_lib(rel):
+                fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                try:
+                    manifest.check_shared_lib(lambda off, n, _fd=fd: os.pread(_fd, n, off),
+                                              os.fstat(fd).st_size, f"the library {rel}")
+                finally:
+                    os.close(fd)
 
 
 def find_shim(environ=None):
@@ -315,7 +374,9 @@ class Jail:
         self.runtimes_dir = os.path.abspath(runtimes_dir) if runtimes_dir else find_runtimes_dir(self.environ)
         # The Godot renderer preset (runner/renderer.py), decided here: the
         # jail has no device tree. renderer names one outright.
-        if renderer is not None:
+        if man.is_native:
+            self.renderer, self.renderer_why = None, "a native cart draws as it likes"
+        elif renderer is not None:
             if renderer not in renderers.PRESETS:
                 raise ValueError(f"unknown renderer {renderer!r}")
             self.renderer, self.renderer_why = renderer, "the caller's choice"
@@ -404,9 +465,14 @@ class Jail:
             # to its working directory, /app, read-only).
             e["SDL_DISKAUDIOFILE"] = JAIL_DISK_AUDIO
             e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
-        e["XDG_DATA_HOME"] = "/save"
-        e["XDG_CONFIG_HOME"] = "/save"
+        if self.man.is_native:
+            # A native cart's own shared libraries, in its lib/.
+            e["LD_LIBRARY_PATH"] = "/app/lib"
+        else:
+            e["XDG_DATA_HOME"] = "/save"
+            e["XDG_CONFIG_HOME"] = "/save"
         e.update(self.extra_env)
+        e.update(self.man.env)  # the manifest can't set any key above (manifest.env_key_allowed)
         return e
 
     def runtime_dir(self):
@@ -477,17 +543,23 @@ class Jail:
         a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
-        if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
-            raise RuntimeError("the console Godot runtime directory is missing")
-        # The stock template discovers game.pck beside its executable. Create the
-        # alias inside the namespace so a host-side mount never follows cart data.
-        a += ["--ro-bind", os.path.join(self.runtimes_dir, manifest.RUNTIME), self.man.host_exec()[0],
-              "--size", "4096", "--tmpfs", "/run/couchmix/game",
-              "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game",
-              "--symlink", "/app/" + self.man.payload, "/run/couchmix/game/game.pck"]
-        if self.godot_override_fd is not None:
-            a += ["--file", str(self.godot_override_fd), JAIL_GODOT_OVERRIDE]
-        a += ["--remount-ro", "/run/couchmix/game"]
+        if self.man.is_native:
+            # A native cart runs its own program and never sees the
+            # console's runtimes.
+            if os.path.isdir(manifest.RUNTIMES_DIR):
+                a += ["--size", "4096", "--tmpfs", manifest.RUNTIMES_DIR]
+        else:
+            if not self.runtimes_dir or not os.path.isdir(self.runtimes_dir):
+                raise RuntimeError("the console Godot runtime directory is missing")
+            # The stock template discovers game.pck beside its executable. Create the
+            # alias inside the namespace so a host-side mount never follows cart data.
+            a += ["--ro-bind", os.path.join(self.runtimes_dir, manifest.GODOT), self.man.host_exec()[0],
+                  "--size", "4096", "--tmpfs", "/run/couchmix/game",
+                  "--ro-bind", os.path.join(self.runtimes_dir, "bin/godot4-template"), "/run/couchmix/game/game",
+                  "--symlink", "/app/" + self.man.payload, "/run/couchmix/game/game.pck"]
+            if self.godot_override_fd is not None:
+                a += ["--file", str(self.godot_override_fd), JAIL_GODOT_OVERRIDE]
+            a += ["--remount-ro", "/run/couchmix/game"]
         audio = self.disk_audio()
         if audio:
             a += ["--bind", audio, JAIL_DISK_AUDIO]
@@ -525,12 +597,14 @@ class Jail:
         sec = seccomp_filter_fd()
         pw = _memfd("couchmix-passwd", passwd)
         gr = _memfd("couchmix-group", group)
-        self.godot_override_fd = _memfd("couchmix-godot-override", GODOT_OVERRIDE)
+        if not self.man.is_native:
+            self.godot_override_fd = _memfd("couchmix-godot-override", GODOT_OVERRIDE)
         self.info_r, info_w = os.pipe()
         os.set_inheritable(info_w, True)
-        for fd in (sec, pw, gr, self.godot_override_fd):
+        extra = [] if self.godot_override_fd is None else [self.godot_override_fd]
+        for fd in (sec, pw, gr, *extra):
             os.set_inheritable(fd, True)
-        self.fds = [sec, pw, gr, self.godot_override_fd, info_w]
+        self.fds = [sec, pw, gr, *extra, info_w]
         argv = self.argv(sec, pw, gr, info_w)
         fds = list(self.fds)
         for fd in (self.heartbeat_fd, self.control_fd):

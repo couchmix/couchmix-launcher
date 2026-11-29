@@ -41,7 +41,7 @@ from library import store, urls
 from runner import renderer
 
 DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
-OTHER_RUNTIME = "this console requires runtime couchmix-godot"
+OTHER_RUNTIME = "built for runtime couchmix-2; this console has couchmix-1 and couchmix-godot"
 
 # A --fetch-python that runs the real worker, passes on all it says but its
 # outcome, and dies as if SIGKILLed between its rename and its last line.

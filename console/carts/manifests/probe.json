@@ -1,0 +1,2 @@
+{"couchmix": 1, "name": "probe", "version": "0.1.0", "exec": ["bin/probe"],
+"description": "Measures what the player sees, hears and presses: logs every pad edge, plays a steady tone, draws a moving bar."}

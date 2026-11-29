@@ -1,4 +1,4 @@
-"""Session-scoped QR LAN Drop HTTP server for Godot cartridges.
+"""Session-scoped QR LAN Drop HTTP server for cartridges (.cmx).
 
   - Pure Python standard library only (no `cgi` module; streaming multipart &
     HTTP/1.1 `Transfer-Encoding: chunked` parsers).
@@ -942,7 +942,7 @@ def _render_drop_page(max_upload_bytes):
   </header>
 
   <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select files to upload">
-    <p class="drop-title">Drop a Godot .cmx cartridge here</p>
+    <p class="drop-title">Drop a .cmx cartridge here</p>
     <p class="drop-sub">Local Wi-Fi transfer only &middot; Up to {html.escape(limit_label)} per upload</p>
     <button id="pick-btn" class="btn" type="button">Choose Files</button>
     <input id="file-input" type="file" multiple>
@@ -1518,7 +1518,7 @@ class LanDropServer:
             ident = {"filename": filename, "size": _size, "sha256": _sha256, "title": filename}
             drop = {**ident, "supported": supported, "dropped_at": now_iso,
                     "status": "accepted" if supported else "unsupported",
-                    "reason": "" if supported else "Upload a Godot .cmx cartridge"}
+                    "reason": "" if supported else "Upload a .cmx cartridge"}
             if supported:
                 any_ok = True
                 if self.on_drop is not None:

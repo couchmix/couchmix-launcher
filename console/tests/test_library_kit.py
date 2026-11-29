@@ -1,4 +1,4 @@
-"""Godot cart and ZIP fixtures, supervisor socket client and fake bwrap harness."""
+"""Cart and ZIP fixtures (Godot and native), supervisor socket client and fake bwrap harness."""
 
 import io
 import json
@@ -27,14 +27,78 @@ for p in (CONSOLE, TESTS):
 MiB = 1 << 20
 
 
+CARTS = os.path.join(CONSOLE, "carts", "out")  # the native test carts (carts/Makefile)
+
+
 def pck(*args):
     return struct.pack("<4s4I", b"GDPC", 3, 4, 7, 2) + " ".join(args).encode()
+
+
+# ─── native programs ──────────────────────────────────────────────────────
+
+EM_AARCH64, EM_X86_64 = 183, 62
+INTERP = "/lib/ld-linux-aarch64.so.1"
+SDL2 = "libSDL2-2.0.so.0"
+PT_LOAD, PT_DYNAMIC, PT_INTERP = 1, 2, 3
+DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
+
+
+def elf(machine=EM_AARCH64, interp=INTERP, needed=(SDL2, "libc.so.6"), dynamic=True, etype=3, elfclass=2,
+        pad=0, base=0x10000):
+    """A program as far as the validator reads one: an ELF64 header, its
+    program headers (PT_INTERP unless interp is None, one PT_LOAD mapping
+    the whole file at base, PT_DYNAMIC unless dynamic is False), the
+    interpreter's path, a string table, pad bytes of zeros (where gcc puts
+    the code, before .dynamic), then the dynamic section: DT_NEEDED for
+    each of needed, DT_STRTAB (an address, base + its offset), DT_STRSZ and
+    DT_NULL. The defaults are a PIE linking SDL2 and libc, as gcc builds
+    one on trixie aarch64."""
+    interp_b = interp.encode() + b"\0" if interp is not None else b""
+    strtab, offs = b"\0", []
+    for n in needed:
+        offs.append(len(strtab))
+        strtab += n.encode() + b"\0"
+    nph = 1 + (interp is not None) + bool(dynamic)
+    off_interp = 64 + nph * 56
+    off_str = off_interp + len(interp_b)
+    off_dyn = -(-(off_str + len(strtab) + pad) // 8) * 8
+    dyn = b""
+    if dynamic:
+        entries = [(DT_NEEDED, o) for o in offs] + [(DT_STRTAB, base + off_str), (DT_STRSZ, len(strtab)),
+                                                     (DT_NULL, 0)]
+        dyn = b"".join(struct.pack("<qQ", t, v) for t, v in entries)
+    total = off_dyn + len(dyn)
+    ph = []
+    if interp is not None:
+        ph.append((PT_INTERP, 4, off_interp, base + off_interp, base + off_interp, len(interp_b), len(interp_b), 1))
+    ph.append((PT_LOAD, 5, 0, base, base, total, total, 0x10000))
+    if dynamic:
+        ph.append((PT_DYNAMIC, 6, off_dyn, base + off_dyn, base + off_dyn, len(dyn), len(dyn), 8))
+    ident = b"\x7fELF" + bytes([elfclass, 1, 1, 0]) + bytes(8)
+    head = struct.pack("<16sHHIQQQIHHHHHH", ident, etype, machine, 1, base + off_dyn, 64, 0, 0, 64, 56, nph,
+                       64, 0, 0)
+    out = head + b"".join(struct.pack("<IIQQQQQQ", *p) for p in ph) + interp_b + strtab
+    return out + bytes(off_dyn - len(out)) + dyn
+
+
+def x86_program():
+    """The same game built for a PC."""
+    return elf(machine=EM_X86_64, interp="/lib64/ld-linux-x86-64.so.2")
+
+
+def static_program():
+    """Statically linked: no interpreter, no dynamic section."""
+    return elf(interp=None, dynamic=False)
+
+
 
 
 # ─── carts ────────────────────────────────────────────────────────────────
 
 DEFAULT_MANIFEST = {"couchmix": 1, "name": "Test Cart", "version": "1.2.3", "payload": "payload/game.pck",
                     "runtime": "couchmix-godot", "adapter": "godot-4"}
+# A native (couchmix-1) cart: its own program, bin/game.
+NATIVE_MANIFEST = {"couchmix": 1, "name": "Native Cart", "version": "1.2.3", "exec": ["bin/game"]}
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(24)
 DATE = (2026, 1, 1, 0, 0, 0)
 
@@ -71,6 +135,18 @@ def cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="payloa
                 n, data, mode = (*f, None) if len(f) == 2 else f
                 z.writestr(entry(n, mode, compression), data)
     return buf.getvalue()
+
+
+def native_cart(manifest=NATIVE_MANIFEST, program=None, files=(), program_name="bin/game"):
+    """A native cart as bytes: cart() with an aarch64 ELF (default elf())
+    at bin/game."""
+    return cart(manifest, elf() if program is None else program, files, program_name)
+
+
+def console_cart(name):
+    """One of the native test carts, carts/out/<name>."""
+    with open(os.path.join(CARTS, name), "rb") as f:
+        return f.read()
 
 
 def write(path, data):

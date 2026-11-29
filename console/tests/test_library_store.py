@@ -803,24 +803,24 @@ class Trees(unittest.TestCase):
         notes = []
         self.lib.reconcile_one(rec, notes)
         self.assertEqual((rec["state"], notes), ("unplayable", []))
-        old = validate.mf.RUNTIME
-        validate.mf.RUNTIME = "couchmix-2"
+        old = validate.mf.RUNTIMES
+        validate.mf.RUNTIMES = (*old, "couchmix-2")
         try:
             self.lib.reconcile_one(rec, notes)
         finally:
-            validate.mf.RUNTIME = old
+            validate.mf.RUNTIMES = old
         self.assertEqual((rec["state"], rec["unplayable"]), ("not_installed", None))
         self.assertIn(("runtime_now_playable", gid), notes)
 
     def test_an_install_for_a_runtime_this_console_lost(self):
         gid, rec = self.put("h")
-        old = validate.mf.RUNTIME
-        validate.mf.RUNTIME = "couchmix-2"
+        old = validate.mf.RUNTIMES
+        validate.mf.RUNTIMES = tuple(r for r in old if r != DEFAULT_MANIFEST["runtime"])
         notes = []
         try:
             self.lib.reconcile_one(rec, notes)
         finally:
-            validate.mf.RUNTIME = old
+            validate.mf.RUNTIMES = old
         self.assertEqual((rec["state"], rec["unplayable"]["reason"], rec["unplayable"]["source"]),
                          ("unplayable", "runtime_unsupported", "validation"))
         self.assertIn(("runtime_now_refused", gid), notes)

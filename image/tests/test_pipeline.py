@@ -205,7 +205,7 @@ class Steps(unittest.TestCase):
         self.assertIn("couchmix-shim.stamp", runner)
         self.assertIn("--templates-only", runner)
         custom = read("image", "customize.sh")
-        self.assertIn("RUNTIME=couchmix-godot", custom)
+        self.assertIn("RUNTIME=couchmix-1 couchmix-godot", custom)
         self.assertIn("bin/godot4-template", custom)
         self.assertIn("bin/godot4-template", read("image", "check", "check_rootfs.py"))
 

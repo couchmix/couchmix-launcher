@@ -1,4 +1,19 @@
-"""Run a Godot cart through the console-owned adapter inside the offline jail."""
+"""couchmix-run: a cart in the jail, from a shell (docs/DEVELOPING.md).
+
+  python3 -m runner.run CART [--save-dir DIR] [--cache-dir DIR] [--fullscreen] [--print]
+                                                                     (from console/)
+
+CART is a cart's tree (manifest.json and its program or Godot pack) or a
+.cmx, which is unpacked to a temporary directory first. The game's
+heartbeat goes to COUCHMIX_HEARTBEAT_FD when that's set (a fd this process
+inherited), as the supervisor's does. SIGUSR1 pauses the game and SIGUSR2
+resumes it, through the shim; SIGTERM and SIGINT quit it (SIGTERM to the
+game, which saves). Exits with the game's exit code, or dies of the signal
+that killed it. The jail is offline.
+
+The supervisor doesn't use this: it builds the same jail (jail.Jail) and
+runs bwrap itself. This is for tests, tools and developers.
+"""
 
 import argparse
 import os
@@ -231,7 +246,10 @@ def unpack(cmx, dest, *, max_cart_bytes=CART_MAX_BYTES, max_entries=MAX_ENTRIES,
                     raise manifest.Refused("zip_damaged",
                                            f"{rel!r} in the cartridge is shorter than its declared size")
                 out.flush()
-                os.fchmod(out.fileno(), 0o644)
+                # A native cart's program, and what its zip marks
+                # executable, run; everything else is data.
+                executable = man.is_native and ((zi.external_attr >> 16) & 0o111 or rel == man.exec[0])
+                os.fchmod(out.fileno(), 0o755 if executable else 0o644)
         return man
 
 

@@ -1020,13 +1020,15 @@ class Project:
 
     def built(self):
         """The watched file the build writes, which mustn't start another
-        build: the .cmx, or the tree's Godot payload."""
+        build: the .cmx, or the tree's program (a native cart's exec[0], a
+        Godot cart's payload)."""
         cart = os.path.relpath(self.cart, self.dir)
         if not self.tree:
             return cart
         try:
             with open(os.path.join(self.cart, "manifest.json"), "rb") as f:
-                prog = json.loads(f.read())["payload"]
+                m = json.loads(f.read())
+            prog = m["payload"] if m.get("runtime") == "couchmix-godot" else m["exec"][0]
             return os.path.normpath(os.path.join(cart, prog))
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return None

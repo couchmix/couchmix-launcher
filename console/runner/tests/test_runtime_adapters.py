@@ -20,7 +20,7 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="cm-rt-test-")
         self.runtimes = os.path.join(self.tmp, "runtimes")
         os.makedirs(self.runtimes)
-        adapter = os.path.join(self.runtimes, manifest.RUNTIME)
+        adapter = os.path.join(self.runtimes, manifest.GODOT)
         open(adapter, "wb").close()
         os.chmod(adapter, 0o755)
         self.root = os.path.join(self.tmp, "root")
@@ -84,7 +84,7 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         argv = j.argv(10, 11, 12, 13)
         # Must ro-bind runtimes dir and exec fixed adapter binary
         pairs = [(argv[i + 1], argv[i + 2]) for i in range(len(argv) - 2) if argv[i] == "--ro-bind"]
-        self.assertIn((os.path.join(self.runtimes, manifest.RUNTIME), man.host_exec()[0]), pairs)
+        self.assertIn((os.path.join(self.runtimes, manifest.GODOT), man.host_exec()[0]), pairs)
         self.assertIn((os.path.join(self.runtimes, "bin/godot4-template"), "/run/couchmix/game/game"), pairs)
         self.assertIn("--symlink /app/payload/game.pck /run/couchmix/game/game.pck", " ".join(argv))
         sep = argv.index("--")
@@ -94,10 +94,10 @@ class BuiltinRuntimeJailWallsTests(unittest.TestCase):
         self.assertEqual(env["XDG_DATA_HOME"], "/save")
         self.assertNotIn("LD_LIBRARY_PATH", env)
 
-    def test_native_cart_refused(self):
-        with self.assertRaises(manifest.Refused) as caught:
-            manifest.Manifest({"couchmix": 1, "runtime": "couchmix-1", "exec": ["bin/game"]})
-        self.assertEqual(caught.exception.reason, "runtime_unsupported")
+    def test_a_native_cart_is_its_own_runtime(self):
+        man = manifest.Manifest({"couchmix": 1, "runtime": "couchmix-1", "exec": ["bin/game"]})
+        self.assertTrue(man.is_native)
+        self.assertEqual(man.host_exec("mobile"), ["/app/bin/game"])
 
     def test_validator_handles_builtin_runtime_cmx_and_rejects_injected_libs(self):
         cmx = os.path.join(self.tmp, "homebrew.cmx")

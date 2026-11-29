@@ -1553,18 +1553,38 @@ class Supervisor:
         self.broadcast(ev)
         return {"ok": False, "reason": reason, "detail": detail}
 
+    @staticmethod
+    def _validate_extra_args(extra_args):
+        """(the args as a list, None), or (None, why they're refused): a
+        launch's extra args, which go on a native cart's command line."""
+        if not isinstance(extra_args, (list, tuple)):
+            return None, "args must be a list of strings"
+        if len(extra_args) > cartmanifest.MAX_ARGS:
+            return None, f"args has more than {cartmanifest.MAX_ARGS} items"
+        for a in extra_args:
+            if not isinstance(a, str) or "\0" in a:
+                return None, "args has an item that isn't a valid string"
+            try:
+                encoded = a.encode("utf-8")
+            except UnicodeEncodeError:
+                return None, "args contains characters that aren't valid UTF-8"
+            if len(encoded) > cartmanifest.MAX_ARG_LEN:
+                return None, f"args has an item over {cartmanifest.MAX_ARG_LEN} bytes"
+        return list(extra_args), None
+
     def launch(self, cart=None, extra_args=(), game=None, profile=None, conn=None, relaunch=False,
                preparing=None, async_prepare=False):
         """profile: the active one's, but for a restart's relaunch, which is
-        the game's. A launch that
+        the game's. extra_args go on a native game's command line. A launch that
         waits for its pads (pads_wait) says launching and returns None: conn,
         the client that asked, is answered once bwrap has started
         (start_when_ready)."""
         with self.lock:
             if self.game and self.game is not preparing:
                 return {"ok": False, "error": "a game is already running"}
-            if extra_args not in ((), []):
-                return {"ok": False, "error": "bad_args", "detail": "Godot games do not accept extra arguments"}
+            extra_args, arg_err = self._validate_extra_args(extra_args)
+            if arg_err:
+                return {"ok": False, "error": "bad_args", "detail": arg_err}
             profile = profile or self.library.active
             if not self.library.profile(profile):
                 return {"ok": False, "error": f"no such profile: {profile}"}
@@ -1622,6 +1642,15 @@ class Supervisor:
             self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
             if problem:
                 return self.reject(key, gid, *problem)
+            if extra_args:
+                # A native cart's own command line takes more; a Godot
+                # cart's is the console's adapter's.
+                if not man.is_native:
+                    return {"ok": False, "error": "bad_args", "detail": "Godot games do not accept extra arguments"}
+                if len(man.exec) + len(extra_args) > cartmanifest.MAX_ARGS:
+                    return {"ok": False, "error": "bad_args",
+                            "detail": f"command line exceeds {cartmanifest.MAX_ARGS} items"}
+                man.exec = man.exec + list(extra_args)
 
             os.makedirs(cache_dir, exist_ok=True)
             if save_dir is not None:

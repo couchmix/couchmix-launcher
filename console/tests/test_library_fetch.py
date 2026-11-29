@@ -753,7 +753,7 @@ class Precheck(FetchBase):
         r = self.run_worker(self.srv.url("/newer.cmx"), extra=self.PRE)
         self.assertFailed(r, "invalid_cart")
         self.assertEqual(r.error["reason"], "runtime_unsupported")
-        self.assertIn("requires runtime", r.error["detail"])
+        self.assertIn("built for runtime", r.error["detail"])
         self.assertEqual(r.last["validation"]["meta"]["name"], "Test Cart")
         self.assertLess(r.took, 2.0)
         self.assertNotIn("downloading", r.states())

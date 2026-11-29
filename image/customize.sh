@@ -199,7 +199,7 @@ cat > /etc/couchmix-release <<EOF
 IMAGE=$CM_IMAGE_NAME
 BOARD=$BOARD
 REVISION=$CM_REVISION
-RUNTIME=couchmix-godot
+RUNTIME=couchmix-1 couchmix-godot
 BASE=${BASE_URL:-}
 BASE_SHA256=${BASE_SHA256:-}
 EOF

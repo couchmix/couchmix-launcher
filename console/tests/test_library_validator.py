@@ -119,7 +119,7 @@ class ZipRules(Base):
 
     def test_the_caps(self):
         GiB = 1 << 30
-        self.assertEqual(validate.CAPS, {"cart_bytes": 16 * GiB,
+        self.assertEqual(validate.CAPS, {"cart_bytes": 16 * GiB, "program_bytes": 256 * MiB,
                                          "entry_bytes": 512 * MiB, "total_bytes": 64 * GiB,
                                          "entries": 100_000, "directory_bytes": 64 * MiB,
                                          "manifest_bytes": 64 * 1024})
@@ -405,9 +405,10 @@ class ManifestRules(Base):
 
     def test_the_runtime(self):
         r = self.refused(cart(manifest=manifest(runtime="couchmix-2")), "runtime_unsupported")
-        self.assertEqual(r["detail"], "this console requires runtime couchmix-godot")
+        self.assertEqual(r["detail"], "built for runtime couchmix-2; this console has couchmix-1 and couchmix-godot")
         self.assertIsNone(r["runtime"])
-        self.refused(cart(manifest=manifest(runtime=None)), "runtime_unsupported")
+        # No runtime is a native cart's (couchmix-1), which needs a program.
+        self.refused(cart(manifest=manifest(runtime=None)), "bad_exec")
 
     def test_exec(self):
         self.refused(cart(manifest=manifest(exec=["/bin/sh"])), "bad_exec")
@@ -495,7 +496,8 @@ class RuntimeRefusal(unittest.TestCase):
     def test_it(self):
         self.assertIsNone(validate.runtime_refusal(dict(DEFAULT_MANIFEST)))
         self.assertEqual(validate.runtime_refusal(manifest(runtime="couchmix-2")),
-                         ("runtime_unsupported", "this console requires runtime couchmix-godot"))
+                         ("runtime_unsupported",
+                          "built for runtime couchmix-2; this console has couchmix-1 and couchmix-godot"))
         self.assertEqual(validate.runtime_refusal(manifest(couchmix=3))[0], "format_unsupported")
         # Anything else isn't a refusal for what the console has.
         for obj in (manifest(exec=None), manifest(couchmix=None), None, [], "x"):
