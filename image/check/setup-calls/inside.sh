@@ -64,6 +64,7 @@ bootlogo=false
 console=serial
 overlay_prefix=rockchip-rk3588
 overlays=panthor-gpu
+user_overlays=couchmix-no-hdmi-cec
 rootdev=UUID=00000000-0000-0000-0000-000000000001
 rootfstype=ext4
 extraargs=cgroup_enable=memory video=HDMI-A-1:1920x1080@60 quiet

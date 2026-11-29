@@ -1,7 +1,7 @@
 # The kernel command line, DT overlays, the boot's ordering and the watchdog
 # (see lib.sh). Supports Raspberry Pi OS's single-line /boot/firmware/cmdline.txt,
 # Armbian's /boot/armbianEnv.txt (unquoted key=value lines with space-separated
-# extraargs= and overlays=), and /boot/extlinux/extlinux.conf (append lines).
+# extraargs=, overlays=, and user_overlays=), and /boot/extlinux/extlinux.conf (append lines).
 
 # Ensure kernel argument $1 is present (matched by exact word when $2 is
 # omitted, or by prefix $2 such as "video=HDMI-A-1:"). Sets need_reboot=1 when
@@ -149,6 +149,44 @@ armbian_ensure_overlay() {
   need_reboot=1
 }
 
+# Install and enable user DT overlay $1 from $2 (a .dtbo file) in
+# /boot/overlay-user/ and user_overlays= in /boot/armbianEnv.txt without
+# clobbering existing user overlays.
+armbian_ensure_user_overlay() {
+  local ov=$1 src=$2 tmp
+  local armbian=${ARMBIAN_ENV:-/boot/armbianEnv.txt}
+  [ -f "$armbian" ] || return 0
+  local dst
+  dst="$(dirname "$armbian")/overlay-user/${ov}.dtbo"
+  if ! cmp -s "$src" "$dst"; then
+    sudo install -D -m 644 "$src" "$dst"
+    echo "installed user overlay $dst"
+    need_reboot=1
+  fi
+  local cur_ov
+  cur_ov=$(awk -F= '$1 == "user_overlays" { print substr($0, 15) }' "$armbian")
+  if printf '%s\n' "$cur_ov" | tr ' ' '\n' | grep -qxF "$ov"; then
+    return 0
+  fi
+  tmp=$(mktemp)
+  awk -v ov="$ov" '
+    /^user_overlays=/ {
+      val = substr($0, 15)
+      sub(/^[[:space:]]+/, "", val)
+      sub(/[[:space:]]+$/, "", val)
+      print "user_overlays=" (length(val) ? val " " ov : ov)
+      found = 1
+      next
+    }
+    { print }
+    END { if (!found) print "user_overlays=" ov }
+  ' "$armbian" > "$tmp"
+  sudo install -m 644 "$tmp" "$armbian"
+  rm -f "$tmp"
+  echo "added user overlay $ov to $armbian"
+  need_reboot=1
+}
+
 step_memory_cgroup() {
   say "memory cgroup"
   # The image's chroot sees the build machine's cgroups, not the console's.
@@ -169,6 +207,9 @@ step_console_mode() {
   boot_ensure_karg video=HDMI-A-1:1920x1080@60 video=HDMI-A-1:
   if [ "$(board)" = rock5c ] || [ -f "${ARMBIAN_ENV:-/boot/armbianEnv.txt}" ]; then
     armbian_ensure_overlay panthor-gpu
+    # Keep ROCK 5C off the TV's shared HDMI-CEC bus (Pin 13) so it doesn't
+    # break HDMI ARC soundbars or CEC standby from other HDMI devices.
+    armbian_ensure_user_overlay couchmix-no-hdmi-cec "$CONSOLE/pi/boot/couchmix-no-hdmi-cec.dtbo"
   fi
 }
 

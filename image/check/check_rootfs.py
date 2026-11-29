@@ -509,11 +509,16 @@ def check_system(img, repo, board):
                       if "=" in l and not l.lstrip().startswith("#"))
             extra = kv.get("extraargs", "").split()
             overlays = kv.get("overlays", "").split()
+            user_overlays = kv.get("user_overlays", "").split()
             for want in ("cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet"):
                 check(f"armbianEnv.txt extraargs {want}", want in extra, kv.get("extraargs", ""))
             check("armbianEnv.txt: panthor-gpu overlay enabled",
                   "panthor-gpu" in overlays and kv.get("overlay_prefix") == "rockchip-rk3588",
                   f"overlay_prefix={kv.get('overlay_prefix')} overlays={kv.get('overlays')}")
+            check("armbianEnv.txt: couchmix-no-hdmi-cec user overlay enabled",
+                  "couchmix-no-hdmi-cec" in user_overlays
+                  and os.path.isfile(os.path.join(img.boot, "overlay-user", "couchmix-no-hdmi-cec.dtbo")),
+                  f"user_overlays={kv.get('user_overlays')}")
             check("armbianEnv.txt: quiet serial console", kv.get("verbosity") == "1" and kv.get("console") == "serial",
                   f"verbosity={kv.get('verbosity')} console={kv.get('console')}")
             check("armbianEnv.txt: no Wi-Fi country",

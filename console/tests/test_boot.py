@@ -241,6 +241,11 @@ class SetupBootRock5c(SetupBoot):
         )
         self.assertEqual(env_lines["overlay_prefix"], "rockchip-rk3588")
         self.assertEqual(env_lines["overlays"].split(), ["rk3588-uart7-m2", "panthor-gpu"])
+        self.assertEqual(env_lines["user_overlays"].split(), ["couchmix-no-hdmi-cec"])
+        dtbo_dst = self.path("boot/overlay-user/couchmix-no-hdmi-cec.dtbo")
+        dtbo_src = os.path.join(CONSOLE, "pi", "boot", "couchmix-no-hdmi-cec.dtbo")
+        with open(dtbo_dst, "rb") as f_dst, open(dtbo_src, "rb") as f_src:
+            self.assertEqual(f_dst.read(), f_src.read())
         self.assertEqual(
             env_lines["extraargs"].split(),
             ["swiotlb=65536", "cgroup_enable=memory", "video=HDMI-A-1:1920x1080@60", "quiet"],
@@ -251,10 +256,21 @@ class SetupBootRock5c(SetupBoot):
         self.assertEqual(env_lines["rootdev"], "UUID=11111111-2222-3333-4444-555555555555")
         # Second run with memory controller live: completely idempotent.
         self.write("sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory pids\n")
-        before = {p: os.stat(p).st_mtime_ns for p in (self.ours, self.dropin, self.path("boot/armbianEnv.txt"))}
+        before = {p: os.stat(p).st_mtime_ns for p in (self.ours, self.dropin, dtbo_dst, self.path("boot/armbianEnv.txt"))}
         out, reboot = self.run_section(live=True, steps=steps)
         self.assertFalse(reboot, out)
         self.assertEqual({p: os.stat(p).st_mtime_ns for p in before}, before)
+
+    def test_existing_user_overlays_preserved(self):
+        self.write(
+            "boot/armbianEnv.txt",
+            "overlay_prefix=rockchip-rk3588\noverlays=panthor-gpu\nuser_overlays=custom-fan\n",
+        )
+        out, reboot = self.run_section(live=False, steps=("step_console_mode",))
+        self.assertTrue(reboot, out)
+        env_lines = dict(line.split("=", 1) for line in self.read("boot/armbianEnv.txt").splitlines() if "=" in line)
+        self.assertEqual(env_lines["user_overlays"].split(), ["custom-fan", "couchmix-no-hdmi-cec"])
+        self.assertTrue(os.path.isfile(self.path("boot/overlay-user/couchmix-no-hdmi-cec.dtbo")))
 
     def test_the_image_gets_the_same(self):
         steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
