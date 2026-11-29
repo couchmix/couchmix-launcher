@@ -1,10 +1,15 @@
 # Couchmix Launcher console services and console tooling
 
 This directory holds Couchmix Launcher's supervisor, sandboxed runner, library, input and
-Bluetooth services, device setup (`pi/`, supporting both Raspberry Pi 5 and Radxa ROCK 5C), and test infrastructure. See the [AI-first architecture](../docs/AI_FIRST_ARCHITECTURE.md).
+Bluetooth services, device setup (`pi/`, supporting both Raspberry Pi 5 and Radxa ROCK 5C), and test infrastructure. The cart format is in [Making games for Couchmix](../docs/DEVELOPING.md).
 
-The library validates, installs and tracks Godot carts. The supervisor runs
-them in systemd scopes using the runner's bubblewrap jail. The input and
+The library validates, installs and tracks carts: native ones (`couchmix-1`,
+a game's own aarch64 program from any engine) and Godot ones
+(`couchmix-godot`, a `.pck` run on the console's export template). The
+supervisor runs them in systemd scopes using the runner's bubblewrap jail.
+`carts/` has the native test carts (C, built in the sim image by its
+`Makefile` and committed in `carts/out/`) and the Godot probe
+(`carts/godot/`). The input and
 Bluetooth services route controllers and handle the Home button.
 
 ## Failure evidence

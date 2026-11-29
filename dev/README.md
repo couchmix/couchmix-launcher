@@ -32,9 +32,13 @@ keyboard is player 1.
 
 ## Your game
 
-Export a Godot 4 pack into a cartridge tree. From the checkout, run
-`dev/couchmix-pack TREE -o game.cmx` and `dev/couchmix-dev push game.cmx --launch`.
-See the [Godot probe](../console/carts/godot/) for a working project.
+Build it for aarch64 Linux (a native cart) or export a Godot 4 pack (a
+Godot cart) into a cartridge tree with a `manifest.json`: [Making games for
+Couchmix](../docs/DEVELOPING.md) has the format and what the console gives
+a game. From the checkout, run `dev/couchmix-pack TREE -o game.cmx` and
+`dev/couchmix-dev push game.cmx --launch`. See [console/carts](../console/carts/)
+for native examples in C and the [Godot probe](../console/carts/godot/) for
+a Godot project.
 
 ## While it runs
 

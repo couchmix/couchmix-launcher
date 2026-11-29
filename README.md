@@ -1,9 +1,11 @@
 # Couchmix Launcher
 
 Couchmix Launcher turns a Raspberry Pi 5 or Radxa ROCK 5C into a game console
-for the TV. Players import Godot cartridges by file or URL, play with
-controllers, and keep their saves. The Home button returns to the launcher
-even when a game stops responding.
+for the TV. It's just the launcher: you make the games, with any engine that
+builds for aarch64 Linux or as a Godot 4 pack, and add them by link, from
+another device on the network, or with developer mode. Players play with
+controllers and keep their saves, and the Home button returns to the
+launcher even when a game stops responding.
 
 ## Repository layout
 
@@ -14,13 +16,15 @@ even when a game stops responding.
 | [console/](console/README.md) | The supervisor, sandboxed runner, library, input and Bluetooth services, console setup (`pi/`), and test infrastructure. |
 | [image/](image/README.md) | The Raspberry Pi 5 and Radxa ROCK 5C SD card image builds (`--board pi5\|rock5c`) and checks. |
 | [dev/](dev/README.md) | The Mac development client, console simulator, and cartridge packer. |
-| [docs/](docs/) | AI-first architecture and TV design references. |
+| [docs/](docs/) | [Making games for Couchmix](docs/DEVELOPING.md), and TV design references. |
 
 ## Getting started
 
 - [Run the development console on a Mac](dev/README.md).
 - [Build and flash the console SD card image](image/README.md) (`pi5` or `rock5c`).
 - [Set up a development Pi 5](console/README.md#on-a-pi-5) or [Radxa ROCK 5C](console/README.md#on-a-radxa-rock-5c).
-- Read the [AI-first architecture](docs/AI_FIRST_ARCHITECTURE.md) and [design references](docs/design/README.md).
+- [Make a game for it](docs/DEVELOPING.md): the cart format, what a game can
+  count on, and the developer loop.
+- Read the [design references](docs/design/README.md).
 - [Claim the shared Pi](CLAUDE.md#claim-the-pi-before-you-use-it) before deploying
   or running checks on it.
