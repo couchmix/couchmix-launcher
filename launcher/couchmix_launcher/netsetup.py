@@ -72,6 +72,7 @@ SETUP_NETS_SHOWN = 5  # rows on the setup's Wi-Fi step: four networks, then alwa
 SETUP_DONE_AGAIN_S = 5.0  # the marker's removal asked again at most this often, while it's still there
 WAITING = "Waiting for the console's profiles..."
 PASSWORD_MIN = 8
+PASSWORD_PEEK_S = 1.2  # a newly typed character stays visible briefly while the password is hidden
 NO_NM = "NetworkManager isn't answering, so Wi-Fi can't be set up here."
 JOINING = {"starting": "Connecting...", "connecting": "Connecting...", "checking": "Checking the internet...",
            "forgetting": "Forgetting..."}
@@ -256,6 +257,7 @@ class NetSetup:
         # password keyboard, for a secured network), "error", "from":
         # "settings" | "setup", "presses" (on the keyboard, only counted)}.
         self.wifi = None
+        self.wifi_peek_seq = 0  # invalidates stale password-peek hide timers
         # Our join or forget, from the ask until how it went is seen, on the
         # join screen or, once that's been left (B, Home, the pairing
         # screen), in a toast: {"kind", "ssid", "n" (couchmix-system's job,
@@ -642,17 +644,42 @@ class NetSetup:
                 "The console won't join it by itself any more.", "yes": "Forget", "no": "Cancel"}
 
     # ── the password keyboard ──
+    def schedule_wifipass_peek(self):
+        """Arm (or invalidate) the auto-mask timer for a peeked password char."""
+        self.wifi_peek_seq += 1
+        w = self.wifi
+        if self.screen == "wifipass" and w and w.get("kb") and w["kb"].peek is not None:
+            seq = self.wifi_peek_seq
+            self.timer(PASSWORD_PEEK_S, lambda: self.wifipass_peek_due(seq))
+
+    def wifipass_peek_due(self, seq):
+        if seq != self.wifi_peek_seq:
+            return
+        w = self.wifi
+        if w and w.get("kb"):
+            w["kb"].hide_peek()
+
+    def clear_wifipass_peek(self):
+        """Immediately mask any peeked password character and invalidate timers."""
+        self.wifi_peek_seq += 1
+        w = self.wifi
+        if w and w.get("kb"):
+            w["kb"].hide_peek()
+
     def open_wifipass(self, ssid, frm, keep=None):
         """The password keyboard. While it's up no press is logged by name,
         here or in couchmix-input (quiet, set_screen): in order they'd
         spell the password."""
         kb = keep or osk.Keyboard("", password=True)
+        kb.hide_peek()
+        self.wifi_peek_seq += 1
         self.wifi = {"ssid": ssid, "kb": kb, "error": None, "from": frm, "presses": 0}
         self.picker = None
         self.set_screen("wifipass")
         self.log("wifipass_open", ssid=ssid, frm=frm, again=keep is not None)
 
     def close_wifipass(self, why_):
+        self.clear_wifipass_peek()
         w = self.wifi or {}
         self.log("wifipass_close", why=why_, presses=w.get("presses"))
         self.wifi = None
@@ -673,6 +700,7 @@ class NetSetup:
         if action == "back":
             return self.close_wifipass("cancel")
         before = kb.text
+        peek_before = kb.peek
         moves = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
         if action in moves:
             kb.move(*moves[action])  # not logged: the keys in order are the password
@@ -691,8 +719,13 @@ class NetSetup:
             kb.caret(-1 if action == "lb" else 1)
         if kb.text != before:
             w["error"] = None
+        if kb.text != before and kb.peek is not None:
+            self.schedule_wifipass_peek()
+        elif peek_before is not None and kb.peek is None:
+            self.wifi_peek_seq += 1
 
     def submit_wifipass(self):
+        self.clear_wifipass_peek()
         w = self.wifi
         pw = w["kb"].value()
         if len(pw) < PASSWORD_MIN:

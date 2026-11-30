@@ -683,6 +683,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "landrop" and name != "landrop":
             self.stop_lan_drop_server()
         if name != self.screen:
+            if self.screen == "wifipass":
+                self.clear_wifipass_peek()
             if "wifipass" in (name, self.screen):
                 # The password keyboard: couchmix-input logs presses unnamed
                 # while it's up, as on_input does.
@@ -1169,7 +1171,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif self.screen == "profile":
             self.log("profile_form_close", why="home")
         elif self.screen in ("wifipass", "wifijoin", "setupwifi", "setuptv"):
-            if self.screen == "wifijoin":
+            if self.screen == "wifipass":
+                self.clear_wifipass_peek()
+            elif self.screen == "wifijoin":
                 self.join_screen_closed()
             self.wifi = None
         self.pform = None
@@ -1795,9 +1799,17 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 f.area, f.error = "field", None  # Enter saves
             return
         if self.screen == "wifipass":
-            if self.wifi["kb"].type_text(text, paste=paste):
-                self.wifi["kb"].focus_field()  # Enter joins
+            kb = self.wifi["kb"]
+            peek_before = kb.peek
+            if kb.type_text(text, paste=paste):
+                kb.focus_field()  # Enter joins
                 self.wifi["error"] = None
+                if kb.peek is not None:
+                    self.schedule_wifipass_peek()
+                elif peek_before is not None:
+                    self.wifi_peek_seq += 1
+            elif peek_before is not None and kb.peek is None:
+                self.wifi_peek_seq += 1
             return
         if self.add_pending:
             return
@@ -1834,7 +1846,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.typing():
             kb = self.text_kb()
             if kb:
+                peek_before = kb.peek
                 kb.caret_end() if end else kb.caret_home()
+                if self.screen == "wifipass" and peek_before is not None and kb.peek is None:
+                    self.wifi_peek_seq += 1
 
     def send_add(self, **request):
         self.add_error = None
@@ -2310,6 +2325,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif self.screen == "profile":
             self.close_pform("pairing") if not (self.pform and self.pform.setup) else None
         elif self.screen == "wifipass":
+            self.clear_wifipass_peek()
             self.inp.send(cmd="quiet", on=False)
             self.wifi = None
         elif self.screen == "wifijoin":

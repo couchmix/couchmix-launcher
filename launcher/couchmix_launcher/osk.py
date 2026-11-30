@@ -136,6 +136,7 @@ class Keyboard:
         self.prefill = "" if names or password else PREFILL
         self.max_len = NAME_MAX if names else PASSWORD_MAX if password else MAX_LEN
         self.hidden = password  # a password shows as dots until Show
+        self.peek = None  # index of one briefly revealed char while hidden
         self.text = text[:self.max_len]
         self.cursor = len(self.text)
         self.shift = False
@@ -159,6 +160,7 @@ class Keyboard:
             rows = len(self.layout) + 1  # the field, then the grid
             self.row = (self.row + 1 + dy) % rows - 1
         elif self.row == FIELD:
+            self.hide_peek()
             self.cursor = max(0, min(len(self.text), self.cursor + dx))
             self._auto_cap()
         else:
@@ -175,11 +177,13 @@ class Keyboard:
         self.inputs += 1
         k = self.focused()
         if k is None or k.action == DONE:
+            self.hide_peek()
             return "submit"
         if k.action == SHIFT:
             self.shift = not self.shift
         elif k.action == SHOW:
             self.hidden = not self.hidden
+            self.hide_peek()
         elif k.action == DELETE:
             self._backspace()
         elif k.action == CLEAR:
@@ -199,6 +203,7 @@ class Keyboard:
         self._backspace()
 
     def _backspace(self):
+        self.hide_peek()
         if self.cursor:
             self.text = self.text[:self.cursor - 1] + self.text[self.cursor:]
             self.cursor -= 1
@@ -206,26 +211,37 @@ class Keyboard:
 
     def delete(self):
         """The keyboard's Delete: the character after the caret."""
+        self.hide_peek()
         self.text = self.text[:self.cursor] + self.text[self.cursor + 1:]
 
     def caret(self, dx):
         """LB/RB, or a keyboard's arrows while the field has focus."""
         self.inputs += 1
+        self.hide_peek()
         self.cursor = max(0, min(len(self.text), self.cursor + dx))
         self._auto_cap()
 
     def caret_home(self):
+        self.hide_peek()
         self.cursor = 0
         self._auto_cap()
 
     def caret_end(self):
+        self.hide_peek()
         self.cursor = len(self.text)
         self._auto_cap()
 
     def clear(self):
+        self.hide_peek()
         self.text = self.prefill
         self.cursor = len(self.prefill)
         self._auto_cap()
+
+    def hide_peek(self):
+        """Mask any briefly revealed password character."""
+        changed = self.peek is not None
+        self.peek = None
+        return changed
 
     def insert(self, s):
         """Type s at the caret. A shortcut that starts with the "/" or "."
@@ -234,9 +250,15 @@ class Keyboard:
         before = self.text[:self.cursor]
         if len(s) > 1 and before and s[0] in "/." and before.endswith(s[0]):
             s = s[1:]
+        single = len(s) == 1
         s = s[:self.max_len - len(self.text)]
-        self.text = before + s + self.text[self.cursor:]
-        self.cursor += len(s)
+        self.hide_peek()
+        if s:
+            pos = self.cursor
+            self.text = before + s + self.text[self.cursor:]
+            self.cursor += len(s)
+            if single and self.password and self.hidden:
+                self.peek = pos
         self._drop_prefill()
         self._auto_cap()
 
@@ -247,6 +269,7 @@ class Keyboard:
             s = "".join(c for c in s if " " <= c <= "~")  # a WPA passphrase is printable ASCII
         if not s:
             return 0
+        single = not paste and len(s) == 1
         if paste:
             self.pasted += len(s)
         else:
@@ -254,8 +277,13 @@ class Keyboard:
         n = len(self.text)
         # Straight in: no "/" or "." merging for what a person typed.
         s = s[:self.max_len - n]
-        self.text = self.text[:self.cursor] + s + self.text[self.cursor:]
-        self.cursor += len(s)
+        self.hide_peek()
+        if s:
+            pos = self.cursor
+            self.text = self.text[:pos] + s + self.text[pos:]
+            self.cursor += len(s)
+            if single and self.password and self.hidden:
+                self.peek = pos
         self._drop_prefill()
         self._auto_cap()
         return len(s)
@@ -284,8 +312,15 @@ class Keyboard:
         return self.text if self.password else self.text.strip()
 
     def shown(self):
-        """The field as it's drawn: a hidden password as dots."""
-        return "\u2022" * len(self.text) if self.password and self.hidden else self.text
+        """The field as it's drawn: a hidden password as dots, with a
+        briefly revealed character in place while peek is set."""
+        if not (self.password and self.hidden):
+            return self.text
+        n = len(self.text)
+        p = self.peek
+        if p is not None and 0 <= p < n:
+            return "\u2022" * p + self.text[p] + "\u2022" * (n - p - 1)
+        return "\u2022" * n
 
     def before(self):
         """What's before the caret, as drawn (so QML never slices UTF-16 by

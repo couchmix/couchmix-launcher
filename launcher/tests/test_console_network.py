@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
-from couchmix_launcher.netsetup import SETTLE_S, join_words, signal_bars  # noqa: E402
+from couchmix_launcher.netsetup import PASSWORD_PEEK_S, SETTLE_S, join_words, signal_bars  # noqa: E402
 from test_console import TO_GEAR, Base, Sock  # noqa: E402
 from test_console_profiles import ONE, TWO, profiles_msg  # noqa: E402
 from test_console_settings import system_state  # noqa: E402
@@ -249,7 +249,10 @@ class NetworkSection(NetBase):
         for a in osk.plan_password("up the stairs")[:-1]:
             self.press(a)
         v = c.wifipass_view()
-        self.assertEqual(v["text"], "•" * len("up the stairs"), "hidden")
+        self.assertEqual(v["text"], "•" * (len("up the stairs") - 1) + "s", "last char briefly peeked")
+        self.advance(PASSWORD_PEEK_S)
+        v = c.wifipass_view()
+        self.assertEqual(v["text"], "•" * len("up the stairs"), "hidden after peek timeout")
         c.wifi["kb"].hidden = False
         self.assertEqual(c.wifipass_view()["text"], "up the stairs")
         self.press("start")
@@ -295,6 +298,111 @@ class NetworkSection(NetBase):
         self.press("start")
         self.assertEqual((c.screen, c.wifipass_view()["note"]), ("wifipass", "A Wi-Fi password has at least 8 characters."))
         self.assertIsNone(self.system.last("wifi_join"))
+
+    def test_password_peek_timeout_and_stale_timers(self):
+        c = self.to_network()
+        self.press("confirm", "down", "confirm")
+        # OSK single char peeks '1' (focused at row 0, col 0) and survives grid moves / Shift.
+        self.pad("confirm")
+        self.assertEqual(c.wifipass_view()["text"], "1")
+        self.pad("right", "y")  # move to '2' and turn Shift on -> '@'
+        self.advance(PASSWORD_PEEK_S * 0.5)
+        self.assertEqual(c.wifipass_view()["text"], "1", "still peeked before timeout")
+        # Typing a second char masks '1', peeks '@', and invalidates '1's earlier timer.
+        self.pad("confirm")
+        self.assertEqual(c.wifipass_view()["text"], "•@")
+        self.advance(PASSWORD_PEEK_S * 0.6)
+        self.assertEqual(c.wifipass_view()["text"], "•@", "stale timer from first char must not mask second")
+        self.advance(PASSWORD_PEEK_S * 0.5)
+        self.assertEqual(c.wifipass_view()["text"], "••", "second char masked once its own timer fires")
+        # Real USB keyboard single-char typing also peeks and auto-masks.
+        c.type_text("Z")
+        self.assertEqual(c.wifipass_view()["text"], "••Z")
+        self.advance(PASSWORD_PEEK_S)
+        self.assertEqual(c.wifipass_view()["text"], "•••")
+        self.secret_free("1@Z")
+
+    def test_password_peek_cleared_on_paste_edits_caret_show_hide_and_lifecycle(self):
+        c = self.to_network()
+        self.press("confirm", "down", "confirm")
+        # Single char peeked -> single-char paste masks it and never reveals.
+        c.type_text("a")
+        self.assertEqual(c.wifipass_view()["text"], "a")
+        c.type_text("b", paste=True)
+        self.assertEqual(c.wifipass_view()["text"], "••")
+        # Single char peeked -> multi-char burst masks it and never reveals.
+        c.type_text("c")
+        self.assertEqual(c.wifipass_view()["text"], "••c")
+        c.type_text("de")
+        self.assertEqual(c.wifipass_view()["text"], "•••••")
+        # Backspace masks peek without revealing previous char.
+        c.type_text("f")
+        self.assertEqual(c.wifipass_view()["text"], "•••••f")
+        self.pad("x")
+        self.assertEqual(c.wifipass_view()["text"], "•••••")
+        # Caret movement (LB / Home / End) masks peek and invalidates pending timer.
+        c.type_text("g")
+        self.assertEqual(c.wifipass_view()["text"], "•••••g")
+        self.pad("lb")
+        self.assertEqual(c.wifipass_view()["text"], "••••••")
+        c.type_text("h")
+        self.assertEqual(c.wifipass_view()["text"], "•••••h•")
+        c.caret_home_end(False)
+        self.assertEqual(c.wifipass_view()["text"], "•••••••")
+        c.type_text("i")
+        self.assertEqual(c.wifipass_view()["text"], "i•••••••")
+        c.caret_home_end(True)
+        self.assertEqual(c.wifipass_view()["text"], "••••••••")
+        # Forward delete masks peek.
+        self.pad("lb")
+        c.type_text("j")
+        self.assertEqual(c.wifipass_view()["text"], "•••••••j•")
+        self.pad("delete")
+        self.assertEqual(c.wifipass_view()["text"], "••••••••")
+        # Show -> Hide via OSK clears peek.
+        c.type_text("k")
+        self.assertEqual(c.wifipass_view()["text"], "••••••••k")
+        kb = c.wifi["kb"]
+        show_r, show_k = next((r, k) for r, row in enumerate(osk.PASSWORD) for k in row if k.action == osk.SHOW)
+        kb.row, kb.goal = show_r, show_k.col
+        self.pad("confirm")  # Show
+        self.assertEqual(c.wifipass_view()["hidden"], False)
+        self.assertEqual(c.wifipass_view()["text"], kb.text)
+        self.pad("confirm")  # Hide
+        self.assertEqual(c.wifipass_view()["hidden"], True)
+        self.assertEqual(c.wifipass_view()["text"], "•" * len(kb.text))
+        # Submit on a too-short password immediately masks any peeked char.
+        kb.clear()
+        c.type_text("1")
+        self.assertEqual(c.wifipass_view()["text"], "1")
+        self.pad("start")
+        self.assertEqual((c.screen, c.wifipass_view()["text"]), ("wifipass", "•"))
+        # Submit -> wrong password -> Try again (keep=w["kb"]) never shows a peeked char.
+        c.type_text("2345678")
+        c.type_text("9")
+        self.assertEqual(c.wifipass_view()["text"], "••••••••9")
+        self.pad("start")
+        self.assertEqual(c.screen, "wifijoin")
+        self.assertIsNone(c.wifi["kb"].peek)
+        c.on_system({"reply_to": "wifi_join", "ok": True, "n": 9})
+        self.sys(network(job=self.job(9, result="fell_back", error="wrong_password", back_to=HOME)))
+        self.press("confirm")  # Try again
+        self.assertEqual((c.screen, c.wifipass_view()["text"]), ("wifipass", "•" * 9))
+        # Cancel masks peek and invalidates timers; leaving via Home does too.
+        c.type_text("0")
+        self.assertEqual(c.wifipass_view()["text"], "•••••••••0")
+        old_kb = c.wifi["kb"]
+        self.press("back")
+        self.assertIsNone(old_kb.peek)
+        # Reopen, peek, leave via Home: peek cleared immediately.
+        self.press("confirm")  # still on Upstairs
+        c.type_text("q")
+        self.assertEqual(c.wifipass_view()["text"], "q")
+        old_kb = c.wifi["kb"]
+        self.press("home")
+        self.assertEqual(c.screen, "home")
+        self.assertIsNone(old_kb.peek)
+        self.secret_free("1234567890", "abcdefghijk")
 
     def test_an_open_network_joins_straight_away_and_a_saved_one_offers_join_and_forget(self):
         c = self.to_network(network(saved=(HOME, NEIGH)))

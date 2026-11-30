@@ -223,7 +223,8 @@ class Network(Driver, unittest.TestCase):
         self.both("wifi-password", lambda m: self.on_screen("passKeys"))
         for a in osk.plan_password("up the stairs")[:-1]:
             self.tap(a)
-        self.assertEqual(self.backend.views["wifipass"]["text"], "•" * 13)
+        self.assertEqual(self.backend.views["wifipass"]["text"], "•" * 12 + "s")
+        self.assertTrue(self.pump(lambda: self.backend.views["wifipass"]["text"] == "•" * 13, timeout=4))
         self.both("wifi-password-typed", lambda m: self.on_screen("passKeys"))
         la.wifi["kb"].hidden = False
         self.backend.refresh()
@@ -258,6 +259,38 @@ class Network(Driver, unittest.TestCase):
         self.assertEqual(la.screen, "settings")
         self.netsys.svc.log_f.flush()  # all it logged of the join
         self.assertNotIn("not the password", open(os.path.join(self.tmp, "system.jsonl")).read())
+
+    def test_password_peek_and_auto_mask_in_qml(self):
+        from PySide6.QtCore import Qt
+        self.addCleanup(setattr, netsetup, "PASSWORD_PEEK_S", netsetup.PASSWORD_PEEK_S)
+        netsetup.PASSWORD_PEEK_S = 0.25
+        la = self.ready()
+        self.to_network()
+        self.tap("a")
+        self.on_row("Upstairs")
+        self.tap("a")
+        self.assertEqual(la.screen, "wifipass")
+        # Real USB keyboard single key press peeks in QML, second key replaces peek, timer auto-masks.
+        self.key(Qt.Key.Key_A, "a")
+        self.assertEqual(self.item("passText").property("text"), "a")
+        self.key(Qt.Key.Key_B, "b")
+        self.assertEqual(self.item("passText").property("text"), "•b")
+        self.assertTrue(self.pump(lambda: self.item("passText").property("text") == "••", timeout=2))
+        # Paste never reveals in QML.
+        self.backend.wrap(la.type_text)("cd", True)
+        self.pump(timeout=0.05)
+        self.assertEqual(self.item("passText").property("text"), "••••")
+        # Single char peeked then Backspace clears immediately without revealing previous char.
+        self.key(Qt.Key.Key_E, "e")
+        self.assertEqual(self.item("passText").property("text"), "••••e")
+        self.key(Qt.Key.Key_Backspace)
+        self.assertEqual(self.item("passText").property("text"), "••••")
+        # Nothing logged of the password.
+        for log in self.launcher_logs:
+            log.flush()
+        with open(os.path.join(self.tmp, "launcher.jsonl")) as f:
+            logged = f.read()
+        self.assertNotIn("abcde", logged)
 
     def test_a_slow_way_back(self):
         """After a wrong password the old network's access point refuses
