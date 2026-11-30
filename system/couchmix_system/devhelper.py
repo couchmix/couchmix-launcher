@@ -1,8 +1,10 @@
 #!/usr/bin/python3 -I
 """couchmix-devmode: developer mode's root helper.
 
-Every console runs the same image: no SSH, and the console's user can't
-sudo. Developer mode turns one into a dev console and back. This is the
+Every console runs the same image, which ships with no SSH and a console
+user who can't sudo. Developer mode turns one into a dev console and back,
+and it's on by default: a console turns it on at its first boot (boot,
+below), and stays as its user leaves it after that. This is the
 part of it that needs root, and nothing else does: couchmix-system (the
 console's user) starts it through polkit, whose rule (devmode/install.sh
 writes it) lets that user start couchmix-devmode@on.service and
@@ -13,7 +15,8 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
           checked with sshd -t), enabled and started; passwordless sudo
           for that user (/etc/sudoers.d/couchmix-dev, checked with visudo
           -cf before it's put in place); then the bench's extras, in the
-          background (couchmix-devmode@extras.service).
+          background (couchmix-devmode@extras.service), unless it's the
+          default's (boot).
   extras  what the bench needs: the reboot fallback in dry run, as on the
           dev Pi (~/.config/couchmix/reboot-dry-run: the bench's checks
           kill services until it fires), the user in systemd-journal (the
@@ -29,18 +32,26 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
           all gone; /dev/uhid root's alone again. (/dev/uinput is the
           input group's on every console: couchmix-input
           clones a game's pads with it.)
-  boot    at boot, from couchmix-devmode-boot.service, when the card's
+  boot    at boot, from couchmix-devmode-boot.service. When the card's
           boot partition has couchmix-dev.pub: its first public key goes
           into the user's authorized_keys, developer mode goes on, and the
           file is renamed couchmix-dev.pub.used (.bad when it had no key).
-          For a console that can't reach its screen.
+          For a console that can't reach its screen. Without one, on a
+          console that has no state yet (developer mode never turned on or
+          off: the image's first boot), developer mode goes on by default:
+          SSH and sudo as for on, but not the extras, which are for working
+          on Couchmix itself and want a network the first boot doesn't have
+          (off and on again from the TV brings them). Off writes the state,
+          so after it boot never turns developer mode on by itself again;
+          an on that failed wrote none, and is tried again next boot.
   status  the state, as JSON.
 
 A console set up from a computer by console/pi/setup.sh (the dev Pi) is
 marked (/etc/couchmix/devmode-setup-sh), and so is one whose user is in
 the sudo group (Raspberry Pi Imager's first user is): developer mode is on
-there for good. on and boot change nothing on it but a key, and off
-refuses. Nothing here may cost the dev Pi its SSH or its sudo.
+there for good. on and boot change nothing on it but a key (no default,
+no state), and off refuses. Nothing here may cost the dev Pi its SSH or
+its sudo.
 
 The state is /var/lib/couchmix-devmode/state.json, readable by everyone:
 couchmix-system shows it. on, off and boot hold a lock while they work;
@@ -456,6 +467,11 @@ class Helper:
                 "sudoers": os.path.exists(self.paths.sudoers), "sshd_conf": os.path.exists(self.paths.sshd_conf)}
 
     def on(self, how="ui", block=True):
+        """how: "ui" (the TV), "boot" (the boot partition's key) or
+        "default" (boot, on a console that has never had it on or off).
+        The default goes on only while there's still no state, looked at
+        under the lock (an off from the TV meanwhile wins), and without
+        the extras."""
         self.check_user()
         with self.locked():
             why = self.why_locked()
@@ -463,6 +479,8 @@ class Helper:
                 # The dev Pi: SSH and sudo are setup.sh's, and stay as they are.
                 self.say(f"developer mode is on here already ({why}): nothing to change")
                 return "locked"
+            if how == "default" and os.path.lexists(self.paths.state):
+                return "set already"
             s = self.state()
             try:
                 self.ssh_on(block)
@@ -479,7 +497,7 @@ class Helper:
                 s.update(on=True, how=how, since=int(self.clock()))
             s["error"] = None
             s["extras"] = s.get("extras") or {"state": "none"}
-            if s["extras"].get("state") not in ("installed", "installing"):
+            if how != "default" and s["extras"].get("state") not in ("installed", "installing"):
                 s["extras"] = {**s["extras"], "state": "installing", "error": None}
             self.save(s)
         self.say(f"on ({how}): SSH for {self.user}'s keys, sudo without a password")
@@ -783,7 +801,8 @@ class Helper:
         s["extras"] = {"state": "none"}
 
     def boot(self):
-        """The boot partition's key: in, developer mode on, the file renamed."""
+        """The boot partition's key: in, developer mode on, the file renamed.
+        No key: developer mode on by default, if it never was on or off."""
         self.check_user()
         candidates = [self.paths.boot_key] + [p for p in getattr(self.paths, "boot_keys", ())
                                               if p != self.paths.boot_key]
@@ -797,7 +816,7 @@ class Helper:
             except FileNotFoundError:
                 continue
         if path is None:
-            return "no key file"
+            return self.default_on()
         keys = key_lines(text)
         if not keys:
             os.replace(path, path + ".bad")
@@ -812,6 +831,16 @@ class Helper:
         finally:
             os.replace(path, path + ".used")
         return result
+
+    def default_on(self):
+        """On, the console's default, where nothing has said otherwise: no
+        state yet. A setup.sh console is on for good already, and nothing
+        is written there."""
+        if os.path.lexists(self.paths.state):
+            return "left as it is"
+        if self.why_locked():
+            return "locked"
+        return self.on(how="default", block=False)
 
 
 def main(argv=None):

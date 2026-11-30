@@ -42,8 +42,13 @@ whenever something in them changes:
                  "country": "United Kingdom" | "", "auto": bool, "busy": null | "looking" | "setting",
                  "how": null | "looked_up" | "chosen", "error": null | "lookup_failed" | "bad_answer" |
                  "denied" | "no_timedatectl" | "not_set" | "failed", "gave_up": bool},
-   "devmode": {"available", "on", "locked", "busy", "ssh", "keys", "extras", "error",
-               "enroll": null | {"code", "for_s", "tries_left", "ended", "key", "pending", ...}, ...}}
+   "devmode": {"available", "on", "locked", "busy", "how", "ssh", "keys", "extras", "error", "user", "host",
+               "pair": {"listening": bool, "port": 7979, "error": null | "port_busy" | ...,
+                        "pending": null | {"code", "fingerprint", "comment", "name", "peer", "for_s"},
+                        "last": null | {"result": "added|declined|expired|write_failed",
+                                        "fingerprint", "comment", "added"}}},
+   "identity": {"id": "21a43c32dcb2" | null, "name": "couchmix.local",
+                "addresses": ["192.168.1.20", "fd00::20", ...]}}
   MODE: {"id": "1920x1080@60000", "width", "height", "hz", "label"}. The
   first output is the one the launcher shows. failed and dry_run are said
   once; power is null again after them.
@@ -80,6 +85,19 @@ whenever something in them changes:
   and on when asked, and on by itself only when a game comes to the front
   (the supervisor says launching or running), so a game never plays to a
   dark TV.
+  devmode (devmode.py): developer mode, and pairing: while
+  it's on, a listener on TCP 7979 for couchmix-dev pair, and pending is
+  the "Allow this computer?" prompt the launcher puts over whatever is up,
+  with the code the person reads to their computer.
+  identity: what this console is known by. id: info.console_id (a hash of
+  the machine-id, null before there is one); name: the mDNS host name
+  avahi has (announce.py), else <hostname>.local; addresses: the network's
+  (network.py), IPv4 first, no link-local or loopback.
+
+The mDNS record (announce.py): _couchmix._tcp on port 7979, always, every
+interface, with TXT txtvers=1, id=<id> and state=setup (the first-time
+setup's marker is there), dev (developer mode on and the pairing listener
+up) or off. Kept up to date as those change (sync_devmode).
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "status"}                     -> the whole state, as in the "system" event
@@ -145,15 +163,11 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         through polkit; busy in the state until it's
                                         done. Off is refused ("locked") on a console
                                         setup.sh set up
-  {"cmd": "devmode_enroll", "start": true | "stop": true}
-                                        a 6-digit code (in devmode.enroll) and a
-                                        listener for a public key sent with it
-                                        (couchmix-dev enroll), or the end of it
-  {"cmd": "devmode_enroll", "accept": true | false}
-                                        Add key or Don't add, on the TV, for the key
-                                        that came with the right code (enroll.pending):
-                                        only then is it added (refused: not_pending)
-  A password is never logged, nor an enrolling code.
+  {"cmd": "devmode_pair", "accept": true | false}
+                                        Allow or Don't allow, on the TV, for the
+                                        computer asking to pair (devmode.pair.pending):
+                                        only Allow adds its key (refused: not_pending)
+  A password is never logged, nor a pairing code.
 
 The first-time setup runs on a console with the marker
 file (--setup-marker, ~/couchmix/first-setup). An image made for a new
@@ -175,6 +189,7 @@ system.jsonl.1 and a new one starts.
 
 import argparse
 import heapq
+import inspect
 import json
 import os
 import re
@@ -369,7 +384,7 @@ class JsonLog:
 
 
 class Service:
-    def __init__(self, args, randr=None, audio=None, run=subprocess.run):
+    def __init__(self, args, randr=None, audio=None, run=subprocess.run, announcer=None):
         self.args = args
         self.run = run
         os.makedirs(args.results, exist_ok=True)
@@ -431,6 +446,8 @@ class Service:
         self.nm_retry = MONITOR_RETRY_S[0]
         self.net_due = False
         self.setup_marker = getattr(args, "setup_marker", None)
+        self.machine_id = getattr(args, "machine_id", None) or "/etc/machine-id"
+        self.cid = None  # the console's id, once there's a machine-id
         # Developer mode: its jobs run on a thread of their
         # own, and wake this loop as the network's do.
         root = getattr(args, "devmode_root", None) or "/"
@@ -439,9 +456,12 @@ class Service:
             run, self.log, self.net_changed, self.sel, self.after, paths=devhelper.Paths(root),
             helper=getattr(args, "devmode_helper", None) or devmode.HELPER,
             port=devmode.PORT if port is None else port,  # 0: any (tests)
-            publish=shlex.split(getattr(args, "mdns_publish", None) or "") or None,
             keys_path=getattr(args, "devmode_keys", None),
+            host_key=getattr(args, "devmode_host_key", None) or devmode.HOST_KEY,
+            console_id=self.console_id, in_setup=self.setup_wanted,
             groups=getattr(args, "devmode_groups", None))  # the sudo group's members: tests only
+        # The mDNS record: always up, from start to close.
+        self.announcer = announcer if announcer is not None else self.make_announcer(port)
 
     def log(self, kind, **fields):
         self.log_f.write_line(json.dumps({"t": time.monotonic(), "kind": kind, **fields}) + "\n")
@@ -449,6 +469,69 @@ class Service:
     def after(self, seconds, fn):
         self.timer_n += 1
         heapq.heappush(self.timers, (time.monotonic() + seconds, self.timer_n, fn))
+
+    # ── who this is (the mDNS record, and About) ──
+    def make_announcer(self, port):
+        """announce.Announcer over mdns.py (or --mdns-publish), or None
+        where there's no announce.py (logged: the console isn't found
+        then, but everything else works)."""
+        try:
+            from . import announce
+        except ImportError as e:
+            self.log("announce_missing", error=repr(e)[:200])
+            return None
+        # Its publisher's output read on this loop (a "dev" key in the
+        # selector), and news of the record (avahi's name for it) a wake,
+        # where it takes them.
+        kw = {}
+        try:
+            params = inspect.signature(announce.Announcer).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "sel" in params:
+            kw["sel"] = self.sel
+        if "changed" in params:
+            kw["changed"] = self.net_changed
+        return announce.Announcer(self.log, self.after,
+                                  publish=shlex.split(getattr(self.args, "mdns_publish", None) or "") or None,
+                                  port=port or devmode.PORT, **kw)
+
+    def console_id(self):
+        """info.console_id, read until there is one (a first boot makes the
+        machine-id as it starts), then kept."""
+        if self.cid is None:
+            self.cid = info.console_id(self.machine_id)
+        return self.cid
+
+    def announced(self):
+        """The record's state: setup while the first-time setup runs, dev
+        while a computer can pair, else off."""
+        if self.setup_wanted():
+            return "setup"
+        if self.devmode.status.get("on") and self.devmode.listening:
+            return "dev"
+        return "off"
+
+    def sync_devmode(self):
+        """On the loop, before every publish: the pairing listener follows
+        developer mode, and the record follows both and the setup."""
+        self.devmode.sync()
+        if self.announcer is not None:
+            try:
+                self.announcer.update(self.console_id(), self.announced())
+            except Exception as e:  # noqa: BLE001
+                self.log("announce_failed", error=repr(e)[:300])
+
+    def identity(self):
+        w = {}
+        if self.announcer is not None:
+            try:
+                w = self.announcer.wire() or {}
+            except Exception:  # noqa: BLE001
+                w = {}
+        name = (w.get("host") or "").rstrip(".") or f"{socket.gethostname().split('.')[0]}.local"
+        return {"id": self.console_id(), "name": name,
+                "addresses": list(self.network.wire().get("addresses") or [])}
 
     # ── what goes out ──
     def state(self):
@@ -459,9 +542,10 @@ class Service:
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
                 "network": self.network.wire(), "wifi_country": self.country.wire(),
                 "setup": {"wanted": self.setup_wanted()}, "time_zone": self.tz.wire(),
-                "devmode": self.devmode.wire()}
+                "devmode": self.devmode.wire(), "identity": self.identity()}
 
     def publish(self):
+        self.sync_devmode()
         st = self.state()
         if st == self.sent:
             return
@@ -930,13 +1014,10 @@ class Service:
                 return {"ok": False, "error": "on is true or false"}
             ok, err = self.devmode.turn(on)
             return {"ok": True} if ok else {"ok": False, "error": err}
-        if cmd == "devmode_enroll":
-            if "accept" in msg:
-                if not isinstance(msg["accept"], bool):
-                    return {"ok": False, "error": "accept is true or false"}
-                ok, err = self.devmode.answer(msg["accept"])
-            else:
-                ok, err = self.devmode.enroll(msg.get("start") is True)
+        if cmd == "devmode_pair":
+            if not isinstance(msg.get("accept"), bool):
+                return {"ok": False, "error": "accept is true or false"}
+            ok, err = self.devmode.answer(msg["accept"])
             return {"ok": True} if ok else {"ok": False, "error": err}
         if cmd == "wifi_country":
             return self.country_cmd(msg)
@@ -1043,6 +1124,7 @@ class Service:
         self.watch_drm()
         self.sel.register(self.wake_r, selectors.EVENT_READ, ("wake", None))
         self.devmode.read()
+        self.sync_devmode()  # the record from the start, whatever the network
         self.network.start()
         self.country.start()
         self.tz.start()
@@ -1071,7 +1153,7 @@ class Service:
             elif kind == "wake":
                 self.woken()
             elif kind == "dev":
-                obj(mask)  # developer mode's enrolling: its listener and connections
+                obj(mask)  # pairing's listener and connections, and the mDNS publisher's output
         now = time.monotonic()
         while self.timers and self.timers[0][0] <= now:
             _, _, fn = heapq.heappop(self.timers)
@@ -1106,6 +1188,8 @@ class Service:
             self.nm_monitor.stdout.close()
         self.network.stop()
         self.devmode.close()
+        if self.announcer is not None:
+            self.announcer.close()  # the record withdrawn
         self.country.stop()
         self.tz.stop()
         if self.listener:
@@ -1200,9 +1284,17 @@ def main(argv=None):
     p.add_argument("--timedatectl", default=timezone.TIMEDATECTL, help="the timedatectl command")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
                    help="its video= mode is checked against the TV's EDID (see edid.py)")
+    p.add_argument("--devmode-port", type=int, default=devmode.PORT,
+                   help="developer mode's pairing listens here while it's on (and the mDNS record says so)")
+    p.add_argument("--devmode-host-key", default=devmode.HOST_KEY,
+                   help="sshd's ed25519 host key, which pairing hands the computer to pin")
+    p.add_argument("--machine-id", default="/etc/machine-id", help="what the console's id is made from (info.py)")
     p.add_argument("--devmode-root", default="/", help="where developer mode's files are (a sim's own)")
     p.add_argument("--devmode-helper", default=devmode.HELPER,
                    help="the root helper, installed (it's there: developer mode is available)")
+    p.add_argument("--mdns-publish", default=None,
+                   help="what publishes the console's mDNS record (announce.py), taking avahi-publish's arguments "
+                        "(default: mdns.py, through avahi-daemon's D-Bus)")
     p.add_argument("--power-dry-run", action="store_true",
                    help="Restart and Shut down only ask logind whether they could")
     p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))

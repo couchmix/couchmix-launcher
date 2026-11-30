@@ -7,6 +7,10 @@
 #
 #   python3 system/sim/devmode/run.py
 FROM debian:trixie-slim
+# apt as root, not its _apt sandbox user: under rootless Podman nested in a
+# container setgroups is refused, and apt's downloads (here, and the
+# extras' inside the console) fail. A test image's apt, nothing else.
+RUN echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/00couchmix-sim-sandbox
 RUN apt-get update && apt-get install -y --no-install-recommends \
       systemd systemd-sysv dbus libpam-systemd polkitd udev \
       openssh-server openssh-client sudo avahi-daemon \

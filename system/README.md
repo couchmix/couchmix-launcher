@@ -15,11 +15,12 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/sound.py` | Which sink is the HDMI one (`vc4-hdmi-0`/`1` on Pi 5, `rockchiphdmi0`/`rockchip-hdmi0`/`hdmi0-sound` on ROCK 5C), and volume and mute through `wpctl`, behind an interface tests fake. Each volume step plays `tick.wav` on the HDMI sink with `pw-play`, at most one every 0.12 s. |
 | `couchmix_system/make_tick.py` | Makes `tick.wav`, the volume step's sound (`python3 -m couchmix_system.make_tick`, from system/). |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
-| `couchmix_system/info.py` | Versions, board `model` (`/proc/device-tree/model`), uptime, temperature, throttling (`vcgencmd` on Pi 5; `None` when absent on ROCK 5C). |
-| `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli`: the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. |
-| `couchmix_system/devmode.py` | Developer mode: its state, turning it on and off through the root helper, and enrolling a key with the code on the TV. |
+| `couchmix_system/info.py` | Versions, board `model` (`/proc/device-tree/model`), uptime, temperature, throttling (`vcgencmd` on Pi 5; `None` when absent on ROCK 5C), and the console's id (`console_id`: 12 hex characters hashed from `/etc/machine-id`, which itself never leaves the console). |
+| `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli`: the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. And the console's `addresses` (`ip -o addr`: IPv4 first, then global and unique local IPv6; no loopback, link-local or temporary ones), read with the rest. |
+| `couchmix_system/devmode.py` | Developer mode: its state, turning it on and off through the root helper, and pairing a computer (`couchmix-dev pair`) with one press of Allow on the TV, over a listener that's up while developer mode is on. |
 | `couchmix_system/devhelper.py` | Developer mode's root helper, installed as root's own copy (`/usr/local/libexec/couchmix-devmode`): SSH for keys only, the sudo rule, the bench's extras, off, and the boot partition's key. Also the public key checks `devmode.py` uses. |
-| `couchmix_system/mdns.py` | Advertises the enrolling listener over mDNS through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). |
+| `couchmix_system/announce.py` | The console's own `_couchmix._tcp` mDNS record, always out from couchmix-system's start (port 7979; TXT `txtvers`, `id`, `state` = `setup`/`off`/`dev` and nothing else): runs `mdns.py --stdin`, sends it the TXT when the state changes, reads back avahi's host name, and starts it again with a backoff (1 s up to 60 s) when it ends. |
+| `couchmix_system/mdns.py` | Publishes one service through avahi's D-Bus API (avahi-publish's arguments; Raspberry Pi OS Lite has no avahi-utils). `--stdin` takes TXT updates as JSON lines and withdraws at stdin's end; prints `published`, the name and avahi's host once the record is established; takes the next name on a collision, puts the record in again after a host name change, and exits 1 if avahi leaves the bus. |
 | `devmode/` | `install.sh USER [--setup-sh] [--root DIR]`, the helper's units and the polkit rule: what an image (and `console/pi/setup.sh`) installs. |
 | `couchmix_system/wificountry.py` | The Wi-Fi country: on a console with none, the one the access points nearby announce, else the household's pick in the setup, set through the root helper. |
 | `couchmix_system/timezone.py` | The time zone: looked up once, the first time a console from the image is online, and the household's choice from Settings, both set through timedated. |
@@ -159,9 +160,11 @@ patching labwc itself.
 ## Developer mode
 
 Every console runs the same image: SSH off, and the console's user can't
-sudo. Developer mode turns both on, for working on
-Couchmix, and off again. In the launcher: Settings > About > Developer
-mode (the first row), then Turn on.
+sudo. Developer mode turns both on, for making games and working on
+Couchmix, and off again. A console from the image turns it on at its
+first boot (`couchmix-devmode-boot.service`, while there's no state yet:
+how "default", without the bench's extras); in the launcher, Settings >
+About > Developer mode turns it off, and then it stays off, or on again.
 
 - **Root work** is the helper's alone (`devhelper.py`), run as
   `couchmix-devmode@on.service` and `@off.service`. The polkit rule
@@ -180,21 +183,30 @@ mode (the first row), then Turn on.
   hid-tools in `~/couchmix/venv` (made as the user): only what
   wasn't there, each written down before it's made, so an install stopped
   part way leaves nothing off doesn't take.
-- **Enrolling:** the launcher asks for a code. couchmix-system listens on
-  TCP 7979, advertised as `_couchmix-dev._tcp` (`mdns.py` takes avahi's
-  next name if another host claims this one), for `{"code", "key"}`, only
-  from a private (RFC 1918), unique local, link-local or loopback address
-  or one of the console's own networks. The right code with a public key
-  (ed25519, ECDSA or RSA of 2048 bits or more, no options) puts the key's
-  fingerprint on the TV, and only Add key there adds it to
-  `~/.ssh/authorized_keys`, written again from what was parsed: the code
-  goes over the network in the clear, and anything on it can answer
-  couchmix-dev's mDNS question, so the code alone can't say whose key
-  came. Don't add, B, leaving the screen or 2 minutes without an answer
-  add nothing and end the code. A code lasts 5 minutes; 3 wrong tries
-  bring a new one, 4 codes spent that way stop it; one try a second, from
-  anyone. `dev/couchmix-dev enroll CODE` on the Mac finds the console,
-  sends `~/.ssh/id_ed25519.pub` and prints its fingerprint to compare.
+- **Finding it:** couchmix-system keeps an mDNS record up from start to
+  stop, whatever the network (`announce.py` over `mdns.py`, through
+  avahi): `_couchmix._tcp` on port 7979, TXT `txtvers=1`, `id=` (a hash
+  of the machine-id, `info.console_id`) and `state=` `setup` (the
+  first-time setup runs), `dev` (developer mode on, the pairing listener
+  up) or `off`. `couchmix-dev find` reads it.
+- **Pairing:** while developer mode is on (a dev console's too),
+  couchmix-system listens on TCP 7979, every address, only from a
+  private (RFC 1918), unique local, link-local or loopback address or one
+  of the console's own networks. `couchmix-dev pair` sends its public key
+  (ed25519, ECDSA or RSA of 2048 bits or more, no options) with a
+  commitment to a nonce, gets the console's id, its ed25519 host key and
+  a nonce back, then reveals its own; the TV asks "Allow this computer?"
+  with a 6-digit code made from both keys, the id and both nonces. The
+  person reads it to the computer, which checks it against its own and
+  only then pins the host key and says to choose Allow. Allow adds the key
+  to `~/.ssh/authorized_keys`, written again from what was parsed; Don't
+  allow, 5 minutes without an answer, or developer mode going off add
+  nothing. The computer asks for the answer with `pair_wait` (its session
+  is kept 10 minutes after). One prompt at a time, one new request a
+  second from anyone, and after 5 prompts declined or run out in 10
+  minutes none for 10 minutes; none at all during the first-time setup.
+  The code is never logged and never sent over the network. devmode.py's
+  docstring has every message and error.
 - **Off:** the keys first (couchmix-system, as the user;
   `authorized_keys2` too, though the drop-in has sshd read
   `authorized_keys` only), then the helper: the sudo rule, SSH stopped and
@@ -217,9 +229,11 @@ mode (the first row), then Turn on.
   as it was, and off still takes its SSH, keys, sudo and extras away.
 
 An image needs: `install.sh USER` (run in its chroot, or `--root DIR`),
-openssh-server installed and disabled, avahi-daemon and python3-dbus-fast
-(for the mDNS record), a console user who isn't in the sudo group, and
-`~/couchmix` the user's own. The helper is part of the OS, root's: an
+openssh-server installed and disabled (its host keys are made at first
+boot, before developer mode goes on, and pairing hands out the ed25519
+one), avahi-daemon and python3-dbus-fast (for the mDNS record), a
+console user who isn't in the sudo group, and `~/couchmix` the user's
+own. The helper is part of the OS, root's: an
 update of Couchmix's own code doesn't replace it.
 
 ## Tests
@@ -267,10 +281,13 @@ docker run --rm -v "$PWD/system":/system:ro m6-edid python3 /system/sim/edid/che
 
 Developer mode: `tests/test_devhelper.py` (the keys it takes, the sudo
 rule through visudo, on, off, the extras and the boot key over a pretend
-root) and `tests/test_devmode.py` (over the socket, with enrolling over
-real TCP) run with the rest. End to end, as root, in a systemd container
-that stands in for a household console, with another container as the
-Mac (about a minute; it fetches the extras from the network), from the
+root) and `tests/test_devmode.py` (over the socket, with pairing over
+real TCP: the spec's test vector for the code, every message and error,
+the limits, and the listener and the record following developer mode)
+run with the rest; `tests/test_service.py` has the identity and the
+record's state against a pretend announcer. End to end, as root, in a
+systemd container that stands in for a household console, with another
+container as the Mac (about a minute; it fetches the extras from the network), from the
 repo root:
 
 ```sh
@@ -318,6 +335,7 @@ python3 -m couchmix_system --send '{"cmd": "power", "action": "reboot"}' --follo
 python3 -m couchmix_system --send '{"cmd": "screen_power", "on": false}'   # the TV loses signal
 python3 -m couchmix_system --send '{"cmd": "set_screen_off", "seconds": 60, "dim_seconds": 20}'
 python3 -m couchmix_system --send '{"cmd": "devmode"}'                  # developer mode, as it is
+python3 -m couchmix_system --send '{"cmd": "devmode_pair", "accept": false}'   # Don't allow, for what's on the TV
 python3 -m couchmix_system --send '{"cmd": "wifi_country"}'       # the country, and the setup's list
 python3 -m couchmix_system --send '{"cmd": "time_zone"}'          # the zone, and the picker's list
 ```

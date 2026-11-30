@@ -163,7 +163,10 @@ class Headless(Driver, unittest.TestCase):
             self.on_screen("setPane")
             self.on_screen("setSections")
         self.to("about")
+        # The facts start with how a computer finds the console:
+        # couchmix-system's identity.
         facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][1]["rows"]}
+        self.assertEqual(list(facts)[:4], ["Name", "Address", "Console ID", "Launcher"])
         self.assertEqual((facts["labwc"], facts["Throttled"]), ("0.8.4", "No"))
 
     def test_volume_and_mute_through_couchmix_system(self):

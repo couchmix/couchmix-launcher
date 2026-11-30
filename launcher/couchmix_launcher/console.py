@@ -68,7 +68,10 @@ Settings > Network, the password keyboard (wifipass), the join screen
 pairing screen and the profile form.
 
 Developer mode is devmode.py's, mixed in too: Settings >
-About's Developer mode row opens its screen (devmode). And
+About's Developer mode row opens its screen (devmode), About's Name,
+Address and Console ID say how a computer finds the console, and a
+computer asking to pair puts its prompt over every screen (the dialog
+kind "devpair"). And
 the time zone is timezone.py's: Settings > Time zone,
 its region and city pickers, and the zone on the setup's last step.
 """
@@ -679,7 +682,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if name != self.screen:
             self.picker = None
         if self.screen == "devmode" and name != "devmode":
-            self.devmode_left()  # a code on it goes with it
+            self.devmode_left()
         if self.screen == "landrop" and name != "landrop":
             self.stop_lan_drop_server()
         if name != self.screen:
@@ -813,7 +816,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # nothing to choose while one starts.
         if self.state in GAME_FRONT or self.look() not in SCREENS:
             return
-        if self.prompt:
+        if self.prompt or self.devpair_shown():
             return self.press_dialog(action)
         if self.quitting():
             return  # nor while the suspended game closes
@@ -847,6 +850,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         new key, and its focus starts afresh."""
         if self.prompt:
             return ("prompt", self.prompt)
+        if self.devpair_shown():
+            return ("devpair", self.devpair_key())
         if self.power_ask:
             return ("power", self.power_ask_n)
         if self.trial_shown():
@@ -869,8 +874,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             old[1] is key[1] if isinstance(key[1], dict) else old[1] == key[1])
         if not same:
             self.dlg = key
-            risky = key[0] == "power" or (key[0] == "confirm" and key[1].get("cmd") in DESTRUCTIVE)
+            risky = key[0] in ("power", "devpair") or (key[0] == "confirm" and key[1].get("cmd") in DESTRUCTIVE)
             self.dlg_focus = "no" if risky else "yes"
+            if key[0] == "devpair":
+                self.devpair_since = self.clock()  # no A taken for a moment (devmode.py)
         return self.dlg_focus
 
     def press_dialog(self, action):
@@ -894,6 +901,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("prompt_answer", id=which.get("id"), accept=yes)
             self.bt.send(cmd="answer", id=which.get("id"), accept=yes)
             self.prompt = None
+        elif kind == "devpair":
+            self.answer_devpair(which, yes, why)
         elif kind == "power":
             what = self.power_ask
             if yes:
@@ -1808,7 +1817,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def typing(self):
         """Is a real keyboard typing into Add a game's field, a profile's
         name, or a Wi-Fi password?"""
-        if self.prompt or self.look() != "content":
+        if self.prompt or self.devpair_shown() or self.look() != "content":
             return False
         return self.text_kb() is not None
 
@@ -3499,6 +3508,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if self.prompt.get("request") == "confirmation":
                 return {"kind": "prompt", "title": f"Pair {who}?", "body": "", "yes": "Pair", "no": "Cancel"}
             return {"kind": "prompt", "title": f"Let {who} connect?", "body": "", "yes": "Connect", "no": "Cancel"}
+        if self.devpair_shown():
+            return self.devpair_words()  # a computer asking to pair (devmode.py)
         if self.power_ask or self.trial_shown():
             return self.system_dialog()
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "switch":
@@ -3741,7 +3752,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_system_down(self):
         self.sys = {}
-        self.dev = {}  # developer mode: not known until it's back
+        self.dev = {}  # developer mode: not known until it's back (and no pairing prompt)
+        self.identity = {}
         self.tz = {}
         self.trial_until = self.trial_id = None
         self.on_net_down()
@@ -3771,6 +3783,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.on_net_state(msg.get("network"))
             self.on_setup_state(msg.get("setup"))
             self.on_dev_state(msg.get("devmode"))
+            self.on_identity(msg.get("identity"))
             self.on_tz_state(msg.get("time_zone"))
         elif rt == "info" and msg.get("ok"):
             self.sys_info = msg
@@ -3780,7 +3793,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.on_net_reply(rt, msg)
         elif rt == "setup":
             self.on_setup_reply(msg)
-        elif rt in ("devmode", "devmode_enroll"):
+        elif rt in ("devmode", "devmode_pair"):
             self.on_dev_reply(rt, msg)
         elif rt == "wifi_country":
             self.on_country_reply(msg)
@@ -3994,9 +4007,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             quitting = (self.sys.get("power") or {}).get("state") == "quitting"
             return {"going": True, "title": POWER_WORDS[self.powering][1],
                     "detail": "Saving and closing the game first." if quitting else ""}
-        # A pairing prompt takes the keys over the menu (press), so it's on
-        # screen instead; the menu comes back once it's answered.
-        if self.power_menu and not self.prompt:
+        # A pairing prompt (a pad's, or a computer's) takes the keys over
+        # the menu (press), so it's on screen instead; the menu comes back
+        # once it's answered.
+        if self.power_menu and not self.prompt and not self.devpair_shown():
             return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel}
         return {}
 
@@ -4442,11 +4456,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if throttled is not None or not self.sys_info:
             facts.append(("Throttled", throttled))
         # Developer mode: its screen, from the row above
-        # the facts, which take no focus.
+        # the facts, which take no focus. The facts start with how a
+        # computer finds the console (couchmix-dev find): its name, address
+        # and ID.
         dev = R("action", devmode.TITLE, "On" if self.dev.get("on") else "Off", act=("devmode",), icon="code")
+        ident = [R("info", k, val, tone="" if known else "muted") for k, val, known in self.identity_rows()]
         return [G(rows=[dev]),
-                G(rows=[R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
-                          tone="" if isinstance(val, str) and val else "muted") for k, val in facts])]
+                G(rows=ident + [R("info", k, safe(val, 200) if isinstance(val, str) and val else "Not known",
+                                  tone="" if isinstance(val, str) and val else "muted") for k, val in facts])]
 
     def power_groups(self):
         R, G = self.setting_row, self.setting_group

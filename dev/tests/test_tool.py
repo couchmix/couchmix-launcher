@@ -2,7 +2,7 @@
 """couchmix-dev, used as a game developer would.
 
 Without Docker (Offline): the project file, the watched files, and the
-agent that runs on the console, run here on the Mac against a fake
+agent that runs on the console, run here against a fake
 ~/couchmix: putting carts, moving a save aside, stats from a .frames file,
 memory from a scope or the resident set. And run and run --watch against
 a fake supervisor (Cycle): a failed build touches nothing on the console,
@@ -14,9 +14,16 @@ into a .cmx before each copy, the same bytes for the same tree, and one
 the console would refuse (a symlink, a program for another machine or
 statically linked) isn't sent; push packs a directory too.
 
+Which console (Consoles): --console, COUCHMIX_CONSOLE, the project's and
+the paired default, in that order; a paired console's ssh, pinned to its
+host key and never trusting a new one, and found again by its id when its
+address stops answering; use, forget, and init --agents's AGENTS.md block
+(the same file however often it runs). Finding and pairing are test_find's
+and test_pair's.
 """
 
 import argparse
+import contextlib
 import importlib.machinery
 import importlib.util
 import hashlib
@@ -997,6 +1004,207 @@ class Ssh(unittest.TestCase):
         with mock.patch("os.path.abspath", return_value=tmp), self.assertRaises(cmdev.Fail):
             cmdev.cmd_init(argparse.Namespace(force=True, name="g", cart="g.cmx", build="", watch=None,
                                               target="console", console="-oProxyCommand=id"), None)
+
+
+ID_A, ID_B = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+PIN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+
+class Consoles(unittest.TestCase):
+    """Which console a command goes to, and how: paired consoles by id
+    over pinned ssh, the others as the user's own ssh reaches them; use,
+    forget, and init --agents."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="couchmix-dev-consoles-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": os.path.join(self.tmp, "config")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("COUCHMIX_CONSOLE", None)
+        os.environ.pop("COUCHMIX_DEV_SSH", None)
+        self.state = os.path.join(self.tmp, "config", "couchmix-dev")
+        self.key = os.path.join(self.tmp, "id_ed25519")
+
+    def remember(self, cid, name, addrs, default=False):
+        store = cmdev.load_consoles()
+        store["consoles"][cid] = {"name": name, "user": "couchmix", "addrs": addrs, "port": 7979,
+                                  "key": self.key, "paired_at": 1}
+        if default:
+            store["default"] = cid
+        cmdev.save_consoles(store)
+        cmdev.pin(cid, PIN)
+
+    def target(self, cfg=None, target=None, console=None):
+        return cmdev.make_target(argparse.Namespace(target=target, console=console), cfg or {})
+
+    def test_resolution(self):
+        # Nothing paired: the sim, or couchmix@couchmix.local as before.
+        self.assertIsInstance(self.target(), cmdev.Sim)
+        t = self.target(target="console")
+        self.assertEqual((type(t), t.host), (cmdev.Console, cmdev.DEFAULT_CONSOLE))
+        self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)
+        self.remember(ID_B, "Den", ["192.168.1.11"])
+        # A default paired console makes console the default target.
+        t = self.target()
+        self.assertEqual((type(t), t.id, t.host), (cmdev.PinnedConsole, ID_A, "couchmix@192.168.1.10"))
+        self.assertIsInstance(self.target({"target": "sim"}), cmdev.Sim)
+        # --console > COUCHMIX_CONSOLE > the project's > the default.
+        self.assertEqual(self.target({"console": ID_B}).id, ID_B)
+        with mock.patch.dict(os.environ, {"COUCHMIX_CONSOLE": "me@pi.local"}):
+            t = self.target({"console": ID_B})
+            self.assertEqual((type(t), t.host), (cmdev.Console, "me@pi.local"))
+            self.assertEqual(self.target({"console": ID_B}, console="den").id, ID_B, "by name, any case")
+            self.assertEqual(self.target({"console": ID_B}, console=ID_A).id, ID_A)
+        with self.assertRaises(cmdev.Fail) as e:
+            self.target(console="cccccccccccc")
+        self.assertIn("isn't paired", str(e.exception))
+        with self.assertRaises(cmdev.Fail):
+            self.target(console="Couchmix cccc")  # not a name it knows, and not a host
+
+    def test_the_ssh_for_a_paired_console(self):
+        self.remember(ID_A, "Couchmix aaaa", ["fe80::1", "192.168.1.10", "2001:db8::a"], default=True)
+        t = self.target()
+        with mock.patch.dict(os.environ, {"COUCHMIX_DEV_SSH": "-v"}), \
+                mock.patch.object(cmdev.sys, "stdin", io.StringIO()):
+            cmd = t.python("print(1)")
+        known = os.path.join(self.state, "known_hosts")
+        self.assertEqual(cmd[:cmd.index("--")], [
+            "ssh", "-T", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
+            "-o", f"HostKeyAlias=couchmix-{ID_A}", "-o", f"UserKnownHostsFile={known}",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+            "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "IdentitiesOnly=yes", "-i", self.key,
+            "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "PasswordAuthentication=no",
+            "-o", "KbdInteractiveAuthentication=no", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-v"])
+        self.assertEqual(cmd[cmd.index("--") + 1], "couchmix@192.168.1.10", "an IP literal, IPv4 first")
+        self.assertFalse(any("accept-new" in a or a.endswith("=no") and "Strict" in a for a in cmd))
+        with open(known) as f:
+            self.assertEqual(f.read(), f"couchmix-{ID_A} {PIN}\n")
+        tty = io.StringIO()
+        tty.isatty = lambda: True
+        with mock.patch.object(cmdev.sys, "stdin", tty):
+            self.assertNotIn("BatchMode=yes", t.ssh())
+
+    def test_no_pin_no_ssh(self):
+        self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)
+        cmdev.unpin(ID_A)
+        with self.assertRaises(cmdev.Fail) as e:
+            self.target()
+        self.assertIn("pair --console", str(e.exception))
+
+    def test_found_again_where_it_moved(self):
+        """Its address doesn't answer at all: it's looked for by its id,
+        tried at the new address, and remembered there."""
+        self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)
+        t = self.target()
+        seen = {"id": ID_A, "addrs": ["192.168.1.99"], "state": "dev", "next": "ready", "conflict": False}
+        with mock.patch.object(cmdev, "port_open", lambda a, *k, **kw: a == "192.168.1.99"), \
+                mock.patch.object(cmdev, "discover", return_value=([seen], ["multicast"], None)) as d, \
+                mock.patch.object(cmdev, "say"):
+            t.ready()
+            t.ready()  # once: it answered just now
+        self.assertEqual(d.call_count, 1)
+        self.assertEqual(d.call_args.kwargs["want"], ID_A)
+        self.assertEqual(t.host, "couchmix@192.168.1.99")
+        self.assertEqual(cmdev.load_consoles()["consoles"][ID_A]["addrs"], ["192.168.1.99", "192.168.1.10"])
+
+    def test_not_found_again(self):
+        self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)
+        for seen, said in (([], "didn't answer on this network"),
+                           ([{"id": ID_A, "addrs": ["192.168.1.10"], "state": "off",
+                              "next": "turn_on_developer_mode", "conflict": False}], "Developer mode > Turn on"),
+                           ([{"id": ID_A, "addrs": ["192.168.1.66"], "state": "dev", "next": "ready",
+                              "conflict": False}], "didn't answer on this network")):
+            with self.subTest(said=said), mock.patch.object(cmdev, "port_open", return_value=False), \
+                    mock.patch.object(cmdev, "discover", return_value=(seen, [], None)), \
+                    mock.patch.object(cmdev, "say"), self.assertRaises(cmdev.Fail) as e:
+                self.target().ready()
+            self.assertIn(said, str(e.exception))
+        self.assertEqual(cmdev.load_consoles()["consoles"][ID_A]["addrs"], ["192.168.1.10"])
+
+    def test_a_plain_console_isnt_looked_for(self):
+        with mock.patch.object(cmdev, "port_open", side_effect=AssertionError("no probe")):
+            self.target(target="console", console="me@pi.local").ready()
+
+    def run_tool(self, *args, cwd):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cmdev.main(["-C", cwd, *args])
+            except SystemExit as e:
+                rc = e.code
+        return rc or 0, out.getvalue() + err.getvalue()
+
+    def test_use_and_forget(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)
+        self.remember(ID_B, "Den", ["192.168.1.11"])
+        proj = os.path.join(self.tmp, "game")
+        os.makedirs(proj)
+        with open(os.path.join(proj, "couchmix-dev.json"), "w") as f:
+            json.dump({"name": "g", "cart": "g.cmx"}, f)
+        rc, said = self.run_tool("use", "den", cwd=proj)
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(cmdev.load_consoles()["default"], ID_B)
+        self.assertEqual(scratch.config(proj), {"name": "g", "cart": "g.cmx", "target": "console", "console": ID_B})
+        rc, said = self.run_tool("use", "cccccccccccc", cwd=self.tmp)
+        self.assertEqual(rc, 1)
+        rc, said = self.run_tool("forget", ID_B, cwd=self.tmp)
+        self.assertEqual(rc, 0, said)
+        store = cmdev.load_consoles()
+        self.assertEqual((store["default"], sorted(store["consoles"])), (None, [ID_A]))
+        self.assertEqual(sorted(cmdev.read_pins()), [ID_A])
+        rc, said = self.run_tool("forget", ID_B, cwd=self.tmp)
+        self.assertEqual(rc, 1)
+
+    def test_init_agents(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        d = os.path.join(self.tmp, "game")
+        os.makedirs(d)
+        agents = os.path.join(d, "AGENTS.md")
+        with open(agents, "w") as f:
+            f.write("# My game\n\nUse tabs.\n")
+        rc, said = self.run_tool("init", "--cart", "g.cmx", "--agents", cwd=d)
+        self.assertEqual(rc, 0, said)
+        self.assertTrue(os.path.isfile(os.path.join(d, "couchmix-dev.json")))
+        with open(agents) as f:
+            first = f.read()
+        self.assertTrue(first.startswith("# My game\n\nUse tabs.\n\n" + cmdev.AGENTS_BEGIN + "\n"), first)
+        self.assertTrue(first.endswith(cmdev.AGENTS_END + "\n"))
+        for words in ("couchmix-dev find --json", "next", "turn_on_developer_mode", "pair --console <id> --json",
+                      "Never guess, invent or reuse", "--no-wait", "pair --finish", "Don't allow", "push",
+                      "--launch", "logs", "stats", "untrusted"):
+            self.assertIn(words, first)
+        # Again: the same file, project file or not.
+        rc, said = self.run_tool("init", "--agents", cwd=d)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("already up to date", said)
+        with open(agents) as f:
+            self.assertEqual(f.read(), first)
+        # An old block is replaced, what's around it kept.
+        with open(agents, "w") as f:
+            f.write(f"top\n\n{cmdev.AGENTS_BEGIN}\nold words\n{cmdev.AGENTS_END}\n\nbottom\n")
+        self.run_tool("init", "--agents", cwd=d)
+        with open(agents) as f:
+            text = f.read()
+        self.assertNotIn("old words", text)
+        self.assertTrue(text.startswith("top\n\n" + cmdev.AGENTS_BEGIN))
+        self.assertTrue(text.endswith(cmdev.AGENTS_END + "\n\nbottom\n"))
+        self.assertEqual(text.count(cmdev.AGENTS_BEGIN), 1)
+        # Made if missing.
+        os.unlink(agents)
+        self.run_tool("init", "--agents", cwd=d)
+        with open(agents) as f:
+            self.assertEqual(f.read(), cmdev.agents_block())
+
+    def test_init_takes_an_id_for_the_console(self):
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        rc, said = self.run_tool("init", "--cart", "g.cmx", "--console", ID_A, cwd=self.tmp)
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(scratch.config(self.tmp)["console"], ID_A)
 
 
 if __name__ == "__main__":

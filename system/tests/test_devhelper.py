@@ -3,7 +3,9 @@
 as it goes without root: which public keys it takes, the key
 added to authorized_keys and nothing lost, the sudo rule visudo checks, and
 on, off, extras and boot over a pretend root filesystem with every command
-recorded, a console setup.sh set up (or whose user can sudo) left as it is.
+recorded (boot's default on, at a console's first boot, and never again once
+it has a state), a console setup.sh set up (or whose user can sudo) left as
+it is.
 The real thing, root and all, is system/sim/devmode/run.py's, in Docker.
 
 Standard library only (ssh-keygen and visudo where there are some):
@@ -704,6 +706,107 @@ class Boot(HelperBase):
         self.assertIn("ConditionPathExists=|/boot/couchmix-dev.pub\n", text)
         self.assertIn("After=local-fs.target", text)
         self.assertNotIn("RequiresMountsFor=/boot/firmware", text)
+
+    def test_boot_unit_also_runs_with_no_state_after_the_host_keys(self):
+        unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")
+        with open(unit) as f:
+            text = f.read()
+        self.assertIn("ConditionPathExists=|!/var/lib/couchmix-devmode/state.json\n", text,
+                      "a trigger like the keys': any one of the three runs it")
+        self.assertEqual(Paths("/").state, "/var/lib/couchmix-devmode/state.json")
+        after = [ln for ln in text.splitlines() if ln.startswith("After=")]
+        self.assertEqual(len(after), 1)
+        for u in ("regenerate_ssh_host_keys.service", "couchmix-firstboot.service"):
+            self.assertIn(u, after[0].split("=", 1)[1].split(), "sshd's host keys made first")
+
+
+class DefaultOn(HelperBase):
+    """No key on the boot partition: developer mode on by default, once."""
+
+    def test_no_key_and_no_state_turns_it_on_without_the_extras(self):
+        self.assertEqual(self.helper().boot(), "on")
+        s = self.state()
+        self.assertEqual((s["on"], s["how"], s["since"], s["extras"]),
+                         (True, "default", 1_790_000_000, {"state": "none"}))
+        self.assertTrue(self.exists(self.paths.sshd_conf) and self.exists(self.paths.sudoers))
+        self.assertIn(["ssh-keygen", "-A"], self.run.calls)
+        self.assertEqual(self.run.ran("systemctl"),
+                         [["systemctl", "enable", "ssh.service"],
+                          ["systemctl", "reload-or-restart", "--no-block", "ssh.service"]],
+                         "not waited for from inside the boot, and no extras: no network yet")
+        self.assertEqual(self.run.ran("apt-get"), [])
+        self.assertFalse(self.exists(self.keys()), "no key: the computer pairs for one")
+        self.assertTrue(self.helper().status()["on"])
+
+    def test_a_state_on_or_off_is_left_as_it_is(self):
+        for on in (True, False):
+            with self.subTest(on=on):
+                self.run.calls.clear()
+                s = {"on": on, "how": "ui" if on else None, "extras": {"state": "none"}}
+                self.helper().save(s)
+                self.assertEqual(self.helper().boot(), "left as it is")
+                self.assertEqual(self.run.calls, [])
+                self.assertEqual(self.state(), s)
+
+    def test_off_once_and_it_never_comes_back_by_itself(self):
+        self.helper().boot()
+        self.assertEqual(self.helper().off(), "off")
+        self.assertFalse(self.state()["on"], "off writes the state")
+        self.run.calls.clear()
+        self.assertEqual(self.helper().boot(), "left as it is")
+        self.assertEqual(self.run.calls, [])
+        self.assertFalse(self.exists(self.paths.sshd_conf) or self.exists(self.paths.sudoers))
+        self.assertFalse(self.helper().status()["on"])
+
+    def test_on_from_the_tv_after_that_brings_the_extras(self):
+        self.helper().boot()
+        self.helper().off()
+        self.run.calls.clear()
+        self.assertEqual(self.helper().on(), "on")
+        s = self.state()
+        self.assertEqual((s["how"], s["extras"]["state"]), ("ui", "installing"))
+        self.assertIn(["systemctl", "start", "--no-block", "couchmix-devmode@extras.service"], self.run.calls)
+
+    def test_a_state_written_meanwhile_wins(self):
+        """An off from the TV between boot's look and on's lock."""
+        self.helper().save({"on": False, "extras": {"state": "none"}})
+        self.assertEqual(self.helper().on(how="default", block=False), "set already")
+        self.assertEqual(self.run.calls, [])
+        self.assertFalse(self.state()["on"])
+
+    def test_a_failed_default_writes_no_state_and_is_tried_next_boot(self):
+        self.run.replies[("sshd", "-t")] = (255, "", "bad")
+        with self.assertRaises(Failed):
+            self.helper().boot()
+        self.assertFalse(self.exists(self.paths.state))
+        self.assertFalse(self.exists(self.paths.sshd_conf) or self.exists(self.paths.sudoers))
+        del self.run.replies[("sshd", "-t")]
+        self.assertEqual(self.helper().boot(), "on")
+
+    def test_a_key_still_turns_it_on_as_before(self):
+        """Off, then the recovery key: on, how "boot", with the extras."""
+        self.helper().save({"on": False, "extras": {"state": "none"}})
+        os.makedirs(os.path.dirname(self.paths.boot_key), exist_ok=True)
+        with open(self.paths.boot_key, "w") as f:
+            f.write(ED + "\n")
+        self.assertEqual(self.helper().boot(), "on")
+        s = self.state()
+        self.assertEqual((s["on"], s["how"], s["extras"]["state"]), (True, "boot", "installing"))
+        self.assertTrue(self.exists(self.keys()))
+        self.assertTrue(self.exists(self.paths.boot_key + ".used"))
+
+    def test_a_setup_sh_console_gets_nothing(self):
+        self.mark()
+        self.assertEqual(self.helper().boot(), "locked")
+        self.assertEqual(self.run.calls, [], "not a single command")
+        self.assertFalse(self.exists(self.paths.state), "no state: it reads as on, for good, as before")
+        self.assertFalse(self.exists(self.paths.sshd_conf) or self.exists(self.paths.sudoers))
+
+    def test_nor_does_one_whose_user_can_sudo(self):
+        self.groups.append(self.me)
+        self.assertEqual(self.helper().boot(), "locked")
+        self.assertEqual(self.run.calls, [])
+        self.assertFalse(self.exists(self.paths.state))
 
 
 class Install(unittest.TestCase):

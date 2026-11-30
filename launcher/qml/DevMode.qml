@@ -1,13 +1,11 @@
 // Developer mode, laid out as the pairing screen: centred,
-// 960 px wide, the title and a line under it, then what it is now. The
-// code is the screen's own: its six digits big on a raised panel, the
-// command that sends a key with it under them; a key that came with it,
-// its fingerprint whole, for Add key. Otherwise a row saying how
-// something went (the pairing screen's spinner while it turns on or off,
-// a tick for a key added, the mark for a code run out), and what's on, as
-// Settings' rows: a label, and what it is at the right. Then a note, and
-// the buttons side by side as a dialog's, the focused one enlarged. It
-// moves up to fit.
+// 960 px wide, the title and a line under it, then what it is now. On,
+// the command a computer runs to pair (couchmix-dev pair) big on a raised
+// panel, then what's on, as Settings' rows: a label, and what it is at
+// the right. Turning on or off, a row with the pairing screen's spinner.
+// Then a note, and the buttons side by side as a dialog's, the focused
+// one enlarged. It moves up to fit. A computer's pairing prompt isn't
+// drawn here: it's a dialog (Dialog.qml), over every screen.
 import QtQuick
 
 Fader {
@@ -19,9 +17,7 @@ Fader {
     readonly property var buttons: info.buttons || []
     readonly property var status: info.status || ({})
     readonly property bool hasStatus: (status.text || "") !== ""
-    readonly property bool hasCode: (info.code || "") !== ""
-    readonly property var key: info.key || ({})
-    readonly property bool hasKey: (key.fingerprint || "") !== ""
+    readonly property bool hasCommand: (info.command || "") !== ""
     readonly property bool turning: status.icon === "busy" && dev.active && root.live
     readonly property string track: "M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16z"
     readonly property string arcPath: "M12 4a8 8 0 0 1 8 8"
@@ -80,96 +76,32 @@ Fader {
             }
         }
 
-        Item { width: 1; height: 48 * dev.u }
+        Item { width: 1; height: (dev.hasCommand ? 32 : 48) * dev.u }
 
-        // The code: what's typed on the computer, so it's the biggest thing here.
+        // What to run on a computer, on a raised panel: the screen's own,
+        // so it's the biggest thing here after the title.
         Rectangle {
-            objectName: "devCode"
-            visible: dev.hasCode
+            objectName: "devCommandPanel"
+            visible: dev.hasCommand
             width: parent.width
-            height: 236 * dev.u
+            height: 112 * dev.u
             radius: 24 * dev.u
             color: Theme.glassRow
             Text {
-                objectName: "devCodeDigits"
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 28 * dev.u
+                objectName: "devCommand"
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 80 * dev.u)
+                elide: Text.ElideRight
                 textFormat: Text.PlainText
-                text: dev.info.code || ""
+                text: dev.info.command || ""
                 color: Theme.text
                 font.family: Theme.sans
                 font.weight: Theme.bold
-                font.pixelSize: 120 * dev.u
-                font.letterSpacing: 10 * dev.u
-            }
-            Text {
-                objectName: "devCommand"
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 172 * dev.u
-                textFormat: Text.PlainText
-                text: dev.info.command || ""
-                color: Theme.muted
-                font.family: Theme.sans
-                font.weight: Theme.medium
-                font.pixelSize: 30 * dev.u
+                font.pixelSize: 56 * dev.u
             }
         }
 
-        // A key that came with the code, to compare with what couchmix-dev
-        // printed before it's added: its name, then its whole fingerprint,
-        // wrapped anywhere rather than cut, and where it came from.
-        Rectangle {
-            objectName: "devKey"
-            visible: dev.hasKey
-            width: parent.width
-            height: keyWords.height + 56 * dev.u
-            radius: 24 * dev.u
-            color: Theme.glassRow
-            Column {
-                id: keyWords
-                x: 40 * dev.u
-                y: 28 * dev.u
-                width: parent.width - 80 * dev.u
-                spacing: 10 * dev.u
-                Text {
-                    objectName: "devKeyComment"
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: dev.key.comment || ""
-                    color: Theme.muted
-                    font.family: Theme.sans
-                    font.weight: Theme.semibold
-                    font.pixelSize: 30 * dev.u
-                }
-                Text {
-                    objectName: "devKeyFingerprint"
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WrapAnywhere
-                    textFormat: Text.PlainText
-                    text: dev.key.fingerprint || ""
-                    color: Theme.text
-                    font.family: Theme.sans
-                    font.weight: Theme.bold
-                    font.pixelSize: 40 * dev.u
-                    lineHeight: 1.15
-                }
-                Text {
-                    objectName: "devKeyPeer"
-                    visible: text !== ""
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    textFormat: Text.PlainText
-                    text: dev.key.peer || ""
-                    color: Theme.muted
-                    font.family: Theme.sans
-                    font.weight: Theme.medium
-                    font.pixelSize: 26 * dev.u
-                }
-            }
-        }
+        Item { width: 1; height: 24 * dev.u; visible: dev.hasCommand && (dev.hasStatus || dev.rows.length > 0) }
 
         // How something went: on its way, done, or not.
         Rectangle {

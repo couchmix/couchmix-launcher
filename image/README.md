@@ -94,7 +94,9 @@ Among setup.sh's steps are the two narrow root helpers couchmix-system
 starts through polkit (`steps/helpers.sh`): the Wi-Fi country's
 (`system/root/install.sh`) and developer mode's
 (`system/devmode/install.sh`, without setup.sh's `--setup-sh` mark, so
-it's off and can be turned on and off). The bench's own (the uhid rule,
+the image ships it off, the console turns it on at its first boot
+(`couchmix-devmode-boot.service`, for want of a state), and it can be
+turned off and on again). The bench's own (the uhid rule,
 iperf3, evtest, hid-tools) are developer mode's extras, not the image's.
 So is the reboot fallback's dry run: on a console from the image a launcher or supervisor that keeps
 failing reboots it (after the first 5 minutes of a boot), where the dev Pi

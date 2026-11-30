@@ -172,7 +172,8 @@ Fader {
         }
     }
 
-    // A setting's row: 80 px (64 for a fact, 112 for a bar under its
+    // A setting's row: 80 px (64 for a fact, less in a long list of them,
+    // 112 for a bar under its
     // words), 32 px in at each side. A choice says what it is (and, muted,
     // what it would be), ticked when chosen; a pad has its icon and, at
     // the right, its battery or state; the volume is a bar. A network
@@ -185,7 +186,7 @@ Fader {
         property bool first
         readonly property string kind: row.kind || ""
         readonly property bool fact: kind === "info"
-        readonly property real factH: (group.rows.length > 10 ? 58 : 64) * set.u
+        readonly property real factH: (group.rows.length > 12 ? 50 : group.rows.length > 10 ? 58 : 64) * set.u
         readonly property real pad: 32 * set.u
         readonly property bool net: kind === "net"
         readonly property bool iconed: (row.icon || "") !== "" || net
@@ -231,7 +232,8 @@ Fader {
             stroke: r.net && (r.row.icon || "") === "" ? 1.9 : 1.7
         }
 
-        // The words, on a line 80 px high (64 for a fact, 58 past ten) at the top.
+        // The words, on a line 80 px high (64 for a fact, 58 past ten, 50
+        // past twelve: About's) at the top.
         Item {
             id: line
             x: r.iconed ? icon.x + icon.width + 20 * set.u : r.pad

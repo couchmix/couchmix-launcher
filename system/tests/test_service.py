@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""couchmix-system over its socket, with a fake compositor, fake PipeWire
-and a fake supervisor: the state on connect, volume and mute, a display
-mode tried and kept, a TV plugged in, power with and without a game in
-front, the screen turned off and on, and settings across a restart.
+"""couchmix-system over its socket, with a fake compositor, fake PipeWire,
+a fake supervisor and a fake mDNS announcer: the state on connect, volume
+and mute, a display mode tried and kept, a TV plugged in, power with and
+without a game in front, the screen turned off and on, settings across a
+restart, and the console's identity and the record it announces.
 Standard library only."""
 
 import json
@@ -20,7 +21,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from couchmix_system import display, network, service  # noqa: E402
+import couchmix_system  # noqa: E402
+from couchmix_system import devmode, display, network, service  # noqa: E402
 from couchmix_system.service import Service  # noqa: E402
 from test_display import FakeRandr, FakeScanout  # noqa: E402
 from test_edid import CMDLINE, TV_720P, sharp_with_the_kernels_mode  # noqa: E402
@@ -154,6 +156,31 @@ class FakeSupervisor:
             c.close()
 
 
+MACHINE_ID = "0123456789abcdef0123456789abcdef"
+CONSOLE_ID = "21a43c32dcb2"  # info.console_id's, for MACHINE_ID
+
+
+class FakeAnnouncer:
+    """announce.Announcer, pretended: each (id, state) it was told that
+    differs from the one before, what its wire() says (host: avahi's name),
+    and how often it was closed."""
+
+    def __init__(self, host="couchmix.local"):
+        self.updates = []
+        self.host = host
+        self.closed = 0
+
+    def update(self, console_id, state):
+        if not self.updates or self.updates[-1] != (console_id, state):
+            self.updates.append((console_id, state))
+
+    def wire(self):
+        return {"advertised": self.host is not None, "name": "Couchmix 21a4", "host": self.host, "error": None}
+
+    def close(self):
+        self.closed += 1
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="m6-system-")
@@ -167,6 +194,9 @@ class Base(unittest.TestCase):
         self.wlopm_fails = ()  # its operations that fail ("--on", "--off")
         self.nmcli = None  # NetworkManager, through the sim's pretend nmcli
         self.sup = None
+        self.announcer = FakeAnnouncer()
+        with open(os.path.join(self.tmp, "machine-id"), "w") as f:
+            f.write(MACHINE_ID + "\n")
         # Quicker than for real, so the tests don't wait.
         self.patch(service, "DRM_EVERY_S", 0.05)
         self.patch(service, "HOTPLUG_CHECKS_S", (0.05, 0.3))
@@ -225,7 +255,7 @@ class Base(unittest.TestCase):
             results=self.tmp, settings=os.path.join(self.tmp, "settings.json"), wlr_randr="wlr-randr", wlopm="wlopm",
             drm=self.drm, kernel_cmdline=self.cmdline_path(), power_dry_run=dry_run,
             launcher_dir=os.path.join(self.tmp, "launcher"), nmcli="nmcli",
-            setup_marker=os.path.join(self.tmp, "first-setup"),
+            setup_marker=os.path.join(self.tmp, "first-setup"), machine_id=os.path.join(self.tmp, "machine-id"),
             console_dir=os.path.join(self.tmp, "console"), runner_stamp=os.path.join(self.tmp, "stamp"))
 
     def cmdline_path(self):
@@ -235,7 +265,8 @@ class Base(unittest.TestCase):
         if sup_state and not self.sup:
             self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), sup_state, hang, status_delay, **sup)
             self.addCleanup(self.sup.close)
-        self.svc = Service(self.args(dry_run), randr=self.randr, audio=self.audio, run=self.run_cmd)
+        self.svc = Service(self.args(dry_run), randr=self.randr, audio=self.audio, run=self.run_cmd,
+                           announcer=self.announcer)
         self.svc.start()
         self.thread = threading.Thread(target=self.loop, args=(self.svc,), daemon=True)
         self.thread.start()
@@ -259,6 +290,16 @@ class Base(unittest.TestCase):
         self.svc.log_f.flush()  # its thread writes the lines a moment after they're logged
         with open(os.path.join(self.tmp, "system.jsonl")) as f:
             return [r for r in map(json.loads, f) if r["kind"] == kind]
+
+    def eventually(self, fn, timeout=3.0):
+        """fn's answer once it's true: the loop publishes (and tells the
+        announcer) just after a command's reply."""
+        deadline = time.monotonic() + timeout
+        while True:
+            got = fn()
+            if got or time.monotonic() > deadline:
+                return got
+            time.sleep(0.01)
 
     def systemctl(self):
         """Power's: not developer mode's look at whether SSH is up."""
@@ -665,6 +706,144 @@ class Network(Base):
         self.assertTrue(c.state(lambda m: m["setup"]["wanted"]))
         self.assertFalse(c.call("setup", done=True)["wanted"])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "first-setup")))
+
+
+class Identity(Base):
+    """Who the console is (the state's identity) and the mDNS record it
+    keeps up (announce.py's, faked here): its id from the machine-id, the
+    name avahi has, and the record's state following the setup's marker."""
+
+    def test_the_identity(self):
+        c = self.start()
+        ident = c.call("status")["identity"]
+        self.assertEqual(ident["id"], CONSOLE_ID)
+        self.assertEqual(ident["name"], "couchmix.local")
+        self.assertIsInstance(ident["addresses"], list)
+        self.assertNotIn(MACHINE_ID, json.dumps(c.call("status")), "never the machine-id itself")
+
+    def test_avahis_name_and_the_networks_addresses(self):
+        self.announcer.host = "couchmix-2.local."
+        self.start()
+        real = self.svc.network.wire
+        self.svc.network.wire = lambda: {**real(), "addresses": ["192.168.1.20", "fd00::20"]}
+        ident = self.c.call("status")["identity"]
+        self.assertEqual((ident["name"], ident["addresses"]), ("couchmix-2.local", ["192.168.1.20", "fd00::20"]))
+
+    def test_no_name_from_avahi_yet(self):
+        self.announcer.host = None
+        self.start()
+        self.assertEqual(self.c.call("status")["identity"]["name"], f"{socket.gethostname().split('.')[0]}.local")
+
+    def test_no_machine_id_yet(self):
+        os.remove(os.path.join(self.tmp, "machine-id"))
+        self.start()
+        self.assertIsNone(self.c.call("status")["identity"]["id"])
+        self.assertEqual(self.announcer.updates, [(None, "off")])
+        with open(os.path.join(self.tmp, "machine-id"), "w") as f:
+            f.write(MACHINE_ID + "\n")  # systemd made it as the first boot went on
+        self.assertEqual(self.c.call("status")["identity"]["id"], CONSOLE_ID)
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "off")))
+
+    def test_the_record_follows_the_setup(self):
+        with open(os.path.join(self.tmp, "first-setup"), "w") as f:
+            f.write("image\n")
+        c = self.start()
+        self.assertEqual(self.announcer.updates, [(CONSOLE_ID, "setup")], "from the start")
+        c.call("setup", done=True)
+        self.assertTrue(self.eventually(lambda: self.announcer.updates == [(CONSOLE_ID, "setup"), (CONSOLE_ID, "off")]),
+                        self.announcer.updates)
+        c.call("setup", run=True)
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "setup")))
+
+    def test_closed_with_the_service(self):
+        self.start()
+        self.stop()
+        self.assertEqual(self.announcer.closed, 1)
+
+    def test_enroll_is_gone(self):
+        c = self.start()
+        self.assertEqual(c.call("devmode_enroll", start=True)["error"], "unknown command 'devmode_enroll'")
+        self.assertEqual(c.call("devmode_pair", accept="yes")["error"], "accept is true or false")
+        self.assertEqual(c.call("devmode_pair", accept=True)["error"], "not_pending")
+
+
+class MakeAnnouncer(Base):
+    """The real service builds its announcer from announce.py, and works
+    on without one."""
+
+    def module(self, mod):
+        """announce.py as mod (None: not there) while the test runs."""
+        old_attr = couchmix_system.__dict__.get("announce")
+        old_mod = sys.modules.get("couchmix_system.announce")
+        if mod is None:
+            couchmix_system.__dict__.pop("announce", None)
+        else:
+            couchmix_system.announce = mod
+        sys.modules["couchmix_system.announce"] = mod
+
+        def undo():
+            if old_attr is None:
+                couchmix_system.__dict__.pop("announce", None)
+            else:
+                couchmix_system.announce = old_attr
+            if old_mod is None:
+                sys.modules.pop("couchmix_system.announce", None)
+            else:
+                sys.modules["couchmix_system.announce"] = old_mod
+        self.addCleanup(undo)
+
+    def build(self, mdns_publish=None):
+        a = self.args()
+        a.mdns_publish = mdns_publish
+        a.devmode_port = devmode.PORT
+        svc = Service(a, randr=self.randr, audio=self.audio, run=self.run_cmd)
+        self.addCleanup(svc.close)
+        return svc
+
+    def test_from_announce_py(self):
+        made = []
+
+        class Announcer:
+            def __init__(self, log, after, publish=None, port=7979, sel=None, changed=None):
+                made.append((publish, port, sel, changed))
+
+            def update(self, console_id, state):
+                pass
+
+            def wire(self):
+                return {"advertised": False, "name": None, "host": None, "error": None}
+
+            def close(self):
+                pass
+        self.module(types.SimpleNamespace(Announcer=Announcer))
+        svc = self.build("/usr/bin/avahi-publish --x")
+        self.assertEqual(made, [(["/usr/bin/avahi-publish", "--x"], devmode.PORT, svc.sel, svc.net_changed)])
+
+    def test_without_sel_or_changed(self):
+        made = []
+
+        class Announcer:
+            def __init__(self, log, after, publish=None, port=7979):
+                made.append(publish)
+
+            def close(self):
+                pass
+        self.module(types.SimpleNamespace(Announcer=Announcer))
+        self.build()
+        self.assertEqual(made, [None], "mdns.py, announce.py's default")
+
+    def test_no_announce_py(self):
+        self.module(None)
+        svc = self.build()
+        self.assertIsNone(svc.announcer)
+        self.assertEqual(svc.identity()["id"], CONSOLE_ID)
+        svc.sync_devmode()  # nothing to tell
+        self.assertEqual(len(self.logged_svc(svc, "announce_missing")), 1)
+
+    def logged_svc(self, svc, kind):
+        svc.log_f.flush()
+        with open(os.path.join(self.tmp, "system.jsonl")) as f:
+            return [r for r in map(json.loads, f) if r["kind"] == kind]
 
 
 class Power(Base):

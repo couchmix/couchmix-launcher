@@ -18,9 +18,11 @@ how to get it onto the TV while you work on it.
    - **LAN Drop.** On the TV: **Add a game > Send a file from phone or
      PC**. Scan the QR code, or open the address it shows, and drop the
      `.cmx` on the page.
-   - **Developer mode.** `couchmix-dev push game.cmx --launch`, or
-     `couchmix-dev run --watch` to rebuild and relaunch on every change
-     ([dev/README.md](../dev/README.md)).
+   - **Developer mode**, on from the console's first boot. On your
+     computer, on the same network: `couchmix-dev find`, `couchmix-dev
+     pair` (choose Allow on the TV), then `couchmix-dev push game.cmx
+     --launch`, or `couchmix-dev run --watch` to rebuild and relaunch on
+     every change ([dev/README.md](../dev/README.md)).
 4. Press Home on the controller at any time to come back to the launcher.
 
 ## The cart
@@ -167,19 +169,30 @@ on Apple silicon. [console/carts](../console/carts/) has small C examples
 
 ## Working on a game
 
-Developer mode is the fast loop. Turn it on from Settings > About >
-**Developer mode**, or from Home's **Get started** tile on a console with
-nothing installed. Then use `couchmix-dev` from your computer:
+Developer mode is the fast loop, and it's on from a console's first boot
+(Settings > About > **Developer mode** turns it off, and on again). Plug the
+console in, go through first-time setup on the TV and join it to your
+Wi-Fi, then use `couchmix-dev` from your computer (macOS or Linux, with
+`python3` 3.9 or later), on the same network:
 
 ```sh
+couchmix-dev find             # the consoles on this network, and what to do next with each
+couchmix-dev pair             # the TV asks to allow this computer: type its code here, then Allow
 couchmix-dev init --build ./build.sh --cart build/cart   # once, in your project
 couchmix-dev run --watch      # build, push, play; again on every change
 couchmix-dev logs             # what the game prints, and the console's lines about it
 couchmix-dev stats            # fps, frame time, memory, size drawn at
 ```
 
-`couchmix-dev up` runs the same console in Docker on a Mac, played over
-Screen Sharing with the keyboard as player 1.
+Pairing is once per computer: the TV shows a 6-digit code, `pair` checks
+it against its own, and only when they match does it tell you to choose
+Allow. After that the console is your default, found by its id wherever
+the network puts it. `couchmix-dev init --agents` tells a coding agent in
+your project how to do all of this (`find --json`, then pair with the code
+you read it from the TV, then push).
+
+`couchmix-dev up` runs the same console in Docker, played over VNC (Screen
+Sharing on a Mac) with the keyboard as player 1.
 [dev/README.md](../dev/README.md) has the details, and covers working on a
 hardware console.
 

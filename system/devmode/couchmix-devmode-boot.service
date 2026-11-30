@@ -1,15 +1,22 @@
 [Unit]
-Description=Couchmix developer mode from a key on the boot partition
+Description=Couchmix developer mode at boot: on by default, or from a key on the boot partition
 Documentation=file:///usr/local/libexec/couchmix-devmode
+# Developer mode is on by default: on a console with no state yet (it was
+# never turned on or off, as at the image's first boot) this turns it on.
+# Turning it off writes the state, so it never comes back by itself; a
+# setup.sh console, on for good, gets no state, and this does nothing there.
 # Recovery, for a console that can't reach its screen: a public key in
 # couchmix-dev.pub on the card's boot partition goes into the console
 # user's authorized_keys and turns developer mode on. The file is then
-# renamed couchmix-dev.pub.used (or .bad), so this runs once.
+# renamed couchmix-dev.pub.used (or .bad), so that runs once.
 ConditionPathExists=|/boot/firmware/couchmix-dev.pub
 ConditionPathExists=|/boot/couchmix-dev.pub
-# Wait for local filesystems (/boot/firmware or /boot); Raspberry Pi OS
-# makes the host keys on a card's first boot.
-After=local-fs.target regenerate_ssh_host_keys.service
+ConditionPathExists=|!/var/lib/couchmix-devmode/state.json
+# Wait for local filesystems (/boot/firmware or /boot, /var) and the SSH
+# host keys sshd will serve: Raspberry Pi OS makes them on a card's first
+# boot (regenerate_ssh_host_keys, which deletes any there first), and
+# couchmix-firstboot where it doesn't.
+After=local-fs.target regenerate_ssh_host_keys.service couchmix-firstboot.service
 
 [Service]
 Type=oneshot

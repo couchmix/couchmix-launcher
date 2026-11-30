@@ -24,8 +24,8 @@ step_wifi_country_helper() {
 
 step_devmode() {
   say "developer mode"
-  # Every console from the image has SSH off and no sudo for its user, and
-  # developer mode turns both on and off (couchmix-system's devmode.py,
+  # The image ships with SSH off and no sudo for its user; developer mode
+  # turns both on at a console's first boot, and on and off after that (couchmix-system's devmode.py,
   # through the root helper couchmix_system/devhelper.py, which a polkit
   # rule lets this user start). A console set up by setup.sh is a dev
   # console: install.sh marks it (--setup-sh) before anything else, so

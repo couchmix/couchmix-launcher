@@ -1,7 +1,9 @@
 // A question over everything: the screen
 // under the ground's scrim, as behind the Options menu, and a raised panel
 // in the middle with the question, a muted line on what it means, and its
-// two buttons. Used for library actions, controller requests and system settings.
+// two buttons. Used for library actions, controller requests, system
+// settings and a computer asking to pair (its name, where it asked from
+// and the code, big, over the line).
 //
 // Every one has buttons you select: the action at the
 // left, Cancel (or what stands for it) at the right; the focused one grows (info.focus "yes" or "no"), left and right move it, A presses
@@ -50,7 +52,59 @@ Item {
                 maximumLineCount: 2
                 elide: Text.ElideRight
             }
-            Item { width: 1; height: 20 * dlg.u; visible: bodyBox.visible }
+            // A computer asking to pair (kind "devpair", devmode.py): who it
+            // is and where it asked from, then the code it's to be told,
+            // the biggest thing here, on a raised panel.
+            Item { width: 1; height: 20 * dlg.u; visible: who.text !== "" }
+            Text {
+                id: who
+                objectName: "dialogWho"
+                visible: text !== ""
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: dlg.info.who || ""
+                color: Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 32 * dlg.u
+            }
+            Text {
+                objectName: "dialogFrom"
+                visible: text !== ""
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideMiddle
+                textFormat: Text.PlainText
+                text: dlg.info.from || ""
+                color: Theme.muted
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 28 * dlg.u
+            }
+            Item { width: 1; height: 28 * dlg.u; visible: code.visible }
+            Rectangle {
+                id: code
+                objectName: "dialogCode"
+                visible: (dlg.info.code || "") !== ""
+                width: parent.width
+                height: 176 * dlg.u
+                radius: 24 * dlg.u
+                color: Theme.raised2
+                Text {
+                    objectName: "dialogCodeDigits"
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: dlg.info.code || ""
+                    color: Theme.text
+                    font.family: Theme.sans
+                    font.weight: Theme.bold
+                    font.pixelSize: 120 * dlg.u
+                    font.letterSpacing: 10 * dlg.u
+                }
+            }
+            Item { width: 1; height: (code.visible ? 28 : 20) * dlg.u; visible: bodyBox.visible }
             // Its lines balanced, as the pairing screen's subtitle: no
             // word left alone on the last one.
             Item {

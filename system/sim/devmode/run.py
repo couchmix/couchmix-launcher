@@ -11,23 +11,28 @@ It checks, in order:
   - household: SSH off and disabled, no host keys, no sudo for couchmix;
   - polkit lets couchmix start the helper's on and off units and nothing
     else: not @extras or @boot, not restart, not ssh.service;
+  - on by default: a restart with no state turns it on (how "default",
+    SSH and sudo, no extras); off from couchmix-system, and a restart
+    leaves it off;
   - on, through couchmix-system's socket: sshd up for keys only and only
     couchmix (sshd -T), sudo without a password, the rule checked;
-  - a host on the network claiming the console's mDNS name (spoof_mdns.py,
-    answering avahi's probes): mdns.py takes avahi's next name, and the
-    console stays findable;
-  - a code, and couchmix-dev enroll from the other container, finding the
-    console over mDNS (avahi, through mdns.py): a wrong code refused; the
-    right one with a generated key puts its fingerprint on the TV, the one
-    couchmix-dev printed, and nothing is added until Add key (the
-    launcher's {"cmd": "devmode_enroll", "accept": true}); Don't add adds
-    nothing; ssh in with the key, sudo works, and a password isn't even
-    offered; a key in authorized_keys2 isn't taken (sshd reads
-    authorized_keys only);
+  - the always-on record: couchmix-dev find, from the other container,
+    sees _couchmix._tcp with the console's id and state=dev, ready to pair;
+  - a host on the network claiming the record's name and the console's id
+    (spoof_mdns.py, answering avahi's probes): mdns.py takes avahi's next
+    name, find says one id from two machines (verify), and pair won't pick;
+  - pairing from the other container: pair puts a prompt and a code on the
+    TV; a wrong --code is refused by couchmix-dev and pins nothing; Don't
+    allow on the TV (the launcher's {"cmd": "devmode_pair", "accept":
+    false}) adds nothing and takes the pin away; the right code and Allow
+    add that key, and only it; ssh in with the pinned host key, sudo works,
+    and a password isn't even offered; a key in authorized_keys2 isn't
+    taken (sshd reads authorized_keys only);
   - the bench's extras installed (iperf3, evtest, the uhid rule, hid-tools
     in ~/couchmix/venv, the user in systemd-journal), from the network;
   - off: no SSH (refused), no keys (authorized_keys2 too), no sudo, no
-    extras, /dev/uhid root's alone;
+    extras, /dev/uhid root's alone, the pairing port closed and the record
+    saying state=off;
   - recovery: a key on the boot partition, and a restart, turns it on with
     that key, and the file is renamed;
   - a console set up by setup.sh (install.sh --setup-sh): off is refused by
@@ -36,6 +41,9 @@ It checks, in order:
 
 The key is made for the run in a scratch directory (never committed).
 Needs Docker and the network (apt and PyPI, for the extras).
+COUCHMIX_SIM_CONSOLE_ARGS adds to the console container's docker run:
+rootless Podman nested in another container can't mount a sysfs of its
+own, and "-v /sys:/sys" gets it going there.
 """
 
 import argparse
@@ -101,33 +109,71 @@ def wait_dev(pred, timeout=120, what="the state"):
     raise RuntimeError(f"waited {timeout} s for {what}; last: {json.dumps(d)[:600]}")
 
 
+CD = "python3 /repo/dev/couchmix-dev"
+
+
+def mac_argv(cmd, keys):
+    """A shell command on "the computer": another container on the network,
+    with couchmix-dev's state (consoles.json, known_hosts, pairing.json)
+    kept between runs in keys/state."""
+    return ["docker", "run", "--rm", "--network", NET, "-v", f"{REPO}:/repo:ro", "-v", f"{keys}:/keys:ro",
+            "-v", f"{os.path.join(keys, 'state')}:/state", "-e", "XDG_CONFIG_HOME=/state", IMAGE, "bash", "-c", cmd]
+
+
 def mac(cmd, keys, check=True, timeout=120):
-    """A shell command on "the Mac": another container on the network."""
-    return sh("docker", "run", "--rm", "--network", NET, "-v", f"{REPO}:/repo:ro", "-v", f"{keys}:/keys:ro",
-              IMAGE, "bash", "-c", cmd, check=check, timeout=timeout)
+    return sh(*mac_argv(cmd, keys), check=check, timeout=timeout)
 
 
 def mac_bg(cmd, keys):
-    """As mac(), left running: couchmix-dev enroll waits for the TV."""
-    return subprocess.Popen(["docker", "run", "--rm", "--network", NET, "-v", f"{REPO}:/repo:ro", "-v",
-                             f"{keys}:/keys:ro", IMAGE, "bash", "-c", cmd], stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
+    """As mac(), left running: couchmix-dev pair --code waits for the TV."""
+    return subprocess.Popen(mac_argv(cmd, keys), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
-def enroll_on_tv(code, keys, key="id_ed25519", accept=True, extra=""):
-    """couchmix-dev enroll with the right code: the TV shows a key, which
-    is checked against the one sent, and Add key (accept) or Don't add is
-    chosen, as the launcher would. (the TV's pending key, the command's
-    CompletedProcess)."""
-    p = mac_bg(f"python3 /repo/dev/couchmix-dev enroll {code} --key /keys/{key}.pub {extra}", keys)
-    pending = None
+def last_json(text):
+    """couchmix-dev --json's line: the last one that is JSON."""
+    for line in reversed((text or "").strip().splitlines()):
+        try:
+            return json.loads(line)
+        except ValueError:
+            continue
+    return {}
+
+
+def find(keys):
+    r = mac(f"{CD} find --json", keys, check=False, timeout=180)
+    return r, last_json(r.stdout)
+
+
+def pin_file(keys):
     try:
-        pending = wait_dev(lambda d: (d["enroll"] or {}).get("pending"), 60, "a key on the TV")["enroll"]["pending"]
-        r = ask({"cmd": "devmode_enroll", "accept": accept})
+        with open(os.path.join(keys, "state", "couchmix-dev", "known_hosts")) as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def pair_on_tv(keys):
+    """couchmix-dev pair, step one: the prompt on the TV. (the command's
+    reply, the TV's pending prompt)."""
+    r = mac(f"{CD} pair --json --key /keys/id_ed25519.pub", keys, check=False, timeout=180)
+    out = last_json(r.stdout)
+    pending = None
+    if out.get("status") == "waiting_for_code":
+        pending = wait_dev(lambda d: (d["pair"] or {}).get("pending"), 30, "a prompt on the TV")["pair"]["pending"]
+    return out, pending, r
+
+
+def code_then_tv(code, keys, accept):
+    """pair --code, left running (it waits for the TV), then Allow
+    (accept) or Don't allow as the launcher would: its CompletedProcess."""
+    p = mac_bg(f"{CD} pair --json --code {code}", keys)
+    try:
+        time.sleep(3)  # it checks the code and asks for the answer
+        r = ask({"cmd": "devmode_pair", "accept": accept})
         check("the TV's answer taken", r.get("ok"), json.dumps(r))
     finally:
         out, err = p.communicate(timeout=120)
-    return pending, subprocess.CompletedProcess(p.args, p.returncode, out, err)
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
 def fingerprint(keys, key="id_ed25519"):
@@ -174,7 +220,8 @@ def run(keys):
     sh("docker", "build", "-q", "-t", IMAGE, HERE)
     sh("docker", "network", "create", NET)
     sh("docker", "run", "-d", "--name", CONSOLE, "--hostname", "couchmix", "--network", NET, "--privileged",
-       "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "-v", f"{REPO}:/repo:ro", IMAGE)
+       "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "-v", f"{REPO}:/repo:ro",
+       *shlex.split(os.environ.get("COUCHMIX_SIM_CONSOLE_ARGS", "")), IMAGE)
     booted()
 
     # ── household ──
@@ -195,6 +242,9 @@ def run(keys):
     start_system()
     d = dev_state()
     check("couchmix-system: available, off", d["available"] and not d["on"] and d["locked"] is None, json.dumps(d))
+    cid = dx("PYTHONPATH=/repo/system python3 -c 'from couchmix_system import info; print(info.console_id())'"
+             ).stdout.strip()
+    check("the console has an id", len(cid) == 12, cid)
 
     # ── polkit: these two units, start only ──
     for cmd in ("start couchmix-devmode@extras.service", "start couchmix-devmode@boot.service",
@@ -204,6 +254,32 @@ def run(keys):
         check(f"polkit refuses: systemctl {cmd}", r.returncode != 0 and (
             "authentication" in r.stderr.lower() or "denied" in r.stderr.lower()), r.stderr.strip())
     check("still off after those", not can_sudo())
+
+    # ── on by default: the first boot with no state ──
+    sh("docker", "restart", CONSOLE)
+    booted()
+    for _ in range(60):
+        if dx("systemctl is-active ssh.service", check=False).stdout.strip() == "active":
+            break
+        time.sleep(0.5)
+    start_system()
+    d = wait_dev(lambda d: d["on"] and not d["busy"], 60, "on by default")
+    check("default: on, how=default, no extras", d["how"] == "default" and d["extras"] == "none"
+          and d["locked"] is None, json.dumps(d))
+    check("default: ssh running and enabled, sudo", dx("systemctl is-active ssh.service").stdout.strip() == "active"
+          and dx("systemctl is-enabled ssh.service").stdout.strip() == "enabled" and can_sudo())
+    check("default: no key yet", d["keys"] == 0, json.dumps(d))
+    check("default: pairing listens", (d["pair"] or {}).get("listening"), json.dumps(d["pair"]))
+    r = ask({"cmd": "devmode", "on": False})
+    check("default: off asked", r.get("ok"), json.dumps(r))
+    wait_dev(lambda d: not d["on"] and not d["busy"], 300, "off")
+    sh("docker", "restart", CONSOLE)
+    booted()
+    time.sleep(2)
+    check("default: off stays off across a boot", not can_sudo()
+          and dx("systemctl is-active ssh.service", check=False).stdout.strip() != "active"
+          and dx("systemctl show -P ConditionResult couchmix-devmode-boot.service").stdout.strip() == "no")
+    start_system()
 
     # ── on ──
     r = ask({"cmd": "devmode", "on": True})
@@ -220,70 +296,79 @@ def run(keys):
     check("on: the rule 0440 and visudo's", dx("stat -c %a /etc/sudoers.d/couchmix-dev").stdout.strip() == "440"
           and dx("visudo -c", check=False).returncode == 0)
 
-    # ── someone else on the network claims the console's mDNS name ──
+    # ── the always-on record, from "the computer" ──
+    time.sleep(2)  # the record follows the state: state=dev
+    r, out = find(keys)
+    mine = [c for c in out.get("consoles", []) if c.get("id") == cid]
+    check("find: the console, by its id, in developer mode, to pair", r.returncode == 0 and len(mine) == 1
+          and mine[0]["state"] == "dev" and mine[0]["next"] == "pair" and not mine[0]["paired"], r.stdout + r.stderr)
+    check("find: its address", mine and dx("hostname -I").stdout.split()[0] in mine[0]["addrs"],
+          json.dumps(mine))
+
+    # ── someone else on the network claims the record's name and the id ──
     spoof = sh("docker", "run", "-d", "--network", NET, "-v", f"{REPO}:/repo:ro", IMAGE, "bash", "-c",
-               "python3 /repo/system/sim/devmode/spoof_mdns.py $(hostname -I | cut -d' ' -f1) 40").stdout.strip()
+               "python3 /repo/system/sim/devmode/spoof_mdns.py $(hostname -I | cut -d' ' -f1) 40 "
+               f"'Couchmix {cid[:4]}' txtvers=1 id={cid} state=dev").stdout.strip()
     time.sleep(1)
-    r = ask({"cmd": "devmode_enroll", "start": True})
-    check("a code asked for, with the name claimed", r.get("ok"), json.dumps(r))
-    wait_dev(lambda d: (d["enroll"] or {}).get("code"), 10, "a code")
+    start_system()  # couchmix-system again: its record goes out anew, and meets the other's
+    wait_dev(lambda d: (d["pair"] or {}).get("listening"), 30, "listening")
     time.sleep(6)  # avahi probes, hears the other, and mdns.py takes the next name
-    found = mac("python3 -c \"import importlib.machinery as m, importlib.util as u, json; "
-                "l = m.SourceFileLoader('cd', '/repo/dev/couchmix-dev'); s = u.spec_from_loader('cd', l); "
-                "cd = u.module_from_spec(s); l.exec_module(cd); "
-                "print(json.dumps(sorted(t['name'] + ' ' + t['host'] for t in cd.browse(seconds=3))))\"", keys,
-                check=False)
-    names = json.loads(found.stdout or "[]") if found.returncode == 0 else []
-    check("mDNS: the console under avahi's next name, the other host under its own",
-          "couchmix on couchmix #2 couchmix.local" in names and "couchmix on couchmix spoof.local" in names,
-          found.stdout + found.stderr)
-    d = dev_state()
-    check("the state says advertised (mdns.py still has it out)", d["enroll"]["advertised"], json.dumps(d["enroll"]))
-    r = mac(f"python3 /repo/dev/couchmix-dev enroll 000000 --key /keys/id_ed25519.pub", keys, check=False)
-    check("couchmix-dev sees two and asks which", r.returncode == 1 and "more than one console" in r.stderr,
+    r, out = find(keys)
+    mine = [c for c in out.get("consoles", []) if c.get("id") == cid]
+    check("mDNS: one id from two machines, and find says verify",
+          any(c.get("conflict") and c.get("next") == "verify" for c in mine), r.stdout + r.stderr)
+    r = mac(f"{CD} pair --json --key /keys/id_ed25519.pub", keys, check=False, timeout=180)
+    check("pair won't pick a console in doubt", r.returncode == 1 and not (dev_state()["pair"] or {}).get("pending"),
           r.stdout + r.stderr)
     sh("docker", "logs", spoof, check=False)
     sh("docker", "rm", "-f", spoof, check=False)
-    ask({"cmd": "devmode_enroll", "stop": True})
-    time.sleep(1)
+    time.sleep(3)
+    r, out = find(keys)
+    mine = [c for c in out.get("consoles", []) if c.get("id") == cid]
+    check("mDNS: after the other's gone, the console still found (under avahi's next name)",
+          len(mine) == 1 and mine[0]["next"] == "pair", r.stdout + r.stderr)
 
-    # ── a key with the code, from "the Mac", found over mDNS ──
-    r = ask({"cmd": "devmode_enroll", "start": True})
-    check("a code asked for", r.get("ok"), json.dumps(r))
-    e = wait_dev(lambda d: (d["enroll"] or {}).get("code"), 10, "a code")["enroll"]
-    code = e["code"]
-    time.sleep(1.5)  # mdns.py has its record in
+    # ── pairing, from "the computer" ──
+    out, pending, r = pair_on_tv(keys)
+    check("pair: the prompt on the TV, with this key", pending and pending["fingerprint"] == fingerprint(keys)
+          and out.get("id") == cid, json.dumps(out) + r.stderr)
+    code = (pending or {}).get("code") or "000000"
+    check("pair: the code isn't on the computer's screen", code not in r.stdout + r.stderr)
     wrong = f"{(int(code) + 1) % 1000000:06d}"
-    r = mac(f"python3 /repo/dev/couchmix-dev enroll {wrong} --key /keys/id_ed25519.pub", keys, check=False)
-    check("enroll: a wrong code refused", r.returncode == 1 and "2 tries left" in r.stderr, r.stdout + r.stderr)
-    check("enroll: found over mDNS", "sending id_ed25519.pub (" in r.stdout and ") to couchmix.local" in r.stdout,
-          r.stdout + r.stderr)
+    r = mac(f"{CD} pair --json --code {wrong}", keys, check=False)
+    check("pair: a wrong code refused here, and nothing pinned", r.returncode == 1
+          and last_json(r.stdout).get("status") == "code_mismatch" and cid not in pin_file(keys), r.stdout + r.stderr)
+    r = ask({"cmd": "devmode_pair", "accept": False})
+    check("pair: Don't allow taken", r.get("ok"), json.dumps(r))
     time.sleep(1.1)
-    # The right code, but Don't add on the TV: nothing added, the code spent.
-    pending, r = enroll_on_tv(f"'{code[:3]} {code[3:]}'", keys, accept=False)
-    check("enroll: the TV shows the key sent, as couchmix-dev printed it",
-          pending and pending["fingerprint"] == fingerprint(keys) and fingerprint(keys) in r.stdout,
-          json.dumps(pending) + r.stdout)
-    check("enroll: Don't add adds nothing", r.returncode == 1 and "wasn't added on the TV" in r.stderr
+    out, pending, r = pair_on_tv(keys)
+    r = code_then_tv(pending["code"] if pending else "000000", keys, accept=False)
+    check("pair: Don't allow adds nothing, and the pin goes", r.returncode == 1 and cid not in pin_file(keys)
           and dx("test -e /home/couchmix/.ssh/authorized_keys", check=False).returncode != 0, r.stdout + r.stderr)
-    check("enroll: and the code's spent", (dev_state()["enroll"] or {}).get("ended") == "declined")
-    r = ask({"cmd": "devmode_enroll", "start": True})
-    code = wait_dev(lambda d: (d["enroll"] or {}).get("code"), 10, "a code")["enroll"]["code"]
-    time.sleep(1.5)
-    pending, r = enroll_on_tv(code, keys)
-    check("enroll: Add key on the TV takes the key", r.returncode == 0 and "ssh couchmix@couchmix.local" in r.stdout,
+    time.sleep(1.1)
+    out, pending, r = pair_on_tv(keys)
+    r = code_then_tv(pending["code"] if pending else "000000", keys, accept=True)
+    check("pair: the right code and Allow pair", r.returncode == 0 and last_json(r.stdout).get("status") == "paired",
           r.stdout + r.stderr)
     with open(os.path.join(keys, "id_ed25519.pub")) as f:
         pub = f.read().strip()
-    got = dx("cat /home/couchmix/.ssh/authorized_keys").stdout
-    check("enroll: authorized_keys has that key, and only it", got == pub + "\n", got)
-    check("enroll: the code's gone", (dev_state()["enroll"] or {}).get("ended") == "enrolled")
-    r = mac(f"python3 /repo/dev/couchmix-dev enroll {code} --key /keys/id_ed25519.pub --host couchmix", keys,
-            check=False)
-    check("enroll: the code doesn't work twice", r.returncode == 1, r.stdout + r.stderr)
+    got = dx("cat /home/couchmix/.ssh/authorized_keys", check=False).stdout
+    check("pair: authorized_keys has that key, and only it", got == pub + "\n", got)
+    host = dx("cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub").stdout.strip()
+    check("pair: the pin is the console's host key", f"couchmix-{cid} {host}\n" in pin_file(keys), pin_file(keys))
+    r, out = find(keys)
+    mine = [c for c in out.get("consoles", []) if c.get("id") == cid]
+    check("find: paired, the default, ready", mine and mine[0]["paired"] and mine[0]["default"]
+          and mine[0]["next"] == "ready", r.stdout)
     ip = dx("hostname -I").stdout.split()[0]
-    r = mac(f"{KEY}ssh {SSH_OPTS} -i /tmp/k couchmix@{ip} sudo -n id -u", keys, check=False)
-    check("ssh in with the key, and sudo", r.returncode == 0 and r.stdout.strip() == "0", r.stdout + r.stderr)
+    pinned = (f"-o BatchMode=yes -o HostKeyAlias=couchmix-{cid} -o UserKnownHostsFile=/state/couchmix-dev/known_hosts "
+              "-o StrictHostKeyChecking=yes -o ConnectTimeout=5")
+    r = mac(f"{KEY}ssh {pinned} -i /tmp/k couchmix@{ip} sudo -n id -u", keys, check=False)
+    check("ssh in with the pinned host key and the key, and sudo", r.returncode == 0 and r.stdout.strip() == "0",
+          r.stdout + r.stderr)
+    r = mac(f"{KEY}ssh {pinned} -o HostKeyAlias=couchmix-000000000000 -i /tmp/k couchmix@{ip} true", keys,
+            check=False)
+    check("and only with the pin: no accept-new", r.returncode != 0, r.stderr)
     r = mac(f"ssh {SSH_OPTS} -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive "
             f"couchmix@{ip} true", keys, check=False)
     check("no password offered", r.returncode != 0 and "permission denied (publickey)" in r.stderr.lower(), r.stderr)
@@ -332,7 +417,13 @@ def run(keys):
           and dx("dpkg -s evtest >/dev/null 2>&1", check=False).returncode != 0
           and dx("test -e /etc/udev/rules.d/60-couchmix-uhid.rules", check=False).returncode != 0
           and dx("test -e /home/couchmix/couchmix/venv", check=False).returncode != 0)
-    check("off: enrolling refused", ask({"cmd": "devmode_enroll", "start": True}).get("error") == "not_on")
+    r = mac(f"python3 -c \"import socket; socket.create_connection(('{ip}', 7979), 5)\"", keys, check=False)
+    check("off: the pairing port closed", r.returncode != 0 and "refused" in r.stderr.lower(), r.stderr)
+    time.sleep(2)
+    r, out = find(keys)
+    mine = [c for c in out.get("consoles", []) if c.get("id") == cid]
+    check("off: the record says so", mine and mine[0]["state"] == "off"
+          and mine[0]["next"] == "turn_on_developer_mode", r.stdout + r.stderr)
 
     # ── recovery: a key on the boot partition, at boot ──
     with open(os.path.join(keys, "id_ed25519.pub")) as f:
@@ -375,6 +466,7 @@ def main():
     p.add_argument("--scratch", help="where the run's key is made (default: a new temporary directory)")
     args = p.parse_args()
     keys = tempfile.mkdtemp(prefix="cm-devmode-keys-", dir=args.scratch)
+    os.mkdir(os.path.join(keys, "state"))
     sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "e2e@devmode", "-f", os.path.join(keys, "id_ed25519"))
     sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "keys2@devmode", "-f", os.path.join(keys, "id2"))
     os.chmod(keys, 0o755)

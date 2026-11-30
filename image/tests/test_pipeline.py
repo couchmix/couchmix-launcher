@@ -7,8 +7,9 @@ setup.sh and image/customize.sh share console/pi/steps; these check they
 still agree (every step, in the same order, the development console's own
 left out of the image), that the image lays the code out as deploy.sh does,
 that every board profile is pinned with SHA-256, that GPT /
-Rockchip U-Boot sectors are protected, and that image mode won't run on a
-console. The image itself is checked by image/check-rootfs.sh and
+Rockchip U-Boot sectors are protected, that image mode won't run on a
+console, and that the image ships developer mode off for its boot unit to
+turn on at the first boot. The image itself is checked by image/check-rootfs.sh and
 image/test-firstboot.sh.
 """
 
@@ -561,6 +562,79 @@ class MultiBoard(unittest.TestCase):
         self.assertIn("resize2fs", firstboot)
         unit = read("image", "firstboot", "couchmix-firstboot.service")
         self.assertIn("Before=couchmix-devmode-boot.service ssh.service\n", unit)
+
+
+class DeveloperModeByDefault(unittest.TestCase):
+    """The image ships developer mode off and clean, and its boot unit
+    turns it on at the console's first boot (no state yet): check_rootfs's
+    checks of both, over a pretend root filesystem."""
+
+    UNIT = "/etc/systemd/system/couchmix-devmode-boot.service"
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(REPO, "image", "check"))
+        import check_rootfs
+        self.cr = check_rootfs
+        self.root = tempfile.mkdtemp(prefix="cm-rootfs-")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.img = check_rootfs.Image(self.root, os.path.join(self.root, "boot"))
+        self.put(self.UNIT, read("system", "devmode", "couchmix-devmode-boot.service"))
+        wants = self.img.p("/etc/systemd/system/multi-user.target.wants")
+        os.makedirs(wants)
+        os.symlink(self.UNIT, os.path.join(wants, "couchmix-devmode-boot.service"))
+
+    def put(self, path, text):
+        os.makedirs(os.path.dirname(self.img.p(path)), exist_ok=True)
+        with open(self.img.p(path), "w") as f:
+            f.write(text)
+
+    def results(self, fn):
+        import contextlib
+        import io
+        del self.cr.results[:]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            fn(self.img)
+        return self.cr.results, out.getvalue()
+
+    def test_the_repos_unit_passes(self):
+        got, out = self.results(self.cr.check_devmode_boot)
+        self.assertEqual(set(got), {"PASS"}, out)
+        self.assertIn("no developer mode state", out)
+
+    def test_a_unit_that_only_takes_a_key_fails(self):
+        text = read("system", "devmode", "couchmix-devmode-boot.service")
+        self.put(self.UNIT, text.replace("ConditionPathExists=|!/var/lib/couchmix-devmode/state.json\n", ""))
+        got, out = self.results(self.cr.check_devmode_boot)
+        self.assertEqual(got.count("FAIL"), 1, out)
+
+    def test_a_unit_before_the_host_keys_fails(self):
+        text = read("system", "devmode", "couchmix-devmode-boot.service")
+        self.put(self.UNIT, re.sub(r"^After=.*$", "After=local-fs.target", text, flags=re.M))
+        got, out = self.results(self.cr.check_devmode_boot)
+        self.assertEqual(got.count("FAIL"), 1, out)
+
+    def test_shipped_clean(self):
+        got, out = self.results(self.cr.check_devmode_off)
+        self.assertEqual(set(got), {"PASS"}, out)
+        for path in ("/var/lib/couchmix-devmode/state.json", "/etc/sudoers.d/couchmix-dev",
+                     "/etc/ssh/sshd_config.d/00-couchmix-dev.conf"):
+            with self.subTest(path=path):
+                self.put(path, "{}\n")
+                got, out = self.results(self.cr.check_devmode_off)
+                self.assertIn("FAIL", got, out)
+                os.remove(self.img.p(path))
+
+    def test_nothing_in_the_build_turns_it_on(self):
+        """Neither customize.sh nor the steps it runs write the state or
+        start the helper: a state in the image would keep developer mode
+        off on every console made from it."""
+        custom = read("image", "customize.sh")
+        image_calls = read("image", "check", "setup-calls", "image.calls")
+        for text, name in ((custom, "customize.sh"), (image_calls, "image.calls")):
+            self.assertNotIn("state.json", text, name)
+            self.assertNotRegex(text, r"couchmix-devmode(@on| on| boot)", name)
+        self.assertIn("systemctl disable ssh.service ssh.socket", custom)
 
 
 class HardeningAndAudioTest(unittest.TestCase):

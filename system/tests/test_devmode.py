@@ -2,16 +2,21 @@
 """Developer mode in couchmix-system (devmode.py), over its
 socket as the launcher uses it, with the real root helper's logic
 (devhelper.py) behind a pretend systemctl over a pretend root: on and off,
-the state the launcher draws, the enrolling code and its listener over
-real TCP (the key added and nothing else, wrong codes, tries, a new code,
-too many, the code running out, slow and crowding clients), and a console
-setup.sh set up, which keeps its keys and can't be turned off.
+the state the launcher draws, and pairing over real TCP as couchmix-dev
+pair does it (the code from the spec's test vector, the commitment, the
+prompt on the TV and its answer, pair_wait before and after it, every
+error, one prompt at a time, prompts running out, the rest after too many
+misses, the listener following developer mode and the mDNS record's
+state following both), and a console setup.sh set up, which keeps its
+keys and can't be turned off.
 
 Standard library only:
 
   python3 -m unittest tests.test_devmode      (from system/)
 """
 
+import base64
+import hashlib
 import json
 import os
 import shutil
@@ -27,12 +32,74 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from couchmix_system import devhelper, devmode  # noqa: E402
-from test_devhelper import ECDSA, ED, RSA, Run  # noqa: E402
-from test_service import Base  # noqa: E402
+from test_devhelper import ECDSA, ED, RSA, Run, line  # noqa: E402
+from test_service import CONSOLE_ID, Base  # noqa: E402
 
-# Writes its arguments where the test looks, then waits to be stopped, as
-# avahi-publish (or mdns.py) would.
-PUBLISHER = "import sys, time; open(sys.argv[1], 'w').write(repr(sys.argv[2:])); time.sleep(120)"
+HOST_KEY = line(b"ssh-ed25519", bytes(range(100, 132)), comment="root@couchmix")
+NC = b"\x01" * 32  # the computer's nonce, and ...
+NS = b"\x02" * 32  # ... the console's, as in the spec's test vector
+
+
+def blob(keyline):
+    return base64.b64decode(keyline.split()[1])
+
+
+def their_code(client_key, host_key, cid, nc, ns):
+    """The code as the computer works it out, written out again here from
+    the spec rather than taken from devmode.py."""
+    def lp(b):
+        return len(b).to_bytes(4, "big") + b
+    d = hashlib.sha256(b"couchmix-pair-v1\0" + lp(blob(client_key)) + lp(blob(host_key)) + lp(cid.encode())
+                       + lp(nc) + lp(ns)).digest()
+    return "%06d" % (int.from_bytes(d[:8], "big") % 1_000_000)
+
+
+def their_commit(nc):
+    return hashlib.sha256(b"couchmix-pair-commit\0" + nc).hexdigest()
+
+
+class Computer:
+    """couchmix-dev pair's side of one connection: a line out, a line back."""
+
+    def __init__(self, port, host="127.0.0.1"):
+        self.s = socket.create_connection((host, port), timeout=5)
+        self.f = self.s.makefile("rb")
+
+    def ask(self, msg, raw=None):
+        self.s.sendall(raw if raw is not None else (json.dumps(msg) + "\n").encode())
+        return self.reply()
+
+    def reply(self):
+        got = self.f.readline()
+        return json.loads(got) if got else None
+
+    def close(self):
+        self.f.close()
+        self.s.close()
+
+
+class TheCode(unittest.TestCase):
+    """The spec's test vector: both ends have to make the same six digits."""
+
+    def test_the_vector(self):
+        self.assertEqual(devmode.commit(NC), "55c3d9def0d8dde53aea257848003c0a8cef73b18d27ec6c6c14106312e0b7a4")
+        self.assertEqual(devmode.pair_code(bytes(range(51)), bytes(range(100, 151)), "21a43c32dcb2", NC, NS),
+                         "410411")
+
+    def test_the_tests_own_copy_agrees(self):
+        self.assertEqual(their_commit(NC), devmode.commit(NC))
+        self.assertEqual(devmode.pair_code(blob(ED), blob(HOST_KEY), CONSOLE_ID, NC, NS),
+                         their_code(ED, HOST_KEY, CONSOLE_ID, NC, NS))
+        self.assertEqual(devmode.key_blob(ED + " and a comment"), blob(ED))
+
+    def test_everything_counts(self):
+        base = devmode.pair_code(blob(ED), blob(HOST_KEY), CONSOLE_ID, NC, NS)
+        for other in (devmode.pair_code(blob(RSA), blob(HOST_KEY), CONSOLE_ID, NC, NS),
+                      devmode.pair_code(blob(ED), blob(ED), CONSOLE_ID, NC, NS),
+                      devmode.pair_code(blob(ED), blob(HOST_KEY), "000000000000", NC, NS),
+                      devmode.pair_code(blob(ED), blob(HOST_KEY), CONSOLE_ID, NS, NS),
+                      devmode.pair_code(blob(ED), blob(HOST_KEY), CONSOLE_ID, NC, NC)):
+            self.assertNotEqual(other, base)
 
 
 class DevBase(Base):
@@ -45,7 +112,9 @@ class DevBase(Base):
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
         self.keys = os.path.join(self.home, ".ssh", "authorized_keys")
-        self.published = os.path.join(self.tmp, "published")
+        self.host_key = os.path.join(self.tmp, "ssh_host_ed25519_key.pub")
+        with open(self.host_key, "w") as f:
+            f.write(HOST_KEY + "\n")
         self.inner = Run()  # what the helper runs, under the pretend systemctl
         self.ssh = "inactive"
         self.units = []  # the helper's units started, as systemctl was asked
@@ -57,9 +126,14 @@ class DevBase(Base):
         a = super().args(dry_run)
         a.devmode_root, a.devmode_helper, a.devmode_port = self.root, self.helper_path, 0
         a.devmode_keys = self.keys
+        a.devmode_host_key = self.host_key
         a.devmode_groups = []  # whoever runs the tests isn't the console's user in the sudo group
-        a.mdns_publish = f"{sys.executable} -c \"{PUBLISHER}\" {self.published}"
         return a
+
+    def start(self, *a, **kw):
+        c = super().start(*a, **kw)
+        self.svc.devmode.pairer.nonce = lambda n: NS[:n]
+        return c
 
     def helper(self):
         h = devhelper.Helper(self.paths, run=self.inner, user=self.svc.devmode.user, as_user=lambda fn: fn(),
@@ -96,52 +170,55 @@ class DevBase(Base):
     def turn_on(self):
         self.assertEqual(self.c.call("devmode", on=True)["ok"], True)
         self.dev(lambda d: d["busy"] == "on")
-        return self.dev(lambda d: d["on"] and d["busy"] is None)
+        return self.dev(lambda d: d["on"] and d["busy"] is None and d["pair"]["listening"])
 
-    def enroll(self):
-        r = self.c.call("devmode_enroll", start=True)
-        self.assertTrue(r["ok"], r)
-        return self.dev(lambda d: d["enroll"] and d["enroll"]["code"])["enroll"]
+    def port(self):
+        return self.svc.devmode.pairer.port
 
-    def send(self, port, msg, raw=None, host="127.0.0.1"):
-        with socket.create_connection((host, port), timeout=5) as s:
-            s.sendall(raw if raw is not None else (json.dumps(msg) + "\n").encode())
-            f = s.makefile("rb")
-            line = f.readline()
-        return json.loads(line) if line else None
+    def hello(self, key=ED, nc=NC, name="Chris's Mac", **extra):
+        """Messages 1 and 2: (the connection, the reply)."""
+        pc = Computer(self.port())
+        msg = {"pair": 1, "key": key, "commit": their_commit(nc), **({"name": name} if name is not None else {}),
+               **extra}
+        return pc, pc.ask(msg)
 
-    def send_key(self, port, msg, accept=True):
-        """The right code and a key: the first reply (it's on the TV), then
-        Add key (accept) or Don't add, as the launcher asks for it, and the
-        last reply. (first, last, the state while it waited)."""
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
-            s.sendall((json.dumps(msg) + "\n").encode())
-            f = s.makefile("rb")
-            first = json.loads(f.readline())
-            waiting = None
-            if first.get("pending"):
-                waiting = self.dev(lambda d: d["enroll"] and d["enroll"]["pending"])
-                if accept is not None:
-                    self.assertTrue(self.c.call("devmode_enroll", accept=accept)["ok"])
-                line = f.readline()
-                last = json.loads(line) if line else None
-            else:
-                last = first
-        return first, last, waiting
+    def pair(self, key=ED, nc=NC, name="Chris's Mac"):
+        """Messages 1 to 4: (the connection, the hello's reply, the reveal's)."""
+        pc, hello = self.hello(key, nc, name)
+        self.assertTrue(hello["ok"], hello)
+        return pc, hello, pc.ask({"reveal": nc.hex()})
+
+    def wait_on(self, session):
+        """pair_wait on a connection of its own: the connection, to read
+        its answer from when it comes."""
+        pc = Computer(self.port())
+        pc.s.sendall((json.dumps({"pair_wait": session}) + "\n").encode())
+        return pc
+
+    def pending(self):
+        return self.dev(lambda d: d["pair"]["pending"])["pair"]["pending"]
 
     def logged_text(self):
         self.svc.log_f.flush()
         with open(os.path.join(self.tmp, "system.jsonl")) as f:
             return f.read()
 
+    def gap(self):
+        time.sleep(devmode.TRY_GAP_S + 0.02)
+
+    def eventually_listening(self, want):
+        return self.eventually(lambda: self.svc.devmode.listening == want) or self.svc.devmode.listening == want
+
 
 class OnAndOff(DevBase):
     def test_the_state_before_anything(self):
         self.start()
         d = self.c.call("devmode")["devmode"]
-        self.assertEqual((d["available"], d["on"], d["locked"], d["busy"], d["enroll"], d["keys"]),
-                         (True, False, None, None, None, 0))
+        self.assertEqual((d["available"], d["on"], d["locked"], d["busy"], d["keys"]), (True, False, None, None, 0))
+        self.assertEqual(d["pair"], {"listening": False, "port": 0, "error": None, "pending": None, "last": None})
+        self.assertNotIn("enroll", d)
         self.assertEqual(d["user"], self.svc.devmode.user)
+        self.assertEqual(self.announcer.updates, [(CONSOLE_ID, "off")])
 
     def test_on_then_off(self):
         self.start()
@@ -157,6 +234,19 @@ class OnAndOff(DevBase):
         self.assertFalse(os.path.exists(self.paths.sudoers) or os.path.exists(self.paths.sshd_conf))
         self.assertEqual(self.units, ["couchmix-devmode@on.service", "couchmix-devmode@off.service"])
 
+    def test_on_by_default(self):
+        """A console from the image turned it on at its first boot
+        (devhelper's boot verb): the state says how."""
+        os.makedirs(os.path.dirname(self.paths.state))
+        with open(self.paths.state, "w") as f:
+            json.dump({"on": True, "how": "default", "extras": {"state": "none"}}, f)
+        self.ssh = "active"
+        self.start()
+        d = self.c.call("devmode")["devmode"]
+        self.assertEqual((d["on"], d["how"], d["extras"]), (True, "default", "none"))
+        self.assertTrue(self.eventually_listening(True), "listening from the start")
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+
     def test_the_extras_followed_as_they_install(self):
         self.patch(devmode, "POLL_S", 0.1)
         self.start()
@@ -170,7 +260,7 @@ class OnAndOff(DevBase):
         self.unit_rc["on"] = 1
         self.c.call("devmode", on=True)
         d = self.dev(lambda d: d["busy"] is None and d["error"])
-        self.assertEqual((d["error"], d["on"]), ("failed", False))
+        self.assertEqual((d["error"], d["on"], d["pair"]["listening"]), ("failed", False, False))
         self.assertEqual(self.logged("devmode_job")[0]["ok"], False)
 
     def test_one_at_a_time(self):
@@ -201,10 +291,13 @@ class OnAndOff(DevBase):
         time.sleep(0.3)
         self.assertEqual(self.units, [], "nothing started, either way")
         self.assertEqual(devhelper.count_keys(self.keys), 1)
-        # A key can still be added there.
-        e = self.enroll()
-        _, r, _ = self.send_key(e["port"], {"code": e["code"], "key": ED})
-        self.assertTrue(r["ok"], r)
+        # It listens, and a computer can still pair there.
+        self.assertTrue(self.eventually_listening(True))
+        pc, _, r = self.pair()
+        self.assertTrue(r["pending"], r)
+        self.assertTrue(self.c.call("devmode_pair", accept=True)["ok"])
+        self.assertTrue(pc.ask({"pair_wait": r["session"]})["added"])
+        pc.close()
         self.assertEqual(devhelper.count_keys(self.keys), 2)
 
     def test_marked_after_it_was_on_it_still_wont_go_off(self):
@@ -217,159 +310,414 @@ class OnAndOff(DevBase):
         self.assertTrue(os.path.exists(self.keys))
         self.assertTrue(os.path.exists(self.paths.sudoers))
         self.assertNotIn("couchmix-devmode@off.service", self.units)
+        self.assertTrue(self.svc.devmode.listening)
 
 
-class Enrolling(DevBase):
-    def test_not_while_its_off(self):
+class Listening(DevBase):
+    """The listener (and the record's dev) follows developer mode."""
+
+    def test_on_off_and_on_again(self):
         self.start()
-        self.assertEqual(self.c.call("devmode_enroll", start=True)["error"], "not_on")
+        self.assertFalse(self.svc.devmode.listening)
+        self.assertEqual(self.svc.devmode.refusal(), "not_on", "and it wouldn't take one anyway")
+        d = self.turn_on()
+        port = d["pair"]["port"]
+        self.assertNotEqual(port, 0, "the port it got")
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+        pc, hello = self.hello()
+        self.assertTrue(hello["ok"])
+        pc.close()
+        self.c.call("devmode", on=False)
+        self.assertFalse(self.svc.devmode.listening, "closed as off starts, before the helper runs")
+        d = self.dev(lambda d: not d["on"] and not d["busy"])
+        self.assertEqual(d["pair"]["listening"], False)
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "off")))
+        with self.assertRaises(OSError):
+            Computer(port)  # nobody's listening
+        self.turn_on()
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+        states = [s for _, s in self.announcer.updates]
+        self.assertEqual(states, ["off", "dev", "off", "dev"])
 
-    def test_a_key_with_the_code(self):
+    def test_off_declines_whats_on_the_tv(self):
         self.start()
         self.turn_on()
-        e = self.enroll()
-        self.assertRegex(e["code"], r"^\d{6}$")
-        self.assertEqual((e["tries_left"], e["for_s"], e["ended"], e["key"]), (3, 300, None, None))
-        for _ in range(100):
-            if os.path.exists(self.published) and os.path.getsize(self.published):
-                break
-            time.sleep(0.02)
-        with open(self.published) as f:
-            self.assertEqual(eval(f.read()), ["-s", f"Couchmix on {self.svc.devmode.host}", "_couchmix-dev._tcp",
-                                              str(e["port"]), f"user={self.svc.devmode.user}", "v=1"])
-        self.assertTrue(self.c.call("devmode")["devmode"]["enroll"]["advertised"])
+        pc, _, r = self.pair()
+        waiter = self.wait_on(r["session"])
+        time.sleep(0.2)  # its pair_wait read
+        self.c.call("devmode", on=False)
+        self.assertEqual(waiter.reply(), {"ok": False, "error": "declined"})
+        d = self.dev(lambda d: not d["on"] and not d["busy"])
+        self.assertIsNone(d["pair"]["pending"])
+        self.assertEqual(d["pair"]["last"]["result"], "declined")
+        self.assertFalse(os.path.exists(self.keys))
+        pc.close()
+        waiter.close()
+
+    def test_the_setup_says_setup(self):
+        """The first-time setup's marker: the record says setup, whatever
+        developer mode is, and nobody pairs until it's done."""
+        self.start()
+        self.turn_on()
+        self.assertTrue(self.c.call("setup", run=True)["ok"])
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "setup")))
+        pc, r = self.hello()
+        self.assertEqual(r, {"ok": False, "error": "in_setup"})
+        pc.close()
+        self.c.call("setup", done=True)
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+        self.gap()
+        pc, r = self.hello()
+        self.assertTrue(r["ok"], r)
+        pc.close()
+
+    def test_a_port_in_use(self):
+        self.patch(devmode, "LISTEN_RETRY_S", (0.2, 0.4))
+        if socket.has_dualstack_ipv6():  # as the listener binds
+            taken = socket.create_server(("", 0), family=socket.AF_INET6, dualstack_ipv6=True)
+        else:
+            taken = socket.create_server(("", 0))
+        self.start()
+        self.svc.devmode.pairer.want_port = taken.getsockname()[1]
+        self.c.call("devmode", on=True)
+        d = self.dev(lambda d: d["on"] and not d["busy"] and d["pair"]["error"])
+        self.assertEqual((d["pair"]["listening"], d["pair"]["error"]), (False, "port_busy"))
+        self.assertEqual(self.announcer.updates[-1], (CONSOLE_ID, "off"), "not dev without a listener")
+        taken.close()
+        d = self.dev(lambda d: d["pair"]["listening"], timeout=3)
+        self.assertIsNone(d["pair"]["error"])
+        self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
+
+
+class Pairing(DevBase):
+    def test_the_whole_exchange(self):
+        """couchmix-dev pair, message by message, the code worked out on
+        both ends from the spec's nonces, then Allow on the TV."""
+        self.start()
+        self.turn_on()
+        pc, hello = self.hello(ECDSA)
+        self.assertEqual(hello, {"ok": True, "id": CONSOLE_ID, "host_key": HOST_KEY.rsplit(" ", 1)[0],
+                                 "nonce": NS.hex(), "user": self.svc.devmode.user})
+        r = pc.ask({"reveal": NC.hex()})
+        session = r.pop("session")
+        self.assertRegex(session, r"^[0-9a-f]{32}$")
+        self.assertEqual(r, {"ok": True, "pending": True, "for_s": 300})
+        code = their_code(ECDSA, hello["host_key"], hello["id"], NC, bytes.fromhex(hello["nonce"]))
+        p = self.pending()
         fp = devhelper.parse_key(ECDSA).fingerprint()
-        first, r, waiting = self.send_key(e["port"], {"code": e["code"][:3] + " " + e["code"][3:], "key": ECDSA + "\n"})
-        self.assertEqual(first, {"ok": True, "pending": True, "fingerprint": fp})
-        self.assertEqual(waiting["enroll"]["pending"], {"fingerprint": fp, "comment": "me@mac", "peer": "127.0.0.1"})
-        self.assertEqual(waiting["keys"], 0, "not added before Add key")
-        self.assertEqual(r, {"ok": True, "user": self.svc.devmode.user, "host": self.svc.devmode.host,
-                             "fingerprint": fp, "added": True})
+        self.assertEqual({k: v for k, v in p.items() if k != "for_s"},
+                         {"code": code, "fingerprint": fp, "comment": "me@mac", "name": "Chris's Mac",
+                          "peer": "127.0.0.1"})
+        self.assertTrue(295 <= p["for_s"] <= 300, p)
+        self.assertEqual(self.c.call("devmode")["devmode"]["keys"], 0, "not added before Allow")
+        # pair_wait on the same connection, held until the TV answers.
+        pc.s.sendall((json.dumps({"pair_wait": session}) + "\n").encode())
+        time.sleep(0.2)
+        self.assertTrue(self.c.call("devmode_pair", accept=True)["ok"])
+        done = {"ok": True, "added": True, "user": self.svc.devmode.user, "host": self.svc.devmode.host,
+                "id": CONSOLE_ID, "fingerprint": fp}
+        self.assertEqual(pc.reply(), done)
+        pc.close()
         with open(self.keys) as f:
             self.assertEqual(f.read(), ECDSA + "\n")
-        d = self.dev(lambda d: d["enroll"] and d["enroll"]["ended"] == "enrolled")
-        self.assertEqual((d["enroll"]["code"], d["enroll"]["key"]["fingerprint"], d["keys"]), (None, fp, 1))
-        self.assertFalse(d["enroll"]["advertised"], "the record's withdrawn")
-        with self.assertRaises(OSError):
-            self.send(e["port"], {"code": e["code"], "key": ED})  # nobody's listening
-        self.assertNotIn(e["code"], self.logged_text(), "the code is never logged")
-        self.assertTrue(self.c.call("devmode_enroll", stop=True)["ok"])
-        self.assertIsNone(self.dev(lambda d: d["enroll"] is None)["enroll"])
+        d = self.dev(lambda d: d["pair"]["last"])
+        self.assertEqual(d["pair"]["last"], {"result": "added", "fingerprint": fp, "comment": "me@mac", "added": True})
+        self.assertIsNone(d["pair"]["pending"])
+        self.assertEqual(d["keys"], 1)
+        # Asked again after: the outcome's kept.
+        again = self.wait_on(session)
+        self.assertEqual(again.reply(), done)
+        again.close()
+        self.assertEqual(self.c.call("devmode_pair", accept=True)["error"], "not_pending")
+        text = self.logged_text()
+        self.assertNotIn(code, text, "the code is never logged")
+        self.assertNotIn(NC.hex(), text)
 
-    def test_wrong_codes_then_a_new_one_then_the_end(self):
+    def test_pair_wait_before_and_after_the_answer(self):
+        """The connection that paired can go; another waits, and one after
+        the answer gets it at once."""
         self.start()
         self.turn_on()
-        e = self.enroll()
-        codes = [e["code"]]
-        wrong = lambda: f"{(int(codes[-1]) + 1) % 1_000_000:06d}"  # noqa: E731
-        for n in range(devmode.CODES_MAX):
-            for left in (2, 1, 0):
-                time.sleep(0.06)
-                r = self.send(e["port"], {"code": wrong(), "key": ED})
-                self.assertEqual(r, {"ok": False, "error": "wrong_code", "tries_left": left})
-            if n < devmode.CODES_MAX - 1:
-                d = self.c.call("devmode")["devmode"]
-                self.assertNotIn(d["enroll"]["code"], codes, "a new code on the screen")
-                self.assertEqual(d["enroll"]["tries_left"], 3)
-                codes.append(d["enroll"]["code"])
-        d = self.dev(lambda d: d["enroll"]["ended"] == "too_many")
-        self.assertIsNone(d["enroll"]["code"])
-        self.assertFalse(os.path.exists(self.keys))
-        self.assertEqual(len(self.logged("devmode_enroll_try")), 3 * devmode.CODES_MAX)
+        pc, _, r = self.pair(RSA)
+        pc.close()
+        self.pending()
+        waiter = self.wait_on(r["session"])
+        time.sleep(0.2)
+        self.assertIsNotNone(self.svc.devmode.pairer.pending, "still on the TV, the computer gone")
+        self.assertTrue(self.c.call("devmode_pair", accept=True)["ok"])
+        first = waiter.reply()
+        self.assertTrue(first["added"], first)
+        waiter.close()
+        late = self.wait_on(r["session"])
+        self.assertEqual(late.reply(), first)
+        late.close()
 
-    def test_a_bad_key_with_the_right_code_isnt_a_try(self):
+    def test_a_key_already_there(self):
+        devhelper.add_key(self.keys, devhelper.parse_key(ED))
         self.start()
         self.turn_on()
-        e = self.enroll()
-        wrong = f"{(int(e['code']) + 1) % 1_000_000:06d}"
-        for bad in ('command="sh" ' + ED, "ssh-dss AAAAB3NzaC1kc3MAAACBAP", "hello", ED.replace("A", "!", 1)):
-            time.sleep(0.06)
-            r = self.send(e["port"], {"code": e["code"], "key": bad})
-            self.assertEqual(r["error"], "bad_key", bad)
-            time.sleep(0.06)
-            r_wrong = self.send(e["port"], {"code": wrong, "key": bad})
-            self.assertEqual(r_wrong["error"], "bad_key", "bad key checked before code: no code oracle")
-        time.sleep(0.06)
-        self.assertEqual(self.send(e["port"], {"code": e["code"]})["error"], "bad_request")
-        time.sleep(0.06)
-        self.assertEqual(self.send(e["port"], None, raw=b"\x00\xff garbage\n")["error"], "bad_request")
-        d = self.c.call("devmode")["devmode"]
-        self.assertEqual((d["enroll"]["code"], d["enroll"]["tries_left"]), (e["code"], 3))
-        self.assertFalse(os.path.exists(self.keys))
-        time.sleep(0.06)
-        self.assertTrue(self.send_key(e["port"], {"code": e["code"], "key": RSA})[1]["ok"])
+        pc, _, r = self.pair(ED)
+        self.c.call("devmode_pair", accept=True)
+        self.assertEqual(pc.ask({"pair_wait": r["session"]})["added"], False)
+        pc.close()
+        self.assertEqual(devhelper.count_keys(self.keys), 1)
 
-    def test_one_try_a_moment(self):
+    def test_a_computer_the_tv_doesnt_allow(self):
+        self.start()
+        self.turn_on()
+        pc, _, r = self.pair(RSA)
+        waiter = self.wait_on(r["session"])
+        self.assertEqual(self.pending()["fingerprint"], devhelper.parse_key(RSA).fingerprint())
+        self.assertTrue(self.c.call("devmode_pair", accept=False)["ok"])
+        self.assertEqual(waiter.reply(), {"ok": False, "error": "declined"})
+        self.assertEqual(pc.ask({"pair_wait": r["session"]}), {"ok": False, "error": "declined"})
+        self.assertFalse(os.path.exists(self.keys))
+        d = self.dev(lambda d: d["pair"]["last"])
+        self.assertEqual(d["pair"]["last"]["result"], "declined")
+        self.assertTrue(d["pair"]["listening"], "still listening for the next")
+        pc.close()
+        waiter.close()
+
+    def test_the_prompt_runs_out(self):
+        self.patch(devmode, "PROMPT_S", 0.4)
+        self.start()
+        self.turn_on()
+        pc, _, r = self.pair()
+        self.assertEqual(r["for_s"], 0)  # int(0.4)
+        self.assertEqual(pc.ask({"pair_wait": r["session"]}), {"ok": False, "error": "expired"})
+        d = self.dev(lambda d: d["pair"]["last"])
+        self.assertEqual((d["pair"]["last"]["result"], d["pair"]["pending"]), ("expired", None))
+        self.assertEqual(self.c.call("devmode_pair", accept=True)["error"], "not_pending")
+        self.assertFalse(os.path.exists(self.keys))
+        pc.close()
+
+    def test_an_outcome_is_kept_only_so_long(self):
+        self.patch(devmode, "KEPT_S", 0.3)
+        self.start()
+        self.turn_on()
+        pc, _, r = self.pair()
+        self.c.call("devmode_pair", accept=False)
+        self.assertEqual(pc.ask({"pair_wait": r["session"]})["error"], "declined")
+        pc.close()
+        time.sleep(0.5)
+        w = self.wait_on(r["session"])
+        self.assertEqual(w.reply(), {"ok": False, "error": "unknown_session"})
+        w.close()
+
+    def test_a_reveal_that_isnt_what_was_committed(self):
+        """What a relay would have to do to steer the code: it can't."""
+        self.start()
+        self.turn_on()
+        pc, hello = self.hello(nc=NC)
+        self.assertTrue(hello["ok"])
+        self.assertEqual(pc.ask({"reveal": (b"\x03" * 32).hex()}), {"ok": False, "error": "bad_reveal"})
+        self.assertIsNone(pc.reply(), "closed")
+        pc.close()
+        self.assertIsNone(self.c.call("devmode")["devmode"]["pair"]["pending"])
+
+    def test_one_prompt_at_a_time(self):
+        self.start()
+        self.turn_on()
+        # Two computers past the hello; the first to reveal gets the TV.
+        a, ha = self.hello(ED)
+        self.gap()
+        b, hb = self.hello(RSA, nc=b"\x05" * 32)
+        self.assertTrue(ha["ok"] and hb["ok"])
+        ra = a.ask({"reveal": NC.hex()})
+        self.assertTrue(ra["pending"])
+        self.assertEqual(b.ask({"reveal": (b"\x05" * 32).hex()}), {"ok": False, "error": "busy"})
+        self.gap()
+        c, hc = self.hello(ECDSA)
+        self.assertEqual(hc, {"ok": False, "error": "busy"})
+        self.assertEqual(self.pending()["fingerprint"], devhelper.parse_key(ED).fingerprint())
+        self.c.call("devmode_pair", accept=True)
+        self.assertTrue(a.ask({"pair_wait": ra["session"]})["added"])
+        for x in (a, b, c):
+            x.close()
+        with open(self.keys) as f:
+            self.assertEqual(f.read(), ED + "\n")
+        self.gap()
+        pc, h = self.hello(RSA)
+        self.assertTrue(h["ok"], "and the next one after it")
+        pc.close()
+
+    def test_one_new_request_a_moment_from_anyone(self):
         self.patch(devmode, "TRY_GAP_S", 0.5)
         self.start()
         self.turn_on()
-        e = self.enroll()
-        self.assertEqual(self.send(e["port"], {"code": "000000x", "key": ED})["error"], "wrong_code")
-        self.assertEqual(self.send(e["port"], {"code": e["code"], "key": ED}), {"ok": False, "error": "slow_down"})
-        self.assertEqual(self.c.call("devmode")["devmode"]["enroll"]["tries_left"], 2, "not counted")
+        a, ha = self.hello()
+        self.assertTrue(ha["ok"])
+        b, hb = self.hello()
+        self.assertEqual((hb["ok"], hb["error"]), (False, "slow_down"))
+        self.assertEqual(hb["retry_s"], 1)
+        if socket.has_dualstack_ipv6():
+            c = Computer(self.port(), host="::1")
+            r = c.ask({"pair": 1, "key": ED, "commit": their_commit(NC)})
+            self.assertEqual(r["error"], "slow_down", "shared: more addresses don't buy more")
+            c.close()
+        # pair_wait isn't a new request: it's never held back.
+        ra = a.ask({"reveal": NC.hex()})
+        w = self.wait_on(ra["session"])
+        self.c.call("devmode_pair", accept=False)
+        self.assertEqual(w.reply()["error"], "declined")
+        for x in (a, b, w):
+            x.close()
         time.sleep(0.55)
-        self.assertTrue(self.send_key(e["port"], {"code": e["code"], "key": ED})[1]["ok"])
+        pc, h = self.hello()
+        self.assertTrue(h["ok"])
+        pc.close()
 
-    def test_tries_are_everyones(self):
-        """One gap and one count for every address: more addresses don't
-        buy more guesses (a host on the network can use them up instead,
-        and Add a key on the TV starts again)."""
-        if not socket.has_dualstack_ipv6():
-            self.skipTest("no IPv6 loopback to try from")
-        self.patch(devmode, "TRY_GAP_S", 0.5)
+    def test_too_many_misses_and_the_tv_gets_a_rest(self):
+        self.patch(devmode, "COOLDOWN_S", 1.0)
         self.start()
         self.turn_on()
-        e = self.enroll()
-        self.assertEqual(self.send(e["port"], {"code": "000000x", "key": ED})["error"], "wrong_code")
-        self.assertEqual(self.send(e["port"], {"code": e["code"], "key": ED}, host="::1")["error"], "slow_down")
+        for n in range(devmode.MISSES_MAX):
+            self.gap()
+            pc, _, r = self.pair(nc=bytes([n + 10]) * 32)
+            self.assertTrue(r["pending"], r)
+            self.assertTrue(self.c.call("devmode_pair", accept=False)["ok"])
+            self.assertEqual(pc.ask({"pair_wait": r["session"]})["error"], "declined")
+            pc.close()
+        self.gap()
+        pc, r = self.hello()
+        self.assertEqual((r["error"], r["retry_s"]), ("slow_down", 1))
+        pc.close()
+        self.assertEqual(len(self.logged("devmode_pair_cooldown")), 1)
+        time.sleep(1.05)
+        pc, r = self.hello()
+        self.assertTrue(r["ok"], r)
+        pc.close()
 
-    def test_the_code_runs_out(self):
-        self.patch(devmode, "CODE_S", 0.4)
+    def test_misses_spread_out_dont_add_up(self):
+        self.patch(devmode, "MISSES_S", 0.5)
+        self.patch(devmode, "PROMPT_S", 0.1)
         self.start()
         self.turn_on()
-        e = self.enroll()
-        d = self.dev(lambda d: d["enroll"]["ended"] == "expired", timeout=3)
-        self.assertIsNone(d["enroll"]["code"])
-        with self.assertRaises(OSError):
-            self.send(e["port"], {"code": e["code"], "key": ED})
-        e2 = self.enroll()
-        self.assertIsNone(e2["ended"])
+        for n in range(devmode.MISSES_MAX + 1):
+            if n == devmode.MISSES_MAX - 1:
+                time.sleep(0.5)  # the first ones are past MISSES_S
+            self.gap()
+            pc, _, r = self.pair(nc=bytes([n + 10]) * 32)
+            self.assertTrue(r.get("pending"), (n, r))
+            self.assertEqual(pc.ask({"pair_wait": r["session"]})["error"], "expired")
+            pc.close()
+        self.assertEqual(self.logged("devmode_pair_cooldown"), [])
 
-    def test_code_timer_does_not_cut_short_tv_confirmation(self):
-        """Once a valid code puts a key on the TV (pending), the initial
-        CODE_S timer expiring must not abort confirmation before CONFIRM_S."""
-        self.patch(devmode, "CODE_S", 0.35)
-        self.patch(devmode, "CONFIRM_S", 5.0)
+    def test_bad_requests(self):
         self.start()
         self.turn_on()
-        e = self.enroll()
-        with socket.create_connection(("127.0.0.1", e["port"]), timeout=3) as s:
-            s.sendall((json.dumps({"code": e["code"], "key": ED}) + "\n").encode())
-            f = s.makefile("rb")
-            first = json.loads(f.readline())
-            self.assertTrue(first["pending"])
-            self.dev(lambda d: d["enroll"]["pending"] is not None)
-            time.sleep(0.55)  # past CODE_S while still waiting on the TV
-            d_mid = self.c.call("devmode")["devmode"]
-            self.assertIsNotNone(d_mid["enroll"]["pending"], "still pending on the TV past CODE_S")
-            self.assertIsNone(d_mid["enroll"]["ended"])
-            self.assertTrue(self.c.call("devmode_enroll", accept=True)["ok"])
-            last = json.loads(f.readline())
-        self.assertTrue(last["ok"], last)
-        self.assertTrue(os.path.exists(self.keys))
+        good = {"pair": 1, "key": ED, "commit": their_commit(NC)}
+        for bad in ({**good, "pair": 2}, {**good, "pair": True}, {**good, "key": 5},
+                    {k: good[k] for k in ("pair", "key")}, {**good, "commit": their_commit(NC).upper()},
+                    {**good, "commit": "ab" * 31},
+                    {**good, "name": 7}, {"hello": 1}, [1, 2], {"reveal": NC.hex()}):
+            self.gap()
+            pc = Computer(self.port())
+            self.assertEqual(pc.ask(bad), {"ok": False, "error": "bad_request"}, bad)
+            pc.close()
+        for raw in (b"\x00\xff garbage\n", b"not json\n", b"[\n"):
+            pc = Computer(self.port())
+            self.assertEqual(pc.ask(None, raw=raw)["error"], "bad_request", raw)
+            pc.close()
+        # A reveal that isn't 64 hex, and a second hello where the reveal goes.
+        for bad in ({"reveal": "xyz"}, {"reveal": "AB" * 32}, {"reveal": 1}, good):
+            self.gap()
+            pc, h = self.hello()
+            self.assertTrue(h["ok"])
+            self.assertEqual(pc.ask(bad), {"ok": False, "error": "bad_request"}, bad)
+            pc.close()
+        # pair_wait wants a session.
+        pc = Computer(self.port())
+        self.assertEqual(pc.ask({"pair_wait": 5}), {"ok": False, "error": "bad_request"})
+        pc.close()
+        pc = Computer(self.port())
+        self.assertEqual(pc.ask({"pair_wait": "0" * 32}), {"ok": False, "error": "unknown_session"})
+        pc.close()
+        self.assertIsNone(self.c.call("devmode")["devmode"]["pair"]["pending"])
+
+    def test_bad_keys(self):
+        self.start()
+        self.turn_on()
+        for bad in ('command="sh" ' + ED, "ssh-dss AAAAB3NzaC1kc3MAAACBAP", "hello", ED.replace("A", "!", 1), ""):
+            self.gap()
+            pc, r = self.hello(bad)
+            self.assertEqual(r["error"], "bad_key", bad)
+            self.assertTrue(r["detail"])
+            pc.close()
+        self.assertFalse(os.path.exists(self.keys))
+
+    def test_a_name_made_printable(self):
+        self.start()
+        self.turn_on()
+        pc, _, _ = self.pair(name="  my\x1b[2Jmac\n" + "x" * 80)
+        self.assertEqual(self.pending()["name"], ("my[2Jmac" + "x" * 80)[:40])
+        pc.close()
+        self.c.call("devmode_pair", accept=False)
+        self.gap()
+        pc, _, _ = self.pair(nc=b"\x07" * 32, name=None)
+        self.assertEqual(self.pending()["name"], "")
+        pc.close()
+
+    def test_no_host_key(self):
+        self.start()
+        self.turn_on()
+        os.remove(self.host_key)
+        pc, r = self.hello()
+        self.assertEqual(r, {"ok": False, "error": "no_host_key"})
+        pc.close()
+        with open(self.host_key, "w") as f:
+            f.write(RSA + "\n")  # not the ed25519 key the computer pins
+        self.gap()
+        pc, r = self.hello()
+        self.assertEqual(r["error"], "no_host_key")
+        pc.close()
+
+    def test_no_machine_id(self):
+        os.remove(os.path.join(self.tmp, "machine-id"))
+        self.start()
+        self.turn_on()
+        pc, r = self.hello()
+        self.assertEqual(r, {"ok": False, "error": "no_id"})
+        pc.close()
+
+    def test_a_key_that_cant_be_written(self):
+        self.start()
+        self.turn_on()
+        os.makedirs(self.keys)  # a directory where the file goes
+        pc, _, r = self.pair()
+        self.assertTrue(self.c.call("devmode_pair", accept=True)["ok"])
+        got = pc.ask({"pair_wait": r["session"]})
+        self.assertEqual((got["ok"], got["error"]), (False, "write_failed"))
+        pc.close()
+        self.assertEqual(self.dev(lambda d: d["pair"]["last"])["pair"]["last"]["result"], "write_failed")
+
+    def test_not_from_elsewhere(self):
+        self.start()
+        self.turn_on()
+        self.patch(devmode, "nearby", lambda addr, networks=(): False)
+        pc = Computer(self.port())
+        self.assertEqual(pc.reply(), {"ok": False, "error": "not_nearby"})
+        pc.close()
+        self.assertEqual(self.logged("devmode_pair_try")[-1]["result"], "not_nearby")
 
     def test_slow_long_and_crowding_clients(self):
         self.patch(devmode, "CONN_S", 0.3)
         self.start()
         self.turn_on()
-        e = self.enroll()
+        port = self.port()
         # Silent: dropped after CONN_S.
-        s = socket.create_connection(("127.0.0.1", e["port"]))
+        s = socket.create_connection(("127.0.0.1", port))
         s.settimeout(2)
         self.assertEqual(s.recv(100), b"")
         s.close()
+        # Silent after its hello: CONN_S for each line.
+        pc, h = self.hello()
+        self.assertTrue(h["ok"])
+        pc.s.settimeout(2)
+        self.assertEqual(pc.f.readline(), b"")
+        pc.close()
         # Too long without a line.
-        with socket.create_connection(("127.0.0.1", e["port"]), timeout=2) as s:
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
             try:
                 s.sendall(b"x" * (devmode.LINE_MAX + 10))
             except OSError:
@@ -377,93 +725,31 @@ class Enrolling(DevBase):
             got = s.makefile("rb").readline()
         self.assertEqual(json.loads(got)["error"], "bad_request")
         # Four at once, and a fifth is told it's busy.
-        idle = [socket.create_connection(("127.0.0.1", e["port"])) for _ in range(devmode.CONNS_MAX)]
+        idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(devmode.CONNS_MAX)]
         time.sleep(0.05)
-        self.assertEqual(self.send(e["port"], None, raw=b""), {"ok": False, "error": "busy"})
+        pc = Computer(port)
+        self.assertEqual(pc.reply(), {"ok": False, "error": "busy"})
+        pc.close()
         for s in idle:
             s.close()
-        d = self.c.call("devmode")["devmode"]
-        self.assertEqual((d["enroll"]["code"], d["enroll"]["tries_left"]), (e["code"], 3))
 
-    def test_a_key_the_tv_doesnt_add(self):
-        """Someone on the network answered couchmix-dev's mDNS question,
-        took the code, and sent it with a key of their own: the TV shows
-        that key's fingerprint, not the developer's, and Don't add ends it
-        with nothing written."""
+    def test_a_waiter_isnt_timed_out(self):
+        """pair_wait is held as long as the prompt is up, not CONN_S."""
+        self.patch(devmode, "CONN_S", 0.2)
         self.start()
         self.turn_on()
-        e = self.enroll()
-        theirs = devhelper.parse_key(RSA).fingerprint()
-        first, last, waiting = self.send_key(e["port"], {"code": e["code"], "key": RSA}, accept=False)
-        self.assertEqual(waiting["enroll"]["pending"]["fingerprint"], theirs)
-        self.assertNotEqual(theirs, devhelper.parse_key(ED).fingerprint())
-        self.assertEqual(last, {"ok": False, "error": "declined"})
-        self.assertFalse(os.path.exists(self.keys))
-        d = self.dev(lambda d: d["enroll"] and d["enroll"]["ended"] == "declined")
-        self.assertIsNone(d["enroll"]["code"], "the code's spent: whoever sent it knew it")
-        with self.assertRaises(OSError):
-            self.send(e["port"], {"code": e["code"], "key": ED})
-        self.assertEqual(self.c.call("devmode_enroll", accept=True)["error"], "not_pending")
+        pc, _, r = self.pair()
+        pc.s.sendall((json.dumps({"pair_wait": r["session"]}) + "\n").encode())
+        time.sleep(0.5)
+        self.c.call("devmode_pair", accept=True)
+        self.assertTrue(pc.reply()["added"])
+        pc.close()
 
-    def test_one_key_on_the_tv_at_a_time(self):
+    def test_the_answer_command(self):
         self.start()
-        self.turn_on()
-        e = self.enroll()
-        with socket.create_connection(("127.0.0.1", e["port"]), timeout=5) as s:
-            s.sendall((json.dumps({"code": e["code"], "key": ED}) + "\n").encode())
-            f = s.makefile("rb")
-            self.assertTrue(json.loads(f.readline())["pending"])
-            time.sleep(0.06)
-            self.assertEqual(self.send(e["port"], {"code": e["code"], "key": RSA}), {"ok": False, "error": "busy"})
-            self.assertTrue(self.c.call("devmode_enroll", accept=True)["ok"])
-            self.assertTrue(json.loads(f.readline())["ok"])
-        with open(self.keys) as f:
-            self.assertEqual(f.read(), ED + "\n")
-
-    def test_the_tv_waits_only_so_long(self):
-        self.patch(devmode, "CONFIRM_S", 0.3)
-        self.start()
-        self.turn_on()
-        e = self.enroll()
-        first, last, _ = self.send_key(e["port"], {"code": e["code"], "key": ED}, accept=None)
-        self.assertEqual(last, {"ok": False, "error": "declined"})
-        self.assertEqual(self.dev(lambda d: d["enroll"] and d["enroll"]["ended"])["enroll"]["ended"], "declined")
-        self.assertFalse(os.path.exists(self.keys))
-
-    def test_leaving_the_screen_adds_nothing(self):
-        self.start()
-        self.turn_on()
-        e = self.enroll()
-        with socket.create_connection(("127.0.0.1", e["port"]), timeout=5) as s:
-            s.sendall((json.dumps({"code": e["code"], "key": ED}) + "\n").encode())
-            f = s.makefile("rb")
-            self.assertTrue(json.loads(f.readline())["pending"])
-            self.assertTrue(self.c.call("devmode_enroll", stop=True)["ok"])
-            self.assertEqual(json.loads(f.readline()), {"ok": False, "error": "declined"})
-        self.assertFalse(os.path.exists(self.keys))
-
-    def test_off_ends_it(self):
-        self.start()
-        self.turn_on()
-        e = self.enroll()
-        self.c.call("devmode", on=False)
-        d = self.dev(lambda d: not d["on"] and not d["busy"])
-        self.assertIsNone(d["enroll"])
-        with self.assertRaises(OSError):
-            self.send(e["port"], {"code": e["code"], "key": ED})
-
-    def test_a_port_in_use(self):
-        if socket.has_dualstack_ipv6():  # as the listener binds
-            taken = socket.create_server(("", 0), family=socket.AF_INET6, dualstack_ipv6=True)
-        else:
-            taken = socket.create_server(("", 0))
-        self.addCleanup(taken.close)
-        self.start()
-        self.svc.devmode.enroller.want_port = taken.getsockname()[1]
-        self.turn_on()
-        r = self.c.call("devmode_enroll", start=True)
-        self.assertEqual(r, {"ok": False, "error": "port_busy", "reply_to": "devmode_enroll"})
-        self.assertEqual(self.c.call("devmode")["devmode"]["enroll"]["ended"], "error")
+        self.assertEqual(self.c.call("devmode_pair", accept=True)["error"], "not_pending")
+        self.assertEqual(self.c.call("devmode_pair")["error"], "accept is true or false")
+        self.assertEqual(self.c.call("devmode_pair", accept=1)["error"], "accept is true or false")
 
 
 class Nearby(unittest.TestCase):

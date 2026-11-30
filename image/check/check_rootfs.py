@@ -333,11 +333,38 @@ def check_units(img, family):
           "no 00-couchmix.preset" if not preset else "")
     for u in ("NetworkManager.service", "bluetooth.service", "avahi-daemon.service"):
         check(f"{u} enabled", bool(img.wanted(u)))
-    dm = img.wanted("couchmix-devmode-boot.service")
-    check("couchmix-devmode-boot enabled (a key on the boot partition)",
-          dm == ["multi-user.target.wants/couchmix-devmode-boot.service"], ", ".join(dm))
+    check_devmode_boot(img)
     for u in ("couchmix-devmode@.service", "couchmix-wifi-country@.service"):
         check(f"{u} not enabled (started through polkit only)", not img.wanted(u.replace("@", "@*")))
+
+
+def check_devmode_boot(img):
+    """The image ships developer mode off and clean (check_session):
+    couchmix-devmode-boot turns it on at the console's first boot, when
+    there's no state yet, after the SSH host keys are made."""
+    dm = img.wanted("couchmix-devmode-boot.service")
+    check("couchmix-devmode-boot enabled (developer mode on at the first boot, or a key on the boot partition)",
+          dm == ["multi-user.target.wants/couchmix-devmode-boot.service"], ", ".join(dm))
+    unit = img.read("/etc/systemd/system/couchmix-devmode-boot.service", "")
+    conds = sorted(ln for ln in unit.splitlines() if ln.startswith("ConditionPathExists="))
+    want = sorted(["ConditionPathExists=|/boot/firmware/couchmix-dev.pub",
+                   "ConditionPathExists=|/boot/couchmix-dev.pub",
+                   "ConditionPathExists=|!/var/lib/couchmix-devmode/state.json"])
+    check("couchmix-devmode-boot runs with no developer mode state (on by default) or a key",
+          conds == want, " | ".join(conds))
+    after = next((ln.split("=", 1)[1].split() for ln in unit.splitlines() if ln.startswith("After=")), [])
+    check("couchmix-devmode-boot after the SSH host keys are made",
+          {"regenerate_ssh_host_keys.service", "couchmix-firstboot.service"} <= set(after), " ".join(after))
+
+
+def check_devmode_off(img):
+    """Shipped off and clean: the console turns developer mode on at its
+    first boot (couchmix-devmode-boot, for want of a state), never the
+    image. A state here would keep it off on every console made from it."""
+    check("developer mode off: no setup.sh mark", not img.exists("/etc/couchmix/devmode-setup-sh"))
+    check("developer mode off: no state (on at the first boot)", not img.exists("/var/lib/couchmix-devmode/state.json"))
+    check("developer mode off: no sudo rule, no sshd drop-in", not img.exists("/etc/sudoers.d/couchmix-dev")
+          and not img.exists("/etc/ssh/sshd_config.d/00-couchmix-dev.conf"))
 
 
 def check_session(img, repo, family):
@@ -498,10 +525,7 @@ def check_system(img, repo, board, family):
           actions == ["org.freedesktop.timedate1.set-timezone"] and "polkit.Result.YES" in rule, ", ".join(actions))
     conf = img.read("/etc/couchmix/devmode.conf", "")
     check("developer mode's user", f"\nuser={USER}\n" in "\n" + conf, conf.strip().replace("\n", " | "))
-    check("developer mode off: no setup.sh mark", not img.exists("/etc/couchmix/devmode-setup-sh"))
-    check("developer mode off: no state", not img.exists("/var/lib/couchmix-devmode/state.json"))
-    check("developer mode off: no sudo rule, no sshd drop-in", not img.exists("/etc/sudoers.d/couchmix-dev")
-          and not img.exists("/etc/ssh/sshd_config.d/00-couchmix-dev.conf"))
+    check_devmode_off(img)
     rfkill = {os.path.basename(f): open(f).read().strip() for f in glob.glob(img.p("/var/lib/systemd/rfkill/*"))}
     wlan = {k: v for k, v in rfkill.items() if k.endswith(":wlan")}
     check("Wi-Fi not unblocked by a saved state (the country's helper does it)", all(v != "0" for v in wlan.values()),

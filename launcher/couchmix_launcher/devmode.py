@@ -2,39 +2,52 @@
 Without Qt, so a press's effect is testable
 (tests/test_console_devmode.py).
 
-Every console runs the same image: no SSH, and the console's user can't
-sudo. Developer mode turns them on, for someone working on Couchmix Launcher, and
-couchmix-system does it (its devmode.py, and a root helper it starts
-through polkit); the launcher only draws and asks.
+Developer mode is on by default (a console turns it on at its first
+boot): SSH for computers on this network that the person at the TV
+allows, full control of the console, for making games. couchmix-system
+does it (its devmode.py, and a root helper it starts through polkit);
+the launcher only draws and asks.
 
-The way in is About's first row in Settings, Developer mode (saying On
-or Off), or Home's Get started with nothing in the library yet. The
-Developer mode screen (devmode) says whether it's on, and:
+A computer pairs with couchmix-dev pair. There's no code to start: the
+computer asks over the network, and the TV puts up a prompt over
+whatever screen is up (couchmix-system's devmode.pair.pending): "Allow
+this computer?", the computer's name and where it asked from, and a
+6-digit code, big. The person tells the computer the code; couchmix-dev
+checks it against its own (a relay in between can't make the two
+match), and then says to choose Allow. Only Allow, chosen here, adds the
+computer's key: the focus starts on Don't allow, an A in the moment it
+appears isn't taken (CONFIRM_SETTLE_S: a press meant for the screen under
+it mustn't allow it), and B is Don't allow. It goes when couchmix-system
+says it's no longer pending (answered here, or it ran out).
 
-- off: Turn on (focus on Cancel: the press that got here mustn't carry
-  on into it). Once it's on it shows a code at once.
-- the code: 6 digits, big, and the command that sends a key with it
-  (couchmix-dev enroll, on a computer on this network). It works for
-  5 minutes; three wrong tries bring a new one, and too many stop it.
-  Done ends it, and so does leaving the screen: the code is only good
-  while it's on the TV.
-- a key with the right code: its fingerprint, to compare with the one
-  couchmix-dev printed, and Add key or Don't add (focus on Don't add, and
-  no A taken for a moment as it appears: a press meant for Done mustn't
-  add it). Only Add key adds it ("Added me@mac's key"); the network can't
-  be trusted with the code, so this is what keeps another key out.
-- on: SSH, keys, the bench's tools; Add a key (a new code) and Turn off,
-  which asks first, on Cancel.
-- on a console set up by console/pi/setup.sh (the dev Pi, or one whose user
-  can sudo anyway): "On, set up by setup.sh", and no Turn off.
+The way to the Developer mode screen is About's first row in Settings
+(saying On or Off), or Home's Get started with nothing in the library
+yet. The screen (devmode) says whether it's on, and:
 
-Once it's on, Settings says so (About's section: "Developer mode on").
+- off: what it does, Turn on and Cancel (focus on Cancel: the press that
+  got here mustn't carry on into it).
+- on: "Ready", the command to run on a computer (couchmix-dev pair), and
+  rows for SSH, the keys, how the last pairing went and the bench's tools
+  (once Turn on here has fetched them); Done, and Turn off, which asks
+  first, on Cancel.
+- on a console set up by console/pi/setup.sh (the dev Pi, or one whose
+  user can sudo anyway): "On, set up by setup.sh", and no Turn off.
+
+About also says how a computer finds the console (couchmix-system's
+identity): its name on the network, its address, and its console ID.
 """
 
-CONFIRM_SETTLE_S = 0.6  # A on a key that's just come up isn't taken before this
+import ipaddress
+import re
+
+CONFIRM_SETTLE_S = 0.6  # A on a pairing prompt that's just come up isn't taken before this
 TITLE = "Developer mode"
-OFF_LINE = ("Developer mode turns on SSH for a computer on this network, and gives it full control of the "
-            "console. It's for working on Couchmix Launcher.")
+OFF_LINE = ("Developer mode turns on SSH for computers on this network that you allow, and gives them full "
+            "control of the console. It's for making games.")
+READY_LINE = "Ready. On a computer on this network, run:"
+READY_COMMAND = "couchmix-dev pair"
+PAIR_TITLE = "Allow this computer?"
+PAIR_LINE = "Tell your computer this code. Choose Allow once it says the codes match."
 NOT_INSTALLED = "This console doesn't have developer mode."
 ERRORS = {"failed": "That didn't work. Try again in a moment.",
           "timeout": "That took too long. Try again in a moment.",
@@ -42,10 +55,43 @@ ERRORS = {"failed": "That didn't work. Try again in a moment.",
           "not_allowed": "The console's system doesn't allow it here.",
           "locked": "Developer mode stays on here: this console was set up by setup.sh.",
           "busy": "Still working on the last change. Try again in a moment.",
-          "port_busy": "Something else is using the port it listens on.",
+          "port_busy": "Something else is using the port it listens on, so computers can't pair.",
           "not_on": "Developer mode isn't on."}
 EXTRAS = {"installing": "Installing...", "installed": "Installed", "failed": "Couldn't install",
           "none": "Not installed"}
+LAST = ("added", "declined", "expired", "write_failed")
+ADDRESSES_MAX = 8  # identity's addresses kept: About shows the first
+
+
+def count(v):
+    """v if it's a non-negative int (not a bool), else None."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def clean_pair(p, s):
+    """devmode.pair: the listener, the prompt that's up and how the last
+    one went. A prompt without a 6-digit code and a fingerprint isn't
+    one: nothing is drawn for it."""
+    if not isinstance(p, dict):
+        return None
+    pending = p.get("pending") if isinstance(p.get("pending"), dict) else None
+    if pending:
+        code = pending.get("code")
+        fp = s(pending.get("fingerprint"), 80)
+        if isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code) and fp:
+            pending = {"code": code, "fingerprint": fp, "comment": s(pending.get("comment"), 100) or "",
+                       "name": s(pending.get("name"), 40) or "", "peer": s(pending.get("peer"), 64) or "",
+                       "for_s": count(pending.get("for_s")) or 0}
+        else:
+            pending = None
+    last = p.get("last") if isinstance(p.get("last"), dict) else None
+    if last:
+        last = {"result": last["result"], "fingerprint": s(last.get("fingerprint"), 80) or "",
+                "comment": s(last.get("comment"), 100) or "", "added": last.get("added") is not False} \
+            if last.get("result") in LAST else None
+    port = count(p.get("port"))
+    return {"listening": p.get("listening") is True, "port": port if port and port < 65536 else None,
+            "error": s(p.get("error"), 30), "pending": pending, "last": last}
 
 
 def clean_devmode(d, safe):
@@ -54,33 +100,38 @@ def clean_devmode(d, safe):
         return {}
 
     def s(v, limit=80):
-        return safe(v, limit) if isinstance(v, str) and v else None
+        v = safe(v, limit).strip() if isinstance(v, str) else ""
+        return v or None
 
-    e = d.get("enroll") if isinstance(d.get("enroll"), dict) else None
-    if e:
-        code = e.get("code") if isinstance(e.get("code"), str) and e["code"].isdigit() and len(e["code"]) == 6 \
-            else None
-        key = e.get("key") if isinstance(e.get("key"), dict) else None
-        pending = e.get("pending") if isinstance(e.get("pending"), dict) else None
-        if pending and not s(pending.get("fingerprint"), 80):
-            pending = None
-        e = {"code": code, "for_s": e["for_s"] if isinstance(e.get("for_s"), int) else 300,
-             "tries_left": e["tries_left"] if isinstance(e.get("tries_left"), int) else 3,
-             "ended": e.get("ended") if e.get("ended") in ("enrolled", "expired", "too_many", "declined", "error")
-             else None,
-             "error": s(e.get("error"), 40),
-             "key": {"fingerprint": s(key.get("fingerprint"), 80) or "", "comment": s(key.get("comment"), 100) or "",
-                     "added": key.get("added") is not False} if key else None,
-             "pending": {"fingerprint": s(pending.get("fingerprint"), 80), "comment": s(pending.get("comment"), 100)
-                         or "", "peer": s(pending.get("peer"), 64) or ""} if pending else None}
-    keys = d.get("keys")
     return {"available": d.get("available") is True, "on": d.get("on") is True,
             "locked": s(d.get("locked"), 20), "busy": d.get("busy") if d.get("busy") in ("on", "off") else None,
-            "ssh": s(d.get("ssh"), 20),
-            "keys": keys if isinstance(keys, int) and not isinstance(keys, bool) and keys >= 0 else 0,
+            "how": s(d.get("how"), 10), "ssh": s(d.get("ssh"), 20),
+            "keys": count(d.get("keys")) or 0,
             "user": s(d.get("user"), 32) or "couchmix", "host": s(d.get("host"), 64) or "couchmix",
             "extras": d.get("extras") if d.get("extras") in EXTRAS else "none",
-            "error": s(d.get("error"), 30), "enroll": e}
+            "error": s(d.get("error"), 30), "pair": clean_pair(d.get("pair"), s)}
+
+
+def clean_identity(d, safe):
+    """couchmix-system's identity: the console ID (12 hex digits), its
+    name on the network (avahi's, say couchmix.local) and its addresses,
+    IPv4 first. Anything else is dropped rather than drawn."""
+    if not isinstance(d, dict):
+        return {}
+    cid = d.get("id")
+    name = safe(d.get("name"), 64).strip() if isinstance(d.get("name"), str) else ""
+    addrs = []
+    for a in d.get("addresses") if isinstance(d.get("addresses"), list) else []:
+        try:
+            ip = ipaddress.ip_address(a) if isinstance(a, str) and len(a) <= 45 else None
+        except ValueError:
+            ip = None
+        if ip is not None and str(ip) not in addrs:
+            addrs.append(str(ip))
+        if len(addrs) == ADDRESSES_MAX:
+            break
+    return {"id": cid if isinstance(cid, str) and re.fullmatch(r"[0-9a-f]{12}", cid) else None,
+            "name": name or None, "addresses": addrs}
 
 
 def spaced(code):
@@ -89,82 +140,111 @@ def spaced(code):
 
 
 class DevModeScreen:
-    """Mixed into Console: the Developer mode screen, and Turn off's
-    question."""
+    """Mixed into Console: the Developer mode screen, Turn off's question,
+    the pairing prompt over every screen, and About's identity rows."""
 
     def init_devmode(self):
         self.dev = {}  # couchmix-system's devmode, cleaned
-        self.dev_stopped = None  # a code off the screen that couchmix-system was asked to end
+        self.identity = {}  # ... and its identity
         # The screen, while it's up: {"key": the focused button, "state":
-        # the state it was focused in, "want_code": Turn on was pressed, so
-        # a code once it's on, "error": what our last ask was refused for}.
+        # the state it was focused in, "error": what our last ask was
+        # refused for}.
         self.devscreen = None
+        # The pairing prompt answered here, hidden until couchmix-system
+        # agrees (its devpair_key), and when the prompt on screen came up.
+        self.devpair_answered = None
+        self.devpair_since = None
 
     # ── couchmix-system's news ──
     def on_dev_state(self, d):
         was = self.dev
+        before = self.devpair_key()
         self.dev = clean_devmode(d, self.safe_text)
-        ds = self.devscreen
-        if ds is None or self.screen != "devmode":
-            code = (self.dev.get("enroll") or {}).get("code")
-            if code and code != self.dev_stopped:
-                self.dev_stopped = code  # asked once for each
-                self.dev_enroll(False, "not_on_screen")  # nobody can see it
-            return
-        pending = (self.dev.get("enroll") or {}).get("pending")
-        if pending and pending["fingerprint"] != ds.get("pending_fp"):
-            # A key on the TV: no A taken for a moment, and the focus on Don't add.
-            ds["pending_fp"], ds["pending_at"] = pending["fingerprint"], self.clock()
-            self.log("devmode_key_shown", fingerprint=pending["fingerprint"], peer=pending["peer"])
-        if ds.get("want_code") and self.dev.get("on") and not self.dev.get("busy"):
-            # On, as Turn on asked: the code at once.
-            ds["want_code"] = False
-            self.dev_enroll(True, "turned_on")
-        if was.get("busy") and not self.dev.get("busy") and self.dev.get("error"):
-            ds["want_code"] = False
+        now = self.devpair_key()
+        if now is None:
+            self.devpair_answered = None
+        elif now != before:
+            p = self.dev["pair"]["pending"]
+            self.log("devmode_pair_shown", fingerprint=p["fingerprint"], peer=p["peer"])  # never the code
+            # A computer's waiting on the person at the TV: a dark screen
+            # would hide the question until it ran out.
+            self.woken_by("devmode_pair", None, False)
+        if self.devscreen is not None and was.get("busy") and not self.dev.get("busy") and self.dev.get("error"):
             self.log("devmode_failed", error=self.dev["error"])
+
+    def on_identity(self, d):
+        self.identity = clean_identity(d, self.safe_text)
 
     def on_dev_reply(self, rt, msg):
         if msg.get("ok"):
             return
         err = msg.get("error")
         self.log("system_refused", cmd=rt, error=err)
-        if self.devscreen is not None:
+        if rt == "devmode" and self.devscreen is not None:
             self.devscreen["error"] = err if err in ERRORS else "failed"
-            self.devscreen["want_code"] = False
 
-    def dev_enroll(self, start, why):
-        self.log("devmode_enroll", start=start, why=why)
-        self.system.send(cmd="devmode_enroll", **({"start": True} if start else {"stop": True}))
+    # ── the pairing prompt, over every screen ──
+    def devpair_key(self):
+        """Which request is pending, as couchmix-system says: (fingerprint,
+        code, peer), or None."""
+        p = (self.dev.get("pair") or {}).get("pending")
+        return (p["fingerprint"], p["code"], p["peer"]) if p else None
+
+    def devpair_shown(self):
+        """The pending request while the prompt is to be on screen, else
+        None: over the screens (not over a game in front; it comes when
+        they do), and not once it's been answered here."""
+        key = self.devpair_key()
+        if key is None or key == self.devpair_answered or self.look() != "content":
+            return None
+        return self.dev["pair"]["pending"]
+
+    def devpair_words(self):
+        p = self.dev["pair"]["pending"]
+        who = p["name"] or p["comment"] or "A computer"
+        # Its key's comment too, when it isn't already the name.
+        sub = p["comment"] if p["name"] and p["comment"] != p["name"] else ""
+        if p["peer"]:
+            sub += f", from {p['peer']}" if sub else f"From {p['peer']}"
+        return {"kind": "devpair", "title": PAIR_TITLE, "who": who, "from": sub,
+                "code": spaced(p["code"]), "body": PAIR_LINE, "yes": "Allow", "no": "Don't allow"}
+
+    def answer_devpair(self, key, yes, why):
+        """Allow or Don't allow (B is Don't allow). No A is taken in its
+        first moment: a press meant for what was under it mustn't allow
+        it."""
+        if why == "confirm" and self.clock() - (self.devpair_since or 0) < CONFIRM_SETTLE_S:
+            self.log("devmode_pair_early", accept=yes)
+            return
+        self.devpair_answered = key
+        self.log("devmode_pair_answer", accept=yes, why=why, fingerprint=key[0])
+        if not self.system.send(cmd="devmode_pair", accept=yes):
+            self.say(self.NO_SYSTEM)
 
     # ── the screen ──
     def open_devmode(self, back_to="settings"):
         """Developer mode's screen, from Settings > About or, with nothing
         in the library yet, from Home's Get started (back_to "home")."""
         self.devmode_from = back_to
-        self.devscreen = {"key": None, "want_code": False, "error": None}
+        self.devscreen = {"key": None, "error": None}
         self.picker = None
         self.set_screen("devmode")
         self.system.send(cmd="devmode")  # as it is now
         self.log("devmode_open", on=self.dev.get("on"), locked=self.dev.get("locked"))
 
     def devmode_left(self):
-        """Off the screen: a code that's up goes, and so does how the last
-        one ended (it's said once)."""
         self.devscreen = None
-        if (self.dev.get("enroll") or {}).get("code") or (self.dev.get("enroll") or {}).get("ended"):
-            self.dev_enroll(False, "left")
 
     def close_devmode(self):
         self.log("devmode_close")
         if getattr(self, "devmode_from", "settings") == "home":
             self.to_home()
         else:
-            self.set_screen("settings")  # About, as it was (set_screen ends the code)
+            self.set_screen("settings")  # About, as it was
 
     def devmode_state(self):
-        """What the screen shows: "nosystem", "unavailable", "busy",
-        "confirm" (a key on the TV), "code", "ended", "on" or "off"."""
+        """What the screen shows: "nosystem", "unavailable", "busy", "on"
+        or "off"."""
         d = self.dev
         if not self.system.up or not d:
             return "nosystem"
@@ -172,13 +252,6 @@ class DevModeScreen:
             return "unavailable"
         if d.get("busy"):
             return "busy"
-        e = d.get("enroll") or {}
-        if d.get("on") and e.get("code") and e.get("pending"):
-            return "confirm"
-        if d.get("on") and e.get("code"):
-            return "code"
-        if d.get("on") and e.get("ended"):
-            return "ended"
         return "on" if d.get("on") else "off"
 
     def devmode_buttons(self):
@@ -188,20 +261,11 @@ class DevModeScreen:
             return [("back", "Back")], "back"
         if st == "busy":
             return [], None
-        if st == "confirm":
-            return [("add", "Add key"), ("decline", "Don't add")], "decline"
-        if st == "code":
-            return [("done", "Done")], "done"
-        if st == "ended":
-            e = self.dev["enroll"]
-            if e["ended"] == "enrolled":
-                return [("done", "Done")], "done"
-            return [("code", "New code"), ("done", "Done")], "code"
         if st == "off":
             return [("on", "Turn on"), ("back", "Cancel")], "back"
         if self.dev.get("locked"):
-            return [("code", "Add a key"), ("back", "Done")], "code"
-        return [("code", "Add a key"), ("off", "Turn off")], "code"
+            return [("back", "Done")], "back"
+        return [("back", "Done"), ("off", "Turn off")], "back"
 
     def devmode_focus(self):
         buttons, first = self.devmode_buttons()
@@ -213,7 +277,7 @@ class DevModeScreen:
 
     def press_devmode(self, action):
         ds = self.devscreen
-        if ds is None:
+        if ds is None or action == "back":
             return self.close_devmode()
         buttons, _ = self.devmode_buttons()
         i = self.devmode_focus()
@@ -223,42 +287,18 @@ class DevModeScreen:
                 ds["key"] = buttons[j][0]
                 self.log("focus_moved", screen="devmode", **{"from": buttons[i][0], "to": buttons[j][0]})
             return
-        if action == "back":
-            return self.devmode_back()
         if action != "confirm" or not buttons:
             return
         what = buttons[i][0]
-        if self.devmode_state() == "confirm" and self.clock() - (ds.get("pending_at") or 0) < CONFIRM_SETTLE_S:
-            self.log("devmode_press_early", button=what)
-            return
         self.log("devmode_press", button=what, state=self.devmode_state())
         ds["error"] = None
         if what == "back":
             self.close_devmode()
-        elif what == "done":
-            self.devmode_back()
         elif what == "on":
-            if self.send_system("devmode", on=True):
-                ds["want_code"] = True
-        elif what == "code":
-            self.dev_enroll(True, "asked")
-        elif what in ("add", "decline"):
-            self.log("devmode_key_answer", accept=what == "add")
-            self.system.send(cmd="devmode_enroll", accept=what == "add")
+            self.send_system("devmode", on=True)
         elif what == "off":
             self.confirm = {"cmd": "devmode_off", "id": "devmode", "name": TITLE}
             self.log("confirm_open", cmd="devmode_off")
-
-    def devmode_back(self):
-        """B, or Done: a code up (or how it ended) goes, and the screen
-        stays; once there's nothing of the kind, B leaves."""
-        e = self.dev.get("enroll") or {}
-        if e.get("code") or e.get("ended"):
-            self.dev_enroll(False, "done")
-            # Not waiting for the state: the code's gone from the screen now.
-            self.dev["enroll"] = None
-            return
-        self.close_devmode()
 
     def devmode_off_answered(self):
         self.confirm = None
@@ -267,7 +307,8 @@ class DevModeScreen:
 
     def devmode_off_words(self):
         return {"kind": "confirm", "title": "Turn off developer mode?",
-                "body": "SSH stops, and its keys, sudo and the bench's tools are taken away.",
+                "body": "SSH stops, and its keys, sudo and the bench's tools are taken away. "
+                        "Computers pair again once it's back on.",
                 "yes": "Turn off", "no": "Cancel"}
 
     def devmode_view(self):
@@ -275,10 +316,12 @@ class DevModeScreen:
             return {}
         d, st = self.dev, self.devmode_state()
         buttons, _ = self.devmode_buttons()
-        v = {"title": TITLE, "line": "", "tone": "muted", "code": "", "command": "", "status": {}, "rows": [],
-             "key": {}, "note": "", "buttons": [label for _, label in buttons],
+        v = {"title": TITLE, "line": "", "tone": "muted", "command": "", "status": {}, "rows": [],
+             "note": "", "buttons": [label for _, label in buttons],
              "focus": self.devmode_focus() if buttons else -1}
-        err = self.devscreen.get("error") or (d.get("error") if st in ("off", "on") else None)
+        pair = d.get("pair") or {}
+        err = self.devscreen.get("error") or (d.get("error") if st in ("off", "on") else None) \
+            or (pair.get("error") if st == "on" else None)
         if st == "nosystem":
             v["line"] = self.NO_SYSTEM
         elif st == "unavailable":
@@ -287,62 +330,51 @@ class DevModeScreen:
             v["line"] = OFF_LINE if d["busy"] == "on" else ""
             v["status"] = {"icon": "busy", "text": "Turning on..." if d["busy"] == "on" else "Turning off...",
                            "tone": "busy"}
-        elif st == "confirm":
-            p = d["enroll"]["pending"]
-            v["line"] = "A computer sent a key with the code. Add it only if it's the one couchmix-dev shows."
-            v["key"] = {"comment": p["comment"] or "A key with no name", "fingerprint": p["fingerprint"],
-                        "peer": f"Sent from {p['peer']}" if p["peer"] else ""}
-            v["note"] = "If it isn't, choose Don't add: something else on this network has the code."
-        elif st == "code":
-            e = d["enroll"]
-            v["line"] = "On a computer on this network, in a Couchmix Launcher checkout:"
-            v["code"] = spaced(e["code"])
-            v["command"] = f"dev/couchmix-dev enroll {e['code']}"
-            minutes = max(1, round(e["for_s"] / 60))
-            left = e["tries_left"]
-            v["note"] = (f"A wrong code was sent: {'1 try' if left == 1 else f'{left} tries'} left." if left < 3
-                         else f"The code works for {minutes} minute{'s' if minutes != 1 else ''}, for one key.")
-        elif st == "ended":
-            e = d["enroll"]
-            v["line"] = self.dev_on_line()
-            if e["ended"] == "enrolled":
-                k = e["key"] or {}
-                whose = f"{k['comment']}'s key" if k.get("comment") else "the key"
-                v["status"] = {"icon": "check", "tone": "ok", "detail": k.get("fingerprint") or "",
-                               "text": f"Added {whose}." if k.get("added", True) else
-                               f"{whose[0].upper()}{whose[1:]} was there already."}
-                v["note"] = f"Connect with ssh {d['user']}@{d['host']}.local"
-            else:
-                v["status"] = {"icon": "bad", "tone": "bad", "detail": "Choose New code for another.",
-                               "text": {"expired": "The code ran out.",
-                                        "too_many": "Too many wrong codes, so it stopped.",
-                                        "declined": "The key wasn't added.",
-                                        "error": ERRORS.get(e.get("error") or "", "It couldn't listen for a key.")}
-                               [e["ended"]]}
         elif st == "off":
             v["line"] = OFF_LINE
         else:
-            v["line"] = self.dev_on_line()
+            v["line"], v["command"] = READY_LINE, READY_COMMAND
             v["rows"] = self.dev_rows()
-        if err and st in ("off", "on", "code", "confirm", "ended"):
+        if err and st in ("off", "on"):
             v["note"], v["tone"] = ERRORS.get(err, ERRORS["failed"]), "bad"
         return v
 
-    def dev_on_line(self):
-        if self.dev.get("locked"):
-            return "This console was set up from a computer, so developer mode stays on."
-        return "SSH is on, for keys only, and the console's user can use sudo."
+    def dev_ssh_host(self):
+        """Where SSH reaches the console: avahi's name for it, else its
+        host name on .local."""
+        return self.identity.get("name") or f"{self.dev['host']}.local"
 
     def dev_rows(self):
         d = self.dev
-        rows = [{"label": "Developer mode", "detail": "On, set up by setup.sh" if d.get("locked") else "On",
-                 "tone": ""},
-                {"label": "SSH", "detail": f"{d['user']}@{d['host']}.local" if d.get("ssh") in ("active", None)
-                 else "Not running", "tone": "" if d.get("ssh") in ("active", None) else "coral"},
-                {"label": "Keys", "detail": str(d.get("keys") or 0) if d.get("keys") else "None yet",
-                 "tone": "" if d.get("keys") else "muted"}]
-        if not d.get("locked"):
-            x = d.get("extras") or "none"
+        up = d.get("ssh") in ("active", None)
+        # On goes without saying here (the title and Ready say it), but
+        # not that it's setup.sh's.
+        rows = [{"label": "Developer mode", "detail": "On, set up by setup.sh", "tone": ""}] if d.get("locked") else []
+        rows += [{"label": "SSH", "detail": f"{d['user']}@{self.dev_ssh_host()}" if up else "Not running",
+                  "tone": "" if up else "coral"},
+                 {"label": "Keys", "detail": str(d["keys"]) if d.get("keys") else "None yet",
+                  "tone": "" if d.get("keys") else "muted"}]
+        last = (d.get("pair") or {}).get("last")
+        if last:
+            who = last["comment"] or "A computer"
+            rows.append({"label": "Last pairing",
+                         "tone": {"added": "", "write_failed": "coral"}.get(last["result"], "muted"),
+                         "detail": {"added": f"Allowed {who}" if last["added"] else f"{who}, already allowed",
+                                    "declined": f"Didn't allow {who}",
+                                    "expired": "Nobody answered in time",
+                                    "write_failed": f"Couldn't add {who}"}[last["result"]]})
+        x = d.get("extras") or "none"
+        if not d.get("locked") and x != "none":
+            # Only once Turn on, here, has fetched them: they're for working
+            # on Couchmix itself, and a console that's on by default has none.
             rows.append({"label": "Bench tools", "detail": EXTRAS[x],
-                         "tone": "coral" if x == "failed" else "muted" if x in ("installing", "none") else ""})
+                         "tone": "coral" if x == "failed" else "muted" if x == "installing" else ""})
         return rows
+
+    def identity_rows(self):
+        """About's Name, Address and Console ID: (label, detail, known)."""
+        i = self.identity
+        addrs = i.get("addresses") or []
+        return [("Name", i.get("name") or "Not known", bool(i.get("name"))),
+                ("Address", addrs[0] if addrs else "Not connected" if i else "Not known", bool(addrs)),
+                ("Console ID", i.get("id") or "Not known", bool(i.get("id")))]

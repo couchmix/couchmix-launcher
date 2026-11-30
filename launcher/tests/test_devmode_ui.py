@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Developer mode's screens in the launcher, headless (as
 test_network_ui): About's Developer mode row from the pad, the Developer
-mode screen off, turning on, showing a code, a key sent with it over TCP
-on the TV with its fingerprint for Add key, then added, on, Turn off's question, a code run out, a console set up by
-setup.sh, and one without developer mode, in light and dark, each on the
-window and readable, and Settings saying it's on.
+mode screen off, turning on, and on (the command to run, the keys, how
+the last pairing went), a computer pairing over TCP as couchmix-dev pair
+does, its prompt over Home and over the Developer mode screen with the
+code, Allow adding its key and Don't allow not, Turn off's question, a
+console set up by setup.sh, and one without developer mode, in light and
+dark, each on the window and readable, and Settings saying it's on.
 
 Against the fake library supervisor's design seed, couchmix-bt's fake,
 and the real couchmix-system, its devmode.py over the real root helper's
@@ -16,6 +18,8 @@ filesystem. Needs PySide6: in the sim, from the repo root,
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
 
+import base64
+import hashlib
 import json
 import os
 import socket
@@ -37,7 +41,7 @@ sys.path.insert(0, os.path.join(REPO, "system"))
 sys.path.insert(0, os.path.join(REPO, "system", "tests"))
 
 from couchmix_system import devhelper  # noqa: E402
-from test_devhelper import ED, Run  # noqa: E402
+from test_devhelper import ED, Run, line  # noqa: E402
 
 if qt:
     from couchmix_launcher import console, devmode, theme
@@ -45,6 +49,24 @@ if qt:
     from test_system_ui import design_tv
 
 PRO = "E4:17:D8:00:00:01"
+HOST_KEY = line(b"ssh-ed25519", bytes(range(100, 132)), comment="root@couchmix")
+MACHINE_ID = "0123456789abcdef0123456789abcdef"
+CONSOLE_ID = "21a43c32dcb2"  # info.console_id's for MACHINE_ID
+
+
+def blob(keyline):
+    return base64.b64decode(keyline.split()[1])
+
+
+def lp(b):
+    return len(b).to_bytes(4, "big") + b
+
+
+def pair_code(console_id, nc, ns, client=ED, host=HOST_KEY):
+    """The code, as couchmix-dev works it out (couchmix-system's pair_code)."""
+    h = hashlib.sha256(b"couchmix-pair-v1\0" + lp(blob(client)) + lp(blob(host)) + lp(console_id.encode())
+                       + lp(nc) + lp(ns)).digest()
+    return "%06d" % (int.from_bytes(h[:8], "big") % 1_000_000)
 
 
 class DevSystem(System if qt else object):
@@ -70,8 +92,15 @@ class DevSystem(System if qt else object):
         self.gate = threading.Event()
         self.gate.set()
         self.ssh = "active" if locked else "inactive"
+        host_key = os.path.join(tmp, "ssh_host_ed25519_key.pub")
+        with open(host_key, "w") as f:
+            f.write(HOST_KEY + "\n")
+        machine_id = os.path.join(tmp, "machine-id")
+        with open(machine_id, "w") as f:
+            f.write(MACHINE_ID + "\n")
         super().__init__(tmp, sup_sock, outs=design_tv(), devmode_root=self.paths.root, devmode_helper=helper,
-                         devmode_port=0, devmode_keys=self.keys, mdns_publish="true", devmode_groups=[])
+                         devmode_port=0, devmode_keys=self.keys, mdns_publish="true", devmode_groups=[],
+                         devmode_host_key=host_key, machine_id=machine_id)
 
     def run(self, args, **kw):
         if args[:3] == ["systemctl", "is-active", "ssh.service"]:
@@ -156,8 +185,12 @@ class DevModeScreens(Driver, unittest.TestCase):
         def walk(it, fill):
             if it.objectName() == "devButton":
                 fill = it.property("fill").name()
-            elif it.objectName() in ("devCode", "devKey", "devStatus", "devRows"):
+            elif it.objectName() in ("devCommandPanel", "devStatus", "devRows"):
                 fill = t["raised"]
+            elif it.objectName() == "dialogCode":
+                fill = t["raised2"]
+            elif it.objectName() in ("dialogYes", "dialogNo"):
+                fill = it.property("fill").name()
             if not it.isVisible():
                 return
             if it.inherits("QQuickText") and it.property("text"):
@@ -187,23 +220,57 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.screen == "devmode"))
         self.assertTrue(self.pump(lambda: self.backend.views["devmode"].get("title") == "Developer mode"))
 
-    def send_key(self, code, key=ED, keep=False):
-        """One try from "the Mac": its first reply (and, keep, the
-        connection, for the last once the TV has answered)."""
-        port = self.dsys.svc.devmode.enroller.port
-        s = socket.create_connection(("127.0.0.1", port), timeout=10)
-        s.sendall((json.dumps({"code": code, "key": key}) + "\n").encode())
-        f = s.makefile("rb")
-        first = json.loads(f.readline())
-        if keep:
-            return first, s, f
-        s.close()
-        return first
+    def ask(self, name="Test Mac"):
+        """couchmix-dev pair from "the Mac", up to the prompt on the TV
+        (messages 1-4): the session, and the code it works out."""
+        la = self.la
+        self.assertTrue(self.pump(lambda: (la.dev.get("pair") or {}).get("listening"), timeout=10))
+        time.sleep(1.05)  # couchmix-system's TRY_GAP_S since the last
+        nc = os.urandom(32)
+        with socket.create_connection(("127.0.0.1", la.dev["pair"]["port"]), timeout=10) as s:
+            f = s.makefile("rb")
+            s.sendall((json.dumps({"pair": 1, "key": ED, "name": name, "commit": hashlib.sha256(
+                b"couchmix-pair-commit\0" + nc).hexdigest()}) + "\n").encode())
+            hello = json.loads(f.readline())
+            self.assertTrue(hello.get("ok"), hello)
+            self.assertEqual((hello["id"], hello["host_key"].split()[:2]), (CONSOLE_ID, HOST_KEY.split()[:2]))
+            s.sendall((json.dumps({"reveal": nc.hex()}) + "\n").encode())
+            r = json.loads(f.readline())
+        self.assertEqual((r.get("ok"), r.get("pending")), (True, True), r)
+        return r["session"], pair_code(hello["id"], nc, bytes.fromhex(hello["nonce"]))
 
-    def test_from_off_to_a_key_and_back_off(self):
+    def wait(self, session):
+        """pair_wait, sent: read its answer once the TV has one."""
+        s = socket.create_connection(("127.0.0.1", self.la.dev["pair"]["port"]), timeout=10)
+        self.addCleanup(s.close)
+        s.sendall((json.dumps({"pair_wait": session}) + "\n").encode())
+        return s.makefile("rb")
+
+    def prompt(self, code):
+        """The prompt's up, with the code couchmix-dev worked out."""
+        self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "devpair", timeout=10))
+        d = self.backend.views["dialog"]
+        self.assertEqual((d["title"], d["code"], d["who"], d["focus"]),
+                         ("Allow this computer?", code[:3] + " " + code[3:], "Test Mac", "no"))
+        self.assertEqual(self.item("dialogCodeDigits").property("text"), d["code"])
+        return d
+
+    def checked_prompt(self, name):
+        def check(mode):
+            self.draw()
+            w, h = self.view.width(), self.view.height()
+            for it, (left, top, right, bottom) in self.drawn(self.item("dialogBox")):
+                where = f"{name} ({mode}): {it.objectName() or type(it).__name__} at {(left, top, right, bottom)}"
+                self.assertTrue(left >= 0 and top >= 0 and right <= w and bottom <= h, where)
+            self.readable("dialogBox")
+        self.both(name, check)
+
+    def test_from_off_to_paired_and_back_off(self):
         la = self.ready()
         self.to_about()
         self.both("settings-about-devmode-off", lambda m: self.assertTrue(self.item("setPane").isVisible()))
+        facts = {r["label"]: r["detail"] for r in la.settings_view()["groups"][1]["rows"]}
+        self.assertEqual(facts["Console ID"], CONSOLE_ID)
         self.open_it()
         self.assertEqual(self.backend.views["devmode"]["buttons"], ["Turn on", "Cancel"])
         self.checked("devmode-off")
@@ -216,42 +283,35 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: "devmode" in self.backend.anims), "the spinner turns")
         self.checked("devmode-turning-on")
         self.dsys.gate.set()
-        self.assertTrue(self.pump(lambda: (la.dev.get("enroll") or {}).get("code"), timeout=10))
-        code = la.dev["enroll"]["code"]
-        self.assertEqual(self.backend.views["devmode"]["code"], code[:3] + " " + code[3:])
-        self.assertTrue(os.path.exists(self.dsys.paths.sudoers))
-        self.checked("devmode-code")
-        # A wrong one, then the right one, from "the Mac".
-        self.assertEqual(self.send_key("000000" if code != "000000" else "111111")["error"], "wrong_code")
-        self.assertTrue(self.pump(lambda: "2 tries left" in self.backend.views["devmode"]["note"]))
-        time.sleep(1.05)
-        r, conn, reply = self.send_key(code, keep=True)
-        self.addCleanup(conn.close)
-        self.assertEqual(r, {"ok": True, "pending": True, "fingerprint": devhelper.parse_key(ED).fingerprint()})
-        # On the TV: the key's fingerprint, whole, and nothing added until Add key.
-        self.assertTrue(self.pump(lambda: self.backend.views["devmode"].get("key", {}).get("fingerprint")))
+        self.assertTrue(self.pump(lambda: la.dev.get("on") and (la.dev.get("pair") or {}).get("listening"),
+                                  timeout=10))
         v = self.backend.views["devmode"]
-        self.assertEqual((v["key"]["fingerprint"], v["buttons"], v["focus"]),
-                         (devhelper.parse_key(ED).fingerprint(), ["Add key", "Don't add"], 1))
-        self.assertFalse(os.path.exists(self.dsys.keys))
-        self.checked("devmode-key-on-tv")
-        fp = self.item("devKeyFingerprint")
-        self.assertEqual(fp.property("text"), devhelper.parse_key(ED).fingerprint())
-        self.assertLessEqual(fp.property("contentWidth"), fp.property("width") + 0.5, "whole, not cut")
+        self.assertEqual((v["command"], v["buttons"]), ("couchmix-dev pair", ["Done", "Turn off"]))
+        self.assertTrue(os.path.exists(self.dsys.paths.sudoers))
+        self.checked("devmode-on")
+        # Home, and "the Mac" asks: the prompt comes over it.
+        self.tap("home")
+        self.assertTrue(self.pump(lambda: la.screen == "home"))
+        session, code = self.ask()
+        self.prompt(code)
         self.tap("left")
+        self.tap("a")  # Allow, too soon: not taken
+        self.assertEqual((la.screen, self.backend.views["dialog"]["focus"]), ("home", "yes"))
+        self.checked_prompt("devmode-pair-prompt")
+        reply = self.wait(session)
         time.sleep(devmode.CONFIRM_SETTLE_S)
-        self.tap("a")  # Add key
-        self.assertTrue(json.loads(reply.readline())["ok"])
-        self.assertTrue(self.pump(lambda: (la.dev.get("enroll") or {}).get("ended") == "enrolled"))
-        self.assertEqual(self.backend.views["devmode"]["status"]["detail"], devhelper.parse_key(ED).fingerprint())
-        self.checked("devmode-key-added")
+        self.tap("a")  # Allow
+        r = json.loads(reply.readline())
+        self.assertEqual((r["ok"], r["added"], r["id"]), (True, True, CONSOLE_ID))
+        self.assertTrue(self.pump(lambda: self.backend.views["dialog"] == {}))
         with open(self.dsys.keys) as f:
             self.assertEqual(f.read(), ED + "\n")
-        self.tap("a")  # Done
-        self.assertTrue(self.pump(lambda: self.backend.views["devmode"].get("rows")))
-        self.assertEqual([r["detail"] for r in self.backend.views["devmode"]["rows"]][:3],
-                         ["On", f"{la.dev['user']}@{la.dev['host']}.local", "1"])
-        self.checked("devmode-on")
+        # The Developer mode screen says so.
+        self.to_about()
+        self.open_it()
+        rows = {r["label"]: r["detail"] for r in self.backend.views["devmode"]["rows"]}
+        self.assertEqual((rows["Keys"], rows["Last pairing"]), ("1", "Allowed me@mac"))
+        self.checked("devmode-on-paired")
         # Turn off: asked first, on Cancel.
         self.tap("right")
         self.tap("a")
@@ -263,23 +323,31 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: not la.dev.get("on") and not la.dev.get("busy"), timeout=10))
         self.assertFalse(os.path.exists(self.dsys.keys))
         self.assertFalse(os.path.exists(self.dsys.paths.sudoers))
+        self.assertTrue(self.pump(lambda: not la.dev["pair"]["listening"]))
         self.tap("b")
         self.assertTrue(self.pump(lambda: la.screen == "settings"))
         self.assertEqual({s["label"]: s["detail"] for s in la.settings_view()["sections"]}["About"], "")
 
-    def test_a_code_run_out(self):
-        import couchmix_system.devmode as sysdev
-        old = sysdev.CODE_S
-        sysdev.CODE_S = 0.6
-        self.addCleanup(setattr, sysdev, "CODE_S", old)
-        la = self.ready()
+    def test_dont_allow_over_the_screen(self):
+        la = self.ready(locked=True)  # on already, and listening
         self.to_about()
         self.open_it()
-        self.tap("left")
+        session, code = self.ask()
+        self.prompt(code)
+        self.tap("a")  # Don't allow, too soon: not taken
+        self.assertEqual((la.screen, self.backend.views["dialog"]["kind"]), ("devmode", "devpair"),
+                         "over the screen that was up")
+        self.checked_prompt("devmode-pair-prompt-over-devmode")
+        reply = self.wait(session)
+        time.sleep(devmode.CONFIRM_SETTLE_S)
         self.tap("a")
-        self.assertTrue(self.pump(lambda: (la.dev.get("enroll") or {}).get("ended") == "expired", timeout=10))
-        self.assertEqual(self.backend.views["devmode"]["buttons"], ["New code", "Done"])
-        self.checked("devmode-expired")
+        self.assertEqual(json.loads(reply.readline()), {"ok": False, "error": "declined"})
+        self.assertTrue(self.pump(lambda: self.backend.views["dialog"] == {}))
+        with open(self.dsys.keys) as f:
+            self.assertEqual(f.read(), ED + "\n", "setup.sh's key, and nothing more")
+        self.assertTrue(self.pump(lambda: (la.dev["pair"].get("last") or {}).get("result") == "declined"))
+        rows = {r["label"]: r["detail"] for r in self.backend.views["devmode"]["rows"]}
+        self.assertEqual(rows["Last pairing"], "Didn't allow me@mac")
 
     def test_set_up_by_setup_sh(self):
         la = self.ready(locked=True)
@@ -289,7 +357,8 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.both("settings-about-devmode-on")
         self.open_it()
         v = self.backend.views["devmode"]
-        self.assertEqual((v["rows"][0]["detail"], v["buttons"]), ("On, set up by setup.sh", ["Add a key", "Done"]))
+        self.assertEqual((v["rows"][0]["detail"], v["buttons"], v["command"]),
+                         ("On, set up by setup.sh", ["Done"], "couchmix-dev pair"))
         self.checked("devmode-setup-sh")
 
     def test_a_console_without_it(self):

@@ -100,6 +100,40 @@ class Pure(unittest.TestCase):
                                      "reserved"), "no_internet")
         self.assertEqual(classify(4, "Error: something else"), "failed")
 
+    def test_addresses(self):
+        # `ip -o addr show` on a console on Wi-Fi with IPv6, and a stale
+        # address or two: IPv4 first, then global and unique local IPv6.
+        text = "\n".join([
+            "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever",
+            "1: lo    inet6 ::1/128 scope host noprefixroute \\       valid_lft forever preferred_lft forever",
+            "3: wlan0    inet6 2a02:8071:5180::23/64 scope global dynamic mngtmpaddr noprefixroute \\"
+            "       valid_lft 86000sec preferred_lft 14000sec",
+            "3: wlan0    inet6 2a02:8071:5180::9f3e/64 scope global temporary dynamic \\"
+            "       valid_lft 86000sec preferred_lft 14000sec",
+            "3: wlan0    inet6 fd64:cfe8:d039:46d6::23/64 scope global dynamic noprefixroute \\"
+            "       valid_lft 1658sec preferred_lft 1658sec",
+            "3: wlan0    inet6 2a02:8071:5181::23/64 scope global deprecated dynamic \\"
+            "       valid_lft 600sec preferred_lft 0sec",
+            "3: wlan0    inet6 fe80::becf:7ff2:a431:91d8/64 scope link noprefixroute \\"
+            "       valid_lft forever preferred_lft forever",
+            "3: wlan0    inet 192.168.1.23/24 brd 192.168.1.255 scope global dynamic noprefixroute wlan0\\"
+            "       valid_lft 83056sec preferred_lft 83056sec",
+            "2: eth0    inet 169.254.7.1/16 brd 169.254.255.255 scope link eth0\\       valid_lft forever",
+            "4: eth1    inet 10.0.0.5/8 scope global eth1\\       valid_lft forever preferred_lft forever",
+            "4: eth1    inet 10.0.0.5/8 scope global secondary eth1\\       valid_lft forever",
+            "garbage", ""])
+        self.assertEqual(network.parse_addresses(text), ["192.168.1.23", "10.0.0.5", "2a02:8071:5180::23",
+                                                         "fd64:cfe8:d039:46d6::23"])
+
+        def run(rc, out):
+            return lambda args, **kw: subprocess.CompletedProcess(args, rc, out, "")
+        self.assertEqual(network.addresses(run(0, text))[0], "192.168.1.23")
+        self.assertEqual(network.addresses(run(1, text)), [], "ip failed")
+
+        def missing(args, **kw):
+            raise FileNotFoundError(args[0])
+        self.assertEqual(network.addresses(missing), [])
+
 
 class CheckAvailable(unittest.TestCase):
     """Nmcli.check_available reads dbus-send's answer, as the Pi gives it."""
@@ -508,6 +542,25 @@ class Fake(NetworkTests, unittest.TestCase):
         self.assertEqual(net.forget(HOME)[1], "busy")
         gate.set()
         self.assertEqual(self.done(n)["result"], "joined")
+
+    def test_addresses_read_with_the_network(self):
+        self.logged = []
+        self.make(world())
+        addrs = [["192.168.1.23"]]
+        net = self.net = Network(self.nm, self.log, scan_wait=0, probe=self.truth, addresses=lambda: list(addrs[0]))
+        net.start()
+        self.addCleanup(net.stop)
+        self.wait(lambda: net.wire()["addresses"] == ["192.168.1.23"])
+        st = net.wire()
+        st["addresses"].append("mine")
+        self.assertEqual(net.wire()["addresses"], ["192.168.1.23"], "a copy goes out")
+        addrs[0] = ["192.168.1.23", "fd00::23"]  # an IPv6 address came up
+        net.do_refresh("monitor")
+        self.assertEqual(net.wire()["addresses"], ["192.168.1.23", "fd00::23"])
+        # No nmcli: the addresses still read.
+        net2 = Network(Nmcli("/nonexistent/nmcli"), self.log, scan_wait=0, addresses=lambda: ["10.0.0.5"])
+        net2.do_refresh("start")
+        self.assertEqual((net2.wire()["available"], net2.wire()["addresses"]), (False, ["10.0.0.5"]))
 
     def test_no_nmcli(self):
         self.logged = []

@@ -7,16 +7,18 @@ image has. Standard library only; it drives Docker.
   devmode_boot.py --container C --network NET --image TAG --keys VOLUME --repo REPO [--boot-dir DIR]
 
 Checked, in order:
+  - on by default from the image's first boot; then off, through the
+    helper's own unit;
   - recovery: a public key in couchmix-dev.pub on the boot partition and a
     boot turn developer mode on with that key (the file renamed .used):
-    SSH for keys only, the key in, sudo without a password, from "the Mac"
-    (another container on the network) too;
-  - enrolling: couchmix-system (the image's, its user unit, as the
-    console's user) shows a code, and couchmix-dev enroll on "the Mac"
-    finds the console over mDNS (the image's avahi) and sends a second key
-    with it: a wrong code refused, the right one put on the TV with the
-    fingerprint couchmix-dev printed, and taken only with Add key (as the
-    launcher asks for it); ssh in with it;
+    SSH for keys only, the key in, sudo without a password, from "the
+    computer" (another container on the network) too;
+  - pairing: couchmix-system (the image's, its user unit, as the console's
+    user) advertises _couchmix._tcp through the image's avahi, couchmix-dev
+    find on "the computer" sees it, and couchmix-dev pair puts a prompt
+    and a code on the TV: a wrong code refused by couchmix-dev, the right
+    one pins the console's host key, and the key goes in only with Allow
+    (as the launcher asks for it); ssh in with it, against the pin;
   - the bench's extras installed from the network, the user in
     systemd-journal and reading the journal;
   - setup.sh run on it over ssh, as deploy.sh does (with the image's own
@@ -71,7 +73,7 @@ class Console:
         return self.x(cmd).stdout.strip()
 
     def mac(self, cmd, check=False, timeout=180):
-        """A shell command on "the Mac": another container on the network,
+        """A shell command on "the computer": another container on the network,
         from the same image, with the repo's couchmix-dev and the keys."""
         return sh("docker", "run", "--rm", "--network", self.net, "--platform", "linux/arm64",
                   "-v", f"{self.repo}:/repo:ro", "-v", f"{self.keys}:/keys", self.tag,
@@ -130,22 +132,42 @@ def fingerprint(pub):
     return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
 
-def enroll_on_tv(con, code, key, accept=True):
-    """couchmix-dev enroll with the right code from "the Mac", left running
-    while the TV shows the key; then Add key (accept) or Don't add, as the
-    launcher asks for it. (the TV's pending key, the command's result)."""
+def last_json(text):
+    for line in reversed((text or "").strip().splitlines()):
+        try:
+            return json.loads(line)
+        except ValueError:
+            continue
+    return {}
+
+
+CD = "env XDG_CONFIG_HOME=/keys/state python3 /repo/dev/couchmix-dev"
+
+
+def pair_on_tv(con, key):
+    """couchmix-dev pair from "the computer", and the code on the TV, as
+    the person would read it there. (pair's reply, the TV's prompt)."""
+    r = con.mac(f"{CD} pair --json --key /keys/{key}.pub")
+    out = last_json(r.stdout)
+    pending = None
+    if out.get("status") == "waiting_for_code":
+        pending = con.wait_dev(lambda d: (d["pair"] or {}).get("pending"), 30, "a prompt on the TV")["pair"]["pending"]
+    return out, pending, r
+
+
+def code_then_tv(con, code, accept=True):
+    """pair --code, left running while it waits for the TV; then Allow
+    (accept) or Don't allow, as the launcher asks for it."""
     p = subprocess.Popen(["docker", "run", "--rm", "--network", con.net, "--platform", "linux/arm64",
                           "-v", f"{con.repo}:/repo:ro", "-v", f"{con.keys}:/keys", con.tag, "/bin/bash", "-c",
-                          f"python3 /repo/dev/couchmix-dev enroll {code} --key /keys/{key}.pub"],
+                          f"{CD} pair --json --code {code}"],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    pending = None
     try:
-        d = con.wait_dev(lambda d: (d["enroll"] or {}).get("pending"), 60, "a key on the TV")
-        pending = d["enroll"]["pending"]
-        con.ask({"cmd": "devmode_enroll", "accept": accept})
+        time.sleep(5)
+        con.ask({"cmd": "devmode_pair", "accept": accept})
     finally:
         out, err = p.communicate(timeout=180)
-    return pending, subprocess.CompletedProcess(p.args, p.returncode, out, err)
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
 def ssh_works(con, key, cmd="true"):
@@ -155,7 +177,7 @@ def ssh_works(con, key, cmd="true"):
 
 def run(con):
     sh("docker", "run", "--rm", "-v", f"{con.keys}:/keys", "--platform", "linux/arm64", con.tag, "/bin/sh", "-c",
-       "rm -f /keys/boot /keys/boot.pub /keys/mac /keys/mac.pub && "
+       "rm -rf /keys/boot /keys/boot.pub /keys/mac /keys/mac.pub /keys/state && "
        "ssh-keygen -q -t ed25519 -N '' -C boot@test -f /keys/boot && "
        "ssh-keygen -q -t ed25519 -N '' -C mac@test -f /keys/mac && chmod 644 /keys/*.pub")
     boot_pub = con.mac("cat /keys/boot.pub", check=True).stdout.strip()
@@ -164,6 +186,14 @@ def run(con):
     # What the extras would install that the image has already: not theirs to take away.
     had = set(con.out("dpkg-query -W -f '${db:Status-Abbrev} ${Package}\\n' iperf3 evtest python3-venv "
                       "2> /dev/null | awk '$1 ~ /^ii/ { print $2 }'").split())
+
+    print("== on by default, from the first boot; then off", flush=True)
+    st = json.loads(con.out("python3 /usr/local/libexec/couchmix-devmode status") or "{}")
+    check("on by default: how=default, no extras", st.get("on") and st.get("how") == "default"
+          and (st.get("extras") or {}).get("state") == "none", json.dumps(st))
+    check("on by default: SSH running, sudo", con.can_sudo() and con.out("systemctl is-active ssh") == "active")
+    r = con.x("systemctl start couchmix-devmode@off.service")
+    check("off, through the helper's unit", r.returncode == 0, r.stderr)
 
     print("== developer mode from a key on the boot partition (a third boot)", flush=True)
     check("off before: no sudo, SSH not running", not con.can_sudo() and con.out("systemctl is-active ssh") != "active")
@@ -189,7 +219,7 @@ def run(con):
     check("authorized_keys holds that key only", con.out(f"cat {HOME}/.ssh/authorized_keys") == boot_pub)
     check("sudo without a password", con.can_sudo())
     r = ssh_works(con, "boot", "sudo -n id -u")
-    check("ssh in from the Mac with the boot key, and sudo", r.returncode == 0 and r.stdout.strip() == "0",
+    check("ssh in from the computer with the boot key, and sudo", r.returncode == 0 and r.stdout.strip() == "0",
           r.stdout + r.stderr)
     r = con.mac(f"ssh {SSH_OPTS} -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive "
                 f"{USER}@{con.ip()} true")
@@ -197,7 +227,8 @@ def run(con):
     r = con.mac(f"install -m 600 /keys/boot /tmp/k && ssh {SSH_OPTS} -i /tmp/k root@{con.ip()} true")
     check("not root", r.returncode != 0, r.stderr)
 
-    print("== enrolling a key with the code, from couchmix-system", flush=True)
+    print("== pairing a computer, through couchmix-system", flush=True)
+    con.x(f"rm -f {HOME}/couchmix/first-setup")  # the first-time setup done: it pairs only after
     r = con.user("systemctl --user start couchmix-system.service")
     check("couchmix-system's user unit started", r.returncode == 0, r.stderr)
     for _ in range(60):
@@ -207,29 +238,38 @@ def run(con):
     d = con.devmode()
     check("couchmix-system: on, from the boot key", d["available"] and d["on"] and d["how"] == "boot"
           and d["locked"] is None and d["ssh"] == "active", json.dumps(d))
-    r = con.ask({"cmd": "devmode_enroll", "start": True})
-    check("a code asked for", r.get("ok"), json.dumps(r))
-    e = con.wait_dev(lambda d: (d["enroll"] or {}).get("code") and (d["enroll"] or {}).get("advertised"), 15,
-                     "a code, advertised")["enroll"]
-    code = e["code"]
-    time.sleep(1.5)  # avahi has the record out
+    con.wait_dev(lambda d: (d["pair"] or {}).get("listening"), 15, "pairing listening")
+    cid = con.out(f"PYTHONPATH={HOME}/couchmix-system python3 -c "
+                  "'from couchmix_system import info; print(info.console_id())'")
+    time.sleep(2)  # avahi has the record out
+    r = con.mac(f"{CD} find --json")
+    mine = [c for c in last_json(r.stdout).get("consoles", []) if c.get("id") == cid]
+    check("find: the console over mDNS (the image's avahi), to pair", len(mine) == 1 and mine[0]["state"] == "dev"
+          and mine[0]["next"] == "pair", r.stdout + r.stderr)
+    out, pending, r = pair_on_tv(con, "mac")
+    check("pair: the TV shows the key sent", (pending or {}).get("fingerprint") == fingerprint(mac_pub),
+          json.dumps(out) + r.stderr)
+    code = (pending or {}).get("code") or "000000"
     wrong = f"{(int(code) + 1) % 1000000:06d}"
-    r = con.mac(f"python3 /repo/dev/couchmix-dev enroll {wrong} --key /keys/mac.pub")
-    check("a wrong code refused", r.returncode == 1 and "2 tries left" in r.stderr, r.stdout + r.stderr)
-    check("the console found over mDNS", "sending mac.pub (" in r.stdout and ") to couchmix.local" in r.stdout,
+    r = con.mac(f"{CD} pair --json --code {wrong}")
+    check("pair: a wrong code refused", r.returncode == 1 and last_json(r.stdout).get("status") == "code_mismatch",
           r.stdout + r.stderr)
+    con.ask({"cmd": "devmode_pair", "accept": False})
     time.sleep(1.1)
-    pending, r = enroll_on_tv(con, code, "mac")
-    check("the TV shows the key sent, with the fingerprint couchmix-dev printed",
-          (pending or {}).get("fingerprint") == fingerprint(mac_pub) and fingerprint(mac_pub) in r.stdout,
-          json.dumps(pending) + r.stdout)
-    check("Add key on the TV takes it", r.returncode == 0 and f"ssh {USER}@couchmix.local" in r.stdout,
+    out, pending, r = pair_on_tv(con, "mac")
+    r = code_then_tv(con, (pending or {}).get("code") or "000000")
+    check("pair: the right code and Allow", r.returncode == 0 and last_json(r.stdout).get("status") == "paired",
           r.stdout + r.stderr)
     keys = con.out(f"cat {HOME}/.ssh/authorized_keys").splitlines()
-    check("authorized_keys: the boot key and the enrolled one", keys == [boot_pub, mac_pub], "\n".join(keys))
-    check("the code is over", (con.devmode()["enroll"] or {}).get("ended") == "enrolled")
-    r = ssh_works(con, "mac", "sudo -n id -u")
-    check("ssh in with the enrolled key, and sudo", r.returncode == 0 and r.stdout.strip() == "0", r.stdout + r.stderr)
+    check("authorized_keys: the boot key and the paired one", keys == [boot_pub, mac_pub], "\n".join(keys))
+    host = con.out("cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub")
+    r = con.mac(f"install -m 600 /keys/mac /tmp/k && ssh -o BatchMode=yes -o HostKeyAlias=couchmix-{cid} "
+                "-o UserKnownHostsFile=/keys/state/couchmix-dev/known_hosts -o StrictHostKeyChecking=yes "
+                f"-o ConnectTimeout=5 -i /tmp/k {USER}@{con.ip()} sudo -n id -u")
+    check("ssh in with the paired key against the pinned host key, and sudo",
+          r.returncode == 0 and r.stdout.strip() == "0", r.stdout + r.stderr)
+    check("the pin is the console's host key", f"couchmix-{cid} {host}" in con.mac(
+        "cat /keys/state/couchmix-dev/known_hosts").stdout)
 
     print("== the bench's extras, from the network", flush=True)
     d = con.wait_dev(lambda d: d["extras"] in ("installed", "failed"), 900, "the extras")
@@ -302,7 +342,8 @@ def run(con):
         left.append("systemd-journal")
     check(f"off: no extras (the image had {', '.join(sorted(had)) or 'none of them'}: kept)", not left,
           ", ".join(left))
-    check("off: enrolling refused", con.ask({"cmd": "devmode_enroll", "start": True}).get("error") == "not_on")
+    check("off: pairing closed", not (con.devmode()["pair"] or {}).get("listening")
+          and not con.out("ss -Hltn 'sport = :7979'"))
 
     print("== off after another boot", flush=True)
     print(f"booted: {con.restart()}", flush=True)

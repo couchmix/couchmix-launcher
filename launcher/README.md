@@ -39,7 +39,7 @@ PYTHONPATH=launcher:console python3 -m unittest \
   launcher/tests/test_theme.py
 ```
 
-`test_console_devmode` and `test_devmode_ui` test developer mode (the UI suite headless, in both modes, against the real couchmix-system over a pretend root with a key sent over TCP). `test_console_timezone` and `test_timezone_ui` test Settings > Time zone, its pickers, and the setup's last step against the real couchmix-system and a pretend timedated. `test_console_living` tests screen dimming/off, B on the starting screen, playtime in Game info, and the controller test. `test_console_profiles` and `test_profiles_ui` test profiles in both modes. `test_console_network` and `test_network_ui` test Wi-Fi, first-time setup, and Wi-Fi country against the real couchmix-system with the sim's pretend nmcli and iw. `test_console_settings` and `test_settings_ui` test Settings, the power menu, and home's place against couchmix-system. `test_theme` checks palette contrast invariants and procedural covers. `test_launcher_ui`, `test_library_screens`, and `test_system_ui` render Home, suspended games, Options, All games, Game info, Add a game, Settings, pairing, dialogs, toasts, power menu, and the starting screen in light and dark modes. `test_home_shelf_navigation` drives the controller through Home's shelves and header. `test_sockets` checks `LineSocket` against a Unix socket.
+`test_console_devmode` and `test_devmode_ui` test developer mode and the pairing prompt (the UI suite headless, in both modes, against the real couchmix-system over a pretend root, a computer pairing over TCP as `couchmix-dev pair` does). `test_console_timezone` and `test_timezone_ui` test Settings > Time zone, its pickers, and the setup's last step against the real couchmix-system and a pretend timedated. `test_console_living` tests screen dimming/off, B on the starting screen, playtime in Game info, and the controller test. `test_console_profiles` and `test_profiles_ui` test profiles in both modes. `test_console_network` and `test_network_ui` test Wi-Fi, first-time setup, and Wi-Fi country against the real couchmix-system with the sim's pretend nmcli and iw. `test_console_settings` and `test_settings_ui` test Settings, the power menu, and home's place against couchmix-system. `test_theme` checks palette contrast invariants and procedural covers. `test_launcher_ui`, `test_library_screens`, and `test_system_ui` render Home, suspended games, Options, All games, Game info, Add a game, Settings, pairing, dialogs, toasts, power menu, and the starting screen in light and dark modes. `test_home_shelf_navigation` drives the controller through Home's shelves and header. `test_sockets` checks `LineSocket` against a Unix socket.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`console/README.md`):
@@ -187,29 +187,46 @@ node as the runner does).
 
 ## Developer mode
 
+Developer mode is on by default: a console turns it on at its first boot,
+and Settings can turn it off, where it then stays. It's SSH for computers
+on this network that you allow, with full control of the console, for
+making games.
+
+**Pairing a computer.** On a computer on this network, `couchmix-dev pair`
+asks the console over the network; there's no code to start. The TV puts
+up "Allow this computer?" over whatever screen is up (not over a game in
+front: it comes when the screens do), with the computer's name, where it
+asked from, and a 6-digit code, big ("482 913"): "Tell your computer this
+code. Choose Allow once it says the codes match." couchmix-dev checks the
+code against its own, and only then says to choose Allow. Only Allow,
+chosen on the TV, adds the computer's key: the focus starts on Don't
+allow, an A in the prompt's first moment isn't taken, and B is Don't
+allow. The prompt goes when couchmix-system stops saying it's pending
+(answered, or run out), and it wakes a dimmed screen.
+
 Settings > About's first row, Developer mode (saying On or Off), opens
 its screen; so does Home's Get started on a console with nothing
 installed. The Developer mode screen, laid out as the pairing screen:
 
 - **Off:** what it does, Turn on and Cancel, the focus on Cancel (so the
   press that got there doesn't turn it on). Turning on shows the pairing
-  screen's spinner, then a code at once.
-- **The code:** six digits, big, and `dev/couchmix-dev enroll 482913`
-  under them; it works for 5 minutes, and says when a wrong code has been
-  sent. A key coming in is ticked ("Added me@mac's key.", its
-  fingerprint), a code run out or too many wrong ones say so, with New
-  code. Done, B, Home or anything else that leaves the screen ends the
-  code: it's only good while it's on the TV.
-- **On:** developer mode, SSH (`couchmix@couchmix.local`), the keys and
-  the bench's tools, with Add a key and Turn off, which asks first, on
-  Cancel.
+  screen's spinner.
+- **On:** "Ready. On a computer on this network, run:" and
+  `couchmix-dev pair`, big; SSH (`couchmix@couchmix.local`), the keys, how
+  the last pairing went, and the bench's tools once Turn on here has
+  fetched them; Done, and Turn off, which asks first, on Cancel.
 - **Set up by setup.sh** (the dev Pi): "On, set up by setup.sh", and no
-  Turn off.
+  Turn off. Computers pair with it all the same.
 
-With it on, Settings says so beside About ("Developer mode on").
-couchmix-system does the work (its `devmode.py`). About also shows the board's `Model` (from
-`/proc/device-tree/model`, such as Raspberry Pi 5 or Radxa ROCK 5C) when
-known, along with uptime, temperature, and throttling on boards that report it.
+With it on, Settings says so beside About ("Developer mode on"). About's
+facts start with how a computer finds the console: its Name on the
+network (avahi's, such as `couchmix.local`), its Address (the first one,
+IPv4 first, or Not connected) and its Console ID, the same 12 hex digits
+`couchmix-dev find` shows. couchmix-system does the work (its
+`devmode.py`, and the identity in its state). About also shows the
+board's `Model` (from `/proc/device-tree/model`, such as Raspberry Pi 5 or
+Radxa ROCK 5C) when known, along with uptime, temperature, and throttling
+on boards that report it.
 
 ## Wi-Fi and the first-time setup
 

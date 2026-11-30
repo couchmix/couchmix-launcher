@@ -173,6 +173,18 @@ class About(unittest.TestCase):
         self.assertEqual(info.os_name(p), "Debian GNU/Linux 13 (trixie)")
         self.assertIsNone(info.os_name(os.path.join(d, "none")))
 
+    def test_console_id(self):
+        d = tempfile.mkdtemp(prefix="m6-id-")
+        p = os.path.join(d, "machine-id")
+        with open(p, "w") as f:
+            f.write("0123456789abcdef0123456789abcdef\n")
+        self.assertEqual(info.console_id(p), "21a43c32dcb2")
+        for text in ("", "\n", "uninitialized\n"):
+            with open(p, "w") as f:
+                f.write(text)
+            self.assertIsNone(info.console_id(p), text)
+        self.assertIsNone(info.console_id(os.path.join(d, "missing")))
+
     def test_uptime_and_temperature(self):
         d = tempfile.mkdtemp(prefix="m6-facts-")
         up, temp = os.path.join(d, "uptime"), os.path.join(d, "temp")

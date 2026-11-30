@@ -8,8 +8,14 @@ shim's: the source's hash, from the stamp console/pi/setup.sh
 writes when it builds it.
 
 Uptime, temperature and throttling are read on every ask.
+
+The console's id (console_id) is what its mDNS record (announce.py) and
+couchmix-dev know it by: a hash of /etc/machine-id, so it lasts as long as
+the install does, and the machine-id itself, which systemd says not to
+expose, never leaves the console.
 """
 
+import hashlib
 import os
 import platform
 import re
@@ -18,6 +24,7 @@ import subprocess
 # vcgencmd get_throttled's bits: 0-3 now, 16-19 at some point since boot.
 THROTTLE_BITS = {0: "under-voltage", 1: "frequency capped", 2: "throttled", 3: "soft temperature limit"}
 DEVICE_MODEL = "/proc/device-tree/model"
+MACHINE_ID = "/etc/machine-id"
 
 
 def first_line(path):
@@ -26,6 +33,21 @@ def first_line(path):
             return f.readline().strip() or None
     except OSError:
         return None
+
+
+def console_id(path=MACHINE_ID):
+    """12 hex characters that name this console, or None before systemd
+    has made a machine-id (none, empty, or "uninitialized" on an image
+    that hasn't booted yet). Salted, so it isn't the hash anyone else
+    takes of the machine-id."""
+    try:
+        with open(path) as f:
+            mid = f.read(256).strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not mid or mid == "uninitialized":
+        return None
+    return hashlib.sha256(b"couchmix-console-id\n" + mid.encode()).hexdigest()[:12]
 
 
 def run_text(run, args, timeout=3.0):

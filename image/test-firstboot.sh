@@ -2,15 +2,16 @@
 # The first boot without hardware: the image's root
 # filesystem booted in a container with systemd as PID 1, twice. Checks what
 # couchmix-firstboot does on the first boot (linger, its log), that it
-# disables itself and doesn't run on the second, that SSH stays off, and
-# that Raspberry Pi OS makes the per-device state the image leaves out.
+# disables itself and doesn't run on the second, that developer mode comes
+# on by default (SSH for keys only, with none yet, and sudo) and stays on,
+# and that Raspberry Pi OS makes the per-device state the image leaves out.
 # Then the time zone: its never-chosen marker, and the polkit rule that lets
 # the console's user set it through timedated (and nothing else of
 # timedated's), as couchmix-system does. Then developer mode, on the image
-# as it is (check/devmode_boot.py): on
-# from a key on the boot partition, a key enrolled with the code over the
-# container network (added with Add key, as the TV would), the bench's
-# extras, setup.sh run on it as deploy.sh does, and off. Then Raspberry Pi
+# as it is (check/devmode_boot.py): off, then on
+# from a key on the boot partition, a computer paired over the container
+# network (couchmix-dev find and pair, allowed as the TV would), the
+# bench's extras, setup.sh run on it as deploy.sh does, and off. Then Raspberry Pi
 # Imager's OS customisation (Imager 1's firstrun.sh through systemd.run=),
 # booted in a container of its own: ignored. Then the reboot fallback, in
 # another: a launcher that keeps failing logs a reboot under the dev Pi's
@@ -106,9 +107,10 @@ after=$(links in_c)
 changed=$(diff <(echo "$before") <(echo "$after") | grep '^[<>]' || true)
 unexpected=$(echo "$changed" | grep -v -e '^< .*/multi-user.target.wants/couchmix-firstboot.service ' \
   -e '^< .*/sysinit.target.wants/rpi-resize.service ' \
-  -e '^< .*/basic.target.wants/armbian-resize-filesystem.service ' | grep . || true)
+  -e '^< .*/basic.target.wants/armbian-resize-filesystem.service ' \
+  -e '^> .*/multi-user.target.wants/ssh.service ' -e '^> /etc/systemd/system/sshd.service ' | grep . || true)
 if [ -z "$unexpected" ]; then
-  echo "PASS the first boot enabled nothing, and disabled only first-boot units: $(echo "$changed" | tr '\n' ' ')"
+  echo "PASS the first boot enabled only SSH (developer mode, by default), and disabled only first-boot units: $(echo "$changed" | tr '\n' ' ')"
 else
   echo "FAIL the first boot changed what's enabled: $(echo "$unexpected" | tr '\n' ' ')"
   fails=$((fails + 1))
@@ -121,8 +123,8 @@ check "its log" 'cat /var/log/couchmix-firstboot.log'
 check "linger on for couchmix" 'test -e /var/lib/systemd/linger/couchmix && ls /var/lib/systemd/linger'
 check "the user manager is up (linger)" 'systemctl is-active user@1000.service'
 check "couchmix-firstboot disabled itself" 'test "$(systemctl is-enabled couchmix-firstboot.service)" = disabled'
-check "SSH off and disabled" '! systemctl is-active -q ssh.service && ! systemctl is-active -q ssh.socket &&
-   test "$(systemctl is-enabled ssh.service ssh.socket | sort -u)" = disabled'
+check "SSH on and enabled (developer mode, by default), its socket not" 'systemctl is-active -q ssh.service &&
+   test "$(systemctl is-enabled ssh.service)" = enabled && test "$(systemctl is-enabled ssh.socket)" = disabled'
 if [ "$BOARD_FAMILY" = rpi ]; then
   check "userconfig and systemd-networkd stay disabled" \
     'test "$(systemctl is-enabled userconfig.service systemd-networkd.service | sort -u)" = disabled'
@@ -131,7 +133,8 @@ else
     'test "$(systemctl is-enabled armbian-firstrun.service)" = masked &&
      test "$(systemctl is-enabled systemd-networkd.service)" = disabled'
 fi
-check "nothing listens on port 22" '! ss -Hltn "sport = :22" | grep -q .'
+check "sshd listens on port 22" 'ss -Hltn "sport = :22" | grep -q .'
+check "no key to get in with yet" '! test -s /home/couchmix/.ssh/authorized_keys'
 check "SSH host keys made on the first boot" 'ls /etc/ssh/ssh_host_*_key.pub'
 if [ "$BOARD_FAMILY" = rpi ]; then
   check "the rename wizard didn't run" 'test "$(systemctl show -P ExecMainStartTimestampMonotonic userconfig.service)" = 0'
@@ -144,7 +147,7 @@ if [ "$BOARD_FAMILY" = rpi ]; then
 else
   check "the time zone the base OS's until it's looked up" 'readlink /etc/localtime | grep "/zoneinfo/"'
 fi
-check "no sudo for couchmix" '! runuser -u couchmix -- sudo -n true 2>/dev/null'
+check "sudo for couchmix (developer mode)" 'runuser -u couchmix -- sudo -n true'
 check "the user units there, couchmix.target wanting the five" \
   'u() { runuser -u couchmix -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user "$@"; }
    for s in couchmix-supervisor couchmix-input couchmix-launcher couchmix-bt couchmix-system; do
@@ -155,10 +158,11 @@ check "labwc on the autologin tty starts couchmix.target" \
   'grep -q "systemctl --user start couchmix.target" /home/couchmix/.config/labwc/autostart &&
    grep -q couchmix-labwc /home/couchmix/.bash_profile &&
    cat /etc/systemd/system/getty@tty1.service.d/autologin.conf | grep -o "autologin couchmix"'
-check "developer mode off, installed" \
+check "developer mode on by default, without the extras" \
   'test "$(systemctl is-enabled couchmix-devmode-boot.service)" = enabled &&
    python3 /usr/local/libexec/couchmix-devmode status | python3 -c "import json, sys; d = json.load(sys.stdin);
-assert not d[\"on\"] and d[\"locked\"] is None and d[\"user\"] == \"couchmix\", d"'
+assert d[\"on\"] and d[\"how\"] == \"default\" and d[\"extras\"][\"state\"] == \"none\" and d[\"locked\"] is None
+assert d[\"user\"] == \"couchmix\", d"'
 
 echo "== second boot"
 docker restart -t 20 "$C" > /dev/null
@@ -167,7 +171,9 @@ check "couchmix-firstboot didn't run again" \
   'test "$(systemctl show -P ExecMainStartTimestampMonotonic couchmix-firstboot.service)" = 0 &&
    test "$(grep -c "first boot of" /var/log/couchmix-firstboot.log)" = 1'
 check "the user manager is up at boot (linger)" 'systemctl is-active user@1000.service'
-check "SSH still off" '! systemctl is-active -q ssh.service && ! systemctl is-active -q ssh.socket'
+check "SSH still on" 'systemctl is-active -q ssh.service'
+check "couchmix-devmode-boot didn't run again (the state's there)" \
+  'test "$(systemctl show -P ConditionResult couchmix-devmode-boot.service)" = no'
 check "the time zone's marker still there" 'test -f /home/couchmix/couchmix/time-zone-auto'
 
 echo "== the time zone"

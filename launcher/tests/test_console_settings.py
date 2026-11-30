@@ -194,12 +194,20 @@ class SettingsScreen(SystemBase):
                                   "kernel": "6.12.47+rpt-rpi-2712", "labwc": None}})
         self.to("about")
         lines = self.rows(1)
-        self.assertEqual(list(lines)[:3], ["Launcher", "System", "Runner"])
+        self.assertEqual(list(lines)[:6], ["Name", "Address", "Console ID", "Launcher", "System", "Runner"])
         self.assertEqual(lines["Runner"], "440d811b6b0a")
         self.assertEqual(lines["labwc"], "Not known")
         self.assertEqual(lines["Uptime"], "1 day, 2 hours")
         self.assertEqual(lines["Temperature"], "57 °C")
         self.assertEqual(lines["Throttled"], "Not now. Since it started: under-voltage, throttled")
+        # The facts start with how a computer finds the console: not known
+        # until couchmix-system says.
+        self.assertEqual([lines[k] for k in ("Name", "Address", "Console ID")], ["Not known"] * 3)
+        c.on_system({**system_state(), "identity": {"id": "21a43c32dcb2", "name": "couchmix.local",
+                                                    "addresses": ["192.168.1.40", "fd00::40"]}})
+        lines = self.rows(1)
+        self.assertEqual([lines[k] for k in ("Name", "Address", "Console ID")],
+                         ["couchmix.local", "192.168.1.40", "21a43c32dcb2"])
         # A goes in, on Developer mode, above the facts
         # (test_console_devmode): the facts take no focus.
         self.assertEqual(self.rows(0), {"Developer mode": "Off"})
@@ -219,7 +227,7 @@ class SettingsScreen(SystemBase):
                                   "os": "Armbian 25.02 (trixie)", "kernel": "6.12.20-rockchip64", "labwc": "0.8.4"}})
         self.to("about")
         lines = self.rows(1)
-        self.assertEqual(list(lines)[:3], ["Launcher", "System", "Runner"])
+        self.assertEqual(list(lines)[:6], ["Name", "Address", "Console ID", "Launcher", "System", "Runner"])
         self.assertEqual(lines["Model"], "Radxa ROCK 5C")
         self.assertEqual(lines["Temperature"], "44 °C")
         self.assertNotIn("Throttled", lines)

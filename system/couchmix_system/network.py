@@ -13,7 +13,10 @@ loop) and every minute: the devices (the first Wi-Fi and the first
 Ethernet), the saved connections and which is up, NetworkManager's
 connectivity (full, limited, portal, none, unknown), and the networks
 nearby from its last scan, one per name, strongest first. A scan is asked
-for only while someone's looking (the launcher's Network screen).
+for only while someone's looking (the launcher's Network screen). And the
+console's addresses (addresses: `ip -o addr`), for Settings > About and
+the state's identity: IPv4 first, then global and unique local IPv6 ones,
+never loopback, link-local or a temporary (privacy) one.
 
 Joining never cuts the console off:
   - A network with a new password gets a connection of its own, made with
@@ -89,6 +92,7 @@ logged; nmcli is given one on its command line for a moment, as
 """
 
 import http.client
+import ipaddress
 import json
 import os
 import queue
@@ -119,6 +123,7 @@ TRIAL = "couchmix-trial-"
 WIFI_TYPES = ("802-11-wireless", "wifi")
 CONNECTIVITY = ("full", "limited", "portal", "none", "unknown")
 SSID_MAX = 32  # bytes
+ULA = ipaddress.ip_network("fc00::/7")  # unique local IPv6: a home's own, as an IPv4 192.168 is
 
 
 def split(line):
@@ -166,6 +171,40 @@ def password_ok(pw):
 
 def ssid_ok(ssid):
     return isinstance(ssid, str) and ssid != "" and len(ssid.encode()) <= SSID_MAX and ssid.isprintable()
+
+
+def addresses(run=subprocess.run):
+    """The console's addresses, from `ip -o addr` (iproute2, on every
+    console; a few ms): IPv4 first, then global and unique local IPv6, in
+    the kernel's order, each once. [] if ip can't be run."""
+    try:
+        r = run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=CALL_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return parse_addresses(r.stdout) if r.returncode == 0 else []
+
+
+def parse_addresses(text):
+    v4, v6 = [], []
+    for line in text.splitlines():
+        f = line.replace("\\", " ").split()
+        if len(f) < 4 or f[2] not in ("inet", "inet6"):
+            continue
+        flags = set(f[4:])
+        if flags & {"temporary", "tentative", "dadfailed", "deprecated"}:
+            continue
+        try:
+            ip = ipaddress.ip_interface(f[3]).ip
+        except ValueError:
+            continue
+        if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            continue
+        if ip.version == 6 and not (ip.is_global or ip in ULA):
+            continue
+        out = v4 if ip.version == 4 else v6
+        if str(ip) not in out:
+            out.append(str(ip))
+    return v4 + v6
 
 
 def probe(url=PROBE_URL, timeout=PROBE_S):
@@ -255,8 +294,9 @@ class Network:
     that thread) whenever wire() has something new."""
 
     def __init__(self, nmcli, log, changed=lambda: None, scan_wait=SCAN_WAIT_S, probe=probe, back_file=None,
-                 scanned=lambda: None):
+                 scanned=lambda: None, addresses=addresses):
         self.nm = nmcli
+        self.addresses = addresses  # () -> the console's addresses, read with the rest
         self.log = log
         self.changed = changed
         self.scanned = scanned  # after each scan asked for: the Wi-Fi country looks at it (wificountry.py)
@@ -272,7 +312,8 @@ class Network:
         self.job_n = 0
         self.scan_asked = 0.0
         self.st = {"available": None, "error": None, "ethernet": None, "wifi": None, "connectivity": "unknown",
-                   "networks": [], "saved": [], "scanning": False, "scanned": False, "job": None, "back": None}
+                   "networks": [], "saved": [], "scanning": False, "scanned": False, "job": None, "back": None,
+                   "addresses": []}
         self.profiles = []  # [{"id", "uuid", "ssid", "autoconnect", "device"}] for Wi-Fi
         # The way back after a failed join (go_back), while it lasts. Only
         # the thread touches it (set_back); written to back_file as the
@@ -285,6 +326,7 @@ class Network:
         with self.lock:
             st = dict(self.st)
             st["networks"] = [dict(n) for n in st["networks"]]
+            st["addresses"] = list(st["addresses"])
             st["job"] = dict(st["job"]) if st["job"] else None
             return st
 
@@ -486,7 +528,7 @@ class Network:
         if rows is None:
             first = self.st["available"] is not False
             self.set(available=False, error=err, ethernet=None, wifi=None, networks=[], saved=[],
-                     connectivity="unknown")
+                     connectivity="unknown", addresses=self.addresses())
             if first:
                 self.log("network", available=False, error=err, why=why)
             return False
@@ -521,7 +563,7 @@ class Network:
         before = (self.st["wifi"] or {}).get("ssid"), self.st["connectivity"], bool(self.st["ethernet"])
         self.profiles = profiles
         self.set(available=True, error=None, wifi=wifi, ethernet=eth, networks=nets, saved=saved,
-                 connectivity=conn)
+                 connectivity=conn, addresses=self.addresses())
         after = (wifi or {}).get("ssid"), conn, bool(eth)
         if before != after or why == "start":
             self.log("network", why=why, wifi=after[0], connectivity=conn, ethernet=after[2],
