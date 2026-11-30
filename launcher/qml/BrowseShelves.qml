@@ -102,7 +102,7 @@ Item {
                         y: x
                         width: 55 * browse.u
                         height: width
-                        path: Theme.icons[({genre:"all",all:"all",add:"add",devmode:"code"})[entry.modelData.kind]] || ""
+                        path: Theme.icons[({all:"all",add:"add",devmode:"code"})[entry.modelData.kind]] || ""
                         color: parent.labelColor
                     }
                     Label {

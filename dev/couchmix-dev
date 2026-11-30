@@ -1072,7 +1072,7 @@ def play(agent, cart):
         ev = m.get("event")
         return ev == "disconnected" or m.get("cart") == cart and (
             (ev == "state" and m.get("state") == "running") or ev == "rejected"
-            or (ev == "terminated" and not m.get("restart")))
+            or ev == "terminated")
     wait = LAUNCH_WAIT + (PREPARE_WAIT if r.get("preparing") else 0)
     e = agent.wait(done, mark, wait)
     if e is None:
@@ -1591,7 +1591,7 @@ def report(agent, project, mark):
     news, mark = agent.news(mark)
     for m in news:
         if m.get("event") == "terminated" and m.get("cart") == project.console_cart \
-                and not m.get("restart") and m.get("reason") not in ("quit", "exited"):
+                and m.get("reason") not in ("quit", "exited"):
             say(f"{stamp()} {project.console_cart} ended: {refusal(m)}")
         elif m.get("event") == "disconnected":
             say(f"{stamp()} lost the supervisor; still watching")

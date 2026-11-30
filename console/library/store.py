@@ -10,10 +10,10 @@ On-disk layout under one filesystem:
                                it is an install, root/ without it half of one
   downloads/<id>.part          a download in progress, and .json to resume it
   saves/<profile>/<id>/        the game's saves, its /save in the jail;
-                               uninstall and remove never touch it
+                               remove never touches it
   caches/<id>/                 the game's shader cache, its /var/cache/mesa in the jail:
                                Mesa's compiled shaders, kept between launches; not
-                               saves, so cleared by uninstall and remove, and by
+                               saves, so cleared by remove, and by
                                reconcile once its game has no tree (caches/dev-<name>/
                                for a dev cart, while the cart is in --carts)
   profiles.json                the profiles, beside saves/ (--profiles)
@@ -26,8 +26,8 @@ on the writer's thread once the rename is durable. Library's methods run
 with the supervisor's lock held (write_failed, which only logs, aside); the
 writer never holds it while it waits for the disk.
 
-States: downloading, installed, failed, not_installed (uninstalled, or added
-while offline), unplayable (refused at validation or by the runner).
+States: downloading, installed, failed, not_installed (added while offline,
+a stopped download, or its tree gone), unplayable (refused at validation or by the runner).
 
 failures and launch_pending are the supervisor's repeated-failure count for
 the game and whether a launch of it is under way (Supervisor.failures), kept
@@ -70,28 +70,6 @@ PROFILE_MAX = 8
 PROFILE_FIRST = "default"  # the profile a console starts with: Player 1
 PROFILE_AVATARS = 32  # stable catalogue indices shared with the launcher
 PROFILE_NAME_MAX = 16
-
-
-def game_tags(*records):
-    """Bound the publisher-supplied genres and tags sent in library listings."""
-    tags = []
-    for metadata in records:
-        if not isinstance(metadata, dict):
-            continue
-        for field in ("tags", "genres"):
-            values = metadata.get(field)
-            if not isinstance(values, list):
-                continue
-            for value in values:
-                name = value.get("name") if isinstance(value, dict) else value
-                if not isinstance(name, str):
-                    continue
-                tag = urls.display_text(name.casefold(), 32)
-                if tag and tag not in tags:
-                    tags.append(tag)
-                    if len(tags) == 12:
-                        return tags
-    return tags
 
 
 def save_files(path):
@@ -380,7 +358,7 @@ class Download:
         self.to_check = None
         self.final = None        # the worker's outcome line
         self.cancelled = False   # cancel_download asked for it
-        self.dropped = False     # uninstall/remove killed it; ignore its outcome
+        self.dropped = False     # remove killed it; ignore its outcome
         self.last_event = 0.0
         self.started = time.monotonic()
 
@@ -461,7 +439,7 @@ class Library:
         return True
 
     def drop_cache(self, gid):
-        """Its game's gone (uninstall, remove): its cache too. One that
+        """Its game's tree is gone: its cache too. One that
         won't go is said (cache_clear_failed) and left to reconcile, which
         clears a cache whose game has no tree: the game's files are gone
         by now, and the command goes on."""
@@ -519,7 +497,7 @@ class Library:
                 "added": time.time(), "name": stem or "Untitled game",
                 "name_source": "url" if stem else "default", "version": None, "players": None,
                 "notes": [],
-                "creator": None, "description": None, "cover": None, "cover_file": None,
+                "creator": None, "description": None, "cover": None,
                 "source": {"kind": "url"},
                 "size": None, "sha256": None, "etag": None, "weak_etag": None, "last_modified": None,
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
@@ -574,16 +552,15 @@ class Library:
         save = self.save_status(gid)
         played = self.played_by(rec)
         source = rec.get("source") or {"kind": "url"}
-        manifest = (rec.get("validation") or {}).get("manifest")
         upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
         out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
-               "players": rec.get("players"), "tags": game_tags(source, manifest),
+               "players": rec.get("players"),
                "has_save": save["state"] == "saved", "last_saved": save["last_saved"],
                "last_played": played.get("last_played"), "playtime_s": self.playtime(gid),
                "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
                "source": source,
-               "cover_file": rec.get("cover_file"),
+               "cover_file": self.cover_file(rec),
                "update": upd,
                "update_available": bool(upd and upd.get("state") == "available"),
                "update_version": upd.get("version") if upd and upd.get("state") == "available" else None,
@@ -649,6 +626,7 @@ class Library:
         upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
         game["update_available"] = bool(upd and upd.get("state") == "available")
         game["update_version"] = upd.get("version") if upd and upd.get("state") == "available" else None
+        game["cover_file"] = self.cover_file(rec)
         game["download"] = None
         if self.dl and self.dl.gid == gid:
             game["download"] = self.download_view(self.dl)
@@ -809,29 +787,6 @@ class Library:
         self.changed(gid)
         return {"ok": True, "freed": freed}
 
-    def cmd_uninstall(self, msg):
-        gid = msg.get("id")
-        rec = self.games.get(gid)
-        if not rec:
-            return {"ok": False, "error": "no_such_game"}
-        if self.sup.running_game_id() == gid:
-            return {"ok": False, "error": "running", "detail": "quit the game first"}
-        self.cancel_update_check(gid)
-        self.drop_download(gid)
-        unlink(self.part(gid))
-        unlink(self.sidecar(gid))
-        # The tree first, then the record: a crash in between leaves an
-        # "installed" record with no tree, which reconcile turns into
-        # not_installed. The other order would bring the tree back. The
-        # writer syncs the directory before it renames the record in.
-        removed = self.remove_tree(gid)
-        rec.update(state="not_installed", error=None, partial=None, unplayable=None,
-                   installed_at=None, bundle=None, update=None)
-        self.write(rec)
-        self.sup.events.write("uninstalled", id=gid, removed_cart=removed)
-        self.changed(gid)
-        return {"ok": True}
-
     def cmd_remove(self, msg):
         gid = msg.get("id")
         if gid not in self.games:
@@ -898,7 +853,7 @@ class Library:
         # game can ever have.
         used = st.f_blocks - st.f_bfree
         # The games' shader caches too: each up to 128 MiB, kept until its
-        # game goes (uninstall, remove), which no other line counts.
+        # game goes, which no other line counts.
         return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": (used + st.f_bavail) * st.f_frsize,
                 "reserve": self.sup.args.download_reserve, "carts_bytes": carts,
                 "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads),
@@ -1546,7 +1501,7 @@ class Library:
         now durable."""
         with self.sup.lock:
             if self.dl is not dl or self.closing:
-                return  # cancelled, uninstalled or removed meanwhile, or shutting down
+                return  # cancelled or removed meanwhile, or shutting down
             gid = dl.gid
             a = self.sup.args
             rec = self.games[gid]
@@ -1634,7 +1589,7 @@ class Library:
 
     def drop_download(self, gid):
         """Kill this game's download outright, and forget it: its outcome
-        no longer matters, the game is being uninstalled or removed."""
+        no longer matters, the game is being removed."""
         dl = self.dl
         if not dl or dl.gid != gid:
             return
@@ -1966,6 +1921,19 @@ class Library:
         except OSError:
             return False
 
+    def cover_file(self, rec):
+        """The installed tree's cover image, as an absolute path, for the
+        launcher's tile and page: the cover its validation found, if it's a
+        regular file in the tree now. None for no cover."""
+        rel = rec.get("cover")
+        if not isinstance(rel, str) or not self.tree_file(rec["id"], rel):
+            return None
+        root = self.cart(rec["id"])
+        path = os.path.join(root, *rel.split("/"))
+        if os.path.islink(root) or not os.path.realpath(path).startswith(os.path.realpath(root) + os.sep):
+            return None
+        return path
+
     @staticmethod
     def tree_bytes(rec):
         """What the installed tree unpacked to, from its validation."""
@@ -1986,7 +1954,7 @@ class Library:
         return True
 
     def remove_tree(self, gid):
-        """Uninstall's: installed.json first, so a crash part way leaves
+        """An install taken out: installed.json first, so a crash part way leaves
         half an install, which reconcile clears; then the tree, and its
         shader cache, which no other tree can use."""
         had = unlink(self.installed_path(gid))
@@ -2214,8 +2182,8 @@ class Library:
         return notes
 
     def reconcile_caches(self, notes):
-        """Shader caches with nothing to run them: a removed or uninstalled
-        game's (a crash between its tree's going and its cache's), a dev
+        """Shader caches with nothing to run them: a removed game's or one
+        whose tree went (a crash between its tree's going and its cache's), a dev
         cart's that isn't in --carts any more, and the trash."""
         try:
             carts = getattr(self.sup.args, "carts", None)

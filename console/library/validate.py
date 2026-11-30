@@ -71,7 +71,7 @@ CAPS = {
 NAME_PART_MAX = 255
 NAME_MAX = 4000
 COVER_MAX = 8 * MiB
-_IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
+IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")
 ZIP_MAGIC = b"PK\x03\x04"
 ELF_MAGIC = b"\x7fELF"
 
@@ -399,7 +399,7 @@ def _cover(obj, files, z, notes):
             head = f.read(8)
     except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
         raise Refused("zip_damaged", f"the cover {c!r} can't be read ({e})") from None
-    if not head.startswith(_IMAGE_MAGIC):
+    if not head.startswith(IMAGE_MAGIC):
         notes.append(f"the cover {c!r} isn't a PNG or JPEG image")
         return None
     return c

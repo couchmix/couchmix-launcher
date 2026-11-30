@@ -19,19 +19,14 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
           default's (boot).
   extras  what the bench needs: the reboot fallback in dry run, as on the
           dev Pi (~/.config/couchmix/reboot-dry-run: the bench's checks
-          kill services until it fires), the user in systemd-journal (the
-          bench reads the journal, and the image's user isn't in adm),
-          iperf3, evtest and python3-venv from apt (and what apt brings
-          with them, no more), the uhid rule, and hid-tools in
-          ~/couchmix/venv (made as the user). Only what wasn't there
-          already, and each is written down before it's made, so off takes
-          away what this put there, and only that, even when it was stopped
-          part way.
+          kill services until it fires), and the user in systemd-journal
+          (the bench reads the journal, and the image's user isn't in
+          adm). Only what wasn't there already, and each is written down
+          before it's made, so off takes away what this put there, and
+          only that, even when it was stopped part way.
   off     the user's authorized_keys (and authorized_keys2), the sudo
           rule, SSH (stopped, disabled, its sessions ended) and the extras,
-          all gone; /dev/uhid root's alone again. (/dev/uinput is the
-          input group's on every console: couchmix-input
-          clones a game's pads with it.)
+          all gone.
   boot    at boot, from couchmix-devmode-boot.service. When the card's
           boot partition has couchmix-dev.pub: its first public key goes
           into the user's authorized_keys, developer mode goes on, and the
@@ -71,7 +66,6 @@ import json
 import os
 import pwd
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -87,13 +81,6 @@ COMMENT_MAX = 100
 BOOT_KEY_MAX = 65536  # the boot partition's key file, read at most this much
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
-# What the bench needs (console/bench, console/tests), as console/pi/setup.sh
-# installs it. The packages too: apt lists may be gone on an image.
-EXTRA_PACKAGES = ("iperf3", "evtest", "python3-venv")
-VENV_PACKAGES = ("hid-tools==0.12", "pyudev")
-RULES = {
-    "uhid": 'KERNEL=="uhid", GROUP="input", MODE="0660"\n',
-}
 # Developer tools read the journal. Raspberry Pi OS
 # keeps it in memory, one file for everyone, which root, adm and this group
 # may read; the image's user is in neither.
@@ -102,12 +89,6 @@ MADE = "# Made by couchmix-devmode (developer mode)."
 
 SSH_UNIT = "ssh.service"
 EXTRAS_UNIT = "couchmix-devmode@extras.service"
-APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
-APT_RETRY_S = (10, 20, 30)  # apt-get update tried again after these, for a network still coming up
-# Waits for apt and dpkg's locks rather than failing at once: setup.sh may
-# be installing too (console/pi/steps/packages.sh waits for the extras, and
-# this for it).
-APT_LOCK = ("-o", "DPkg::Lock::Timeout=600")
 
 
 class Refused(Exception):
@@ -288,10 +269,8 @@ class Paths:
         self.lock = j("run", "couchmix-devmode.lock")
         self.sudoers = j("etc", "sudoers.d", "couchmix-dev")
         self.sshd_conf = j("etc", "ssh", "sshd_config.d", "00-couchmix-dev.conf")
-        self.rules = {name: j("etc", "udev", "rules.d", f"60-couchmix-{name}.rules") for name in RULES}
         self.boot_key = j("boot", "firmware", "couchmix-dev.pub")
         self.boot_keys = (self.boot_key, j("boot", "couchmix-dev.pub"))
-        self.dev = j("dev")  # /dev/uhid, which the rule gave the input group
         # sshd -t wants its privilege separation directory, which ssh.service
         # makes only as it starts: on a console where SSH never ran, it's not there.
         self.privsep = j("run", "sshd")
@@ -357,7 +336,7 @@ class Helper:
     tests."""
 
     def __init__(self, paths=None, run=subprocess.run, user=None, as_user=None, groups=None, out=print,
-                 clock=time.time, sleep=time.sleep):
+                 clock=time.time):
         self.paths = paths or Paths()
         self.run = run
         self.user = user or console_user(self.paths)
@@ -365,15 +344,13 @@ class Helper:
         self.groups = groups
         self.out = out
         self.clock = clock
-        self.sleep = sleep
 
     # ── small things ──
     def say(self, msg):
         self.out(f"couchmix-devmode: {msg}")
 
-    def sh(self, *args, check=True, timeout=120, env=None):
-        r = self.run(list(args), capture_output=True, text=True, timeout=timeout,
-                     env={**APT_ENV, **(env or {})} if env is not None else None)
+    def sh(self, *args, check=True, timeout=120):
+        r = self.run(list(args), capture_output=True, text=True, timeout=timeout)
         if check and r.returncode != 0:
             err = (r.stderr or r.stdout or "").strip().splitlines()
             raise Failed(f"{' '.join(args[:3])} failed: {err[-1] if err else r.returncode}")
@@ -611,21 +588,15 @@ class Helper:
         with contextlib.suppress(FileNotFoundError):
             os.remove(self.paths.sshd_conf)
 
-    def installed(self):
-        """Every package dpkg has installed."""
-        r = self.sh("dpkg-query", "-W", "-f", "${Package} ${db:Status-Abbrev}\n", check=False)
-        return {ln.split()[0] for ln in (r.stdout or "").splitlines() if len(ln.split()) > 1
-                and ln.split()[1].startswith("ii")}
-
     def note(self, **kw):
         """Written down in the extras' state before it's made: lists are
-        added to (rules, groups), anything else is set. off takes away what
-        it says, so an extras run stopped part way leaves nothing behind."""
+        added to (groups), anything else is set. off takes away what it
+        says, so an extras run stopped part way leaves nothing behind."""
         with self.locked():
             s = self.state()
             x = s["extras"]
             for k, v in kw.items():
-                if isinstance(v, list) and k != "pending":
+                if isinstance(v, list):
                     x[k] = sorted(set(x.get(k) or []) | set(v))
                 else:
                     x[k] = v
@@ -641,12 +612,10 @@ class Helper:
                 return "not on"
             x = s["extras"]
             x.update(state="installing", error=None)
-            x.setdefault("packages", [])
-            x.setdefault("rules", [])
             self.save(s)
         errors = []
-        # The reboot fallback's dry run first: it's what lets the bench kill
-        # services, and it takes no time.
+        # The reboot fallback's dry run: it's what lets the bench kill
+        # services.
         dry = self.dry_run_path()
         try:
             if not self.as_user(lambda: os.path.lexists(dry)):
@@ -661,90 +630,15 @@ class Helper:
                 r = self.sh("gpasswd", "-a", self.user, g, check=False)
                 if r.returncode:
                     errors.append(f"group {g}: {(r.stderr or '').strip()[-200:]}")
-        before = self.installed()
-        want = [p for p in EXTRA_PACKAGES if p not in before]
-        if want:
-            # What off takes away if this is stopped part way: the packages
-            # asked for, until apt says what it would bring with them.
-            self.note(pending=sorted(want))
-            try:
-                # At boot (the boot partition's key) the network may not be up
-                # yet: asked again a few times before it counts as failed.
-                for wait in APT_RETRY_S + (None,):
-                    try:
-                        self.sh("apt-get", "update", "-qq", *APT_LOCK, timeout=900, env={})
-                        break
-                    except Failed:
-                        if wait is None:
-                            raise
-                        self.sleep(wait)
-                # Only these and what they bring: not whatever else is
-                # installed meanwhile (the console's user has sudo already).
-                plan = self.sh("apt-get", "install", "-s", "--no-install-recommends", *want, check=False,
-                               timeout=300, env={})
-                planned = sorted({ln.split()[1] for ln in (plan.stdout or "").splitlines()
-                                  if ln.startswith("Inst ") and len(ln.split()) > 1}) if plan.returncode == 0 else []
-                self.note(pending=sorted(set(want) | set(planned)))
-                self.sh("apt-get", "install", *APT_LOCK, "-y", "-qq", "--no-install-recommends", *want,
-                        timeout=900, env={})
-            except (Failed, subprocess.TimeoutExpired) as e:
-                errors.append(f"packages: {e}")
-        with self.locked():
-            ours = set(self.state()["extras"].get("pending") or [])
-        new = sorted((self.installed() - before) & ours)
-        made_rules = []
-        for name, text in RULES.items():
-            path = self.paths.rules[name]
-            if not os.path.exists(path):
-                self.note(rules=[name])
-                os.replace(write_root_file(path, f"{MADE}\n{text}", 0o644), path)
-                made_rules.append(name)
-        if made_rules:
-            self.sh("udevadm", "control", "--reload", check=False)
-            for name in made_rules:
-                self.sh("udevadm", "trigger", os.path.join(self.paths.dev, name), check=False)
-        venv = self.venv_path()
-        try:
-            if not self.as_user(lambda: os.path.exists(os.path.join(venv, "bin", "python"))):
-                self.note(venv=True)
-            self.as_user(self.venv_fn())
-        except Failed as e:
-            errors.append(f"hid-tools: {e}")
         with self.locked():
             s = self.state()
             x = s["extras"]
-            x["packages"] = sorted(set(x.get("packages") or []) | set(new))
-            x.setdefault("venv", False)
             x.setdefault("dry_run", False)
-            x.pop("pending", None)
             x.update(state="failed" if errors else "installed", error="; ".join(errors)[:500] or None)
             self.save(s)
-        self.say(f"extras {x['state']}: packages {x['packages']}, rules {x['rules']}, venv {bool(x.get('venv'))}, "
-                 f"dry run {bool(x.get('dry_run'))}, groups {x.get('groups') or []}"
+        self.say(f"extras {x['state']}: dry run {bool(x.get('dry_run'))}, groups {x.get('groups') or []}"
                  + (f" ({x['error']})" if x["error"] else ""))
         return x["state"]
-
-    def venv_path(self):
-        """~/couchmix/venv, where the bench looks for hid-tools."""
-        return os.path.join(self.home(), "couchmix", "venv")
-
-    def venv_fn(self):
-        run, v = self.run, self.venv_path()
-
-        def venv():
-            made = not os.path.exists(os.path.join(v, "bin", "python"))
-            if made:
-                os.makedirs(os.path.dirname(v), exist_ok=True)
-                r = run(["python3", "-m", "venv", "--system-site-packages", v], capture_output=True, text=True,
-                        timeout=300)
-                if r.returncode:
-                    raise RuntimeError(f"venv: {(r.stderr or '').strip()[-200:]}")
-            r = run([os.path.join(v, "bin", "pip"), "install", "-q", *VENV_PACKAGES], capture_output=True, text=True,
-                    timeout=600)
-            if r.returncode:
-                raise RuntimeError(f"pip: {(r.stderr or '').strip()[-200:]}")
-            return made
-        return venv
 
     def dry_run_path(self):
         """While it's there, couchmix-reboot@ logs a reboot instead."""
@@ -764,32 +658,9 @@ class Helper:
 
     def extras_off(self, s):
         x = s.get("extras") or {}
-        self.sh("dpkg", "--configure", "-a", check=False, timeout=600, env={})
-        gone = sorted((set(x.get("packages") or []) | set(x.get("pending") or [])) & self.installed())
-        if gone:
-            self.sh("apt-get", "purge", *APT_LOCK, "-y", "-qq", *gone, check=False, timeout=900, env={})
-        rules = [n for n in x.get("rules") or [] if n in self.paths.rules]
-        for name in rules:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(self.paths.rules[name])
-        if rules:
-            self.sh("udevadm", "control", "--reload", check=False)
-            # The nodes keep the group and mode the rule gave them until the
-            # next boot: a reload doesn't touch them, nor does a change event
-            # with no rule to say otherwise. Back to the kernel's, root's
-            # alone, then a change event for any other rule there is.
-            for name in rules:
-                node = os.path.join(self.paths.dev, name)
-                self.sh("chown", "root:root", node, check=False)
-                self.sh("chmod", "0600", node, check=False)
-                self.sh("udevadm", "trigger", node, check=False)
         for g in x.get("groups") or []:
             if g in EXTRA_GROUPS:
                 self.sh("gpasswd", "-d", self.user, g, check=False)
-        if x.get("venv"):
-            v = self.venv_path()
-            with contextlib.suppress(Failed, OSError):
-                self.as_user(lambda: shutil.rmtree(v, ignore_errors=True))
         if x.get("dry_run"):
             dry = self.dry_run_path()
 

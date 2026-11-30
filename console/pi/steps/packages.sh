@@ -29,8 +29,6 @@ PKGS_CONSOLE=(
   "${PKGS_RUNTIME[@]}"
 )
 PKGS_BUILD=(make gcc libc6-dev)
-# The bench's: not in the image, where developer mode adds them.
-PKGS_BENCH=(evtest iperf3 python3-venv)
 # Board-family packages for Armbian RK3588/RK3588S boards (Radxa ROCK 5 series
 # and Orange Pi 5 series): GPT partitioning tools for first-boot rootfs
 # expansion, and base system services omitted from Armbian's minimal image;
@@ -48,29 +46,8 @@ installed_packages() {
   dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort
 }
 
-# Developer mode's extras install from apt in the background as it's
-# turned on (couchmix-devmode@extras.service, a oneshot: "activating" while
-# it runs), and apt takes one at a time: setup.sh run just after enrolling
-# (deploy.sh) waits for them rather than failing on apt's lock.
-wait_for_devmode_extras() {
-  local i state
-  for i in $(seq 1 180); do
-    state=$(systemctl is-active couchmix-devmode@extras.service 2>/dev/null || true)
-    case $state in
-      activating|active|reloading) ;;
-      *) return 0 ;;
-    esac
-    [ "$i" = 1 ] && echo "waiting for developer mode's extras to finish installing (couchmix-devmode@extras)"
-    sleep 5
-  done
-  echo "WARNING: developer mode's extras are still installing after 15 minutes: going on"
-}
-
 step_packages() {
   say "packages"
-  if live; then
-    wait_for_devmode_extras
-  fi
   local board_pkgs=()
   if [ "$(board_family)" = armbian-rk3588 ]; then
     board_pkgs=("${PKGS_ARMBIAN_RK3588[@]}")
@@ -96,13 +73,8 @@ PREF
   fi
   sudo apt-get "${APT_LOCK[@]}" update -qq
   if live; then
-    local bench=("${PKGS_BENCH[@]}")
-    if image_console; then
-      bench=()  # developer mode's extras, which off takes away
-    fi
     sudo apt-get "${APT_LOCK[@]}" install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \
-      ${board_pkgs[@]+"${board_pkgs[@]}"} "${PKGS_BUILD[@]}" \
-      ${bench[@]+"${bench[@]}"}
+      ${board_pkgs[@]+"${board_pkgs[@]}"} "${PKGS_BUILD[@]}"
     return
   fi
   apt-get install -y -qq --no-install-recommends "${PKGS_CONSOLE[@]}" \

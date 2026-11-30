@@ -177,10 +177,8 @@ About > Developer mode turns it off, and then it stays off, or on again.
   with `sshd -t`, and SSH enabled and started; `/etc/sudoers.d/couchmix-dev`
   (NOPASSWD), checked with `visudo -cf` before it's put in place. Half on
   is rolled back. Then, in the background, the bench's extras: the reboot
-  fallback's dry run (`~/.config/couchmix/reboot-dry-run`), the user in
-  `systemd-journal` (the bench reads the journal), iperf3, evtest and
-  python3-venv from apt with what apt brings for them, the uhid rule, and
-  hid-tools in `~/couchmix/venv` (made as the user): only what
+  fallback's dry run (`~/.config/couchmix/reboot-dry-run`), and the user in
+  `systemd-journal` (the bench reads the journal): only what
   wasn't there, each written down before it's made, so an install stopped
   part way leaves nothing off doesn't take.
 - **Finding it:** couchmix-system keeps an mDNS record up from start to
@@ -211,8 +209,7 @@ About > Developer mode turns it off, and then it stays off, or on again.
   `authorized_keys2` too, though the drop-in has sshd read
   `authorized_keys` only), then the helper: the sudo rule, SSH stopped and
   disabled with its sessions ended, the drop-in, and the extras it
-  installed, with `/dev/uhid` given back to root alone
-  (a udev reload leaves a node's group and mode as they were).
+  made.
 - **Recovery:** a public key in `couchmix-dev.pub` on the card's boot
   partition (`/boot/firmware/couchmix-dev.pub` on Pi 5 or
   `/boot/couchmix-dev.pub` on ROCK 5C): at boot,
@@ -287,7 +284,7 @@ the limits, and the listener and the record following developer mode)
 run with the rest; `tests/test_service.py` has the identity and the
 record's state against a pretend announcer. End to end, as root, in a
 systemd container that stands in for a household console, with another
-container as the Mac (about a minute; it fetches the extras from the network), from the
+container as the Mac (about a minute), from the
 repo root:
 
 ```sh
@@ -347,7 +344,7 @@ The checks in `pi/`, on the Pi, with the Pi's claim held (`console/pi/claim.sh`;
 python3 ~/couchmix-system/pi/check_sound.py           # the probe's tone at 80, 40 and muted
 python3 ~/couchmix-system/pi/check_sound.py --source tone   # the same sine from pw-play
 python3 ~/couchmix-system/pi/check_tick.py            # one tick per volume step, none stacked when held
-python3 ~/couchmix-system/pi/check_restart.py press   # with a game that saves running (the Godot probe or countcart); it restarts
+python3 ~/couchmix-system/pi/check_restart.py press   # with countcart running; it restarts
 python3 ~/couchmix-system/pi/check_restart.py after   # once it's back
 ```
 
@@ -355,4 +352,4 @@ A sink's monitor hears what goes into the sink, before its volume and mute,
 unless `monitor.channel-volumes` is on: `check_sound.py` turns it on for the
 recording and off after.
 
-In the Docker sim, `launcher/sim/run.sh` starts it.
+In the dev console (`couchmix-dev up`), [`dev/console/start`](../dev/console/start) starts it.

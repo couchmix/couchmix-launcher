@@ -79,6 +79,7 @@ its region and city pickers, and the zone on the setup's last step.
 import json
 import math
 import os
+import pathlib
 import stat
 import tempfile
 import time
@@ -146,7 +147,6 @@ REASONS = {
     "oom": "ran out of memory",
     "tasks_max": "tried to run more threads than this console allows",
     "crashed": "crashed",
-    "force_quit": "was force quit",
     "quit_timeout": "did not quit in time and was stopped",
     "malformed": "is not a valid cartridge",
     "cart_too_large": "is too large",
@@ -166,7 +166,6 @@ REASONS = {
     "cart_changed": "changed on disk since it was installed, so it wasn't started",
     "unplayable": "can't be played on this console",
     "disk_error": "couldn't be started: the console couldn't read its storage",
-    "restart_failed": "couldn't be started again",
     "cancelled": "was cancelled",
 }
 # How a game ended that needs no toast: the player chose it.
@@ -306,12 +305,13 @@ def clean_download(d, gid):
             "error": err if isinstance(err, dict) else None}
 
 
-def cover_view(key, rec=None):
-    """Use installed cover art or a procedural cover."""
-    cfile = string((rec or {}).get("cover_file"))
-    if cfile and (cfile.startswith("file://") or os.path.isfile(cfile)):
-        uri = cfile if cfile.startswith("file://") else "file://" + os.path.abspath(cfile)
-        return {"image": uri, "title": "#ffffff", "bg": "#161820"}
+def cover_view(key, path=None):
+    """The cart's own cover art, path (an absolute path the supervisor
+    gave: a library game's cover_file, a dev cart's entry in the list's
+    covers), while it's a file; else the procedural cover for key."""
+    path = string(path)
+    if path and os.path.isabs(path) and os.path.isfile(path):
+        return {"image": pathlib.Path(path).as_uri(), "title": "#ffffff", "bg": "#161820"}
     return covers.cover(key)
 
 
@@ -434,10 +434,6 @@ def runtime_dir():
     return fallback
 
 
-def default_socket(name):
-    return os.path.join(runtime_dir(), name)
-
-
 def write_boot_mark(path, text):
     """Write --boot-mark without following symlinks or touching anything
     that isn't our own regular file."""
@@ -478,6 +474,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.cart = None
         self.game = None  # the library game in front, if any
         self.carts = []
+        self.cart_covers = {}  # dev cart -> its cover art's path (the list's covers)
         self.has_library = None  # None until the library first answers
         self.games = []  # records, recently played first
         self.downloads = {}  # id -> the latest download event
@@ -490,7 +487,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.launch_cmd = None
         self.launch_waiting = False  # sent; until the state changes or it fails
         # What's starting, from the press until its first frame (or until
-        # it doesn't start): {"game", "cart", "restart"}, and since when.
+        # it doesn't start): {"game", "cart"}, and since when.
         self.starting = None
         self.starting_since = None
         # The supervisor holds the game's window below ours from its first
@@ -1650,8 +1647,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.check_sleep()
 
     def begin_launch(self, what):
-        """What the starting screen names. Its clock starts with the first
-        launch of an episode; a restart's second launch carries on."""
+        """What the starting screen names. Its clock starts with the
+        launch's first state."""
         if self.starting is None:
             self.starting_since = self.clock()
             # Wake a refresh then: the starting screen comes up, and later
@@ -2868,7 +2865,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         old = self.state
         if state == "launching" and old != "launching":
-            # A launch begins (ours or anyone's, or a restart): ask that the
+            # A launch begins (ours or anyone's): ask that the
             # game's window stay below ours until we're clear.
             self.raise_held = False
             self.sup.send(cmd="hold_raise")
@@ -2882,7 +2879,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             # A Resume asked for under an earlier pause is no answer to this one.
             self.resume_pending = False
         if state != "paused":
-            self.closing = False  # gone (or, from elsewhere, resumed or restarted)
+            self.closing = False  # gone (or, from elsewhere, resumed)
         if state in GAME_FRONT:
             self.switch = None  # a game started meanwhile, from somewhere else
             self.opts = None
@@ -2991,6 +2988,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif rt == "list" and msg.get("ok"):
             carts = msg.get("carts")
             self.carts = [c for c in carts if string(c)] if isinstance(carts, list) else []
+            found = msg.get("covers")
+            self.cart_covers = {c: p for c, p in found.items() if string(p)} if isinstance(found, dict) else {}
         elif rt == "status" and msg.get("ok"):
             self.set_state(msg, False)
         elif rt == "library":
@@ -3102,7 +3101,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.games[i] = {
                     **g,
                     **{k: rec[k] for k in ("state", "name", "has_save", "size",
-                                            "update", "update_available", "update_version") if k in rec},
+                                            "update", "update_available", "update_version", "cover_file")
+                                           if k in rec},
                 }
 
     def on_update_check(self, msg):
@@ -3231,7 +3231,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     # ── what the screens show (read by backend.py after every change) ──
     def tile(self, key, rec):
         """One tile, for home's shelves or All games. A game's or dev cart's
-        has its generated cover. A badge only when something's off, or for
+        has its cover art, or else its generated cover. A badge only when something's off, or for
         the suspended game: {badge (the whole of it, for a screen reader),
         brief (the words drawn on the tile), tone (sky, text, muted, coral:
         Theme.qml's), icon (busy, pause, bad)}. Progress is a fraction, -1
@@ -3241,7 +3241,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if key[0] == "game":
             dl = self.downloads.get(key[1])
             st = lib.state_of(rec, dl)
-            t.update(name=safe(lib.display_name(rec), 120), cover=cover_view(key[1], rec))
+            t.update(name=safe(lib.display_name(rec), 120), cover=cover_view(key[1], (rec or {}).get("cover_file")))
             if st == "downloading":
                 status = lib.row_status(dl)
                 frac, _ = lib.progress(dl)
@@ -3255,7 +3255,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             elif st == "unplayable":
                 t.update(badge="Can't be played", brief="Can't play", tone="coral", icon="bad")
         elif key[0] == "cart":
-            t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1]))
+            t.update(name=safe(pretty_cart(key[1]), 120), cover=cover_view(key[1], self.cart_covers.get(key[1])))
         elif key[0] == "all":
             t.update(name="All games")
         elif key[0] == "devmode":
@@ -3427,7 +3427,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         acts = self.page_actions()
         page_notes = [safe(n, 300) for n in lib.notes(rec)]
         return {
-            "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
+            "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec.get("cover_file")),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": page_notes,
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
@@ -3574,8 +3574,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # just started may not have yet.
         name = self.name_of(gid) if gid and self.game_rec(gid) else pretty_cart(cart) if cart and not gid else None
         slow = self.clock() - self.starting_since >= LAUNCH_SLOW_S
+        art = (self.game_rec(gid) or {}).get("cover_file") if gid else self.cart_covers.get(cart)
         return {"title": safe(f"Starting {name}..." if name else "Starting a game...", 200),
-                "cover": cover_view(gid or cart, self.game_rec(gid) if gid else None) if name else {}, "name": safe(name or "", 120),
+                "cover": cover_view(gid or cart, art) if name else {}, "name": safe(name or "", 120),
                 "note": "Some games take a while to start." if slow else ""}
 
     # ── the screen dimming and going off ──

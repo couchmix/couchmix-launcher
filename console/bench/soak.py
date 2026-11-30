@@ -19,12 +19,11 @@ happens:
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
     sticks a few times a second;
   - Home 1-5 times per game: Resume (A on the suspended game, first on
-    home), or browse along home's row and back first, or the supervisor's
-    restart (the launcher has no Restart game);
-  - Close game (Options, then A: the supervisor's Quit), or the
-    supervisor's force quit; then the save is checked.
+    home), or browse along home's row and back first;
+  - Close game (Options, then A: the supervisor's Quit); then the save is
+    checked.
 On its own clock (--every, --scale), between games or in the middle of one:
-  - every ~20 min: add a cart by URL, uninstall it, add it again;
+  - every ~20 min: add a cart by URL, remove it, add it again;
   - every ~10 min: unplug the pad and plug it back, mid-game and in the
     library in turn;
   - every ~30 min: SIGKILL the launcher; every ~90 min: the supervisor.
@@ -88,7 +87,7 @@ from couchmix_bench import Pad, Sup, claim  # noqa: E402
 from library import urls  # noqa: E402
 from runner.saves import scan as scan_saves  # noqa: E402
 
-DEFAULT_CARTS = ["probe"]  # carts/out/probe.cmx, or the Godot probe (carts/godot/build.py)
+DEFAULT_CARTS = ["probe"]  # carts/out/probe.cmx
 PAD_KEY = "couchmix-soak/pad0"
 GAME_COMM = "bwrap"  # a game's jail: bwrap and its reaper, the game under them
 DEFAULT_PORT = 8710  # fixed: a game's id is its URL's hash, port included
@@ -108,9 +107,8 @@ OVERDUE_S = 180  # then it runs wherever the console is
 # count.
 KILL_MIN_S = 30
 
-DEADLINES = {"launch": 30, "home": 3, "resume": 3, "browse": 6, "restart": 30, "quit": 15, "force_quit": 10,
-             "pad_replug": 30, "kill_launcher": 30, "kill_supervisor": 40, "add": 90, "uninstall": 10,
-             "readd": 90}
+DEADLINES = {"launch": 30, "home": 3, "resume": 3, "browse": 6, "quit": 15, "pad_replug": 30,
+             "kill_launcher": 30, "kill_supervisor": 40, "add": 90, "remove": 10, "readd": 90}
 
 UNITS = ["couchmix-supervisor.service", "couchmix-launcher.service", "couchmix-input.service",
          "couchmix-system.service", "couchmix-bt.service"]
@@ -147,9 +145,9 @@ LOGS_BOUND = 230 << 20
 RUNS_KEEP = 40
 RUNS_MAX = 100 << 20
 LOW_DISK = 1 << 30
-EXPECTED_ENDS = {"quit", "force_quit", "exited"}
+EXPECTED_ENDS = {"quit", "exited"}
 BAD_KINDS = {"events": {"command_crashed", "writer_error", "record_write_failed", "sync_failed", "library_error",
-                        "raise_failed", "client_dropped", "restart_failed"},
+                        "raise_failed", "client_dropped"},
              "launcher": {"error", "hidden_frame", "freeze_without_clear_frame"}}
 
 
@@ -979,19 +977,15 @@ def plan_session(rng, names, play_range):
     """What one game will be, drawn all at once so that a session cut
     short doesn't change the ones after it: the cart, the play time split
     between Home presses (1-5 of them, each followed by Resume, or Browse
-    library and the tile, or Restart game), and how it ends."""
+    library and the tile)."""
     cart = rng.choice(names)
     total = rng.uniform(*play_range)
     homes = rng.randint(1, 5)
     browse_at = rng.randrange(homes) if rng.random() < 0.3 else None
-    restart_at = rng.randrange(homes) if rng.random() < 0.2 else None
-    if restart_at == browse_at:
-        restart_at = None
-    force = rng.random() < 0.3
     cuts = sorted(rng.uniform(0, total) for _ in range(homes))
     segs = [max(3.0, b - a) for a, b in zip([0.0] + cuts, cuts + [total])]
-    after = ["browse" if i == browse_at else "restart" if i == restart_at else "resume" for i in range(homes)]
-    return {"cart": cart, "segments": segs, "after_home": after, "end": "force_quit" if force else "quit"}
+    after = ["browse" if i == browse_at else "resume" for i in range(homes)]
+    return {"cart": cart, "segments": segs, "after_home": after}
 
 
 class Watchdog(threading.Thread):
@@ -1264,11 +1258,11 @@ class Soak:
         st = self.con.call("status")
         if st.get("state") == "idle":
             return True
-        for cmd in ("quit", "force_quit"):
-            m = self.con.mark()
-            self.con.call(cmd)
-            if self.wait_state("idle", m, now() + 12):
-                return True
+        # A game that doesn't go on a quit is killed by its within_s.
+        m = self.con.mark()
+        r = self.con.call("quit")
+        if self.wait_state("idle", m, now() + (r.get("within_s") or 12) + 5):
+            return True
         return self.con.call("status").get("state") == "idle"
 
     def recover(self):
@@ -1573,8 +1567,7 @@ class Soak:
             if not self.act(step, getattr(self, "do_" + step), cart=cart)["ok"]:
                 return
         if self.act("home", self.do_home, cart=cart)["ok"]:
-            force = p["end"] == "force_quit"
-            self.act(p["end"], self.do_quit, cart=cart, force=force)
+            self.act("quit", self.do_quit, cart=cart)
 
     def do_launch(self, until, cart):
         gid = self.games[cart]
@@ -1699,52 +1692,26 @@ class Soak:
             out.update(ok=False, reason=f"resumed from {out['source']!r}, not the game's tile")
         return out
 
-    def do_restart(self, until, cart):
-        """The supervisor's restart, as a tool sends it: the launcher has
-        no Restart game."""
-        self.human(0.4, 1.0)
-        m = self.con.mark()
-        t = now()
-        self.con.call("restart")
-        self.state = "launching"
-        term = self.wait_ev(lambda e: e.get("event") in ("terminated", "disconnected"), m, until)
-        if not term or term.get("reason") != "quit" or not term.get("restart"):
-            return {"ok": False, "reason": f"not quit for a restart: {term}"}
-        with self.con.sup.cv:
-            after = next(i for i, x in enumerate(self.con.sup.events) if x is term) + 1
-        e = self.wait_ev(lambda e: is_state(e, "running") or e.get("event") in ("terminated", "rejected"),
-                         after, until)
-        if not e or not is_state(e, "running"):
-            self.game, self.state = None, "idle"
-            return {"ok": False, "reason": f"didn't start again: {e}"}
-        launch = self.wait_rec("events", "launch", t, until, game=self.game["gid"])
-        self.game["launch"] = launch or {}
-        self.state = "running"
-        return {"latency_ms": ms(e["t_recv"] - t)}
-
-    def do_quit(self, until, cart, force):
+    def do_quit(self, until, cart):
         """Close game: Options (Start) on the suspended game, then A on
-        Close game, first on its menu (the supervisor's Quit). Force quit
-        is the supervisor's: the launcher has none of its own (Close game
-        falls back to it when a game won't go)."""
+        Close game, first on its menu (the supervisor's Quit)."""
         self.human(0.4, 1.0)
         save = ((self.game or {}).get("launch") or {}).get("save")
         before = scan_saves(save) if save else None
         m = self.con.mark()
-        if self.hands and not force:
+        if self.hands:
             self.hands.tap("start")
             self.sleep(0.4)
             t = self.hands.tap("a")
         else:
             t = now()
-            self.con.call("force_quit" if force else "quit")
+            self.con.call("quit")
         term = self.wait_ev(lambda e: e.get("event") in ("terminated", "disconnected"), m, until)
         idle = self.wait_state("idle", m, until)
         g, self.game = self.game, None
         self.state = "idle" if idle else self.state
-        want = "force_quit" if force else "quit"
-        if not term or term.get("reason") != want:
-            return {"ok": False, "reason": f"ended as {term and term.get('reason')}, not {want}"}
+        if not term or term.get("reason") != "quit":
+            return {"ok": False, "reason": f"ended as {term and term.get('reason')}, not quit"}
         if not idle:
             return {"ok": False, "reason": "never back to idle"}
         return {"latency_ms": ms(idle["t_recv"] - t), **self.check_save(g, before, t, until)}
@@ -1920,25 +1887,21 @@ class Soak:
         return out
 
     def churn(self):
-        """Add the churn cart by URL, uninstall it, add it again (as a new
-        game first: it's removed if a run before left it)."""
+        """Add the churn cart by URL, remove it, add it again (as a new
+        game each time: it's removed first if a run before left it)."""
         lib = {g["id"] for g in self.con.call("library").get("games", [])}
         if self.churn_gid in lib:
             self.con.call("remove", id=self.churn_gid)
-        if self.act("add", self.do_add)["ok"] and self.act("uninstall", self.do_uninstall)["ok"]:
-            self.act("readd", self.do_add, again=True)
+        if self.act("add", self.do_add)["ok"] and self.act("remove", self.do_remove)["ok"]:
+            self.act("readd", self.do_add)
 
-    def do_add(self, until, again=False):
+    def do_add(self, until):
         t = now()
         r = self.con.call("add", url=self.churn_url, timeout=10)
         if not r.get("ok"):
             return {"ok": False, "reason": f"add refused: {r}"}
-        if bool(r.get("duplicate")) != again:
-            return {"ok": False, "reason": f"duplicate is {r.get('duplicate')}"}
-        if again:
-            d = self.con.call("download", id=r["id"])
-            if not d.get("ok"):
-                return {"ok": False, "reason": f"download refused: {d}"}
+        if r.get("duplicate"):
+            return {"ok": False, "reason": "already in the library"}
         rec = self.wait_game(r["id"], ("installed", "unplayable", "failed"), until)
         if not rec or rec["state"] != "installed":
             return {"ok": False, "reason": f"not installed: {rec and (rec['state'], rec.get('error'))}"}
@@ -1947,15 +1910,14 @@ class Soak:
             return {**out, "ok": False, "reason": "installed a different file from the one served"}
         return out
 
-    def do_uninstall(self, until):
+    def do_remove(self, until):
         t = now()
-        r = self.con.call("uninstall", id=self.churn_gid)
+        r = self.con.call("remove", id=self.churn_gid)
         if not r.get("ok"):
-            return {"ok": False, "reason": f"uninstall refused: {r}"}
-        rec = self.wait_game(self.churn_gid, ("not_installed",), until)
-        if not rec:
-            return {"ok": False, "reason": "still installed"}
-        if os.path.exists(os.path.join(self.a.library, self.churn_gid, "root")):
+            return {"ok": False, "reason": f"remove refused: {r}"}
+        if self.con.call("game", id=self.churn_gid).get("game"):
+            return {"ok": False, "reason": "still in the library"}
+        if os.path.exists(os.path.join(self.a.library, self.churn_gid)):
             return {"ok": False, "reason": "its cart is still on disk"}
         return {"latency_ms": ms(now() - t)}
 
@@ -2498,8 +2460,8 @@ def summarize(d):
           + (f" {len(unsaid)} written on Quit without a saved event from the supervisor." if unsaid else "")]
     L += ["", "## Games' ends", "", ", ".join(f"{k}: {v}" for k, v in ends.most_common()) or "None seen."]
     L += ["", f"## Latency, first {wname} and last", "",
-          "ms. launch, resume, browse (the tile's A), restart: to the running state; home: to home painted; "
-          "quit and force_quit: to idle; pad_replug: unplugged to paused (a game) or to couchmix-input seeing "
+          "ms. launch, resume, browse (the tile's A): to the running state; home: to home painted; "
+          "quit: to idle; remove: to its reply; pad_replug: unplugged to paused (a game) or to couchmix-input seeing "
           "it go; kill_launcher: to its first frame; kill_supervisor: to its answer; add, readd: to installed.",
           "",
           f"| Action | n | Failed | p50 | p95 | First {wname} n | p50 | p95 | Last {wname} n | p50 | p95 | |",

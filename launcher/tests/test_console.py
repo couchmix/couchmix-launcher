@@ -168,6 +168,20 @@ class Home(Base):
         self.assertEqual(c.row_index(), 0)
         self.assertEqual(home["focus"], 0)
 
+    def test_the_shelves_and_search(self):
+        """Continue Playing, Library and Couch Co-op; Search, every game
+        until something's typed, then those whose names have it."""
+        c = self.connect(games=GAMES + [game("e5", "Duo", players=2)])
+        rows = c.home_view()["browse"]["rows"]
+        self.assertEqual([r["title"] for r in rows], ["Continue Playing", "Library", "Couch Co-op"])
+        self.assertEqual([t["key"] for t in rows[2]["cards"]], ["game:e5"])
+        c.start_search()
+        view = c.home_view()["browse"]
+        self.assertEqual((view["title"], view["count"]), ("All games", 5))
+        c.type_text("AL")
+        view = c.home_view()["browse"]
+        self.assertEqual((view["title"], [t["name"] for t in view["cards"]]), ("Search results", ["Alpha"]))
+
     def test_the_row_holds_twelve_games(self):
         games = [game(f"g{i:02}", f"Game {i}", last_played=NOW - i) for i in range(15)]
         c = self.connect(games=games)
@@ -571,9 +585,8 @@ class AllGames(Base):
 
 
 class GameInfo(Base):
-    """Game info: what A on its tile does first, then the network
-    permission, Uninstall, Remove from library and Clear save data; the
-    facts the record has, no others; B goes back."""
+    """Game info: what A on its tile does first, then Delete and Clear
+    save data; the facts the record has, no others; B goes back."""
 
     def open(self, gid, games=GAMES, **kw):
         c = self.connect(games=games, **kw)
@@ -1042,6 +1055,86 @@ class Launching(Base):
         self.assertEqual(c.toasts_said[-1], "The console isn't answering. Try again in a moment.")
 
 
+class CoverArt(Base):
+    """A cart's own cover: a library game's cover_file, a dev cart's entry
+    in the list's covers. Tiles, Game info and the starting screen show it
+    as an image while the file is there, else the generated cover."""
+
+    console_class = LauncherMenus
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.mkdtemp(prefix="covers-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.art = self.file("alpha cover#1.png")
+        self.probe_art = self.file("probe.png")
+
+    def file(self, name):
+        path = os.path.join(self.tmp, name)
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+        return path
+
+    def connect_with_art(self):
+        games = [dict(GAMES[0], cover_file=self.art)] + GAMES[1:]
+        c = self.connect(games=games, carts=["probe.cmx", "walls"])
+        c.on_sup({"reply_to": "list", "ok": True, "carts": ["probe.cmx", "walls"],
+                  "covers": {"probe.cmx": self.probe_art}})
+        return c
+
+    def test_a_file_is_an_image_and_anything_else_the_generated_cover(self):
+        from couchmix_launcher.console import cover_view
+        uri = "file://" + self.tmp + "/alpha%20cover%231.png"
+        self.assertEqual(cover_view("a1", self.art), {"image": uri, "title": "#ffffff", "bg": "#161820"})
+        for path in (None, "", 7, os.path.join(self.tmp, "gone.png"), self.tmp, "alpha cover#1.png"):
+            with self.subTest(path=path):
+                self.assertEqual(cover_view("a1", path), covers.cover("a1"))
+
+    def test_tiles_show_the_art(self):
+        c = self.connect_with_art()
+        tiles = {t["key"]: t for t in c.home_view()["browse"]["rows"][0]["cards"]}
+        self.assertEqual(tiles["game:a1"]["cover"]["image"], "file://" + self.tmp + "/alpha%20cover%231.png")
+        self.assertEqual(tiles["cart:probe.cmx"]["cover"]["image"], "file://" + self.probe_art)
+        self.assertEqual(tiles["game:b2"]["cover"], covers.cover("b2"), "no cover_file")
+        self.assertEqual(tiles["cart:walls"]["cover"], covers.cover("walls"), "not in covers")
+        c.open_all()
+        alltiles = {t["key"]: t for t in c.all_tiles()}
+        self.assertEqual(alltiles["game:a1"]["cover"], tiles["game:a1"]["cover"])
+        # Its file gone (the game deleted, say): the generated cover.
+        os.remove(self.art)
+        self.assertEqual(c.tile(("game", "a1"), c.game_rec("a1"))["cover"], covers.cover("a1"))
+
+    def test_a_new_list_without_covers_drops_them(self):
+        c = self.connect_with_art()
+        c.on_sup({"reply_to": "list", "ok": True, "carts": ["probe.cmx"]})
+        self.assertEqual(c.tile(("cart", "probe.cmx"), None)["cover"], covers.cover("probe.cmx"))
+        c.on_sup({"reply_to": "list", "ok": True, "carts": ["probe.cmx"], "covers": {"probe.cmx": 3}})
+        self.assertEqual(c.tile(("cart", "probe.cmx"), None)["cover"], covers.cover("probe.cmx"))
+
+    def test_game_info_shows_the_art_from_the_game_reply(self):
+        c = self.connect()
+        c.open_game("b2")
+        self.assertEqual(c.page_view()["cover"], covers.cover("b2"))
+        c.on_sup({"reply_to": "game", "ok": True, "game": dict(GAMES[1], cover_file=self.art)})
+        self.assertEqual(c.page_view()["cover"]["image"], "file://" + self.tmp + "/alpha%20cover%231.png")
+        tile = c.tile(("game", "b2"), next(g for g in c.games if g["id"] == "b2"))
+        self.assertEqual(tile["cover"], c.page_view()["cover"], "the tile has it too")
+
+    def test_the_starting_screen_shows_the_art(self):
+        c = self.connect_with_art()
+        for what, image in (({"game": "a1"}, "file://" + self.tmp + "/alpha%20cover%231.png"),
+                            ({"cart": "probe.cmx"}, "file://" + self.probe_art)):
+            with self.subTest(what=what):
+                c.on_sup({"event": "state", "state": "launching", **what})
+                self.advance(1.1)
+                self.assertEqual(c.look(), "launching")
+                self.assertEqual(c.launch_view()["cover"]["image"], image)
+                c.on_sup({"event": "state", "state": "idle"})
+        c.on_sup({"event": "state", "state": "launching", "cart": "walls"})
+        self.advance(1.1)
+        self.assertEqual(c.launch_view()["cover"], covers.cover("walls"))
+
+
 class Suspend(Base):
     """Home during a game suspends it and shows home, the game's tile first
     and focused: A on it or Home again resumes, Options has Close game, and
@@ -1121,9 +1214,9 @@ class Suspend(Base):
         self.assertEqual(c.toasts_said, [])
 
     def test_only_what_works_on_a_running_game(self):
-        """The supervisor refuses Uninstall, Remove, Clear save data and the
-        network answer on the game that's running (store.py), so the
-        suspended game's menu and Game info don't offer them."""
+        """The supervisor refuses Delete (remove) and Clear save data on the
+        game that's running (store.py), so the suspended game's menu and
+        Game info don't offer them."""
         c = self.suspended()
         self.press("start", "down", "confirm")  # Game info
         self.assertEqual((c.screen, c.page), ("game", "e5"))
@@ -1230,18 +1323,6 @@ class Suspend(Base):
         c.on_sup({"event": "state", "state": "paused", "game": "a1"})
         self.assertEqual(c.toasts_said, ["Player 2's controller disconnected. Reconnect it, then resume."])
         self.assertEqual((c.look(), c.screen), ("content", "home"))
-
-    def test_a_restart_from_elsewhere(self):
-        """The supervisor's restart (a tool's): the launcher has no Restart
-        game, but follows it, the starting screen naming the game."""
-        c = self.suspended()
-        c.on_sup({"event": "state", "state": "launching", "game": "e5"})
-        self.assertEqual(self.sup.cmds()[-1], "hold_raise")
-        self.advance(1.1)
-        self.assertEqual((c.look(), c.launch_view()["title"]), ("launching", "Starting Echo..."))
-        c.on_sup({"event": "state", "state": "running", "game": "e5"})
-        self.assertEqual(c.look(), "clear")
-        self.assertNotIn("restart", self.sup.cmds())
 
     def test_another_game_asks_to_close_the_suspended_one(self):
         c = self.suspended()
@@ -1967,7 +2048,7 @@ class NoPad(Base):
 
     def test_after_the_last_pad_sleeps_or_is_forgotten(self):
         c = self.start(pads=[{"key": "p0", "slot": 0, "name": "Pad"}, {"key": "p1", "slot": 1, "name": "Pad"}])
-        self.press("start", "down", "confirm")  # Alpha's Uninstall, which asks
+        self.press("start", "down", "confirm")  # Alpha's Delete, which asks
         self.assertTrue(c.dialog_view())
         self.pads("p1")
         self.advance(5)

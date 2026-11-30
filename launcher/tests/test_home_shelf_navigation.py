@@ -153,12 +153,15 @@ class HomeShelfNavigation(Base, unittest.TestCase):
         self.assertEqual(self.la.shelf, 1)
         self.assertEqual(feed.y(), top)
 
+        # Couch Co-op, the last shelf, isn't all in view: the feed moves up
+        # until it is, and no further.
         self.tap("down")
         self.pump(timeout=.3)
         middle = feed.y()
-        self.assertAlmostEqual(middle + viewport.property("pitch"), viewport.property("edgeFadeHeight"))
+        self.assertLess(middle, top)
+        self.assertGreaterEqual(middle + viewport.property("pitch"), viewport.property("edgeFadeHeight"))
         self.assertTrue(self.item("homeTopFade").isVisible())
-        self.assertTrue(self.item("homeBottomFade").isVisible())
+        self.assertFalse(self.item("homeBottomFade").isVisible())
         self.tap("up")
         self.pump(timeout=.3)
         self.assertEqual(self.la.shelf, 1)

@@ -41,11 +41,11 @@ class Base(Driver):
     def tearDown(self):
         self.assertEqual(self.qml_warnings(), [])
 
-    def start(self, seed="demo", layout="nintendo"):
-        """The fake library supervisor with seed, and the launcher on a pad
-        of layout."""
+    def start(self, seed="demo", layout="nintendo", carts=None):
+        """The fake library supervisor with seed (and the dev carts in
+        carts), and the launcher on a pad of layout."""
         import fake_library_supervisor as fls
-        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed=seed, play_seconds=600,
+        self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=carts, seed=seed, play_seconds=600,
                                                    launch_seconds=0.2))
         threading.Thread(target=self.fake.serve, daemon=True).start()
         for _ in range(100):
@@ -54,7 +54,7 @@ class Base(Driver):
             time.sleep(0.02)
         la = self.launcher()
         self.input({"event": "pads", "pads": [dict(self.PAD, layout=layout)]})
-        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
+        self.assertTrue(self.pump(lambda: la.has_library and (la.games or la.carts) and la.look() == "content"))
         return la
 
     def both(self, name):
@@ -101,7 +101,7 @@ class Design(Base, unittest.TestCase):
 
     def test_all_games_in_both_modes(self):
         la = self.start("design")
-        self.assertTrue(self.pump(lambda: la.downloads.get("snowline")))
+        self.assertTrue(self.pump(lambda: (la.downloads.get("snowline") or {}).get("state") == "downloading"))
         # From home: its last tile.
         self.tap("right", len(la.row_items()) - 1)
         self.tap("a")
@@ -374,7 +374,7 @@ class GameInfo(Base, unittest.TestCase):
         self.both("game-info-suspended")
         self.tap("a")  # Resume
         self.assertTrue(self.pump(lambda: la.state == "running"))
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
@@ -451,6 +451,81 @@ class At720p(Base, unittest.TestCase):
         for part in ("addField", "keys"):
             self.on_screen(part, (1280, 720))
         self.shot("add-1280x720")
+
+
+@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+class CoverArt(Base, unittest.TestCase):
+    """A cart's cover art, a real PNG, drawn on its tile, in Game info and
+    on the starting screen: a library game's cover_file and a dev cart's
+    entry in the list's covers."""
+
+    ART = "#e0109a"
+
+    def png(self, path, color):
+        from PySide6.QtGui import QColor, QImage
+        img = QImage(64, 64, QImage.Format.Format_RGB32)
+        img.fill(QColor(color))
+        self.assertTrue(img.save(path, "PNG"))
+        return path
+
+    def art_on(self, item, color=ART):
+        """Whether item's cover shows color a third of the way down its
+        middle, clear of the name and its shade: the image, drawn (the
+        Canvas loads it on its own time)."""
+        from PySide6.QtGui import QColor
+        want = QColor(color)
+        for _ in range(15):
+            img = self.draw()
+            left, top, right, bottom = self.box(item)
+            got = img.pixelColor(round((left + right) / 2), round(top + (bottom - top) / 3))
+            if max(abs(got.red() - want.red()), abs(got.green() - want.green()),
+                   abs(got.blue() - want.blue())) <= 4:
+                return True
+        return False
+
+    def tile_named(self, name):
+        return next(t for t in self.continue_playing_tiles() if t.property("name") == name)
+
+    def test_a_library_games_cover_on_its_tile_its_page_and_the_starting_screen(self):
+        la = self.start("design")
+        self.view.rootObject().setProperty("focusPulseAmount", 0.0)
+        art = self.png(os.path.join(self.tmp, "cover.png"), self.ART)
+        self.assertFalse(self.art_on(self.tile_named("Breakout")), "the generated cover first")
+        self.fake_call({"cmd": "fake", "op": "cover", "id": "breakout", "file": art})
+        self.assertTrue(self.pump(lambda: la.game_rec("breakout").get("cover_file") == art))
+        self.assertTrue(self.art_on(self.tile_named("Breakout")))
+        self.assertFalse(self.art_on(self.tile_named("Planetoid")), "only the game with art")
+        self.both("cover-art-home")
+        la.open_game("breakout")
+        self.assertTrue(self.pump(lambda: la.screen == "game" and self.backend.views["page"].get("cover", {})
+                                  .get("image")))
+        self.assertTrue(self.art_on(self.item("pageCover")))
+        self.shot("cover-art-game-info")
+        self.tap("b")
+        self.fake.args.launch_seconds = 4.0
+        self.fake_call({"cmd": "launch", "game": "breakout"})
+        self.assertTrue(self.pump(lambda: self.backend.look_ == "launching", 4))
+        self.assertTrue(self.art_on(self.item("launchCover")))
+        self.shot("cover-art-starting")
+        self.fake_call({"cmd": "quit"})
+
+    def test_a_dev_carts_cover_on_its_tile(self):
+        carts = os.path.join(self.tmp, "carts")
+        tree = os.path.join(carts, "walls")
+        os.makedirs(tree)
+        with open(os.path.join(tree, "manifest.json"), "w") as f:
+            json.dump({"name": "Walls", "cover": "art/cover.png"}, f)
+        os.makedirs(os.path.join(tree, "art"))
+        self.png(os.path.join(tree, "art", "cover.png"), self.ART)
+        os.makedirs(os.path.join(carts, "plain"))
+        with open(os.path.join(carts, "plain", "manifest.json"), "w") as f:
+            json.dump({"name": "Plain"}, f)
+        la = self.start("empty", carts=carts)
+        self.view.rootObject().setProperty("focusPulseAmount", 0.0)
+        self.assertTrue(self.pump(lambda: la.carts == ["plain", "walls"] and "walls" in la.cart_covers))
+        self.assertTrue(self.art_on(self.tile_named("Walls")))
+        self.assertFalse(self.art_on(self.tile_named("Plain")))
+        self.shot("cover-art-dev-cart")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 """Session-scoped QR LAN Drop HTTP server for cartridges (.cmx).
 
-  - Pure Python standard library only (no `cgi` module; streaming multipart &
-    HTTP/1.1 `Transfer-Encoding: chunked` parsers).
+  - Pure Python standard library only (no `cgi` module; a streaming
+    `multipart/form-data` parser, the upload page's one format, with a
+    Content-Length).
   - Hard concurrent connection cap (`MAX_CONCURRENT_CONNECTIONS = 8`) with
     immediate HTTP 503 overflow rejection, short pre-auth header deadline
     (`PRE_AUTH_TIMEOUT_S = 5.0`), and tracked client sockets closed on `stop()`.
@@ -324,7 +325,7 @@ class _SpaceChecker:
 
 
 class _LimitedReader:
-    """Reads up to `limit` bytes from a stream, enforcing abort, progress, and free space."""
+    """Reads a Content-Length body from a stream, enforcing abort, progress, and free space."""
 
     def __init__(
         self,
@@ -337,7 +338,7 @@ class _LimitedReader:
         space_check=None,
     ):
         self.rfile = rfile
-        self.remaining = content_length  # int or None
+        self.remaining = content_length
         self.max_bytes = max_bytes
         self.read_total = 0
         self._abort_event = abort_event
@@ -350,10 +351,9 @@ class _LimitedReader:
 
     def read(self, n=STREAM_CHUNK):
         self._check_abort()
-        if self.remaining is not None:
-            if self.remaining <= 0:
-                return b""
-            n = min(n, self.remaining)
+        if self.remaining <= 0:
+            return b""
+        n = min(n, self.remaining)
         read_fn = getattr(self.rfile, "read1", self.rfile.read)
         try:
             data = read_fn(n)
@@ -364,8 +364,7 @@ class _LimitedReader:
         if not data:
             return b""
         self.read_total += len(data)
-        if self.remaining is not None:
-            self.remaining -= len(data)
+        self.remaining -= len(data)
         if self._on_progress is not None:
             self._on_progress()
         if self.read_total > self.max_bytes:
@@ -376,136 +375,6 @@ class _LimitedReader:
             )
         if self._space_check is not None:
             self._space_check(len(data))
-        return data
-
-
-class _ChunkedReader:
-    """Streaming HTTP/1.1 `Transfer-Encoding: chunked` decoder with strict bounds."""
-
-    _HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
-
-    def __init__(
-        self,
-        rfile,
-        max_bytes,
-        *,
-        abort_event=None,
-        on_progress=None,
-        space_check=None,
-    ):
-        self.rfile = rfile
-        self.max_bytes = max_bytes
-        self.read_total = 0
-        self.remaining = None
-        self._chunk_rem = 0
-        self._eof = False
-        self._abort_event = abort_event
-        self._on_progress = on_progress
-        self._space_check = space_check
-
-    def _check_abort(self):
-        if self._abort_event is not None and self._abort_event.is_set():
-            raise UploadError(503, "server_stopping", "Upload aborted because LAN Drop stopped")
-
-    def _readline_limited(self, max_len=4096):
-        self._check_abort()
-        try:
-            line = self.rfile.readline(max_len + 1)
-        except OSError:
-            self._check_abort()
-            raise
-        self._check_abort()
-        if not line:
-            raise UploadError(400, "bad_chunked", "Unexpected EOF in chunked request body")
-        if len(line) > max_len or not line.endswith(b"\n"):
-            raise UploadError(400, "bad_chunked", "Malformed or overly long chunked framing line")
-        if self._on_progress is not None:
-            self._on_progress()
-        return line
-
-    def _read_exact(self, count):
-        out = bytearray()
-        read_fn = getattr(self.rfile, "read1", self.rfile.read)
-        while len(out) < count:
-            self._check_abort()
-            try:
-                part = read_fn(count - len(out))
-            except OSError:
-                self._check_abort()
-                raise
-            self._check_abort()
-            if not part:
-                raise UploadError(400, "bad_chunked", "Unexpected EOF in chunked request body")
-            if self._on_progress is not None:
-                self._on_progress()
-            out.extend(part)
-        return bytes(out)
-
-    def read(self, n=STREAM_CHUNK):
-        if self._eof or n <= 0:
-            return b""
-        self._check_abort()
-
-        while self._chunk_rem == 0:
-            line = self._readline_limited(4096)
-            if not line.endswith(b"\r\n"):
-                raise UploadError(400, "bad_chunked", "Chunk size line must end with CRLF")
-            size_part = line[:-2].split(b";", 1)[0].strip()
-            if not size_part or len(size_part) > 16 or not all(b in self._HEX_BYTES for b in size_part):
-                raise UploadError(400, "bad_chunked", "Invalid hex chunk size")
-            chunk_size = int(size_part, 16)
-
-            if chunk_size == 0:
-                trailer_bytes = 0
-                while True:
-                    tline = self._readline_limited(8192)
-                    if tline == b"\r\n":
-                        break
-                    if not tline.endswith(b"\r\n"):
-                        raise UploadError(400, "bad_chunked", "Invalid chunked trailer header")
-                    trailer_bytes += len(tline)
-                    if trailer_bytes > MAX_PART_HEADER_BYTES:
-                        raise UploadError(400, "bad_chunked", "Chunked trailer headers too large")
-                self._eof = True
-                return b""
-
-            if self.read_total + chunk_size > self.max_bytes:
-                raise UploadError(
-                    413,
-                    "payload_too_large",
-                    f"Upload exceeds maximum allowed size of {self.max_bytes} bytes",
-                )
-            self._chunk_rem = chunk_size
-
-        to_read = min(n, self._chunk_rem)
-        read_fn = getattr(self.rfile, "read1", self.rfile.read)
-        try:
-            data = read_fn(to_read)
-        except OSError:
-            self._check_abort()
-            raise
-        self._check_abort()
-        if not data:
-            raise UploadError(400, "bad_chunked", "Unexpected EOF inside chunk payload")
-
-        self._chunk_rem -= len(data)
-        self.read_total += len(data)
-        if self._on_progress is not None:
-            self._on_progress()
-        if self.read_total > self.max_bytes:
-            raise UploadError(
-                413,
-                "payload_too_large",
-                f"Upload exceeds maximum allowed size of {self.max_bytes} bytes",
-            )
-        if self._space_check is not None:
-            self._space_check(len(data))
-
-        if self._chunk_rem == 0:
-            crlf = self._read_exact(2)
-            if crlf != b"\r\n":
-                raise UploadError(400, "bad_chunked", "Missing CRLF after chunk payload")
-
         return data
 
 
@@ -547,7 +416,6 @@ def _stream_multipart(
     staging_dir,
     max_upload_bytes,
     *,
-    chunked=False,
     abort_event=None,
     on_progress=None,
     space_checker=None,
@@ -558,23 +426,14 @@ def _stream_multipart(
     Cleans up any partial temp files and staging subdirs on error.
     """
     space_cb = space_checker.on_bytes if space_checker is not None else None
-    if chunked:
-        reader = _ChunkedReader(
-            rfile,
-            max_upload_bytes,
-            abort_event=abort_event,
-            on_progress=on_progress,
-            space_check=space_cb,
-        )
-    else:
-        reader = _LimitedReader(
-            rfile,
-            content_length,
-            max_upload_bytes,
-            abort_event=abort_event,
-            on_progress=on_progress,
-            space_check=space_cb,
-        )
+    reader = _LimitedReader(
+        rfile,
+        content_length,
+        max_upload_bytes,
+        abort_event=abort_event,
+        on_progress=on_progress,
+        space_check=space_cb,
+    )
     first_delim = b"--" + boundary
     next_delim = b"\r\n--" + boundary
     keep_tail = len(next_delim) + 4
@@ -681,11 +540,6 @@ def _stream_multipart(
                 open_tmp_path = None
                 staged.append((clean_fn, dest, part_size, h_sha.hexdigest()))
 
-        # Drain any trailing CRLF / closing bytes for chunked transfers cleanly
-        if chunked and not eof:
-            while reader.read(STREAM_CHUNK):
-                pass
-
         if not staged:
             raise UploadError(400, "no_file", "No file part found in multipart upload")
         return staged
@@ -702,80 +556,6 @@ def _stream_multipart(
                 pass
         for _, path, _, _ in staged:
             _cleanup_staged_path(path, staging_dir)
-        raise
-
-
-def _stream_raw_upload(
-    rfile,
-    content_length,
-    raw_filename,
-    staging_dir,
-    max_upload_bytes,
-    *,
-    chunked=False,
-    abort_event=None,
-    on_progress=None,
-    space_checker=None,
-):
-    """Stream-write a raw request body with X-Filename header atomically."""
-    if not isinstance(raw_filename, str) or not raw_filename.strip():
-        raise UploadError(400, "bad_filename", "Missing X-Filename header")
-    # Unquote percent-encoding before traversal checks so %2e%2e%2f is caught
-    decoded_name = urllib.parse.unquote(raw_filename)
-    clean_fn = sanitize_filename(decoded_name)
-
-    if space_checker is not None:
-        space_checker.check_now()
-
-    space_cb = space_checker.on_bytes if space_checker is not None else None
-    if chunked:
-        reader = _ChunkedReader(
-            rfile,
-            max_upload_bytes,
-            abort_event=abort_event,
-            on_progress=on_progress,
-            space_check=space_cb,
-        )
-    else:
-        reader = _LimitedReader(
-            rfile,
-            content_length,
-            max_upload_bytes,
-            abort_event=abort_event,
-            on_progress=on_progress,
-            space_check=space_cb,
-        )
-    tmp_path, fp = _stage_temp_file(staging_dir, abort_event=abort_event)
-    h_sha = hashlib.sha256()
-    total = 0
-    try:
-        while True:
-            chunk = reader.read(STREAM_CHUNK)
-            if not chunk:
-                break
-            fp.write(chunk)
-            h_sha.update(chunk)
-            total += len(chunk)
-        if not chunked and reader.remaining is not None and reader.remaining > 0:
-            raise UploadError(400, "incomplete_upload", "Upload ended before full body was received")
-        fp.flush()
-        os.fsync(fp.fileno())
-        fp.close()
-        fp = None
-        dest = _finalize_staged_file(tmp_path, staging_dir, clean_fn, abort_event=abort_event)
-        tmp_path = None
-        return [(clean_fn, dest, total, h_sha.hexdigest())]
-    except BaseException:
-        if fp is not None:
-            try:
-                fp.close()
-            except OSError:
-                pass
-        if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
         raise
 
 
@@ -1616,35 +1396,22 @@ class LanDropServer:
                 sub = "/".join(parts[2:])
                 return token, sub
 
-            def _parse_transfer_framing(self, max_bytes):
-                """Inspect Transfer-Encoding / Content-Length headers.
+            def _content_length(self, max_bytes):
+                """The upload's Content-Length, its only framing.
 
-                Returns `(chunked: bool, content_length: int | None)`.
-                Raises `UploadError` on invalid/oversized framing headers.
+                Raises `UploadError` on a Transfer-Encoding, or a missing,
+                invalid or oversized Content-Length.
                 """
-                raw_te = self.headers.get_all("Transfer-Encoding") or []
-                te_tokens = [
-                    tok.strip().lower()
-                    for hdr in raw_te
-                    for tok in hdr.split(",")
-                    if tok.strip()
-                ]
-                if te_tokens:
-                    if te_tokens == ["chunked"]:
-                        return True, None
+                if self.headers.get_all("Transfer-Encoding"):
                     raise UploadError(
                         400,
                         "unsupported_transfer_encoding",
-                        "Only chunked Transfer-Encoding is supported",
+                        "Transfer-Encoding isn't supported; send a Content-Length",
                     )
 
                 raw_cl = self.headers.get("Content-Length")
                 if raw_cl is None:
-                    raise UploadError(
-                        411,
-                        "length_required",
-                        "Content-Length or Transfer-Encoding: chunked is required",
-                    )
+                    raise UploadError(411, "length_required", "Content-Length is required")
                 try:
                     content_length = int(raw_cl)
                 except ValueError:
@@ -1657,7 +1424,7 @@ class LanDropServer:
                         "payload_too_large",
                         f"Upload exceeds {max_bytes} bytes limit",
                     )
-                return False, content_length
+                return content_length
 
 
             def do_GET(self):
@@ -1687,7 +1454,7 @@ class LanDropServer:
 
                 parent._touch()
                 try:
-                    chunked, content_length = self._parse_transfer_framing(parent.max_upload_bytes)
+                    content_length = self._content_length(parent.max_upload_bytes)
                 except UploadError as e:
                     return self._send_json(e.status, {"ok": False, "error": e.code, "detail": e.detail})
 
@@ -1708,34 +1475,23 @@ class LanDropServer:
                     # Pre-staging free-space reserve check before allocating any temp file
                     space_checker.check_now()
 
-                    if ctype.lower().startswith("multipart/form-data"):
-                        boundary = _extract_boundary(ctype)
-                        if not boundary:
-                            raise UploadError(400, "bad_multipart", "Missing multipart boundary")
-                        staged = _stream_multipart(
-                            self.rfile,
-                            content_length,
-                            boundary,
-                            parent.staging_dir,
-                            parent.max_upload_bytes,
-                            chunked=chunked,
-                            abort_event=parent._abort_event,
-                            on_progress=parent._touch,
-                            space_checker=space_checker,
+                    if not ctype.lower().startswith("multipart/form-data"):
+                        raise UploadError(
+                            415, "unsupported_media_type", "Upload the cartridge as multipart/form-data"
                         )
-                    else:
-                        x_filename = self.headers.get("X-Filename")
-                        staged = _stream_raw_upload(
-                            self.rfile,
-                            content_length,
-                            x_filename,
-                            parent.staging_dir,
-                            parent.max_upload_bytes,
-                            chunked=chunked,
-                            abort_event=parent._abort_event,
-                            on_progress=parent._touch,
-                            space_checker=space_checker,
-                        )
+                    boundary = _extract_boundary(ctype)
+                    if not boundary:
+                        raise UploadError(400, "bad_multipart", "Missing multipart boundary")
+                    staged = _stream_multipart(
+                        self.rfile,
+                        content_length,
+                        boundary,
+                        parent.staging_dir,
+                        parent.max_upload_bytes,
+                        abort_event=parent._abort_event,
+                        on_progress=parent._touch,
+                        space_checker=space_checker,
+                    )
 
                     result = parent._handle_staged_files(staged)
                 except UploadError as e:

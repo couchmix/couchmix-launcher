@@ -20,7 +20,7 @@ image in this repository. See the [repository overview](../README.md).
 | `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game, LAN Drop, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
 | `systemd/couchmix-launcher.service` | The user unit started by `couchmix.target`. |
-| `sim/` | The Docker image (`m5-sim`), a headless run under labwc that screenshots every screen, and `menu_preview.py`, the menus in a desktop window against the fake supervisor's design library. |
+| `sim/` | The Docker image (`m5-sim`) the UI tests run in. |
 | `tests/` | Unit tests for `Console`/`LauncherMenus`, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
 
 The room behind setup, Home shelves, Library, Search, Game details, and the launch screen follows the console’s local clock. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
@@ -53,7 +53,8 @@ docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tes
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_timezone_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest \
   tests.test_library_screens tests.test_home_shelf_navigation tests.test_profiles_ui \
-  tests.test_landrop_screen tests.test_network_ui tests.test_power tests.test_sockets
+  tests.test_landrop_screen tests.test_network_ui tests.test_power tests.test_sockets \
+  tests.test_audit_fixes
 ```
 
 Outside Docker, a Python with PySide6 (a virtualenv will do) runs the same
@@ -64,26 +65,6 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=.:../console python3 -m unittest tests.test
 ```
 
 `COUCHMIX_SCREENS=<dir>` saves what those tests render.
-
-## In the sim
-
-```sh
-docker run --rm -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens   # every screen
-docker run --rm -e APPEARANCE=dark -v "$PWD":/repo m5-sim sh /repo/launcher/sim/run.sh screens
-```
-
-`screens` goes through every screen against the fake supervisor's demo
-library, with presses as couchmix-input sends them: home and its top bar,
-All games, the Options menu, Game info in each state, Add a game, every
-Settings section, the pairing screen and a BlueZ prompt, toasts, a game
-suspended by Home and by a lost pad (with the pairing screen over it), the
-starting screen, every dialog and the power menu. With `APPEARANCE=dark`
-the launcher starts in the Late night room, which is dark.
-
-On a desktop with PySide6, `python3 launcher/sim/menu_preview.py` opens
-the menus in a 1280x720 window against the fake supervisor's design
-library: arrow keys move, Enter selects, Escape goes back and F1 returns
-Home.
 
 ## On the Pi or ROCK 5C
 
@@ -123,7 +104,7 @@ The top-level pages share one header row. The pane title aligns with the leading
 
 ## Home and the buttons
 
-Home opens on Continue Playing, with a suspended game first. Down moves through Library, Couch Co-op and Browse by Genre. Focus moves between fully visible shelves before the pane scrolls. A on a game starts it (or
+Home opens on Continue Playing, with a suspended game first. Down moves through Library and Couch Co-op. Focus moves between fully visible shelves before the pane scrolls. A on a game starts it (or
 downloads it, or opens Game info when it can't be played). Options (+ on a
 Nintendo pad, Menu on Xbox, Options on PlayStation, Start on any other)
 opens its menu: Game info, Download when it isn't installed, and Delete,
@@ -133,6 +114,14 @@ brings the progress back; on the suspended game, only Close game and Game info
 suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone.
+
+A game's tile, its Game info and its starting screen show the cart's cover
+art (the manifest's `cover`, which the supervisor hands over as a file:
+`cover_file` in a library game's record, the list's `covers` for a dev
+cart), or the generated cover when it has none.
+
+Search finds games by name as you type; with nothing typed it shows them
+all.
 
 Up from Continue Playing focuses Home. Up from the first Library row focuses Library. Left and Right move between Home, Library, Search, Profile, and Settings. The focused icon expands into a labeled pill in the room’s accent color. The page heading identifies the open section. Press A
 to open the focused tab, Down to return to the visible page, or B to return

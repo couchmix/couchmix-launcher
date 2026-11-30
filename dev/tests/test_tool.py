@@ -604,7 +604,7 @@ class FakeSupervisor:
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "counter"), "wb") as f:
             f.write(b"saved by run %d" % self.runs)
-        self.broadcast({"event": "terminated", "cart": self.cart, "reason": "quit", "restart": False})
+        self.broadcast({"event": "terminated", "cart": self.cart, "reason": "quit"})
 
     def serve(self, c):
         try:
@@ -683,7 +683,7 @@ class FakeSupervisor:
     def crash(self):
         with self.lock:
             self.broadcast({"event": "terminated", "cart": self.cart, "reason": "crashed",
-                            "detail": "SIGSEGV", "restart": False})
+                            "detail": "SIGSEGV"})
             self.cart = None
             self.set_state("idle")
 

@@ -327,11 +327,10 @@ class Plan(unittest.TestCase):
             self.assertEqual(len(p["segments"]), homes + 1)
             self.assertTrue(all(s >= 3.0 for s in p["segments"]))
             self.assertTrue(20 <= sum(p["segments"]) <= 120 + 3 * 6)
-            self.assertLessEqual(p["after_home"].count("browse") + p["after_home"].count("restart"), 2)
+            self.assertLessEqual(p["after_home"].count("browse"), 1)
+            self.assertEqual(set(p["after_home"]) - {"browse", "resume"}, set())
         share = lambda pred: sum(1 for p in plans if pred(p)) / len(plans)  # noqa: E731
         self.assertAlmostEqual(share(lambda p: "browse" in p["after_home"]), 0.3, delta=0.04)
-        self.assertAlmostEqual(share(lambda p: "restart" in p["after_home"]), 0.15, delta=0.04)
-        self.assertAlmostEqual(share(lambda p: p["end"] == "force_quit"), 0.3, delta=0.04)
         self.assertEqual({p["cart"] for p in plans}, set(self.NAMES))
 
     def test_intervals(self):

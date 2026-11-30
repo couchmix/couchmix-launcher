@@ -364,32 +364,6 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.shelf_cards()[la.row_index()]["badge"], "")
         self.assertEqual(self.logged("hidden_frame"), [])
 
-    def test_a_restart_from_elsewhere_draws_nothing(self):
-        """The supervisor's restart, from a tool (the launcher has no Restart
-        game): the same game again, with nothing of home
-        drawn in between, and frozen behind it after a clear frame."""
-        self.start_fake(play_seconds=30)
-        la = self.launcher()
-        self.assertTrue(self.pump(lambda: la.has_library and la.games and la.look() == "content"))
-        self.tap("a")  # Probe starts
-        self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
-        self.fake_call({"cmd": "home"})
-        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content"))
-        states, painted = len(self.logged("state")), len(self.logged("painted"))
-        self.fake_call({"cmd": "restart"})
-        self.assertTrue(self.pump(lambda: len(self.fake.launches) == 2 and la.state == "running"
-                                  and self.backend.frozen_ and self.backend.gate.closed))
-        self.assertEqual(self.fake.launches[0], self.fake.launches[1])
-        self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
-        self.assertEqual(self.logged("painted")[painted:], [], "nothing drawn but the clear frame")
-        self.assertEqual(self.logged("freeze_without_clear_frame"), [])
-        self.assertEqual(self.logged("hidden_frame"), [])
-        self.assertEqual(la.toasts_said, [])
-        self.fake_call({"cmd": "home"})
-        self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content"))
-        self.assertEqual(self.backend.views["home"]["focus"], 0)
-        self.fake_call({"cmd": "force_quit"})
-
     def test_another_game_over_a_suspended_one(self):
         """A on another game while one is suspended asks to close it first,
         then starts the other."""
@@ -413,7 +387,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "running" and len(self.fake.launches) == 2))
         self.assertEqual(self.fake.launches, [hello, probe])
         self.assertTrue(self.pump(lambda: self.backend.frozen_))
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_a_slow_start_shows_the_starting_screen(self):
         """A game that takes more than a second: its cover, "Starting
@@ -461,7 +435,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.logged("hidden_frame"), [])
         self.fake_call({"cmd": "home"})
         self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content"))
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_a_fast_start_is_raised_when_cleared(self):
         """The usual launch: the window clears and freezes before the game's
@@ -487,7 +461,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.fake.raises, ["cleared"])
         self.assertEqual(self.logged("launch_shown"), [])
         self.assertEqual(self.logged("slow_swap"), [])
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_no_cleared_for_a_freeze_without_a_clear_frame(self):
         """Held below us, the game waits for a clear frame: the fallback
@@ -513,7 +487,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.logged("freeze_without_clear_frame")[-1]["held"])
         self.pump(timeout=0.3)
         self.assertEqual(self.logged("cleared_sent"), [])
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_a_launch_by_someone_else_freezes_after_a_clear_frame(self):
         """A game started from outside the launcher (the bench, a tool): the
@@ -532,7 +506,7 @@ class Headless(Driver, unittest.TestCase):
         swaps = self.backend.frames.count
         self.pump(timeout=0.5)
         self.assertEqual(self.backend.frames.count, swaps, "no frames once frozen")
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_an_expose_while_resuming_is_held(self):
         """The game is in front before the supervisor says it's running, and
@@ -600,7 +574,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertGreater(moved[0], 0)
         self.assertEqual(moved[1], moved[0], "in place since the first Home")
         self.assertEqual(set(moves), {"paused"})
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
         self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
         self.assertEqual(resets, [])
 
@@ -629,7 +603,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(after[0].property("name"), self.shelf_cards()[0]["name"])
         self.assertEqual(before, after, "the visible shelf slots keep their delegates")
         self.shot("home-suspended-off-the-row")
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
         self.assertTrue(self.pump(lambda: la.state == "idle" and b.look_ == "content"))
         self.assertEqual([r["key"] for r in self.shelf_cards()], [":".join(k) for k in on_row[:6]])
 
@@ -898,7 +872,7 @@ class Headless(Driver, unittest.TestCase):
         self.tap("a")  # Resume
         self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
         self.assertEqual(self.logged("hidden_frame"), [])
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_the_power_button_opens_the_power_menu(self):
         la, bt = self.pairing_ready()
@@ -1092,7 +1066,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_))
         self.assertEqual(self.logged("first_content"), [])
         self.assertTrue(self.logged("refocus_game"))
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_starts_clear_when_it_hears_running_before_its_first_expose(self):
         """The same, when the supervisor's "running" arrives before the
@@ -1117,7 +1091,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.logged("first_content"), [])
         self.assertTrue(self.logged("refocus_game"))
         self.assertEqual(la.state, "running")
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_a_restart_under_a_game_asks_the_supervisor_for_the_focus(self):
         """Restarted under a running game, the launcher hands the focus back
@@ -1135,7 +1109,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.logged("refocus_game"))
         self.pump(timeout=0.2)
         self.assertEqual(la.toasts_said, [])
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_a_resume_under_a_frame_in_flight_freezes_on_a_clear_frame(self):
         """Resume with a frame of ours in flight: the game's window covers
@@ -1173,7 +1147,7 @@ class Headless(Driver, unittest.TestCase):
         self.view.removeEventFilter(covered)
         self.fake_call({"cmd": "home"})
         self.assertTrue(self.pump(lambda: la.state == "paused" and self.backend.look_ == "content"))
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def test_wakes_the_size_of_its_screen(self):
         """The screen off, the TV turned on came back at its own 4K, and
@@ -1230,7 +1204,7 @@ class Headless(Driver, unittest.TestCase):
     def test_hours_of_play_level_off(self):
         """What the soak does for hours, in cycles: a launch, Home and
         Resume, Home and along the row and its Options and Resume, Close
-        game or a force quit, now and then a pad unplugged and plugged back
+        game, now and then a pad unplugged and plugged back
         and the library's set of games changing (every tile rebuilt).
         Once settled, more cycles add next to nothing: a delegate kept
         alive, a JS object kept per Home or a list that only grows would
@@ -1270,7 +1244,7 @@ class Headless(Driver, unittest.TestCase):
             in_front()
             home()
             if i % 2:
-                self.fake_call({"cmd": "force_quit"})
+                self.fake_call({"cmd": "quit"})
             else:
                 self.tap("start")
                 self.tap("a")  # Close game
@@ -1345,7 +1319,7 @@ class Design(Driver, unittest.TestCase):
             self.assertEqual(self.backend.views["options"]["items"][0], "Close game")
             self.shot(f"design-options-{mode}")
             self.tap("b")
-        self.fake_call({"cmd": "force_quit"})
+        self.fake_call({"cmd": "quit"})
 
     def fake_call(self, msg):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

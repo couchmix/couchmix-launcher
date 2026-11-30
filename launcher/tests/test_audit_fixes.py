@@ -20,8 +20,13 @@ LAUNCHER_DIR = os.path.dirname(HERE)
 sys.path.insert(0, LAUNCHER_DIR)
 sys.path.insert(0, HERE)
 
-from couchmix_launcher import app, backend, power, render, sockets  # noqa: E402
-from couchmix_launcher.console import Console, default_socket, runtime_dir, write_boot_mark  # noqa: E402
+from couchmix_launcher import power, render, sockets  # noqa: E402
+from couchmix_launcher.console import Console, runtime_dir, write_boot_mark  # noqa: E402
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # before app's own default, wayland
+try:
+    from couchmix_launcher import app, backend  # noqa: E402
+except ImportError:  # no PySide6: the tests that need it skip
+    app = backend = None
 from test_console import Base, Sock, game  # noqa: E402
 
 
@@ -247,7 +252,6 @@ class RuntimeDirAndBootMarkTest(unittest.TestCase):
         xdg = os.path.join(self.tmp, "xdg")
         with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": xdg}, clear=False):
             self.assertEqual(runtime_dir(), xdg)
-            self.assertEqual(default_socket("couchmix.sock"), os.path.join(xdg, "couchmix.sock"))
 
         uid = os.getuid()
         fake_run = os.path.join(self.tmp, f"run-user-{uid}")
@@ -277,9 +281,14 @@ class RuntimeDirAndBootMarkTest(unittest.TestCase):
             self.assertEqual(rt, os.path.join(self.tmp, f"couchmix-{uid}"))
             st = os.lstat(rt)
             self.assertEqual(st.st_mode & 0o777, 0o700)
+
+    @unittest.skipIf(app is None, "needs PySide6")
+    def test_the_sockets_and_boot_mark_default_to_the_runtime_dir(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.tmp}, clear=False):
             args = app.parse_args([])
-            self.assertEqual(args.socket, os.path.join(rt, "couchmix.sock"))
-            self.assertEqual(args.boot_mark, os.path.join(rt, "couchmix-whos-playing"))
+        self.assertEqual(args.socket, os.path.join(self.tmp, "couchmix.sock"))
+        self.assertEqual(args.system_socket, os.path.join(self.tmp, "couchmix-system.sock"))
+        self.assertEqual(args.boot_mark, os.path.join(self.tmp, "couchmix-whos-playing"))
 
     def test_write_boot_mark_and_check_boot_refuse_symlinks_and_write_0600(self):
         mark = os.path.join(self.tmp, "boot-mark")
@@ -490,10 +499,9 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
             self.assertTrue(notifier.deleted)
             self.assertTrue(watcher.deleted)
 
+    @unittest.skipIf(backend is None, "needs PySide6")
     def test_backend_close_and_schedule_toast_dropped(self):
-        if backend.QGuiApplication is not None:
-            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-            backend.QGuiApplication.instance() or backend.QGuiApplication([])
+        backend.QGuiApplication.instance() or backend.QGuiApplication([])
         tmp = tempfile.mkdtemp(prefix="backend-test-")
         self.addCleanup(shutil.rmtree, tmp, True)
 
@@ -551,13 +559,10 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
                 self.assertTrue(s.closed)
             for t in (b.launch_timer, b.freeze_timer, b.nudge_timer, b.sleep_fade, b.toast_timer):
                 self.assertFalse(t.isActive())
-            # Late watch_power() after close() is a no-op, and close() tolerates a stub power object without close().
+            # Late watch_power() after close() is a no-op.
             with mock.patch.object(backend, "PowerButton") as pb_cls:
                 b.watch_power()
                 pb_cls.assert_not_called()
-            b.power = object()
-            b.close()
-            self.assertIsNone(b.power)
 
 
 class ConsoleAuditFixesTest(Base):

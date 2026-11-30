@@ -47,12 +47,9 @@ os.environ.setdefault("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
 # subpixel, which a TV shows as orange and blue fringes.
 os.environ.setdefault("QSG_DISTANCEFIELD_ANTIALIASING", "gray")
 
-try:
-    from PySide6.QtCore import QUrl, Qt  # noqa: E402
-    from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication  # noqa: E402
-    from PySide6.QtQuick import QQuickView  # noqa: E402
-except ImportError:
-    QUrl = Qt = QColor = QFontDatabase = QGuiApplication = QQuickView = None
+from PySide6.QtCore import QUrl, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication  # noqa: E402
+from PySide6.QtQuick import QQuickView  # noqa: E402
 
 from .backend import Backend  # noqa: E402
 from .console import runtime_dir  # noqa: E402

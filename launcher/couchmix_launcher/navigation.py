@@ -3,24 +3,11 @@ from . import library_ui as lib, osk
 from .console import Console
 
 TABS = ("home", "library", "search", "avatar", "gear")
-SHELVES = ("Continue Playing", "Library", "Couch Co-op", "Browse by Genre")
+SHELVES = ("Continue Playing", "Library", "Couch Co-op")
 # Home with nothing to play yet: one shelf, of how to get a game on.
 EMPTY_SHELF = "Get started"
 EMPTY_HINT = ("Couchmix plays the games you make. Add one from a link or another device on your network, "
               "or turn on developer mode to send builds straight from your computer.")
-GENRES = ("Arcade", "Adventure", "Puzzle", "Action", "Racing", "Platformer")
-
-
-def game_tags(rec):
-    tags = set()
-    for field in ("tags", "genres"):
-        values = rec.get(field)
-        if isinstance(values, list):
-            for value in values:
-                name = value.get("name") if isinstance(value, dict) else value
-                if isinstance(name, str):
-                    tags.add(name.strip().casefold())
-    return tags
 
 
 class LauncherMenus(Console):
@@ -29,7 +16,6 @@ class LauncherMenus(Console):
         self.shelf_positions = {}
         self.shelf = 0
         self.item_index = 0
-        self.search_genre = ""
         self.search_keys = osk.Keyboard("", names=True)
         self.search_keys.max_len = 80
         self.editing_search = False
@@ -65,9 +51,8 @@ class LauncherMenus(Console):
         elif self.bar not in ("home", "search"):
             super().press_bar(action)
 
-    def start_search(self, genre=""):
-        self.search_genre = genre
-        self.search_field = not genre
+    def start_search(self):
+        self.search_field = True
         self.editing_search = False
         self.search_keys.clear()
         self.item_index = 0
@@ -76,15 +61,10 @@ class LauncherMenus(Console):
     def entries(self, shelf):
         games = self.game_items()
         if self.screen == "search":
-            if self.search_keys.text or self.search_genre:
-                return [(k, r) for k, r in games if r and
-                        self.search_keys.text.casefold() in (r.get("title") or lib.display_name(r)).casefold() and
-                        (not self.search_genre or self.search_genre.casefold() in game_tags(r))]
-            shelf = 3
+            return [(k, r) for k, r in games if r and
+                    self.search_keys.text.casefold() in (r.get("title") or lib.display_name(r)).casefold()]
         if shelf == 0:
             return self.row_items()
-        if shelf == 3:
-            return [(("genre", g), {"name": g}) for g in GENRES]
         if shelf == 2:
             return [(k, r) for k, r in games if r
                     and isinstance(r.get("players"), int) and r["players"] > 1]
@@ -99,13 +79,7 @@ class LauncherMenus(Console):
         return t
 
     def cards(self, entries):
-        cards = []
-        for key, rec in entries:
-            if key[0] in ("cart", "game", "all", "add", "devmode"):
-                cards.append(self.tile(key, rec))
-            else:
-                cards.append({"kind": key[0], "name": rec["name"]})
-        return cards
+        return [self.tile(key, rec) for key, rec in entries]
 
     def home_view(self):
         view = super().home_view()
@@ -129,7 +103,7 @@ class LauncherMenus(Console):
         entries = self.entries(self.shelf)
         self.item_index = min(self.item_index, max(0, len(entries) - 1))
         first = self.item_index // 6 * 6
-        title = self.search_genre or ("Search results" if self.search_keys.text else "Browse by Genre")
+        title = "Search results" if self.search_keys.text else "All games"
         kb = self.search_keys
         view["browse"] = dict(title=title, cards=self.cards(entries[first:first + 6]), index=self.item_index - first,
                               count=len(entries), query=kb.text, field=self.search_field, editing=self.editing_search,
@@ -169,7 +143,7 @@ class LauncherMenus(Console):
             self.select_entry(*items[min(self.item_index, len(items) - 1)])
         elif search and action == "up":
             self.search_field = True
-        elif search and action == "back" and (self.search_genre or self.search_keys.text):
+        elif search and action == "back" and self.search_keys.text:
             self.start_search()
         elif action == "back":
             self.to_home()
@@ -187,8 +161,6 @@ class LauncherMenus(Console):
             self.open_game(key[1])
         elif kind == "cart":
             self.choose(key)
-        elif kind == "genre":
-            self.start_search(key[1])
 
     def typing(self):
         if self.screen == "search" and self.search_field and not self.browsing_tabs:
@@ -197,7 +169,6 @@ class LauncherMenus(Console):
 
     def type_text(self, text, paste=False):
         if self.screen == "search" and self.typing():
-            self.search_genre = ""
             self.search_keys.type_text(text, paste)
             self.item_index = 0
         else:
@@ -224,5 +195,4 @@ class LauncherMenus(Console):
             kb.backspace()
         elif action == "y":
             kb.toggle_shift()
-        self.search_genre = ""
         self.item_index = 0

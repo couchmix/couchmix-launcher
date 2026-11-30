@@ -56,7 +56,7 @@ class Driver:
         args = types.SimpleNamespace(
             socket=self.sock, input_socket=os.path.join(self.tmp, "no-input.sock"),
             bt_socket=bt_socket or os.path.join(self.tmp, "no-bt.sock"), results=self.tmp,
-            system_socket=system_socket or os.path.join(self.tmp, "no-system.sock"), state=state)
+            system_socket=system_socket or os.path.join(self.tmp, "no-system.sock"), state=state, boot_mark=None)
         del WARNINGS[:]
         log = Log(self.tmp)
         self.addCleanup(log.close)  # after close_launcher's: cleanups run last first

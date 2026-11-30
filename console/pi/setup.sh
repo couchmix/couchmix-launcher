@@ -36,7 +36,6 @@ step_wifi_country_helper
 step_devmode
 step_wifi_powersave
 step_lsto
-step_bench_extras
 step_watchdog
 step_launcher
 step_restart_services

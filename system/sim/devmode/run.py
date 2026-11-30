@@ -28,11 +28,10 @@ It checks, in order:
     add that key, and only it; ssh in with the pinned host key, sudo works,
     and a password isn't even offered; a key in authorized_keys2 isn't
     taken (sshd reads authorized_keys only);
-  - the bench's extras installed (iperf3, evtest, the uhid rule, hid-tools
-    in ~/couchmix/venv, the user in systemd-journal), from the network;
+  - the bench's extras made (the reboot fallback's dry run, the user in
+    systemd-journal);
   - off: no SSH (refused), no keys (authorized_keys2 too), no sudo, no
-    extras, /dev/uhid root's alone, the pairing port closed and the record
-    saying state=off;
+    extras, the pairing port closed and the record saying state=off;
   - recovery: a key on the boot partition, and a restart, turns it on with
     that key, and the file is renamed;
   - a console set up by setup.sh (install.sh --setup-sh): off is refused by
@@ -40,7 +39,7 @@ It checks, in order:
     and SSH, sudo and the keys stay.
 
 The key is made for the run in a scratch directory (never committed).
-Needs Docker and the network (apt and PyPI, for the extras).
+Needs Docker.
 COUCHMIX_SIM_CONSOLE_ARGS adds to the console container's docker run:
 rootless Podman nested in another container can't mount a sysfs of its
 own, and "-v /sys:/sys" gets it going there.
@@ -385,12 +384,9 @@ def run(keys):
     check("a key in authorized_keys2 doesn't get in", r.returncode != 0, r.stderr)
 
     # ── the bench's extras ──
-    d = wait_dev(lambda d: d["extras"] in ("installed", "failed"), 600, "the extras")
+    d = wait_dev(lambda d: d["extras"] in ("installed", "failed"), 60, "the extras")
     check("extras installed", d["extras"] == "installed", d.get("extras_error") or "")
-    check("extras: iperf3 and evtest", dx("dpkg -s iperf3 evtest >/dev/null", check=False).returncode == 0)
-    check("extras: the uhid rule", dx("test -f /etc/udev/rules.d/60-couchmix-uhid.rules", check=False).returncode == 0)
-    check("extras: hid-tools in ~/couchmix/venv",
-          as_user("/home/couchmix/couchmix/venv/bin/python -c 'import hidtools'", check=False).returncode == 0)
+    check("extras: the reboot fallback's dry run", dx("test -f /home/couchmix/.config/couchmix/reboot-dry-run", check=False).returncode == 0)
     check("extras: the user in systemd-journal", "systemd-journal" in dx("id -nG couchmix").stdout.split())
     r = as_user("journalctl -b -n 3 --no-pager", check=False)
     check("extras: the user reads the journal", r.returncode == 0 and "insufficient permissions" not in r.stderr,
@@ -408,15 +404,10 @@ def run(keys):
     check("off: no keys", dx("test -e /home/couchmix/.ssh/authorized_keys", check=False).returncode != 0
           and dx("test -e /home/couchmix/.ssh/authorized_keys2", check=False).returncode != 0)
     check("off: not in systemd-journal", "systemd-journal" not in dx("id -nG couchmix").stdout.split())
-    node = dx("stat -c '%u %g %a' /dev/uhid 2>/dev/null", check=False).stdout.strip()
-    check("off: /dev/uhid root's alone", node in ("", "0 0 600"), node)
     check("off: no sudo", not can_sudo())
     check("off: no rule, no drop-in", dx("ls /etc/sudoers.d/couchmix-dev /etc/ssh/sshd_config.d/00-couchmix-dev.conf "
                                          "2>/dev/null | wc -l").stdout.strip() == "0")
-    check("off: no extras", dx("dpkg -s iperf3 >/dev/null 2>&1", check=False).returncode != 0
-          and dx("dpkg -s evtest >/dev/null 2>&1", check=False).returncode != 0
-          and dx("test -e /etc/udev/rules.d/60-couchmix-uhid.rules", check=False).returncode != 0
-          and dx("test -e /home/couchmix/couchmix/venv", check=False).returncode != 0)
+    check("off: no extras", dx("test -e /home/couchmix/.config/couchmix/reboot-dry-run", check=False).returncode != 0)
     r = mac(f"python3 -c \"import socket; socket.create_connection(('{ip}', 7979), 5)\"", keys, check=False)
     check("off: the pairing port closed", r.returncode != 0 and "refused" in r.stderr.lower(), r.stderr)
     time.sleep(2)

@@ -47,18 +47,26 @@ def _multipart_body(boundary, parts):
     return bytes(out)
 
 
-def _encode_chunked(chunks, *, trailers=None, ext=""):
-    out = bytearray()
-    for idx, data in enumerate(chunks):
-        suffix = ext if idx == 0 and ext else ""
-        out += f"{len(data):x}{suffix}\r\n".encode("ascii")
-        out += data + b"\r\n"
-    out += b"0\r\n"
-    if trailers:
-        for k, v in trailers.items():
-            out += f"{k}: {v}\r\n".encode("ascii")
-    out += b"\r\n"
-    return bytes(out)
+def _file_upload(filename, data, boundary="----CouchmixUpload"):
+    """(body, headers) for one file posted as the upload page posts it."""
+    body = _multipart_body(boundary, [("file", filename, data, "application/octet-stream")])
+    return body, {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+
+
+def _upload_wire(token, filename, body_bytes, content_length, boundary="----CouchmixUpload"):
+    """A multipart upload's request head and the start of its body, for
+    the wire: one file part whose data is body_bytes, the whole request
+    content_length bytes long."""
+    return (
+        f"POST /drop/{token}/upload HTTP/1.1\r\n"
+        f"Host: 127.0.0.1\r\n"
+        f"Content-Type: multipart/form-data; boundary={boundary}\r\n"
+        f"Content-Length: {content_length}\r\n"
+        f"\r\n"
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("ascii") + body_bytes
 
 
 def _http_request(port, method, path, body=None, headers=None, timeout=5.0):
@@ -269,25 +277,13 @@ class LanDropServerTests(unittest.TestCase):
     def test_oversized_upload_returns_413(self):
         srv = self._start_server(max_upload_bytes=1024)
         big = b"A" * 2048
-        status, _hdrs, raw = _http_request(
-            srv.port,
-            "POST",
-            f"/drop/{srv.token}/upload",
-            body=big,
-            headers={"X-Filename": "huge.cmx", "Content-Type": "application/octet-stream"},
-        )
-        self.assertEqual(status, 413)
-        self.assertEqual(json.loads(raw)["error"], "payload_too_large")
-
-        # Multipart oversized also returns 413
-        boundary = "----CouchmixTest413"
-        mp = _multipart_body(boundary, [("file", "huge.cmx", big, "application/octet-stream")])
+        mp, headers = _file_upload("huge.cmx", big)
         status2, _hdrs2, raw2 = _http_request(
             srv.port,
             "POST",
             f"/drop/{srv.token}/upload",
             body=mp,
-            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            headers=headers,
         )
         self.assertEqual(status2, 413)
         self.assertEqual(json.loads(raw2)["error"], "payload_too_large")
@@ -297,41 +293,34 @@ class LanDropServerTests(unittest.TestCase):
     def test_path_traversal_and_bad_filenames_rejected(self):
         srv = self._start_server()
         payload = cart()
+        boundary = "----CouchmixTraversal"
         evil_names = (
-            "../escape.cmx",
-            "../../etc/passwd",
-            "/etc/passwd",
-            "sub/dir.cmx",
-            "sub\\dir.cmx",
-            ".hidden.cmx",
-            "..",
-            "%2e%2e%2fescape.cmx",
-            "null%00byte.cmx",
+            'filename="../escape.cmx"',
+            'filename="../../etc/passwd"',
+            'filename="/etc/passwd"',
+            'filename="sub/dir.cmx"',
+            'filename="sub\\dir.cmx"',
+            'filename=".hidden.cmx"',
+            'filename=".."',
+            "filename*=UTF-8''%2e%2e%2fescape.cmx",
+            "filename*=UTF-8''null%00byte.cmx",
         )
         for bad_name in evil_names:
-            with self.subTest(raw_name=bad_name):
+            with self.subTest(disposition=bad_name):
+                mp = (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="file"; {bad_name}\r\n'
+                    f"Content-Type: application/octet-stream\r\n\r\n"
+                ).encode("ascii") + payload + f"\r\n--{boundary}--\r\n".encode("ascii")
                 status, _hdrs, raw = _http_request(
                     srv.port,
                     "POST",
                     f"/drop/{srv.token}/upload",
-                    body=payload,
-                    headers={"X-Filename": bad_name},
+                    body=mp,
+                    headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
                 )
                 self.assertEqual(status, 400, f"{bad_name} -> {status} {raw}")
                 self.assertEqual(json.loads(raw)["error"], "bad_filename")
-
-        # Multipart traversal filename rejected too
-        boundary = "----CouchmixTraversal"
-        mp = _multipart_body(boundary, [("file", "../evil.cmx", payload, "application/octet-stream")])
-        status, _hdrs, raw = _http_request(
-            srv.port,
-            "POST",
-            f"/drop/{srv.token}/upload",
-            body=mp,
-            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        )
-        self.assertEqual(status, 400)
-        self.assertEqual(json.loads(raw)["error"], "bad_filename")
         self.assertEqual(os.listdir(self.staging), [])
 
     def test_concurrent_same_filename_uploads_never_race_or_overwrite(self):
@@ -358,12 +347,13 @@ class LanDropServerTests(unittest.TestCase):
 
         def worker(idx):
             try:
+                body, headers = _file_upload("game.cmx", uploads[idx])
                 st, _h, raw = _http_request(
                     srv.port,
                     "POST",
                     f"/drop/{srv.token}/upload",
-                    body=uploads[idx],
-                    headers={"X-Filename": "game.cmx", "Content-Type": "application/octet-stream"},
+                    body=body,
+                    headers=headers,
                     timeout=8.0,
                 )
                 results[idx] = (st, json.loads(raw))
@@ -401,14 +391,7 @@ class LanDropServerTests(unittest.TestCase):
         srv = self._start_server(on_drop=on_drop)
         with socket.create_connection(("127.0.0.1", srv.port), timeout=2.0) as sock:
             sock.settimeout(2.0)
-            hdr = (
-                f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
-                f"Host: 127.0.0.1\r\n"
-                f"X-Filename: slow.cmx\r\n"
-                f"Content-Length: 200000\r\n"
-                f"\r\n"
-            ).encode("ascii")
-            sock.sendall(hdr + bytes(1024))
+            sock.sendall(_upload_wire(srv.token, "slow.cmx", bytes(1024), 200000))
 
             # Wait until handler has entered the in-flight upload state
             deadline = time.monotonic() + 2.0
@@ -441,19 +424,20 @@ class LanDropServerTests(unittest.TestCase):
 
         srv = self._start_server(idle_timeout_s=0.35, on_drop=on_drop)
         payload = b"\x42" * 6144
+        body, headers = _file_upload("slow_legit.cmx", payload)
         with socket.create_connection(("127.0.0.1", srv.port), timeout=5.0) as sock:
             sock.settimeout(5.0)
             hdr = (
                 f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
                 f"Host: 127.0.0.1\r\n"
-                f"X-Filename: slow_legit.cmx\r\n"
-                f"Content-Length: {len(payload)}\r\n"
+                f"Content-Type: {headers['Content-Type']}\r\n"
+                f"Content-Length: {len(body)}\r\n"
                 f"\r\n"
             ).encode("ascii")
             sock.sendall(hdr)
-            # Send 6 chunks spaced 0.12s apart (~0.72s total > 0.35s idle_timeout_s)
-            for off in range(0, len(payload), 1024):
-                sock.sendall(payload[off: off + 1024])
+            # Send it in 1 KiB pieces spaced 0.12s apart (~0.84s total > 0.35s idle_timeout_s)
+            for off in range(0, len(body), 1024):
+                sock.sendall(body[off: off + 1024])
                 time.sleep(0.12)
             chunks = []
             while True:
@@ -469,85 +453,59 @@ class LanDropServerTests(unittest.TestCase):
         self.assertEqual(len(received), 1)
         self.assertEqual(received[0][0], payload)
 
-
-    def test_chunked_transfer_encoding_raw_multipart_and_limits(self):
+    def test_only_multipart_with_a_content_length_is_taken(self):
         received = []
 
         def on_drop(staged_path, ident):
-            with open(staged_path, "rb") as f:
-                received.append((os.path.basename(staged_path), f.read(), ident["sha256"]))
+            received.append(staged_path)
             return {"status": "installed"}
 
-        srv = self._start_server(max_upload_bytes=128 * 1024, on_drop=on_drop)
+        srv = self._start_server(on_drop=on_drop)
+        payload = cart()
+        mp, headers = _file_upload("game.cmx", payload)
 
-        # 1. Raw X-Filename chunked upload across multiple chunks + extension + trailer
-        payload = cart() + (b"\x5A" * 70_000)
-        chunked_raw = _encode_chunked(
-            [payload[:512], payload[512:30_000], payload[30_000:]],
-            ext=";ext=1",
-            trailers={"X-Checksum": "ok"},
-        )
+        # A chunked body: refused before any of it is read.
         wire = (
             f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
             f"Host: 127.0.0.1\r\n"
-            f"X-Filename: chunked_game.cmx\r\n"
             f"Transfer-Encoding: chunked\r\n"
-            f"Content-Type: application/octet-stream\r\n"
+            f"Content-Type: {headers['Content-Type']}\r\n"
             f"\r\n"
-        ).encode("ascii") + chunked_raw
+        ).encode("ascii") + f"{len(mp):x}\r\n".encode("ascii") + mp + b"\r\n0\r\n\r\n"
         st, body = _raw_http_exchange(srv.port, wire)
-        self.assertEqual(st, 200, body)
-        res = json.loads(body)
-        self.assertTrue(res["ok"], res)
-        self.assertEqual(len(received), 1)
-        self.assertEqual(received[0][0], "chunked_game.cmx")
-        self.assertEqual(received[0][1], payload)
-        self.assertEqual(received[0][2], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(st, 400, body)
+        self.assertEqual(json.loads(body)["error"], "unsupported_transfer_encoding")
 
-        # 2. Multipart chunked upload
-        second_cart = b"\x33" * 4096
-        boundary = "----ChunkedMP"
-        mp = _multipart_body(boundary, [("file", "chunked_mp.cmx", second_cart, "application/octet-stream")])
-        chunked_mp = _encode_chunked([mp[:77], mp[77:512], mp[512:]])
-        wire_mp = (
+        # No Content-Length.
+        wire = (
             f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
             f"Host: 127.0.0.1\r\n"
-            f"Transfer-Encoding: chunked\r\n"
-            f"Content-Type: multipart/form-data; boundary={boundary}\r\n"
+            f"Content-Type: {headers['Content-Type']}\r\n"
+            f"Connection: close\r\n"
             f"\r\n"
-        ).encode("ascii") + chunked_mp
-        st_mp, body_mp = _raw_http_exchange(srv.port, wire_mp)
-        self.assertEqual(st_mp, 200, body_mp)
-        res_mp = json.loads(body_mp)
-        self.assertTrue(res_mp["ok"], res_mp)
-        self.assertEqual(len(received), 2)
-        self.assertEqual(received[1][1], second_cart)
-
-        # 3. Chunked exceeding max_upload_bytes -> 413
-        too_big = _encode_chunked([b"X" * (70 * 1024), b"Y" * (70 * 1024)])
-        wire_413 = (
-            f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
-            f"Host: 127.0.0.1\r\n"
-            f"X-Filename: huge.cmx\r\n"
-            f"Transfer-Encoding: chunked\r\n"
-            f"\r\n"
-        ).encode("ascii") + too_big
-        st_413, body_413 = _raw_http_exchange(srv.port, wire_413)
-        self.assertEqual(st_413, 413, body_413)
-        self.assertEqual(json.loads(body_413)["error"], "payload_too_large")
-
-        # 4. Malformed hex chunk size -> 400
-        wire_bad = (
-            f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
-            f"Host: 127.0.0.1\r\n"
-            f"X-Filename: broken.cmx\r\n"
-            f"Transfer-Encoding: chunked\r\n"
-            f"\r\n"
-            f"ZZZZ\r\nhello\r\n0\r\n\r\n"
         ).encode("ascii")
-        st_bad, body_bad = _raw_http_exchange(srv.port, wire_bad)
-        self.assertEqual(st_bad, 400, body_bad)
-        self.assertEqual(json.loads(body_bad)["error"], "bad_chunked")
+        st, body = _raw_http_exchange(srv.port, wire)
+        self.assertEqual(st, 411, body)
+        self.assertEqual(json.loads(body)["error"], "length_required")
+
+        # A raw body, not multipart/form-data.
+        st, _h, raw = _http_request(
+            srv.port,
+            "POST",
+            f"/drop/{srv.token}/upload",
+            body=payload,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(st, 415, raw)
+        self.assertEqual(json.loads(raw)["error"], "unsupported_media_type")
+        self.assertEqual(received, [])
+        self.assertEqual(os.listdir(self.staging), [])
+
+        # The page's upload is taken.
+        st, _h, raw = _http_request(srv.port, "POST", f"/drop/{srv.token}/upload", body=mp, headers=headers)
+        self.assertEqual(st, 200, raw)
+        self.assertTrue(json.loads(raw)["ok"])
+        self.assertEqual(len(received), 1)
 
     def test_low_disk_reserve_rejects_pre_staging_and_mid_stream_with_507(self):
         reserve = 256 * 1024 * 1024
@@ -557,12 +515,13 @@ class LanDropServerTests(unittest.TestCase):
         with mock.patch.object(
             shutil, "disk_usage", return_value=_DiskUsage(total=1 << 30, used=1 << 30, free=reserve + 100)
         ):
+            body, headers = _file_upload("no_space.cmx", bytes(512))
             st, _h, raw = _http_request(
                 srv.port,
                 "POST",
                 f"/drop/{srv.token}/upload",
-                body=bytes(512),
-                headers={"X-Filename": "no_space.cmx", "Content-Type": "application/octet-stream"},
+                body=body,
+                headers=headers,
             )
         self.assertEqual(st, 507, raw)
         obj = json.loads(raw)
@@ -570,7 +529,7 @@ class LanDropServerTests(unittest.TestCase):
         self.assertEqual(obj["error"], "insufficient_storage")
         self.assertEqual(os.listdir(self.staging), [])
 
-        # 2. Mid-stream periodic check during chunked transfer -> aborts with 507 & deletes partial temp file
+        # 2. Mid-stream periodic check -> aborts with 507 & deletes partial temp file
         calls = {"n": 0}
 
         def shrinking_disk(_path):
@@ -580,25 +539,25 @@ class LanDropServerTests(unittest.TestCase):
             return _DiskUsage(total=1 << 31, used=1 << 31, free=reserve - 1)
 
         # Patch check interval to 32 KiB so test runs fast without allocating 8 MiB
-        payload_chunks = [b"\xAA" * (24 * 1024) for _ in range(4)]
-        chunked_wire = (
+        body, headers = _file_upload("mid_drop.cmx", b"\xAA" * (96 * 1024))
+        wire = (
             f"POST /drop/{srv.token}/upload HTTP/1.1\r\n"
             f"Host: 127.0.0.1\r\n"
-            f"X-Filename: mid_drop.cmx\r\n"
-            f"Transfer-Encoding: chunked\r\n"
+            f"Content-Type: {headers['Content-Type']}\r\n"
+            f"Content-Length: {len(body)}\r\n"
             f"\r\n"
-        ).encode("ascii") + _encode_chunked(payload_chunks)
+        ).encode("ascii") + body
 
         with mock.patch.object(shutil, "disk_usage", side_effect=shrinking_disk), \
              mock.patch.object(lan_drop, "FREE_SPACE_CHECK_INTERVAL_BYTES", 32 * 1024):
-            st2, body2 = _raw_http_exchange(srv.port, chunked_wire)
+            st2, body2 = _raw_http_exchange(srv.port, wire)
         self.assertEqual(st2, 507, body2)
         self.assertGreaterEqual(calls["n"], 3)
         self.assertEqual(json.loads(body2)["error"], "insufficient_storage")
         self.assertEqual(os.listdir(self.staging), [])
 
 
-    def test_general_mode_multipart_and_raw_upload_end_to_end(self):
+    def test_general_mode_multipart_upload_end_to_end(self):
         received = []
 
         def on_drop(staged_path, ident):
@@ -638,14 +597,14 @@ class LanDropServerTests(unittest.TestCase):
         with open(received[0][0], "rb") as f:
             self.assertEqual(f.read(), cart_data)
 
-        # 2. Raw body upload with X-Filename
-        pck_data = cart()
+        # 2. A second cartridge
+        body, headers = _file_upload("crystal_cave.cmx", cart())
         st_raw, _h, raw_resp = _http_request(
             srv.port,
             "POST",
             f"/drop/{srv.token}/upload",
-            body=pck_data,
-            headers={"X-Filename": "crystal_cave.cmx", "Content-Type": "application/octet-stream"},
+            body=body,
+            headers=headers,
         )
         self.assertEqual(st_raw, 200, raw_resp)
         res_raw = json.loads(raw_resp)
@@ -653,12 +612,13 @@ class LanDropServerTests(unittest.TestCase):
         self.assertEqual(len(received), 2)
 
         # 3. Unsupported .exe drop is recorded but rejected cleanly (on_drop not called)
+        body, headers = _file_upload("installer.exe", b"MZ\x90\x00" + b"\x00" * 32)
         st_exe, _h, raw_exe = _http_request(
             srv.port,
             "POST",
             f"/drop/{srv.token}/upload",
-            body=b"MZ\x90\x00" + b"\x00" * 32,
-            headers={"X-Filename": "installer.exe"},
+            body=body,
+            headers=headers,
         )
         self.assertEqual(st_exe, 200)
         res_exe = json.loads(raw_exe)

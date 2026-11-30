@@ -25,7 +25,7 @@ import threading
 import time
 import unittest
 
-from test_library_kit import DEFAULT_MANIFEST, CONSOLE, cart
+from test_library_kit import DEFAULT_MANIFEST, CONSOLE, PNG, cart
 
 from library import store, urls, validate
 
@@ -271,6 +271,7 @@ class StoreCase(unittest.TestCase):
 class WriterTest(StoreCase):
     def test_the_lock_and_commands_dont_wait_for_a_10s_fsync_stall(self):
         a = self.game("a", "installed", cart=True)
+        c = self.game("c", "installed", cart=True)
         save = self.lib.save_dir(a)  # a directory, the game's /save
         os.makedirs(save)
         with open(os.path.join(save, "progress.sav"), "wb") as f:
@@ -295,7 +296,7 @@ class WriterTest(StoreCase):
         took.append(dt)
         self.assertEqual((r["ok"], r["started"]), (True, True))
         b = r["id"]
-        for name, msg in (("clear_save", {"id": a}), ("uninstall", {"id": a}), ("download", {"id": a})):
+        for name, msg in (("clear_save", {"id": a}), ("remove", {"id": c}), ("download", {"id": a})):
             r, dt = self.cmd(name, **msg)
             took.append(dt)
             self.assertNotEqual(r.get("error"), "disk_error", r)
@@ -309,10 +310,9 @@ class WriterTest(StoreCase):
         # hasn't started without its record there.
         g = self.cmd("game", id=b)[0]["game"]
         self.assertEqual(g["state"], "downloading")
-        self.assertEqual(self.cmd("game", id=a)[0]["game"]["state"], "not_installed")
         self.assertEqual(self.cmd("game", id=a)[0]["game"]["save"]["state"], "cleared")
         self.assertIsNone(self.on_disk(b))
-        self.assertEqual(self.on_disk(a)["state"], "installed")  # the old version, whole
+        self.assertEqual(self.on_disk(a)["played"], {})  # the old version, whole
         self.assertIsNone(self.lib.dl.proc)
         busy = self.cmd("download", id=a)[0]
         self.assertEqual((busy["ok"], busy["error"], busy["busy"]), (False, "busy", b))
@@ -328,9 +328,8 @@ class WriterTest(StoreCase):
             self.assertEqual(self.lib.games[b]["error"]["detail"], "downloading")
         self.lib.writer.flush(10)
         self.assertEqual(self.on_disk(b)["error"]["detail"], "downloading")
-        self.assertEqual(self.on_disk(a)["state"], "not_installed")
-        self.assertFalse(os.path.exists(self.lib.cart(a)))
-        self.assertFalse(os.path.exists(self.lib.installed_path(a)))
+        self.assertIn("save_cleared_at", self.on_disk(a)["played"][self.lib.active])
+        self.assertIsNone(self.on_disk(c))
         self.assertEqual(sorted(os.listdir(self.lib.root)), sorted([a, b]), "the tree's trash emptied")
         print(f"\n  {STALL:.0f} s stall: {len(took)} commands, slowest {max(took) * 1000:.1f} ms; "
               f"lock waits up to {max(waits) * 1000:.2f} ms", file=sys.stderr)
@@ -362,7 +361,10 @@ class WriterTest(StoreCase):
     def test_a_trees_removal_is_durable_before_the_record_says_so(self):
         a = self.game("a", "installed", cart=True)
         self.disk.log.clear()
-        self.assertTrue(self.cmd("uninstall", id=a)[0]["ok"])
+        # A tree that changed on disk is taken out at its launch.
+        os.unlink(os.path.join(self.lib.cart(a), "manifest.json"))
+        with self.sup.lock:
+            self.assertEqual(self.lib.check_installed(a), ("cart_changed", store.CART_CHANGED))
         # Out of the game's directory at once, deleted on the writer's
         # thread: a big tree is tens of thousands of unlinks.
         self.assertEqual(os.listdir(self.lib.dir(a)), ["game.json"])
@@ -371,8 +373,7 @@ class WriterTest(StoreCase):
         renamed = self.disk.replaces(self.lib.record_path(a))
         self.assertTrue(synced and renamed, self.disk.log)
         self.assertLess(synced[0], renamed[0], "the record landed before the tree's removal was synced")
-        self.assertEqual(self.on_disk(a)["state"], "not_installed")
-        self.assertEqual(self.sup.events.kinds("uninstalled")[0]["removed_cart"], True)
+        self.assertEqual(self.on_disk(a)["state"], "failed")
         self.assertEqual(sorted(os.listdir(self.lib.root)), [a])
 
     def test_a_write_doesnt_move_ahead_of_a_barrier(self):
@@ -649,6 +650,121 @@ class KeptDownloads(StoreCase):
         self.assertFalse(os.path.exists(flag))
         self.cmd("cancel_download", id=c)
         self.assertTrue(self.wait_download_end())
+
+
+JPEG = b"\xff\xd8\xff\xe0" + bytes(20)
+
+
+def covered(cover="art/cover.png", data=PNG, name="art/cover.png"):
+    """A cart whose manifest names cover, with data at name."""
+    return cart(manifest={**DEFAULT_MANIFEST, "cover": cover}, files=[(name, data)])
+
+
+class Covers(StoreCase):
+    """A cart's cover, for the launcher's tile and page: cover_file in the
+    library's list and in the game's reply, the absolute path of the image
+    its validation found, while that's a regular file in the installed
+    tree (no symlink on the way); else None. Worked out for each reply,
+    never kept in the record."""
+
+    def installed(self, name, data):
+        """A game installed as the fetch worker installs one, and its
+        record as the worker's last line leaves it."""
+        url = urls.normalize(self.url(name))
+        gid = urls.game_id(url)
+        os.makedirs(self.lib.dir(gid))
+        rec = self.lib.new_record(url, url, gid)
+        res, sha = install(self.lib, gid, data)
+        self.lib.apply_validation(rec, res)
+        rec.update(state="installed", size=len(data), sha256=sha)
+        with self.sup.lock:
+            self.lib.games[gid] = rec
+            self.lib.write(rec)
+        self.assertTrue(self.lib.writer.flush(10))
+        return gid
+
+    def cover_file(self, gid):
+        """cover_file as the game's reply says it; the library's list says
+        the same."""
+        with self.sup.lock:
+            listed = [g["cover_file"] for g in self.lib.cmd_library({})["games"] if g["id"] == gid]
+            r = self.lib.cmd_game({"id": gid})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(listed, [r["game"]["cover_file"]])
+        return r["game"]["cover_file"]
+
+    def test_the_covers_path_in_the_tree(self):
+        for name, data in (("art/cover.png", PNG), ("cover.jpg", JPEG)):
+            with self.subTest(cover=name):
+                gid = self.installed(name.replace("/", "-"), covered(name, data, name))
+                path = self.cover_file(gid)
+                self.assertEqual(path, os.path.join(self.lib.cart(gid), *name.split("/")))
+                self.assertTrue(os.path.isabs(path))
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), data)
+                self.assertTrue(self.lib.writer.flush(10))
+                self.assertEqual(self.on_disk(gid)["cover"], name)
+                self.assertNotIn("cover_file", self.on_disk(gid))
+
+    def test_none_without_a_good_one(self):
+        cases = {
+            "none": cart(),
+            "gif": covered(data=b"GIF89a" + bytes(10)),
+            "missing": covered(name="art/other.png"),
+        }
+        for what, data in cases.items():
+            with self.subTest(what):
+                self.assertIsNone(self.cover_file(self.installed(what, data)))
+        outside = os.path.join(self.root, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "cover.png"), "wb") as f:
+            f.write(PNG)
+        # Gone from the tree since, or put back as a symlink, itself or a
+        # directory on the way to it.
+        gone = self.installed("gone", covered())
+        os.unlink(os.path.join(self.lib.cart(gone), "art", "cover.png"))
+        self.assertIsNone(self.cover_file(gone))
+        link = self.installed("link", covered())
+        os.unlink(os.path.join(self.lib.cart(link), "art", "cover.png"))
+        os.symlink(os.path.join(outside, "cover.png"), os.path.join(self.lib.cart(link), "art", "cover.png"))
+        self.assertIsNone(self.cover_file(link))
+        linked_dir = self.installed("linked-dir", covered())
+        shutil.rmtree(os.path.join(self.lib.cart(linked_dir), "art"))
+        os.symlink(outside, os.path.join(self.lib.cart(linked_dir), "art"))
+        self.assertIsNone(self.cover_file(linked_dir))
+        # No tree at all: its install taken out.
+        taken = self.installed("taken", covered())
+        with self.sup.lock:
+            self.lib.remove_tree(taken)
+        self.assertIsNone(self.cover_file(taken))
+
+    def test_a_lan_drop_install(self):
+        data = covered()
+        staged = os.path.join(self.root, "dropped.cmx")
+        with open(staged, "wb") as f:
+            f.write(data)
+        r = self.lib._on_lan_drop_file(staged, {"sha256": validate.sha256_file(staged), "size": len(data),
+                                                 "title": "Dropped"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.cover_file(r["id"]), os.path.join(self.lib.cart(r["id"]), "art", "cover.png"))
+
+    def test_an_install_adopted_at_a_start(self):
+        """reconcile takes an install the record doesn't know from its
+        installed.json, its cover with it; and keeps a known one's."""
+        known = self.installed("known", covered())
+        url = urls.normalize(self.url("adopted"))
+        adopted = urls.game_id(url)
+        os.makedirs(self.lib.dir(adopted))
+        with self.sup.lock:
+            self.lib.games[adopted] = self.lib.new_record(url, url, adopted)
+            self.lib.write(self.lib.games[adopted])
+        self.assertTrue(self.lib.writer.flush(10))
+        install(self.lib, adopted, covered("cover.jpg", JPEG, "cover.jpg"))
+        lib = self.lib = store.Library(self.sup)
+        notes = lib.reconcile()
+        self.assertIn(("cart_adopted", adopted), notes)
+        self.assertEqual(self.cover_file(adopted), os.path.join(lib.cart(adopted), "cover.jpg"))
+        self.assertEqual(self.cover_file(known), os.path.join(lib.cart(known), "art", "cover.png"))
 
 
 class Trees(unittest.TestCase):

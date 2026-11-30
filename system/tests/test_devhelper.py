@@ -159,30 +159,13 @@ class Sudoers(unittest.TestCase):
 
 
 class Run:
-    """subprocess.run's stand-in: records every command, answers from
-    replies ({first words: (rc, out, err)}), and keeps a pretend dpkg."""
+    """subprocess.run's stand-in: records every command and answers from
+    replies ({first words: (rc, out, err)})."""
 
-    def __init__(self, installed=("openssh-server", "sudo")):
+    def __init__(self):
         self.calls = []
         self.replies = {}
-        self.dpkg = set(installed)
-        self.apt_brings = {"iperf3": ["iperf3", "libiperf0"], "evtest": ["evtest"], "python3-venv": ["python3-venv"]}
-        self.meanwhile = set()  # what someone else installs while apt-get install runs
         self.hooks = {}  # {first words: fn(args)}: run before the command is answered
-
-    @staticmethod
-    def packages(args):
-        """The package names in an apt-get command: its words after the
-        verb, but options and their values."""
-        out, skip = [], False
-        for w in args[2:]:
-            if skip:
-                skip = False
-            elif w == "-o":
-                skip = True
-            elif not w.startswith("-"):
-                out.append(w)
-        return out
 
     def __call__(self, args, **kw):
         self.calls.append(list(args))
@@ -193,17 +176,6 @@ class Run:
             if tuple(args[:n]) in self.replies:
                 rc, out, err = self.replies[tuple(args[:n])]
                 return subprocess.CompletedProcess(args, rc, out, err)
-        if args[0] == "dpkg-query":
-            return subprocess.CompletedProcess(args, 0, "".join(f"{p} ii \n" for p in sorted(self.dpkg)), "")
-        if args[:2] == ["apt-get", "install"] and "-s" in args:
-            brings = [b for p in self.packages(args) for b in self.apt_brings.get(p, [p]) if b not in self.dpkg]
-            return subprocess.CompletedProcess(args, 0, "".join(f"Inst {b} (1.0 Debian:13)\n" for b in brings), "")
-        if args[:2] == ["apt-get", "install"]:
-            for p in self.packages(args):
-                self.dpkg.update(self.apt_brings.get(p, [p]))
-            self.dpkg |= self.meanwhile
-        if args[:2] == ["apt-get", "purge"]:
-            self.dpkg -= set(self.packages(args))
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def ran(self, *prefix):
@@ -224,9 +196,8 @@ class HelperBase(unittest.TestCase):
         self.journal = []  # systemd-journal's
 
     def helper(self):
-        self.slept = []
         h = Helper(self.paths, run=self.run, user=self.me, as_user=lambda fn: fn(), groups=self.groups,
-                   out=self.said.append, clock=lambda: 1_790_000_000, sleep=self.slept.append)
+                   out=self.said.append, clock=lambda: 1_790_000_000)
         h.home = lambda: self.home
         h.group_members = lambda name: self.journal if name == "systemd-journal" else None
         return h
@@ -296,7 +267,7 @@ class On(HelperBase):
     def test_on_again_keeps_its_since_and_doesnt_install_twice(self):
         self.helper().on()
         s = self.state()
-        s["extras"] = {"state": "installed", "packages": ["iperf3"], "rules": ["uhid"], "venv": True}
+        s["extras"] = {"state": "installed", "dry_run": True, "groups": ["systemd-journal"]}
         self.helper().save(s)
         self.run.calls.clear()
         self.helper().on(how="boot")
@@ -322,66 +293,31 @@ class On(HelperBase):
 
 class Extras(HelperBase):
     def test_only_whats_missing_and_its_written_down(self):
-        self.run.dpkg.add("evtest")  # the image has it already
-        # Every console's own uinput rule (couchmix-input's
-        # clones of a game's pads): not developer mode's to make or take.
-        uinput = os.path.join(os.path.dirname(self.paths.rules["uhid"]), "60-couchmix-uinput.rules")
-        os.makedirs(os.path.dirname(uinput))
-        with open(uinput, "w") as f:
-            f.write("# the image's\n")
         self.helper().on()
         self.assertEqual(self.helper().extras(), "installed")
-        install = self.run.ran("apt-get", "install")
-        self.assertEqual(install, [["apt-get", "install", "-s", "--no-install-recommends", "iperf3", "python3-venv"],
-                                   ["apt-get", "install", "-o", "DPkg::Lock::Timeout=600", "-y", "-qq",
-                                    "--no-install-recommends", "iperf3", "python3-venv"]])
-        self.assertLess(self.run.calls.index(["apt-get", "update", "-qq", "-o", "DPkg::Lock::Timeout=600"]),
-                        self.run.calls.index(install[0]), "an image's apt lists are gone")
         x = self.state()["extras"]
-        self.assertEqual((x["state"], x["packages"], x["rules"]), ("installed", ["iperf3", "libiperf0", "python3-venv"],
-                                                                   ["uhid"]))
         self.assertEqual(x["groups"], ["systemd-journal"], "the bench reads the journal")
         self.assertIn(["gpasswd", "-a", self.me, "systemd-journal"], self.run.calls)
-        self.assertIn(["udevadm", "trigger", os.path.join(self.root, "dev", "uhid")], self.run.calls)
-        with open(self.paths.rules["uhid"]) as f:
-            self.assertIn('KERNEL=="uhid", GROUP="input", MODE="0660"', f.read())
-        with open(uinput) as f:
-            self.assertEqual(f.read(), "# the image's\n", "the console's own rule is left alone")
-        venv = [c for c in self.run.calls if "venv" in c]
-        self.assertEqual(venv[0][:4], ["python3", "-m", "venv", "--system-site-packages"])
-        self.assertTrue(x["venv"])
         self.assertTrue(x["dry_run"])
         self.assertTrue(self.exists(os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")))
-        pip = [c for c in self.run.calls if c[0].endswith("/bin/pip")]
-        self.assertEqual(pip[0][1:], ["install", "-q", "hid-tools==0.12", "pyudev"])
+        self.assertIsNone(x["error"])
 
     def test_a_failure_is_said_and_the_rest_still_goes(self):
         self.helper().on()
-        self.run.replies[("apt-get", "update")] = (100, "", "E: Could not resolve deb.debian.org")
+        open(os.path.join(self.home, ".config"), "w").close()  # no ~/.config/couchmix to make
         h = self.helper()
+
+        def as_user(fn):  # as drop_to_user says the child's exception
+            try:
+                return fn()
+            except OSError as e:
+                raise Failed(str(e))
+        h.as_user = as_user
         self.assertEqual(h.extras(), "failed")
         x = self.state()["extras"]
-        self.assertIn("Could not resolve", x["error"])
-        self.assertEqual(x["rules"], ["uhid"])
-        self.assertNotIn("pending", x)
-        self.assertEqual(len(self.run.ran("apt-get", "update")), 4, "a network still coming up is waited for")
-        self.assertEqual(self.slept, list(devhelper.APT_RETRY_S))
-
-    def test_the_network_coming_up_late(self):
-        self.helper().on()
-        calls = []
-        real = self.run.__call__
-
-        def run(args, **kw):
-            if args[:2] == ["apt-get", "update"]:
-                calls.append(1)
-                if len(calls) < 3:
-                    return subprocess.CompletedProcess(args, 100, "", "E: Temporary failure resolving")
-            return real(args, **kw)
-        h = self.helper()
-        h.run = run
-        self.assertEqual(h.extras(), "installed")
-        self.assertEqual((len(calls), self.slept), (3, [10, 20]))
+        self.assertIn("reboot dry run", x["error"])
+        self.assertEqual(x["groups"], ["systemd-journal"])
+        self.assertIn(["gpasswd", "-a", self.me, "systemd-journal"], self.run.calls)
 
     def test_a_dry_run_already_there_stays(self):
         dry = os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")
@@ -407,8 +343,8 @@ class Extras(HelperBase):
 
     def test_whats_written_down_comes_before_its_made(self):
         """Stopped at any point (off stops the extras' unit; a power cut),
-        what was made is in the state already: each rule, the venv, the
-        dry run, the group and the packages asked for."""
+        what was made is in the state already: the dry run and the
+        group."""
         self.helper().on()
         seen = {}
 
@@ -418,111 +354,52 @@ class Extras(HelperBase):
                     seen[what] = json.loads(json.dumps(self.state()["extras"]))
             return look
         self.run.hooks[("gpasswd", "-a")] = at("group")
-        self.run.hooks[("apt-get", "update")] = at("update")
-        self.run.hooks[("apt-get", "install", "-o")] = at("install")
-        self.run.hooks[("python3", "-m", "venv")] = at("venv")
         self.helper().extras()
         self.assertTrue(seen["group"]["dry_run"])
         self.assertEqual(seen["group"]["groups"], ["systemd-journal"])
-        self.assertEqual(seen["update"]["pending"], ["evtest", "iperf3", "python3-venv"])
-        self.assertEqual(seen["install"]["pending"], ["evtest", "iperf3", "libiperf0", "python3-venv"],
-                         "and what apt said it would bring")
-        self.assertEqual(seen["venv"]["rules"], ["uhid"])
-        self.assertTrue(seen["venv"]["venv"])
-
-    def test_others_installed_meanwhile_arent_the_extras(self):
-        """The console's user has sudo as soon as on returns: what it
-        installs while the extras do isn't theirs, and off leaves it."""
-        self.helper().on()
-        self.run.meanwhile = {"vim", "vim-runtime"}
-        self.helper().extras()
-        x = self.state()["extras"]
-        self.assertEqual(x["packages"], ["evtest", "iperf3", "libiperf0", "python3-venv"])
-        self.helper().off()
-        self.assertEqual(self.run.ran("apt-get", "purge")[0][-4:], ["evtest", "iperf3", "libiperf0", "python3-venv"])
-        self.assertTrue({"vim", "vim-runtime"} <= self.run.dpkg)
-
 
 class Off(HelperBase):
     def on_with_everything(self):
         self.helper().on()
         self.helper().extras()
         devhelper.add_key(self.keys(), parse_key(ED))
-        os.makedirs(os.path.join(self.home, "couchmix", "venv", "bin"))
         self.run.calls.clear()
 
     def test_off_takes_it_all_away(self):
         self.on_with_everything()
-        self.run.dpkg.add("vim")  # the console's own
         h = self.helper()
-        venv = os.path.join(self.home, "couchmix", "venv")
         self.assertEqual(h.off(), "off")
-        for p in (self.keys(), self.paths.sudoers, self.paths.sshd_conf, self.paths.rules["uhid"],
-                  venv, os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")):
+        for p in (self.keys(), self.paths.sudoers, self.paths.sshd_conf,
+                  os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")):
             self.assertFalse(self.exists(p), p)
         self.assertIn(["systemctl", "disable", "--now", "ssh.service"], self.run.calls)
         self.assertIn(["pkill", "-x", "sshd-session"], self.run.calls)
         self.assertEqual(self.run.calls[0], ["systemctl", "stop", "couchmix-devmode@extras.service"],
-                         "an install still going is stopped first")
-        purge = self.run.ran("apt-get", "purge")
-        self.assertEqual(purge, [["apt-get", "purge", "-o", "DPkg::Lock::Timeout=600", "-y", "-qq", "evtest", "iperf3",
-                                  "libiperf0", "python3-venv"]])
+                         "the extras, if still going, are stopped first")
         self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
-        self.assertIn("vim", self.run.dpkg)
         s = self.state()
         self.assertEqual((s["on"], s["extras"]), (False, {"state": "none"}))
 
     def test_extras_stopped_part_way_are_taken_away_too(self):
-        """The audit's uhid rule mustn't outlive developer mode: off
-        during the extras (or a power cut) took away only the packages,
-        and the rules and the venv stayed for good."""
+        """Off during the extras (or a power cut) takes away what they
+        had made so far."""
         self.helper().on()
-        venv = os.path.join(self.home, "couchmix", "venv")
 
-        def killed(args):  # couchmix-devmode@extras.service stopped, as the venv is made
-            os.makedirs(os.path.join(venv, "bin"))
-            open(os.path.join(venv, "bin", "python"), "w").close()  # no pip yet
+        def killed(args):  # couchmix-devmode@extras.service stopped, as the group is joined
             raise SystemExit("SIGTERM")
-        self.run.hooks[("python3", "-m", "venv")] = killed
+        self.run.hooks[("gpasswd", "-a")] = killed
         with self.assertRaises(SystemExit):
             self.helper().extras()
         self.assertEqual(self.state()["extras"]["state"], "installing")
         self.run.calls.clear()
         self.helper().off()
-        dry = os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")
-        for p in (self.paths.rules["uhid"], venv, dry):
-            self.assertFalse(self.exists(p), p)
-        self.assertEqual(self.run.ran("apt-get", "purge")[0][-4:], ["evtest", "iperf3", "libiperf0", "python3-venv"])
+        self.assertFalse(self.exists(os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")))
         self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
-        # And a later on starts afresh: the rules are made, and written down, again.
+        # And a later on starts afresh: the group is joined, and written down, again.
         self.run.hooks.clear()
         self.helper().on()
         self.helper().extras()
-        self.assertEqual(self.state()["extras"]["rules"], ["uhid"])
-
-    def test_an_install_stopped_part_way_is_taken_away_too(self):
-        self.helper().on()
-        s = self.state()
-        s["extras"].update(state="installing", pending=["iperf3", "evtest"])
-        self.helper().save(s)
-        self.run.dpkg.add("iperf3")  # it got that far
-        self.helper().off()
-        self.assertEqual(self.run.ran("apt-get", "purge"), [["apt-get", "purge", "-o", "DPkg::Lock::Timeout=600", "-y",
-                                                             "-qq", "iperf3"]])
-        self.assertIn(["dpkg", "--configure", "-a"], self.run.calls)
-
-    def test_off_gives_the_nodes_back_to_root(self):
-        """A reload doesn't change /dev/uhid's group or mode, so the
-        input group could make HID devices until the next boot."""
-        self.on_with_everything()
-        self.helper().off()
-        for name in ("uhid",):
-            node = os.path.join(self.root, "dev", name)
-            chown = self.run.calls.index(["chown", "root:root", node])
-            chmod = self.run.calls.index(["chmod", "0600", node])
-            self.assertLess(self.run.calls.index(["udevadm", "control", "--reload"]), chown)
-            self.assertLess(chown, chmod)
-            self.assertLess(chmod, self.run.calls.index(["udevadm", "trigger", node]))
+        self.assertEqual(self.state()["extras"]["groups"], ["systemd-journal"])
 
     def test_authorized_keys2_goes_too(self):
         """sshd reads it unless told not to; the drop-in tells it, and off
@@ -590,7 +467,6 @@ class Off(HelperBase):
         self.assertTrue(os.path.exists(victim_key), "symlink target was not touched")
         self.assertFalse(self.exists(self.paths.sudoers))
         self.assertFalse(self.exists(self.paths.sshd_conf))
-        self.assertFalse(self.exists(self.paths.rules["uhid"]))
         st = self.state()
         self.assertEqual((st["on"], st["turning_off"], st["extras"]), (False, False, {"state": "none"}))
         self.assertIn("couldn't remove authorized_keys", st["error"])

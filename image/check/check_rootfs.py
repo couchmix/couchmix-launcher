@@ -69,7 +69,6 @@ COUCHMIX_FILES = [
     ("/etc/udev/rules.d/64-couchmix-aic8800-usb.rules", "both"),
     ("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf", "both"),
     ("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf", "both"),
-    ("/etc/udev/rules.d/60-couchmix-uhid.rules", "devpi"),
     ("/etc/NetworkManager/conf.d/50-couchmix-wifi-powersave.conf", "both"),
     ("/etc/systemd/system.conf.d/couchmix-watchdog.conf", "both"),
     ("/etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf", "both"),
@@ -96,7 +95,6 @@ COUCHMIX_FILES = [
     (f"{HOME}/couchmix/first-setup", "image"),
     (f"{HOME}/couchmix/time-zone-auto", "image"),
     (f"{HOME}/couchmix/lib/couchmix-shim.so", "both"),
-    (f"{HOME}/couchmix/venv", "devpi"),
     (f"{HOME}/.config/couchmix/reboot-dry-run", "devpi"),
     (f"{HOME}/.config/labwc/rc.xml", "both"),
     (f"{HOME}/.config/labwc/autostart", "both"),
@@ -479,7 +477,6 @@ def check_code(img, repo, board, family, boards):
 def check_system(img, repo, board, family):
     for r in UDEV_RULES:
         check(f"udev {r}", img.exists(f"/etc/udev/rules.d/{r}"))
-    check("no 60-couchmix-uhid.rules (developer mode's)", not img.exists("/etc/udev/rules.d/60-couchmix-uhid.rules"))
     pads = img.read("/etc/udev/rules.d/71-couchmix-pads.rules", "")
     check("the pads' rule as in the repo", pads == open(os.path.join(repo, "console/pi/udev/71-couchmix-pads.rules")).read())
     for audio_path, audio_src, label in (
@@ -628,7 +625,6 @@ def check_packages(img, repo, records, devpi_packages, board, family, boards):
     if family == "armbian-rk3588":
         console += shell_array(steps, "PKGS_ARMBIAN_RK3588")
     build = shell_array(steps, "PKGS_BUILD")
-    bench = shell_array(steps, "PKGS_BENCH")
     with open(os.path.join(repo, "launcher/packages.txt")) as f:
         launcher = [l.strip() for l in f if l.strip() and not l.startswith("#")]
     have = dpkg_status(img)
@@ -647,8 +643,6 @@ def check_packages(img, repo, records, devpi_packages, board, family, boards):
     for p in build:
         if p.endswith("-dev") and not has_dkms:
             check(f"no {p}", p not in have)
-    for p in ("evtest", "iperf3"):
-        check(f"no {p} (developer mode's)", p not in have)
     check("openssh-server installed (developer mode starts it)", "openssh-server" in have)
     for p in ("sudo", "iw", "avahi-daemon", "polkitd", "tzdata", "wireless-regdb"):
         check(f"{p} installed", p in have)
@@ -688,12 +682,12 @@ def check_packages(img, repo, records, devpi_packages, board, family, boards):
     mine = set(have)
     only_pi = sorted(pi - mine)
     only_img = sorted(mine - pi)
-    explained = set(build_only) | set(build) | set(bench) | set(removed)
+    explained = set(build_only) | set(build) | set(removed)
     other = [p for p in only_pi if p not in explained and not p.startswith("linux-") and "-dev" not in p]
     print(f"\n-- packages: {len(mine)} in the image, {len(pi)} on the dev Pi")
     print(f"   on the dev Pi only ({len(only_pi)}): {' '.join(only_pi)}")
     print(f"   in the image only ({len(only_img)}): {' '.join(only_img)}")
-    check("on the dev Pi only: the build's, the bench's, rpi-connect-lite's, kernels or -dev", not other,
+    check("on the dev Pi only: the build's, rpi-connect-lite's, kernels or -dev", not other,
           f"{len(only_pi) - len(other)} explained; not: {' '.join(other)}", warn=True)
     needed = [p for p in console + launcher if p in pi and p not in mine]
     check("every console package the dev Pi has is in the image", not needed, " ".join(needed))

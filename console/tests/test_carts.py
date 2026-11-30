@@ -1,6 +1,6 @@
 """Carts (couchmix-1): a game's own aarch64 program, from any engine
 (docs/DEVELOPING.md, "The cart"). The manifest's rules, the validator's ELF
-checks, the packer, the runner's unpack, the jail's command line, and the
+checks, the packer, extraction, the jail's command line, and the
 test carts in carts/out.
 
 The programs here are built by test_library_kit.elf(): an aarch64 ELF as
@@ -172,7 +172,7 @@ class Tree(unittest.TestCase):
         write(os.path.join(self.src, "lib", "libengine.so"), elf(interp=None))
         write(os.path.join(self.src, "data.bin"), b"data")
 
-    def test_pack_then_unpack(self):
+    def test_pack_then_extract(self):
         out = os.path.join(self.tmp.name, "game.cmx")
         m = pack.pack(self.src, out)
         self.assertEqual(m.exec, ["bin/game"])
@@ -182,8 +182,8 @@ class Tree(unittest.TestCase):
                                  "manifest.json": 0o644})
         self.assertTrue(validate.validate(out)["ok"])
         root = os.path.join(self.tmp.name, "root")
-        os.makedirs(root)
-        self.assertEqual(run.unpack(out, root).exec, ["bin/game"])
+        validate.extract(out, root)
+        self.assertEqual(run.read_manifest(root).exec, ["bin/game"])
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, "bin", "game")).st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, "data.bin")).st_mode), 0o644)
 

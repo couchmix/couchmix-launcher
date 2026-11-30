@@ -718,190 +718,48 @@ class ShimIdle(unittest.TestCase):
             self.assertIn("shim idle test: ok", r.stdout)
 
 
-class RunUnpackSafety(unittest.TestCase):
-    def _write_zip(self, path, entries):
-        with zipfile.ZipFile(path, "w") as zf:
-            for item in entries:
-                name, data = item[0], item[1]
-                compress_type = item[2] if len(item) > 2 else zipfile.ZIP_DEFLATED
-                external_attr = item[3] if len(item) > 3 else (0o100644 << 16)
-                zi = zipfile.ZipInfo(name)
-                zi.compress_type = compress_type
-                zi.external_attr = external_attr
-                zf.writestr(zi, data)
+class RunTree(unittest.TestCase):
+    """What runner.run refuses in a cart's tree before it builds the jail."""
 
-    def _manifest_bytes(self, **extra):
-        obj = {"couchmix": 1, "name": "UnpackSafety", "exec": ["bin/game"]}
-        obj.update(extra)
-        return json.dumps(obj).encode()
-
-    def test_valid_cmx_unpacks_and_checks_bundled_libs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            src = os.path.join(tmp, "src")
-            os.makedirs(os.path.join(src, "bin"))
-            os.makedirs(os.path.join(src, "lib"))
-            with open(os.path.join(src, "manifest.json"), "wb") as f:
-                f.write(self._manifest_bytes())
-            with open(os.path.join(src, "bin", "game"), "wb") as f:
-                f.write(elf(align=0x4000))
-            with open(os.path.join(src, "lib", "libhelper.so.1"), "wb") as f:
-                f.write(elf(interp=False, align=0x4000))
-            cmx = os.path.join(tmp, "ok.cmx")
-            pack.pack(src, cmx)
-            dest = os.path.join(tmp, "dest")
-            os.mkdir(dest)
-            man = run.unpack(cmx, dest)
-            self.assertEqual(man.exec, ["bin/game"])
-            self.assertTrue(os.access(os.path.join(dest, "bin", "game"), os.X_OK))
-            self.assertTrue(os.path.isfile(os.path.join(dest, "lib", "libhelper.so.1")))
-
-    def test_entry_count_entry_size_and_total_size_caps(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cmx = os.path.join(tmp, "caps.cmx")
-            self._write_zip(cmx, [
-                ("manifest.json", self._manifest_bytes()),
-                ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
-                ("assets/a.bin", b"x" * 900),
-                ("assets/b.bin", b"y" * 900),
-            ])
-
-            with self.assertRaises(manifest.Refused) as c:
-                run.unpack(cmx, os.path.join(tmp, "d1"), max_entries=3)
-            self.assertEqual(c.exception.reason, "too_large")
-
-            with self.assertRaises(manifest.Refused) as c:
-                run.unpack(cmx, os.path.join(tmp, "d2"), max_entry_bytes=512)
-            self.assertEqual(c.exception.reason, "file_too_large")
-
-            with self.assertRaises(manifest.Refused) as c:
-                run.unpack(cmx, os.path.join(tmp, "d3"), max_total_bytes=1500)
-            self.assertEqual(c.exception.reason, "too_large")
-
-    def test_lying_zip_header_stream_cap_refused(self):
-        import zlib
-        with tempfile.TemporaryDirectory() as tmp:
-            cmx = os.path.join(tmp, "bomb.cmx")
-            self._write_zip(cmx, [
-                ("manifest.json", self._manifest_bytes()),
-                ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
-                ("assets/bomb.bin", b"A" * 8192, zipfile.ZIP_DEFLATED),
-            ])
-            with zipfile.ZipFile(cmx) as zf:
-                bomb_zi = zf.getinfo("assets/bomb.bin")
-                local_off = bomb_zi.header_offset
-            with open(cmx, "rb") as f:
-                raw = bytearray(f.read())
-            self.assertEqual(struct.unpack_from("<I", raw, local_off + 22)[0], 8192)
-            struct.pack_into("<I", raw, local_off + 22, 512)
-            cd_needle = b"assets/bomb.bin"
-            cd_name_off = raw.rfind(cd_needle)
-            cd_hdr_off = cd_name_off - 46
-            self.assertEqual(raw[cd_hdr_off:cd_hdr_off + 4], b"PK\x01\x02")
-            self.assertEqual(struct.unpack_from("<I", raw, cd_hdr_off + 24)[0], 8192)
-            struct.pack_into("<I", raw, cd_hdr_off + 24, 512)
-            with open(cmx, "wb") as f:
-                f.write(raw)
-
-            d_crc = os.path.join(tmp, "d_crc")
-            os.mkdir(d_crc)
-            with self.assertRaises(manifest.Refused) as c:
-                run.unpack(cmx, d_crc, max_entry_bytes=1024)
-            self.assertEqual(c.exception.reason, "zip_damaged")
-            self.assertEqual(os.path.getsize(os.path.join(d_crc, "assets", "bomb.bin")), 0)
-
-            forged_crc = zlib.crc32(b"A" * 512) & 0xFFFFFFFF
-            struct.pack_into("<I", raw, local_off + 14, forged_crc)
-            struct.pack_into("<I", raw, cd_hdr_off + 16, forged_crc)
-            with open(cmx, "wb") as f:
-                f.write(raw)
-
-            d_forged = os.path.join(tmp, "d_forged")
-            os.mkdir(d_forged)
-            with self.assertRaises(manifest.Refused) as c:
-                run.unpack(cmx, d_forged, max_entry_bytes=1024)
-            self.assertEqual(c.exception.reason, "zip_damaged")
+    def tree(self, tmp):
+        cart_dir = os.path.join(tmp, "cart_dir")
+        os.makedirs(os.path.join(cart_dir, "bin"))
+        os.makedirs(os.path.join(cart_dir, "lib"))
+        with open(os.path.join(cart_dir, "manifest.json"), "w") as f:
+            json.dump({"couchmix": 1, "name": "RunTree", "exec": ["bin/game"]}, f)
+        with open(os.path.join(cart_dir, "bin", "game"), "wb") as f:
+            f.write(elf())
+        return cart_dir
 
     def test_manifest_max_enforced_before_json_load(self):
         huge = b'{"couchmix": 1, "exec": ["bin/game"], "pad": "' + (b"x" * manifest.MANIFEST_MAX) + b'"}'
         with tempfile.TemporaryDirectory() as tmp:
-            cmx = os.path.join(tmp, "huge_man.cmx")
-            self._write_zip(cmx, [
-                ("manifest.json", huge),
-                ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
-            ])
-            dest = os.path.join(tmp, "dest")
-            os.mkdir(dest)
-            with self.assertRaises(manifest.Refused) as c:
-                run.unpack(cmx, dest)
-            self.assertEqual(c.exception.reason, "manifest_damaged")
-
-            cart_dir = os.path.join(tmp, "cart_dir")
-            os.makedirs(os.path.join(cart_dir, "bin"))
+            cart_dir = self.tree(tmp)
             with open(os.path.join(cart_dir, "manifest.json"), "wb") as f:
                 f.write(huge)
-            with open(os.path.join(cart_dir, "bin", "game"), "wb") as f:
-                f.write(elf())
             with self.assertRaises(manifest.Refused) as c:
                 run.read_manifest(cart_dir)
             self.assertEqual(c.exception.reason, "manifest_damaged")
             self.assertEqual(run.main([cart_dir, "--print"]), 64)
 
-    def test_bundled_shared_libs_checked_in_cmx_and_dir_cart(self):
+    def test_bundled_shared_libs_checked(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for bad_so in (elf(interp=False, align=0x1000), elf(interp=False, machine=62)):
-                cmx = os.path.join(tmp, "badlib.cmx")
-                self._write_zip(cmx, [
-                    ("manifest.json", self._manifest_bytes()),
-                    ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
-                    ("lib/libbad.so.1", bad_so),
-                ])
-                dest = os.path.join(tmp, "dest")
-                shutil.rmtree(dest, ignore_errors=True)
-                os.mkdir(dest)
-                with self.assertRaises(manifest.Refused) as c:
-                    run.unpack(cmx, dest)
-                self.assertEqual(c.exception.reason, "bad_elf")
-
-            cart_dir = os.path.join(tmp, "cart_dir")
-            os.makedirs(os.path.join(cart_dir, "bin"))
-            os.makedirs(os.path.join(cart_dir, "lib"))
-            with open(os.path.join(cart_dir, "manifest.json"), "wb") as f:
-                f.write(self._manifest_bytes())
-            with open(os.path.join(cart_dir, "bin", "game"), "wb") as f:
-                f.write(elf())
+            cart_dir = self.tree(tmp)
             with open(os.path.join(cart_dir, "lib", "libbad.so.1"), "wb") as f:
                 f.write(elf(interp=False, align=0x1000))
             man = run.read_manifest(cart_dir)
             with self.assertRaises(manifest.Refused) as c:
-                run.check_bundled_libs(cart_dir, man)
+                jail.check_bundled_libs(cart_dir, man)
             self.assertEqual(c.exception.reason, "bad_elf")
             self.assertEqual(run.main([cart_dir, "--print"]), 64)
 
-    def test_symlinks_rejected_in_cmx_and_bundled_libs(self):
+    def test_symlinked_bundled_libs_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cmx = os.path.join(tmp, "symlink.cmx")
-            self._write_zip(cmx, [
-                ("manifest.json", self._manifest_bytes()),
-                ("bin/game", elf(), zipfile.ZIP_DEFLATED, 0o100755 << 16),
-                ("lib/libevil.so.1", b"/etc/passwd", zipfile.ZIP_STORED, 0o120777 << 16),
-            ])
-            dest = os.path.join(tmp, "dest")
-            os.mkdir(dest)
-            with self.assertRaises(manifest.Refused) as c:
-                run.unpack(cmx, dest)
-            self.assertEqual(c.exception.reason, "bad_tree")
-
-            cart_dir = os.path.join(tmp, "cart_dir")
-            os.makedirs(os.path.join(cart_dir, "bin"))
-            os.makedirs(os.path.join(cart_dir, "lib"))
-            with open(os.path.join(cart_dir, "manifest.json"), "wb") as f:
-                f.write(self._manifest_bytes())
-            with open(os.path.join(cart_dir, "bin", "game"), "wb") as f:
-                f.write(elf())
+            cart_dir = self.tree(tmp)
             os.symlink("/etc/passwd", os.path.join(cart_dir, "lib", "libevil.so.1"))
             man = run.read_manifest(cart_dir)
             with self.assertRaises(manifest.Refused) as c:
-                run.check_bundled_libs(cart_dir, man)
+                jail.check_bundled_libs(cart_dir, man)
             self.assertEqual(c.exception.reason, "bad_tree")
 
 
@@ -1160,9 +1018,9 @@ class ShaderCache(unittest.TestCase):
     MESA_SHADER_CACHE_SHOW_STATS, which the jail passes on), and nothing
     of it in the saves."""
 
-    def run_once(self, cache, save):
+    def run_once(self, cart, cache, save):
         env = dict(os.environ, MESA_SHADER_CACHE_SHOW_STATS="true")
-        p = subprocess.Popen([sys.executable, "-m", "runner.run", HELLO_GL, "--save-dir", save, "--cache-dir", cache],
+        p = subprocess.Popen([sys.executable, "-m", "runner.run", cart, "--save-dir", save, "--cache-dir", cache],
                              cwd=CONSOLE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
             out, end = "", time.monotonic() + 20
@@ -1186,13 +1044,18 @@ class ShaderCache(unittest.TestCase):
     def test_compiled_once_found_after(self):
         top = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, top)
-        cache, save = os.path.join(top, "cache"), os.path.join(top, "save")
+        cart, cache, save = os.path.join(top, "cart"), os.path.join(top, "cache"), os.path.join(top, "save")
+        with zipfile.ZipFile(HELLO_GL) as z:  # runner.run takes a cart's tree
+            z.extractall(cart)
+            for zi in z.infolist():
+                if not zi.is_dir():
+                    os.chmod(os.path.join(cart, zi.filename), (zi.external_attr >> 16) & 0o777)
         os.makedirs(save)
-        hits, misses = self.run_once(cache, save)
+        hits, misses = self.run_once(cart, cache, save)
         self.assertEqual(hits, 0)
         self.assertGreater(misses, 0)
         self.assertTrue(os.listdir(cache), "Mesa's cache, in the directory given")
-        again = self.run_once(cache, save)
+        again = self.run_once(cart, cache, save)
         self.assertEqual(again, (misses, 0), "every shader found the second time")
         self.assertEqual(os.listdir(save), [])
 

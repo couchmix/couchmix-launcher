@@ -32,6 +32,7 @@ import json
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -291,9 +292,9 @@ class Crash(unittest.TestCase):
                 self.assertEqual(tree_files(sup.cart_path(gid)), self.files)
                 with open(save, "rb") as f:
                     self.assertEqual(f.read(), precious)
-                # Uninstall half of them: the save stays through that too.
+                # Remove half of them: the save stays through that too.
                 if i % 2:
-                    self.assertTrue(c.call("uninstall", id=gid)["ok"])
+                    self.assertTrue(c.call("remove", id=gid)["ok"])
                     with open(save, "rb") as f:
                         self.assertEqual(f.read(), precious)
             adopted = sum(1 for e in sup.events() if e["kind"] == "reconcile" and e["what"] == "cart_adopted")
@@ -311,7 +312,7 @@ class Crash(unittest.TestCase):
     def test_kill_the_game_while_it_saves(self):
         """countcart with --save-every 1 writes its counter to a temp file
         and renames it into /save every frame. After any SIGKILL of its
-        jail (Force quit), the save is whole and at most a moment behind
+        jail, the save is whole and at most a moment behind
         its last frame: the directory bound in is the game's own, written
         straight through, and nothing of the supervisor's is in the way."""
         n = loops("CRASH_GAME_LOOPS", 5)
@@ -328,14 +329,14 @@ class Crash(unittest.TestCase):
             save = sup.save_path(gid)
             prev = 0
             for i in range(n):
-                c.call("reset_failures", game=gid)  # a force quit counts as a failure
+                c.call("reset_failures", game=gid)  # a kill counts as a failure
                 m = c.mark()
                 r = c.call("launch", game=gid)
                 self.assertTrue(r["ok"], r)
                 self.assertIsNotNone(c.wait_event("state", m, 20, state="running"), sup.output())
                 time.sleep(rng.uniform(1.2, 4.0))
-                c.call("force_quit")  # SIGKILL to the jail
-                self.assertEqual((c.wait_event("terminated", m, 15) or {}).get("reason"), "force_quit")
+                os.kill(sup.pidfile()["jail"], signal.SIGKILL)  # the jail's first process, and with it the game
+                self.assertEqual((c.wait_event("terminated", m, 15) or {}).get("reason"), "crashed")
                 c.wait_event("state", m, 5, state="idle")
                 counter = countcart_count(save)  # fails the test on a torn save
                 self.assertIsNotNone(counter, f"loop {i}: no save")

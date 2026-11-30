@@ -38,9 +38,7 @@ Build it for aarch64 Linux, with any engine, into a cartridge tree with a
 `manifest.json`: [Making games for Couchmix](../docs/DEVELOPING.md) has
 the format and what the console gives a game. From the checkout, run
 `dev/couchmix-pack TREE -o game.cmx` and `dev/couchmix-dev push game.cmx --launch`.
-See [console/carts](../console/carts/) for small examples in C, and the
-[Godot probe](../console/carts/godot/) for a Godot project packed the same
-way.
+See [console/carts](../console/carts/) for small examples in C.
 
 ## While it runs
 
@@ -180,17 +178,16 @@ as: the supervisor's socket is in that user's runtime directory.
 `up` and `down` don't apply: a hardware console starts at boot.
 
 Developer mode turned on at first boot is for making games: it doesn't
-install the bench's extras (packages, rules and the reboot fallback's dry
-run), which `console/pi/deploy.sh` and setup.sh need for working on
-Couchmix itself. Turn developer mode off and on from the TV (Settings >
-About > Developer mode) with the console online, and it installs them;
-setup.sh waits for them if they're still installing. A deploy doesn't
-keep developer mode on for good there, as it does on a console set up from
-Raspberry Pi OS: on a console from the image, setup.sh leaves those to
-developer mode. Turning developer mode off on the console takes the keys,
-sudo and SSH away (and the bench's extras, not what setup.sh built: the
-runner's build packages stay), and it stays off across reboots until it's
-turned on again on the TV. A console that can't reach its screen: put the
-public key on the card's boot partition as `couchmix-dev.pub`
+make the extras (the reboot fallback's dry run, and the user in
+systemd-journal), which `console/pi/deploy.sh` and setup.sh need for
+working on Couchmix itself. Turn developer mode off and on from the TV
+(Settings > About > Developer mode), and it makes them. A deploy doesn't
+keep developer mode on for good there, as it does on a console set up
+from Raspberry Pi OS: on a console from the image, setup.sh leaves those
+to developer mode. Turning developer mode off on the console takes the
+keys, sudo and SSH away (and the extras, not what setup.sh built: the
+runner's build packages stay), and it stays off across reboots until
+it's turned on again on the TV. A console that can't reach its screen:
+put the public key on the card's boot partition as `couchmix-dev.pub`
 (`/boot/firmware/couchmix-dev.pub` on Pi 5, or `/boot/couchmix-dev.pub`
 on ROCK 5C), and it's on at the next boot with that key.

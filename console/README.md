@@ -7,8 +7,8 @@ The library validates, installs and tracks carts: each a game's own
 aarch64 program, from any engine (`couchmix-1`). The supervisor runs them
 in systemd scopes using the runner's bubblewrap jail. `carts/` has the
 test carts (C, built in the sim image by its `Makefile` and committed in
-`carts/out/`) and the Godot probe (`carts/godot/`), the sample game. The input and
-Bluetooth services route controllers and handle the Home button.
+`carts/out/`). The input and Bluetooth services route controllers and
+handle the Home button.
 
 ## Failure evidence
 

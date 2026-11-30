@@ -17,139 +17,14 @@ to a game after a restart.
 
 import time
 import traceback
-import types
 
-try:
-    from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, QTimer,
-                                Qt, Property, Signal, Slot)
-    from PySide6.QtGui import QGuiApplication
-except ImportError:
-    class _BoundSignal:
-        def __init__(self):
-            self._slots = []
-
-        def connect(self, fn, *_a):
-            self._slots.append(fn)
-
-        def disconnect(self, fn=None):
-            if fn is None:
-                self._slots.clear()
-            elif fn in self._slots:
-                self._slots.remove(fn)
-
-        def emit(self, *a):
-            for fn in list(self._slots):
-                fn(*a)
-
-    class Signal:
-        def __init__(self, *_a):
-            self._name = f"_sig_{id(self)}"
-
-        def __get__(self, obj, _owner=None):
-            if obj is None:
-                return self
-            sig = obj.__dict__.get(self._name)
-            if sig is None:
-                sig = obj.__dict__[self._name] = _BoundSignal()
-            return sig
-
-    def Property(_kind, fget, notify=None, constant=False):
-        return property(fget)
-
-    def Slot(*_types, **_options):
-        return lambda fn: fn
-
-    class QObject:
-        def __init__(self, parent=None):
-            self._parent = parent
-
-    class QModelIndex:
-        def __init__(self, row=-1):
-            self._row = row
-
-        def isValid(self):
-            return self._row >= 0
-
-        def row(self):
-            return self._row
-
-    class QAbstractListModel(QObject):
-        dataChanged = Signal()
-
-        def index(self, row):
-            return QModelIndex(row)
-
-        def beginResetModel(self):
-            pass
-
-        def endResetModel(self):
-            pass
-
-        def beginRemoveRows(self, *_a):
-            pass
-
-        def endRemoveRows(self):
-            pass
-
-        def beginInsertRows(self, *_a):
-            pass
-
-        def endInsertRows(self):
-            pass
-
-        def beginMoveRows(self, *_a):
-            pass
-
-        def endMoveRows(self):
-            pass
-
-    class QByteArray(bytes):
-        pass
-
-    class QTimer(QObject):
-        def __init__(self, parent=None):
-            super().__init__(parent)
-            self._single = False
-            self._interval = 0
-            self._active = False
-            self.timeout = _BoundSignal()
-
-        def setSingleShot(self, on):
-            self._single = bool(on)
-
-        def setInterval(self, ms):
-            self._interval = int(ms)
-
-        def interval(self):
-            return self._interval
-
-        def start(self, ms=None):
-            if ms is not None:
-                self._interval = int(ms)
-            self._active = True
-
-        def stop(self):
-            self._active = False
-
-        def isActive(self):
-            return self._active
-
-        @staticmethod
-        def singleShot(_ms, *args):
-            pass
-
-    QGuiApplication = None
-    Qt = types.SimpleNamespace(
-        UserRole=256, QueuedConnection=0, DirectConnection=0,
-        Key_Up=1, Key_Down=2, Key_Left=3, Key_Right=4, Key_Return=5, Key_Enter=6, Key_Select=7,
-        Key_Escape=8, Key_Back=9, Key_Backspace=10, Key_Delete=11, Key_PageUp=12, Key_PageDown=13,
-        Key_F1=14, Key_Home=15, Key_F2=16, Key_F3=17, Key_Menu=18, Key_PowerOff=19, Key_PowerDown=20,
-        Key_V=21, Key_End=22, ControlModifier=1, MetaModifier=2,
-    )
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject, QTimer,
+                            Qt, Property, Signal, Slot)
+from PySide6.QtGui import QGuiApplication
 
 from . import osk
 from .navigation import LauncherMenus
-from .console import GAME_FRONT, SCREENS, default_socket
+from .console import GAME_FRONT, SCREENS
 from .power import PowerButton
 from .sockets import LineSocket, SUPERVISOR_LINE_MAX
 
@@ -389,12 +264,12 @@ class Backend(QObject):
                              self.wrap(lambda: self.console.on_bt_up()),
                              self.wrap(lambda: self.console.on_bt_down()), parent=self)
         # couchmix-system: Settings and the power menu.
-        self.system = LineSocket(getattr(args, "system_socket", None) or default_socket("couchmix-system.sock"),
+        self.system = LineSocket(args.system_socket,
                                  self.wrap(lambda m: self.console.on_system(m)),
                                  self.wrap(lambda: self.console.on_system_up()),
                                  self.wrap(lambda: self.console.on_system_down()), parent=self)
         self.console = LauncherMenus(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
-                               place_path=getattr(args, "state", None), boot_path=getattr(args, "boot_mark", None))
+                               place_path=args.state, boot_path=args.boot_mark)
         # The power button is watched from the first frame on (on_first_frame):
         # its scan, systemd-inhibit and python3-evdev's import are 0.15 s of a
         # cold start at boot, and nothing can show a press before then anyway.
@@ -800,10 +675,8 @@ class Backend(QObject):
         self.closed = True
         self.power_wanted = False
         if self.power is not None:
-            power, self.power = self.power, None
-            close = getattr(power, "close", None)
-            if callable(close):
-                close()
+            self.power.close()
+            self.power = None
         for s in (self.sup, self.inp, self.bt, self.system):
             s.close()
         for t in (self.launch_timer, self.freeze_timer, self.nudge_timer, self.sleep_fade, self.toast_timer):

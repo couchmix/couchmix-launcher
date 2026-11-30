@@ -56,19 +56,8 @@ case $me in
     [ -n "$out" ] && printf 'couchmix-lsto, built\n' > "$out"
     exit 0 ;;
   python3)
-    if [ "${1:-}" = -m ] && [ "${2:-}" = venv ]; then
-      say "python3 $*"
-      dir=${!#}
-      mkdir -p "$dir/bin"
-      ln -sf "$(dirname "$0")/_stub" "$dir/bin/python"
-      ln -sf "$(dirname "$0")/_stub" "$dir/bin/pip"
-      exit 0
-    fi
     say "python3 ${1:-} <$(printf '%s' "${2:-}" | sha256sum | cut -c1-12)>"
     echo "PySide6 on Qt 6"
-    exit 0 ;;
-  pip|python)
-    say "$0 $*"
     exit 0 ;;
   *)
     say "$me $*"

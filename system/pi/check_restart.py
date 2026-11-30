@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Restart for real, over a game with a save.
 
-On the Pi, with the console up and a game with a save running (the Godot
-probe, whose user://probe-save.json counts its frames, or the test kit's
-countcart, whose /save/counter is a number in text):
+On the Pi, with the console up and a game with a save running (the test
+kit's countcart, whose /save/counter is a number in text):
 
   python3 check_restart.py press     notes the save's counter, the time and
                                      the launcher's place, then asks
@@ -21,7 +20,6 @@ however much NTP still has to step it.
 
 import json
 import os
-import glob
 import socket
 import subprocess
 import sys
@@ -50,9 +48,7 @@ def call(sock, msg, timeout=10):
 
 def save_path(st):
     # The game's profile is the active one. A game's saves are a
-    # directory, its /save, which is its $HOME. A
-    # Godot game's user:// is ~/.local/share/godot/app_userdata/<project>/,
-    # where the Godot probe keeps probe-save.json; countcart keeps
+    # directory, its /save, which is its $HOME; countcart keeps
     # /save/counter.
     saves = os.path.join(HOME, "couchmix", "saves", st.get("profile") or "default")
     if st.get("game"):
@@ -61,10 +57,6 @@ def save_path(st):
         d = os.path.join(saves, "dev-" + st["cart"].rsplit(".", 1)[0])
     else:
         return None
-    probes = sorted(glob.glob(os.path.join(glob.escape(d), ".local", "share", "godot", "app_userdata", "*",
-                                           "probe-save.json")))
-    if probes:
-        return probes[0]
     return os.path.join(d, "counter")
 
 
@@ -75,13 +67,10 @@ def counter(path):
     except (OSError, TypeError):
         return None
     try:
-        if path.endswith(".json"):
-            n = json.loads(raw).get("frames")
-        else:
-            n = int(raw.decode().strip())
-    except (ValueError, AttributeError, UnicodeDecodeError):
+        n = int(raw.decode().strip())
+    except (ValueError, UnicodeDecodeError):
         return None
-    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+    return n if n >= 0 else None
 
 
 def text(cmd):

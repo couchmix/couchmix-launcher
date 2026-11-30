@@ -1,4 +1,4 @@
-// One tile: a game's generated cover with its name
+// One tile: a game's cover (its own art, or a generated one) with its name
 // at the bottom, or the plain Add a game tile with its icon.
 // Square, its corners rounded at 8% of its side. A badge only when
 // something's off (downloading, not installed, can't be played) or for

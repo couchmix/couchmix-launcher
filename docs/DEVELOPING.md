@@ -61,7 +61,7 @@ assets/...         anything else the game reads
 | `env` | Up to 32 variables of the game's own (below). |
 | `runtime` | `"couchmix-1"`, the default: the libraries the game can count on (below). |
 | `name`, `version`, `creator`, `description` | The game's page. Without `name`, the link's file name is used. |
-| `cover` | A PNG or JPEG in the cart, for the tile and the page. |
+| `cover` | A PNG or JPEG in the cart, at most 8 MiB, for the game's tile and its page (a dev cart's tile too). Without one, the tile draws its own. |
 | `players` | How many play at once. Over 1 puts the game on the Couch Co-op shelf. |
 | `save.max_bytes` | The most `/save` may hold: 64 MiB by default, 256 MiB at most. |
 | `native_scale` | `true` to see a 4K TV as 3840x2160 instead of 1920x1080 (below). |
@@ -84,9 +84,8 @@ assets/...         anything else the game reads
   with GLES.
 
 [console/carts](../console/carts/) has small examples in C (SDL2, SDL3,
-GLES), and [console/carts/godot](../console/carts/godot/) packs a Godot
-project: the official Linux arm64 export template as the program, with
-its `.pck` beside it.
+GLES). An engine's Linux arm64 export is packed like any program: its
+binary is the program in `exec`, with the files it loads beside it.
 
 ## What the game runs in
 

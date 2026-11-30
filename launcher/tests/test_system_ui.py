@@ -451,7 +451,7 @@ class Screens(Driver, unittest.TestCase):
         import socket
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.connect(self.sock)
-        s.sendall((json.dumps({"cmd": "force_quit"}) + "\n").encode())
+        s.sendall((json.dumps({"cmd": "quit"}) + "\n").encode())
         s.recv(65536)
         s.close()
 

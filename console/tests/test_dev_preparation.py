@@ -298,22 +298,6 @@ mod.main()
         phases = [row["phase"] for row in self.sup.events() if row["kind"] == "dev_install"]
         self.assertEqual(phases.count("installed"), 2)
 
-    def test_restart_of_a_changed_archive_prepares_it(self):
-        self.dev_cart(data=cart(files=[("payload/version", b"old")]))
-        mark = self.c.mark()
-        self.c.call("launch", cart="probe.cmx", async_prepare=True)
-        self.running(mark)
-        self.dev_cart(data=cart(files=[("payload/version", b"new")]))
-        gate = self.hold()
-        mark = self.c.mark()
-        reply = self.c.call("restart")
-        self.assertTrue(reply["ok"] and reply["preparing"], reply)
-        self.entered()
-        gate.unlink()
-        self.running(mark)
-        self.assertEqual((self.tree() / "payload/version").read_bytes(), b"new")
-        self.assertEqual(len(self.starts()), 2)
-
     def test_pads_ready_during_preparation_are_used_by_the_existing_start_flow(self):
         self.dev_cart()
         inp = self.sup.client()

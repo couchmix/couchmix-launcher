@@ -61,8 +61,7 @@ code in the image with `git ls-tree` at its revision.
 
 `customize.sh` runs `console/pi/setup.sh`'s own steps (`console/pi/steps`,
 with `CM_MODE=image`), in setup.sh's order, without the development
-console's (`steps/dev.sh`: the bench's extras and service
-restarts). Around them, only what's the image's:
+console's (`steps/dev.sh`: service restarts). Around them, only what's the image's:
 - the console's user, `couchmix` (UID 1000 — Raspberry Pi OS's placeholder `pi`
   renamed by `userconf` on `rpi`, or created directly on `armbian-rk3588` with Armbian's
   first-login prompt disabled), with no password and not in `sudo` or `adm`;
@@ -96,9 +95,8 @@ starts through polkit (`steps/helpers.sh`): the Wi-Fi country's
 (`system/devmode/install.sh`, without setup.sh's `--setup-sh` mark, so
 the image ships it off, the console turns it on at its first boot
 (`couchmix-devmode-boot.service`, for want of a state), and it can be
-turned off and on again). The bench's own (the uhid rule,
-iperf3, evtest, hid-tools) are developer mode's extras, not the image's.
-So is the reboot fallback's dry run: on a console from the image a launcher or supervisor that keeps
+turned off and on again). The reboot fallback's dry run is one of
+developer mode's extras, not the image's: on a console from the image a launcher or supervisor that keeps
 failing reboots it (after the first 5 minutes of a boot), where the dev Pi
 only logs it. The steps also write the polkit rule that lets the
 console's user set the time zone through timedated, and nothing else of

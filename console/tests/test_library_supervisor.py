@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The supervisor's library protocol and its games, end to end: add a game
-by URL from the fault server, watch it download, cancel, retry, uninstall
-and remove it, and launch it by id in its jail, with its saves outside the
+by URL from the fault server, watch it download, cancel, retry and
+remove it, and launch it by id in its jail, with its saves outside the
 library.
 
   python3 tests/test_library_supervisor.py -v     (from console/; stdlib only)
@@ -32,7 +32,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from test_library_kit import (DEFAULT_MANIFEST, CONSOLE, SUPERVISOR, MiB, Supervisor, elf, cart,
+from test_library_kit import (DEFAULT_MANIFEST, CONSOLE, PNG, SUPERVISOR, MiB, Supervisor, elf, cart,
                               countcart, countcart_count, fake_pids, fake_runner, fake_starts, fake_wlrctl,
                               fake_wlrctl_calls, jail_works, patch_declared_size, put_cart, put_tree, set_fake_mode)
 
@@ -327,7 +327,7 @@ class Add(Base):
         self.assertEqual(self.wait_download(b["id"], m)["state"], "installed")
 
     def test_unknown_ids(self):
-        for cmd in ("game", "download", "cancel_download", "uninstall", "remove", "clear_save"):
+        for cmd in ("game", "download", "cancel_download", "remove", "clear_save"):
             r = self.c.call(cmd, id="0000000000000000")
             self.assertFalse(r["ok"], cmd)
         r = self.c.call("launch", game="0000000000000000")
@@ -486,17 +486,17 @@ class Cancel(Base):
         logged = [e for e in self.sup.events() if e["kind"] == "download" and e.get("state") == "verifying"]
         self.assertEqual(len(logged), 1)
 
-    def test_uninstall_during_download(self):
+    def test_remove_during_download(self):
         self.srv.always("/big.cmx", {"rate": MiB})
         m = self.c.mark()
         gid = self.add("/big.cmx")["id"]
         self.c.wait(lambda e: e.get("event") == "download" and e.get("state") == "downloading", m, 15)
-        self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
-        g = self.game(gid)
-        self.assertEqual((g["state"], g["download"]), ("not_installed", None))
+        self.assertTrue(self.c.call("remove", id=gid)["ok"])
+        self.assertFalse(self.c.call("game", id=gid)["ok"])
         self.assertEqual(os.listdir(self.sup.dirs["downloads"]), [])
         time.sleep(0.5)
-        self.assertEqual(self.game(gid)["state"], "not_installed")
+        self.assertEqual(self.c.call("library")["games"], [])
+        self.assertFalse(os.path.exists(os.path.join(self.sup.dirs["library"], gid)))
 
 
 class GameFront(Base):
@@ -526,28 +526,78 @@ class GameFront(Base):
         self.assertFalse(os.path.exists(flag))
 
 
+class Covers(Base):
+    """Covers for the launcher's tiles and pages. A library game's is
+    cover_file in the library's list and its game reply: the image in its
+    installed tree. The dev carts' are "covers" in list's reply: a tree's
+    own file, or a .cmx's copied out once under --runtime-dir."""
+
+    COVERED = {**DEFAULT_MANIFEST, "cover": "art/cover.png"}
+
+    def cover_dir(self):
+        return os.path.join(self.sup.dirs["run"], "couchmix-dev-covers")
+
+    def test_a_game_added_by_link(self):
+        self.srv.put("/covered.cmx", cart(manifest=self.COVERED, files=[("art/cover.png", PNG)]))
+        gid = self.install("/covered.cmx")
+        want = os.path.join(self.sup.cart_path(gid), "art", "cover.png")
+        self.assertEqual(self.game(gid)["cover_file"], want)
+        [listed] = self.c.call("library")["games"]
+        self.assertEqual(listed["cover_file"], want)
+        with open(want, "rb") as f:
+            self.assertEqual(f.read(), PNG)
+        self.assertNotIn("cover_file", self.sup.record(gid))
+        # One with none, and one whose cover isn't an image: null.
+        self.srv.put("/plain.cmx", cart())
+        self.srv.put("/gif.cmx", cart(manifest=self.COVERED, files=[("art/cover.png", b"GIF89a" + bytes(10))]))
+        for path in ("/plain.cmx", "/gif.cmx"):
+            self.assertIsNone(self.game(self.install(path))["cover_file"], path)
+
+    def test_dev_carts(self):
+        carts = self.sup.dirs["carts"]
+        put_tree(carts, "tree", manifest=self.COVERED, files=[("art/cover.png", PNG)])
+        put_tree(carts, "plain")
+        put_tree(carts, "linked", manifest=self.COVERED)
+        os.makedirs(os.path.join(carts, "linked", "art"))
+        os.symlink(os.path.join(carts, "tree", "art", "cover.png"), os.path.join(carts, "linked", "art", "cover.png"))
+        put_cart(carts, "packed.cmx", cart(manifest=self.COVERED, files=[("art/cover.png", PNG)]))
+        put_cart(carts, "gif.cmx", cart(manifest=self.COVERED, files=[("art/cover.png", b"GIF89a" + bytes(10))]))
+        put_cart(carts, "broken.cmx", b"not a zip")
+        r = self.c.call("list")
+        self.assertEqual(sorted(r["carts"]),
+                         ["broken.cmx", "gif.cmx", "linked", "packed.cmx", "plain", "tree"])
+        self.assertEqual(set(r["covers"]), {"tree", "packed.cmx"}, r)
+        self.assertEqual(r["covers"]["tree"], os.path.join(carts, "tree", "art", "cover.png"))
+        packed = r["covers"]["packed.cmx"]
+        self.assertEqual(os.path.dirname(packed), self.cover_dir())
+        self.assertTrue(packed.endswith(".png"), packed)
+        with open(packed, "rb") as f:
+            self.assertEqual(f.read(), PNG)
+        self.assertEqual(os.listdir(self.cover_dir()), [os.path.basename(packed)])
+        # Listed again, the same file, not made again.
+        before = os.stat(packed).st_mtime_ns
+        self.assertEqual(self.c.call("list")["covers"]["packed.cmx"], packed)
+        self.assertEqual(os.stat(packed).st_mtime_ns, before)
+        # A new build is a new file, and the old one goes.
+        built = os.stat(os.path.join(carts, "packed.cmx")).st_mtime_ns
+        jpeg = b"\xff\xd8\xff\xe0" + bytes(40)
+        put_cart(carts, "packed.cmx", cart(manifest={**DEFAULT_MANIFEST, "cover": "c.jpg"}, files=[("c.jpg", jpeg)]))
+        os.utime(os.path.join(carts, "packed.cmx"), ns=(built + 10**9, built + 10**9))
+        rebuilt = self.c.call("list")["covers"]["packed.cmx"]
+        self.assertNotEqual(rebuilt, packed)
+        self.assertTrue(rebuilt.endswith(".jpg"), rebuilt)
+        with open(rebuilt, "rb") as f:
+            self.assertEqual(f.read(), jpeg)
+        self.assertEqual(os.listdir(self.cover_dir()), [os.path.basename(rebuilt)])
+        # Gone from --carts: its cover too.
+        os.unlink(os.path.join(carts, "packed.cmx"))
+        self.assertNotIn("packed.cmx", self.c.call("list")["covers"])
+        self.assertEqual(os.listdir(self.cover_dir()), [])
+
+
 class KeepsSaves(Base):
     """A game's saves are a directory, saves/<profile>/<id>/, its /save in
     the jail: never under the library, and never deleted by it."""
-
-    def test_uninstall_keeps_the_record_and_the_save(self):
-        gid = self.install("/game.cmx")
-        save = self.write_save(gid)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
-        self.assertTrue(self.c.events("library_changed", m, id=gid))
-        self.assertFalse(os.path.exists(self.sup.cart_path(gid)))
-        g = self.game(gid)
-        self.assertEqual(g["state"], "not_installed")
-        self.assertTrue(g["has_save"])
-        self.assertEqual((g["save"]["state"], g["save"]["bytes"]), ("saved", len(b"precious progress")))
-        self.assertEqual(g["save_path"], self.sup.save_path(gid))
-        self.assertEqual(g["name"], "Test Cart")
-        self.assertEqual(self.read(save), b"precious progress")
-        m = self.c.mark()
-        self.c.call("download", id=gid)
-        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
-        self.assertEqual(self.read(save), b"precious progress")
 
     def test_remove_keeps_the_save(self):
         gid = self.install("/game.cmx")
@@ -612,7 +662,7 @@ class ShaderCache(Base):
     compiled shaders kept between launches in caches/<id>/ (a dev cart's
     caches/dev-<name>/), the jail's /var/cache/mesa, so a game doesn't
     compile them all at every start. Not saves: apart from them, not in
-    their space, shared by the profiles, cleared by uninstall and remove;
+    their space, shared by the profiles, cleared by remove;
     past its cap it ends the game, and goes."""
 
     def setUp(self):
@@ -685,18 +735,9 @@ class ShaderCache(Base):
                 set_fake_mode(self.root, "run")
                 self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit", "the next launch starts afresh")
 
-    def test_uninstall_and_remove_clear_it(self):
+    def test_remove_clears_it(self):
         set_fake_mode(self.root, "cache")
         gid = self.install("/game.cmx")
-        self.launch_and_quit(gid, 0.5)
-        self.assertTrue(os.listdir(self.sup.cache_path(gid)))
-        self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
-        self.assertTrue(self.c.call("sync")["ok"])
-        self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
-        self.assertTrue(self.game(gid)["has_save"])
-        m = self.c.mark()
-        self.c.call("download", id=gid)
-        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
         self.launch_and_quit(gid, 0.5)
         self.assertTrue(os.listdir(self.sup.cache_path(gid)))
         self.assertEqual(self.c.call("remove", id=gid)["save_kept"], True)
@@ -704,7 +745,7 @@ class ShaderCache(Base):
         self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
         self.assertEqual(os.listdir(os.path.join(self.root, "caches")), [])
 
-    def test_a_cache_that_wont_go_doesnt_stop_uninstall_or_remove(self):
+    def test_a_cache_that_wont_go_doesnt_stop_remove(self):
         """The game's files are gone by the time its cache is cleared: a
         cache that can't be renamed aside is said, and reconcile clears it
         later, as a cache with no tree."""
@@ -713,11 +754,10 @@ class ShaderCache(Base):
         caches = os.path.join(self.root, "caches")
         os.chmod(caches, 0o555)
         try:
-            self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
             self.assertTrue(self.c.call("remove", id=gid)["ok"])
         finally:
             os.chmod(caches, 0o755)
-        self.assertEqual([e["game"] for e in self.sup.events() if e["kind"] == "cache_clear_failed"], [gid, gid])
+        self.assertEqual([e["game"] for e in self.sup.events() if e["kind"] == "cache_clear_failed"], [gid])
         self.assertTrue(os.path.isdir(self.sup.cache_path(gid)))
         self.sup.kill()
         self.c = self.sup.start()
@@ -1000,28 +1040,6 @@ class CoopPauseFallbackUnit(unittest.TestCase):
             self.sup.game_ended(self.game, -signal.SIGKILL)
         self.sup.mute_rumble.assert_called_once_with(False)
 
-    def test_restart_from_sigstop_fallback_wakes_and_unmutes_before_relaunch(self):
-        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
-            self.sup.home()
-        self.now = 100.35
-        self.tick_watchdog()
-        self.signals.clear()
-        self.sup.mute_rumble.reset_mock()
-        self.sup.library.add_playtime.reset_mock()
-
-        self.now = 101.0
-        with (mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now),
-              mock.patch.object(self.mod, "later")):
-            self.assertTrue(self.sup.restart()["ok"])
-        self.assertEqual(self.signals, [signal.SIGTERM, signal.SIGCONT])
-        self.sup.library.add_playtime.assert_not_called()  # playtime already recorded on home()
-
-        self.sup.relaunch = mock.Mock(return_value=True)
-        with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
-            self.sup.game_ended(self.game, 0)
-        self.sup.mute_rumble.assert_called_once_with(False)
-        self.sup.relaunch.assert_called_once_with(self.game)
-
 
 class ClassifyExit(unittest.TestCase):
     """Why a game ended: the loader's line for a library
@@ -1301,7 +1319,6 @@ class ScopeCleanup(unittest.TestCase):
 
     def test_quit_retries_cleanup_without_repeating_process_or_save_teardown(self):
         self.result = "oom-kill"
-        self.game.restart = True
 
         def timeout(command, **arguments):
             if "stop" in command:
@@ -1323,7 +1340,6 @@ class ScopeCleanup(unittest.TestCase):
         self.game.jail.release.assert_called_once()
         self.assertEqual(self.game.scope_result, "oom-kill")
         self.assertEqual(self.game.kill_reason, "cancelled")
-        self.assertFalse(self.game.restart, "Quit must cancel a pending restart")
         self.assertIsNone(self.game.scope_cleanup_error)
 
     def test_scope_reply_budget_does_not_move_the_process_kill_deadline(self):
@@ -1510,7 +1526,7 @@ class TasksCount(unittest.TestCase):
                           "crashed"))
         self.assertEqual(why(fake, g, "launch_timeout", "no frame within 15.0s")[0], "tasks_max")
         self.assertEqual(why(fake, g, "exited", None)[1], "a new thread was refused at TasksMax=64; then exited")
-        for kept in ("oom", "quit", "force_quit", "cancelled", "missing_library", "static_binary"):
+        for kept in ("oom", "quit", "cancelled", "missing_library", "static_binary"):
             self.assertEqual(why(fake, g, kept, "d"), (kept, "d", None))
         g.tasks_refused = 0
         self.assertEqual(why(fake, g, "crashed", "signal SIGABRT"), ("crashed", "signal SIGABRT", None))
@@ -1697,7 +1713,7 @@ class TasksMax(Base):
         self.assert_tasks_max(gid, term, tterm, kills)
         self.assertEqual([e for e in self.sup.events() if e["kind"] == "first_frame" and e["t"] > launch["t"]], [])
 
-    def test_a_force_quit_meanwhile_keeps_the_reason(self):
+    def test_a_quit_meanwhile_keeps_the_reason(self):
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "threads_hang")
         m = self.c.mark()
@@ -1708,13 +1724,11 @@ class TasksMax(Base):
                 break
             time.sleep(0.02)
         self.assertTrue(self.c.call("quit")["ok"])
-        self.assertTrue(self.c.call("force_quit")["ok"])
         term = self.c.wait_event("terminated", m, 10)
         self.assertEqual(term["reason"], "tasks_max", term)
         kills = [e for e in self.sup.events() if e["kind"] == "kill"]
         self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("tasks_max", "SIGTERM"),
                                                                     ("tasks_max", "SIGKILL")])
-        self.assertLess(kills[1]["t"] - kills[0]["t"], 1.0)  # the force quit, not the grace
 
 
 @unittest.skipUnless(SCOPES and jail_works(), "needs a user manager for scopes, and the real jail")
@@ -1904,7 +1918,7 @@ class Launch(Base):
         self.ended(m)
         self.assertIsNone(self.sup.pidfile())
 
-    def test_force_quit_takes_the_whole_jail(self):
+    def test_a_kill_takes_the_whole_jail(self):
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "stall_deaf")
         m = self.c.mark()
@@ -1914,8 +1928,11 @@ class Launch(Base):
         while not (self.sup.pidfile() or {}).get("jail") and time.monotonic() < deadline:
             time.sleep(0.05)
         [pids] = fake_pids(self.root)
-        self.assertTrue(self.c.call("force_quit")["ok"])
-        self.assertEqual(self.ended(m)["reason"], "force_quit")
+        # B on the starting screen: deaf to SIGTERM, it gets SIGKILL at
+        # --quit-grace.
+        self.assertTrue(self.c.call("quit")["cancelled"])
+        self.assertEqual(self.ended(m)["reason"], "cancelled")
+        self.assertEqual([k["sig"] for k in self.sup.events() if k["kind"] == "kill"], ["SIGTERM", "SIGKILL"])
         deadline = time.monotonic() + 3
         while any(alive(p) for p in (r["pid"], pids["jail"], pids["game"])) and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -1999,9 +2016,6 @@ class Launch(Base):
         self.assertEqual(self.read(self.save_file(gid)), b"precious progress")
         r = self.c.call("launch", game=gid)
         self.assertEqual((r["ok"], r["reason"]), (False, "unplayable"))
-        # Uninstalling clears it: a new download may bring a different cart.
-        self.c.call("uninstall", id=gid)
-        self.assertEqual(self.game(gid)["unplayable"], None)
 
     def test_a_dev_cart_that_lacks_a_library_is_never_a_failure(self):
         # No record to make unplayable: refused each time, never counted.
@@ -2120,17 +2134,17 @@ class Launch(Base):
         self.assertEqual(self.game(gid)["state"], "not_installed")
         self.assertEqual(self.starts(), [])
 
-    def test_cant_uninstall_or_clear_a_running_game(self):
+    def test_cant_remove_or_clear_a_running_game(self):
         gid = self.install("/game.cmx")
         m = self.c.mark()
         self.c.call("launch", game=gid)
         self.c.wait_event("state", m, 20, state="running")
-        for cmd in ("uninstall", "remove", "clear_save"):
+        for cmd in ("remove", "clear_save"):
             r = self.c.call(cmd, id=gid)
             self.assertEqual((r["ok"], r["error"]), (False, "running"), cmd)
         self.c.call("quit")
         self.c.wait_event("state", m, 15, state="idle")
-        self.assertTrue(self.c.call("uninstall", id=gid)["ok"])
+        self.assertTrue(self.c.call("remove", id=gid)["ok"])
 
 
 class SaveSync(Base):
@@ -2668,19 +2682,6 @@ class CloseFirst(Base):
         self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
         self.assertEqual(self.q_came(), "closed", "the Q, which lets it go, after the close")
 
-    def test_a_restart_closes_it_and_plays_on(self):
-        gid, _ = self.running("glfw")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart")["ok"])
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual((term["reason"], term["restart"]), ("quit", True))
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
-        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
-        m = self.c.mark()
-        self.c.call("quit")
-        self.assertEqual(self.ended(m)["reason"], "quit")
-
     def test_a_second_quit_leaves_a_closing_game_to_save(self):
         """Close game, then another quit while the game, its window already
         down, still saves (the power button, the dev tool): wlrctl would
@@ -2696,20 +2697,6 @@ class CloseFirst(Base):
         self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close"), ("quit", "close")])
         self.assertEqual(self.closes(), [True])
         self.assertEqual(self.game(gid)["failures"], 0)
-
-    def test_a_quit_during_a_restarts_close_leaves_it_to_save(self):
-        """B on a restart's starting screen while the old game saves with
-        its window down: a quit, which wins over the restart, and the save
-        is made."""
-        gid, m = self.running("glfw_gone")
-        self.assertTrue(self.c.call("restart")["ok"])
-        time.sleep(0.5)
-        self.assertTrue(self.c.call("quit")["ok"])
-        term = self.ended(m)
-        self.assertEqual((term["reason"], term["detail"], term["restart"]), ("quit", None, False))
-        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
-        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close"), ("quit", "close")])
-        self.assertEqual(self.closes(), [True])
 
 
 class LaunchDeadline(Base):
@@ -3040,10 +3027,9 @@ class QuitTimeout(Base):
 
 
 class StopAfterQuit(Base):
-    """Stopped right after a Quit or a Restart, the supervisor goes at once.
-    Quit's --quit-grace timer was a thread the interpreter joined at exit:
-    on the Pi the supervisor's stop took 2.4 s of a restart with a game
-    running, the console's Restart among them."""
+    """Stopped right after a Quit, the supervisor goes at once. Quit's
+    --quit-grace timer was a thread the interpreter joined at exit: on the
+    Pi the supervisor's stop took 2.4 s of a restart with a game running."""
     extra = ("--quit-grace", "5")
 
     def stop_takes(self):
@@ -3055,16 +3041,6 @@ class StopAfterQuit(Base):
     def test_after_a_quit(self):
         gid = self.install("/game.cmx")
         self.assertEqual(self.launch_and_quit(gid, run_for=0.3)["reason"], "quit")
-        self.assertLess(self.stop_takes(), 2.0)
-
-    def test_after_a_restart(self):
-        gid = self.install("/game.cmx")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid).get("ok"))
-        self.assertIsNotNone(self.c.wait_event("state", m, timeout=20, state="running"), self.sup.output())
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart").get("ok"))
-        self.assertIsNotNone(self.c.wait_event("state", m, timeout=20, state="running"), self.sup.output())
         self.assertLess(self.stop_takes(), 2.0)
 
 
@@ -3319,23 +3295,8 @@ class LongLoad(Base):
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         self.assertEqual(self.c.call("status")["state"], "paused")
         self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pause_fallback"]), 1)
-        self.assertTrue(self.c.call("force_quit")["ok"])
-        self.assertEqual(self.c.wait_event("terminated", m, 10)["reason"], "force_quit")
-
-    def test_restart_during_a_load(self):
-        # The old game saves and goes once its load and frame are done,
-        # past the grace; then it starts again.
-        m = self.start("load")
-        self.until_loading()
-        self.assertTrue(self.c.call("restart")["ok"])
-        term = self.c.wait_event("terminated", m, 10)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual((term["reason"], term["restart"]), ("quit", True), term)
-        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
-        kills = [e for e in self.sup.events() if e["kind"] == "kill"]
-        self.assertEqual([(k["reason"], k["sig"]) for k in kills], [("quit", "SIGTERM")])
-        since = self.c.msgs.index(term)
-        self.assertIsNotNone(self.c.wait_event("state", since, 10, state="running"), self.sup.output())
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertIsNotNone(self.c.wait_event("terminated", m, 15), self.sup.output())
 
     def test_resume_before_the_load_ends(self):
         # Home, then Resume while the load is still going: the game hasn't
@@ -3580,89 +3541,6 @@ class RaiseRetry(Base):
         self.c.call("quit")
 
 
-class RestartGame(Base):
-    """Restart from the Home menu: quit with a save, then the same launch
-    again, with the state at launching the whole way."""
-
-    def paused(self, **launch):
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", **launch)["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(0.2)
-        self.assertTrue(self.c.call("home")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
-
-    def test_restart_over_the_paused_game(self):
-        gid = self.install("/game.cmx")
-        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a", "1": "pad-b"})["ok"])
-        self.paused(game=gid)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart")["ok"])
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual((term["reason"], term["game"], term["restart"]), ("quit", gid, True))
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        states = [e["state"] for e in self.c.events("state", m)]
-        self.assertEqual(states[0], "launching")
-        self.assertNotIn("idle", states, "the library never shows in between")
-        st = self.c.call("status")
-        self.assertEqual((st["state"], st["game"]), ("running", gid))
-        # The same launch: the tree, the save and the command; and the
-        # pads' slots as they were (couchmix-input's, not the game's).
-        a, b = self.starts()
-        self.assertEqual((a["binds"], a["cmd"]), (b["binds"], b["cmd"]))
-        self.assertEqual(b["binds"]["/save"], self.sup.save_path(gid))
-        self.assertEqual(st["slots"], {"0": {"key": "pad-a", "connected": True},
-                                       "1": {"key": "pad-b", "connected": True}})
-        g = self.game(gid)
-        self.assertEqual((g["play_count"], g["failures"], g["last_run"]["reason"]), (2, 0, "quit"))
-        m = self.c.mark()
-        self.c.call("quit")
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual((term["reason"], term["restart"]), ("quit", False))
-        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
-
-
-    def test_a_running_game_restarts_too(self):
-        gid = self.install("/game.cmx")
-        m = self.c.mark()
-        self.c.call("launch", game=gid)
-        self.c.wait_event("state", m, 20, state="running")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
-        self.assertEqual(len(self.starts()), 2)
-        self.c.call("quit")
-
-    def test_nothing_to_restart(self):
-        r = self.c.call("restart")
-        self.assertEqual((r["ok"], r["error"]), (False, "no game to restart (state idle)"))
-
-    def test_quit_during_a_restart_wins(self):
-        gid = self.install("/game.cmx")
-        self.paused(game=gid)
-        m = self.c.mark()
-        # In order on one connection: the fake takes up to 250 ms to see the
-        # SIGTERM while paused, so the force quit lands before it exits.
-        self.c.sock.sendall(b'{"cmd": "restart"}\n{"cmd": "force_quit"}\n')
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual((term["reason"], term["restart"]), ("force_quit", False))
-        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
-        time.sleep(0.3)
-        self.assertEqual(len(self.starts()), 1)
-
-    def test_a_relaunch_that_cant_start_ends_at_idle(self):
-        path = os.path.join(self.sup.dirs["carts"], self.dev_cart())
-        self.paused(cart="probe.cmx")
-        os.remove(path)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart")["ok"])
-        rej = self.c.wait_event("rejected", m, 15)
-        self.assertEqual((rej["cart"], rej["reason"], rej["detail"]),
-                         ("probe.cmx", "restart_failed", "no such cart: probe.cmx"))
-        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
-        self.assertEqual(self.c.call("status")["state"], "idle")
-
-
 class CancelLaunch(Base):
     """B on the starting screen: the launcher sends quit
     while the game has had no first frame, and that's a cancel. Stopped as
@@ -3715,8 +3593,7 @@ class CancelLaunch(Base):
         rec = self.sup.record(gid)
         self.assertEqual((rec["launch_pending"], rec["played"]["default"]["play_count"]), (True, 2))
         term = self.cancelled(m)
-        self.assertEqual((term["reason"], term["detail"], term["restart"]),
-                         ("cancelled", "cancelled while starting", False))
+        self.assertEqual((term["reason"], term["detail"]), ("cancelled", "cancelled while starting"))
         self.assertEqual([e["state"] for e in self.c.events("state", m)], ["launching", "idle"])
         want = ("installed", None, 1, before["last_played"], 1)
         g = self.game(gid)
@@ -3883,23 +3760,6 @@ class Playtime(Base):
         self.assertTrue(self.c.call("sync")["ok"])
         self.assertEqual(self.sup.played(gid)["playtime_s"], p)
         self.assertEqual([g["playtime_s"] for g in self.c.call("library")["games"]], [p])
-
-    def test_not_while_a_restart_launches(self):
-        gid = self.install("/game.cmx")
-        set_fake_mode(self.root, "slow_start")  # a second's launch each time
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(0.8)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(0.5)
-        self.c.call("quit")
-        self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
-        p = self.playtime(gid)
-        self.assertAlmostEqual(p, self.front_time(gid)[0], delta=0.15)
-        self.assertLess(p, 1.8, "the restart's second launching isn't in it")
 
     def test_right_to_the_step_across_a_supervisor_kill(self):
         gid = self.install("/game.cmx")
@@ -4264,24 +4124,6 @@ class PadsBeforeTheGame(Base):
         self.c.call("quit")
         self.ended(m)
 
-    def test_a_restart_doesnt_wait(self):
-        """A restart's second launch: couchmix-input kept the game's clones
-        through it, and says nothing more, so bwrap starts at once."""
-        m, t = self.send_launch()
-        self.assertTrue(self.inp.call("pads_ready", pads=[])["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart")["ok"])
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual((term["reason"], term["restart"]), ("quit", True))
-        t_term = time.monotonic()
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        self.assertLess(time.monotonic() - t_term, 2.5, "no wait for pads")
-        self.assertEqual(len(self.starts()), 2)
-        self.assertEqual(len([e for e in self.sup.events() if e["kind"] == "pads"]), 1)
-        self.c.call("quit")
-        self.assertEqual(self.ended(m)["reason"], "quit")
-
 
 class PadLost(Base):
     """A pad that drops mid-game pauses the game. Its slot
@@ -4475,11 +4317,7 @@ class Profiles(ProfileCase):
         r = self.c.call("set_profile", id=sam)
         self.assertEqual((r["ok"], r["error"], r["detail"]), (False, "game", "close the game first"))
         self.assertEqual(self.set_profile("default")["changed"], False)
-        time.sleep(0.3)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(0.3)
+        time.sleep(0.6)
         self.assertTrue(self.c.call("home")["ok"])
         self.assertEqual(self.error("set_profile", id=sam), "game", "paused")
         self.assertEqual(self.c.call("status")["profile"], "default")
@@ -4487,11 +4325,10 @@ class Profiles(ProfileCase):
         self.c.call("quit")
         self.assertIsNotNone(self.c.wait_event("state", m, 15, state="idle"))
         self.assertEqual(self.set_profile(sam)["changed"], True)
-        # Everything the game did is Player 1's: three launches (a cancel,
-        # a launch and the restart's), two plays, its time and its save. The
-        # cancel can come before bwrap has started, so the launches are the
-        # supervisor's.
-        self.assertEqual([e["save"] for e in self.sup.events() if e["kind"] == "launch"], [self.sup.save_path(a)] * 3)
+        # Everything the game did is Player 1's: two launches (a cancel and
+        # a launch), one play, its time and its save. The cancel can come
+        # before bwrap has started, so the launches are the supervisor's.
+        self.assertEqual([e["save"] for e in self.sup.events() if e["kind"] == "launch"], [self.sup.save_path(a)] * 2)
         self.assertEqual(self.read(self.save_file(a)), b"fakesave")
         self.assertFalse(os.path.exists(self.saves_dir(sam)))
         g = self.game(a)
@@ -4499,7 +4336,7 @@ class Profiles(ProfileCase):
         self.assertTrue(self.c.call("sync")["ok"])
         played = self.sup.record(a)["played"]
         self.assertEqual(set(played), {"default"})
-        self.assertEqual(played["default"]["play_count"], 2)
+        self.assertEqual(played["default"]["play_count"], 1)
         self.assertGreater(played["default"]["playtime_s"], 0.4)
 
     def test_delete(self):
@@ -5692,27 +5529,15 @@ class RealJail(Base):
         self.assertIsNotNone(self.c.wait_event("saved", m, 3, game=gid), self.sup.output())
         self.assertEqual(len(self.c.events("saved", m, game=gid)), 1)
 
-    def test_uninstall_reinstall_keeps_playing_from_the_save(self):
+    def test_remove_and_add_again_keeps_playing_from_the_save(self):
         gid = self.install("/countcart.cmx")
         self.launch_and_quit(gid, run_for=1.5)
         before = self.counter(gid)
-        self.c.call("uninstall", id=gid)
+        self.assertTrue(self.c.call("remove", id=gid)["save_kept"])
         self.assertEqual(self.counter(gid), before)
-        m = self.c.mark()
-        self.c.call("download", id=gid)
-        self.assertEqual(self.wait_download(gid, m)["state"], "installed")
+        self.assertEqual(self.install("/countcart.cmx"), gid)
         self.launch_and_quit(gid, run_for=0.5)
         self.assertGreater(self.counter(gid), before)
-
-    def test_a_save_survives_a_force_quit(self):
-        gid = self.install("/countcart.cmx")
-        m = self.c.mark()
-        self.c.call("launch", game=gid)
-        self.c.wait_event("state", m, 20, state="running")
-        time.sleep(2.0)  # a save every 30 frames: several
-        self.c.call("force_quit")
-        self.assertEqual(self.ended(m)["reason"], "force_quit")
-        self.assertGreater(self.counter(gid), 0)
 
     def test_the_jail_and_its_pids(self):
         gid = self.install("/countcart.cmx")
@@ -5738,8 +5563,8 @@ class RealJail(Base):
             env = dict(kv.split(b"=", 1) for kv in f.read().split(b"\0") if b"=" in kv)
         self.assertEqual((env[b"HOME"], env[b"COUCHMIX_SAVE_DIR"]), (b"/save", b"/save"))
         self.assertTrue(env[b"LD_PRELOAD"].endswith(b"couchmix-shim.so"), env)
-        self.c.call("force_quit")
-        self.assertEqual(self.ended(m)["reason"], "force_quit")
+        self.c.call("quit")
+        self.assertEqual(self.ended(m)["reason"], "quit")
         deadline = time.monotonic() + 3
         while any(alive(x) for x in (p["bwrap"], p["jail"], p["game"])) and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -5846,33 +5671,6 @@ class RealJail(Base):
         self.assertEqual(self.ended(m)["reason"], "quit")
         self.assertGreater(countcart_count(os.path.join(self.sup.dirs["saves"], "default", "dev-savetree")), 10)
 
-
-    def test_restart_saves_then_plays_on_from_the_save(self):
-        """Restart over the paused game: the game saves as it quits (SDL's
-        quit from SIGTERM, which the shim lets a paused game see), and the
-        new run loads that save."""
-        gid = self.install("/countcart.cmx")
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(2.0)
-        self.assertTrue(self.c.call("home")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 5, state="paused"))
-        m = self.c.mark()
-        self.assertTrue(self.c.call("restart")["ok"])
-        term = self.c.wait_event("terminated", m, 15)
-        self.assertEqual((term["reason"], term["restart"]), ("quit", True), self.sup.output())
-        before = self.counter(gid)  # on disk before the new run starts
-        self.assertGreater(before, 10)
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        self.assertNotIn("idle", [e["state"] for e in self.c.events("state", m)])
-        time.sleep(0.8)  # far less than the first run
-        m = self.c.mark()
-        self.c.call("quit")
-        self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
-        self.assertGreater(self.counter(gid), before, "the new run started from the save")
-        launches = [e for e in self.sup.events() if e["kind"] == "launch"]
-        self.assertEqual([e["save"] for e in launches], [self.sup.save_path(gid)] * 2)
 
     def test_a_game_that_never_draws_is_killed_at_the_deadline(self):
         self.srv.put("/stall.cmx", countcart("--stall", name="Stall"))

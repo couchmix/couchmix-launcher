@@ -9,5 +9,3 @@ Documentation=file:///usr/local/libexec/couchmix-devmode
 [Service]
 Type=oneshot
 ExecStart=/usr/local/libexec/couchmix-devmode %i
-# The extras fetch packages and hid-tools over the network.
-TimeoutStartSec=20min

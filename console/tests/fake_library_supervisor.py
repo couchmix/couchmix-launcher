@@ -2,10 +2,10 @@
 """A stand-in supervisor for the launcher's library screens.
 
 Speaks the supervisor's library protocol (add, library, game, download,
-cancel_download, uninstall, remove, clear_save, storage, and
-launch by game ID) with canned games and simulated downloads, so the launcher can be run
-and screenshotted in the Docker sim without the real library, fetch worker
-or jail. Nothing touches the network or the disk.
+cancel_download, remove, clear_save, storage, and launch by game ID) with
+canned games and simulated downloads, so the launcher's UI tests run
+without the real library, fetch worker or jail. Nothing touches the
+network, and the disk only for the dev carts in --carts.
 
   python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty|design]
 
@@ -21,21 +21,23 @@ What a download does depends on its URL, so a test can ask for any outcome:
   not ending in .cmx   not_a_cart
   anything else        installs
 
-Also like the real supervisor: list (dev carts in --carts), status,
+Also like the real supervisor: list (dev carts in --carts, and the
+covers of the tree carts that have one), status,
 set_pads, reset_failures, sync_log, pads_ready (taken, and nothing
 waits for it), launch {cart} or {game}, home, resume,
 pad_lost (pauses a running game and says so, as couchmix-input's does), quit,
-force_quit, restart, hold_raise and cleared (how each game was raised goes
+hold_raise and cleared (how each game was raised goes
 in raises: "first_frame", or "cleared" after a hold), and refocus (the
 state each came in goes in refocused). A launched game
-"runs" for --play-seconds, writes a save and exits; a restart saves, then
-launches it again. Fake
+"runs" for --play-seconds, writes a save and exits. Fake
 only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
-{"cmd": "fake", "op": "seed", "seed": "demo"} resets the library, and
+{"cmd": "fake", "op": "seed", "seed": "demo"} resets the library,
 {"cmd": "fake", "op": "launch_seconds", "seconds": 3} sets --launch-seconds
-(a slow start shows the launcher's starting screen), and
+(a slow start shows the launcher's starting screen),
 {"cmd": "fake", "op": "quit_seconds", "seconds": 2} makes a quit take that
-long, the game refusing a resume meanwhile, as the real one does.
+long, the game refusing a resume meanwhile, as the real one does, and
+{"cmd": "fake", "op": "cover", "id": id, "file": path} gives a game its
+cover art (the store's cover_file: an image file, or null for none).
 
 Profiles as the real one has them: profiles, add_profile,
 edit_profile, set_profile (refused with a game) and delete_profile, each
@@ -112,28 +114,28 @@ def pretty(url):
 # The design-seed test library, recently played first. A game's id is its
 # name, lowercased and dashed, so its cover is the same every run.
 DESIGN = [
-    ("Breakout", 1, ["arcade"]),
-    ("Planetoid", 1, ["arcade", "indie"]),
-    ("Snowline", 1, ["platformer", "indie"]),
-    ("Mansion", 1, ["adventure"]),
-    ("Pathfinder", 1, ["adventure"]),
-    ("Exolon", 1, ["arcade", "action"]),
-    ("Pixelcrypt", 1, ["platformer", "indie"]),
-    ("Sub Strike", 1, ["arcade"]),
-    ("Unit 4", 2, ["action"]),
-    ("Blocks4", 2, ["puzzle", "casual"]),
-    ("Columns", 2, ["puzzle"]),
+    ("Breakout", 1),
+    ("Planetoid", 1),
+    ("Snowline", 1),
+    ("Mansion", 1),
+    ("Pathfinder", 1),
+    ("Exolon", 1),
+    ("Pixelcrypt", 1),
+    ("Sub Strike", 1),
+    ("Unit 4", 2),
+    ("Blocks4", 2),
+    ("Columns", 2),
 ]
 
 
 def design_seed(now):
     """Every game installed but Snowline, which stays at 35% downloaded."""
     out = {}
-    for i, (name, players, tags) in enumerate(DESIGN):
+    for i, (name, players) in enumerate(DESIGN):
         gid = re.sub(r"\s+", "-", name.lower())
         url = f"https://design.example/{gid}.cmx"
         g = dict(id=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
-                 players=players, tags=tags, state="installed", has_cart=True,
+                 players=players, state="installed", has_cart=True,
                  added=now - 30 * 86400, last_played=now - 60 * (i + 1))
         if name == "Snowline":
             g.update(state="downloading", has_cart=False,
@@ -248,8 +250,8 @@ class Fake:
         return g.setdefault("_by", {}).setdefault(self.active, {})
 
     def summary(self, g):
-        keep = ("id", "url", "name", "state", "size", "added", "players", "tags", "error", "unplayable",
-                "partial", "update")
+        keep = ("id", "url", "name", "state", "size", "added", "players", "error", "unplayable",
+                "partial", "update", "cover_file")
         out = {k: g[k] for k in keep if k in g}
         upd = g.get("update") if isinstance(g.get("update"), dict) else None
         out["update_available"] = bool(upd and upd.get("state") == "available")
@@ -486,7 +488,7 @@ class Fake:
             g["playtime_s"] = round((g.get("playtime_s") or 0) + now - self.front_since, 1)
         self.front_since = now if state == "running" else None
 
-    def end_game(self, reason, restart=False):
+    def end_game(self, reason):
         gid, cart, _ = self.running
         g = self.games.get(gid) if gid else None
         self.add_playtime("idle")
@@ -503,15 +505,10 @@ class Fake:
             reason = "save_too_large"
             detail = "its saves take 20.0 MiB, more than the 16.0 MiB its manifest asks for"
         self.broadcast({"event": "terminated", "game": gid, "cart": cart or (g and g["url"]),
-                        "reason": reason, "detail": detail, "restart": restart})
+                        "reason": reason, "detail": detail})
         self.running = None
         self.quit_at = None
-        if restart:
-            # Straight back to launching, never idle: the real supervisor's
-            # restart.
-            self.launch({"game": gid, "cart": cart})
-        else:
-            self.set_state("idle")
+        self.set_state("idle")
         self.changed()
 
     def launch(self, msg):
@@ -544,13 +541,31 @@ class Fake:
         except (OSError, TypeError):
             return []
 
+    def covers(self, carts):
+        """{cart: its cover's absolute path}, for the tree carts whose
+        manifest names a cover that's a file in the tree. (The real one
+        checks it as the validator does, and has .cmx carts' covers too.)"""
+        out = {}
+        for c in carts:
+            tree = os.path.join(self.args.carts, c)
+            try:
+                with open(os.path.join(tree, "manifest.json")) as f:
+                    rel = json.load(f).get("cover")
+            except (OSError, ValueError, AttributeError):
+                continue
+            path = os.path.join(tree, rel) if isinstance(rel, str) and rel else None
+            if path and os.path.isfile(path) and not os.path.islink(path):
+                out[c] = os.path.abspath(path)
+        return out
+
     # ── commands ──
     def handle(self, msg):
         cmd = msg.get("cmd")
         gid = msg.get("id")
         g = self.games.get(gid)
         if cmd == "list":
-            return {"ok": True, "carts": self.carts(), "failures": {}}
+            carts = self.carts()
+            return {"ok": True, "carts": carts, "covers": self.covers(carts), "failures": {}}
         if cmd == "status":
             r = self.running or (None, None, 0)
             return {"ok": True, "state": self.state, "game": r[0], "cart": r[1], "pid": None,
@@ -590,7 +605,7 @@ class Fake:
             self.changed()
             return {"ok": True, "id": nid, "duplicate": False}
         if cmd in ("game", "download", "cancel_download", "discard_download", "check_update",
-                   "update", "uninstall", "remove", "clear_save") and not g:
+                   "update", "remove", "clear_save") and not g:
             return {"ok": False, "id": gid, "error": "no_such_game", "detail": "That game isn't in the library."}
         busy = self.running and self.running[0] == gid
         if cmd == "game":
@@ -658,17 +673,8 @@ class Fake:
                 g.update(state="not_installed", error=None)
             self.changed()
             return {"ok": True, "freed": freed}
-        if cmd in ("uninstall", "clear_save", "remove") and busy:
+        if cmd in ("clear_save", "remove") and busy:
             return {"ok": False, "error": "running", "detail": "Quit the game first."}
-        if cmd == "uninstall":
-            g.update(state="not_installed", has_cart=False, partial=None)
-            g.pop("_got", None)
-            g.pop("_upd_got", None)
-            g.pop("update", None)
-            g.pop("error", None)
-            g.pop("unplayable", None)
-            self.changed()
-            return {"ok": True}
         if cmd == "remove":
             if gid in self.cancels:
                 self.cancels[gid].set()
@@ -716,26 +722,20 @@ class Fake:
             self.set_state("paused")
             self.broadcast({"event": "pad_lost", "key": msg.get("key"), "slot": slot, "why": msg.get("why")})
             return {"ok": True, "paused": True}
-        if cmd in ("quit", "force_quit"):
+        if cmd == "quit":
             if not self.running:
                 return {"ok": False, "error": "no game"}
-            if cmd == "quit" and self.state == "launching" and not self.raise_pending:
+            if self.state == "launching" and not self.raise_pending:
                 # Before its first frame: B on the starting screen, as the
                 # real supervisor's cancel.
                 self.end_game("cancelled")
                 return {"ok": True}
-            if cmd == "quit" and self.quit_seconds > 0:
+            if self.quit_seconds > 0:
                 # The game saves on its way out, for a while (the fake op).
                 if self.quit_at is None:
                     self.quit_at = time.monotonic() + self.quit_seconds
                 return {"ok": True}
-            self.end_game("quit" if cmd == "quit" else "force_quit")
-            return {"ok": True}
-        if cmd == "restart":
-            if not self.running or self.state not in ("running", "paused"):
-                return {"ok": False, "error": f"no game to restart (state {self.state})"}
-            self.set_state("launching")
-            self.end_game("quit", restart=True)
+            self.end_game("quit")
             return {"ok": True}
         if cmd == "fake":
             if msg.get("op") == "event":
@@ -752,6 +752,9 @@ class Fake:
                 self.args.launch_seconds = float(msg.get("seconds") or 0.5)
             elif msg.get("op") == "quit_seconds":
                 self.quit_seconds = float(msg.get("seconds") or 0)
+            elif msg.get("op") == "cover" and msg.get("id") in self.games:
+                self.games[msg["id"]]["cover_file"] = msg.get("file")
+                self.changed()
             elif msg.get("op") == "profiles":
                 # Profiles as given ({"profiles": [...], "active": id}), all
                 # at once, as after a reboot: no event.

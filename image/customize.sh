@@ -157,7 +157,7 @@ else
 fi
 
 # setup.sh's steps, in its order, without the development console's own
-# (pi/steps/dev.sh: the bench's extras, restarting services).
+# (pi/steps/dev.sh: restarting services).
 STEPS="$CM_HOME/couchmix-console/pi/steps"
 CM_MODE=image
 . "$STEPS/lib.sh"

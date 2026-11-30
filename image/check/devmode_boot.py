@@ -19,7 +19,7 @@ Checked, in order:
     and a code on the TV: a wrong code refused by couchmix-dev, the right
     one pins the console's host key, and the key goes in only with Allow
     (as the launcher asks for it); ssh in with it, against the pin;
-  - the bench's extras installed from the network, the user in
+  - the bench's extras: the reboot fallback in dry run, the user in
     systemd-journal and reading the journal;
   - setup.sh run on it over ssh, as deploy.sh does (with the image's own
     cmdline.txt and config.txt standing in for the boot partition): it
@@ -183,10 +183,6 @@ def run(con):
     boot_pub = con.mac("cat /keys/boot.pub", check=True).stdout.strip()
     mac_pub = con.mac("cat /keys/mac.pub", check=True).stdout.strip()
 
-    # What the extras would install that the image has already: not theirs to take away.
-    had = set(con.out("dpkg-query -W -f '${db:Status-Abbrev} ${Package}\\n' iperf3 evtest python3-venv "
-                      "2> /dev/null | awk '$1 ~ /^ii/ { print $2 }'").split())
-
     print("== on by default, from the first boot; then off", flush=True)
     st = json.loads(con.out("python3 /usr/local/libexec/couchmix-devmode status") or "{}")
     check("on by default: how=default, no extras", st.get("on") and st.get("how") == "default"
@@ -271,13 +267,9 @@ def run(con):
     check("the pin is the console's host key", f"couchmix-{cid} {host}" in con.mac(
         "cat /keys/state/couchmix-dev/known_hosts").stdout)
 
-    print("== the bench's extras, from the network", flush=True)
-    d = con.wait_dev(lambda d: d["extras"] in ("installed", "failed"), 900, "the extras")
+    print("== the bench's extras", flush=True)
+    d = con.wait_dev(lambda d: d["extras"] in ("installed", "failed"), 60, "the extras")
     check("extras installed", d["extras"] == "installed", d.get("extras_error") or "")
-    check("iperf3, evtest, python3-venv", con.x("dpkg -s iperf3 evtest python3-venv > /dev/null").returncode == 0)
-    check("the uhid and uinput rules", con.x("test -f /etc/udev/rules.d/60-couchmix-uhid.rules && "
-                                             "test -f /etc/udev/rules.d/60-couchmix-uinput.rules").returncode == 0)
-    check("hid-tools in ~/couchmix/venv", con.user(f"{HOME}/couchmix/venv/bin/python -c 'import hidtools'").returncode == 0)
     check("the reboot fallback in dry run", con.x(f"test -f {HOME}/.config/couchmix/reboot-dry-run").returncode == 0)
     check("the user in systemd-journal", "systemd-journal" in con.out(f"id -nG {USER}").split())
     r = ssh_works(con, "mac", "journalctl -b -n 1 --no-pager -q")
@@ -331,17 +323,11 @@ def run(con):
     check("off: no sudo", not con.can_sudo())
     check("off: no sudo rule, no sshd drop-in",
           con.out("ls /etc/sudoers.d/couchmix-dev /etc/ssh/sshd_config.d/00-couchmix-dev.conf 2>/dev/null") == "")
-    left = [p for p in ("iperf3", "libiperf0", "evtest", "python3-venv") if p not in had and con.x(
-        f"dpkg-query -W -f '${{db:Status-Abbrev}}' {p} 2> /dev/null | grep -q '^ii'").returncode == 0]
-    left += [f for f in ("/etc/udev/rules.d/60-couchmix-uhid.rules",
-                         f"{HOME}/couchmix/venv", f"{HOME}/.config/couchmix/reboot-dry-run")
-             if con.x(f"test -e {f}").returncode == 0]
-    if con.x("test -f /etc/udev/rules.d/60-couchmix-uinput.rules").returncode != 0:
-        left.append("missing:60-couchmix-uinput.rules")
+    dry = f"{HOME}/.config/couchmix/reboot-dry-run"
+    left = [dry] if con.x(f"test -e {dry}").returncode == 0 else []
     if "systemd-journal" in con.out(f"id -nG {USER}").split():
         left.append("systemd-journal")
-    check(f"off: no extras (the image had {', '.join(sorted(had)) or 'none of them'}: kept)", not left,
-          ", ".join(left))
+    check("off: no extras", not left, ", ".join(left))
     check("off: pairing closed", not (con.devmode()["pair"] or {}).get("listening")
           and not con.out("ss -Hltn 'sport = :7979'"))
 

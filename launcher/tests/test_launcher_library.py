@@ -5,6 +5,7 @@ With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
 
 import os
+import pathlib
 import re
 import shutil
 import sys
@@ -134,21 +135,48 @@ class Base(Driver):
 
 
 class Shelves(Base, unittest.TestCase):
-    def test_installed_cart_metadata_reaches_home_and_genre_search(self):
+    def test_installed_cart_metadata_reaches_home_and_search(self):
         name = "Doubles Circuit"
-        self.srv.put("/doubles.cmx", cart(manifest={
-            **DEFAULT_MANIFEST, "name": name,
-            "players": 2, "genres": ["Arcade"], "tags": ["indie"],
-        }))
+        self.srv.put("/doubles.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": name, "players": 2}))
         gid = self.add_by_pasting("/doubles.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.la.to_home()
         rows = {row["title"]: row["cards"] for row in self.la.home_view()["browse"]["rows"]}
         self.assertIn(name, [card["name"] for card in rows["Couch Co-op"]])
-        self.la.start_search("Arcade")
+        self.la.start_search()
+        self.la.type_text("circuit")
         self.assertIn(("game", gid), [key for key, _ in self.la.entries(self.la.shelf)])
-        self.la.start_search("Racing")
+        self.la.search_keys.clear()
+        self.la.type_text("racing")
         self.assertNotIn(("game", gid), [key for key, _ in self.la.entries(self.la.shelf)])
+
+    def test_a_carts_cover_reaches_its_tile_and_page(self):
+        """The manifest's cover, installed: the store hands it over as
+        cover_file, in the summary and the game reply, and both show it."""
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        from PySide6.QtGui import QColor, QImage
+        img = QImage(32, 32, QImage.Format.Format_RGB32)
+        img.fill(QColor("#e0109a"))
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        self.assertTrue(img.save(buf, "PNG"))
+        buf.close()
+        self.srv.put("/covered.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": "Covered", "cover": "art/cover.png"},
+                                          files=[("art/cover.png", bytes(data))]))
+        gid = self.add_by_pasting("/covered.cmx")
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        la = self.la
+        self.assertTrue(self.pump(lambda: (la.page_rec or {}).get("cover_file")), la.page_rec)
+        path = la.page_rec["cover_file"]
+        self.assertTrue(os.path.isabs(path) and path.endswith(os.path.join("art", "cover.png")), path)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), bytes(data))
+        uri = pathlib.Path(path).as_uri()
+        self.assertEqual(self.backend.views["page"]["cover"]["image"], uri)
+        summary = next(g for g in self.sup.client().call("library")["games"] if g["id"] == gid)
+        self.assertEqual(summary.get("cover_file"), path, "the library's summary has it too")
+        self.assertEqual(la.tile(("game", gid), summary)["cover"]["image"], uri)
 
 
 class Errors(Base, unittest.TestCase):
@@ -382,34 +410,6 @@ class Play(Base, unittest.TestCase):
         self.assertIn(gid + ".cleared-1", saves)
         self.assertEqual(self.counter(gid, self.sup.save_path(gid) + ".cleared-1"), second)
         self.shot("real-cleared")
-
-    def test_a_restart_from_elsewhere(self):
-        """The supervisor's restart, from a tool (the launcher has no Restart
-        game): the game saves as it quits, the same
-        game starts again from that save, and home never shows."""
-        la = self.la
-        gid = self.add_by_pasting("/savecart.cmx")
-        self.assertEqual(self.settle()[1], "Ready to play.")
-        self.tap("b")
-        self.tap("a")  # A on it
-        self.assertTrue(self.pump(lambda: la.state == "running", 20), self.sup.output())
-        self.pump(timeout=2.5)
-        self.tap("home")
-        self.assertTrue(self.pump(lambda: la.state == "paused" and la.look() == "content", 10), self.sup.output())
-        states = len(self.logged("state"))
-        self.assertTrue(self.sup.client().call("restart").get("ok"), self.sup.output())
-        self.assertTrue(self.pump(lambda: len([e for e in self.sup.events() if e["kind"] == "launch"]) == 2
-                                  and la.state == "running", 20), self.sup.output())
-        end = self.last_end()
-        self.assertEqual((end.get("game"), end.get("reason")), (gid, "quit"), self.sup.output())
-        before = self.found()  # the save the first run left, as the second found it
-        self.assertGreater(before, 10)
-        self.assertNotIn("idle", [r["state"] for r in self.logged("state")[states:]])
-        self.assertTrue(self.pump(lambda: self.backend.frozen_))
-        self.pump(timeout=0.8)
-        self.close_game()
-        self.assertGreater(self.counter(gid), before, "the second run played on from the save")
-        self.assertEqual(la.screen, "home")
 
     def test_home_suspends_and_another_game_closes_it(self):
         """Home: home, the suspended game first; A on it resumes. A on

@@ -101,8 +101,8 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                          that game ends ("later": true), and the
                                          LEDs show it meanwhile
   {"cmd": "rumble", "key": key, "strength": 0.5, "ms": 250}
-                                         buzz one pad (tests/switch_rumble_pi_test.py);
-                                         a Switch pad through its hidraw node
+                                         buzz one pad; a Switch pad through its
+                                         hidraw node
   {"cmd": "test_pad", "key": key}        stream that pad's state to this client
                                          (pad_state), in place of any it had;
                                          "key": null stops it, and so does the

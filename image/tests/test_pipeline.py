@@ -111,18 +111,13 @@ class Steps(unittest.TestCase):
                 self.assertNotIn("couchmix-release", read("console", "pi", "steps", f), f"{f}: lib.sh says what it is")
 
     def test_an_image_console_leaves_developer_modes_own_to_it(self):
-        """setup.sh there: the bench's packages, rules and venv, and the
-        reboot fallback's dry run, are developer mode's extras, which off
-        takes away."""
-        for f, why in (("packages.sh", "bench=()"), ("dev.sh", "if image_console; then"),
-                       ("session.sh", "if live && ! image_console; then")):
-            self.assertIn(why, read("console", "pi", "steps", f), f)
+        """setup.sh there: the reboot fallback's dry run is developer
+        mode's extras', which off takes away."""
+        self.assertIn("if live && ! image_console; then", read("console", "pi", "steps", "session.sh"))
 
-    def test_setup_waits_for_developer_modes_extras(self):
+    def test_setup_waits_for_apts_lock(self):
         text = read("console", "pi", "steps", "packages.sh")
         body = text[text.index("step_packages() {"):]
-        self.assertLess(body.index("wait_for_devmode_extras"), body.index("apt-get"))
-        self.assertIn("systemctl is-active couchmix-devmode@extras.service", text)
         self.assertEqual(len(re.findall(r'apt-get "\$\{APT_LOCK\[@\]\}"', body)), 2)
 
     def test_the_calls_written_down(self):

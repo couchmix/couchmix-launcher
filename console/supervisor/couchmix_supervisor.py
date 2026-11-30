@@ -5,7 +5,9 @@ Owns the game process and the cart library. Talks to the launcher (and test
 harness) over a Unix socket using one JSON object per line.
 
 Commands (client -> supervisor):
-  {"cmd": "list"}                      dev carts in --carts
+  {"cmd": "list"}                      dev carts in --carts -> carts, failures,
+                                       covers ({cart: path}: the cover images
+                                       of those that have one, see dev_covers)
   {"cmd": "carts_changed"}             someone put a cart in --carts (couchmix-dev
                                        push): tells every client, so the launcher
                                        lists them again
@@ -69,12 +71,6 @@ Commands (client -> supervisor):
                                        play_count stay as they were, and it's
                                        never raised, even if its first frame
                                        comes after
-  {"cmd": "force_quit"}                SIGKILL the game
-  {"cmd": "restart"}                   quit the game as quit does, then launch it
-                                       again (same game or dev cart, same
-                                       pads); the state goes to launching at
-                                       once and stays there until the new game's
-                                       first frame, never idle in between
   {"cmd": "hold_raise"}                while a game launches: when it has its
                                        first frame, leave the launcher on top
                                        until it says "cleared" (or
@@ -108,7 +104,6 @@ Commands (client -> supervisor):
   {"cmd": "cancel_download", "id": ...}   stops it; what it got is kept, to resume
   {"cmd": "discard_download", "id": ...}  deletes what a stopped download kept
                                        -> {freed}; refused while it downloads
-  {"cmd": "uninstall", "id": ...}      removes the cart; keeps the record, saves
   {"cmd": "remove", "id": ...}         removes the record too; keeps the saves
                                        (save_kept: any profile has one)
   {"cmd": "clear_save", "id": ...}     moves the active profile's save aside,
@@ -147,8 +142,7 @@ Library records reach the disk on the store's writer thread, not the loop
 
 Events (supervisor -> every client):
   {"event": "state", "state": "idle|launching|running|paused", "cart": ..., "game": ...}
-  {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...,
-      "restart": bool}                 restart: it's being launched again
+  {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...}
   {"event": "rejected", "cart": ..., "game": ..., "reason": ..., "detail": ...}
   {"event": "loaded", "cart": ..., "game": ...}   the runner has loaded the cart
       (its I line); its window maps with its first frame, which can be
@@ -181,15 +175,15 @@ terminated's reason is "cancelled" for a launch cancelled by quit.
 
 Playtime: a library game's record keeps playtime_s, its
 time in front all told, for each profile: while the state
-is running for it, from its first frame or a resume to a pause, its end or
-a restart. Not while it launches, nor paused or suspended; dev carts get
+is running for it, from its first frame or a resume to a pause or its
+end. Not while it launches, nor paused or suspended; dev carts get
 none. It's added to the record at each of those, and while the game runs
 each time the total passes a whole minute (--playtime-step), so a
 supervisor that dies loses less than a minute: the record's whole minutes
 are right.
 
 Profiles: a game is launched for the active profile and
-stays that profile's (Game.profile) until it ends, restart included: its
+stays that profile's (Game.profile) until it ends: its
 save, playtime, last played and play count are that profile's.
 A game's saves are a directory, <saves>/<profile>/<id>/ (a dev cart's
 dev-<name>/), bound into its jail as /save, so they live outside the
@@ -217,10 +211,9 @@ once couchmix-input says pads_ready and the nodes it names are there, or
 --pads-wait seconds after the launch, whichever is first: a slow or stuck
 couchmix-input costs that much and no more. The wait is on a thread of
 its own, not under the lock. A quit meanwhile cancels the launch with
-nothing started. A restart's second launch doesn't wait: the clones stay
-from the first.
+nothing started.
 
-Quit without SIGTERM: a quit, a restart and a cancel
+Quit without SIGTERM: a quit and a cancel
 tell a game to save and go with SIGTERM, which SDL turns into SDL_QUIT. A
 game with no handler of its own dies of it on the spot and saves nothing:
 GLFW has none, so Defold's engine and many a port die so. For a game
@@ -248,20 +241,20 @@ tasks_refused; a game's record keeps tasks_peak_max.
 
 Hangs and pause fallback: once a game has drawn its first frame, the
 supervisor never kills it merely for going quiet or loading for a long time;
-the player owns recovery via Home -> Close game / Force quit. On Home,
+the player owns recovery via Home -> Close game. On Home,
 the shim is asked to pause cooperatively (fading audio and
 replying S); if S has not arrived within --coop-pause-fallback seconds (a
 shader compile, blocking load, or main-thread hang), the watchdog escalates
 the pause to SIGSTOP, mutes pad rumble, and logs pause_fallback so Home stays
 trustworthy while responsive games keep smooth audio fade. During launch (and
-during a quit, restart, cancel, or tasks_max), a game that loads without
+during a quit, cancel, or tasks_max), a game that loads without
 presenting may send
 "A <load> <us> <done> <total>" about four times a second instead of
 frames, and a line counts only when its bytes have moved on from the last
 (more of the same load, or a new load with some in). The
 progress goes to events.jsonl as "loading" (load, done, total, runner_us),
 at most once a second, and the end of a load whose start was logged. A
-quit (or restart, cancel, tasks_max) waits for a load as the runner does:
+quit (or cancel, tasks_max) waits for a load as the runner does:
 --quit-grace runs from the SIGTERM or the load's last progress, whichever
 is later. The shim's "D <w> <h> <us>", the size the game's buffers are
 (1920x1080 on a 4K TV: couchmix-system's scale, the shim's
@@ -287,8 +280,7 @@ paused (display_loss_pause in events.jsonl), escalating via
 --coop-pause-fallback if blocked waiting on a Wayland output.
 
 Repeated failures: --max-failures abnormal exits in a row (a crash, OOM
-kill, tasks_max, save_too_large, cache_too_large, launch timeout or force
-quit;
+kill, tasks_max, save_too_large, cache_too_large or launch timeout;
 not the runner's refusals, which make a game unplayable, nor jail_failed,
 bwrap unable to build the jail, which is the console's trouble and not the
 game's) and the game or dev cart is
@@ -328,6 +320,7 @@ a download must leave free (--download-reserve).
 
 import argparse
 import errno
+import hashlib
 import json
 import math
 import os
@@ -341,6 +334,8 @@ import sys
 import threading
 import time
 import traceback
+import zipfile
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import dev_install, store, validate  # noqa: E402
@@ -350,12 +345,13 @@ from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  #
 
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "update",
                     "cancel_download", "discard_download",
-                    "uninstall", "remove",
+                    "remove",
                     "clear_save", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile",
                     "lan_drop_start", "lan_drop_stop", "lan_drop_status")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
+DEV_COVERS = "couchmix-dev-covers"  # .cmx dev carts' covers, copied out under --runtime-dir
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
 SCOPE_QUERY_SECONDS = 1.0
 
@@ -388,6 +384,75 @@ DEV_REASONS = ("format_unsupported", "runtime_unsupported",
 MISSING_LIBRARY = re.compile(r"error while loading shared libraries: ([^:\n]+)")
 JAIL_FAILED = re.compile(r"^bwrap: (.*)$", re.M)
 DRM_CONNECTOR = re.compile(r"^card\d+-(.+)$")
+
+def tree_manifest(tree):
+    """A tree's manifest.json as a dict, read without following a symlink
+    to the tree or the file, or cartmanifest.Refused."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    tfd = os.open(tree, flags | getattr(os, "O_DIRECTORY", 0))
+    try:
+        mfd = os.open("manifest.json", flags, dir_fd=tfd)
+    finally:
+        os.close(tfd)
+    try:
+        st = os.fstat(mfd)
+        if not stat.S_ISREG(st.st_mode):
+            raise cartmanifest.Refused("bad_tree", "manifest.json isn't a regular file")
+        raw = os.pread(mfd, cartmanifest.MANIFEST_MAX + 1, 0)
+    finally:
+        os.close(mfd)
+    return cartmanifest.loads(raw)
+
+
+# Anything wrong with a dev cart's cover is no cover.
+COVER_TROUBLE = (OSError, KeyError, ValueError, EOFError, RuntimeError, NotImplementedError,
+                 zipfile.BadZipFile, zlib.error, cartmanifest.Refused)
+
+
+def tree_cover(tree):
+    """A dev tree cart's cover, as the validator takes one from a .cmx: its
+    manifest's cover, a regular file in the tree (no symlink on the way),
+    a PNG or JPEG of at most validate.COVER_MAX. Its absolute path, or None."""
+    c = tree_manifest(tree).get("cover")
+    if not cartmanifest.path_inside(c):
+        return None
+    path = os.path.abspath(os.path.join(tree, *c.split("/")))
+    if not os.path.realpath(path).startswith(os.path.realpath(tree) + os.sep):
+        return None
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > validate.COVER_MAX:
+            return None
+        head = os.pread(fd, 8, 0)
+    finally:
+        os.close(fd)
+    return path if head.startswith(validate.IMAGE_MAGIC) else None
+
+
+def cmx_cover(path):
+    """A dev .cmx's cover, as the validator takes one: its manifest's
+    cover, a file in the archive, a PNG or JPEG of at most
+    validate.COVER_MAX. (suffix, its bytes), or None. Both reads are
+    bounded, whatever the archive says of their sizes."""
+    with zipfile.ZipFile(path) as z:
+        info = z.getinfo("manifest.json")
+        if info.file_size > cartmanifest.MANIFEST_MAX:
+            return None
+        with z.open(info) as f:
+            obj = cartmanifest.loads(f.read(cartmanifest.MANIFEST_MAX + 1))
+        c = obj.get("cover")
+        if not cartmanifest.path_inside(c):
+            return None
+        info = z.getinfo(c)
+        if info.is_dir() or stat.S_ISLNK(info.external_attr >> 16) or info.file_size > validate.COVER_MAX:
+            return None
+        with z.open(info) as f:
+            data = f.read(validate.COVER_MAX + 1)
+    if len(data) > validate.COVER_MAX or not data.startswith(validate.IMAGE_MAGIC):
+        return None
+    return (".png" if data.startswith(b"\x89PNG") else ".jpg"), data
+
 
 def has_connected_display(drm_root="/sys/class/drm"):
     """Whether at least one real DRM connector in drm_root is connected, or True
@@ -603,8 +668,8 @@ def heartbeat_deadline(s):
 def later(seconds, fn, *args):
     """fn(*args) after a while, on a thread that doesn't hold up the exit.
     threading.Timer's own is joined at exit: stopped within 3 s of a Quit,
-    the supervisor waited out the quit grace, and so did every restart and
-    shutdown with a game running."""
+    the supervisor waited out the quit grace, and so did every shutdown
+    with a game running."""
     t = threading.Timer(seconds, fn, args=args)
     t.daemon = True
     t.start()
@@ -749,8 +814,7 @@ class Game:
         self.cart = cart            # dev cart file name, or the library id
         self.game_id = game_id      # library id, or None for a dev cart
         self.profile = profile      # the profile it was launched for: its save, playtime and plays
-        self.spec = spec or {}      # launch()'s arguments, to launch it again
-        self.restart = False        # launch it again once it has exited
+        self.spec = spec or {}      # launch()'s arguments, for the launch after its preparation
         self.save_path = save_path
         self.cache_path = cache_path  # its shader cache, the jail's /var/cache/mesa
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
@@ -927,6 +991,7 @@ class Supervisor:
             args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
         self.library = store.Library(self)
         self.dev_checks = {}  # dev cart path -> (source stat identity, validation, unpacked tree)
+        self.dev_cover_files = {}  # a .cmx build's key (dev_covers) -> its cover's cached file, or None
         self.dev_prepares = {}  # dev cart name -> active background prepare_dev_cart state
         dev_install.set_retirement(args.dev_trees, self.retire_dev_install,
                                    lambda **fields: self.events.write("dev_install_retirement", **fields))
@@ -1114,21 +1179,68 @@ class Supervisor:
 
     @staticmethod
     def _read_manifest_nofollow(tree):
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-        tfd = os.open(tree, flags | getattr(os, "O_DIRECTORY", 0))
+        return cartmanifest.Manifest(tree_manifest(tree))
+
+    def dev_covers(self, carts):
+        """{cart: its cover image's absolute path} for the listed dev carts
+        that have one, for the launcher's tiles. A tree's is its own file
+        (tree_cover). A .cmx's is copied out of it once, into DEV_COVERS
+        under --runtime-dir (a tmpfs: no write to the card), named for the
+        archive's path, size and mtime, so a new build gets a new file and
+        the launcher never shows an old one; the files of builds no longer
+        listed go. What each build has, or hasn't, is remembered, so a list
+        reads an archive only when it's new."""
+        cache = os.path.abspath(os.path.join(self.args.runtime_dir, DEV_COVERS))
+        covers, seen = {}, {}
+        for c in carts:
+            path = os.path.abspath(os.path.join(self.args.carts, c))
+            try:
+                if os.path.isdir(path):
+                    cover = tree_cover(path)
+                else:
+                    st = os.stat(path)
+                    key = hashlib.sha256(f"{path}\0{st.st_size}\0{st.st_mtime_ns}".encode()).hexdigest()[:32]
+                    cover = self.dev_cover_files.get(key)
+                    if key not in self.dev_cover_files or cover and not os.path.isfile(cover):
+                        cover = self.cmx_cover_file(path, cache, key)
+                    seen[key] = cover
+            except COVER_TROUBLE:
+                cover = None
+            if cover:
+                covers[c] = cover
+        self.dev_cover_files = seen
+        keep = {os.path.basename(p) for p in seen.values() if p}
         try:
-            mfd = os.open("manifest.json", flags, dir_fd=tfd)
-        finally:
-            os.close(tfd)
-        try:
-            st = os.fstat(mfd)
-            if not stat.S_ISREG(st.st_mode):
-                raise cartmanifest.Refused("bad_tree", "manifest.json isn't a regular file")
-            raw = os.pread(mfd, cartmanifest.MANIFEST_MAX + 1, 0)
-        finally:
-            os.close(mfd)
-        obj = cartmanifest.loads(raw)
-        return cartmanifest.Manifest(obj)
+            names = os.listdir(cache)
+        except OSError:
+            names = []
+        for name in names:
+            if name not in keep:
+                try:
+                    os.unlink(os.path.join(cache, name))
+                except OSError:
+                    pass
+        return covers
+
+    @staticmethod
+    def cmx_cover_file(path, cache, key):
+        """The cache's copy of a .cmx's cover, made if it isn't there yet
+        (the cache outlives a restart of the supervisor), or None for none."""
+        for suffix in (".png", ".jpg"):
+            out = os.path.join(cache, key + suffix)
+            if os.path.isfile(out):
+                return out
+        found = cmx_cover(path)
+        if found is None:
+            return None
+        suffix, data = found
+        os.makedirs(cache, exist_ok=True)
+        out = os.path.join(cache, key + suffix)
+        tmp = out + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, out)
+        return out
 
     def check_dev_cart(self, cart, path=None):
         """A dev cart: a .cmx in --carts, installed below --dev-trees
@@ -1429,7 +1541,7 @@ class Supervisor:
                     pass
             borrower.close()
 
-    def prepare_dev_launch(self, game, path, source_key, relaunch):
+    def prepare_dev_launch(self, game, path, source_key):
         """Validate and unpack off the loop and lock; publish only this request.
 
         A cancel detaches the reservation promptly, even if the card is stuck
@@ -1489,7 +1601,7 @@ class Supervisor:
                 self.dev_checks[path] = (source_key, res, tree)
                 # Async clients were acknowledged already. A plain launch gets
                 # its one reply here, or from the existing pad-wait owner.
-                r = self.launch(**game.spec, relaunch=relaunch, preparing=game, conn=game.prepare_conn)
+                r = self.launch(**game.spec, preparing=game, conn=game.prepare_conn)
                 if r is None:
                     game.prepare_conn = None  # start_when_ready owns the reply
                 else:
@@ -1547,10 +1659,10 @@ class Supervisor:
         self.broadcast(ev)
         return {"ok": False, "reason": reason, "detail": detail}
 
-    def launch(self, cart=None, game=None, profile=None, conn=None, relaunch=False,
+    def launch(self, cart=None, game=None, profile=None, conn=None,
                preparing=None, async_prepare=False):
-        """profile: the active one's, but for a restart's relaunch, which is
-        the game's. A launch that waits for its pads (pads_wait) says
+        """profile: the active one's, but for a dev cart's launch after its
+        preparation, which is the game's. A launch that waits for its pads (pads_wait) says
         launching and returns None: conn, the client that asked, is answered
         once bwrap has started (start_when_ready)."""
         with self.lock:
@@ -1593,7 +1705,7 @@ class Supervisor:
                         g.prepare_conn = None if async_prepare else conn
                         self.set_state("launching")
                         g.prepare_thread = threading.Thread(target=self.prepare_dev_launch,
-                            args=(g, path, source_key, relaunch), daemon=True)
+                            args=(g, path, source_key), daemon=True)
                         g.prepare_thread.start()
                         if not async_prepare and conn is not None:
                             return None
@@ -1620,7 +1732,7 @@ class Supervisor:
             spec = {"cart": cart, "game": game, "profile": profile}
             g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, spec, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
-            wait = 0.0 if relaunch else self.pads_wait()
+            wait = self.pads_wait()
             if not wait:
                 r = self.start_game(g)
                 if r.get("ok") and self.state != "launching":
@@ -2427,7 +2539,7 @@ class Supervisor:
         return None
 
     def quit_by(self, game):
-        """When a game sent SIGTERM (a quit, restart, cancel or tasks_max)
+        """When a game sent SIGTERM (a quit, cancel or tasks_max)
         gets SIGKILL: --quit-grace after the SIGTERM; or, in a load whose
         bytes move (the runner quits, and saves, once the frame it's in
         ends), --quit-grace after their last move, but no later than
@@ -2620,7 +2732,7 @@ class Supervisor:
         why, and what came after is in the detail. Not over an OOM kill,
         the player's quit or cancel, or the runner's refusal of the cart.
         -> (reason, detail, what it would have been)."""
-        if (not game.tasks_refused or reason in ("tasks_max", "oom", "quit", "force_quit", "cancelled")
+        if (not game.tasks_refused or reason in ("tasks_max", "oom", "quit", "cancelled")
                 or reason in store.UNPLAYABLE_REASONS):
             return reason, detail, None
         return ("tasks_max", f"{self.tasks_detail(game)}; then {reason}" + (f" ({detail})" if detail else ""),
@@ -2751,7 +2863,7 @@ class Supervisor:
 
     def game_ended(self, game, rc):
         """The end of a launch: its count, its record, terminated, and then
-        idle or a restart's relaunch. rc is bwrap's, or None for a launch
+        idle. rc is bwrap's, or None for a launch
         killed while it waited for its pads, which never started."""
         with self.lock:
             if getattr(game, "reaped", False):
@@ -2798,9 +2910,7 @@ class Supervisor:
                 self.mute_rumble(False)
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
-                            "reason": reason, "detail": detail, "restart": game.restart})
-            if game.restart and self.relaunch(game):
-                return
+                            "reason": reason, "detail": detail})
             if game.game_id is None and not self.library.closing:
                 threading.Thread(
                     target=dev_install.retire_pending,
@@ -2820,20 +2930,6 @@ class Supervisor:
             self.events.write("later_slots_applied", slots=self.slots)
         self.focus("couchmix-launcher")
         self.set_state("idle")
-
-    def relaunch(self, game):
-        """The second half of a restart: the same launch again, for the
-        same profile, with no wait for pads: couchmix-input kept the game's
-        through the restart. A refusal is said like any other, and the
-        caller goes back to idle."""
-        r = self.launch(**game.spec, relaunch=True, async_prepare=True)
-        if r.get("ok"):
-            return True
-        self.events.write("restart_failed", cart=game.cart, game=game.game_id, result=r)
-        if not r.get("reason"):  # launch() said nothing to the clients
-            self.broadcast({"event": "rejected", "cart": game.cart, "game": game.game_id,
-                            "reason": "restart_failed", "detail": r.get("error")})
-        return False
 
     # ── playtime ──
     def front(self, game):
@@ -3026,8 +3122,8 @@ class Supervisor:
             # One that has exited is still self.game while wait_game syncs
             # what it saved as it quit (--save-sync-wait): how it ended is
             # settled (its exit, or the kill already under way), and there's
-            # nothing left to signal. Not a quit_timeout or a force quit,
-            # which would count against it.
+            # nothing left to signal. Not a quit_timeout, which would count
+            # against it.
             return
         game.kill_reason, game.kill_detail = reason, detail
         if game.proc is None:
@@ -3055,7 +3151,7 @@ class Supervisor:
         if sig == signal.SIGTERM and game.term_at is None:
             game.term_at = time.monotonic()
         # A game closed already is closing: a second quit (the power button
-        # during Close game, B on a restart's starting screen) lets it
+        # during Close game) lets it
         # finish. Its window may be down while it saves, and wlrctl, finding
         # none, would have it SIGTERMed mid-save.
         closed = (
@@ -3131,7 +3227,7 @@ class Supervisor:
                 "threads": captured.get("threads") if captured else None}
 
     def close_window(self, game):
-        """A quit (Close game, a restart, a cancel) for a game with no
+        """A quit (Close game, a cancel) for a game with no
         SIGTERM handler, which SIGTERM kills on the spot, saving nothing:
         GLFW has none, so Defold's engine and many a port's die so. It's
         asked to close its window instead, as a player closing it would,
@@ -3219,14 +3315,13 @@ class Supervisor:
                 self.mute_rumble(False)
             return {"ok": True}
 
-    def quit(self, force=False):
+    def quit(self):
         with self.lock:
             if not self.game:
                 return {"ok": False, "error": "no game"}
             game = self.game
             if game.exited.is_set() and game.scope_cleanup_error:
                 # Retry only the unconfirmed scope. The process and saves already ended.
-                game.restart = False  # Quit also cancels a restart waiting for cleanup.
                 if not game.scope_retrying and not game.reaped:
                     game.scope_cleanup_error = None
                     rc = game.exit_rc if game.exit_rc is not None else game.proc.returncode
@@ -3234,56 +3329,17 @@ class Supervisor:
                                                    args=(game, rc), daemon=True)
                     game.waiter.start()
                 return {"ok": True, "within_s": self.scope_cleanup_within()}
-            # Launching with no first frame yet (a restart's old game has had
-            # one): the player gave up waiting.
-            if (not force and self.state == "launching" and game.first_frame is None
+            # Launching with no first frame yet: the player gave up waiting.
+            if (self.state == "launching" and game.first_frame is None
                     and game.kill_reason in (None, "cancelled")):
                 return self.cancel(game)
-            self.game.restart = False  # quit wins over a restart under way
-            if self.game.kill_reason == "oom":
-                # Already SIGKILLed over its GPU driver memory: keep why.
-                return {"ok": True} if force else {"ok": True, "within_s": self.quit_within(game)}
-            if self.game.kill_reason == "tasks_max":
-                # Already on its way out, and that's why it ended: Force
-                # quit only hurries it.
-                if force:
-                    self.game.kill_by = None
-                    self.kill_game("tasks_max", self.game.kill_detail)
-                    return {"ok": True}
+            if self.game.kill_reason in ("oom", "tasks_max"):
+                # Already SIGKILLed over its GPU driver memory, or on its
+                # way out over its threads: keep why.
                 return {"ok": True, "within_s": self.quit_within(game)}
-            if force:
-                self.kill_game("force_quit", "force quit from the Home menu")
-                return {"ok": True}
             self.kill_game("quit", None, signal.SIGTERM)
             later(self.args.quit_grace, self._quit_timeout, game)
             return {"ok": True, "within_s": self.quit_within(game)}
-
-    def restart(self):
-        """Quit with a save, then launch the same game again (wait_game
-        does the second half). The state is launching from now on: the
-        launcher shows nothing of the library in the gap, couchmix-input
-        keeps the pads with the game, and the watchdog leaves the old game
-        alone (its kill is under way)."""
-        with self.lock:
-            game = self.game
-            if not game or self.state not in ("running", "paused") or game.kill_reason:
-                return {"ok": False, "error": f"no game to restart (state {self.state})"}
-            game.restart = True
-            self.events.write("restart", cart=game.cart, game=game.game_id, state=self.state)
-            self.kill_game("quit", None, signal.SIGTERM)
-            later(self.args.quit_grace, self._quit_timeout, game)
-            played = self.behind(game)
-            self.set_state("launching")
-            self.add_playtime(game, played)
-            reply = {"ok": True}
-            if game.game_id is None:
-                path = self.dev_cart_path(game.cart)
-                try:
-                    if path and not os.path.isdir(path):
-                        reply.update(preparing=True, prepare_within_s=DEV_PREPARE_SECONDS)
-                except OSError:
-                    pass  # relaunch reports a missing cart in the usual way
-            return reply
 
     def cancel(self, game):
         """B on the starting screen: the launch stops as Close game would,
@@ -3626,7 +3682,7 @@ class Supervisor:
             try:
                 entries = os.listdir(self.args.carts)
             except FileNotFoundError:
-                return {"ok": True, "carts": [], "failures": self.failures}
+                return {"ok": True, "carts": [], "covers": {}, "failures": self.failures}
             carts = []
             for c in sorted(entries):
                 p = self.dev_cart_path(c)
@@ -3638,7 +3694,7 @@ class Supervisor:
                     mp = os.path.join(p, "manifest.json")
                     if not os.path.islink(mp) and os.path.isfile(mp):
                         carts.append(c)
-            return {"ok": True, "carts": carts, "failures": self.failures}
+            return {"ok": True, "carts": carts, "covers": self.dev_covers(carts), "failures": self.failures}
         if cmd == "carts_changed":
             # The launcher lists dev carts when it connects and after each
             # game; a cart copied in meanwhile would wait for one of those.
@@ -3669,11 +3725,7 @@ class Supervisor:
         if cmd == "resume":
             return self.resume(msg.get("t"))
         if cmd == "quit":
-            return self.quit(force=False)
-        if cmd == "force_quit":
-            return self.quit(force=True)
-        if cmd == "restart":
-            return self.restart()
+            return self.quit()
         if cmd == "hold_raise":
             return self.hold_raise()
         if cmd == "cleared":
@@ -3882,7 +3934,7 @@ def arg_parser():
                    help="installed games: <id>/game.json and <id>/root/, the cart's tree")
     p.add_argument("--downloads", default=os.path.expanduser("~/couchmix/downloads"))
     p.add_argument("--saves", default=os.path.expanduser("~/couchmix/saves"),
-                   help="saves, under <profile id>/; never touched by uninstall or remove")
+                   help="saves, under <profile id>/; never touched by remove")
     p.add_argument("--profiles", default=None,
                    help="the profiles and the active one (default: profiles.json beside --saves)")
     p.add_argument("--fetch-python", default=sys.executable or "python3")
