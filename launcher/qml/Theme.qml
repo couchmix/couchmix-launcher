@@ -25,20 +25,14 @@ QtObject {
     readonly property color coralOnPanel: v.coralOnPanel
     readonly property color scrim: v.scrim  // behind a menu: translucent charcoal
     readonly property string sans: "Figtree"  // launcher/fonts, loaded by app.py
-    // The mockups' three weights, 500, 600 and 700, each drawn a step
-    // heavier. The approved shots are Chrome on macOS, whose font
-    // smoothing thickens every stem (light on dark the most); FreeType
-    // here doesn't, and at the CSS's weights the words had 80-90% of the
-    // mockups' ink (milestone 014's review). A step up: 100-102% in light,
-    // 91-97% in dark (drive.py design weighs it). The CSS's own weights
-    // need Figtree-Medium.ttf back in fonts/.
+    // The three weights are Figtree 600, 700 and 800 (launcher/fonts).
     readonly property int medium: Font.DemiBold
     readonly property int semibold: Font.Bold
     readonly property int bold: Font.ExtraBold
     readonly property int quick: 150  // focus moves
     readonly property int fade: 180  // screens
 
-    // The mockups' stroke icons, 24 by 24 SVG paths (Icon.qml draws them).
+    // The stroke icons, 24 by 24 SVG paths (Icon.qml draws them).
     readonly property var icons: ({
         search: "M20.5 20.5l-6-6M16 10a6 6 0 1 1-12 0a6 6 0 1 1 12 0",
         gear: "M19.11 9.94L21.48 10.5L21.48 13.5L19.11 14.06L18.48 15.56L19.77 17.64L17.64 19.77L15.56 18.48L14.06 19.11L13.5 21.48L10.5 21.48L9.94 19.11L8.44 18.48L6.36 19.77L4.23 17.64L5.52 15.56L4.89 14.06L2.52 13.5L2.52 10.5L4.89 9.94L5.52 8.44L4.23 6.36L6.36 4.23L8.44 5.52L9.94 4.89L10.5 2.52L13.5 2.52L14.06 4.89L15.56 5.52L17.64 4.23L19.77 6.36L18.48 8.44ZM15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z",
@@ -61,7 +55,7 @@ QtObject {
         home: "M3 10.5L12 3l9 7.5M5.5 9v11h5v-6h3v6h5V9",
         menu: "M5 7h14M5 12h14M5 17h14",
         circle: "M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14z",
-        // A network's signal (milestone 018): a dot and up to three arcs,
+        // A network's signal: a dot and up to three arcs,
         // one more for each bar; wifi4 is the whole fan, drawn faintly
         // under the bars a network has.
         wifi1: "M12 19.5h.01",
@@ -76,8 +70,8 @@ QtObject {
 
     // How wide to make a wrapping text so it takes no more lines than it
     // must at most px wide, its lines as even as wrapping at the spaces
-    // allows: no word left alone on the last (the mockups' CSS has
-    // text-wrap: balance). fm is a FontMetrics in the text's font.
+    // allows: no word left alone on the last (as CSS's text-wrap: balance
+    // does). fm is a FontMetrics in the text's font.
     function balanced(text, most, fm) {
         var total = fm.advanceWidth(text)
         if (total <= most)

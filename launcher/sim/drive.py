@@ -6,8 +6,6 @@ checks it. Screenshots are grim's, of the whole 1920x1080 output.
            fake backend, with presses from a fake couchmix-input socket:
            every screen, screenshotted, in light or dark (--appearance,
            which run.sh starts the launcher in).
-  design   against the fake's design seed: the screens the milestone 014
-           mockups draw, in light and dark, each beside its mockup.
 
 Writes the screenshots and summary.json to --out; exits non-zero if a
 check fails.
@@ -27,7 +25,6 @@ sys.path.insert(0, os.path.dirname(HERE))
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher import profiles as prof  # noqa: E402
-from couchmix_launcher.theme import THEMES  # noqa: E402
 
 
 def read_jsonl(path, since=0.0):
@@ -50,8 +47,8 @@ def typed_back(log_path, input_path):
     """What the presses logged while the password keyboard was up spell,
     replayed on a keyboard of its own: each time it was up, from the
     launcher's log (pad_button) and from couchmix-input's (press, cut to the
-    same times). Milestone 018's review: they spelled the password exactly,
-    so the check for it in the logs has to look past the literal string."""
+    same times). Logged by name they'd spell the password exactly, so the
+    check for it in the logs has to look past the literal string."""
     recs = read_jsonl(log_path)
     windows, start = [], None
     for r in recs:
@@ -185,7 +182,7 @@ class FakeInput:
         return t
 
     def pad_state(self, buttons, key="sim/pad0", **axes):
-        """couchmix-input's test stream (milestone 016), for the test screen."""
+        """couchmix-input's test stream, for the test screen."""
         msg = {"event": "pad_state", "t": time.monotonic(), "key": key, "layout": "xbox", "buttons": buttons,
                "axes": {k: axes.get(k, 0) for k in ("lx", "ly", "rx", "ry", "lt", "rt")}}
         for c in list(self.clients):
@@ -193,8 +190,7 @@ class FakeInput:
         time.sleep(0.1)
 
     def hold(self, action, seconds, key="sim/pad0", slot=0):
-        """Down for seconds, then up (Home held opened the power menu
-        before milestone 012)."""
+        """Down for seconds, then up."""
         t = time.monotonic()
         for c in list(self.clients):
             self.send(c, {"event": "press", "t": t, "action": action, "slot": slot, "key": key,
@@ -273,8 +269,7 @@ def screens(ctx):
     state, Add a game, Settings' sections, the pairing screen with a BlueZ
     prompt on it, toasts, a game suspended by Home and by a lost pad (and
     the pairing screen over it), the starting screen, every dialog and the
-    power menu. The shots are named the same in both appearances
-    (compare.py lays them side by side)."""
+    power menu. The shots are named the same in both appearances."""
     a = ctx.args
     pad = FakeInput(a.input_socket)
     sup = Client(a.socket)
@@ -383,7 +378,7 @@ def screens(ctx):
         ctx.check(f"game_info_{name[3:]}", ctx.wait_log("game_open", t, timeout=2, id=g))
         ctx.shot(name, 0.8 if g == starfield else 0.5)
         pad.press("back", 0.3)
-    # Delete asks first, from the Options menu, on Cancel (milestone 015).
+    # Delete asks first, from the Options menu, on Cancel.
     to(("game", hello))
     pad.press("start", 0.25)
     pad.press("down", 0.1)
@@ -451,7 +446,7 @@ def screens(ctx):
     pad.press("down", 0.5)
     ctx.shot("22-settings-controllers")
 
-    # The pairing screen (milestone 012), from Controllers' Pair a
+    # The pairing screen, from Controllers' Pair a
     # controller: couchmix-bt's fake has a pad of its own in pairing mode,
     # and a second one pairs on the same visit, in the same session. Then
     # a BlueZ prompt over it.
@@ -480,7 +475,7 @@ def screens(ctx):
     t = pad.press("back", 0.4)
     ctx.check("b_closes_pairing", ctx.wait_log("pair_close", t, timeout=2, why="back"))
     ctx.check("back_on_controllers", ctx.wait_log("screen", t, timeout=1, screen="settings"))
-    # Change player order (milestone 015), with the two pads: A on the
+    # Change player order, with the two pads: A on the
     # Pro Controller makes it player 1.
     pad.press("down", 0.15)
     t = pad.press("confirm", 0.4)
@@ -489,7 +484,7 @@ def screens(ctx):
     t = pad.press("confirm", 0.4, key="e4:17:d8:00:04:01", slot=1)
     ctx.check("order_a_on_a_pad", ctx.wait_log("player_order", t, timeout=2))
     ctx.shot("27-order-pressed")
-    # Milestone 018: no Done until every pad has pressed; then it's there,
+    # No Done until every pad has pressed; then it's there,
     # focused, and A presses it.
     p = ctx.wait_log("order_press", t, timeout=1)
     ctx.check("order_no_done_yet", p and p.get("done") is False, p)
@@ -501,13 +496,13 @@ def screens(ctx):
     ctx.check("order_a_on_done", ctx.wait_log("order_close", t, timeout=2, why="done"))
     # Forget, on a pad paired over Bluetooth (the first is the sim's own,
     # by cable, which has nothing to forget: A opens its test). A connected
-    # one offers Test and Forget (milestone 016). It opens on Cancel.
+    # one offers Test and Forget. It opens on Cancel.
     asked = None
     for _ in range(4):
         pad.press("down", 0.15)
         t = pad.press("confirm", 0.3)
         if ctx.wait_log("test_open", t, timeout=0.3):
-            # Its own B leaves only held (milestone 018).
+            # Its own B leaves only held.
             t = time.monotonic()
             pad.pad_state(["b"])
             ctx.wait_log("test_close", t, timeout=3)
@@ -527,7 +522,7 @@ def screens(ctx):
     bt.call("forget", address="E4:17:D8:00:04:01")
     pad.set_pads([dict(FakeInput.PAD)])
 
-    # Display: the TV mode's picker (milestone 015), a mode on trial, and
+    # Display: the TV mode's picker, a mode on trial, and
     # back.
     pad.press("up", 0.1)
     pad.press("up", 0.3)
@@ -553,7 +548,7 @@ def screens(ctx):
     pad.press("confirm", 0.2)  # in, on Volume
     t = pad.press("right", 0.1)
     ctx.check("volume_up", system_state(lambda m: m["sound"]["volume"] == 85, t))
-    # Its tick (milestone 015): the stand-in pw-play's record, on the HDMI
+    # Its tick: the stand-in pw-play's record, on the HDMI
     # sink, at the new level.
     played = os.path.join(os.environ.get("COUCHMIX_FAKE_DIR") or os.path.join(
         os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix-fakes"), "pw-play.jsonl")
@@ -564,10 +559,10 @@ def screens(ctx):
     ctx.shot("30-settings-sound")
     pad.press("back", 0.2)
     pad.press("down", 0.1)  # Controllers
-    pad.press("down", 0.1)  # Network (milestone 018: network_part has its shots)
+    pad.press("down", 0.1)  # Network (network_part has its shots)
     pad.press("down", 0.5)  # Storage
     ctx.shot("31-settings-storage")
-    t = pad.press("down", 0.5)  # Time zone (decided 2026-10-08)
+    t = pad.press("down", 0.5)  # Time zone
     ctx.check("time_zone_section", ctx.wait_log("focus_moved", t, timeout=2, screen="settings", to=5))
     ctx.shot("31-settings-timezone")
     pad.press("down", 0.5)  # About
@@ -613,7 +608,7 @@ def screens(ctx):
     p = ctx.wait_log("painted", m, timeout=3, state="paused")
     ctx.check("pad_lost_shows_home", p, round((p["t"] - m) * 1000, 1) if p else None)
     ctx.shot("38-home-pad-lost")
-    # The last pad goes quiet (milestone 015): the pairing screen about
+    # The last pad goes quiet: the pairing screen about
     # 5 s into the silence, without waiting for the kernel to drop it
     # (couchmix-input says silent 0.5 s in; here it says so at once).
     m = time.monotonic()
@@ -650,8 +645,7 @@ def screens(ctx):
     pad.press("left", 0.3)
     pad.press("start", 0.3)
     # Close game, with a game that takes 2.5 s to save and go: its tile says
-    # Closing meanwhile, and A or Home on it resumes nothing (milestone
-    # 014's review).
+    # Closing meanwhile, and A or Home on it resumes nothing.
     sup.call("fake", op="quit_seconds", seconds=2.5)
     m = time.monotonic()
     pad.press("confirm", 0.6)  # Close game
@@ -703,7 +697,7 @@ def screens(ctx):
 
 
 def living_room(ctx, pad, sup, system, to, probe, blocks):
-    """Milestone 016: B on the starting screen cancels; Game info's
+    """B on the starting screen cancels; Game info's
     playtime; Settings > Display's Screen off after and its choices; a
     pad's test screen; the screen dimming, then off (the stand-in wlopm),
     and the waking press doing nothing else."""
@@ -763,7 +757,7 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
     for a in ("confirm", "up", "start", "x"):
         pad.press(a, 0.05)
     t = pad.hold("home", 0.1)
-    t = pad.press("back", 0.1)  # a tap of its B: shown, not acted on (milestone 018)
+    t = pad.press("back", 0.1)  # a tap of its B: shown, not acted on
     ctx.check("pad_test_only_b_held_leaves", not ctx.wait_log("test_close", t, timeout=0.6))
     t = time.monotonic()
     pad.pad_state(["b"])  # held: the ring fills, and at 2 s it's gone
@@ -817,7 +811,7 @@ def living_room(ctx, pad, sup, system, to, probe, blocks):
 
 
 def profiles_part(ctx, pad, sup, system, to, probe):
-    """Milestone 017: the avatar's profile menu, Add profile typed on the
+    """Profiles: the avatar's profile menu, Add profile typed on the
     pad, home as the new profile, Edit profile with Delete
     and its question, a switch with a game suspended and its question,
     Who's playing after the screen was off and at boot (the launcher
@@ -961,12 +955,12 @@ def settings_from_home(ctx, pad):
 
 
 def network_part(ctx, pad, sup, bt, system):
-    """Milestone 018: Settings > Network against the pretend nmcli
+    """Settings > Network against the pretend nmcli
     (system/sim/fake_nmcli.py); a password typed on the pad and a join; a
     wrong password, and back on the network that was in use; forgetting
     the network in use, asked twice (cancelled); Ethernet above Wi-Fi; the
     fake's bonded pad dropping its key in pairing mode and paired fresh on
-    the pairing screen (the hands-on case of 2026-10-06); and the
+    the pairing screen; and the
     first-time setup, started by its hidden command, from the pairing
     screen to home."""
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "system", "sim"))
@@ -1138,7 +1132,6 @@ def main():
     p.add_argument("--system-socket", default=os.path.join(rt, "couchmix-system.sock"))
     p.add_argument("--results", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--cycles", type=int, default=10)
     p.add_argument("--appearance", choices=["light", "dark"], default="light",
                    help="screens: the appearance the launcher was started in")
     a = p.parse_args()

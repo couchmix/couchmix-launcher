@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """pad_test_rumble_pi_test.py: the controller test's triggers rumble a Switch
-pad through its hidraw node (milestone 018).
+pad through its hidraw node.
 
 Runs on the Pi against the running couchmix-input, with a fake Bluetooth Pro
 Controller (bench/fake_switch_pad.py) that the real hid-nintendo drives,
@@ -13,7 +13,7 @@ The fake records every packet it's sent:
   - each let go: a silent packet within 200 ms, and nothing after;
   - the test stopped: nothing more.
 Through the kernel (hid-nintendo's rate limiter) the pad got a packet about
-every 5 s (milestone 013), so a pass means the hidraw path.
+every 5 s, so a pass means the hidraw path.
 
   ~/couchmix/venv/bin/python tests/pad_test_rumble_pi_test.py
 """
@@ -68,8 +68,8 @@ def motors(r):
     return max(amp_codes(r[:4])), max(amp_codes(r[4:]))
 
 
-# The fake's button bits that SDL, through hid-nintendo and the runner's
-# mapping file, reports as its left and right triggers (measured on the Pi:
+# The fake's button bits that SDL, through hid-nintendo and its own
+# mapping, reports as its left and right triggers (measured on the Pi:
 # the fake's bytes don't land where a real Pro Controller's would, so these
 # aren't its ZL and ZR bits). What matters is that couchmix-input sees lt
 # and rt, as the test screen shows them.

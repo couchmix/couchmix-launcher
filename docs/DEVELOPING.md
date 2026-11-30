@@ -86,8 +86,6 @@ GLES), and [console/carts/godot](../console/carts/godot/) packs a Godot
 project: the official Linux arm64 export template as the program, with
 its `.pck` beside it.
 
-No cart can name network endpoints: every game runs offline.
-
 ## What the game runs in
 
 Every game runs in the same jail (bubblewrap and a seccomp filter):

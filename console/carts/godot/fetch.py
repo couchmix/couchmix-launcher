@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Fetch and verify unmodified official Godot editor and export templates."""
 
 import hashlib
@@ -21,11 +20,11 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def fetch(kinds=("editor", "templates"), template_arch="arm64"):
+def fetch():
     pin = json.loads((HERE / "pin.json").read_text())
     cache = Path(os.environ.get("COUCHMIX_GODOT_CACHE", "/tmp/couchmix-godot")) / pin["release"]
     cache.mkdir(parents=True, exist_ok=True)
-    for kind in kinds:
+    for kind in ("editor", "templates"):
         artifact = pin[kind]
         archive = cache / artifact["file"]
         if not archive.exists():
@@ -40,7 +39,7 @@ def fetch(kinds=("editor", "templates"), template_arch="arm64"):
             raise ValueError(f"SHA-256 mismatch: {archive}; remove it and fetch again")
         with zipfile.ZipFile(archive) as bundle:
             members = ([f'Godot_v{pin["version"]}-stable_linux.arm64'] if kind == "editor" else
-                       [f"templates/linux_release.{template_arch}"])
+                       ["templates/linux_release.arm64"])
             for member in members:
                 destination = cache / Path(member).name
                 # Extract from the checked archive every time; never trust a stale binary.
@@ -50,12 +49,3 @@ def fetch(kinds=("editor", "templates"), template_arch="arm64"):
                 temporary.chmod(0o755)
                 temporary.replace(destination)
     return cache
-
-
-if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--templates-only", action="store_true")
-    parser.add_argument("--template-arch", choices=("arm64", "x86_64"), default="arm64")
-    args = parser.parse_args()
-    print(fetch(("templates",) if args.templates_only else ("editor", "templates"), args.template_arch))

@@ -156,11 +156,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def fs(self):
         return self.server.fault
 
-    def do_HEAD(self):
-        self.serve(head=True)
-
     def do_GET(self):
-        self.serve(head=False)
+        self.serve()
 
     def simple(self, code, body, ctype="text/plain", extra=()):
         self.send_response(code)
@@ -177,7 +174,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def serve(self, head):
+    def serve(self):
         path = urllib.parse.urlsplit(self.path).path
 
         # /_hop/<k>/<path>: what redirect_chain sends the client through.
@@ -195,11 +192,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         with self.fs.lock:
             self.fs.log.append(rec)
         try:
-            self.apply(path, fault, head)
+            self.apply(path, fault)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
             self.close_connection = True
 
-    def apply(self, path, fault, head):
+    def apply(self, path, fault):
         if fault.get("delay"):
             self.fs.sleep(float(fault["delay"]))
         kind = fault.get("kind", "ok")
@@ -239,9 +236,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             content = self.fs.files.get(path)
         if content is None:
             return self.simple(404, b"not found\n")
-        self.send_content(content, fault, head)
+        self.send_content(content, fault)
 
-    def send_content(self, content, fault, head):
+    def send_content(self, content, fault):
         data = content["data"]
         etag = fault.get("etag", content["etag"])
         lm = content["last_modified"]
@@ -279,8 +276,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             length = len(body) + int(fault.get("delta", 0)) if kind == "wrong_length" else len(body)
             self.send_header("Content-Length", str(length))
         self.end_headers()
-        if head:
-            return
 
         rate = float(fault.get("rate", 0))
         after = int(fault.get("after", len(body)))

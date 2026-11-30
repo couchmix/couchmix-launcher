@@ -11,7 +11,7 @@ timer(seconds, fn) runs fn later; every timer callback checks it still
 applies, so nothing ever needs cancelling.
 
 Screens (while no game is in front, or one is suspended): home, all
-(All games), game (Game info), add, pairing, settings (milestone 014).
+(All games), game (Game info), add, pairing, settings.
 Home starts with Continue Playing: the suspended game first, then the library's games,
 recently played first, and dev carts, up to HOME_MAX, followed by Library.
 Up focuses Home in the header. Right moves through Library, Search, the
@@ -22,7 +22,7 @@ confirm dialog (Delete, Clear save data, or whether to close the suspended game 
 play another), a BlueZ prompt, or the power menu (the Pi's power button).
 Every dialog has two buttons, the action at the left and Cancel at the
 right, and a focus: left and right move it, A presses the focused one, B
-cancels (milestone 015).
+cancels.
 
 Home during a game suspends it (the supervisor pauses it) and shows home,
 the game's tile first and focused; A on it, or Home again, resumes, and
@@ -31,7 +31,7 @@ its Options menu has Close game. look() says what the window shows:
 name and a moving bar) or "clear" (nothing, while a game starts or is in
 front).
 
-Pads pair on the pairing screen and nowhere else (milestone 012), as on a
+Pads pair on the pairing screen and nowhere else, as on a
 Switch: while it's up couchmix-bt pairs every pad put in pairing mode, and
 each shows up with its player number. It stays until the player closes it
 (B, or Done). It opens by itself when no controller has been connected for
@@ -39,21 +39,21 @@ NO_PAD_GRACE_S: at start, when the last pad sleeps or is forgotten, and
 over a game whose last pad dropped (the supervisor has paused it; closing
 the screen goes back to home, with the game suspended). Mid-game a pad
 silent for about 5 s counts as gone, without waiting for the kernel to drop
-it (milestone 015).
+it.
 
 Settings > Controllers > Change player order is a screen of its own
 (order): A on each pad in turn numbers them, and couchmix-input takes the
 order (set_slots), which reaches games through the supervisor's sticky
 slots from their next start. A on a connected pad's row there offers Test
-(padtest, milestone 016): its buttons, sticks and triggers live, from
+(padtest): its buttons, sticks and triggers live, from
 couchmix-input's test_pad stream. Every press is only shown; holding B for
-2 s leaves, and the triggers drive its motors (milestone 018).
+2 s leaves, and the triggers drive its motors.
 
 With nobody pressing anything over the screens, the screen dims, then goes
-off (milestone 016; sleep, check_sleep). The press that wakes it does
+off (sleep, check_sleep). The press that wakes it does
 nothing else. B on the starting screen cancels a slow launch.
 
-Profiles (milestone 017): the supervisor keeps them and the active one, and
+Profiles: the supervisor keeps them and the active one, and
 saves, playtime and the library's recent order are the active profile's.
 The top bar's avatar is the active profile's; A on it opens the profile
 pane (pmenu) to edit the active player or change
@@ -62,14 +62,14 @@ asks to close it first. With two or more profiles, Who's playing (whos)
 comes up at boot and when the screen wakes from off. With one profile it
 never does, and nothing else asks anything.
 
-Wi-Fi and the first-time setup (milestone 018) are netsetup.py's, mixed in:
+Wi-Fi and the first-time setup are netsetup.py's, mixed in:
 Settings > Network, the password keyboard (wifipass), the join screen
 (wifijoin), and the setup's own steps (setupwifi, setuptv) around the
 pairing screen and the profile form.
 
-Developer mode (milestone 020) is devmode.py's, mixed in too: Settings >
+Developer mode is devmode.py's, mixed in too: Settings >
 About's Developer mode row opens its screen (devmode). And
-the time zone (decided 2026-10-08) is timezone.py's: Settings > Time zone,
+the time zone is timezone.py's: Settings > Time zone,
 its region and city pickers, and the zone on the setup's last step.
 """
 
@@ -94,7 +94,7 @@ GAME_FRONT = ("launching", "running")
 SCREENS = ("content",)  # the looks with something to choose on them
 STATE_WAIT_S = 1.5  # show the library without a supervisor after this
 # A launch shows the starting screen once it has taken LAUNCH_SHOW_S: most
-# carts are in front sooner (0.5-0.9 s on the Pi), a Godot one takes 9 s.
+# carts are in front sooner (0.5-0.9 s on the Pi), a slow one takes 9 s.
 # And from LAUNCH_SLOW_S, a line that some games take a while.
 LAUNCH_SHOW_S = 1.0
 LAUNCH_SLOW_S = 5.0
@@ -105,7 +105,7 @@ NO_PAD_GRACE_S = 3.0
 # Mid-game, a pad silent this long after couchmix-input says so (0.5 s into
 # the silence) counts as gone: the pairing screen comes about 5 s after the
 # pad went quiet, without waiting for the kernel to drop the link. The
-# 8BitDo's own stalls, up to 3.5 s, ride under it (milestone 015).
+# 8BitDo's own stalls, up to 3.5 s, ride under it.
 SILENT_GONE_S = 4.5
 PAIR_RSSI_MIN = -85  # the pairing screen's cutoff: a pad across the street, not across the room
 PAIR_RETRY_S = 5.0  # a session couchmix-bt refused or ended is asked for again this often
@@ -113,7 +113,7 @@ POWER_PAUSE_S = 3.0  # the power button over a game: the pause it asks for has t
 # The Pi's power button reaches the launcher twice: from its evdev node
 # (power.py) and, 4-7 ms later, from labwc as a key (libinput takes the
 # button for a keyboard). A press by the other way this soon after, with no
-# other press between, is the same press (milestone 013).
+# other press between, is the same press.
 POWER_ECHO_S = 0.5
 ADD_TIMEOUT_S = 10.0  # no reply to "add" by then: say so
 TOAST_QUEUE = 4  # toasts waiting beyond this drop the oldest
@@ -125,10 +125,10 @@ ADD_SOURCES = (
     ("link", "Enter a game link", "Download a .cmx game file."),
 )
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
-# The avatar the mockups draw, shown until the profiles arrive.
+# The top bar's monogram, shown until the profiles arrive.
 PROFILE_INITIAL = "C"
 WHOS_TITLE = "Who's playing?"
-# What the supervisor's refusals of a profile change mean (milestone 017).
+# What the supervisor's refusals of a profile change mean.
 PROFILE_ERRORS = {"bad_name": "That name can't be used. Try another.",
                   "name_taken": "Another profile has that name.",
                   "too_many": f"There can be {prof.MAX} profiles at most.",
@@ -181,7 +181,7 @@ ORDER_LINE = "Press A on each controller in the order you want them."
 ORDER_LATER = "The suspended game keeps its order until it's started again."
 MAX_PLAYERS = 4  # couchmix-input's slots
 
-# Milestone 006: Settings, the power menu and the library's place, with
+# Settings, the power menu and the library's place, with
 # couchmix-system (system/ at the repo root) behind the first two.
 LOW_STORAGE = 1 << 30  # under this free: a warning in Settings, and a toast once
 PLACE_SAVE_S = 0.3  # the library's place is written this long after it last moved
@@ -191,7 +191,7 @@ POWER_GIVE_UP_S = 60.0  # "Restarting..." and still here: it isn't happening
 # only from this long after the dialog came up (Go back always does).
 KEEP_AFTER_S = 2.0
 NO_SYSTEM = "The console's system service isn't running, so this isn't available right now."
-# Settings, as the milestone 014 mockup draws it: these sections at the
+# Settings: these sections at the
 # left, the focused one's settings at the right.
 SECTIONS = [("display", "Display"), ("sound", "Sound"), ("controllers", "Controllers"), ("network", "Network"),
             ("storage", "Storage"), ("timezone", "Time zone"), ("about", "About"),
@@ -202,14 +202,13 @@ PADS_SHOWN = 4  # the pads in Controllers, under Pair a controller and Change pl
 POWER_MENU = [("Restart", "reboot"), ("Shut down", "poweroff"), ("Cancel", "cancel")]
 POWER_CANCEL = 2  # the menu opens on Cancel
 # A dialog's focus starts on its action, except where the action can't be
-# taken back: then on Cancel, and A takes a move left first (milestone 015;
-# Restart and Shut down since milestone 012). Forget is one: the pad has to
-# be paired again.
+# taken back: then on Cancel, and A takes a move left first (Restart and
+# Shut down too). Forget is one: the pad has to be paired again.
 DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download", "devmode_off")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
-# Milestone 016: with nobody pressing anything, the screen dims, then goes
+# With nobody pressing anything, the screen dims, then goes
 # off (couchmix-system turns the output off, and the TV can sleep). Only
 # over the screens: never over a game that's playing; a suspended one
 # counts as idle. Settings > Display's "Screen off after", kept by
@@ -239,8 +238,8 @@ PAD_LABELS = {"nintendo": {"lb": "L", "rb": "R", "lt": "ZL", "rt": "ZR", "back":
               "generic": {"lb": "LB", "rb": "RB", "lt": "LT", "rt": "RT", "back": "Select", "start": "Start",
                           "guide": "Home", "ls": "LS", "rs": "RS"}}
 TEST_TITLE = "Test controller"
-# Holding B this long leaves the test screen; a tap only shows (milestone
-# 018). B by its label: a Nintendo pad's bottom button, else the right one
+# Holding B this long leaves the test screen; a tap only shows. B by its
+# label: a Nintendo pad's bottom button, else the right one
 # (SDL's positions, as pad_state names them).
 TEST_HOLD_S = 2.0
 BACK_POSITION = {"nintendo": "a"}
@@ -305,7 +304,7 @@ def clean_download(d, gid):
 
 def cover_view(key, rec=None):
     """Use installed cover art or a procedural cover."""
-    cfile = string((rec or {}).get("cover_file") or (rec or {}).get("cover_path"))
+    cfile = string((rec or {}).get("cover_file"))
     if cfile and (cfile.startswith("file://") or os.path.isfile(cfile)):
         uri = cfile if cfile.startswith("file://") else "file://" + os.path.abspath(cfile)
         return {"image": uri, "title": "#ffffff", "bg": "#161820"}
@@ -360,9 +359,7 @@ def read_place(path):
     """What launcher-state.json keeps: home's place and the room background,
     {"focus": (...) or None, "index": n, "background": a room choice,
     "profile": the profile that place is, "places": {profile: {"focus",
-    "index"}} for the others (milestone 017)}, or None. A place from before
-    milestone 014 (the library grid's) keeps its index; one from before
-    milestone 017 is no profile's in particular, so the active one's."""
+    "index"}} for the others}, or None."""
     try:
         with open(path) as f:
             p = json.load(f)
@@ -579,7 +576,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.toast_queue = []
         self.toasts_said = []  # the latest toasts (TOASTS_KEPT), for tests
         self.quiet = set()  # toasts drawn quietly: news, but nothing to act on
-        # couchmix-system: Settings, the power menu (milestone 006).
+        # couchmix-system: Settings, the power menu.
         self.system = system or NoSocket()
         self.sys = {}  # its latest state: display, sound, power
         self.seen_displays = None  # {(name, display)} from the last system event, to notice hotplugs
@@ -616,7 +613,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.place_saved = None
         self.place_due = False
         self.place_pending = None  # restored, until the library is in
-        # The screen dimming and going off (milestone 016): how far it is
+        # The screen dimming and going off: how far it is
         # ("awake", "dim", "off"), the last press, since when the screens
         # have been up (None while a game is in front: the clock starts
         # again when they come back), the timer pending, and whether a
@@ -633,7 +630,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # B on the starting screen: the quit is on its way, and the screens
         # are back (look), with nothing to press until the launch is gone.
         self.cancelling = False
-        # Profiles (milestone 017), as the supervisor says: [{id, name,
+        # Profiles, as the supervisor says: [{id, name,
         # avatar}], the active one's id, and whether it has said yet.
         self.profiles = []
         self.profile = None
@@ -687,7 +684,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if name != self.screen:
             if "wifipass" in (name, self.screen):
                 # The password keyboard: couchmix-input logs presses unnamed
-                # while it's up, as on_input does (milestone 018's review).
+                # while it's up, as on_input does.
                 self.inp.send(cmd="quiet", on=name == "wifipass")
             self.browsing_tabs = False
             self.screen = name
@@ -717,14 +714,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         until the game's first frame: the game's window maps below ours,
         and the supervisor raises it once we say the window is clear
         (hold_raise). The frame we draw last is what a later Home raises
-        for a frame or two, so it has to be clear (milestone 004), and
-        drawn while we're on top: a covered window's frames stall Qt for
-        100 ms each.
+        for a frame or two, so it has to be clear, and drawn while we're
+        on top: a covered window's frames stall Qt for 100 ms each.
 
-        A supervisor that won't hold the game raises it with its first
-        frame: then the screen goes at "loaded", the runner having loaded
-        the cart, for a head start on that frame. It's a race, and on the
-        Pi it was lost often (milestone 007)."""
+        Without the hold (not answered yet, or refused), the supervisor
+        raises the game with its first frame: then the screen goes at
+        "loaded", the runner having loaded the cart, for a head start on
+        that frame. It's a race, and on the Pi it was lost often."""
         s = self.starting
         return (s is not None and (self.raise_held or not s.get("loaded"))
                 and self.clock() - self.starting_since >= LAUNCH_SHOW_S)
@@ -843,7 +839,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                    "setuptv": self.press_setuptv, "devmode": self.press_devmode}.get(self.screen, self.press_home)
         handler(action)
 
-    # ── dialogs (milestone 015) ──
+    # ── dialogs ──
     def dialog_key(self):
         """What's asking, in the order dialog_view draws them: (kind, which),
         or None. A new question (a new dict, a new confirm, a new trial) is a
@@ -958,7 +954,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             action, slot = msg.get("action"), msg.get("slot")
             if self.screen == "wifipass" and self.wifi:
                 # Not logged: the presses in order spell the password. Only
-                # counted, for wifipass_close (milestone 018's review).
+                # counted, for wifipass_close.
                 self.wifi["presses"] = self.wifi.get("presses", 0) + 1
             else:
                 self.log("pad_button", action=action, slot=slot, repeat=msg.get("repeat"),
@@ -1017,10 +1013,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         has been silent about 5 s (SILENT_GONE_S after couchmix-input said
         so). In the library a silent pad counts: on the Pi the 8BitDo's
         reports stalled for up to 3.5 s at a time while it sat connected
-        with nothing scanning, and the screen came up over it (milestone
-        012's review); one that's really gone the kernel drops within its
-        link supervision timeout, which couchmix-bt sets to 5 s (milestone
-        015), and the screen follows. Mid-game the game is paused at once
+        with nothing scanning, and the screen came up over it; one that's
+        really gone the kernel drops within its link supervision timeout,
+        which couchmix-bt sets to 5 s, and the screen follows. Mid-game the game is paused at once
         (couchmix-input tells the supervisor), and the screen comes over it
         without waiting for the kernel. A silent pad shows as not
         responding."""
@@ -1046,7 +1041,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.timer(SILENT_GONE_S + 0.06, self.silence_due)
         if self.power_ask and self.power_ask_key and self.power_ask_key not in {p["key"] for p in self.pads}:
             # Its pad went: turning a pad off is holding Home, and the
-            # presses on the way could be what answered it (milestone 012).
+            # presses on the way could be what answered it.
             self.log("power_ask_dropped", action=self.power_ask, key=self.power_ask_key)
             self.power_ask = self.power_ask_key = None
         self.note_no_pad()
@@ -1327,8 +1322,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """[(label, command)] for a tile's Options menu: Close game on the
         suspended game; Game info; Download when it isn't installed
         (Pause download while it downloads); Delete, which takes the game
-        and its cart and keeps its save (milestone 015: one Delete for
-        Uninstall and Remove from library). A dev cart has only Close game,
+        and its cart and keeps its save. A dev cart has only Close game,
         when it's suspended. Which apply is library_ui.actions' say.
 
         The suspended game has only Close game and Game info: the
@@ -1531,9 +1525,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.set_screen(self.page_from)
 
     def page_actions(self):
-        """Game info's buttons, in the old game page's order
-        (library_ui.actions): first what A on its tile does, when there's
-        something to do (Resume on the suspended game, Play, or Play anyway
+        """Game info's buttons, in library_ui.actions' order: first what A
+        on its tile does, when there's something to do (Resume on the suspended game, Play, or Play anyway
         once the supervisor has blocked it for failing again and again;
         Download, Retry or Resume download; Pause download); then the
         Delete and Clear save data.
@@ -1546,7 +1539,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if self.quitting():
                 return []
             return [("Resume", "resume")]
-        acts = [a for a in lib.actions(rec, self.downloads.get(gid)) if a[1] != "back"]
+        acts = lib.actions(rec, self.downloads.get(gid))
         if gid in self.blocked:
             return [("Play anyway", "play") if a[1] == "play" else a for a in acts]
         return acts
@@ -1653,7 +1646,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say(NOT_ANSWERING)
 
     def cancel_launch(self, source):
-        """B on the starting screen (milestone 016): the supervisor stops the
+        """B on the starting screen: the supervisor stops the
         launch as Close game would (its quit: SIGTERM, then a kill), which
         doesn't count toward the failure block, and the screens are back
         where they were at once. Nothing on them takes a press until the
@@ -1836,7 +1829,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.add_pending = None
             self.add_error = "The console didn't answer. Try again."
 
-    # ── profiles (milestone 017) ──
+    # ── profiles ──
     def current(self):
         """The active profile, {id, name, avatar}, or None."""
         return next((p for p in self.profiles if p["id"] == self.profile), None)
@@ -2201,7 +2194,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return
         if f.setup and not f.pid:
             # The setup renames the first profile, which isn't in yet: an
-            # add_profile would make a second one (milestone 018's review).
+            # add_profile would make a second one.
             f.error = netsetup.WAITING
             return
         cmd = {"cmd": "edit_profile", "id": f.pid} if f.pid else {"cmd": "add_profile"}
@@ -2343,7 +2336,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def pair_wanted(self):
         """A session runs while the pairing screen is up, and only then:
-        scanning disturbs a connected pad (milestone 012, finding 5)."""
+        scanning disturbs a connected pad."""
         return (self.screen == "pairing" and self.at_screens() and bool(self.bt.up) and not self.powering)
 
     def sync_pairing(self):
@@ -2389,12 +2382,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         cancelled: closing the screen and opening it again at once, the old
         one's session_done comes before the new one's reply. Nor from
         whatever we cancelled before couchmix-bt restarted, which numbers
-        its sessions from 1 again, so no list of cancelled ids would do. An
-        event with no id (couchmix-bt from before ids) is taken as ours."""
-        s, sid = self.pair_session, msg.get("session")
-        if s is None:
-            return False
-        return sid is None or s["id"] == sid
+        its sessions from 1 again, so no list of cancelled ids would do."""
+        s = self.pair_session
+        return s is not None and s["id"] == msg.get("session")
 
     def on_pair_start(self, msg):
         n = self.pair_starts.pop(0) if self.pair_starts else None
@@ -2425,9 +2415,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("pair_done", result=result, session=msg.get("session"))
             if self.pair_wanted():
                 # It ended without our pair_cancel: start another. One that
-                # paired a pad and stopped (couchmix-bt before multi-pad
-                # sessions) or was cancelled from elsewhere goes again now;
-                # a failure, after a while.
+                # paired a pad and stopped, timed out or was cancelled from
+                # elsewhere goes again now; a failure, after a while.
                 if result in ("paired", "timeout", "canceled", None):
                     self.sync_pairing()
                 else:
@@ -2517,7 +2506,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if self.prompt and self.prompt.get("id") == msg.get("id"):
                 self.prompt = None
 
-    # ── Change player order (milestone 015) ──
+    # ── Change player order ──
     def open_order(self):
         """From Settings' Controllers: A on each pad in turn makes it the
         next player. The pads that haven't pressed keep their order after
@@ -2547,8 +2536,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.say("The controllers' service isn't running, so the order can't change right now.")
 
     def order_all_pressed(self):
-        """Every pad connected has pressed A (milestone 018): only then is
-        there a Done."""
+        """Every pad connected has pressed A: only then is there a Done."""
         here = {p["key"] for p in self.pads}
         return bool(here) and here <= set(self.order["pressed"])
 
@@ -2556,7 +2544,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """A on a pad that hasn't pressed yet: the next player. Once every
         pad has, Done comes, focused, and A (any pad's, or the keyboard's)
         presses it. Before that A on a pad that has pressed does nothing:
-        an early Done left the rest unordered (milestone 018). B leaves at
+        an early Done would leave the rest unordered. B leaves at
         any time, keeping what was pressed."""
         if action == "back":
             return self.close_order("back")
@@ -2604,7 +2592,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "note": ORDER_LATER if self.state == "paused" else "",
                 "pads": rows[:PAIR_ROWS], "done": "Done" if self.order_all_pressed() else ""}
 
-    # ── the test screen (milestone 016) ──
+    # ── the test screen ──
     def pad_by_key(self, key):
         """The pad couchmix-input lists under key (a Bluetooth pad's key is
         its address, in either case)."""
@@ -2714,7 +2702,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         labels = PAD_LABELS[layout]
         return {"title": TEST_TITLE, "name": name, "player": player,
                 "line": f"{name} · {player}" if player else name,
-                # The triggers drive the motors (milestone 018).
+                # The triggers drive the motors.
                 "motors": f"Pull {labels['lt']} and {labels['rt']} to feel each motor.",
                 "labels": {**{"a": "A", "b": "B", "x": "X", "y": "Y"}, **FACE_LABELS.get(layout, {}), **labels},
                 "held": sorted(set(st.get("buttons") or [])),
@@ -3191,7 +3179,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             st = lib.state_of(rec, dl)
             t.update(name=safe(lib.display_name(rec), 120), cover=cover_view(key[1], rec))
             if st == "downloading":
-                status, _ = lib.row_status(rec, dl)
+                status = lib.row_status(dl)
                 frac, _ = lib.progress(dl)
                 t.update(badge=status, tone="sky", icon="busy",
                          progress=-1.0 if frac is None else float(frac))
@@ -3329,10 +3317,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "avatarCursor": f.avatar_cursor, "avatarColumns": prof.AVATAR_COLUMNS,
                 "text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
                 "shift": kb.shift, "area": f.area,
-                "row": kb.row if k else -1, "col": k.col if k else 0, "span": k.span if k else osk.COLS,
+                "row": kb.row if k else -1, "col": k.col if k else 0,
                 "note": note, "tone": tone,
                 # The keyboard's Done key: the setup's
-                # step goes on, it isn't done (milestone 018's review).
+                # step goes on, it isn't done.
                 "done": "Next" if f.setup else "",
                 "avatar": {"art": prof.AVATARS[f.avatar]}}
 
@@ -3364,8 +3352,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         rec = self.page_rec or {"id": self.page}
         dl = self.downloads.get(self.page)
         missing = (lib.NOT_PROVIDED, lib.NOT_KNOWN, None, "")
-        # How long it's been played and when (milestone 016): nothing for a
-        # game never played.
+        # How long it's been played and when: nothing for a game never
+        # played.
         facts = [("Creator", rec.get("creator")),
                  ("Played", lib.playtime_text(rec)), ("Last played", lib.last_played_text(rec)),
                  ("Version", lib.version_text(rec)), ("Size", lib.size_text(rec, dl)),
@@ -3375,7 +3363,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         acts = self.page_actions()
         page_notes = [safe(n, 300) for n in lib.notes(rec)]
         return {
-            "id": self.page, "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
+            "name": safe(lib.display_name(rec), 200), "cover": cover_view(self.page, rec),
             "facts": [{"label": k, "value": safe(v, 300)} for k, v in facts if v not in missing],
             "notes": page_notes,
             "actions": [a[0] for a in acts], "focus": self.page_index(acts),
@@ -3402,7 +3390,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
                 "shift": kb.shift,
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
-                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone}
+                "note": note, "tone": tone}
 
     @staticmethod
     def player(slot):
@@ -3412,7 +3400,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return f"Player {slot + 1}" if slot is not None else ""
 
     def pairing_view(self):
-        """The pairing screen (milestone 014's G-Pairing): what to do, and
+        """The pairing screen: what to do, and
         every pad, by player number: those connected (ticked), then those
         couchmix-bt is pairing that couchmix-input hasn't listed yet. Under
         them, a last line that says it's looking, or what's wrong."""
@@ -3504,7 +3492,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def launch_view(self):
         """The starting screen, for a game that's slow to start: on the Pi
-        a Godot cart took 9 s to its first frame, which was a blank screen."""
+        one took 9 s to its first frame, which was a blank screen."""
         if self.look() != "launching":
             return {}
         if not self.starting:
@@ -3518,7 +3506,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "cover": cover_view(gid or cart, self.game_rec(gid) if gid else None) if name else {}, "name": safe(name or "", 120),
                 "note": "Some games take a while to start." if slow else ""}
 
-    # ── the screen dimming and going off (milestone 016) ──
+    # ── the screen dimming and going off ──
     def screen_setting(self):
         """(off_s, dim_s): Screen off after, as couchmix-system keeps it (0:
         Never; the default until it says), and when to dim if a tool or a
@@ -3590,7 +3578,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.inp.send(cmd="screen", asleep=True)  # Home mustn't resume a suspended game
         if level == "off" and self.screen == "padtest" and self.test:
             # couchmix-input silences the motors while it's dark; the test
-            # itself ends with the screen (milestone 018's review).
+            # itself ends with the screen.
             self.close_padtest("asleep")
 
     def dark_drawn(self):
@@ -3626,7 +3614,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.screen_on(None)
         self.dark_sent = False
         if old == "off" and self.at_screens() and self.look() in SCREENS and len(self.profiles) >= 2:
-            # Back from off, it may be someone else on the sofa (milestone 017).
+            # Back from off, it may be someone else on the sofa.
             self.open_whos("wake")
         self.join_screen_seen()
         if old != "awake":
@@ -3686,7 +3674,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def sleep_view(self):
         return self.sleep
 
-    # ── couchmix-system: Settings and the power menu (milestone 006) ──
+    # ── couchmix-system: Settings and the power menu ──
     def on_system_up(self):
         self.system.send(cmd="info")
 
@@ -3816,9 +3804,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         """The Pi's power button (power.py, via "button"), or a keyboard's
         power key (the compositor's key event, via "key"): the power menu.
         Over a game it pauses the game first, as Home does, and the menu
-        comes up over the Home menu once it has. It no longer opens pairing
-        (milestone 012): the pairing screen comes up by itself when no pad
-        is here. On the Pi one press of the button comes both ways; the
+        comes up over the Home menu once it has. It doesn't open pairing:
+        the pairing screen comes up by itself when no pad is here. On the Pi one press of the button comes both ways; the
         second is its echo, logged as power_button_echo and dropped."""
         now = self.clock()
         last, self.power_last = self.power_last, (now, via)
@@ -3952,7 +3939,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return {"menu": True, "title": "Power", "items": [m[0] for m in POWER_MENU], "focus": self.power_sel}
         return {}
 
-    # Settings (milestone 014's G-Settings), from the top bar's gear: the
+    # Settings, from the top bar's gear: the
     # sections at the left (Display, Sound, Controllers, Network, Storage,
     # Time zone, About, Power), the focused one's settings at the right. A
     # or right goes in among them, B or left comes back out, and B from
@@ -4074,9 +4061,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         return safe(pad.get("name") or address, 60)
 
     # Lists over Settings, chosen from as the power menu is: the TV's modes
-    # (milestone 015: a TV can offer 44, and listed in Display they pushed
-    # other settings off the screen), Screen off after, and a pad's Test and
-    # Forget (milestone 016).
+    # (a TV can offer 44, and listed in Display they would push other
+    # settings off the screen), Screen off after, and a pad's Test and
+    # Forget.
     def picker_items(self, kind=None):
         """[(id, name, detail)] for the picker's kind. The TV's: Automatic
         first, saying what it would pick (and that mode not listed again
@@ -4233,7 +4220,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         "pad" (with its player after its name), "volume" (a bar at level,
         0 to 1), "bar" (the same, under the words), "info" (a label and
         its value, detail) or "net" (a network: its signal, 0 to 4 bars,
-        and a lock when it's secured; milestone 018)."""
+        and a lock when it's secured)."""
         return {"kind": kind, "label": safe(label, 120), "player": player, "detail": safe(detail, 200), "act": act,
                 "check": check, "tone": tone, "icon": icon, "level": float(level), "signal": signal, "lock": lock}
 
@@ -4279,7 +4266,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             else:
                 row = R("picker", "Automatic", (auto or o["mode"] or {}).get("name") or "", ("modes",))
             modes = G("TV mode", [row])
-        # Screen off after (milestone 016): one row saying what's chosen; A
+        # Screen off after: one row saying what's chosen; A
         # opens the choices. It dims a third of the way in.
         off = self.screen_setting()[0]
         label = dict(SCREEN_OFF_CHOICES).get(off) or lib.plural(round(off / 60), "minute")
@@ -4306,7 +4293,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def controller_groups(self):
         """Pair a controller, then the pads: those playing by player
         number, then the rest paired over Bluetooth. A on a connected
-        paired one offers Test and Forget (milestone 016), on one that
+        paired one offers Test and Forget, on one that
         isn't connected asks to forget it, and on one by cable (nothing
         to forget) opens Test."""
         R, G = self.setting_row, self.setting_group
@@ -4365,7 +4352,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         parts = number(st.get("downloads_bytes"))
         if parts:
             rows.append(R("info", "Unfinished downloads", size(parts)))
-        # Each game's shader cache (milestone 021), kept between launches
+        # Each game's shader cache, kept between launches
         # so it starts faster: up to 128 MiB a game, gone with the game.
         caches = number(st.get("caches_bytes"))
         if caches:
@@ -4393,7 +4380,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                   ("Temperature", None if temp is None else f"{temp:.0f} °C")]
         if throttled is not None or not self.sys_info:
             facts.append(("Throttled", throttled))
-        # Developer mode (milestone 020): its screen, from the row above
+        # Developer mode: its screen, from the row above
         # the facts, which take no focus.
         dev = R("action", devmode.TITLE, "On" if self.dev.get("on") else "Off", act=("devmode",), icon="code")
         return [G(rows=[dev]),
@@ -4432,7 +4419,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 g["rows"] = g["rows"][first:first + w]
                 g["more"] = f"{first + 1}–{first + w} of {n}"
         free = lib.fmt_size((self.storage or {}).get("free"))
-        # Developer mode on says so beside About (milestone 020).
+        # Developer mode on says so beside About.
         detail = {"storage": f"{free} free" if free else "", "timezone": self.tz.get("city") or "",
                   "about": "Developer mode on" if self.dev.get("on") else ""}
         return {"title": "Settings", "focus": self.set_sel, "pane": pane, "groups": groups,

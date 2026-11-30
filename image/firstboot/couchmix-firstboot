@@ -11,11 +11,10 @@
 # GPT/MBR root partition across mmcblk1, mmcblk0 or nvme0n1.
 set -eu
 user=${1:?usage: couchmix-firstboot USER}
-log=${LOG:-/var/log/couchmix-firstboot.log}
-release_file=${CM_RELEASE:-/etc/couchmix-release}
+log=/var/log/couchmix-firstboot.log
 say() { echo "$(date -Is) $*" | tee -a "$log"; }
 
-say "first boot of $(cat "$release_file" 2> /dev/null | sed -n 's/^IMAGE=//p'), for $user"
+say "first boot of $(cat /etc/couchmix-release 2> /dev/null | sed -n 's/^IMAGE=//p'), for $user"
 if ! systemd-detect-virt --container --quiet 2> /dev/null \
     && ! [ -e /usr/lib/systemd/system/rpi-resize.service ] \
     && ! [ -e /lib/systemd/system/rpi-resize.service ]; then

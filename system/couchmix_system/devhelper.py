@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""couchmix-devmode: developer mode's root helper (milestone 020).
+"""couchmix-devmode: developer mode's root helper.
 
 Every console runs the same image: no SSH, and the console's user can't
 sudo. Developer mode turns one into a dev console and back. This is the
@@ -27,7 +27,7 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
   off     the user's authorized_keys (and authorized_keys2), the sudo
           rule, SSH (stopped, disabled, its sessions ended) and the extras,
           all gone; /dev/uhid root's alone again. (/dev/uinput is the
-          input group's on every console since milestone 021: couchmix-input
+          input group's on every console: couchmix-input
           clones a game's pads with it.)
   boot    at boot, from couchmix-devmode-boot.service, when the card's
           boot partition has couchmix-dev.pub: its first public key goes
@@ -87,7 +87,7 @@ RULES = {
 # keeps it in memory, one file for everyone, which root, adm and this group
 # may read; the image's user is in neither.
 EXTRA_GROUPS = ("systemd-journal",)
-MADE = "# Made by couchmix-devmode (developer mode, milestone 020)."
+MADE = "# Made by couchmix-devmode (developer mode)."
 
 SSH_UNIT = "ssh.service"
 EXTRAS_UNIT = "couchmix-devmode@extras.service"

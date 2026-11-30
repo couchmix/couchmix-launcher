@@ -1,4 +1,4 @@
-// A stroke icon, as the mockups draw theirs: a 24 by 24 SVG path, round
+// A stroke icon: a 24 by 24 SVG path, round
 // caps and joins, scaled to the item. Painted once into an image (and
 // again only when its path, colour or size changes), so drawing it costs
 // nothing per frame.

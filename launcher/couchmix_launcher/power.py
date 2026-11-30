@@ -1,5 +1,5 @@
 """The Pi's power button opens the power menu while the launcher runs
-(Restart, Shut down, Cancel; milestone 012: it opened pairing before).
+(Restart, Shut down, Cancel).
 
 logind powers off on a press unless someone holds a handle-power-key
 inhibitor. The launcher holds one through systemd-inhibit, whose child
@@ -30,7 +30,7 @@ except ImportError:  # the logic tests run without Qt
 
     QFileSystemWatcher = QSocketNotifier = QTimer = None
 
-POWER_BUTTONS = ("pwr_button", "rk805 pwrkey", "Couchmix Test Power Button")  # Pi 5, ROCK 5C, and the bench
+POWER_BUTTONS = ("pwr_button", "rk805 pwrkey")  # Pi 5, ROCK 5C
 INPUT_DIR = "/dev/input"
 SYS_INPUT = "/sys/class/input"
 # After /dev/input changes: a new node's permissions come a moment later

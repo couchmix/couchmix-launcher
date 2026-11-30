@@ -17,6 +17,3 @@ Restart=always
 RestartSec=1
 # wlr-randr and its mode change take a few seconds at worst.
 TimeoutStartSec=20
-
-[Install]
-WantedBy=couchmix.target

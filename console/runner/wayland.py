@@ -93,7 +93,7 @@ class SecurityContext:
         self._close_w = close_w
 
     @classmethod
-    def open(cls, display, path, app_id="couchmix-game", instance_id="", engine="couchmix"):
+    def open(cls, display, path, app_id="couchmix-game"):
         conn = _Conn(display)
         listen = None
         close_r = close_w = None
@@ -114,10 +114,8 @@ class SecurityContext:
             close_r, close_w = os.pipe()
             # create_listener(new_id 5, fd listen, fd close): fds go with the message
             conn.send(_message(4, 1, struct.pack("<I", 5)), fds=(listen.fileno(), close_r))
-            conn.send(_message(5, 1, _string(engine)))       # set_sandbox_engine
+            conn.send(_message(5, 1, _string("couchmix")))   # set_sandbox_engine
             conn.send(_message(5, 2, _string(app_id)))       # set_app_id
-            if instance_id:
-                conn.send(_message(5, 3, _string(instance_id)))  # set_instance_id
             conn.send(_message(5, 4))                        # commit
             conn.send(_message(5, 0))                        # destroy: the listener stays
             # A round trip, so a protocol error shows here.
@@ -155,19 +153,3 @@ class SecurityContext:
             os.unlink(self.path)
         except OSError:
             pass
-
-
-if __name__ == "__main__":  # python3 -m runner.wayland: the globals plain, and in a security context
-    import sys
-    display = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("WAYLAND_DISPLAY", "wayland-0"))
-    plain = globals_of(_Conn(display))
-    path = os.path.join(os.environ["XDG_RUNTIME_DIR"], f"couchmix-sc-test-{os.getpid()}")
-    ctx = SecurityContext.open(display, path)
-    try:
-        sandboxed = globals_of(_Conn(path))
-    finally:
-        ctx.close()
-    hidden = sorted(set(plain) - set(sandboxed))
-    print("hidden from a sandboxed client:", " ".join(hidden) or "nothing")
-    print("left:", " ".join(sorted(sandboxed)))
-    sys.exit(0)

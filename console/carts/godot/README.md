@@ -25,7 +25,6 @@ their digests, and runs Godot headlessly to export a PCK. The cart holds:
 manifest.json
 bin/probe             the official linux_release.arm64 export template
 bin/probe.pck         the exported project, which the template loads from beside itself
-gamebox-build.json    what it was built from
 ```
 
 and its manifest runs `bin/probe --display-driver wayland

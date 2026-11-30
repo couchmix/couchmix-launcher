@@ -17,9 +17,8 @@ NOW = 1_800_000_000.0
 
 
 class Names(unittest.TestCase):
-    def test_name_from_record_then_manifest_then_url(self):
+    def test_name_from_record_then_url(self):
         self.assertEqual(lib.display_name({"name": " Probe "}), "Probe")
-        self.assertEqual(lib.display_name({"name": "", "manifest": {"name": "Blocks"}}), "Blocks")
         self.assertEqual(lib.display_name({"url": "https://x.example/a/My%20Game.cmx?x=1"}), "My Game")
         self.assertEqual(lib.display_name({"url": "https://x.example/"}), "Untitled game")
         self.assertEqual(lib.display_name({"name": 7, "url": "https://x.example/g.CMX"}), "g")
@@ -33,37 +32,31 @@ class Sorting(unittest.TestCase):
             {"id": "c", "name": "Recent", "last_played": NOW - 10},
             {"id": "d", "name": "alpha", "added": NOW - 500},
             {"id": "e", "name": "Beta", "added": NOW - 500},
-            {"id": "f", "name": "Iso", "last_played": "2027-01-15T05:00:00+00:00"},  # NOW - 3 h
         ]
-        self.assertEqual([g["id"] for g in lib.sort_games(games)], ["c", "a", "f", "b", "d", "e"])
+        self.assertEqual([g["id"] for g in lib.sort_games(games)], ["c", "a", "b", "d", "e"])
 
 
 class States(unittest.TestCase):
     def test_row_labels(self):
         cases = [
-            ({"state": "installed"}, None, ("Installed", "ok")),
-            ({"state": "not_installed"}, None, ("Not installed", "dim")),
-            ({"state": "unplayable"}, None, ("Can't be played", "bad")),
-            ({"state": "failed", "error": {"kind": "not_found"}}, None, ("Download failed", "bad")),
-            ({"state": "failed", "error": {"kind": "interrupted"}}, None, ("Download interrupted", "bad")),
-            ({"state": "downloading"}, None, ("Downloading", "busy")),
-            ({"state": "downloading"}, {"state": "connecting"}, ("Connecting...", "busy")),
-            ({"state": "downloading"}, {"state": "downloading", "got": 42, "total": 100},
-             ("Downloading 42%", "busy")),
-            ({"state": "downloading"}, {"state": "downloading", "got": 5}, ("Downloading", "busy")),
-            ({"state": "downloading"}, {"state": "verifying"}, ("Checking...", "busy")),
-            ({"state": "downloading"}, {"state": "verifying", "checked": 3 << 30, "to_check": 8 << 30},
-             ("Checking 37%", "busy")),
-            ({"state": "downloading"}, {"state": "verifying", "checked": 5, "to_check": 0}, ("Checking...", "busy")),
-            # A newer event wins over the record until the record catches up.
-            ({"state": "failed"}, {"state": "connecting"}, ("Connecting...", "busy")),
-            ({"state": "downloading"}, {"state": "installed"}, ("Installed", "ok")),
-            ({"state": "downloading"}, {"state": "cancelled"}, ("Not installed", "dim")),
-            ({"state": "downloading"}, {"state": "interrupted"}, ("Download interrupted", "bad")),
-            ({}, None, ("Not installed", "dim")),
+            (None, "Downloading"),
+            ({"state": "connecting"}, "Connecting..."),
+            ({"state": "downloading", "got": 42, "total": 100}, "Downloading 42%"),
+            ({"state": "downloading", "got": 5}, "Downloading"),
+            ({"state": "verifying"}, "Checking..."),
+            ({"state": "verifying", "checked": 3 << 30, "to_check": 8 << 30}, "Checking 37%"),
+            ({"state": "verifying", "checked": 5, "to_check": 0}, "Checking..."),
         ]
-        for rec, dl, want in cases:
-            self.assertEqual(lib.row_status(rec, dl), want, (rec, dl))
+        for dl, want in cases:
+            self.assertEqual(lib.row_status(dl), want, dl)
+
+    def test_a_newer_event_wins_until_the_record_catches_up(self):
+        for rec, dl, want in [({"state": "failed"}, {"state": "connecting"}, "downloading"),
+                              ({"state": "downloading"}, {"state": "installed"}, "installed"),
+                              ({"state": "downloading"}, {"state": "cancelled"}, "not_installed"),
+                              ({"state": "downloading"}, {"state": "interrupted"}, "failed"),
+                              ({}, None, "not_installed")]:
+            self.assertEqual(lib.state_of(rec, dl), want, (rec, dl))
 
     def test_old_event_doesnt_override_a_settled_record(self):
         self.assertEqual(lib.state_of({"state": "installed"}, {"state": "failed"}), "installed")
@@ -72,8 +65,6 @@ class States(unittest.TestCase):
         dl = {"state": "failed", "error": {"kind": "offline", "retryable": True}}
         self.assertEqual(lib.error_of({"state": "downloading"}, dl)["kind"], "offline")
         self.assertEqual(lib.error_of({"state": "failed", "error": {"kind": "no_space"}})["kind"], "no_space")
-        self.assertEqual(lib.error_of({"state": "unplayable", "reason": "bad_elf", "detail": "x86-64"}),
-                         {"kind": "bad_elf", "detail": "x86-64"})
         self.assertEqual(lib.error_of({"state": "downloading"}, {"state": "interrupted"})["kind"], "interrupted")
         self.assertIsNone(lib.error_of({"state": "installed"}))
 
@@ -88,23 +79,18 @@ class States(unittest.TestCase):
             self.assertTrue(s.endswith("."), s)
 
     def test_a_sentence_for_every_refusal(self):
-        # The library's and the supervisor's reasons (MILESTONE_021, "The
-        # runner contract"), each its own plain sentence but the zip's.
-        new = ["format_unsupported", "runtime_unsupported", "bad_exec", "bad_env", "bad_elf", "static_binary",
+        # The library's and the supervisor's reasons, each its own plain
+        # sentence but the zip's.
+        own = ["format_unsupported", "runtime_unsupported", "bad_exec", "bad_env", "bad_elf", "static_binary",
                "bad_tree", "save_too_large", "missing_library", "jail_failed"]
-        kept = ["not_a_zip", "zip_damaged", "zip_ambiguous", "zip_unsupported", "too_large", "file_too_large",
+        zips = ["not_a_zip", "zip_damaged", "zip_ambiguous", "zip_unsupported", "too_large", "file_too_large",
                 "manifest_damaged"]
-        for kind in new + kept:
+        for kind in own + zips:
             text = lib.unplayable_sentence(kind)
             self.assertNotEqual(text, lib.UNPLAYABLE_DEFAULT, kind)
             self.assertTrue(text.endswith(".") and len(text) < 80, text)
-        self.assertEqual(len({lib.UNPLAYABLE[k] for k in new}), len(new), "each new reason says its own thing")
-        for gone in ("abi_unsupported", "abi_too_new", "wasm_frame_yield", "wasm_bad_import", "wasm_memory",
-                     "wasm_missing_export", "wasm_damaged", "no_wasm", "save_invalid", "bad_net_domains"):
-            self.assertNotIn(gone, lib.UNPLAYABLE)
-            self.assertEqual(lib.unplayable_sentence(gone), lib.UNPLAYABLE_DEFAULT)
-        for text in lib.UNPLAYABLE.values():
-            self.assertNotIn("wasm", text.lower())
+        self.assertEqual(len({lib.UNPLAYABLE[k] for k in own}), len(own), "each reason says its own thing")
+        self.assertEqual(lib.unplayable_sentence("something_new"), lib.UNPLAYABLE_DEFAULT)
 
     def test_status_lines(self):
         self.assertEqual(lib.status({"state": "installed"})[:2], ("ok", "Ready to play."))
@@ -155,27 +141,26 @@ class Actions(unittest.TestCase):
         return [a[0] for a in lib.actions(rec, dl)]
 
     def test_by_state(self):
-        """One Delete in every state (milestone 015), where Uninstall and
-        Remove from library were; Download stays for a game that isn't
+        """One Delete in every state; Download stays for a game that isn't
         installed."""
-        self.assertEqual(self.labels({"state": "installed"}), ["Play", "Delete", "Back"])
+        self.assertEqual(self.labels({"state": "installed"}), ["Play", "Delete"])
         self.assertEqual(self.labels({"state": "installed", "has_save": True}),
-                         ["Play", "Delete", "Clear save data", "Back"])
-        self.assertEqual(self.labels({"state": "downloading"}), ["Pause download", "Delete", "Back"])
-        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "offline"}}), ["Retry", "Delete", "Back"])
+                         ["Play", "Delete", "Clear save data"])
+        self.assertEqual(self.labels({"state": "downloading"}), ["Pause download", "Delete"])
+        self.assertEqual(self.labels({"state": "failed", "error": {"kind": "offline"}}), ["Retry", "Delete"])
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "interrupted"}}),
-                         ["Resume download", "Delete", "Back"])
+                         ["Resume download", "Delete"])
         self.assertEqual(self.labels({"state": "not_installed", "save": {"state": "saved"}}),
-                         ["Download", "Delete", "Clear save data", "Back"])
-        self.assertEqual(self.labels({"state": "unplayable"}), ["Delete", "Back"])
-        self.assertEqual(self.labels({"state": "unplayable", "has_cart": True}), ["Delete", "Back"])
+                         ["Download", "Delete", "Clear save data"])
+        self.assertEqual(self.labels({"state": "unplayable"}), ["Delete"])
+        self.assertEqual(self.labels({"state": "unplayable", "has_cart": True}), ["Delete"])
 
     def test_commands(self):
         """Delete is the supervisor's remove: the record and the cart go,
         the save stays (store.py), so adding the game again brings it
         back. It asks first."""
         cmds = dict(lib.actions({"state": "installed", "has_save": True}))
-        self.assertEqual(cmds, {"Play": "play", "Delete": "remove", "Clear save data": "clear_save", "Back": "back"})
+        self.assertEqual(cmds, {"Play": "play", "Delete": "remove", "Clear save data": "clear_save"})
         self.assertEqual(dict(lib.actions({"state": "failed"}))["Retry"], "download")
         self.assertEqual(sorted(lib.CONFIRM), ["clear_save", "discard_download", "remove"])
         title, body, yes = lib.CONFIRM["remove"]
@@ -188,15 +173,15 @@ class Actions(unittest.TestCase):
         it, after a question that says how much."""
         part = {"got": 9_800_000_000, "total": 16_000_000_000}
         self.assertEqual(self.labels({"state": "not_installed", "partial": part}),
-                         ["Resume download", "Discard download", "Delete", "Back"])
+                         ["Resume download", "Discard download", "Delete"])
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "interrupted"}, "partial": part}),
-                         ["Resume download", "Discard download", "Delete", "Back"])
+                         ["Resume download", "Discard download", "Delete"])
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "no_space"}, "partial": part}),
-                         ["Retry", "Discard download", "Delete", "Back"])
+                         ["Retry", "Discard download", "Delete"])
         self.assertEqual(self.labels({"state": "downloading", "partial": part}),
-                         ["Pause download", "Delete", "Back"], "not while it downloads")
+                         ["Pause download", "Delete"], "not while it downloads")
         self.assertEqual(self.labels({"state": "not_installed", "partial": {"got": 0, "total": 9}}),
-                         ["Download", "Delete", "Back"])
+                         ["Download", "Delete"])
         self.assertEqual(dict(lib.actions({"state": "not_installed", "partial": part}))["Discard download"],
                          "discard_download")
         self.assertEqual(lib.kept_size({"partial": part}), "9.8 GB")
@@ -214,17 +199,11 @@ class Facts(unittest.TestCase):
             self.assertEqual(f(rec), lib.NOT_KNOWN, f.__name__)
         self.assertEqual(lib.size_text(rec, {"total": 2_500_000}), "2.5 MB")
 
-    def test_manifest_defaults(self):
-        rec = {"manifest": {}}
-        self.assertEqual(lib.version_text(rec), lib.NOT_PROVIDED)
-        self.assertEqual(lib.players_text(rec), "1 player")
-
     def test_players(self):
         for p, want in [(1, "1 player"), (2, "Up to 2 players"), (4, "Up to 4 players"),
                         (0, lib.NOT_PROVIDED), (5, lib.NOT_PROVIDED), (1.5, lib.NOT_PROVIDED),
-                        (True, lib.NOT_PROVIDED), ("2", lib.NOT_PROVIDED), (None, "1 player")]:
-            self.assertEqual(lib.players_text({"manifest": {"players": p}}), want, p)
-        self.assertEqual(lib.players_text({"players": 3, "manifest": {"players": 1}}), "Up to 3 players")
+                        (True, lib.NOT_PROVIDED), ("2", lib.NOT_PROVIDED), (None, lib.NOT_PROVIDED)]:
+            self.assertEqual(lib.players_text({"validation": {}, "players": p}), want, p)
 
     def test_save_fact(self):
         """Game info's: left out when there's no save."""
@@ -246,7 +225,7 @@ class Facts(unittest.TestCase):
         self.assertIn("isn't secure", n[1])
         self.assertEqual(len(n), 2)
         self.assertEqual(lib.notes({"url": "https://x.example/g.cmx"}), [])
-        self.assertEqual(len(lib.notes({"url": "https://x.example/g.cmx", "not_secure": True})), 1)
+        self.assertEqual(len(lib.notes({"url": "https://x.example/g.cmx", "insecure": True})), 1)
 
     def test_formatting(self):
         self.assertEqual([lib.fmt_size(n) for n in (0, 999, 37_412, 1_500_000, 2_500_000_000)],
@@ -258,7 +237,7 @@ class Facts(unittest.TestCase):
         self.assertEqual(lib.fmt_ago(NOW - 100_000, NOW), "yesterday")
         self.assertEqual(lib.fmt_ago(NOW - 3 * 86400, NOW), "3 days ago")
         self.assertTrue(lib.fmt_ago(NOW - 30 * 86400, NOW).startswith("on "))
-        self.assertEqual(lib.to_epoch("1970-01-01T00:01:00Z"), 60.0)
+        self.assertEqual(lib.to_epoch(60), 60.0)
         self.assertIsNone(lib.to_epoch("yesterday"))
 
 
@@ -268,7 +247,7 @@ def store_record(**kw):
     rec = {"id": "0123456789abcdef", "url": "https://x.example/blocks.cmx",
            "normalized_url": "https://x.example/blocks.cmx", "state": "not_installed",
            "added": NOW - 60, "name": "blocks", "name_source": "url", "version": None, "players": None,
-           "notes": [], "runtime": None, "creator": None,
+           "notes": [], "creator": None,
            "description": None, "cover": None, "size": None, "sha256": None, "final_url": None,
            "installed_at": None, "validation": None, "error": None, "unplayable": None,
            "partial": None, "last_played": None, "save": {"state": "none", "last_saved": None},
@@ -286,9 +265,9 @@ def installed(**kw):
 
 
 class StoreRecords(unittest.TestCase):
-    """The supervisor's library writes its records differently from the
-    fake: flattened manifest fields that are None until a download, the
-    validator's reasons, unplayable kept apart from error."""
+    """The supervisor's library records: flattened manifest fields that are
+    None until a download, the validator's reasons, unplayable kept apart
+    from error."""
 
     def test_nothing_is_known_before_the_first_download(self):
         rec = store_record(state="failed", error={"kind": "not_found", "retryable": False,
@@ -323,7 +302,7 @@ class StoreRecords(unittest.TestCase):
                            error={"kind": "invalid_cart", "reason": "static_binary", "detail": why})
         tone, text, detail, _ = lib.status(rec)
         self.assertEqual((tone, text, detail), ("bad", lib.UNPLAYABLE["static_binary"], why))
-        self.assertEqual([a[0] for a in lib.actions(rec)], ["Delete", "Back"])
+        self.assertEqual([a[0] for a in lib.actions(rec)], ["Delete"])
         # Refused as it ran: the cart is still there, and Delete takes it.
         rec = installed(state="unplayable", unplayable={"reason": "missing_library", "detail": "libfoo.so.1",
                                                         "source": "runner"})
@@ -334,10 +313,9 @@ class StoreRecords(unittest.TestCase):
             self.assertNotEqual(lib.status(rec)[1], lib.UNPLAYABLE_DEFAULT, reason)
 
     def test_one_file_too_big_isnt_a_game_too_big(self):
-        # With the caps raised (2026-10-07), a 16 GB game installs; what's
-        # usually refused is one asset over 512 MiB, which a 0.6 MB cart of
-        # deflated zeros can have. "Bigger than this console allows" was
-        # wrong for that.
+        # A 16 GB game installs; what's usually refused is one asset over
+        # 512 MiB, which a 0.6 MB cart of deflated zeros can have. "Bigger
+        # than this console allows" would be wrong for that.
         detail = "'video.bin' unpacks to 600 MiB; the limit is 512 MiB"
         rec = store_record(state="unplayable", unplayable={"reason": "file_too_large", "detail": detail,
                                                            "source": "validation"},
@@ -359,7 +337,6 @@ class StoreRecords(unittest.TestCase):
         tone, text, detail, _ = lib.status(rec)
         self.assertEqual((tone, text, detail), ("bad", lib.ERRORS["offline"], "no route"))
         self.assertEqual(lib.actions(rec)[0], ("Retry", "download"))
-        self.assertEqual(lib.row_status(rec), ("Not installed", "dim"))
 
     def test_a_cancelled_download_resumes(self):
         rec = store_record(partial={"got": 1_000_000, "total": 5_000_000})
@@ -395,7 +372,7 @@ class StoreRecords(unittest.TestCase):
         self.assertEqual(lib.display_name(rec), "Untitled game")
         self.assertEqual(lib.notes(rec), [])
         dl = {"state": "downloading", "got": 7_000, "total": 5_000}
-        self.assertEqual(lib.row_status({"state": "downloading"}, dl), ("Downloading 100%", "busy"))
+        self.assertEqual(lib.row_status(dl), "Downloading 100%")
         self.assertEqual(lib.fmt_ago(-1e300, NOW), "a long time ago")
 
 

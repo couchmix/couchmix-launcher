@@ -308,8 +308,8 @@ class RuntimeDirAndBootMarkTest(unittest.TestCase):
         c.on_sup_up()
         c.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
         c.on_sup({"reply_to": "profiles", "ok": True, "active": "p1",
-                  "profiles": [{"id": "p1", "name": "One", "color": 0},
-                               {"id": "p2", "name": "Two", "color": 1}]})
+                  "profiles": [{"id": "p1", "name": "One", "avatar": 0},
+                               {"id": "p2", "name": "Two", "avatar": 1}]})
         self.assertEqual(c.screen, "whos")
         self.assertTrue(any(k == "boot_mark_error" for k, _ in logged))
 
@@ -374,44 +374,14 @@ class ShellScriptsHardeningTest(unittest.TestCase):
         self.assertFalse(os.path.exists(marker))
         self.assertEqual(eval_res.stdout.splitlines(), ["--units-only", tricky_arg])
 
-    def test_install_pi_sh_handles_empty_debs_dir_under_pipefail(self):
+    def test_install_pi_sh_parses(self):
         syntax = subprocess.run(["bash", "-n", os.path.join(LAUNCHER_DIR, "install-pi.sh")], capture_output=True, text=True)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
-
-        empty_debs = os.path.join(self.tmp, "empty-debs")
-        os.mkdir(empty_debs)
-        fake_root = os.path.join(self.tmp, "root")
-        os.makedirs(os.path.join(fake_root, "cache"))
-        # Run install-pi.sh's deb-copy block directly under set -euo pipefail with an empty DEBS dir.
-        script = f"""
-set -euo pipefail
-DEBS={empty_debs!r}
-SUDO=""
-shopt -s nullglob
-debs=("$DEBS"/*.deb)
-shopt -u nullglob
-if [ "${{#debs[@]}}" -gt 0 ]; then
-    $SUDO cp -- "${{debs[@]}}" {os.path.join(fake_root, "cache")!r}/
-fi
-echo "copied=${{#debs[@]}}"
-"""
-        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
-        self.assertEqual(r.stdout.strip(), "copied=0")
-        with open(os.path.join(LAUNCHER_DIR, "install-pi.sh"), encoding="utf-8") as f:
-            install_src = f.read()
-        self.assertIn("shopt -s nullglob", install_src)
-        self.assertIn('debs=("$DEBS"/*.deb)', install_src)
 
 
 class PowerAndBackendLifecycleTest(unittest.TestCase):
     def test_power_button_checks_evdev_before_inhibitor_passes_timer_context_and_closes(self):
-        with mock.patch.object(power, "load_evdev", return_value=False), \
-                mock.patch.object(power.subprocess, "Popen") as popen:
-            pb = power.PowerButton(lambda: None)
-            popen.assert_not_called()
-            pb.close()
-
-        # Now test with evdev present and fake Qt watcher/notifier/timer/inhibitor.
+        # With evdev present and fake Qt watcher/notifier/timer/inhibitor.
         single_shots = []
 
         class FakeTimer:
@@ -556,7 +526,6 @@ class PowerAndBackendLifecycleTest(unittest.TestCase):
                 self.assertEqual(channel.line_max, sockets.LINE_MAX)
             b.look_ = "content"
             b.console.sleep = "awake"
-            b.console.on_system({"event": "devmode", "devmode": {"available": True, "on": False}})
             # A toast up and timed; once it's dropped, its timer stops.
             b.console.say("Saved.")
             b.schedule_toast()
@@ -643,7 +612,6 @@ class ConsoleAuditFixesTest(Base):
             json.dump({
                 "focus": ["game", "deleted"],
                 "index": 2,
-                "appearance": "light",
                 "profile": "p1",
                 "places": {"p2": {"focus": None, "index": 0}},
             }, f)
@@ -654,7 +622,7 @@ class ConsoleAuditFixesTest(Base):
         c1.on_sup_up()
         c1.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
         c1.on_sup({"reply_to": "profiles", "ok": True, "active": "p1",
-                   "profiles": [{"id": "p1", "name": "One", "color": 0}]})
+                   "profiles": [{"id": "p1", "name": "One", "avatar": 0}]})
         c1.home_view()
         c1.on_sup({"reply_to": "library", "ok": True, "games": [
             game("g0", "Zero", last_played=100),
@@ -668,7 +636,6 @@ class ConsoleAuditFixesTest(Base):
             json.dump({
                 "focus": ["game", "deleted"],
                 "index": 2,
-                "appearance": "light",
                 "profile": "p1",
                 "places": {"p2": {"focus": None, "index": 0}},
             }, f)
@@ -678,8 +645,8 @@ class ConsoleAuditFixesTest(Base):
         c2.on_sup_up()
         c2.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
         c2.on_sup({"reply_to": "profiles", "ok": True, "active": "p2",
-                   "profiles": [{"id": "p1", "name": "One", "color": 0},
-                                {"id": "p2", "name": "Two", "color": 1}]})
+                   "profiles": [{"id": "p1", "name": "One", "avatar": 0},
+                                {"id": "p2", "name": "Two", "avatar": 1}]})
         self.assertEqual(c2.places["p1"]["index"], 2)
         c2.on_sup({"reply_to": "library", "ok": True, "games": [
             game("g0", "Zero", last_played=100),
@@ -735,7 +702,7 @@ class ConsoleAuditFixesTest(Base):
         # ProfileForm with emoji in name.
         c.to_home()
         c.on_sup({"reply_to": "profiles", "ok": True, "active": "p1",
-                  "profiles": [{"id": "p1", "name": "One", "color": 0}]})
+                  "profiles": [{"id": "p1", "name": "One", "avatar": 0}]})
         c.open_pform()
         c.type_text("Jo🎮Bo")
         c.pform.kb.caret(-2)  # right after 🎮

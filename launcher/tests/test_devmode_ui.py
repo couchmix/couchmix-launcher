@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Developer mode's screens in the launcher, headless (milestone 020; as
+"""Developer mode's screens in the launcher, headless (as
 test_network_ui): About's Developer mode row from the pad, the Developer
 mode screen off, turning on, showing a code, a key sent with it over TCP
 on the TV with its fingerprint for Add key, then added, on, Turn off's question, a code run out, a console set up by

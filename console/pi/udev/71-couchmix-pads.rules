@@ -1,5 +1,5 @@
-# couchmix-input's clones of the pads (milestone 021): their nodes, made
-# again in /dev/couchmix-pads as event<slot> (the slot is the clone's phys,
+# couchmix-input's clones of the pads: their nodes, made again in
+# /dev/couchmix-pads as event<slot> (the slot is the clone's phys,
 # couchmix/pad<slot>), are a game's /dev/input. labwc leaves them alone.
 # Removed by device number too (udev keeps a device's properties for its
 # remove event).

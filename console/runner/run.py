@@ -1,4 +1,4 @@
-"""couchmix-run: a cart in the jail, from a shell (docs/DEVELOPING.md).
+"""couchmix-run: a cart in the jail, from a shell.
 
   python3 -m runner.run CART [--save-dir DIR] [--cache-dir DIR] [--fullscreen] [--print]
                                                                      (from console/)

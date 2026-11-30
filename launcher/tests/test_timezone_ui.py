@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The time zone in the launcher, headless (decided 2026-10-08), as
+"""The time zone in the launcher, headless, as
 test_network_ui draws Wi-Fi: the first-time setup on a console from the
 image, Wi-Fi joined at step 2, the zone looked up then (one GET of a
 stand-in for the look-up service, on localhost) and set through a pretend

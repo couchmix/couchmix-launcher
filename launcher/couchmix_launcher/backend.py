@@ -171,7 +171,7 @@ FREEZE_FALLBACK_MS = 450
 # it raises the game anyway.
 FREEZE_HELD_FALLBACK_MS = 1000
 # The veil over the screen as it dims (to 30%) and goes black before the
-# output goes off (milestone 016), and as it lifts (Main.qml's).
+# output goes off, and as it lifts (Main.qml's).
 SLEEP_FADE_MS = {"dim": 800, "off": 400, "awake": 150}
 TOAST_MS = 4500
 TOAST_GAP_MS = 350  # between one toast leaving and the next arriving
@@ -273,12 +273,12 @@ class Backend(QObject):
     pairingChanged, pairing = view_property("pairing", "QVariantMap")
     orderChanged, order = view_property("order", "QVariantMap")
     padtestChanged, padtest = view_property("padtest", "QVariantMap")
-    # Milestone 018: the password keyboard, the join screen, the setup's own.
+    # The password keyboard, the join screen, the setup's own.
     wifipassChanged, wifipass = view_property("wifipass", "QVariantMap")
     wifijoinChanged, wifijoin = view_property("wifijoin", "QVariantMap")
     setupwifiChanged, setupwifi = view_property("setupwifi", "QVariantMap")
     setuptvChanged, setuptv = view_property("setuptv", "QVariantMap")
-    # Milestone 020: developer mode's screen.
+    # Developer mode's screen.
     devmodeChanged, devmode = view_property("devmode", "QVariantMap")
     landropChanged, landrop = view_property("landrop", "QVariantMap")
     sleepChanged, sleep = view_property("sleep", str)
@@ -388,7 +388,7 @@ class Backend(QObject):
         self.bt = LineSocket(args.bt_socket, self.wrap(lambda m: self.console.on_bt(m)),
                              self.wrap(lambda: self.console.on_bt_up()),
                              self.wrap(lambda: self.console.on_bt_down()), parent=self)
-        # couchmix-system: Settings and the power menu (milestone 006).
+        # couchmix-system: Settings and the power menu.
         self.system = LineSocket(getattr(args, "system_socket", None) or default_socket("couchmix-system.sock"),
                                  self.wrap(lambda m: self.console.on_system(m)),
                                  self.wrap(lambda: self.console.on_system_up()),
@@ -440,12 +440,12 @@ class Backend(QObject):
             self.clear_drawn = self.clear_fallback = False
         # Frozen while a game is in front, but only once a frame with
         # nothing on it is out: that's the frame a later Home raises over
-        # the game (milestone 004), so it mustn't be a screen from before.
+        # the game, so it mustn't be a screen from before.
         # The first frame is also what maps the window.
         front = self.first_done and c.state in GAME_FRONT
         hidden = front and look == "clear"
         game_frozen = hidden and self.clear_drawn
-        # Dim or off (milestone 016): frozen too, once the veil's last frame
+        # Dim or off: frozen too, once the veil's last frame
         # is out, so the dark screen costs nothing.
         asleep = self.sleep_changed(c.sleep)
         frozen = game_frozen or asleep
@@ -471,7 +471,7 @@ class Backend(QObject):
             self.lookChanged.emit()
         if not frozen and self.frozen_:
             if self.slept:
-                # What the dark screen cost (milestone 016): frames swapped
+                # What the dark screen cost: frames swapped
                 # since the freeze (the veil's last one can still be in
                 # flight as it freezes), and drawn from anything after it
                 # (none).
@@ -771,7 +771,7 @@ class Backend(QObject):
                 self.wrap(c.power_pressed)("key")
             return True
         # Any key wakes a dim or dark screen, and does nothing else; held,
-        # its repeats don't either (milestone 016).
+        # its repeats don't either.
         try:
             woke = c.woken_by("keyboard", self.KEYS.get(k) or "key", ev.isAutoRepeat())
         except Exception as e:  # noqa: BLE001

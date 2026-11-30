@@ -16,7 +16,7 @@ record: version and players are None until a download
 has been validated, and players is None when the manifest's value isn't 1
 to 4 (absent already became 1). A game refused at validation or by the
 supervisor carries unplayable: {reason, detail, source}; the save is
-{state, last_saved}. The older manifest spelling is read too.
+{state, last_saved}.
 """
 
 import datetime
@@ -28,7 +28,7 @@ ACTIVE = ("connecting", "downloading", "verifying")
 NOT_PROVIDED = "Not provided"
 NOT_KNOWN = "Not known until it's downloaded"
 
-# One sentence per download error kind (MILESTONE_003's list).
+# One sentence per download error kind.
 ERRORS = {
     "offline": "This console isn't connected to the internet.",
     "host_not_found": "Couldn't find that website. Check the address.",
@@ -61,9 +61,8 @@ UNPLAYABLE = {
     "jail_failed": "This console couldn't set up the sandbox games run in.",
     "invalid_cart": ERRORS["invalid_cart"],
     "too_large": ERRORS["too_large"],
-    # One file over its cap: with the caps raised (2026-10-07), the usual
-    # one, and not the same as a game that's too big, which a small cart
-    # can't be.
+    # One file over its cap: the usual refusal, and not the same as a game
+    # that's too big, which a small cart can't be.
     "file_too_large": "A file in this game is too big for this console to load.",
     "manifest_damaged": _DAMAGED,
     "zip_damaged": _DAMAGED,
@@ -102,7 +101,7 @@ COMMAND_ERRORS = {
 COMMAND_DEFAULT = "That didn't work. Try again."
 
 # Delete is the supervisor's "remove": the game and its cart go, its save
-# stays (milestone 015: one Delete for Uninstall and Remove from library).
+# stays.
 # Discard download deletes what a stopped download kept to resume from;
 # {size} is how much (the console's words, DISCARD_SIZE).
 CONFIRM = {
@@ -119,14 +118,9 @@ DISCARD_SIZE = "It's {size} so far. "
 # ── small formatters ──
 
 def to_epoch(v):
-    """Seconds since the epoch, from a number or an ISO 8601 string."""
+    """Seconds since the epoch as a float, or None if v isn't a number."""
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return float(v)
-    if isinstance(v, str):
-        try:
-            return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            return None
     return None
 
 
@@ -169,7 +163,7 @@ def plural(n, word):
 
 
 def playtime_text(rec):
-    """Game info's Played (milestone 016): the supervisor's playtime_s, the
+    """Game info's Played: the supervisor's playtime_s, the
     time the game has been in front, in hours and minutes ("3 h 20 min");
     None for a game never played, and the fact is left out."""
     s = rec.get("playtime_s")
@@ -204,18 +198,13 @@ def last_played_text(rec, now=None):
 
 # ── a game's facts ──
 
-def manifest(rec):
-    m = rec.get("manifest")
-    return m if isinstance(m, dict) else {}
-
-
 def known(rec):
     """Has the cart been read? Before its first download nothing from the
     manifest is known, which isn't the same as the manifest leaving it out.
     The store's records carry version and players as None from the moment
     a game is added, so it's a value, or a validation result, that counts,
     not the key."""
-    if isinstance(rec.get("manifest"), dict) or isinstance(rec.get("validation"), dict):
+    if isinstance(rec.get("validation"), dict):
         return True
     return any(rec.get(k) is not None for k in ("version", "players"))
 
@@ -236,16 +225,14 @@ def url_stem(url):
 
 
 def display_name(rec):
-    for name in (rec.get("name"), manifest(rec).get("name")):
-        if isinstance(name, str) and name.strip():
-            return name.strip()
+    name = rec.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
     return url_stem(rec.get("url") or rec.get("normalized_url")) or "Untitled game"
 
 
 def version_text(rec):
     v = rec.get("version")
-    if v is None:
-        v = manifest(rec).get("version")
     if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip():
         return str(v).strip()
     return NOT_PROVIDED if known(rec) else NOT_KNOWN
@@ -254,14 +241,9 @@ def version_text(rec):
 def players_text(rec):
     if not known(rec):
         return NOT_KNOWN
-    if "players" in rec:
-        # The supervisor's reading: absent already became 1, and None means
-        # the manifest says something other than 1 to 4.
-        p = rec["players"]
-    else:
-        p = manifest(rec).get("players", 1)
-        if p is None:
-            p = 1  # absent means one player (the spec's default)
+    # The supervisor's reading: absent already became 1, and None means
+    # the manifest says something other than 1 to 4.
+    p = rec.get("players")
     if isinstance(p, bool) or not isinstance(p, int) or not 1 <= p <= 4:
         return NOT_PROVIDED
     return "1 player" if p == 1 else f"Up to {p} players"
@@ -326,7 +308,7 @@ def notes(rec):
         return split_url(rec.get(k)).scheme.lower()
     if scheme("url") == "http":
         out.append("Its address is plain http, which isn't secure.")
-    elif scheme("final_url") == "http" or rec.get("not_secure") or rec.get("insecure"):
+    elif scheme("final_url") == "http" or rec.get("insecure"):
         out.append("It was downloaded over plain http, which isn't secure.")
     return out
 
@@ -358,13 +340,7 @@ def error_of(rec, dl=None):
     if st == "unplayable" and isinstance(u, dict) and u.get("reason"):
         return {"kind": u["reason"], "retryable": False, "detail": u.get("detail")}
     e = rec.get("error")
-    if isinstance(e, dict):
-        return e
-    if isinstance(e, str):
-        return {"kind": e, "detail": rec.get("detail")}
-    if rec.get("reason"):
-        return {"kind": rec["reason"], "detail": rec.get("detail")}
-    return None
+    return e if isinstance(e, dict) else None
 
 
 def _codes(e):
@@ -479,31 +455,21 @@ def transfer_detail(dl):
     return f"{detail}  ·  About {eta} left"
 
 
-def row_status(rec, dl=None):
-    """The library row's right-hand label and its tone (ok, busy, bad, dim)."""
-    st = state_of(rec, dl)
-    if st == "downloading":
-        d = dl or {}
-        if d.get("state") == "downloading" and d.get("total"):
-            pct = max(0, min(100, int(100 * (d.get("got") or 0) / d["total"])))
-            return f"Downloading {pct}%", "busy"
-        if d.get("state") == "verifying":
-            pct = checked_percent(d)
-            return ("Checking..." if pct is None else f"Checking {pct}%"), "busy"
-        if d.get("state") == "connecting":
-            return "Connecting...", "busy"
-        return "Downloading", "busy"
-    if st == "installed":
-        return "Installed", "ok"
-    if st == "failed":
-        e = error_of(rec, dl) or {}
-        return ("Download interrupted" if e.get("kind") == "interrupted" else "Download failed"), "bad"
-    if st == "unplayable":
-        return "Can't be played", "bad"
-    return "Not installed", "dim"
+def row_status(dl):
+    """A downloading game's tile badge: how far its download has got."""
+    d = dl or {}
+    if d.get("state") == "downloading" and d.get("total"):
+        pct = max(0, min(100, int(100 * (d.get("got") or 0) / d["total"])))
+        return f"Downloading {pct}%"
+    if d.get("state") == "verifying":
+        pct = checked_percent(d)
+        return "Checking..." if pct is None else f"Checking {pct}%"
+    if d.get("state") == "connecting":
+        return "Connecting..."
+    return "Downloading"
 
 
-def status(rec, dl=None, now=None):
+def status(rec, dl=None):
     """Game info's state: (tone, sentence, detail or None, progress).
     Progress is None unless downloading, then a fraction, or -1 when the
     size isn't known yet."""
@@ -561,12 +527,11 @@ def is_downloadable(rec):
 
 
 def actions(rec, dl=None):
-    """The old game page's buttons, in order: [(label, command)]. Since
-    milestone 014 they're spread over A on a tile, its Options menu and Game
-    info (console.py's option_items and page_actions). Delete (the
-    supervisor's remove: the game and its cart, not its save) took the place
-    of Uninstall and Remove from library in milestone 015. Discard download
-    deletes what a stopped download kept: a Cancel keeps it, to resume."""
+    """What can be done with a game, in order: [(label, command)], spread
+    over A on a tile, its Options menu and Game info (console.py's
+    option_items and page_actions). Delete is the supervisor's remove: the
+    game and its cart, not its save. Discard download deletes what a
+    stopped download kept: a Cancel keeps it, to resume."""
     st = state_of(rec, dl)
     can_download = is_downloadable(rec)
     out = []
@@ -590,7 +555,6 @@ def actions(rec, dl=None):
     out.append(("Delete", "remove"))
     if has_save(rec):
         out.append(("Clear save data", "clear_save"))
-    out.append(("Back", "back"))
     return out
 
 

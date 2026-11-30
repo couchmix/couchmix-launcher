@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for the time zone in the launcher (decided 2026-10-08,
-couchmix_launcher/timezone.py): Settings > Time zone and what it says of
+"""Unit tests for the time zone in the launcher
+(couchmix_launcher/timezone.py): Settings > Time zone and what it says of
 how the zone came to be, the regions and then the cities over it (LB and RB
 a letter at a time, B back a level), the household's choice sent and seen
 through, the zone on the setup's last step, and the clock's zone in the

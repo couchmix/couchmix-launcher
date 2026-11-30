@@ -24,7 +24,7 @@ case $AS in
     ;;
   image)
     usermod -aG input,video,render,audio,netdev "$U"
-    printf 'IMAGE=couchmix-test\nBOARD=pi5\nREVISION=test\n' > /etc/couchmix-release
+    printf 'IMAGE=couchmix-test\nBOARD=pi5\nBOARD_FAMILY=rpi\nREVISION=test\n' > /etc/couchmix-release
     printf 'raspberrypi,5-model-b\0brcm,bcm2712\0' > /tmp/dt-compatible
     ;;
   rock5c)

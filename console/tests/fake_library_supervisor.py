@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """A stand-in supervisor for the launcher's library screens.
 
-Speaks MILESTONE_003's socket protocol (add, library, game, download,
+Speaks the supervisor's library protocol (add, library, game, download,
 cancel_download, uninstall, remove, clear_save, storage, and
 launch by game ID) with canned games and simulated downloads, so the launcher can be run
 and screenshotted in the Docker sim without the real library, fetch worker
 or jail. Nothing touches the network or the disk.
 
-
   python3 tests/fake_library_supervisor.py [--socket PATH] [--carts DIR] [--seed demo|empty|design]
 
-The design seed is the library the milestone 014 mockups draw.
+The design seed is a full library: eleven games, all installed but one
+that's still downloading.
 
 What a download does depends on its URL, so a test can ask for any outcome:
   .../fail-<kind>/...  fails with that error kind (not_found, offline, ...);
@@ -37,7 +37,7 @@ only: {"cmd": "fake", "op": "event", "event": {...}} broadcasts any event,
 {"cmd": "fake", "op": "quit_seconds", "seconds": 2} makes a quit take that
 long, the game refusing a resume meanwhile, as the real one does.
 
-Profiles (milestone 017) as the real one has them: profiles, add_profile,
+Profiles as the real one has them: profiles, add_profile,
 edit_profile, set_profile (refused with a game) and delete_profile, each
 change broadcast as a "profiles" event; the seed's last played, playtime
 and saves are the first profile's, and another starts with none.
@@ -84,7 +84,7 @@ class FakeError(Exception):
 
 
 def normalize(url):
-    """Just enough of MILESTONE_003's rules for the fake: http or https, a
+    """Just enough of the store's URL rules for the fake: http or https, a
     host, lowercase scheme and host, no fragment, "/" for an empty path."""
     try:
         u = urllib.parse.urlsplit(url.strip())
@@ -109,9 +109,8 @@ def pretty(url):
     return " ".join(w.capitalize() for w in re.split(r"[-_.]+", stem) if w) or "Untitled"
 
 
-# The design-seed test library, recently played first.
-# first, with the mockups' ids (the name, lowercased and dashed), so their
-# covers come out the same: for comparing the launcher with them.
+# The design-seed test library, recently played first. A game's id is its
+# name, lowercased and dashed, so its cover is the same every run.
 DESIGN = [
     ("Breakout", 1, ["arcade"]),
     ("Planetoid", 1, ["arcade", "indie"]),
@@ -128,8 +127,7 @@ DESIGN = [
 
 
 def design_seed(now):
-    """The mockups' library: every game installed but Snowline, which
-    stays at 35% downloaded."""
+    """Every game installed but Snowline, which stays at 35% downloaded."""
     out = {}
     for i, (name, players, tags) in enumerate(DESIGN):
         gid = re.sub(r"\s+", "-", name.lower())
@@ -137,17 +135,11 @@ def design_seed(now):
         g = dict(id=gid, url=url, normalized_url=normalize(url), name=name, version="1.0", size=4_000_000,
                  players=players, tags=tags, state="installed", has_cart=True,
                  added=now - 30 * 86400, last_played=now - 60 * (i + 1))
-        g["manifest"] = manifest_of(name, "1.0", players)
         if name == "Snowline":
             g.update(state="downloading", has_cart=False,
                      _plan={"speed": 0, "total": 20_000_000, "got": 7_000_000})
         out[gid] = g
     return out
-
-
-def manifest_of(name, version, players):
-    return {"couchmix": 1, "name": name, "version": version, "players": players, "exec": ["bin/game"],
-            "runtime": "couchmix-1"}
 
 
 def seed(kind):
@@ -197,8 +189,6 @@ def seed(kind):
     for g in games:
         g["id"] = game_id(g["url"])
         g["normalized_url"] = normalize(g["url"])
-        if "version" in g:
-            g["manifest"] = manifest_of(g.get("name"), g["version"], g["players"])
         out[g["id"]] = g
     return out
 
@@ -224,7 +214,7 @@ class Fake:
         self.quit_seconds = 0.0  # how long a quit takes to end the game (the fake op)
         self.front_since = None  # when the game in front began running (playtime)
         self.quit_at = None  # when the quit under way ends it
-        # Profiles (milestone 017), as the real one keeps them: the first is
+        # Profiles, as the real one keeps them: the first is
         # the seed's (its games' last_played, playtime_s and save); another
         # profile's are in each game's "_by", so its recent order and saves
         # are its own.
@@ -349,9 +339,8 @@ class Fake:
                 self.keep_part(g, got, total)
                 return self.finish(gid, "cancelled")
         if "runtime2" in g["url"] or fail == "invalid_cart":
-            g.update(state="unplayable", size=got, has_cart=False,
-                     manifest={**manifest_of(g.get("name") or pretty(g["url"]), None, 1), "runtime": "couchmix-2"})
-            g["name"] = g["manifest"]["name"]
+            g.update(state="unplayable", size=got, has_cart=False, players=1)
+            g.setdefault("name", pretty(g["url"]))
             # As the store files a validation refusal: the download's error
             # says invalid_cart, unplayable says why.
             g["error"] = {"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
@@ -363,7 +352,6 @@ class Fake:
         g.setdefault("name", pretty(g["url"]))
         g.setdefault("version", "1.0.0")
         g.setdefault("players", 1)
-        g["manifest"] = manifest_of(g["name"], g["version"], g["players"])
         g.pop("_got", None)
         g["partial"] = None
         self.finish(gid, "installed", total=got)
@@ -427,7 +415,7 @@ class Fake:
                     self.end_game("exited")
 
     def add_playtime(self, state):
-        """A library game's time in front (milestone 016), as the real
+        """A library game's time in front, as the real
         supervisor keeps it: running, not launching or paused."""
         now = time.monotonic()
         gid = (self.running or (None,))[0]
@@ -504,7 +492,7 @@ class Fake:
         if cmd == "status":
             r = self.running or (None, None, 0)
             return {"ok": True, "state": self.state, "game": r[0], "cart": r[1], "pid": None,
-                    "pause_mode": "coop", "slots": self.slots, "profile": self.active}
+                    "slots": self.slots, "profile": self.active}
         if cmd in ("profiles", "add_profile", "edit_profile", "set_profile", "delete_profile"):
             return self.profile_cmd(cmd, msg)
         if cmd == "set_pads":
@@ -630,7 +618,7 @@ class Fake:
                 return {"ok": False, "error": "no game"}
             if cmd == "quit" and self.state == "launching" and not self.raise_pending:
                 # Before its first frame: B on the starting screen, as the
-                # real supervisor's cancel (milestone 016).
+                # real supervisor's cancel.
                 self.end_game("cancelled")
                 return {"ok": True}
             if cmd == "quit" and self.quit_seconds > 0:
@@ -673,7 +661,7 @@ class Fake:
         return {"profiles": [dict(p) for p in self.profiles], "active": self.active, "max": 8}
 
     def profile_cmd(self, cmd, msg):
-        """The real supervisor's profile commands (milestone 017), in memory."""
+        """The real supervisor's profile commands, in memory."""
         if cmd == "profiles":
             return {"ok": True, **self.profiles_said()}
         pid = msg.get("id")

@@ -2,7 +2,6 @@
 
   - Pure Python standard library only (no `cgi` module; streaming multipart &
     HTTP/1.1 `Transfer-Encoding: chunked` parsers).
-  - Never binds reserved host/dev ports (`22, 2222, 3773, 8188, 13305`).
   - Hard concurrent connection cap (`MAX_CONCURRENT_CONNECTIONS = 8`) with
     immediate HTTP 503 overflow rejection, short pre-auth header deadline
     (`PRE_AUTH_TIMEOUT_S = 5.0`), and tracked client sockets closed on `stop()`.
@@ -36,7 +35,6 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-RESERVED_PORTS = frozenset((22, 2222, 3773, 8188, 13305))
 DEFAULT_MAX_UPLOAD_BYTES = 1 << 30         # 1 GiB
 DEFAULT_RESERVE_BYTES = 256 * 1024 * 1024  # 256 MiB
 FREE_SPACE_CHECK_INTERVAL_BYTES = 4 * 1024 * 1024  # 4 MiB
@@ -51,9 +49,6 @@ MAX_FILENAME_BYTES = 200
 _BOUNDARY_RE = re.compile(r'(?:^|;)\s*boundary=(?:"([^"]+)"|([^\s;]+))', re.I)
 _FILENAME_STAR_RE = re.compile(r"""(?:^|;)\s*filename\*\s*=\s*([^';\s]*)'[^']*'\s*([^;\r\n]+)""", re.I)
 _FILENAME_RE = re.compile(r'(?:^|;)\s*filename=(?:"([^"]*)"|([^\s;]+))', re.I)
-_SECRET_KV_RE = re.compile(
-    r"(?i)(\b(?:code|token|api_key|apikey|password|passwd|secret|access_token|refresh_token)\s*[=:]\s*)([^\s&;,\"']+)"
-)
 
 _OVERFLOW_503_BODY = json.dumps(
     {"ok": False, "error": "server_busy", "detail": "Too many concurrent connections"}
@@ -85,7 +80,7 @@ _STOPPING_503_RESPONSE = (
 
 
 class UploadError(Exception):
-    """Structured HTTP upload or companion-auth rejection."""
+    """Structured HTTP upload rejection."""
 
     def __init__(self, status, code, detail):
         super().__init__(detail)
@@ -828,13 +823,6 @@ _SHARED_CSS = """
     background: var(--accent);
   }
   h1 { font-size: 1.35rem; margin: 0; letter-spacing: -0.01em; }
-  .pill {
-    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em;
-    padding: 5px 10px; border-radius: 999px;
-    background: rgba(255,107,44,0.16); color: var(--accent);
-    border: 1px solid rgba(255,107,44,0.4);
-    white-space: nowrap;
-  }
   .card {
     background: var(--raised);
     border: 1px solid var(--border);
@@ -860,19 +848,6 @@ _SHARED_CSS = """
     text-align: center;
   }
   .btn:hover { background: var(--accent-hover); }
-  .btn-secondary {
-    display: inline-block;
-    background: var(--raised2);
-    color: var(--text);
-    border: 1px solid var(--border);
-    font-weight: 600;
-    font-size: 0.9rem;
-    padding: 10px 16px;
-    border-radius: 12px;
-    cursor: pointer;
-    text-decoration: none;
-  }
-  .btn-block { display: block; width: 100%; }
 """
 
 
@@ -995,7 +970,6 @@ def _render_drop_page(max_upload_bytes):
       meta.className = "drop-meta";
       var parts = [];
       if (d.filename && d.filename !== d.title) parts.push(d.filename);
-      if (d.label) parts.push(d.label);
       if (typeof d.size === "number") parts.push(fmtSize(d.size));
       if (d.reason) parts.push(d.reason);
       meta.textContent = parts.join(" \u00b7 ");
@@ -1004,7 +978,7 @@ def _render_drop_page(max_upload_bytes):
       var tag = document.createElement("span");
       var ok = d.status !== "unsupported" && d.status !== "error" && d.supported !== false;
       tag.className = "tag " + (ok ? "ok" : "bad");
-      tag.textContent = ok ? (d.label || d.status || "Received") : "Unsupported";
+      tag.textContent = ok ? (d.status || "Received") : "Unsupported";
       row.appendChild(left);
       row.appendChild(tag);
       dropsEl.appendChild(row);
@@ -1162,7 +1136,7 @@ class _LanDropHTTPServer(ThreadingHTTPServer):
 
 
 class LanDropServer:
-    """Session-scoped local HTTP upload & companion-auth server for Couchmix."""
+    """Session-scoped local HTTP upload server for Couchmix."""
 
     def __init__(
         self,
@@ -1281,15 +1255,13 @@ class LanDropServer:
             return self._stopping or self._abort_event.is_set() or not self._active
 
     def start(self):
-        """Bind and start the HTTP server. Raises ValueError on reserved/invalid port."""
+        """Bind and start the HTTP server. Raises ValueError on an invalid port."""
         if (
             isinstance(self.requested_port, bool)
             or not isinstance(self.requested_port, int)
             or not (0 <= self.requested_port <= 65535)
         ):
             raise ValueError(f"invalid port: {self.requested_port!r}")
-        if self.requested_port in RESERVED_PORTS:
-            raise ValueError(f"port {self.requested_port} is reserved and cannot be used by LAN Drop")
 
         with self._lock:
             if self._active:
@@ -1313,23 +1285,12 @@ class LanDropServer:
 
             handler_cls = self._make_handler()
 
-            httpd = None
-            attempts = 10 if self.requested_port == 0 else 1
-            for _ in range(attempts):
-                cand = _LanDropHTTPServer(
-                    (self.bind_host, self.requested_port),
-                    handler_cls,
-                    parent=self,
-                    max_connections=self.max_connections,
-                )
-                bound_port = cand.server_address[1]
-                if bound_port in RESERVED_PORTS:
-                    cand.server_close()
-                    continue
-                httpd = cand
-                break
-            if httpd is None:
-                raise RuntimeError("Could not bind a non-reserved ephemeral port for LAN Drop")
+            httpd = _LanDropHTTPServer(
+                (self.bind_host, self.requested_port),
+                handler_cls,
+                parent=self,
+                max_connections=self.max_connections,
+            )
 
             self._httpd = httpd
             self._port = httpd.server_address[1]

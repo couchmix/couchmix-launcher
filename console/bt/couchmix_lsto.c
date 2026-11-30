@@ -11,7 +11,7 @@
  *    "role": "central", "was": 32000, "slots": 8000, "ms": 5000.0}
  *   {"ok": false, "address": ..., "error": "not_connected" | "not_central" | ..., "detail": ...}
  *
- * couchmix-bt runs it for every gamepad that connects (milestone 015): the
+ * couchmix-bt runs it for every gamepad that connects: the
  * spec's default, 20 s, is how long a pad that went silent (put into pairing
  * mode, turned off, out of range) stays connected, and with it the pairing
  * screen waited. HCI Write Link Supervision Timeout takes the connection's

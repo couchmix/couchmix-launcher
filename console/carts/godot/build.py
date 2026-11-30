@@ -31,7 +31,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path,
                         help="default: CACHE/VERSION/RENDERER/VARIANT[/SCENE/LIGHTING]/probe.cmx")
-    parser.add_argument("--image", default=os.environ.get("GODOT_BUILD_IMAGE", "couchmix-sim:m021"))
+    parser.add_argument("--image", default="couchmix-sim")
     parser.add_argument("--renderer", choices=tuple(RENDERERS), default="compatibility")
     parser.add_argument("--scene", choices=("unshaded", "lit"), default="unshaded")
     parser.add_argument("--lighting", choices=("pbr", "vertex", "lambert"), default="pbr")
@@ -40,7 +40,7 @@ def main():
     if args.lighting != "pbr" and args.scene != "lit":
         parser.error("--lighting vertex and --lighting lambert require --scene lit")
     pin = json.loads((HERE / "pin.json").read_text())
-    cache = fetch(("editor", "templates")).resolve()
+    cache = fetch().resolve()
     profile_cache = cache / args.renderer / "release"
     if args.scene != "unshaded" or args.lighting != "pbr":
         profile_cache = profile_cache / args.scene / args.lighting
@@ -79,7 +79,6 @@ def main():
                    "--workdir", "/project", args.image, f"/cache/{editor}", "--headless",
                    "--path", "/project", "--export-pack", "Couchmix ARM64", "/out/bin/probe.pck"]
         subprocess.run(command, check=True)
-        packed_content = tree / "bin/probe.pck"
         # The unmodified release template is the game's program.
         shutil.copyfile(cache / "linux_release.arm64", tree / "bin/probe")
         (tree / "bin/probe").chmod(0o755)
@@ -92,14 +91,6 @@ def main():
             "save": {"max_bytes": 16777216},
         }
         (tree / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        build = {"builder": "console/carts/godot/build.py", "godot": pin["version"], "release": pin["release"],
-                 "variant": "release", "platform": "arm64-linux", "renderer": args.renderer,
-                 "graphics": f"{method}/{driver}", "rendering_thread_model": args.thread_model, "fallback_to_opengl3": False,
-                 "default_scene": args.scene, "scene": args.scene, "lighting": args.lighting,
-                 "force_vertex_shading": force_vertex_shading,
-                 "pck_sha256": sha256(packed_content), "template_sha256": sha256(tree / "bin/probe"),
-                 "editor_archive_sha256": pin["editor"]["sha256"], "templates_archive_sha256": pin["templates"]["sha256"]}
-        (tree / "gamebox-build.json").write_text(json.dumps(build, indent=2) + "\n")
         subprocess.run(["python3", str(REPO / "dev/couchmix-pack"), str(tree), "-o", str(output)], check=True)
         retained = profile_cache / "tree"
         if retained.exists():

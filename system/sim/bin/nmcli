@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# The sim's stand-in for nmcli (milestone 018): see ../fake_nmcli.py.
+# The sim's stand-in for nmcli: see ../fake_nmcli.py.
 import os
 import sys
 

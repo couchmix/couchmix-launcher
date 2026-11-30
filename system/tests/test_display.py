@@ -4,13 +4,13 @@ Display that keeps each output in its mode. Standard library only:
 
   python3 -m unittest discover -s tests      (from system/)
 
-The samples in wlr-randr/ are what wlr-randr 0.4.1 prints, with and without
---json, for TVs whose EDID mode lists are typical of their kind. They were
-built, not captured (only the Pi's own TV has been seen, preferring 4K at
+The samples in wlr-randr/ are what wlr-randr 0.4.1 prints with --json, for
+TVs whose EDID mode lists are typical of their kind. They were built, not
+captured (only the Pi's own TV has been seen, preferring 4K at
 30 Hz): refresh rates in mHz the way wlroots computes them from each
 mode's CEA or VESA timing, interlaced modes left out as wlroots does,
 modes in the order DRM sorts them, and numbers printed through wlr-randr's
-float, as its source does (59.939999). headless.* is the sim's labwc,
+float, as its source does (59.939999). headless.json is the sim's labwc,
 captured.
 """
 
@@ -26,14 +26,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from couchmix_system.display import (AUTO, RETRY_S, SCANOUT_SETTLE_S, Display, Mode, Output, Randr,  # noqa: E402
-                                     parse_json, parse_text, pick, scale_for)
+                                     parse_json, pick, scale_for)
 
 SAMPLES = os.path.join(HERE, "wlr-randr")
 TVS = ("samsung-4k30", "lg-1080p", "sharp-720p", "vizio-1080p5994")
 
 
-def sample(name, ext="json"):
-    with open(os.path.join(SAMPLES, f"{name}.{ext}")) as f:
+def sample(name):
+    with open(os.path.join(SAMPLES, f"{name}.json")) as f:
         return f.read()
 
 
@@ -124,11 +124,6 @@ class FakeScanout:
 
 
 class Parsing(unittest.TestCase):
-    def test_text_and_json_say_the_same(self):
-        for tv in TVS + ("headless",):
-            with self.subTest(tv=tv):
-                self.assertEqual(parse_text(sample(tv, "txt")), parse_json(sample(tv)))
-
     def test_the_samsung(self):
         (o,) = outputs("samsung-4k30")
         self.assertEqual((o.name, o.display), ("HDMI-A-1", "Samsung Electric Company SAMSUNG 0x01000E00"))
@@ -138,7 +133,7 @@ class Parsing(unittest.TestCase):
         self.assertEqual(len(o.modes), 39)
 
     def test_no_serial(self):
-        (o,) = parse_text(sample("sharp-720p", "txt"))
+        (o,) = outputs("sharp-720p")
         self.assertEqual((o.serial, o.display), (None, "Sharp Corporation SHARP HDMI"))
 
     def test_headless_has_no_refresh_and_no_name(self):
@@ -147,14 +142,13 @@ class Parsing(unittest.TestCase):
 
     def test_the_scale(self):
         self.assertEqual(outputs("headless")[0].scale, 1.0)
-        (t,) = parse_text(sample("headless", "txt").replace("Scale: 1.000000", "Scale: 2.000000"))
         (j,) = parse_json(sample("headless").replace('"scale": 1.000000', '"scale": 2.000000'))
-        self.assertEqual((t.scale, j.scale), (2.0, 2.0))
+        self.assertEqual(j.scale, 2.0)
 
     def test_two_outputs_and_a_disabled_one(self):
-        text = sample("samsung-4k30", "txt") + sample("lg-1080p", "txt").replace(
-            "HDMI-A-1", "HDMI-A-2").replace("Enabled: yes", "Enabled: no")
-        a, b = parse_text(text)
+        (lg,) = json.loads(sample("lg-1080p"))
+        lg.update(name="HDMI-A-2", enabled=False)
+        a, b = parse_json(json.dumps(json.loads(sample("samsung-4k30")) + [lg]))
         self.assertEqual((a.name, a.enabled, b.name, b.enabled), ("HDMI-A-1", True, "HDMI-A-2", False))
         self.assertEqual(b.display, "Goldstar Company Ltd LG TV 0x01010101")
 
@@ -277,13 +271,11 @@ class Wlr(unittest.TestCase):
         self.assertEqual(Randr(run=run).outputs(), outputs("samsung-4k30"))
         self.assertEqual(calls, [["--json"]])
 
-    def test_an_older_wlr_randr_is_read_as_text_from_then_on(self):
-        run, calls = self.runner({("--json",): (1, "", "wlr-randr: unrecognized option '--json'\n"),
-                                  (): (0, sample("lg-1080p", "txt"), "")})
+    def test_output_that_isnt_json(self):
+        run, _ = self.runner({("--json",): (0, "HDMI-A-1\n", "")})
         r = Randr(run=run)
-        self.assertEqual(r.outputs(), outputs("lg-1080p"))
-        self.assertEqual(r.outputs(), outputs("lg-1080p"))
-        self.assertEqual(calls, [["--json"], [], []])
+        self.assertIsNone(r.outputs())
+        self.assertEqual(r.error, "wlr-randr's output couldn't be read")
 
     def test_no_compositor(self):
         run, _ = self.runner({("--json",): (1, "", "failed to connect to display\n")})

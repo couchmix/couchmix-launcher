@@ -1,6 +1,6 @@
 #!/bin/sh
 # couchmix-pad-node add NODE MAJOR MINOR PHYS | remove NODE MAJOR MINOR
-# (milestone 021): run by udev (71-couchmix-pads.rules) for couchmix-input's
+# Run by udev (71-couchmix-pads.rules) for couchmix-input's
 # clones of the pads, "couchmix/pad<slot>" by phys. Each clone's node goes in
 # /dev/couchmix-pads, which a game's jail has as its /dev/input: only these,
 # never a real pad or a keyboard.
@@ -41,10 +41,10 @@ case $1 in
     # node is there, and a node the game can't open yet would be a pad it
     # never has, so the node must be the input group's the moment it
     # exists. The directory is setgid input (tmpfiles, and here for one
-    # made by hand), so mknod makes it so. It used to be made under another
-    # name and renamed in, which a game already running never saw: GLFW
+    # made by hand), so mknod makes it so. Made under another name and
+    # renamed in, a game already running would never see it: GLFW
     # (Defold) watches /dev/input for IN_CREATE and IN_ATTRIB, not
-    # IN_MOVED_TO (2026-10-16); SDL watches all three.
+    # IN_MOVED_TO; SDL watches all three.
     # (udev's worker may not set the setgid bit itself: the fix-up for a
     # directory made by hand is allowed to fail, and the chgrp below then
     # settles the group a moment later, which GLFW retries on: IN_ATTRIB.)
@@ -60,10 +60,8 @@ case $1 in
     ;;
   remove)
     # The node of this device only, whatever its name: by then the slot's
-    # next clone may have the slot's, and a clone made before nodes were
-    # named for slots (a console set up again mid-game) has the kernel's,
-    # event17 say. (udev runs events for one device number in order, so a
-    # node with this number is this clone's.)
+    # next clone may have the slot's. (udev runs events for one device
+    # number in order, so a node with this number is this clone's.)
     [ -d "$dir" ] || exit 0
     exec 9<"$dir"
     flock 9

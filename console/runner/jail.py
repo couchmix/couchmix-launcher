@@ -33,7 +33,6 @@ except ImportError:  # the Mac's Python: build() needs it, the rest doesn't
 HERE = os.path.dirname(os.path.abspath(__file__))
 BWRAP = "bwrap"
 JAIL_SHIM = "/run/couchmix/couchmix-shim.so"
-JAIL_DISK_AUDIO = "/run/couchmix/disk-audio.raw"
 TMP_BYTES = 256 << 20
 RUN_BYTES = 16 << 20
 # The game's own cache directory (the supervisor's caches/<id>/), split into
@@ -216,15 +215,15 @@ def dri_nodes():
     render node and every card node. Both Pi 5 (vc4 display + v3d render)
     and Radxa ROCK 5C (rockchip VOP2 display + panthor Mali-G610 render)
     use Mesa kmsro across split DRM nodes; without the display's card Mesa
-    falls back to llvmpipe (4 fps for 34 on the GPU, 2026-10-16).
+    falls back to llvmpipe (4 fps for 34 on the GPU).
     The compositor is that card's DRM master, and a client that didn't
     open it first can't become master, so a game can't set modes or take
     the screen. The GPU's own card node has no connector: nothing to set a
     mode on, and none of its ioctls needs master, so a game may have it
     too. Mesa's Vulkan drivers (v3dv, panvk) ask libdrm for each GPU's
     primary node and open it (VK_EXT_physical_device_drm's hasPrimary);
-    without it, v3dv logged "Opening  failed" with an empty path at every
-    start (2026-10-16)."""
+    without it, v3dv logs "Opening  failed" with an empty path at every
+    start."""
     try:
         names = os.listdir("/dev/dri")
     except OSError:
@@ -284,27 +283,24 @@ class Jail:
     command; close() closes them once bwrap has started (or failed to)."""
 
     def __init__(self, root, save_dir, man, *, heartbeat_fd=None, control_fd=None, fullscreen=False,
-                 environ=None, extra_env=None, input_dir=PADS_DIR, dri=None, bwrap=BWRAP, shim=None,
-                 die_with_parent=True, cache_dir=None, require_shim=True, native_scale=None):
+                 environ=None, extra_env=None, dri=None, bwrap=BWRAP, shim=None,
+                 die_with_parent=True, cache_dir=None):
         self.root = os.path.abspath(root)
         self.save_dir = os.path.abspath(save_dir) if save_dir else None
         # Without one, Mesa's cache is in /tmp with the rest, and goes with it.
         self.cache_dir = os.path.abspath(cache_dir) if cache_dir else None
         self.man = man
-        self.native_scale = man.native_scale if native_scale is None else bool(native_scale)
         self.has_writable_save = bool(self.save_dir) and man.save_max > 0
         self.heartbeat_fd = heartbeat_fd
         self.control_fd = control_fd
         self.fullscreen = fullscreen
         self.environ = dict(os.environ if environ is None else environ)
         self.extra_env = dict(extra_env or {})
-        self.input_dir = input_dir
         self.dri = dri_nodes() if dri is None else list(dri)
         self.bwrap = bwrap
-        # The supervisor's jails outlive it, as the old runner did: the next
-        # supervisor SIGTERMs a game left behind, so it saves (reap_stale).
+        # The supervisor's jails outlive it: the next supervisor SIGTERMs a
+        # game left behind, so it saves (reap_stale).
         self.die_with_parent = die_with_parent
-        self.require_shim = require_shim
         self.shim = shim or find_shim(self.environ)
         self.uid, self.gid = os.getuid(), os.getgid()
         try:
@@ -362,7 +358,7 @@ class Jail:
             # do not duplicate compiled shaders into /save.
             "COUCHMIX_HIDE_SHADER_CACHE": "1",
         })
-        if not self.native_scale:
+        if not self.man.native_scale:
             # Every output at scale 1, at its logical size: a 4K TV, which
             # couchmix-system runs at scale 2, is a 1920x1080 screen to
             # the game, and labwc scales what it draws up to the TV.
@@ -383,11 +379,6 @@ class Jail:
             e["COUCHMIX_CONTROL_FD"] = str(self.control_fd)
         if self.fullscreen:
             e["COUCHMIX_FULLSCREEN"] = "1"
-        if self.disk_audio():
-            # SDL2's name for the file, and SDL3's (which otherwise writes
-            # to its working directory, /app, read-only).
-            e["SDL_DISKAUDIOFILE"] = JAIL_DISK_AUDIO
-            e["SDL_AUDIO_DISK_OUTPUT_FILE"] = JAIL_DISK_AUDIO
         # The cart's own shared libraries, in its lib/.
         e["LD_LIBRARY_PATH"] = "/app/lib"
         e.update(self.extra_env)
@@ -412,10 +403,6 @@ class Jail:
         if self.wayland is not None:
             return self.wayland.path
         return self.display_socket()
-
-    def disk_audio(self):
-        p = self.environ.get("SDL_DISKAUDIOFILE")
-        return p if p and self.environ.get("SDL_AUDIODRIVER") == "disk" else None
 
     def argv(self, seccomp_fd, passwd_fd, group_fd, info_fd):
         rt = f"/run/user/{self.uid}"
@@ -447,8 +434,8 @@ class Jail:
         if self.dri:
             for p in SYSFS:
                 a += ["--ro-bind-try", p, p]
-        if self.input_dir and os.path.isdir(self.input_dir):
-            a += ["--dev-bind", self.input_dir, "/dev/input"]
+        if os.path.isdir(PADS_DIR):
+            a += ["--dev-bind", PADS_DIR, "/dev/input"]
         else:  # no pads to give it: an empty /dev/input, which SDL watches
             a += ["--dir", "/dev/input"]
         a += ["--size", str(RUN_BYTES), "--tmpfs", "/run", "--perms", "0700", "--dir", rt]
@@ -462,9 +449,6 @@ class Jail:
         a += ["--ro-bind-try", os.path.join(self.runtime_dir(), "pulse", "native"), f"{rt}/pulse/native"]
         if self.shim:
             a += ["--ro-bind", self.shim, JAIL_SHIM]
-        audio = self.disk_audio()
-        if audio:
-            a += ["--bind", audio, JAIL_DISK_AUDIO]
         # The jail's own root (where /etc's files and the mount points
         # are) read-only too; /tmp, /save, /var/cache/mesa, /run and /dev
         # stay writable.
@@ -481,7 +465,7 @@ class Jail:
         here; release() ends it once the game has. Raises
         wayland.WaylandError if the compositor won't make one, or
         RuntimeError if couchmix-shim.so is missing."""
-        if self.require_shim and not self.shim:
+        if not self.shim:
             raise RuntimeError("couchmix-shim.so isn't installed")
         if self.cache_dir:
             prepare_cache_dir(self.cache_dir)
@@ -489,9 +473,6 @@ class Jail:
         if display and self.wayland is None:
             path = os.path.join(self.runtime_dir(), f"couchmix-game-{os.getpid()}-{id(self) & 0xFFFFFF:x}.wayland")
             self.wayland = wayland.SecurityContext.open(display, path)
-        audio = self.disk_audio()
-        if audio and not os.path.exists(audio):
-            open(audio, "ab").close()
         home_dir = "/save" if self.has_writable_save else "/tmp"
         passwd = (f"{self.user}:x:{self.uid}:{self.gid}:Couchmix game:{home_dir}:/usr/sbin/nologin\n"
                   "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n").encode()

@@ -7,7 +7,7 @@ max_bytes it becomes launcher.jsonl.1, replacing the last one, and a new
 file starts.
 
 Written by a thread of its own, as the supervisor's and couchmix-input's
-are (milestone 021): on the Pi, under a big synced write elsewhere, one
+are: on the Pi, under a big synced write elsewhere, one
 append waited 3 to 9.5 s on the SD card, and a GUI or render thread
 waiting with it is a frozen screen. Lines are in the file a moment after
 the call returns; flush() waits for them."""

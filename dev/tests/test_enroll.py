@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""couchmix-dev enroll (milestone 020): finding a console that shows a
+"""couchmix-dev enroll: finding a console that shows a
 developer mode code over mDNS, and sending it a public key with the code,
 against the console's real enrolling listener (system/couchmix_system/
 devmode.py's Enroller) on this machine. The mDNS answers come from a

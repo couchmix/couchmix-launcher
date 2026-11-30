@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for milestone 006 in console.py, as milestone 014 draws it:
-Settings (its sections, and the settings in each), the power menu, the
+"""Unit tests for Settings in console.py
+(its sections, and the settings in each), the power menu, the
 display mode on trial, low storage, and home's place and the room background
 across a restart. couchmix-system's state comes from the real
 service's Display (system/couchmix_system) over a recorded TV, so the
@@ -98,8 +98,8 @@ class SettingsScreen(SystemBase):
         self.assertEqual((c.screen, c.bar, c.browsing_tabs), ("settings", "gear", True))
 
     def test_the_sections_and_display(self):
-        """As the mockup's six sections, with Network after Controllers
-        (milestone 018) and Time zone after Storage (2026-10-08), Storage
+        """The sections, with Network after Controllers
+        and Time zone after Storage, Storage
         saying what's free; on Display, the TV mode
         as one row saying what's in use."""
         c = self.settings()
@@ -200,8 +200,8 @@ class SettingsScreen(SystemBase):
         self.assertEqual(lines["Uptime"], "1 day, 2 hours")
         self.assertEqual(lines["Temperature"], "57 °C")
         self.assertEqual(lines["Throttled"], "Not now. Since it started: under-voltage, throttled")
-        # A goes in, on Developer mode, above the facts (milestone 020,
-        # test_console_devmode): the facts take no focus.
+        # A goes in, on Developer mode, above the facts
+        # (test_console_devmode): the facts take no focus.
         self.assertEqual(self.rows(0), {"Developer mode": "Off"})
         self.press("confirm")
         self.assertEqual((c.pane, self.focused()), (True, "Developer mode"))
@@ -413,7 +413,7 @@ class DisplayModes(SystemBase):
 
 
 class PowerMenu(SystemBase):
-    """The Pi's power button (milestone 012): Restart, Shut down, Cancel,
+    """The Pi's power button: Restart, Shut down, Cancel,
     on Cancel. Home held does nothing now: turning an 8BitDo off is holding
     its Home, and the presses after it restarted the Pi."""
 
@@ -475,7 +475,7 @@ class PowerMenu(SystemBase):
     def test_one_press_that_comes_both_ways_counts_once(self):
         """On the Pi a press reaches the launcher from the button's evdev
         node and, 4-7 ms later, from labwc as a key: two power_button
-        records for one press (milestone 013). Whichever way comes first,
+        records for one press. Whichever way comes first,
         the other is its echo."""
         c = self.connect()
         c.power_pressed("button")
@@ -614,7 +614,7 @@ class PowerMenu(SystemBase):
 
     def test_its_confirm_opens_on_cancel(self):
         """Restart and Shut down's confirm: A presses the button with the
-        focus, which starts on Cancel (milestone 012's decision)."""
+        focus, which starts on Cancel."""
         c = self.settings()
         self.to("power", "Restart")
         self.press("confirm")
@@ -837,28 +837,13 @@ class Place(Base):
         self.advance(PLACE_SAVE_S)
         self.assertEqual(self.console().background, "auto")
 
-    def test_legacy_appearance_is_ignored_and_dropped_on_save(self):
-        os.makedirs(os.path.dirname(self.path))
-        with open(self.path, "w") as f:
-            json.dump({"appearance": "dark", "focus": ["all"], "index": 2}, f)
-        self.c = c = self.console()
-        c.local_hour = 12
-        self.assertEqual((c.background, c.room_scene(), c.theme_view()["light"]), ("auto", "midday", True))
-        self.assertEqual(c.row_key, ("all",))
-        self.connect()
-        c.set_background("dusk")
-        self.advance(PLACE_SAVE_S)
-        with open(self.path) as f:
-            self.assertNotIn("appearance", json.load(f))
-        self.assertFalse(self.console().theme_view()["light"])
-
     def test_a_restart_under_a_suspended_game(self):
         """Killed with a game suspended, the launcher comes back to home
         with that game first and focused, over the place it kept, with its
-        saved room; A on it resumes (milestone 014's review)."""
+        saved room; A on it resumes."""
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with open(self.path, "w") as f:
-            json.dump({"focus": ["all"], "index": 11, "appearance": "light", "background": "late-night"}, f)
+            json.dump({"focus": ["all"], "index": 11, "background": "late-night"}, f)
         self.c = c = self.console()
         self.assertEqual(c.theme_view()["ground"], "#121316", "dark from the first frame")
         c.on_sup_up()
@@ -919,22 +904,9 @@ class Place(Base):
         self.connect(games=self.many())
         self.assertEqual(c.row_index(), 3)
 
-    def test_a_place_from_before_milestone_14(self):
-        """The library grid's: a focus on Settings or Controllers is gone,
-        its index kept; first_row is ignored."""
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        with open(self.path, "w") as f:
-            json.dump({"focus": ["settings"], "index": 2, "first_row": 1}, f)
-        self.assertEqual(read_place(self.path), {"focus": None, "index": 2, "profile": None,
-                                                "background": "auto", "places": {}})
-        self.c = c = self.console()
-        self.connect()
-        self.assertEqual(c.row_index(), 2)
-
     def test_a_broken_file_is_ignored(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        for text in ("", "{", "[1]", '{"focus": ["nope"], "index": -3}', '{"focus": [1, 2], "first_row": "x"}',
-                     '{"appearance": "purple"}', '{"appearance": 7}'):
+        for text in ("", "{", "[1]", '{"focus": ["nope"], "index": -3}', '{"focus": [1, 2]}'):
             with open(self.path, "w") as f:
                 f.write(text)
             self.c = c = self.console()

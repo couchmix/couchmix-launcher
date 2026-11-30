@@ -1,5 +1,4 @@
-// Settings: sections at the left, the focused section's rows at the right.
-// the sections at the left, 480 px wide, 84 px rows; the focused one's
+// Settings: the sections at the left, 480 px wide, 84 px rows; the focused one's
 // settings at the right, from 720 px, in groups under a muted label (TV
 // mode, Room background), each group's rows 2 px apart on the ground with its
 // corners rounded. The focused section has its fill and, while the focus
@@ -177,7 +176,7 @@ Fader {
     // words), 32 px in at each side. A choice says what it is (and, muted,
     // what it would be), ticked when chosen; a pad has its icon and, at
     // the right, its battery or state; the volume is a bar. A network
-    // (milestone 018) has its signal where a pad has its icon, a lock
+    // has its signal where a pad has its icon, a lock
     // after its name when it's secured, and at the right what it is
     // (Connected, Saved).
     component SettingRow: Ringed {

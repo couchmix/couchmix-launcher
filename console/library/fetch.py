@@ -114,7 +114,7 @@ SYNC_EVERY = 4 * MiB
 BLOCK = 4096  # the card's block: what an unpacked file takes at least
 fdatasync = getattr(os, "fdatasync", os.fsync)  # macOS has no fdatasync
 
-EXIT = {"installed": 0, "bridged_ready": 0, "failed": 1, "interrupted": 2, "cancelled": 3}
+EXIT = {"installed": 0, "failed": 1, "interrupted": 2, "cancelled": 3}
 
 # Whether pressing Retry might help. The launcher offers Retry for every
 # error; this decides the wording.
@@ -309,18 +309,6 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         self.log.append(newurl)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
-            # Keep credentials on their original scheme, host and port.
-            old_u = urllib.parse.urlsplit(req.full_url)
-            new_u = urllib.parse.urlsplit(new.full_url)
-            if (old_u.scheme.lower(), (old_u.hostname or "").lower(), old_u.port) != (
-                new_u.scheme.lower(), (new_u.hostname or "").lower(), new_u.port
-            ):
-                for hdr in list(new.headers):
-                    if hdr.lower() in ("authorization", "cookie"):
-                        new.remove_header(hdr)
-                for hdr in list(new.unredirected_hdrs):
-                    if hdr.lower() in ("authorization", "cookie"):
-                        new.unredirected_hdrs.pop(hdr, None)
             # urllib reads the whole redirect body (fp.read()) before it
             # follows the redirect: a 302 with an endless body would be read
             # into memory until the cap killed us. Closed, it reads as empty.
@@ -759,8 +747,7 @@ class Fetch:
 
             sc = self.load_sidecar()
             have = os.path.getsize(self.part) if os.path.exists(self.part) else 0
-            expected_side_url = self.url
-            if have and not (sc and sc.get("url") == expected_side_url and (sc.get("etag") or sc.get("last_modified"))):
+            if have and not (sc and sc.get("url") == self.url and (sc.get("etag") or sc.get("last_modified"))):
                 self.discard()  # can't resume safely without a validator
                 have, sc = 0, None
             if have and sc.get("total") is not None and have > sc["total"]:

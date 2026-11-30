@@ -1,4 +1,4 @@
-"""A pretend radio for the Wi-Fi country's tests (milestone 020): `iw` (reg
+"""A pretend radio for the Wi-Fi country's tests: `iw` (reg
 get, dev, dev X scan dump), the root helper as couchmix-system starts it
 (systemctl start couchmix-wifi-country@X.service), and NetworkManager's
 rescan, as wificountry.py runs them.

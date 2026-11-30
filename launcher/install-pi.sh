@@ -3,10 +3,8 @@
 # unit, couchmix-launcher.service. Run on the Pi as the console user, with launcher/ in ~/couchmix-launcher
 # (console/pi/setup.sh runs it; so does deploy.sh):
 #
-#   bash ~/couchmix-launcher/install-pi.sh [DEBS_DIR] [--units-only] [--image]
+#   bash ~/couchmix-launcher/install-pi.sh [--units-only] [--image]
 #
-# DEBS_DIR: .debs fetched elsewhere, put in apt's cache first so apt
-# downloads only what's missing.
 # --units-only skips the packages. The launcher is restarted if the console
 # session (couchmix.target) is up. --image is for
 # building the SD card image (console/pi/steps/session.sh): as root in its
@@ -22,15 +20,13 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 UNITS="$HOME/.config/systemd/user"
-DEBS=""
 PACKAGES=1
 IMAGE=0
 for arg in "$@"; do
   case "$arg" in
     --units-only) PACKAGES=0 ;;
     --image) IMAGE=1 ;;
-    -*) echo "unknown option $arg (usage: install-pi.sh [DEBS_DIR] [--units-only] [--image])" >&2; exit 2 ;;
-    *) DEBS=$arg ;;
+    *) echo "unknown option $arg (usage: install-pi.sh [--units-only] [--image])" >&2; exit 2 ;;
   esac
 done
 SUDO=sudo
@@ -47,15 +43,6 @@ say() { printf '\n== %s\n' "$*"; }
 if [ $PACKAGES = 1 ]; then
   say "packages"
   mapfile -t PKGS < <(grep -v '^#' "$HERE/packages.txt" | grep .)
-  if [ -n "$DEBS" ]; then
-    shopt -s nullglob
-    debs=("$DEBS"/*.deb)
-    shopt -u nullglob
-    echo "seeding apt's cache with ${#debs[@]} .debs from $DEBS"
-    if [ "${#debs[@]}" -gt 0 ]; then
-      $SUDO cp -- "${debs[@]}" /var/cache/apt/archives/
-    fi
-  fi
   # Waits for apt's lock rather than failing: developer mode's extras may
   # be installing.
   $SUDO apt-get -o DPkg::Lock::Timeout=600 update -qq

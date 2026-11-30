@@ -1,7 +1,7 @@
-"""couchmix-system: the box itself (milestone 006). A small service like
+"""couchmix-system: the box itself. A small service like
 couchmix-input: it keeps the display in a good mode, the sound on HDMI at
 the player's volume, restarts and shuts down the console, joins Wi-Fi
-(milestone 018, network.py), and knows its versions and health, so the
+(network.py), and knows its versions and health, so the
 launcher only needs a socket.
 
 Events (service -> every client), one JSON object per line, on connect and
@@ -58,7 +58,7 @@ whenever something in them changes:
   job is the state's (a forget of another network leaves it going, and
   so does a join that fails before it brings anything up), and after a
   restart of this service mid-way back (--way-back).
-  wifi_country (milestone 020, wificountry.py): the regulatory country.
+  wifi_country (wificountry.py): the regulatory country.
   unknown: no iw or no Wi-Fi, nothing to wait for. unset, finding: none
   set, and the access points' beacons are being listened to; pick: none
   announces one, so the setup asks; setting: the root helper is at it;
@@ -74,7 +74,7 @@ whenever something in them changes:
   Pi); error: the last look's or choice's failure (a look is tried again
   later); gave_up: never chosen, and looked up timezone.LOOKS times
   without an answer: not looked up again, Settings is the way.
-  screen: the setting (milestone 016; settings.py) and whether the outputs
+  screen: the setting (settings.py) and whether the outputs
   are on, as wlopm last left them or said at start. The launcher runs the
   idle timer, as it sees the presses; this service turns the outputs off
   and on when asked, and on by itself only when a game comes to the front
@@ -88,7 +88,6 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "info"}                       -> versions {runner, launcher, console, system,
                                            model, os, kernel, labwc}, uptime_s,
                                            temperature_c, throttled {raw, now, since_boot}
-  {"cmd": "refresh"}                    read the outputs and sinks again now
   {"cmd": "set_mode", "mode": id | "auto", "output": name, "keep": false}
                                         output defaults to the first; a mode is a
                                         trial, back by itself in 15 s, unless kept
@@ -141,8 +140,8 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         unknown_zone)
   {"cmd": "devmode"}                    -> devmode, read again first
   {"cmd": "devmode", "on": true | false}
-                                        developer mode on or off (milestone 020;
-                                        devmode.py): the root helper's unit, started
+                                        developer mode on or off
+                                        (devmode.py): the root helper's unit, started
                                         through polkit; busy in the state until it's
                                         done. Off is refused ("locked") on a console
                                         setup.sh set up
@@ -156,7 +155,7 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                         only then is it added (refused: not_pending)
   A password is never logged, nor an enrolling code.
 
-The first-time setup (milestone 018) runs on a console with the marker
+The first-time setup runs on a console with the marker
 file (--setup-marker, ~/couchmix/first-setup). An image made for a new
 household has it; console/pi/setup.sh doesn't write it, so a console set up
 from a computer never sees the setup.
@@ -199,9 +198,9 @@ FRONT_STATES = ("launching", "running")  # a game on the screen: the outputs go 
 LOG_MAX = 8 << 20  # system.jsonl rotates to system.jsonl.1 past this
 # The wait for a game to quit before power goes. The supervisor kills a game
 # 3 s after SIGTERM, or, while a load's bytes move, up to its --load-deadline
-# (30 s) into the load (milestone 019), and then waits up to its
-# --save-sync-wait (5 s) for what the game saved as it went to be synced
-# (milestone 021); its quit reply says how long all that can be (within_s),
+# (30 s) into the load, and then waits up to its
+# --save-sync-wait (5 s) for what the game saved as it went to be synced;
+# its quit reply says how long all that can be (within_s),
 # and the wait is that plus QUIT_MARGIN_S. Without one, 10 s.
 # Never more than QUIT_WAIT_MAX_S: systemd gives the game's scope 90 s at
 # shutdown in any case.
@@ -297,7 +296,7 @@ class JsonLog:
     JsonLog); each has its own copy, as each is deployed on its own.
 
     Written by a thread of its own, as the supervisor's and couchmix-input's
-    are (milestone 021): on the Pi, under a big synced write elsewhere, one
+    are: on the Pi, under a big synced write elsewhere, one
     append waited 3 to 9.5 s on the SD card, and every command to the loop
     would have waited with it. write_line is safe from any thread (the
     network's logs from its own). Lines are in the file a moment after it
@@ -403,7 +402,7 @@ class Service:
         self.sent = None  # the last state broadcast
         self.versions = {}
         self.running = True
-        # The network (milestone 018): its work runs on a thread of its own,
+        # The network: its work runs on a thread of its own,
         # which wakes this loop through a pipe when there's news.
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
@@ -411,7 +410,7 @@ class Service:
         self.network = network.Network(network.Nmcli(getattr(args, "nmcli", None) or "nmcli", run), self.log,
                                        self.net_changed, back_file=getattr(args, "way_back", None),
                                        scanned=lambda: self.country.after_scan())
-        # The Wi-Fi country (milestone 020): a thread of its own too.
+        # The Wi-Fi country: a thread of its own too.
         self.country = wificountry.WifiCountry(
             run, self.log, self.net_changed, nm=self.network.nm, net_state=self.network.wire,
             scanned=self.network.scan, iw=getattr(args, "iw", None) or wificountry.IW,
@@ -419,7 +418,7 @@ class Service:
             iso_path=getattr(args, "iso3166", None) or wificountry.ISO3166,
             regdb_path=getattr(args, "regdb", None) or wificountry.REGDB,
             setup_running=lambda: self.setup_wanted())
-        # The time zone (decided 2026-10-08): looked up once online, while
+        # The time zone: looked up once online, while
         # it's never been chosen; a thread of its own too.
         self.tz = timezone.TimeZone(
             run, self.log, self.net_changed, marker=getattr(args, "time_zone_marker", None),
@@ -432,7 +431,7 @@ class Service:
         self.nm_retry = MONITOR_RETRY_S[0]
         self.net_due = False
         self.setup_marker = getattr(args, "setup_marker", None)
-        # Developer mode (milestone 020): its jobs run on a thread of their
+        # Developer mode: its jobs run on a thread of their
         # own, and wake this loop as the network's do.
         root = getattr(args, "devmode_root", None) or "/"
         port = getattr(args, "devmode_port", None)
@@ -603,7 +602,7 @@ class Service:
         self.after(self.monitor_retry, self.start_monitor)
         self.monitor_retry = min(MONITOR_RETRY_S[1], self.monitor_retry * 2)
 
-    # ── the network (milestone 018) ──
+    # ── the network ──
     def net_changed(self):
         """From the network's thread (and developer mode's): wake the
         loop, which publishes."""
@@ -675,7 +674,7 @@ class Service:
         self.after(self.nm_retry, self.start_nm_monitor)
         self.nm_retry = min(MONITOR_RETRY_S[1], self.nm_retry * 2)
 
-    # ── the first-time setup (milestone 018) ──
+    # ── the first-time setup ──
     def setup_wanted(self):
         return bool(self.setup_marker) and os.path.exists(self.setup_marker)
 
@@ -855,10 +854,6 @@ class Service:
             return {"ok": True, **self.state()}
         if cmd == "info":
             return {"ok": True, "versions": self.versions, **info.facts(self.run)}
-        if cmd == "refresh":
-            self.refresh_display("asked")
-            self.sync_sound()
-            return {"ok": True, **self.state()}
         if cmd == "set_mode":
             mode = msg.get("mode")
             err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None,
@@ -883,7 +878,7 @@ class Service:
                 return {"ok": False, "error": "volume takes step (+1 or -1) or set (0 to 100)"}
             before = self.sound.want["volume"], self.sound.want["muted"]
             self.sound.change(volume=value)
-            # A tick at the new level (milestone 015), if it moved.
+            # A tick at the new level, if it moved.
             ticked = before != (self.sound.want["volume"], self.sound.want["muted"]) and self.sound.tick()
             return {"ok": True, "volume": self.sound.want["volume"], "ticked": ticked}
         if cmd == "mute":
@@ -957,8 +952,7 @@ class Service:
         return {"ok": True, "time_zone": self.tz.wire(), "zones": [list(z) for z in self.tz.list()]}
 
     def country_cmd(self, msg):
-        """The Wi-Fi country (milestone 020): a pick, or the state and the
-        picker's list."""
+        """The Wi-Fi country: a pick, or the state and the picker's list."""
         if "set" in msg:
             ok, err = self.country.pick(msg.get("set"))
             return {"ok": True} if ok else {"ok": False, "error": err}
@@ -1203,20 +1197,12 @@ def main(argv=None):
                         "the console is online (timezone.py); the image writes it, setup.sh doesn't")
     p.add_argument("--time-zone-how", default=os.path.join(home, "couchmix", "time-zone.json"),
                    help="how the time zone in use was set (looked up or chosen), kept for Settings")
-    p.add_argument("--time-zone-url", default=timezone.LOOKUP_URL,
-                   help="where the time zone is looked up: one GET, answered with JSON whose \"timezone\" "
-                        "is the zone, or the zone as text")
     p.add_argument("--timedatectl", default=timezone.TIMEDATECTL, help="the timedatectl command")
     p.add_argument("--kernel-cmdline", default="/proc/cmdline",
                    help="its video= mode is checked against the TV's EDID (see edid.py)")
-    p.add_argument("--devmode-port", type=int, default=devmode.PORT,
-                   help="developer mode's enrolling listens here while it shows a code")
     p.add_argument("--devmode-root", default="/", help="where developer mode's files are (a sim's own)")
     p.add_argument("--devmode-helper", default=devmode.HELPER,
                    help="the root helper, installed (it's there: developer mode is available)")
-    p.add_argument("--mdns-publish", default=None,
-                   help="what advertises the enrolling listener over mDNS, taking avahi-publish's arguments "
-                        "(default: mdns.py, through avahi-daemon's D-Bus)")
     p.add_argument("--power-dry-run", action="store_true",
                    help="Restart and Shut down only ask logind whether they could")
     p.add_argument("--launcher-dir", default=os.path.join(home, "couchmix-launcher"))

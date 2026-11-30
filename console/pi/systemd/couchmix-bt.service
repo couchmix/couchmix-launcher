@@ -19,6 +19,3 @@ ExecStart=/usr/bin/python3 %h/couchmix-console/bt/couchmix_bt.py --results %h/co
 # the agent again.
 Restart=on-failure
 RestartSec=1
-
-[Install]
-WantedBy=couchmix.target

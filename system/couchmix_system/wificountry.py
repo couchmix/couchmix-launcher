@@ -1,4 +1,4 @@
-"""The Wi-Fi country (milestone 020).
+"""The Wi-Fi country.
 
 Raspberry Pi OS keeps Wi-Fi blocked until a regulatory country is set
 (raspberrypi-sys-mods' rfkill default_state=0: every radio starts blocked,
@@ -34,7 +34,7 @@ What it does:
     points announce the new country and they're most of those that
     announce one (moved). A console that's online is never touched, so
     this can't cost it its connection.
-  - Not in Settings (decided 2026-10-07).
+  - Not in Settings.
 
 The root helper is /usr/local/libexec/couchmix-wifi-country
 (system/root/), started as couchmix-wifi-country@<XX|world>.service, a

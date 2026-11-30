@@ -1,4 +1,4 @@
-"""Wi-Fi from the controller and the first-time setup (milestone 018), as
+"""Wi-Fi from the controller and the first-time setup, as
 part of the Console (console.py mixes this in). Without Qt, so a press's
 effect is testable (tests/test_console_network.py).
 
@@ -42,7 +42,7 @@ always in view); Who's playing, the Add profile screen renaming the first
 profile; and the TV check, "Does this look right?", Keep or the mode
 picker. It ends on home, and couchmix-system takes the marker away.
 
-The Wi-Fi country (milestone 020): a console from the image has none, and
+The Wi-Fi country: a console from the image has none, and
 couchmix-system listens for the one the access points nearby announce
 (its state's wifi_country). While it does, the Wi-Fi step says "Finding
 Wi-Fi..." (for FINDING_MAX_S at most: then the networks, whatever it's
@@ -55,8 +55,8 @@ again while the setup runs. A press can't choose by accident: no A is
 taken for SETTLE_S after the step opens or what it shows changes (a
 second A on step 1's Next, or one meant for Set up Wi-Fi later as the
 countries replace "Finding Wi-Fi...", where the focus stays). Not in
-Settings (decided 2026-10-07): a console that moves takes the new country
-the same way, by itself.
+Settings: a console that moves takes the new country the same way, by
+itself.
 """
 
 import unicodedata
@@ -75,7 +75,7 @@ PASSWORD_MIN = 8
 NO_NM = "NetworkManager isn't answering, so Wi-Fi can't be set up here."
 JOINING = {"starting": "Connecting...", "connecting": "Connecting...", "checking": "Checking the internet...",
            "forgetting": "Forgetting..."}
-# The Wi-Fi country (milestone 020).
+# The Wi-Fi country.
 FINDING = "Finding Wi-Fi..."
 FINDING_MAX_S = 60.0  # the Wi-Fi step waits this long for the country at most, then shows the networks
 COUNTRIES_AGAIN_S = 5.0  # the picker's list, asked again this often until couchmix-system answers
@@ -176,8 +176,8 @@ def back_line(job):
 def join_words(job, b=None):
     """(title, line, tone) for a join, as it goes and once it's done.
     tone: busy, ok or bad. Once a join has failed the title says so, while
-    the line says how the way back is going (the hands-on finding of
-    2026-10-06: "Joining Azule-guest" stayed over "Going back to Azule").
+    the line says how the way back is going ("Joining Azule-guest" mustn't
+    stay over "Going back to Azule").
     b: on the join screen, the pad's name for B (on_its_way)."""
     ssid = job.get("ssid") or "the network"
     error = job.get("error")
@@ -236,7 +236,6 @@ def clean_network(n, safe):
     conn = n.get("connectivity")
     back = s(n.get("back"))
     return {"available": n.get("available") if isinstance(n.get("available"), bool) else None,
-            "error": s(n.get("error"), 200),
             "ethernet": {"connected": eth.get("connected") is True} if eth else None,
             "wifi": {"ssid": s(wifi.get("ssid")), "connected": wifi.get("connected") is True,
                      "signal": wifi.get("signal") if isinstance(wifi.get("signal"), int) else None,
@@ -277,7 +276,7 @@ class NetSetup:
         # When the marker's removal was last asked, until a state says it's
         # gone: asked again if couchmix-system wasn't there or refused.
         self.setup_done_asked = None
-        # The Wi-Fi country (milestone 020): couchmix-system's, cleaned; the
+        # The Wi-Fi country: couchmix-system's, cleaned; the
         # picker's list once it's sent it, and when it was asked for; the
         # household's pick, until couchmix-system has set it (or failed);
         # when the Wi-Fi step began waiting for it; and what the step shows
@@ -302,7 +301,7 @@ class NetSetup:
             # Online after all, while the list is up (a cable plugged in,
             # NetworkManager's own autoconnect): nothing to set up here. Only
             # as it comes online: back on this step by B, online already,
-            # the list stays (milestone 018's review).
+            # the list stays.
             self.log("setup_wifi_online", connectivity=self.net.get("connectivity"))
             self.setup_go(3, skipped=True)
 
@@ -437,7 +436,7 @@ class NetSetup:
         if msg.get("ok") and msg.get("wanted") is False:
             self.setup_done_asked = None
 
-    # ── the Wi-Fi country (milestone 020) ──
+    # ── the Wi-Fi country ──
     def on_country_state(self, c):
         was = self.wcountry
         self.wcountry = clean_country(c, self.safe_text)
@@ -548,7 +547,7 @@ class NetSetup:
         out = []
         eth = n.get("ethernet")
         if eth:
-            # Above Wi-Fi when plugged in (milestone 018).
+            # Above Wi-Fi when plugged in.
             out.append(G("Ethernet", [R("net", "Ethernet", "Connected" if eth["connected"] else "Not connected",
                                         icon="ethernet")]))
         wifi = n.get("wifi")
@@ -617,7 +616,7 @@ class NetSetup:
 
     def forget_net_answered(self, c):
         """Yes to forgetting a network. The one in use asks again: the
-        console goes offline (milestone 018)."""
+        console goes offline."""
         wifi = (self.net or {}).get("wifi") or {}
         if wifi.get("connected") and wifi.get("ssid") == c["id"] and not c.get("again"):
             self.confirm = {"cmd": "forget_net", "id": c["id"], "name": c["name"], "again": True}
@@ -636,7 +635,7 @@ class NetSetup:
                     "body": self.safe_text(f"The console is on {c['name']} now. It goes offline until it joins "
                                            "another network.", 400),
                     "yes": "Forget", "no": "Cancel"}
-        # An open network has no password to type (milestone 018's review).
+        # An open network has no password to type.
         secure = (self.network_of(c["id"]) or {"secure": True})["secure"]
         return {"kind": "confirm", "title": self.safe_text(f"Forget {c['name']}?", 300),
                 "body": "To join it again, type its password." if secure else
@@ -646,7 +645,7 @@ class NetSetup:
     def open_wifipass(self, ssid, frm, keep=None):
         """The password keyboard. While it's up no press is logged by name,
         here or in couchmix-input (quiet, set_screen): in order they'd
-        spell the password (milestone 018's review)."""
+        spell the password."""
         kb = keep or osk.Keyboard("", password=True)
         self.wifi = {"ssid": ssid, "kb": kb, "error": None, "from": frm, "presses": 0}
         self.picker = None
@@ -725,7 +724,7 @@ class NetSetup:
                 "shift": kb.shift, "hidden": kb.hidden,
                 "show": "Show" if kb.hidden else "Hide",
                 "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
-                "span": osk.COLS if k is None else k.span, "note": note, "tone": tone,
+                "note": note, "tone": tone,
                 "step": self.step_text()}
 
     # ── joining ──
@@ -835,8 +834,8 @@ class NetSetup:
 
     def password_again(self, job):
         """A saved network joined as it was, whose password didn't work
-        (the router's changed): the keyboard, empty (milestone 018's
-        review: only Done was offered)."""
+        (the router's changed): the keyboard, empty, where Done alone
+        would leave nothing to do."""
         return self.wrong_password(job) and not (self.wifi or {}).get("kb")
 
     def finish_join(self, job, next_step):
@@ -862,7 +861,7 @@ class NetSetup:
         button = "" if not done else "Try again" if self.join_again(job) else "Enter password" \
             if self.password_again(job) else "Next" if setup and job.get("result") == "joined" else "Done"
         return {"title": self.safe_text(title, 120), "line": self.safe_text(line, 300), "tone": tone,
-                "done": done, "button": button, "step": self.step_text()}
+                "done": done, "button": button}
 
     # ── the first-time setup ──
     def check_setup(self):
@@ -959,8 +958,7 @@ class NetSetup:
         """The marker's removal, asked for, and again (every
         SETUP_DONE_AGAIN_S at most) while couchmix-system's state still
         says wanted: down at the time, or the removal refused. Otherwise
-        the next start would run the setup again (milestone 018's
-        review)."""
+        the next start would run the setup again."""
         now = self.clock()
         if self.setup_done_asked is not None and now - self.setup_done_asked < SETUP_DONE_AGAIN_S:
             return
@@ -1016,7 +1014,7 @@ class NetSetup:
     def setup_index(self, items):
         """The focused row, kept by what it is (its network, or later), not
         where it is: a scan reorders the list under it, and A mustn't land
-        on a network nobody chose (milestone 018's review). Gone, the focus
+        on a network nobody chose. Gone, the focus
         stays where it was."""
         keys = ["later" if kind == "later" else "repick" if kind == "repick" else
                 "country " + x[0] if kind == "country" else x["ssid"] for kind, x in items]
@@ -1129,12 +1127,10 @@ class NetSetup:
             return {"title": "Choose your country",
                     "line": "Wi-Fi uses the channels your country allows, and no network nearby says which it is.",
                     "rows": rows, "status": status, "tone": tone, "mode": mode,
-                    "more": f"{first + 1}–{min(n, first + shown)} of {n} countries" if n > shown else "",
-                    "step": self.step_text()}
+                    "more": f"{first + 1}–{min(n, first + shown)} of {n} countries" if n > shown else ""}
         return {"title": "Connect to Wi-Fi", "line": "Choose your network. You can change it later in Settings.",
                 "rows": rows, "status": status, "tone": tone, "mode": mode,
-                "more": f"{first + 1}–{min(n, first + shown)} of {n} networks" if n > shown else "",
-                "step": self.step_text()}
+                "more": f"{first + 1}–{min(n, first + shown)} of {n} networks" if n > shown else ""}
 
     # Step 3: who's playing (the profile form, profile_* in console.py).
     def setup_profile_saved(self):
@@ -1182,7 +1178,7 @@ class NetSetup:
             line = f"The TV is showing {name}."
         else:
             line = f"The TV is showing {name}, picked automatically."
-        # The time zone (decided 2026-10-08), under the buttons: looked up
+        # The time zone, under the buttons: looked up
         # by now if Wi-Fi joined at step 2 (timezone.py).
         return {"title": "Does this look right?", "line": self.safe_text(line, 300),
                 "buttons": list(self.TV_BUTTONS), "focus": self.setup_sel, "step": self.step_text(),

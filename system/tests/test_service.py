@@ -165,7 +165,7 @@ class Base(unittest.TestCase):
         self.replies = {}
         self.power = {"HDMI-A-1": "on"}  # what the fake wlopm has
         self.wlopm_fails = ()  # its operations that fail ("--on", "--off")
-        self.nmcli = None  # NetworkManager, through the sim's pretend nmcli (milestone 018)
+        self.nmcli = None  # NetworkManager, through the sim's pretend nmcli
         self.sup = None
         # Quicker than for real, so the tests don't wait.
         self.patch(service, "DRM_EVERY_S", 0.05)
@@ -268,7 +268,7 @@ class Base(unittest.TestCase):
 class Basics(Base):
     def test_a_stalled_card_doesnt_hold_the_loop(self):
         """The Pi's SD card held one append for 3 to 9.5 s under a big
-        synced write (milestone 021): the loop logs every command, and
+        synced write: the loop logs every command, and
         answers it regardless."""
         c = self.start()
         card = threading.Event()
@@ -473,7 +473,7 @@ class Sound(Base):
 
 
 class Screen(Base):
-    """Milestone 016: the screen-off setting, and the outputs off and on
+    """The screen-off setting, and the outputs off and on
     through wlopm."""
 
     def test_the_setting_and_its_state(self):
@@ -526,7 +526,7 @@ class Screen(Base):
         self.assertEqual((r["ok"], r["error"]), (False, "wlopm exited with 1"))
 
     def test_an_on_that_fails_says_its_still_off(self):
-        """What the launcher asks again on (milestone 016's review): the
+        """What the launcher asks again on: the
         reply says the power as wlopm reads it after the failure."""
         c = self.start()
         self.assertTrue(c.call("screen_power", on=False)["ok"])
@@ -615,7 +615,7 @@ class FakeWlopm(unittest.TestCase):
 
 
 class Network(Base):
-    """Wi-Fi over the socket (milestone 018): the state, a join that falls
+    """Wi-Fi over the socket: the state, a join that falls
     back, and no password in the log. network.py's own tests have the rest
     (test_network.py)."""
 

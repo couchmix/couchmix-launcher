@@ -97,8 +97,6 @@ A failed or cancelled locator commit keeps the previous installation usable.
 Candidate ownership tickets also precede publication. Cancellation and restart
 recovery reclaim unreferenced candidates through the same guarded trash path.
 Referenced candidates retain their content and remove known repair leftovers.
-Legacy flat developer trees lack content ownership receipts and remain preserved.
-This workflow creates no new flat trees. Confirm their ownership before removal.
 
 Supervisor `dev_install` events separate reuse, required storage, and completed
 installation. Completed events record validation, hashing, extraction, file

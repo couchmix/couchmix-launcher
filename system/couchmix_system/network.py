@@ -1,4 +1,4 @@
-"""Wi-Fi and Ethernet, through NetworkManager's nmcli (milestone 018).
+"""Wi-Fi and Ethernet, through NetworkManager's nmcli.
 
 The launcher only draws; this joins, forgets and reads. nmcli talks to
 NetworkManager over D-Bus, so this needs no library beyond Python's own,
@@ -34,7 +34,7 @@ Joining never cuts the console off:
     and online: then it's kept.
   - Forgetting deletes every saved connection for that name.
 
-The way back (the hands-on finding of 2026-10-06: after a wrong password on
+The way back (found hands-on: after a wrong password on
 Azule-guest, Azule's access point, the same radio, refused the console for
 108 s. We gave NetworkManager's own autoconnect 20 s, then started its
 attempt over with `nmcli -w 45 con up`, and when that wait ran out said
@@ -511,7 +511,7 @@ class Network:
                         security=here["security"] if here else None,
                         enabled=wifi["state"] not in ("unavailable", "unmanaged"))
             del wifi["connection"]
-        # Ethernet shows only when it's plugged in (milestone 018).
+        # Ethernet shows only when it's plugged in.
         eth = eth if eth and eth["state"] not in ("unavailable", "unmanaged") else None
         conn = self.connectivity(check=False, what=((wifi or {}).get("uuid"), (wifi or {}).get("connected"),
                                                     bool(eth and eth["connected"])))

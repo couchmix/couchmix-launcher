@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""couchmix-bt: the Bluetooth manager (milestone 002).
+"""couchmix-bt: the Bluetooth manager.
 
 Pairs controllers with no keyboard, forgets them, and passes BlueZ's
 authorization requests on as yes/no prompts. Runs as the couchmix-bt user
@@ -10,9 +10,9 @@ object per line, like the supervisor does.
 
 Pads pair only when someone asks: there's no discovery outside a pair or
 scan session. The launcher's pairing screen, like the Switch's, runs a multi
-session for as long as it's open (milestone 012). Its discovery runs in
+session for as long as it's open. Its discovery runs in
 bursts for as long as the screen is open: the Pi 5's Wi-Fi shares the chip
-and antenna with Bluetooth, and inquiry back to back took the Wi-Fi down.
+and antenna with Bluetooth, and inquiry back to back takes the Wi-Fi down.
 While someone's likely pairing, for 2 minutes (--fast-for) after the
 session starts, a pad connects or a new one is heard, they're 5 s long
 (--burst-on) and 10 s apart (--burst-off), so a pad in pairing mode, which
@@ -30,18 +30,18 @@ at most. A pad already paired that reconnects is just reported connected.
 A pad the Pi already has a pairing for, heard by inquiry on the pairing
 screen and not connecting by itself (--repair-grace, 2 s), is in pairing
 mode: its own key is gone, so it's paired fresh, the stale pairing removed
-first (milestone 018). On 2026-10-06 the 8BitDo, put in pairing mode
-mid-game, dropped its pairing; trying it with the old bond failed, and the
-bond made by a pairing whose Connect then failed blocked every Pair after
-with AlreadyExists, until the three tries ran out. Now each time it's heard
+first. The 8BitDo, put in pairing mode mid-game, drops its pairing; trying
+it with the old bond fails, and the bond made by a pairing whose Connect
+then fails blocks every Pair after with AlreadyExists, until the three
+tries run out. So each time it's heard
 like that its stale pairing goes and its tries start over (MULTI_FRESH
 times a session at most), and a pad forgotten from anywhere starts over
 too, as long as it was paired: an unpaired pad BlueZ drops 30 s after it
 last heard it keeps its tries. Connect follows a Pair at once: nothing in
 BlueZ opens a pad's HID after a Pair, and the link a Pair leaves up isn't
-it (milestone 018's review).
+it.
 
-No discovery around a connection (milestone 013). A gamepad's connection
+No discovery around a connection. A gamepad's connection
 changing holds the bursts: BlueZ saying it's Connected, or Paired, ends a
 burst under way at once and the next waits. The hold lasts while its driver
 sets it up (connected with no input device yet, up to --input-wait) and
@@ -132,8 +132,8 @@ A gamepad that's connected but has no input device --input-wait seconds
 (12) after it connected is disconnected once, so that it reconnects and its
 driver probes it again. On the Pi, hid-nintendo's probe of a pad that
 connected while the radio was choked timed out, and BlueZ kept the pad
-connected with nothing reading it until it was turned off and on (milestone
-012). An input device is a node in /sys/class/input whose uniq is the pad's
+connected with nothing reading it until it was turned off and on.
+An input device is a node in /sys/class/input whose uniq is the pad's
 address, or whose HID device's HID_UNIQ is. A pad disconnected for this
 isn't disconnected for it again for a minute (--input-backoff), then two,
 four, up to 16; once it's set up and talking that starts over. Each
@@ -143,10 +143,10 @@ A gamepad whose input devices include a motion sensor and that sends
 nothing at all on any of them, buttons, sticks or sensor, in the
 --silent-wait seconds (5) after they appear is disconnected the same way,
 with the same backoff (they share it), as "silent_pad". On the Pi the
-8BitDo came up like that three times on 2026-10-04, each time right after a
+8BitDo came up like that three times in a day, each time right after a
 pairing: hid-nintendo set it up, every command it sent was answered, and
-then not one report came, until the pad was disconnected and reconnected
-(milestone 013). The sensor is what makes silence mean something: a
+then not one report came, until the pad was disconnected and reconnected.
+The sensor is what makes silence mean something: a
 connected Switch or PlayStation pad's motion sensor reports a hundred times
 a second or more while it lies still (hid-nintendo, hid-playstation, each
 report with its MSC_TIMESTAMP). A pad without one (an Xbox pad, which
@@ -159,10 +159,10 @@ its first event, or none).
 
 Every gamepad's link gets a link supervision timeout of --link-timeout
 seconds (5) once it's connected, and so does each one already connected
-when this service starts (milestone 015). The spec's default is 20 s, and
-that's how long a pad that went quiet (put into pairing mode, turned off,
-out of range) stayed connected, and the pairing screen waited for it. The
-8BitDo's own stalls, up to 3.5 s, ride under 5 s. Writing it takes the
+when this service starts. The spec's default is 20 s, and
+that's how long a pad that goes quiet (put into pairing mode, turned off,
+out of range) would stay connected, and the pairing screen would wait for
+it. The 8BitDo's own stalls, up to 3.5 s, ride under 5 s. Writing it takes the
 link's handle and CAP_NET_RAW, which a user unit can't grant, so a small
 helper does it (--lsto-helper, couchmix_lsto.c, which console/pi/setup.sh
 builds with that file capability); each is logged ("link_timeout", with
@@ -236,7 +236,7 @@ DISCOVERY_RETRY_S = 2.0  # StartDiscovery failed: try again after this
 # listening. Otherwise IDLE_ON_S on, IDLE_OFF_S off: still longer than a
 # pad's inquiry scan interval (1.28 s). On the Pi about 90% of the pings
 # sent during a burst came back late or not at all, and almost none sent
-# between them (milestone 012): 5 s every 15 s put 12-30% of them over
+# between them: 5 s every 15 s put 12-30% of them over
 # 100 ms, 2.5 s every minute 4% on top of the Wi-Fi's own 1-3%, enough to
 # push p95 past 100 ms; 1.5 s every minute leaves it alone 97.5% of the
 # time.
@@ -247,9 +247,9 @@ IDLE_OFF_S = 58.5
 FAST_FOR_S = 120.0
 # No discovery for this long after a gamepad's connection changes (once its
 # driver has set it up, with the input check): hid-nintendo's setup of the
-# 8BitDo took 0.2-5 s, and timed out (9.2 s) with discovery choking the radio
-# (milestone 012). The fake backend has no radio, and keeps the 5 s the
-# sims were built with.
+# 8BitDo took 0.2-5 s, and timed out (9.2 s) with discovery choking the
+# radio. The fake backend has no radio, and keeps the 5 s the sims were
+# built with.
 SETTLE_S = 15.0
 FAKE_SETTLE_S = 5.0
 REST = "rest"  # take(): the burst is over
@@ -267,7 +267,7 @@ EVENT_READ = 24 * 64  # bytes per read: whole struct input_events on a 64-bit ke
 SYS_INPUT = "/sys/class/input"
 DEV_INPUT = "/dev/input"
 INPUT_PROP_ACCELEROMETER = 0x06  # a motion sensor's node has this property
-# A gamepad's link supervision timeout (milestone 015): 5 s, in the
+# A gamepad's link supervision timeout: 5 s, in the
 # controller's 0.625 ms slots. Linux leaves the spec's 20 s.
 LINK_TIMEOUT_S = 5.0
 LSTO_HELPER = "/usr/local/libexec/couchmix-lsto"
@@ -318,12 +318,12 @@ class JsonLog:
     it becomes path.1 (replacing the last one) and a new file starts, so it
     never takes more than twice that, and the newest lines are always in
     path. Every service's log follows the same rule (the supervisor's
-    JsonLog); each has its own copy, as each is deployed on its own.
+    JsonLog); each has its own copy.
 
     Written by a thread of its own, as the supervisor's and couchmix-input's
-    are (milestone 021): on the Pi, under a big synced write elsewhere, one
-    append waited 3 to 9.5 s on the SD card, and the event loop would have
-    waited with it. Lines are in the file a moment after write_line
+    are: on the Pi, under a big synced write elsewhere, one append waited
+    3 to 9.5 s on the SD card, and the event loop would have waited with
+    it. Lines are in the file a moment after write_line
     returns; flush() waits for them, and sync_log answers once they're
     there."""
 
@@ -992,7 +992,7 @@ class FakeBackend:
         if not self.discovering:
             return
         if advertised and not any(p is pad for p in self.advertising):
-            return  # out of pairing mode (paired, or unadvertised) since this discovery began
+            return  # out of pairing mode (paired) since this discovery began
         dev = self.devices.get(pad["Address"])
         if dev:
             self.update(dev, RSSI=pad["RSSI"])
@@ -1060,13 +1060,12 @@ class FakeBackend:
                      a pad in pairing mode: discovery finds it, "after"
                      seconds after it starts (or now, if it's running), and
                      every time it starts again, until it's paired
-          unadvertise {"address"}  it leaves pairing mode (no address: all of them)
           disconnect {"address"}   the pad sleeps or leaves
           connect    {"address"}   the pad wakes and reconnects
           unplug     {"address"}   the pad drops its bond (virtual cable unplug)
           authorize  {"address"}   a DualShock 4 plugged in by cable asks to pair
           stale      {"address"}   a paired pad put in pairing mode drops its own key, as
-                                   the 8BitDo did mid-game on 2026-10-06: it disconnects
+                                   the 8BitDo does mid-game: it disconnects
                                    and is heard by inquiry still paired here; Pair says
                                    AlreadyExists and Connect fails (its link flapping up
                                    and down) until the Pi's pairing is removed
@@ -1086,10 +1085,6 @@ class FakeBackend:
                 pad = self.advertising[-1]
                 self.later(pad.pop("after"), self.appear, pad, True)
             return {"ok": True}
-        if op == "unadvertise":
-            before = len(self.advertising)
-            self.advertising = [p for p in self.advertising if address and p["Address"] != address]
-            return {"ok": True, "stopped": before - len(self.advertising)}
         if op == "authorize":
             if dev is None:
                 dev = self.add({"Address": address or "1C:A0:B8:00:00:01", "Name": "Wireless Controller",
@@ -1461,7 +1456,7 @@ class Manager:
             self.link_timeouts.pop(dev.address, None)
             self.emit("disconnected", address=dev.address, name=dev.name, icon=dev.icon)
 
-    # ── a gamepad's link supervision timeout (milestone 015) ──
+    # ── a gamepad's link supervision timeout ──
     def set_link_timeout(self, dev):
         """A gamepad just connected (or was connected at start): its link
         drops after --link-timeout seconds of silence, not the spec's 20."""
@@ -2031,7 +2026,7 @@ class Manager:
             # The Pi has a pairing for it, and it answers inquiry: unless
             # it's just waking up, it's in pairing mode and its key is
             # gone. Paired fresh, the stale pairing removed first, not
-            # tried as it is (milestone 018).
+            # tried as it is.
             if await self.reconnects(dev):
                 self.log("reconnected", session=s.id, address=address)
                 return "again"

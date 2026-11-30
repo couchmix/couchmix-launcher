@@ -149,9 +149,7 @@ class Ids(unittest.TestCase):
                           ("https://e.com/noext", "noext"),
                           # One line for the TV: no newline, NUL or escape from the URL.
                           ("https://e.com/a%0Ab%00c%1B%5B2J.cmx", "a b c [2J"),
-                          ("https://e.com/" + "x" * 300 + ".cmx", "x" * 100),
-                          # A wasm cart's address names the game the same way.
-                          ("https://e.com/games/space-race.wasc", "space-race")):
+                          ("https://e.com/" + "x" * 300 + ".cmx", "x" * 100)):
             with self.subTest(url=url):
                 self.assertEqual(urls.file_stem(url), stem)
 

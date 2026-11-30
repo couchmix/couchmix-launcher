@@ -134,11 +134,11 @@ def theme(mode, pal=GRAPHITE):
         err = (0.55 if light else 0.76, 0.18 if light else 0.14, err_h)
     coral = fit(*err, [ground], 4.6, step)
 
-    # Not the mockups': muted on a panel's focused row (raised2), and coral
-    # on a panel or its focused row. The mockups draw neither, and theme()
-    # fits muted to the ground and raised only, coral to the ground only:
-    # in light that's 3.97:1 and 3.38:1 (milestone 014's review). Fitted
-    # the same way against those surfaces too; in dark they're unchanged.
+    # Muted on a panel's focused row (raised2), and coral on a panel or
+    # its focused row. Fitted to the ground and raised only (muted) or the
+    # ground only (coral), in light they'd be 3.97:1 and 3.38:1 there, so
+    # they're fitted the same way against those surfaces too; in dark
+    # they're unchanged.
     focus_tint = "#FFD2A8" if light else "#603121"
     panels = [ground, raised, raised2, focus_tint]
     muted_on_focus = fit(0.5 if light else 0.74, min(max(C, pC) * (2.4 if light else 0.7), 0.03), pH,

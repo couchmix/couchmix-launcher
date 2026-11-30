@@ -19,7 +19,7 @@ Fader {
     readonly property real rowH: (roomy ? 104 : tight ? 68 : 80) * u
     readonly property bool bad: info.tone === "bad"
     readonly property bool turning: info.active === true && !bad && pair.active && root.live
-    // The spinner's ring and the arc that turns on it (the mockup's).
+    // The spinner's ring and the arc that turns on it.
     readonly property string track: "M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16z"
     readonly property string arcPath: "M12 4a8 8 0 0 1 8 8"
 
@@ -51,7 +51,7 @@ Fader {
         Item { width: 1; height: (pair.tight ? 16 : 24) * pair.u }
 
         // What to do: 32 px, lines 1.4 high, no wider than 820 px, its
-        // lines balanced as the mockup's text-wrap: balance does.
+        // lines balanced as CSS's text-wrap: balance does.
         Item {
             width: parent.width
             height: line.lineCount * 44.8 * pair.u
@@ -70,8 +70,8 @@ Fader {
                 readonly property real most: 820 * pair.u
                 readonly property int lines: Math.max(1, Math.ceil(whole.advanceWidth / most))
                 anchors.horizontalCenter: parent.horizontalCenter
-                // Lines laid out fm.height apart, but 44.8 px in the mockup:
-                // each one's leading is split above and below it there.
+                // Lines are laid out fm.height apart, in rows 44.8 px high:
+                // each one's leading is split above and below it.
                 y: (44.8 * pair.u - fm.height) / 2
                 width: Math.min(most, whole.advanceWidth / lines + 0.6 * font.pixelSize)
                 horizontalAlignment: Text.AlignHCenter
@@ -195,9 +195,8 @@ Fader {
                     }
                 }
 
-                // As tall as a pad's row (milestone 015; the mockup had it
-                // 80 px under 104 px pads), and taller only for a status
-                // that takes two lines.
+                // As tall as a pad's row, and taller only for a status that
+                // takes two lines.
                 Item {
                     objectName: "pairLooking"
                     width: parent.width

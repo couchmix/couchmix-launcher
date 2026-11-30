@@ -1,5 +1,5 @@
 #!/bin/bash
-# couchmix-no-firstrun (milestone 020; image/customize.sh installs it, and
+# couchmix-no-firstrun (image/customize.sh installs it, and
 # couchmix-no-firstrun.service runs it): Raspberry Pi Imager's OS
 # customisation, ignored.
 #

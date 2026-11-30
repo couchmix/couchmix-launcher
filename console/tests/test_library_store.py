@@ -5,11 +5,10 @@ newest version of a record wins, directory syncs are coalesced and ordered,
 and a fetch worker starts only once its record is on disk. A download
 stopped part way keeps what it got, however it was stopped, until Discard
 download, and verifying is slowed while a game is in front. And the
-installed tree (milestone 021): a launch checks it without reading it, an
+installed tree: a launch checks it without reading it, an
 install the record doesn't know is adopted from its installed.json, half
-of one is taken away, a tree that changed is taken out, refusals for the
-format and runtime are judged again at a start, and a wasm cart from
-before is deleted.
+of one is taken away, a tree that changed is taken out, and refusals for
+the format and runtime are judged again at a start.
 
   python3 tests/test_library_store.py -v     (from console/; stdlib only)
 """
@@ -122,7 +121,7 @@ class FakeSupervisor:
             os.makedirs(p)
         self.args = argparse.Namespace(
             library=d["library"], downloads=d["downloads"], saves=d["saves"], results=d["results"],
-            runtime_dir=d["run"], profile="default", fetch_python=worker, scope=False,
+            runtime_dir=d["run"], fetch_python=worker, scope=False,
             download_stall=3.0, download_reserve=0, fetch_cpu_weight=20, fetch_memory_max="512M")
         self.lock = threading.RLock()
         self.events = Events()
@@ -272,7 +271,7 @@ class StoreCase(unittest.TestCase):
 class WriterTest(StoreCase):
     def test_the_lock_and_commands_dont_wait_for_a_10s_fsync_stall(self):
         a = self.game("a", "installed", cart=True)
-        save = self.lib.save_path(a)  # a directory, the game's /save
+        save = self.lib.save_dir(a)  # a directory, the game's /save
         os.makedirs(save)
         with open(os.path.join(save, "progress.sav"), "wb") as f:
             f.write(b"progress")
@@ -338,7 +337,7 @@ class WriterTest(StoreCase):
 
     def test_newest_version_wins_and_directory_syncs_coalesce(self):
         a = self.game("a")
-        saves = os.path.dirname(self.lib.save_path(a))
+        saves = os.path.dirname(self.lib.save_dir(a))
         os.makedirs(saves)
         self.disk.log.clear()
         self.hold_the_writer(a)  # the first version, under way
@@ -578,8 +577,8 @@ class KeptDownloads(StoreCase):
         self.assertTrue(self.wait_download_end())
         with self.sup.lock:
             rec = self.lib.games[c]
-            self.assertEqual((rec["state"], rec["name"], rec["runtime"], rec["size"]),
-                             ("installed", "Installed", "couchmix-1", len(data)))
+            self.assertEqual((rec["state"], rec["name"], rec["size"]),
+                             ("installed", "Installed", len(data)))
             self.assertEqual(rec["validation"]["program"]["path"], "bin/game")
             self.assertIsNone(self.lib.check_installed(c))
         self.assertTrue(self.lib.writer.flush(10))
@@ -767,7 +766,7 @@ class Trees(unittest.TestCase):
             inst = json.load(f)
         self.assertEqual((rec["state"], rec["size"], rec["sha256"], rec["etag"]),
                          ("installed", inst["size"], inst["sha256"], '"e"'))
-        self.assertEqual((rec["name"], rec["runtime"], rec["installed_at"]), ("Test Cart", "couchmix-1", 1700000000.0))
+        self.assertEqual((rec["name"], rec["installed_at"]), ("Test Cart", 1700000000.0))
         self.assertIn(("cart_adopted", gid), notes)
         self.assertEqual(os.listdir(self.lib.downloads), [])
         self.assertEqual(self.hashed, [])

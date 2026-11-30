@@ -1,4 +1,4 @@
-# The Wi-Fi country's root helper in a container (milestone 020): Debian
+# The Wi-Fi country's root helper in a container: Debian
 # trixie with systemd as PID 1, polkit, and trixie's own tzdata and
 # wireless-regdb (the countries the helper takes). There's no Wi-Fi here,
 # so iw, rfkill and nmcli are stand-ins that log what they're asked

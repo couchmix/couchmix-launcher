@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestone 006 in the launcher, headless (as test_launcher_ui): Settings,
+"""Settings in the launcher, headless (as test_launcher_ui): Settings,
 the power menu, the display mode on trial, toasts that wait for a game to
 leave the front, the library's place across a restart, and other screen
 sizes. Against the fake library supervisor and the real couchmix-system
@@ -218,7 +218,6 @@ class Headless(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Restart the console?")
         self.assertEqual(self.backend.views["dialog"]["focus"], "no", "on Cancel")
-        self.assert_item_absent("dialogHints")
         self.shot("settings-restart-confirm")
         self.tap("left")
         self.assertEqual(self.backend.views["dialog"]["focus"], "yes")

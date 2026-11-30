@@ -50,18 +50,15 @@ def entries(src):
     return sorted(out)
 
 
-def check(src, check_program=True):
+def check(src):
     """The tree's manifest and program, checked as the runner would.
-    check_program=False skips the program's ELF checks (a cart built for
-    tests on another machine)."""
+    Returns the manifest."""
     with open(os.path.join(src, "manifest.json"), "rb") as f:
         m = manifest.Manifest(manifest.loads(f.read(manifest.MANIFEST_MAX + 1)))
-    payload_total = m.check_files((rel, os.path.getsize(full)) for rel, full, _ in entries(src))
+    m.check_files((rel, os.path.getsize(full)) for rel, full, _ in entries(src))
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
         raise manifest.Refused("bad_exec", f"the program {m.exec[0]} isn't a file in the tree")
-    if not check_program:
-        return m, {"runtime": m.runtime, "exec": m.exec, "bytes": payload_total}
     with open(prog, "rb") as f:
         def read(off, n):
             f.seek(off)
@@ -73,14 +70,14 @@ def check(src, check_program=True):
             with open(full, "rb") as lf:
                 manifest.check_shared_lib(lambda off, n, _f=lf: (_f.seek(off), _f.read(n))[1],
                                           os.path.getsize(full), f"the library {rel}")
-    return m, {"runtime": m.runtime, "exec": m.exec, "bytes": payload_total, **info}
+    return m
 
 
-def pack(src, out, check_program=True):
+def pack(src, out):
     """Writes src's tree to out as a .cmx. Returns the manifest."""
     if not os.path.isfile(os.path.join(src, "manifest.json")):
         raise manifest.Refused("manifest_damaged", f"{src} has no manifest.json")
-    m = check(src, check_program)[0]
+    m = check(src)
     tmp = out + ".part"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for rel, full, mode in entries(src):
@@ -100,11 +97,9 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Pack a cart tree into a .cmx.")
     p.add_argument("src", help="the tree: manifest.json and the program it names")
     p.add_argument("-o", "--output", required=True, help="the .cmx to write")
-    p.add_argument("--no-check-program", action="store_true",
-                   help="skip the program's ELF checks (a cart built for tests)")
     a = p.parse_args(argv)
     try:
-        m = pack(a.src, a.output, check_program=not a.no_check_program)
+        m = pack(a.src, a.output)
     except manifest.Refused as e:
         print(f"couchmix-pack: refused {e.reason}: {e.detail}", file=sys.stderr)
         return 1

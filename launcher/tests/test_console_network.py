@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for milestone 018 in the launcher's logic (netsetup.py, mixed
-into console.py): Settings > Network, the password keyboard, joining and
+"""Unit tests for Wi-Fi and the first-time setup in the launcher's logic
+(netsetup.py, mixed into console.py): Settings > Network, the password keyboard, joining and
 forgetting, and the first-time setup. couchmix-system's network state is
 built as its network.py sends it. Standard library only:
 
@@ -99,8 +99,7 @@ class NetBase(Base):
 
     def secret_free(self, *secrets):
         """Not in the log, nor to be rebuilt from it: the pad's presses on
-        the password keyboard, replayed on one of its own, mustn't spell it
-        (milestone 018's review)."""
+        the password keyboard, replayed on one of its own, mustn't spell it."""
         text = json.dumps(self.logged)
         for x in secrets:
             self.assertNotIn(x, text)
@@ -152,11 +151,11 @@ class Words(unittest.TestCase):
                                                     "console is offline."))
 
     def test_the_way_back(self):
-        """The hands-on finding of 2026-10-06: the title said "Joining
-        Azule-guest" over "Going back to Azule...", and after 45 s it said
-        Azule hadn't come back while NetworkManager was still at it. Now the
-        title says the join failed at once, and the line never says the way
-        back failed: it's still trying, then what to do."""
+        """The title mustn't say "Joining Azule-guest" over "Going back to
+        Azule...", nor after 45 s that Azule hasn't come back while
+        NetworkManager is still at it. The title says the join failed at
+        once, and the line never says the way back failed: it's still
+        trying, then what to do."""
         def w(**j):
             return join_words({"ssid": "Upstairs", "back_to": "Home", "state": "falling_back",
                                "error": "wrong_password", "following": True, **j}, b="B")[:2]
@@ -178,10 +177,9 @@ class Words(unittest.TestCase):
                                     "in_range": True})[1].endswith("try restarting the router."))
 
     def test_the_network_in_use_with_a_wrong_password(self):
-        """Enter password on the network in use, mistyped (HANDS_ON step 7):
-        the way back is to the same network, with its saved password, which
-        "Couldn't join Home ... Going back to Home..." didn't say (the review
-        of the hands-on fixes)."""
+        """Enter password on the network in use, mistyped: the way back is
+        to the same network, with its saved password, which "Couldn't join
+        Home ... Going back to Home..." wouldn't say."""
         def w(**j):
             return join_words({"ssid": "Home", "back_to": "Home", "state": "falling_back",
                                "error": "wrong_password", "following": True, **j})[:2]
@@ -370,8 +368,8 @@ class NetworkSection(NetBase):
 
 
 class Review(NetBase):
-    """Milestone 018's review: joins followed apart from their screen, the
-    password kept out of the log, a few sentences and the dark."""
+    """Joins followed apart from their screen, the password kept out of the
+    log, a few sentences and the dark."""
 
     def test_the_password_cant_be_rebuilt_from_the_log(self):
         """Typed on the pad, every press logged (pad_button with its action,
@@ -395,7 +393,7 @@ class Review(NetBase):
 
     def test_a_restart_mid_join_says_so(self):
         """couchmix-system restarted mid-join: its state has no job. Not
-        Connecting... for ever (milestone 018's review)."""
+        Connecting... for ever."""
         c = self.to_network()
         self.press("confirm", "down", "down", "down", "confirm")  # Cafe Guest, open
         c.on_system({"reply_to": "wifi_join", "ok": True, "n": 3})
@@ -441,8 +439,7 @@ class Review(NetBase):
 
     def test_a_saved_networks_password_that_no_longer_works(self):
         """Join on a saved network whose router's password changed: A is
-        Enter password, the keyboard, not only Done (milestone 018's
-        review)."""
+        Enter password, the keyboard, not only Done."""
         c = self.to_network(network(saved=(HOME, NEIGH)))
         self.press("confirm", "down", "down", "confirm", "confirm")  # Neighbours 5G: Join
         c.on_system({"reply_to": "wifi_join", "ok": True, "n": 5})
@@ -466,7 +463,7 @@ class Review(NetBase):
 
     def test_no_scans_in_the_dark(self):
         """Nobody's looking with the screen off: no rescan every 20 s for as
-        long as it's off, and one as it wakes (milestone 018's review)."""
+        long as it's off, and one as it wakes."""
         c = self.to_network()
         self.advance(60)
         n = self.system.cmds().count("wifi_scan")
@@ -484,11 +481,11 @@ class Review(NetBase):
 
 
 class WayBack(NetBase):
-    """The hands-on finding of 2026-10-06: a wrong password on Azule-guest,
-    then Azule's access point refused the console for 108 s. The join
-    screen said "Joining Azule-guest" over "Going back to Azule...", and
-    then that Azule hadn't come back while NetworkManager was still at it.
-    couchmix-system now follows the way back for as long as it takes."""
+    """A wrong password on Azule-guest, then Azule's access point refuses
+    the console for 108 s. The join screen mustn't say "Joining
+    Azule-guest" over "Going back to Azule...", nor that Azule hasn't come
+    back while NetworkManager is still at it: couchmix-system follows the
+    way back for as long as it takes."""
 
     def wrong(self):
         c = self.to_network()
@@ -544,8 +541,8 @@ class WayBack(NetBase):
         self.assertEqual(len(c.toasts_said), n + 1)
 
     def test_another_join_isnt_held_up_by_it(self):
-        """In the hands-on case the user went on to join Azule by hand. The
-        way back is only following NetworkManager: a join takes over."""
+        """The user goes on to join Azule by hand. The way back is only
+        following NetworkManager: a join takes over."""
         c = self.wrong()
         self.press("back")
         self.back(slow=True)
@@ -564,8 +561,8 @@ class WayBack(NetBase):
         self.assertEqual(c.wifijoin_view()["title"], "Connected to Couchmix Home")
 
 
-    # ── the review of the hands-on fixes: what's said about the way back,
-    # away from the join screen and on it ──
+    # ── what's said about the way back, away from the join screen and
+    # on it ──
     def test_the_advice_on_screen_isnt_toasted_again(self):
         c = self.wrong()
         self.back()
@@ -758,7 +755,7 @@ class Setup(NetBase):
     def test_set_up_wifi_later(self):
         """Up from the first network goes round to it, always in view at
         the bottom; and B from Who's playing comes back to the list, which
-        was shown, not skipped (milestone 018's review)."""
+        was shown, not skipped."""
         c = self.start()
         self.press("confirm")
         self.settle()
@@ -799,8 +796,8 @@ class Setup(NetBase):
 
     def test_a_rescan_keeps_the_focus_on_its_network(self):
         """The list is strongest first and rescanned every 20 s: the focus
-        follows its network, so A never lands on one nobody chose (milestone
-        018's review: Cafe Guest, open, joined at once)."""
+        follows its network, so A never lands on one nobody chose (Cafe
+        Guest, open, would be joined at once)."""
         c = self.start()
         self.press("confirm")
         self.settle()
@@ -833,8 +830,7 @@ class Setup(NetBase):
 
     def test_back_to_wifi_online_already_stays_there(self):
         """Joined at step 2, Next, then B: the list, to choose another, and
-        the next network state doesn't throw it forward (milestone 018's
-        review)."""
+        the next network state doesn't throw it forward."""
         c = self.start()
         self.press("confirm")
         self.settle()
@@ -854,7 +850,7 @@ class Setup(NetBase):
     def test_the_markers_removal_is_asked_again(self):
         """couchmix-system down at Keep: its removal is asked again once a
         state still says wanted, so the next start doesn't run the setup
-        again (milestone 018's review)."""
+        again."""
         c = self.start(network())
         self.press("confirm", "start")
         c.on_sup({"reply_to": "edit_profile", "ok": True})
@@ -881,7 +877,7 @@ class Setup(NetBase):
     def test_whos_playing_waits_for_the_profiles(self):
         """Started before the supervisor's profiles are in: Who's playing
         mustn't add a profile (which went home, out of the setup), it waits
-        and renames the first one once they're in (milestone 018's review)."""
+        and renames the first one once they're in."""
         c = self.connect()
         self.sys(network(), setup=True)
         self.assertEqual(c.screen, "pairing")
@@ -971,7 +967,7 @@ class Setup(NetBase):
 
 
 def country(state, code=None, how=None, error=None):
-    """couchmix-system's wifi_country (milestone 020), as wificountry.py sends it."""
+    """couchmix-system's wifi_country, as wificountry.py sends it."""
     names = {"US": "United States", "CA": "Canada", "DE": "Germany", "FR": "France"}
     return {"state": state, "country": code, "name": names.get(code), "how": how, "announced": {}, "aps": None,
             "error": error}
@@ -984,7 +980,7 @@ COUNTRIES = [["US", "United States"], ["AX", "Åland Islands"], ["AL", "Albania"
 
 
 class Country(NetBase):
-    """The Wi-Fi country in the setup's Wi-Fi step (milestone 020): "Finding
+    """The Wi-Fi country in the setup's Wi-Fi step: "Finding
     Wi-Fi..." while couchmix-system listens for it, the networks once it's
     set, and the countries to choose from when no network says it."""
 
@@ -1196,8 +1192,8 @@ class Country(NetBase):
 
     def test_nothing_to_wait_for(self):
         """A country set already (a console from a computer), no Wi-Fi to
-        set one for (unknown), or a couchmix-system from before milestone
-        020 that doesn't say: the networks at once."""
+        set one for (unknown), or a state that doesn't say: the networks
+        at once."""
         for st in (country("set", "US"), country("unknown"), None):
             self.setUp()
             c = self.connect()

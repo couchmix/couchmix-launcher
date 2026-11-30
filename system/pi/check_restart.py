@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restart for real, over a game with a save (milestone 006, task 5).
+"""Restart for real, over a game with a save.
 
 On the Pi, with the console up and a game with a save running (the Godot
 probe, whose user://probe-save.json counts its frames, or the test kit's
@@ -49,8 +49,8 @@ def call(sock, msg, timeout=10):
 
 
 def save_path(st):
-    # The game's profile is the active one (milestone 017). A game's saves
-    # are a directory (milestone 021), its /save, which is its $HOME. A
+    # The game's profile is the active one. A game's saves are a
+    # directory, its /save, which is its $HOME. A
     # Godot game's user:// is ~/.local/share/godot/app_userdata/<project>/,
     # where the Godot probe keeps probe-save.json; countcart keeps
     # /save/counter.
@@ -180,7 +180,7 @@ def after():
     events = [r for r in jsonl(os.path.join(RESULTS, "events.jsonl"))
               if p["press_monotonic"] <= r.get("t", 0) <= p["press_monotonic"] + 60]
     out["game"] = [pick(r, "t", "kind", "reason", "sig", "rc") for r in events
-                   if r.get("kind") in ("kill", "saved", "save_failed", "terminated")]
+                   if r.get("kind") in ("kill", "saved", "terminated")]
     now = counter(p["save"])
     out["save"] = {"before": p["save_counter_before"], "after": now,
                    "kept": now is not None and p["save_counter_before"] is not None

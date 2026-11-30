@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A host on the network that claims the console's enrolling service
-(milestone 020's review): it announces "Couchmix on couchmix" as a
+"""A host on the network that claims the console's enrolling service: it
+announces "Couchmix on couchmix" as a
 _couchmix-dev._tcp service of its own, and answers every question about it,
 avahi's probes too, so avahi on the console sees its name taken. mdns.py
 must then publish under avahi's next name, rather than stay withdrawn while

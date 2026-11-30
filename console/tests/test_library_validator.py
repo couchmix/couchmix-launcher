@@ -22,7 +22,7 @@ import unittest
 import zipfile
 import zlib
 
-from test_library_kit import (DEFAULT_MANIFEST, EM_X86_64, MiB, PNG, SDL2, CARTS, FIXTURES, CONSOLE, big_zip,
+from test_library_kit import (DEFAULT_MANIFEST, EM_X86_64, MiB, PNG, SDL2, CARTS, CONSOLE, big_zip,
                               bomb_cart, cart, deflate, elf, no_present_program, patch_declared_size, raw_zip,
                               console_cart, static_program, write, x86_program)
 
@@ -71,10 +71,9 @@ class ZipRules(Base):
         self.assertEqual(r["program"]["exec"], ["bin/game"])
         self.assertEqual(r["program"]["path"], "bin/game")
         self.assertEqual(r["program"]["bytes"], len(elf()))
-        self.assertEqual(r["program"]["interp"], validate.INTERP)
+        self.assertEqual(r["program"]["interp"], validate.mf.INTERP)
         self.assertEqual(r["program"]["needed"], [SDL2, "libc.so.6"])
-        self.assertEqual((r["runtime"], r["save_max"]), ("couchmix-1", 64 * MiB))
-        self.assertEqual((r["meta"]["runtime"], r["meta"]["save_max"]), ("couchmix-1", 64 * MiB))
+        self.assertEqual((r["save_max"], r["meta"]["save_max"]), (64 * MiB, 64 * MiB))
         self.assertEqual((r["files"], r["unpacked_total"]),
                          (2, len(elf()) + len(json.dumps(DEFAULT_MANIFEST))))
         self.assertTrue(r["full"])
@@ -127,10 +126,8 @@ class ZipRules(Base):
         self.assertTrue(r["detail"].startswith("the cartridge is "))
 
     def test_the_caps(self):
-        # The archive and its total, raised on 2026-10-07 for much bigger
-        # games (docs/MILESTONE_003.md); one file 512 MiB since 2026-10-08;
-        # the program's own cap (wasm's 128 MiB was V8's); the manifest's,
-        # runner/manifest.py's.
+        # The archive and its total; one file; the program's own cap; the
+        # manifest's, runner/manifest.py's.
         GiB = 1 << 30
         self.assertEqual(validate.CAPS, {"cart_bytes": 16 * GiB, "program_bytes": 256 * MiB,
                                          "entry_bytes": 512 * MiB, "total_bytes": 64 * GiB,
@@ -144,7 +141,7 @@ class ZipRules(Base):
         r = self.refused(patch_declared_size(data, "assets/big.bin", 513 * MiB), "file_too_large")
         self.assertEqual(r["detail"], "'assets/big.bin' unpacks to 513 MiB; the limit is 512 MiB")
         self.accepted(patch_declared_size(data, "assets/big.bin", 512 * MiB), full=False)
-        # Nothing about an int32 any more (the wasm runner's asset sizes).
+        # Past 2 GiB too, where the cap allows it.
         caps = {"entry_bytes": 4 << 30}
         self.accepted(patch_declared_size(data, "assets/big.bin", 1 << 31), caps=caps, full=False)
 
@@ -332,7 +329,7 @@ class Zip64(Base):
 
 class TreeRules(Base):
     """What the zip is unpacked to: files and directories at paths inside
-    it, and nothing else (docs/MILESTONE_021.md, "The cart")."""
+    it, and nothing else (docs/DEVELOPING.md, "The cart")."""
 
     def test_paths_out_of_the_tree(self):
         for name in ("../evil", "/etc/passwd", "assets/../../x", "a//b", "./a", "a/./b", "assets/..", "."):
@@ -438,16 +435,13 @@ class ManifestRules(Base):
         for bad in (None, "1", True, [1]):
             self.refused(cart(manifest=manifest(couchmix=bad)), "manifest_damaged")
         self.accepted(cart(manifest=manifest(couchmix=1.0)))
-        # A wasm cart's manifest: no format at all.
-        self.refused(cart(manifest={"name": "Old", "abi": 4, "entry": "cart.wasm"}), "manifest_damaged")
 
     def test_the_runtime(self):
         r = self.refused(cart(manifest=manifest(runtime="couchmix-2")), "runtime_unsupported")
         self.assertEqual(r["detail"], "built for runtime couchmix-2; this console has couchmix-1")
-        self.assertIsNone(r["runtime"])
         self.refused(cart(manifest=manifest(runtime=2)), "manifest_damaged")
         # Left out, it's this console's.
-        self.assertEqual(self.accepted(cart(manifest=manifest(runtime=None)))["runtime"], "couchmix-1")
+        self.accepted(cart(manifest=manifest(runtime=None)))
 
     def test_exec(self):
         r = self.accepted(cart(manifest=manifest(exec=["bin/game", "--fullscreen", ""])))
@@ -542,21 +536,6 @@ class GamePage(Base):
             self.assertIn(why, r["meta"]["notes"][0])
 
 
-class NetRules(Base):
-    """Every cart runs offline: "net" may be there, but name nothing."""
-
-    def test_no_net(self):
-        for data in (cart(), cart(manifest=manifest(net={})), cart(manifest=manifest(net={"endpoints": []}))):
-            self.accepted(data)
-
-    def test_endpoints_are_refused(self):
-        r = self.refused(cart(manifest=manifest(net={"endpoints": [{"host": "a.example.com", "port": 443,
-                                                                         "proto": "tcp"}]})), "manifest_damaged")
-        self.assertIn("offline", r["detail"])
-        for net in ([], "x", {"endpoints": {}}, {"domains": ["a.example.com"]}):
-            self.refused(cart(manifest=manifest(net=net)), "manifest_damaged")
-
-
 class ProgramRules(Base):
     """The program: an aarch64 ELF64, dynamically linked with the Pi's
     loader. Its graphics libraries may be loaded later with dlopen."""
@@ -586,7 +565,7 @@ class ProgramRules(Base):
     def test_another_loader(self):
         r = self.refused(cart(program=elf(interp="/lib/ld-musl-aarch64.so.1")), "bad_elf")
         self.assertIn("/lib/ld-musl-aarch64.so.1", r["detail"])
-        self.assertIn(validate.INTERP, r["detail"])
+        self.assertIn(validate.mf.INTERP, r["detail"])
         self.refused(cart(program=elf(interp="/lib64/ld-linux-aarch64.so.1")), "bad_elf")
 
     def test_not_a_program(self):
@@ -955,7 +934,7 @@ class RealPrograms(Base):
     def test_an_sdl2_program(self):
         prog = self.build("#include <SDL2/SDL.h>\nint main(int c, char **v) { return SDL_Init(0); }\n", "-lSDL2")
         r = self.accepted(cart(program=prog))
-        self.assertEqual(r["program"]["interp"], validate.INTERP)
+        self.assertEqual(r["program"]["interp"], validate.mf.INTERP)
         self.assertIn(SDL2, r["program"]["needed"])
         self.assertIn("libc.so.6", r["program"]["needed"])
 
@@ -980,13 +959,10 @@ class RealPrograms(Base):
 
 
 class RealCarts(Base):
-    """The carts in console/carts/out and the fixtures, once they're built as
-    .cmx (milestone 021, task 2). A static one is there to be refused."""
+    """The carts in console/carts/out, once they're built as .cmx."""
 
     def carts(self):
-        bench = os.path.join(CONSOLE, "bench", "benchcart", "benchcart.cmx")
-        extra = [bench] if os.path.isfile(bench) else []
-        found = sorted(glob.glob(os.path.join(CARTS, "*.cmx")) + glob.glob(os.path.join(FIXTURES, "*.cmx")) + extra)
+        found = sorted(glob.glob(os.path.join(CARTS, "*.cmx")))
         if not found:
             self.skipTest("no .cmx carts built yet")
         return found
@@ -995,13 +971,10 @@ class RealCarts(Base):
         for path in self.carts():
             with self.subTest(cart=os.path.basename(path)):
                 r = validate.validate(path)
-                if "static" in os.path.basename(path):
-                    self.assertEqual(r["reason"], "static_binary", r["detail"])
-                else:
-                    self.assertTrue(r["ok"], (r["reason"], r["detail"]))
-                    dest = os.path.join(self.dir, os.path.basename(path))
-                    validate.extract(path, dest)
-                    self.assertTrue(os.path.isfile(os.path.join(dest, *r["program"]["path"].split("/"))))
+                self.assertTrue(r["ok"], (r["reason"], r["detail"]))
+                dest = os.path.join(self.dir, os.path.basename(path))
+                validate.extract(path, dest)
+                self.assertTrue(os.path.isfile(os.path.join(dest, *r["program"]["path"].split("/"))))
 
     def test_console_cart_reader(self):
         names = [os.path.basename(p) for p in glob.glob(os.path.join(CARTS, "*.cmx"))]

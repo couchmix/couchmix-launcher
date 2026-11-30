@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for developer mode in the launcher (milestone 020,
-couchmix_launcher/devmode.py): About's Developer mode row, the
+"""Unit tests for developer mode in the launcher
+(couchmix_launcher/devmode.py): About's Developer mode row, the
 Developer mode screen in each state (off, turning on, the
 code, a key in, a code run out, on, set up by setup.sh, not there at all),
 Turn off's question, the code ended whenever the screen goes, and what

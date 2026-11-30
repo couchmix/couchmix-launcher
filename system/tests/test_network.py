@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wi-Fi (milestone 018): couchmix_system/network.py against NetworkManager,
+"""Wi-Fi: couchmix_system/network.py against NetworkManager,
 faked two ways, with the same tests:
 
   - Fake: the sim's pretend nmcli (system/sim/fake_nmcli.py), in process.
@@ -20,12 +20,12 @@ joining a new network; a wrong password, a network out of range and one
 with no internet, each falling back to the network that was in use; the
 network in use joined again with a wrong password (the hands-on case);
 forgetting; a trial connection left by a crash; and that no password is
-ever logged. And, from milestone 018's review: a NetworkManager with no
+ever logged. And: a NetworkManager with no
 connectivity check (the Pi's), which says full for any network, so a probe
 of our own decides; a check that never answers; and NetworkManager's own
 autoconnect of the old network waited for, not started over.
 
-And the hands-on finding of 2026-10-06: the old network's access point
+And what was found hands-on: the old network's access point
 refusing the console for a while after a wrong password, NetworkManager
 giving up on it meanwhile, and nmcli's wait running out while
 NetworkManager is still at it. The way back follows NetworkManager until
@@ -324,7 +324,7 @@ class NetworkTests:
     def test_no_check_a_network_without_internet_goes_back(self):
         """The Pi's NetworkManager has no connectivity check: it says full for
         any network that's up. Our probe decides, so a network with no way
-        out isn't kept over the one that had it (milestone 018's review)."""
+        out isn't kept over the one that had it."""
         net = self.start(world(check=False))
         self.assertEqual(self.nm("networking", "connectivity")[1].strip(), "full")
         self.assertFalse(net.check_on)
@@ -354,7 +354,7 @@ class NetworkTests:
         self.assertEqual(net.join(UP, "short")[1], "bad_password")
         self.assertEqual(net.forget(None)[1], "bad_ssid")
 
-    # ── the way back (the hands-on finding of 2026-10-06) ──
+    # ── the way back ──
     def quick(self, again=(0.3, 0.5)):
         """The way back's timings shortened, and nmcli's wait for a
         connection 1 s, so it can run out in a test."""
@@ -541,7 +541,7 @@ class Fake(NetworkTests, unittest.TestCase):
     def test_a_trial_still_connecting_or_without_internet_at_start_goes(self):
         """A restart mid-join (a deploy, a crash): a trial still connecting
         isn't kept as the network before anyone knows its password works,
-        and nor is one that's up with no internet (milestone 018's review)."""
+        and nor is one that's up with no internet."""
         for ssid, psk, how in ((UP, UP_PW, "activating"), (PRINTER, PRINTER_PW, "activated")):
             w = world()
             trial = {"id": network.TRIAL + ssid, "uuid": "11111111-2222-3333-4444-555555555555", "ssid": ssid,
@@ -656,7 +656,7 @@ class Fake(NetworkTests, unittest.TestCase):
         self.assertEqual(net.wire()["job"]["state"], "falling_back", "not given up on")
 
 
-    # ── the review of the hands-on fixes ──
+    # ── the way back's corner cases ──
     @staticmethod
     def also_saved(w, ssid, uuid, psk=None, key_mgmt="wpa-psk", name=None):
         w["profiles"].append({"id": name or ssid, "uuid": uuid, "ssid": ssid, "psk": psk, "key_mgmt": key_mgmt,

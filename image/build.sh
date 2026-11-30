@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the Couchmix Launcher SD card image from this checkout (milestone 020), in
+# Build the Couchmix Launcher SD card image from this checkout, in
 # Docker: Raspberry Pi OS Lite (the rpi boards) or Armbian Debian trixie (the
 # armbian-rk3588 ones) at the pin in image/boards/<board>.conf, made into a
 # household console by

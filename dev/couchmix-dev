@@ -32,7 +32,7 @@ project's own toolchain. The
 cart is a .cmx, or a directory with a manifest.json (a tree), which is
 packed into one as couchmix-pack does before each copy. It becomes
 ~/couchmix/carts/<name>.cmx on the console and runs as a dev cart: its saves
-are saves/<profile>/dev-<name>/, the active profile's (milestone 017), kept
+are saves/<profile>/dev-<name>/, the active profile's, kept
 between runs unless --reset-save (which moves them to dev-<name>.reset).
 The sim is a container (dev/Dockerfile: labwc, the supervisor, the launcher
 and the runner, as on the Pi) with VNC on the Mac's loopback; up opens it in
@@ -495,9 +495,6 @@ def main():
             elif op == "rm":
                 remove(inside(m["path"]))
                 r = {"ok": True}
-            elif op == "ls":
-                path = inside(m["path"])
-                r = {"ok": True, "names": sorted(os.listdir(path)) if os.path.isdir(path) else []}
             elif op == "stats":
                 r = op_stats(m)
             elif op == "tail":
@@ -907,11 +904,9 @@ def save_aside(agent, save):
     st = agent.sup("status")
     if st.get("state") != "idle":
         stop_game(agent)  # first, or its quit would write the save back
-    # A supervisor from before profiles (milestone 017) says none: its
-    # saves are saves/default/.
     profile = st.get("profile")
     if not isinstance(profile, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", profile):
-        profile = "default"
+        raise Fail(f"the supervisor on {agent.target} didn't say whose saves these are")
     moved = agent.op("aside", path=f"saves/{profile}/{save}")
     if moved.get("moved"):
         say(f"the old save is {moved['to']} now")
@@ -1300,10 +1295,6 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
             shutil.rmtree(tmp, True)
 
 
-def _prepare_unsupported(reply):
-    return reply.get("error") == "unknown command 'prepare_dev_cart'"
-
-
 def install_cart(agent, name, src, digest=None):
     """Ensure name is durably installed on the console from src before returning.
 
@@ -1311,7 +1302,7 @@ def install_cart(agent, name, src, digest=None):
     (skipping upload on identical repeat pushes). Otherwise uploads to a staged
     temp file and asks the supervisor to validate, extract, and atomically
     promote it so a failed update leaves any prior version playable and any
-    running game undisturbed. Falls back to direct put on older supervisors.
+    running game undisturbed.
     """
     try:
         size = os.path.getsize(src)
@@ -1326,13 +1317,9 @@ def install_cart(agent, name, src, digest=None):
             "sha256": r.get("sha256") or digest,
             "reused": bool(r.get("reused")),
             "uploaded": False,
-            "prepared": True,
             "took_s": r.get("took_s"),
         }
     if not r.get("ok"):
-        if _prepare_unsupported(r):
-            sent = agent.put("carts/" + name, src=src).get("sha256") or digest
-            return {"sha256": sent, "reused": False, "uploaded": True, "prepared": False, "took_s": None}
         raise Fail(f"{name} was refused: {refusal(r)}")
     if not r.get("need_upload"):
         raise Fail(f"{name} couldn't be prepared: {refusal(r)}")
@@ -1350,7 +1337,6 @@ def install_cart(agent, name, src, digest=None):
                 "sha256": r.get("sha256") or sent,
                 "reused": bool(r.get("reused")),
                 "uploaded": True,
-                "prepared": True,
                 "took_s": r.get("took_s"),
             }
         raise Fail(f"{name} was refused: {refusal(r)}")
@@ -1379,10 +1365,7 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change):
                 return True, last, False
         installed = install_cart(agent, project.console_cart, src, digest=digest)
         digest = installed["sha256"]
-        try:
-            agent.sup("carts_changed")
-        except Fail:
-            pass  # a supervisor from before it: the launcher catches up later
+        agent.sup("carts_changed")
     except Fail as e:
         say(f"{stamp()} {e}{keeps}")
         return False, last, reset_save
@@ -1490,13 +1473,8 @@ def push(args, target, src):
     agent = Agent(target)
     try:
         installed = install_cart(agent, name, src)
-        try:
-            agent.sup("carts_changed")
-        except Fail:
-            pass
-        if not installed["prepared"]:
-            note = " (console supervisor didn't prepare; will install on first launch)"
-        elif not installed["uploaded"] and installed["reused"]:
+        agent.sup("carts_changed")
+        if not installed["uploaded"] and installed["reused"]:
             note = " (already installed)"
         elif installed["reused"]:
             note = " (reused existing install)"
@@ -1578,8 +1556,8 @@ def cmd_stats(args, target, project):
 
 # ─── enroll: a key to a console in developer mode ─────────────────────────
 #
-# Developer mode (milestone 020): Settings > About, A on the version line 7
-# times, Turn on. The console starts SSH for keys only and shows a 6-digit
+# Developer mode: Settings > About > Developer mode, then Turn on. The
+# console starts SSH for keys only and shows a 6-digit
 # code, and while it shows it, it listens for a public key sent with that
 # code (system/couchmix_system/devmode.py), advertised over mDNS as a
 # _couchmix-dev._tcp service. One JSON line each way, and with the right
@@ -1814,7 +1792,7 @@ def cmd_enroll(args):
     if args.host:
         targets = [{"host": args.host, "port": args.port, "addrs": [], "name": args.host}]
     else:
-        targets = browse(seconds=args.wait)
+        targets = browse()
         odd = [t for t in targets if t.get("conflict")]
         if odd:
             hosts = ", ".join(f"{h}:{p}" for h, p in odd[0]["conflict"])
@@ -1931,7 +1909,6 @@ def main(argv=None):
     s.add_argument("--key", help=f"the public key to send (default: the first of {', '.join(DEFAULT_KEYS)})")
     s.add_argument("--host", help="the console, if mDNS doesn't find it (say couchmix.local, or its address)")
     s.add_argument("--port", type=int, default=ENROLL_PORT, help=argparse.SUPPRESS)
-    s.add_argument("--wait", type=float, default=2.0, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_enroll)
 
     args = p.parse_args(argv)

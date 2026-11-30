@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""couchmix_lsto.c, the helper that sets a pad's link supervision timeout
-(milestone 015): built, then asked what it can answer without an adapter,
+"""couchmix_lsto.c, the helper that sets a pad's link supervision timeout:
+built, then asked what it can answer without an adapter,
 then run against a fake controller (an LD_PRELOAD shim standing in for the
 kernel's raw HCI socket) for what it sends, what it makes of the answers,
 and which capabilities it holds when. The real write needs a Bluetooth

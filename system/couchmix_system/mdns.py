@@ -3,7 +3,7 @@ avahi-daemon's D-Bus API: developer mode's enrolling listener (devmode.py),
 as a _couchmix-dev._tcp service that couchmix-dev enroll looks for.
 avahi-publish does the same, but Raspberry Pi OS Lite has no avahi-utils;
 it has python3-dbus-fast, which couchmix-bt uses. The same arguments as
-avahi-publish's, so either can be devmode's publisher:
+avahi-publish's:
 
   python3 mdns.py -s NAME TYPE PORT [TXT...]
 
@@ -17,15 +17,13 @@ doesn't say advertised when it isn't.
 """
 
 import asyncio
-import os
-import shutil
 import signal
 import sys
 
 AVAHI = "org.freedesktop.Avahi"
 UNSPEC = -1  # every interface, IPv4 and IPv6
 # avahi's EntryGroup states.
-UNCOMMITED, REGISTERING, ESTABLISHED, COLLISION, FAILURE = range(5)
+COLLISION, FAILURE = 3, 4
 RENAMES_MAX = 10
 
 
@@ -112,14 +110,6 @@ def main(argv=None):
     if len(argv) < 4 or argv[0] != "-s" or not argv[3].isdigit() or not 0 < int(argv[3]) < 65536:
         print("usage: mdns.py -s NAME TYPE PORT [TXT...]", file=sys.stderr)
         return 2
-    try:
-        import dbus_fast  # noqa: F401
-    except ImportError:
-        # No dbus-fast: avahi-publish does the same, where it's installed.
-        if shutil.which("avahi-publish"):
-            os.execvp("avahi-publish", ["avahi-publish", *argv])
-        print("mdns.py: neither python3-dbus-fast nor avahi-publish", file=sys.stderr)
-        return 1
     try:
         asyncio.run(publish(argv[1], argv[2], int(argv[3]), argv[4:]))
     except Exception as e:  # noqa: BLE001

@@ -11,7 +11,7 @@ the Pi's power button; a real keyboard for development. Every socket
 reconnects on its own, so the services can start and restart in any
 order. Home's place and the room background are kept in
 --state (~/couchmix/launcher-state.json). --boot-mark, in the runtime
-directory, says Who's playing has come up this boot (milestone 017).
+directory, says Who's playing has come up this boot.
 
 The window is native Wayland with app_id couchmix-launcher, which the labwc
 rules and the supervisor's focus switching (wlrctl) match. It starts
@@ -43,9 +43,8 @@ APP_ID = "couchmix-launcher"
 os.environ.setdefault("QT_QPA_PLATFORM", "wayland")
 # No client-side title bar, ever: labwc's rule turns server decorations off.
 os.environ.setdefault("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
-# Grey text edges, as the mockups have. With desktop GL, Qt Quick's text is
-# antialiased per subpixel, which a TV shows as orange and blue fringes
-# (milestone 014's review).
+# Grey text edges. With desktop GL, Qt Quick's text is antialiased per
+# subpixel, which a TV shows as orange and blue fringes.
 os.environ.setdefault("QSG_DISTANCEFIELD_ANTIALIASING", "gray")
 
 try:

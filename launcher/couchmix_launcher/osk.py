@@ -14,12 +14,12 @@ editor keeps the column across short lines. Both directions wrap.
 Controller mapping (the launcher's): A presses the focused key, Y toggles
 shift, X deletes, LB/RB move the caret, Start submits, B cancels.
 
-NAMES is a second layout, for a profile's name (milestone 017): letters,
+NAMES is a second layout, for a profile's name: letters,
 digits, a space and a little punctuation, no prefill, at most NAME_MAX
 characters, and a capital at the start of each word unless Shift says
 otherwise.
 
-PASSWORD is a third, for a Wi-Fi password (milestone 018): every printable
+PASSWORD is a third, for a Wi-Fi password: every printable
 ASCII character, as a US keyboard has them, Shift giving each key's other
 one (1 and !, [ and {), and a space; at most PASSWORD_MAX. What's typed is
 hidden until Show.

@@ -11,7 +11,7 @@ The template activates any connection at once and has no Update2 (nmcli
     connection that was up on the device goes down first, and with
     autoconnect_back comes back up after the failure, as NetworkManager
     autoconnects it.
-  - The hands-on finding of 2026-10-06: with refuse_s, every association
+  - Found hands-on: with refuse_s, every association
     is refused for that long after a wrong password (reason 7). An
     activation meanwhile stays activating, as NetworkManager keeps trying,
     and is up once the refusal ends. With give_up_s, NetworkManager gives

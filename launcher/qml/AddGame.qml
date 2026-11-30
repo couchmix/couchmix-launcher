@@ -97,7 +97,7 @@ Fader {
         TextMetrics {
             id: before
             font: fieldText.font
-            text: kbs.kb.before !== undefined ? kbs.kb.before : (kbs.kb.text || "").substring(0, kbs.kb.cursor || 0)
+            text: kbs.kb.before || ""
         }
 
         // The address scrolls so the caret stays in the field; scrolled, a

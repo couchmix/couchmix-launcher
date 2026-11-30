@@ -102,10 +102,9 @@ step_pad_touchpads() {
 
 step_virtual_pads() {
   say "a game's pads: couchmix-input's clones, in /dev/couchmix-pads"
-  # couchmix-input clones each pad a game plays with through uinput
-  # (milestone 021), on every console, so /dev/uinput is the input group's
-  # (it was developer mode's alone before; a game never sees it: its jail's
-  # /dev has no uinput). Each clone's node is made again in
+  # couchmix-input clones each pad a game plays with through uinput, on
+  # every console, so /dev/uinput is the input group's (a game never sees
+  # it: its jail's /dev has no uinput). Each clone's node is made again in
   # /dev/couchmix-pads (couchmix-pad-node), which is a game's /dev/input.
   echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' \
     | sudo tee /etc/udev/rules.d/60-couchmix-uinput.rules > /dev/null
@@ -137,7 +136,7 @@ step_switch_hidraw() {
   say "Switch pads' rumble through hidraw"
   # hid-nintendo holds each rumble packet back until three input reports have
   # come 8-17 ms apart. The 8BitDo's come four at a time every 40 ms, so every
-  # packet waits ~5 s (MILESTONE_013). couchmix-input writes these pads' rumble
+  # packet waits ~5 s. couchmix-input writes these pads' rumble
   # report to their hidraw node itself (a game's rumble reaches it through the
   # pad's uinput clone), and hidraw nodes are root-only. With the same access
   # SDL would drive such a pad with its own HIDAPI driver, which is one more
@@ -156,7 +155,7 @@ step_no_audio_capture() {
   # DualSense or DualShock 4 brings an ALSA capture node. WirePlumber leaves
   # Audio/Source capture nodes disabled and pipewire-pulse blocks record
   # streams, while keeping HDMI Audio/Sink outputs and native pipewire-0
-  # (sound.py's pw-dump/wpctl/pw-play, check_sound/cart_sweep's pw-record) intact.
+  # (sound.py's pw-dump/wpctl/pw-play, check_sound's pw-record) intact.
   sudo install -D -o root -g root -m 644 \
     "$CONSOLE/pi/wireplumber/50-couchmix-no-capture.conf" \
     /etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf
@@ -175,7 +174,7 @@ LSTO=/usr/local/libexec/couchmix-lsto
 step_lsto() {
   say "a pad's link supervision timeout (couchmix-lsto)"
   # couchmix-bt sets each gamepad's link supervision timeout to 5 s once it
-  # connects (milestone 015): Linux leaves the spec's 20 s, and a pad that
+  # connects: Linux leaves the spec's 20 s, and a pad that
   # went silent (pairing mode, off, out of range) stayed connected that long.
   # HCI Write Link Supervision Timeout from a raw socket needs CAP_NET_RAW,
   # and a user unit can't grant one (AmbientCapabilities= fails with

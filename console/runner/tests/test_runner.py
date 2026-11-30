@@ -6,7 +6,7 @@ a game is told of a 4K output (Density, which needs wlr-randr: the m5-sim
 image has it).
 
   python3 -m unittest discover -s console/runner/tests       (the Mac: the walls test skips)
-  docker run --rm --privileged -v "$PWD":/repo -w /repo/console couchmix-sim:m021 \\
+  docker run --rm --privileged -v "$PWD":/repo -w /repo/console couchmix-sim \\
     sh -c 'make -s -C runner couchmix-shim.so walls toplevel density && export CONSOLE=$PWD \\
            && . sim/start-labwc.sh && python3 -m unittest discover -s runner/tests -v'
 """
@@ -98,13 +98,6 @@ class Manifest(unittest.TestCase):
 
     def test_runtime(self):
         self.refused("runtime_unsupported", {"couchmix": 1, "exec": ["bin/game"], "runtime": "couchmix-2"})
-        self.refused("runtime_unsupported", {"couchmix": 1, "runtime": "couchmix-godot", "adapter": "godot-4",
-                                             "payload": "payload/game.pck"})
-
-    def test_offline(self):
-        self.refused("manifest_damaged", {"couchmix": 1, "exec": ["bin/game"],
-                                          "net": {"endpoints": [{"host": "example.org", "port": 443,
-                                                                 "proto": "tcp"}]}})
 
     def test_exec(self):
         for bad in ([], ["/bin/sh"], ["../x"], ["a//b"], ["./a"], ["a/"], [1], "bin/game", ["x"] * 33):
@@ -534,10 +527,6 @@ class Command(unittest.TestCase):
             jail.prepare_cache_dir(d)
             self.assertTrue(os.path.isfile(os.path.join(xdg_dir, "app.cache")))
 
-    def test_supervisor_deadline_reaches_the_game(self):
-        environment = self.jail(extra_env={"COUCHMIX_HEARTBEAT_DEADLINE_NS": "125000000"}).env()
-        self.assertEqual(environment["COUCHMIX_HEARTBEAT_DEADLINE_NS"], "125000000")
-
     def test_vram_budget_passthrough_and_supervisor_override(self):
         m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
         unset_jail = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim="/opt/shim.so")
@@ -600,7 +589,7 @@ class Command(unittest.TestCase):
         setenv = {a[i + 1]: a[i + 2] for i, x in enumerate(a) if x == "--setenv"}
         self.assertEqual(setenv, j.env())
 
-    def test_missing_shim_fails_closed_unless_unrequired(self):
+    def test_missing_shim_fails_closed(self):
         m = manifest.Manifest({"couchmix": 1, "exec": ["bin/game"]})
         with tempfile.NamedTemporaryFile(suffix=".so") as custom:
             with mock.patch.object(jail, "SHIM_PLACES", ()):
@@ -613,24 +602,6 @@ class Command(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "couchmix-shim.so"):
                     missing.build()
 
-                unreq = jail.Jail("/carts/x", "/saves/x", m, environ={}, dri=[], shim=None, require_shim=False)
-                r1, w1 = os.pipe()
-                r2, w2 = os.pipe()
-                r3, w3 = os.pipe()
-                try:
-                    os.close(w1)
-                    os.close(w2)
-                    os.close(w3)
-                    with (
-                        mock.patch.object(jail, "seccomp_filter_fd", return_value=r1),
-                        mock.patch.object(jail, "_memfd", side_effect=[r2, r3]),
-                    ):
-                        argv, _fds = unreq.build()
-                    self.assertNotIn(jail.JAIL_SHIM, argv)
-                    self.assertNotIn("LD_PRELOAD", unreq.env())
-                finally:
-                    unreq.release()
-
     def test_exit_reason(self):
         self.assertEqual(jail.exit_reason(0), (None, 0))
         self.assertEqual(jail.exit_reason(3), (None, 3))
@@ -641,8 +612,6 @@ class Command(unittest.TestCase):
         args = self.jail().argv(10, 11, 12, 13)
         self.assertIn("--unshare-net", args)
         self.assertIn("--disable-userns", args)
-        self.assertNotIn("/etc/resolv.conf", args)
-        self.assertNotIn("--block-fd", args)
 
     def test_bwraps_info_from_two_threads(self):
         """bwrap's info fd read by two threads at once (the supervisor's

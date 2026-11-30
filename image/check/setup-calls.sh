@@ -1,7 +1,7 @@
 #!/bin/bash
-# setup.sh's calls, under stubs, against the ones written down (milestone
-# 020): setup.sh's steps are shared with the image now, and a change made
-# for the image mustn't change what the dev console gets unnoticed. Runs setup.sh
+# setup.sh's calls, under stubs, against the ones written down: setup.sh's
+# steps are shared with the image, and a change made for the image mustn't
+# change what the dev console gets unnoticed. Runs setup.sh
 # from this checkout in a container as three consoles: the dev Pi (devpi),
 # one from the image in developer mode (image), and a ROCK 5C dev console
 # (rock5c), with every privileged or networked command a stub that writes

@@ -67,20 +67,18 @@ class LanDropScreen:
         for d in raw_drops:
             if not isinstance(d, dict):
                 continue
-            st = str(d.get("status") or d.get("state") or "received")
+            st = str(d.get("status") or "received")
             low = st.lower()
-            if low in ("installed", "added", "accepted", "ready", "ok", "complete", "completed"):
+            if low in ("installed", "accepted"):
                 tone = "ok"
-            elif low in ("failed", "error", "rejected", "unsupported") or d.get("error") or d.get("supported") is False:
+            elif low in ("error", "unsupported") or d.get("supported") is False:
                 tone = "bad"
             else:
                 tone = "muted"
             out.append({
-                "id": str(d.get("id") or ""),
                 "filename": self.safe_text(d.get("filename") or "", 120),
-                "title": self.safe_text(d.get("title") or d.get("name") or d.get("filename") or "Dropped file", 120),
-                "status": self.safe_text(d.get("detail") or d.get("reason") or d.get("error") or st, 160),
-                "state": low,
+                "title": self.safe_text(d.get("title") or d.get("filename") or "Dropped file", 120),
+                "status": self.safe_text(d.get("reason") or st, 160),
                 "tone": tone,
             })
         return out

@@ -65,7 +65,7 @@ class LineSocket(QObject):
         # send() when the write finds the other end gone, and the owner's
         # on_down would land in the middle of whatever it was sending. On
         # the Pi, couchmix-bt restarting that way left the pairing screen
-        # sure of a session nobody had, and nothing scanned (milestone 012).
+        # sure of a session nobody had, and nothing scanned.
         QTimer.singleShot(0, self, lambda: self._down(was))
 
     def _down(self, was):
@@ -84,12 +84,9 @@ class LineSocket(QObject):
 
     def ready(self):
         while not self.closed:
-            if hasattr(self.sock, "bytesAvailable") and hasattr(self.sock, "read"):
-                if self.sock.bytesAvailable() <= 0:
-                    break
-                raw = self.sock.read(self.line_max + 1)
-            else:
-                raw = self.sock.readAll()
+            if self.sock.bytesAvailable() <= 0:
+                break
+            raw = self.sock.read(self.line_max + 1)
             chunk = bytes(raw.data() if hasattr(raw, "data") else raw)
             if not chunk:
                 break
@@ -110,10 +107,6 @@ class LineSocket(QObject):
                 self.buf = b""
                 self.sock.abort()
                 return
-            if not (hasattr(self.sock, "bytesAvailable") and hasattr(self.sock, "read")):
-                break
-
-    _read = ready
 
     def send(self, **msg):
         """True if it went, as far as we can tell: False if we're not

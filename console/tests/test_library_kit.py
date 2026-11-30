@@ -29,7 +29,6 @@ import zlib
 
 CONSOLE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(CONSOLE, "tests")
-FIXTURES = os.path.join(TESTS, "fixtures")
 CARTS = os.path.join(CONSOLE, "carts", "out")
 for p in (CONSOLE, TESTS):
     if p not in sys.path:
@@ -272,11 +271,6 @@ def patch_declared_size(data, entry, size):
             struct.pack_into("<I", b, i + 24, size)
         i += 4
     return bytes(b)
-
-
-def fixture(name):
-    with open(os.path.join(FIXTURES, name), "rb") as f:
-        return f.read()
 
 
 def console_cart(name):
@@ -613,7 +607,7 @@ class Supervisor:
 
 
 FAKE_RUNNER = r'''#!/usr/bin/env python3
-# A stand-in for bwrap and the game in its jail (milestone 021): reads the
+# A stand-in for bwrap and the game in its jail: reads the
 # arguments the supervisor gives bwrap, says the jail's first process on
 # --info-fd as bwrap does, and runs a fake game under a fake reaper there,
 # as bwrap's reaper runs the game. The game does what <dir>/fake-mode says:
@@ -629,8 +623,7 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # (the loader's and bwrap's lines after its frames, then exit 127);
 # missing_library (the loader's line, exit 127, before anything);
 # jail_failed (bwrap's own failure, exit 1, no game); no_save; save_on_quit
-# (its one save as it quits, not at frame 5); forged (the old runner's L, W
-# and E lines, which a game can write too, at frame 3); big_save (a
+# (its one save as it quits, not at frame 5); big_save (a
 # save past COUCHMIX_SAVE_MAX at frame 10; big_save_late at frame 90); many_saves (10,001 files at
 # frame 10); cache (128 KiB into its shader cache, bound at
 # /var/cache/mesa, at frame 3, as Mesa writes it); big_cache (a file past
@@ -853,11 +846,6 @@ def game():
             if frame == 4:
                 os._exit(0)
             hb.write({2: f"D 1920 1080 {us()}\n", 3: f"D 1280 720 {us()}\n"}[frame])
-        if frame == 3 and mode == "forged":
-            hb.write(f"L 0 {us()} 1 forged-pad\n")
-            hb.write(f"W 3 {us()}\n")
-            hb.write(f"E 3 {us()} save_set_aside\n")
-            hb.write("L zero\n")
         if frame == 3 and mode == "junk":
             # Anything a game could write: a 32 MiB line, bytes that aren't
             # UTF-8, a frame that isn't a number, an "SR" line.

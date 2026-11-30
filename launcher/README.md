@@ -14,7 +14,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/app.py`, `sockets.py`, `power.py`, `log.py` | The native Wayland fullscreen window (`couchmix-launcher`), reconnecting JSON-line Unix sockets, physical power-button watcher (`pwr_button` / `rk805 pwrkey`), and non-blocking rotating JSONL log. |
 | `couchmix_launcher/osk.py`, `library_ui.py`, `profiles.py`, `qr.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password), every sentence/badge the library UI says, profile avatars (`GRID_COLUMNS = 4`), and pure-Python ISO/IEC 18004 QR encoding. |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup, with automatic/manual Wi-Fi country selection, mixed into the Console. |
-| `couchmix_launcher/devmode.py` | Developer mode: the version line's presses, its screen, and Turn off's question, mixed into the Console. |
+| `couchmix_launcher/devmode.py` | Developer mode: Settings > About's row, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), and the zone under the setup's last step, mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | Light and dark graphite palettes, room themes, and deterministic procedural game covers. |
 | `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game, LAN Drop, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
@@ -78,7 +78,7 @@ All games, the Options menu, Game info in each state, Add a game, every
 Settings section, the pairing screen and a BlueZ prompt, toasts, a game
 suspended by Home and by a lost pad (with the pairing screen over it), the
 starting screen, every dialog and the power menu. With `APPEARANCE=dark`
-the launcher starts dark (as from `launcher-state.json`).
+the launcher starts in the Late night room, which is dark.
 
 On a desktop with PySide6, `python3 launcher/sim/menu_preview.py` opens
 the menus in a 1280x720 window against the fake supervisor's design
@@ -323,5 +323,5 @@ wanted makes it the next player, and its LEDs follow at once. Done comes,
 focused, once every pad has pressed; B leaves at any time,
 and the pads that didn't press keep their order after those that did.
 couchmix-input keeps the order as the library's numbering, which reaches
-games through the supervisor's sticky slots (`COUCHMIX_PAD_SLOTS`); a
+games through the supervisor's sticky slots; a
 suspended game keeps its own until it's started again.

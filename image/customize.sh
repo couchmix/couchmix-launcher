@@ -86,7 +86,7 @@ say "Couchmix's code, as console/pi/deploy.sh lays it out"
 # are deploy.sh's (image/tests checks they stay the same).
 rsync -a --exclude results/ --exclude '__pycache__/' \
   --exclude tests/ --exclude sim/ \
-  --exclude 'runner/tests/' --exclude 'runner/couchmix-shim.so' \
+  --exclude 'runner/couchmix-shim.so' \
   "$CM_REPO/console/" "$CM_HOME/couchmix-console/"
 rsync -a --exclude results/ --exclude '__pycache__/' --exclude tests/ --exclude sim/ "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
 rsync -a --exclude '__pycache__/' --exclude tests/ --exclude sim/ "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
@@ -135,7 +135,7 @@ if [ "$BOARD_FAMILY" = rpi ]; then
   say "rpi-connect-lite out, with what only it brought"
   # Raspberry Pi Connect's remote shell comes with Raspberry Pi OS Lite, not
   # signed in and not enabled. A household's console has no use for a way in
-  # from Raspberry Pi's servers (decided 2026-10-08): it goes, and what
+  # from Raspberry Pi's servers: it goes, and what
   # apt would leave behind that only it needed. Nothing else may go with it.
   takes=$(apt-get -s purge rpi-connect-lite | awk '$1 == "Purg" { print $2 }')
   if [ "$takes" != rpi-connect-lite ]; then
@@ -205,15 +205,14 @@ IMAGE=$CM_IMAGE_NAME
 BOARD=$BOARD
 BOARD_FAMILY=$BOARD_FAMILY
 REVISION=$CM_REVISION
-RUNTIME=couchmix-1
 BASE=${BASE_URL:-}
 BASE_SHA256=${BASE_SHA256:-}
 EOF
 cat /etc/couchmix-release
 
 say "the first-time setup on the first boot"
-# Milestone 018: couchmix-system runs it while this marker is there, and
-# the launcher has it removed at the end.
+# couchmix-system runs it while this marker is there, and the launcher
+# has it removed at the end.
 echo "a new console ($CM_IMAGE_NAME)" > "$CM/first-setup"
 
 say "the time zone, never chosen"
@@ -273,7 +272,7 @@ say "Wi-Fi radio on, in the world regulatory domain"
 # Raspberry Pi OS keeps NetworkManager's Wi-Fi off until raspi-config sets
 # a country. With no country on the kernel command line the radio starts in
 # the world domain, and the console takes the country nearby access points
-# announce (MILESTONE_020, the Wi-Fi country).
+# announce (system/couchmix_system/wificountry.py).
 mkdir -p /var/lib/NetworkManager
 if [ -f /var/lib/NetworkManager/NetworkManager.state ]; then
   sed -i 's/^WirelessEnabled=false$/WirelessEnabled=true/' /var/lib/NetworkManager/NetworkManager.state
@@ -293,8 +292,8 @@ if [ ${#build_only[@]} -gt 0 ]; then
   apt-mark auto "${build_only[@]}" > /dev/null
 fi
 apt-get autoremove -y -qq --purge
-# What autoremove keeps because something installed suggests it (git, which
-# libdpkg-perl suggests) goes too, if taking it takes nothing else.
+# What autoremove keeps because something installed suggests it goes too,
+# if taking it takes nothing else.
 build_pkgs=("${PKGS_BUILD[@]}")
 leftover=()
 for p in "${build_pkgs[@]}"; do

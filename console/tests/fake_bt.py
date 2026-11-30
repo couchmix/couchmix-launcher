@@ -1,6 +1,5 @@
-"""A stand-in couchmix-bt for the launchers' tests: milestone 012's
-pairing protocol with nothing behind it, so a test says which pads turn
-up and when.
+"""A stand-in couchmix-bt for the launchers' tests: the pairing protocol
+with nothing behind it, so a test says which pads turn up and when.
 
   {"cmd": "pair_start", "multi": true, "rssi_min": -85}
       a session that pairs and connects every pad put in pairing mode

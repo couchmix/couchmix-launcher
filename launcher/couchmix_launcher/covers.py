@@ -1,20 +1,20 @@
 """A procedural cover generated deterministically from a game's id:
 palette family, hero shape, and scatter of secondary shapes.
 
-The mockups draw each shape as a box turned by a multiple of 90 degrees
-holding one CSS element (a disc, a quarter, a half, a ring, a triangle).
-Here every one is worked out, turned, into what QML draws without a
+Each shape is a box turned by a multiple of 90 degrees holding one
+element (a disc, a quarter, a half, a ring, a triangle). Every one is
+worked out, turned, into what QML draws without a
 Shape module: a disc (a Rectangle with a full radius, or a ring with a
 border) seen through an upright clip rectangle, or a triangle (a square
 turned 45 degrees) seen through one. Quarters and halves are discs cut by
 their clip; a square turned by 90 degrees about its middle covers itself,
-so every clip stays upright. Coordinates are in the mockups' 400 by 400
-cover; Cover.qml scales them to the tile.
+so every clip stays upright. Coordinates are in a 400 by 400 cover;
+Cover.qml scales them to the tile.
 
-cover(id) -> {"bg", "title", "glow", "shapes": [{x, y, w, h, clip: the
-clip (clip false: none needed); rx, ry, rw, rh, radius, rot, border,
-color, fill: the Rectangle, inside it; box: the mockups' [x, y, side,
-turn] it came from}]}. Cached: the views ask on every refresh.
+cover(id) -> {"bg", "title", "shapes": [{x, y, w, h, clip: the clip (clip
+false: none needed); rx, ry, rw, rh, radius, rot, border, color, fill: the
+Rectangle, inside it; box: the [x, y, side, turn] it came from}]}. Cached:
+the views ask on every refresh.
 """
 
 import functools
@@ -86,7 +86,7 @@ def _turn(px, py, c, rot):
 class Shapes:
     def __init__(self):
         self.out = []
-        self.box = None  # the mockups' box for the shape being drawn: [x, y, side, turn]
+        self.box = None  # the box of the shape being drawn: [x, y, side, turn]
 
     def disc(self, box, cx, cy, r, color, clip=None, border=0.0):
         """A disc (or ring) centred at (cx, cy) in the box's own frame,
@@ -174,4 +174,4 @@ def cover(gid):
             kind, rot, ink = pick(kinds), pick(TURNS), pick(small)
             color = f["inks"][2] if kind in ("dot", "ring") and ink == f["deep"] else ink
             shapes.motif(kind, col * 100, row * 100, 100, rot, color, f["inks"][2], f["bg"])
-    return {"bg": f["bg"], "title": f["title"], "glow": f["inks"][0], "shapes": shapes.out}
+    return {"bg": f["bg"], "title": f["title"], "shapes": shapes.out}

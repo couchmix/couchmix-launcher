@@ -9,7 +9,7 @@ On-disk layout under one filesystem:
                                size and SHA-256, its validation); root/ with
                                it is an install, root/ without it half of one
   downloads/<id>.part          a download in progress, and .json to resume it
-  saves/<profile>/<id>/        the game's saves, its /save in the jail (milestone 021);
+  saves/<profile>/<id>/        the game's saves, its /save in the jail;
                                uninstall and remove never touch it
   caches/<id>/                 the game's shader cache, its /var/cache/mesa in the jail:
                                Mesa's compiled shaders, kept between launches; not
@@ -31,20 +31,18 @@ while offline), unplayable (refused at validation or by the runner).
 
 failures and launch_pending are the supervisor's repeated-failure count for
 the game and whether a launch of it is under way (Supervisor.failures), kept
-here so a restart or a reboot doesn't clear them (milestone 011).
+here so a restart or a reboot doesn't clear them.
 
-played is each profile's history with the game (milestone 017):
+played is each profile's history with the game:
 {profile id: {"last_played", "playtime_s", "play_count"}}, and the
-profile's save_cleared_at and save_set_aside_at once they're set.
-playtime_s is the profile's time in front, all told, in seconds (milestone
-016): the supervisor adds to it as the game runs (Supervisor.front). A
-record from milestone 016 kept these at the top; reconcile moves them,
-unchanged, to the --profile one, whose saves they were played with.
+profile's save_cleared_at once it's set.
+playtime_s is the profile's time in front, all told, in seconds: the
+supervisor adds to it as the game runs (Supervisor.front).
 
-Profiles (milestone 017): up to PROFILE_MAX, each with a name and avatar.
-profiles.json keeps the profiles and the active ID. A profile's saves are saves/<id>/; the first one, from before there were profiles, is
-"default", so nothing on disk moves. Launches, and the saves and history
-in replies, are the active profile's.
+Profiles: up to PROFILE_MAX, each with a name and avatar.
+profiles.json keeps the profiles and the active ID. A profile's saves are
+saves/<id>/; the first one's id is "default" (PROFILE_FIRST). Launches,
+and the saves and history in replies, are the active profile's.
 """
 
 import collections
@@ -65,11 +63,11 @@ from runner import manifest as mf
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
 NON_URL_SOURCE_KINDS = frozenset(("lan_drop",))
-_SAFE_CACHE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
 KILL_GRACE = 3.0
 PROFILE_MAX = 8
+PROFILE_FIRST = "default"  # the profile a console starts with: Player 1
 PROFILE_AVATARS = 32  # stable catalogue indices shared with the launcher
 PROFILE_NAME_MAX = 16
 
@@ -126,7 +124,7 @@ def valid_avatar(value):
 
 
 def assign_avatars(profiles):
-    """Give old or recovered profiles an unused avatar where possible."""
+    """Give profiles without an avatar an unused one where possible."""
     used = {p["avatar"] for p in profiles if valid_avatar(p.get("avatar"))}
     for p in profiles:
         if not valid_avatar(p.get("avatar")):
@@ -172,8 +170,10 @@ def parse_profiles(data):
         if name is None or name.casefold() in names:
             raise ValueError(f"profile {p['id']} has a bad or taken name")
         names.add(name.casefold())
+        if not valid_avatar(p.get("avatar")):
+            raise ValueError(f"profile {p['id']} has no valid avatar")
         created = p.get("created")
-        out.append({"id": p["id"], "name": name, "avatar": p.get("avatar"),
+        out.append({"id": p["id"], "name": name, "avatar": p["avatar"],
                     "created": created if type(created) in (int, float) else None})
     active = data.get("active")
     if not any(p["id"] == active for p in out):
@@ -399,7 +399,7 @@ class Library:
         self._install_lock = threading.Lock()
 
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
-        self.active = a.profile
+        self.active = PROFILE_FIRST
         self.games = {}
         self.dl = None
         self.seq = 0
@@ -438,8 +438,6 @@ class Library:
     def save_dir(self, gid, profile=None):
         """The game's saves for a profile: a directory, the jail's /save."""
         return os.path.join(self.profile_dir(profile or self.active), gid)
-
-    save_path = save_dir  # the name the game page and the bench know
 
     def cache_dir(self, gid):
         """The game's shader cache: a directory, the jail's /var/cache/mesa."""
@@ -518,8 +516,7 @@ class Library:
         return {"id": gid, "url": entered, "normalized_url": url, "state": "not_installed",
                 "added": time.time(), "name": stem or "Untitled game",
                 "name_source": "url" if stem else "default", "version": None, "players": None,
-                "notes": [], "runtime": None, "adapter": None,
-
+                "notes": [],
                 "creator": None, "description": None, "cover": None, "cover_file": None,
                 "source": {"kind": "url"},
                 "size": None, "sha256": None, "etag": None, "last_modified": None,
@@ -533,8 +530,8 @@ class Library:
     def apply_validation(self, rec, res):
         """Copy what the game page shows from a validation result."""
         meta = res.get("meta") or {}
-        for k in ("name", "name_source", "version", "players", "notes", "runtime",
-                  "adapter", "creator", "description", "cover"):
+        for k in ("name", "name_source", "version", "players", "notes",
+                  "creator", "description", "cover"):
             if k in meta and (
                 k != "name"
                 or rec.get("name_source") not in NON_URL_SOURCE_KINDS
@@ -574,7 +571,6 @@ class Library:
                "last_played": played.get("last_played"), "playtime_s": self.playtime(gid),
                "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
-               "runtime": rec.get("runtime"), "adapter": rec.get("adapter"),
                "source": source,
                "cover_file": rec.get("cover_file"),
                # What a stopped download kept: its tile's Options offer
@@ -590,7 +586,7 @@ class Library:
                 "checked": dl.checked, "to_check": dl.to_check}
 
     # ── commands ──
-    def cmd_add(self, msg, reply=None):
+    def cmd_add(self, msg):
         entered = msg.get("url")
         try:
             url = urls.normalize(entered)
@@ -625,12 +621,11 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         gid = rec["id"]
         game = dict(rec)
-        # The active profile's history, where it was before profiles; the
-        # record's played has every profile's.
+        # The active profile's history at the top; the record's played has
+        # every profile's.
         played = self.played_by(rec)
         game.update(last_played=played.get("last_played"), play_count=played.get("play_count") or 0,
-                    save_cleared_at=played.get("save_cleared_at"),
-                    save_set_aside_at=played.get("save_set_aside_at"), profile=self.active)
+                    save_cleared_at=played.get("save_cleared_at"), profile=self.active)
         game["save"] = self.save_status(gid)
         game["has_save"] = game["save"]["state"] == "saved"
         game["save_path"] = self.save_dir(gid)
@@ -642,7 +637,7 @@ class Library:
             game["download"] = self.download_view(self.dl)
         return {"ok": True, "game": game}
 
-    def cmd_download(self, msg, reply=None):
+    def cmd_download(self, msg):
         gid = msg.get("id")
         rec = self.games.get(gid)
         if not rec:
@@ -789,11 +784,11 @@ class Library:
                 "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads),
                 "caches_bytes": du(self.caches_root), "games": len(self.games)}
 
-    # ── profiles (milestone 017) ──
+    # ── profiles ──
     def load_profiles(self):
         """At start: profiles.json, or, when it's missing or can't be read,
         profiles made from the directories under saves/, so no save is ever
-        without its profile: the --profile one first, as Player 1, then the
+        without its profile: PROFILE_FIRST first, as Player 1, then the
         others, then any a delete had renamed aside. One that can't be read
         is kept, as profiles.json.bad-<n>."""
         d, base = os.path.split(self.profiles_path)
@@ -809,9 +804,7 @@ class Library:
             with open(self.profiles_path, "rb") as f:
                 data = json.loads(f.read())
             self.profiles, self.active = parse_profiles(data)
-            needs_avatars = any(not valid_avatar(p.get("avatar")) for p in data["profiles"])
-            if data.get("active") != self.active or needs_avatars:
-                assign_avatars(self.profiles)
+            if data.get("active") != self.active:
                 self.write_profiles()
             return
         except FileNotFoundError:
@@ -827,7 +820,7 @@ class Library:
                 self.writer.dirty(d)
             except OSError as e2:
                 bad = f"not moved: {e2}"
-        first = self.sup.args.profile
+        first = PROFILE_FIRST
         try:
             names = sorted(os.listdir(self.saves_root))
         except OSError:
@@ -1074,8 +1067,6 @@ class Library:
                 "kind": "lan_drop",
                 "sha256": sha,
                 "filename": fname,
-                "runtime": res.get("runtime") or ident.get("runtime"),
-                "adapter": (res.get("meta") or {}).get("adapter") or ident.get("adapter"),
                 "dropped_at": now_iso,
             }
             installed_payload = {
@@ -1121,8 +1112,7 @@ class Library:
                     unplayable=None,
                 )
                 self.write(rec)
-                self.sup.events.write("lan_drop_installed", id=gid, runtime=rec.get("runtime"),
-                                      adapter=rec.get("adapter"), title=rec.get("name"))
+                self.sup.events.write("lan_drop_installed", id=gid, title=rec.get("name"))
                 self.changed(gid)
             fsync_dir(self.dir(gid))
             if old_backup and os.path.lexists(old_backup):
@@ -1170,13 +1160,11 @@ class Library:
             for _ in range(count):
                 lock.acquire()
 
-    def cmd_lan_drop_start(self, msg, reply=None):
-        bind_host = getattr(self.sup.args, "lan_drop_bind_host", None) or "0.0.0.0"
-
+    def cmd_lan_drop_start(self, msg):
         self.stop_lan_drop()
         staging_dir = os.path.join(self.caches_root, "lan-drop-staging", secrets.token_hex(6))
         srv = lan_drop.LanDropServer(
-            staging_dir=staging_dir, bind_host=bind_host,
+            staging_dir=staging_dir, bind_host="0.0.0.0",
             on_drop=self._on_lan_drop_file, on_change=self._on_lan_drop_change,
         )
         try:
@@ -1231,17 +1219,10 @@ class Library:
             "drops": [],
         }
 
-    def close(self):
-        self.closing = True
-        self.stop_lan_drop()
-
-    shutdown = close
-
     # ── downloads ──
     def start_download(self, gid):
         rec = self.games[gid]
-        sup_game = getattr(self.sup, "game", None)
-        if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
+        if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
         if src.get("kind") == "lan_drop":
@@ -1311,7 +1292,6 @@ class Library:
                 return
             dl.unit = unit
             self.write_pidfile()
-            # Never log job/tokens: cmd contains only --job-stdin, never secrets or signed URLs.
             self.sup.events.write("download_start", id=gid, pid=dl.proc.pid, unit=unit, cmd=cmd)
             threading.Thread(target=self.read_worker, args=(dl,), daemon=True).start()
 
@@ -1402,7 +1382,7 @@ class Library:
         dl.rate = msg.get("rate", dl.rate)
         dl.checked = msg.get("checked", dl.checked)
         dl.to_check = msg.get("to_check", dl.to_check)
-        if state in ("installed", "bridged_ready", "failed", "interrupted", "cancelled"):
+        if state in ("installed", "failed", "interrupted", "cancelled"):
             dl.final = msg
             return
         changed = state != dl.state
@@ -1500,7 +1480,7 @@ class Library:
                            "detail": detail, "rc": rc, "memory_peak": memory_peak, "tasks_peak": tasks_peak}
         if memory_peak:
             rec["memory_peak_max"] = max(rec.get("memory_peak_max") or 0, memory_peak)
-        if tasks_peak:  # the most tasks it has had at once, for TasksMax (milestone 011)
+        if tasks_peak:  # the most tasks it has had at once, for TasksMax
             rec["tasks_peak_max"] = max(rec.get("tasks_peak_max") or 0, tasks_peak)
         if reason in UNPLAYABLE_REASONS:
             self.set_unplayable(rec, reason, detail, "runner")
@@ -1640,9 +1620,9 @@ class Library:
         return had
 
     def clear_half_install(self, gid):
-        """A root.part / root.part-*, payload.part-*, installed.json.new, stale .root-old-*,
+        """A root.part / root.part-*, installed.json.new, stale .root-old-*,
         or a root without its installed.json: a worker that died part way. Restores .root-old-*
-        or payload.old-* if an interrupted swap moved live data aside before renaming the new one
+        if an interrupted swap moved live data aside before renaming the new one
         in, or completes installed.json.new if the new root had already been swapped."""
         cleared = False
         gdir = self.dir(gid)
@@ -1688,32 +1668,6 @@ class Library:
         if os.path.lexists(self.cart(gid)) and self.installed_info(gid) is None:
             unlink(self.installed_path(gid))
             cleared = self.trash(self.cart(gid)) or cleared
-        # Clean orphaned atomic payload swap staging dirs (payload.part-*, payload.old-*) inside root/
-        cart_dir = self.cart(gid)
-        if os.path.isdir(cart_dir) and not os.path.islink(cart_dir):
-            payload_dir = os.path.join(cart_dir, "payload")
-            payload_olds = []
-            payload_parts = []
-            try:
-                for pname in sorted(os.listdir(cart_dir)):
-                    if pname.startswith("payload.old-"):
-                        payload_olds.append(os.path.join(cart_dir, pname))
-                    elif pname.startswith("payload.part-"):
-                        payload_parts.append(os.path.join(cart_dir, pname))
-            except OSError:
-                pass
-            if payload_olds and not os.path.lexists(payload_dir):
-                try:
-                    os.rename(payload_olds[-1], payload_dir)
-                    payload_olds.pop()
-                    self.writer.dirty(cart_dir)
-                    cleared = True
-                except OSError:
-                    pass
-            for pp in payload_parts + payload_olds:
-                shutil.rmtree(pp, ignore_errors=True)
-                self.writer.dirty(cart_dir)
-                cleared = True
         return cleared
 
     def check_installed(self, gid):
@@ -1981,7 +1935,6 @@ class Library:
             # after its full check, so what it says is taken, judged again
             # only for the format and runtime.
             res = inst["validation"]
-            inst_src = inst.get("source") if isinstance(inst.get("source"), dict) else None
             refusal = validate.runtime_refusal(
                 res.get("manifest"),
             )

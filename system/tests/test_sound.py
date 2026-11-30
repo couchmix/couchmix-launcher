@@ -209,9 +209,8 @@ class Keeping(unittest.TestCase):
 
 
 class Ticking(unittest.TestCase):
-    """A tick at the new level on each step of the volume, on the HDMI sink
-    (milestone 015), rate-limited so a held left or right doesn't stack
-    them."""
+    """A tick at the new level on each step of the volume, on the HDMI sink,
+    rate-limited so a held left or right doesn't stack them."""
 
     def setUp(self):
         self.audio = FakeAudio([HDMI0, HDMI1], default=HDMI1.name)

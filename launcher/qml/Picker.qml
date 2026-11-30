@@ -1,4 +1,4 @@
-// The TV's modes, picked from a list over Settings (milestone 015): A on
+// The TV's modes, picked from a list over Settings: A on
 // Display's TV mode opens it. Drawn as the power menu is (Power.qml): the
 // screen under the ground's scrim, a raised panel in the middle under its
 // title, 84 px rows, the focused one enlarged. Automatic first, saying what
@@ -31,7 +31,7 @@ Item {
             x: panel.padding + 31 * pick.u
             y: panel.padding + 42 * pick.u - height / 2
             // A network's name can be 32 characters: cut short inside the
-            // panel, clear of "1–7 of 44" (milestone 018's review).
+            // panel, clear of "1–7 of 44".
             width: Math.min(implicitWidth, parent.width - 2 * x
                             - (pickerMore.text !== "" ? pickerMore.implicitWidth + 24 * pick.u : 0))
             elide: Text.ElideRight

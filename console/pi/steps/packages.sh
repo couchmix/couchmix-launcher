@@ -1,10 +1,9 @@
 # Packages (see lib.sh). The launcher's own (PySide6, Qt Quick) are in
 # launcher/packages.txt, which its install-pi.sh installs.
 
-# The couchmix-1 runtime (docs/DEVELOPING.md, "What a native cart can
-# count on"): the libraries a native cart's program may take for granted,
-# at trixie's versions. Anything else a
-# game needs it ships in its lib/.
+# The couchmix-1 runtime (docs/DEVELOPING.md, "What a cart can count on"):
+# the libraries a cart's program may take for granted, at trixie's
+# versions. Anything else a game needs it ships in its lib/.
 PKGS_RUNTIME=(
   libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0 libsdl2-net-2.0-0
   libsdl3-0 libsdl3-image0 libsdl3-ttf0

@@ -6,9 +6,8 @@
 #   tests/run-scope-tests.sh                                 memory/task limits and test_boot
 #   tests/run-scope-tests.sh test_library_supervisor.TasksMax.test_one_that_aborts_at_once
 #
-# The image is $COUCHMIX_SD_IMAGE (couchmix-sim-systemd by default; milestone
-# 021's branch tags it couchmix-sim-systemd:m021); the container is
-# m11-scope-tests-<pid>, removed after. It's privileged, so TasksMaxJail's
+# The image is $COUCHMIX_SD_IMAGE (couchmix-sim-systemd by default); the
+# container is m11-scope-tests-<pid>, removed after. It's privileged, so TasksMaxJail's
 # bwrap can make its namespaces.
 set -eu
 cd "$(dirname "$0")/.."

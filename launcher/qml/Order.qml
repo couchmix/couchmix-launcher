@@ -1,10 +1,10 @@
-// Change player order (milestone 015), from Settings > Controllers: A on
+// Change player order, from Settings > Controllers: A on
 // each controller in the order wanted, and each pad's player number and
-// LEDs follow at once. Laid out as the pairing screen (Pairing.qml, the
-// milestone 014 mockup's "Connect a controller"): centred, 960 px wide,
+// LEDs follow at once. Laid out as the pairing screen (Pairing.qml,
+// "Connect a controller"): centred, 960 px wide,
 // the title, what to do, the pads on one raised panel (104 px rows; 80 px
-// from three on), then Done, its one button, once every pad has pressed
-// (milestone 018); B leaves at any time. A pad that has pressed is
+// from three on), then Done, its one button, once every pad has pressed;
+// B leaves at any time. A pad that has pressed is
 // ticked; the rest say "Press A", in their own pad's name for it. Under a
 // suspended game a muted line says the game keeps its order until it's
 // started again.
@@ -200,7 +200,7 @@ Fader {
 
         Item { width: 1; height: (ord.roomy ? 64 : ord.tight ? 32 : 48) * ord.u }
 
-        // Done comes only once every pad has pressed (milestone 018), and
+        // Done comes only once every pad has pressed, and
         // then has the focus. Its place is kept meanwhile, so nothing moves
         // when it comes.
         Item {

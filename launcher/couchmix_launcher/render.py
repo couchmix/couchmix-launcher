@@ -2,7 +2,7 @@
 
 labwc never tells a covered client to stop drawing (wlroots sends no
 suspended state and no wl_surface.leave), and a launcher redrawing 1080p
-behind a game cost the game two thirds of its frame rate in milestone 001.
+behind a game cost the game two thirds of its frame rate.
 So while a game is in front the Gate holds back the window's update
 requests and exposes (Qt Wayland sends an expose on every configure, e.g.
 losing focus), and QML pauses every animation on backend.frozen. Qt then
@@ -11,8 +11,8 @@ renders nothing at all.
 Frames runs on the render thread. afterSynchronizing marks which frame
 carries a state change, frameSwapped logs it as "painted", and tells the
 backend when a clear frame is out (it freezes on that), and when the dim
-or black veil over a sleeping screen is (milestone 016: it freezes on
-that too); it also logs
+or black veil over a sleeping screen is (it freezes on that too); it also
+logs
 first_frame, first_content, launch_shown (the starting screen is up),
 hidden_frame (a frame swapped while the gate was closed: there should be
 none), slow_swap (a swap that waited SLOW_SWAP_S or more: Qt Wayland waits
@@ -153,7 +153,7 @@ class Gate(QObject):
         size, labwc takes that. Not to the empty screen Qt has while no
         output is connected.
 
-        That isn't the end of it (the review of the hands-on fixes):
+        That isn't the end of it:
         wlroots keeps the 4K labwc asked for, and labwc only puts it right
         when a frame comes at a size other than the one it has, which 1080p
         isn't. So its next configure for anything else (focus, when Home

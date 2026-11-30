@@ -15,18 +15,18 @@
  * - Draws the pressed buttons as lit cells and a bar that moves every
  *   frame, so a frozen picture is obvious on the TV.
  * - Counts the frames it has drawn, over all its runs, in its save,
- *   $HOME/probe.sav (as savecart does), written as it quits.
+ *   $HOME/probe.sav, written as it quits.
  *
  * A pad's number is its slot: the order SDL opened the pads in, a new pad
- * taking the lowest free number. The buttons are wasmcart's bits, as the
- * bench and the pad tests read them (A is 0x0001). The keyboard is pad 0
- * too, with the dev console's keys: arrows or WASD, Z or Space A, X or
- * Shift B, C X, V Y, Q L, E R, Enter Start, Backspace Select.
+ * taking the lowest free number. The buttons are the BTN_ bits below (A is
+ * 0x0001). The keyboard is pad 0 too, with the dev console's keys: arrows
+ * or WASD, Z or Space A, X or Shift B, C X, V Y, Q L, E R, Enter Start,
+ * Backspace Select.
  *
  * Frame N is the frame the shim reports as "F N" once it's presented, so
  * an edge's frame compares with the heartbeat's.
  *
- *   --uncapped    present without waiting for vsync (the bench's perf)
+ *   --uncapped    present without waiting for vsync
  *
  * Lines:
  *   probe: init
@@ -54,7 +54,7 @@
 #define ROWS 4 /* pads drawn */
 #define MAGIC 0x5A5EDA7Au
 
-/* wasmcart's button bits (console/carts used its ABI v4 until milestone 021). */
+/* A pad's buttons, as an edge line's buttons= reports them. */
 #define BTN_A (1u << 0)
 #define BTN_B (1u << 1)
 #define BTN_X (1u << 2)

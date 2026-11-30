@@ -1,5 +1,5 @@
 #!/bin/bash
-# The first boot without hardware (milestone 020): the image's root
+# The first boot without hardware: the image's root
 # filesystem booted in a container with systemd as PID 1, twice. Checks what
 # couchmix-firstboot does on the first boot (linger, its log), that it
 # disables itself and doesn't run on the second, that SSH stays off, and
@@ -75,14 +75,9 @@ links() { "$@" find /etc/systemd -type l -printf '%p -> %l\n' | sort; }
 
 before=$(links docker run --rm --platform linux/arm64 "$TAG")
 BOARD=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD=//p" /etc/couchmix-release' | head -n 1)
-BOARD=${BOARD:-pi5}
 BOARD_FAMILY=$(docker run --rm --platform linux/arm64 "$TAG" sh -c 'sed -n "s/^BOARD_FAMILY=//p" /etc/couchmix-release' | head -n 1)
-if [ -z "$BOARD_FAMILY" ]; then
-  case $BOARD in
-    pi4|pi5) BOARD_FAMILY=rpi ;;
-    *) BOARD_FAMILY=armbian-rk3588 ;;
-  esac
-fi
+: "${BOARD:?the image's /etc/couchmix-release names no BOARD}"
+: "${BOARD_FAMILY:?the image's /etc/couchmix-release names no BOARD_FAMILY}"
 BOOT_DIR=/boot/firmware
 [ "$BOARD_FAMILY" = armbian-rk3588 ] && BOOT_DIR=/boot
 echo "== first boot ($BOARD, $BOARD_FAMILY)"

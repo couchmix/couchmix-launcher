@@ -20,7 +20,7 @@ loader, its PT_LOAD segments aligned for 16 KiB pages, and so is every
 lib/*.so* the cart bundles.
 
 validate() never raises for a bad cart: it returns a dict (ok, reason,
-detail, size, manifest, meta, program, save_max, runtime, files,
+detail, size, manifest, meta, program, save_max, files,
 unpacked_total).
 
     python3 validate.py CART.cmx [URL]          prints the result as JSON
@@ -32,7 +32,6 @@ import errno
 import hashlib
 import json
 import os
-import re
 import shutil
 import stat
 import string
@@ -68,9 +67,6 @@ CAPS = {
     "directory_bytes": 64 * MiB,
     "manifest_bytes": mf.MANIFEST_MAX,
 }
-# The loader a cart's program names: the console's glibc, which the jail
-# binds in from the host (/lib/ld-linux-aarch64.so.1 on trixie; no /lib64).
-INTERP = mf.INTERP
 # A name the kernel takes: each part at most 255 bytes, the whole under PATH_MAX.
 NAME_PART_MAX = 255
 NAME_MAX = 4000
@@ -134,7 +130,7 @@ def page_meta(obj, url):
         players = None
     return {"name": name, "name_source": source, "version": _line(m.get("version"), 40), "players": players,
             "creator": _line(m.get("creator"), 100), "description": _paragraphs(m.get("description"), 1000),
-            "cover": None, "notes": notes, "runtime": None, "save_max": None}
+            "cover": None, "notes": notes, "save_max": None}
 
 
 # ─── refusals judged again later ──────────────────────────────────────────
@@ -423,7 +419,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
     caps = {**CAPS, **(caps or {})}
     t0 = time.monotonic()
     res = {"ok": False, "reason": None, "detail": None, "size": None, "full": full, "took_s": None,
-           "manifest": None, "meta": None, "program": None, "save_max": None, "runtime": None,
+           "manifest": None, "meta": None, "program": None, "save_max": None,
            "files": None, "unpacked_total": None}
     z = None
     try:
@@ -443,7 +439,6 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         res["manifest"] = obj
         meta = res["meta"] = page_meta(obj, url)
         m = mf.Manifest(obj)
-        res["runtime"] = meta["runtime"] = m.runtime
         res["save_max"] = meta["save_max"] = m.save_max
         exe = m.exec[0]
         what = f"the program {exe}"
@@ -460,7 +455,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         finally:
             member.close()
         res["program"] = {"exec": m.exec, "path": exe, "bytes": info.file_size,
-                          "compressed_bytes": info.compress_size, "runtime": m.runtime, **elf}
+                          "compressed_bytes": info.compress_size, **elf}
         mf.check_interp(elf, what)
         for rel, lib_info in sorted(files.items()):
             if rel != exe and mf.is_bundled_lib(rel):
@@ -706,10 +701,10 @@ def extract(path, dest, progress=None, metrics=None):
     return {"files": len(files), "dirs": len(dirs), "bytes": done}
 
 
-def sha256_file(path, tick=None, progress=None):
-    """The file's SHA-256. tick() is called every 32 MiB, for a caller that
-    has to show it's alive meanwhile (a cart read cold from the Pi's SD
-    card goes at ~90 MiB/s). progress(done, total) every MiB, in bytes."""
+def sha256_file(path, progress=None):
+    """The file's SHA-256. progress(done, total) every MiB, in bytes, for a
+    caller that has to show it's alive meanwhile (a cart read cold from the
+    Pi's SD card goes at ~90 MiB/s)."""
     h = hashlib.sha256()
     n = 0
     total = os.path.getsize(path) if progress else 0
@@ -717,8 +712,6 @@ def sha256_file(path, tick=None, progress=None):
         while chunk := f.read(MiB):
             h.update(chunk)
             n += 1
-            if tick and n % 32 == 0:
-                tick()
             if progress:
                 progress(min(n * MiB, total), total)
     return h.hexdigest()

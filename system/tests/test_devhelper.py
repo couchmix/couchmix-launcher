@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Developer mode's root helper (couchmix_system/devhelper.py, milestone
-020), as far as it goes without root: which public keys it takes, the key
+"""Developer mode's root helper (couchmix_system/devhelper.py), as far
+as it goes without root: which public keys it takes, the key
 added to authorized_keys and nothing lost, the sudo rule visudo checks, and
 on, off, extras and boot over a pretend root filesystem with every command
 recorded, a console setup.sh set up (or whose user can sudo) left as it is.
@@ -321,7 +321,7 @@ class On(HelperBase):
 class Extras(HelperBase):
     def test_only_whats_missing_and_its_written_down(self):
         self.run.dpkg.add("evtest")  # the image has it already
-        # Every console's own uinput rule (milestone 021: couchmix-input's
+        # Every console's own uinput rule (couchmix-input's
         # clones of a game's pads): not developer mode's to make or take.
         uinput = os.path.join(os.path.dirname(self.paths.rules["uhid"]), "60-couchmix-uinput.rules")
         os.makedirs(os.path.dirname(uinput))

@@ -1,4 +1,4 @@
-# Couchmix's narrow root helpers (milestone 020; see lib.sh): what
+# Couchmix's narrow root helpers (see lib.sh): what
 # couchmix-system starts through polkit for the root work the console's
 # user can't do. Each is installed by its own script in couchmix-system
 # (~/couchmix-system), as root's own copy outside the user's code.

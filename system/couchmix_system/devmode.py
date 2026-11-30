@@ -1,4 +1,4 @@
-"""Developer mode, as couchmix-system runs it (milestone 020).
+"""Developer mode, as couchmix-system runs it.
 
 Every console runs the same image: no SSH, and the console's user can't
 sudo. Developer mode turns that on and off. What needs root is

@@ -90,7 +90,7 @@ Fader {
             maximumLineCount: 2
             elide: Text.ElideRight
             textFormat: Text.PlainText
-            text: drop.starting ? "Starting local companion..."
+            text: drop.starting ? "Starting LAN Drop..."
                   : (drop.info.error || "") !== "" ? drop.info.error
                   : drop.activeServer
                     ? "Scan the QR code with your phone or open this address in any browser on your network."

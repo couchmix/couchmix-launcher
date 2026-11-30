@@ -1,11 +1,10 @@
-// Game info: the old game page in milestone 014's design, laid out as
-// Settings is. At the top, the game's cover (its tile, without the name),
+// Game info, laid out as Settings is. At the top, the game's cover (its tile, without the name),
 // its name, and the state it's in with the icon its tile's badge has.
 // Under that, at left, its buttons as Settings' rows, 480 px wide: what A
-// on its tile does first (Resume, Play, Play anyway, Download, Cancel
-// download), then the network permission, Delete and Clear save data
-// (console.page_actions). At right, from 720 px, the
-// facts the record has (none it doesn't), then any notes.
+// on its tile does first (Resume, Play, Play anyway, Download, Pause
+// download), then Delete and Clear save data (console.page_actions). At
+// right, from 720 px, the facts the record has (none it doesn't), then any
+// notes.
 import QtQuick
 
 Fader {
@@ -176,7 +175,7 @@ Fader {
     }
 
     // The facts, then the notes, down to the floor and no further: a long
-    // address, many network domains and several notes can't all fit. A
+    // address and several notes can't all fit. A
     // line that would cross it isn't drawn, nor anything after it.
     Column {
         id: details

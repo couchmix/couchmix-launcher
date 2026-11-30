@@ -1,4 +1,4 @@
-// One tile, as the mockups' tile(): a game's generated cover with its name
+// One tile: a game's generated cover with its name
 // at the bottom, or the plain Add a game tile with its icon.
 // Square, its corners rounded at 8% of its side. A badge only when
 // something's off (downloading, not installed, can't be played) or for
@@ -27,7 +27,7 @@ Item {
     property bool ring: false
     readonly property real u: root.u
     readonly property bool art: kind === "game" || kind === "cart"
-    readonly property real s: size / u  // the side in the mockups' pixels
+    readonly property real s: size / u  // the side in 1080p pixels
     readonly property real t: target / u
     readonly property real radius: size * 0.08
     readonly property real pad: Math.round(s * 0.075) * u

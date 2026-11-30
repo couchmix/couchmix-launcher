@@ -1,4 +1,4 @@
-# The dev console (milestone 008): the whole console as the Pi runs it
+# The dev console: the whole console as the Pi runs it
 # (labwc, the supervisor, couchmix-input, couchmix-system, the Qt launcher
 # and the runner's jail) in one container, headless, with wayvnc so macOS
 # Screen Sharing shows it and the keyboard plays it. See console/start.

@@ -2,8 +2,8 @@
 # Check a built image: its filesystems mounted read-only in
 # Docker against what image/customize.sh and console/pi/steps make (units,
 # the first-time setup's marker, no seed files, no Wi-Fi connections, no
-# SSH, no sudo for the user, the runner's shim built and linked, no built-in
-# runtimes, no caches, no per-device state),
+# SSH, no sudo for the user, the runner's shim built and linked, no caches,
+# no per-device state),
 # and against the dev Pi: its package list and which of Couchmix's files
 # it has, read over ssh. Nothing on the Pi changes, and the image file
 # isn't written.

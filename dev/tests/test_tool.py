@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""couchmix-dev (milestone 008, task 3), used as a game developer would.
+"""couchmix-dev, used as a game developer would.
 
 Without Docker (Offline): the project file, the watched files, and the
 agent that runs on the console, run here on the Mac against a fake
@@ -25,7 +25,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import stat
 import struct
@@ -39,10 +38,9 @@ import zipfile
 from unittest import mock
 
 import scratch
-from devconsole import JAIL_OPTS, REPO, have_image, free_port, rfb, docker
+from devconsole import JAIL_OPTS, REPO
 
 TOOL = os.path.join(REPO, "dev", "couchmix-dev")
-IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
 
 
 def load_tool():
@@ -254,6 +252,10 @@ class Offline(unittest.TestCase):
         self.addCleanup(a.close)
         return a
 
+    def carts(self):
+        d = os.path.join(self.dir, "couchmix", "carts")
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
     def test_the_agent_puts_carts_and_moves_saves_aside(self):
         a = self.agent()
         self.assertEqual(a.hello["home"], self.dir)
@@ -261,7 +263,7 @@ class Offline(unittest.TestCase):
         a.put("carts/big.cmx", data)
         with open(os.path.join(self.dir, "couchmix", "carts", "big.cmx"), "rb") as f:
             self.assertEqual(f.read(), data)
-        self.assertEqual(a.op("ls", path="carts")["names"], ["big.cmx"])
+        self.assertEqual(self.carts(), ["big.cmx"])
         # A game's saves are a directory of its own files.
         save = os.path.join(self.dir, "couchmix", "saves", "default", "dev-big")
 
@@ -286,7 +288,7 @@ class Offline(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.dirname(save)), [])
         a.op("rm", path="carts/big.cmx")
         a.op("rm", path="carts/not-there.cmx")
-        self.assertEqual(a.op("ls", path="carts")["names"], [])
+        self.assertEqual(self.carts(), [])
         with self.assertRaises(cmdev.Fail):
             a.put("../outside", b"x")
 
@@ -305,7 +307,7 @@ class Offline(unittest.TestCase):
         self.assertEqual(free["there"], len(data))
         with self.assertRaisesRegex(cmdev.Fail, "not enough space on here: game.cmx is 9.4 MB"):
             a.put("carts/game.cmx", src=src, reserve=free["free"])
-        self.assertEqual(a.op("ls", path="carts")["names"], ["game.cmx"])
+        self.assertEqual(self.carts(), ["game.cmx"])
         self.assertEqual(cmdev.file_digest(src), hashlib.sha256(data).hexdigest())
 
     def tmp_files(self):
@@ -380,7 +382,8 @@ class Offline(unittest.TestCase):
             self.sending(a, src, shrink)
         self.assertTrue(a.closed)
         a.ensure()
-        self.assertEqual(a.op("ls", path="carts", timeout=5)["names"], [])
+        self.assertEqual(a.op("space", path="carts/game.cmx", timeout=5)["there"], 0)
+        self.assertEqual(self.carts(), [])
         self.assertEqual(self.tmp_files(), [])
 
     def test_a_cart_rewritten_while_its_sent_isnt_put_in(self):
@@ -531,18 +534,16 @@ class FakeSupervisor:
     a game does on SIGTERM: the file counter in its directory,
     dev-<name>, in .saves. .cmds is what it was
     asked, and .played the bytes of each cart it started. .profile is the
-    active one's id in status, or None for a supervisor from before
-    profiles, which says none (its saves are saves/default/)."""
+    active one's id in status."""
 
     def __init__(self, home):
         self.carts = os.path.join(home, "couchmix", "carts")
-        self.profile = None
+        self.profile = "default"
         self.saves = os.path.join(home, "couchmix", "saves", "default")
         self.state, self.cart, self.runs = "idle", None, 0
         self.cmds, self.played, self.clients = [], [], []
         self.prepared = []
         self.fail_prepare = None       # (reason, detail) to refuse staged prepare_dev_cart
-        self.support_prepare = True    # False to simulate an older supervisor
         self.lock = threading.RLock()
         self.lsock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         # A relative path, bound from home: a temp dir's full path can be
@@ -611,9 +612,7 @@ class FakeSupervisor:
             self.cmds.append(cmd)
             r, after = {"ok": True}, None
             if cmd == "status":
-                r.update(state=self.state, cart=self.cart, pid=self.runs or None)
-                if self.profile:
-                    r["profile"] = self.profile
+                r.update(state=self.state, cart=self.cart, pid=self.runs or None, profile=self.profile)
             elif cmd == "launch":
                 if self.state != "idle":
                     r = {"ok": False, "error": "a game is already running"}
@@ -626,10 +625,7 @@ class FakeSupervisor:
             elif cmd == "carts_changed":
                 after = self.carts_changed
             elif cmd == "prepare_dev_cart":
-                if not self.support_prepare:
-                    r = {"ok": False, "error": "unknown command 'prepare_dev_cart'"}
-                else:
-                    r, after = self._prepare_dev_cart(msg)
+                r, after = self._prepare_dev_cart(msg)
             elif cmd != "reset_failures":
                 r = {"ok": False, "error": f"can't {cmd} now"}
             r["reply_to"] = cmd
@@ -903,16 +899,6 @@ class Cycle(unittest.TestCase):
         self.assertLess(cmds.index("prepare_dev_cart"), cmds.index("quit"))
         self.assertEqual(self.sup.played[-1], b"good 3")
 
-    def test_push_falls_back_on_older_supervisor_without_prepare_dev_cart(self):
-        self.sup.support_prepare = False
-        cart_path = os.path.join(self.dir, "legacy.cmx")
-        with open(cart_path, "wb") as f:
-            f.write(b"legacy bytes")
-        cmdev.cmd_push(argparse.Namespace(cart=cart_path, launch=False), HereWithSup(self.home), None)
-        self.assertIn("didn't prepare", self.lines[-1])
-        with open(os.path.join(self.sup.carts, "legacy.cmx"), "rb") as f:
-            self.assertEqual(f.read(), b"legacy bytes")
-
     def watch(self, p):
         """couchmix-dev run --watch in a thread, until the test ends (as
         ^C would end it)."""
@@ -1011,9 +997,6 @@ class Ssh(unittest.TestCase):
         with mock.patch("os.path.abspath", return_value=tmp), self.assertRaises(cmdev.Fail):
             cmdev.cmd_init(argparse.Namespace(force=True, name="g", cart="g.cmx", build="", watch=None,
                                               target="console", console="-oProxyCommand=id"), None)
-
-
-# ─── against the dev console ──────────────────────────────────────────────
 
 
 if __name__ == "__main__":

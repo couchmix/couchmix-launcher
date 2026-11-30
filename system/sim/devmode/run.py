@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Developer mode end to end (milestone 020), in Docker: a household
+"""Developer mode end to end, in Docker: a household
 console (this directory's Dockerfile: systemd, polkit, avahi, SSH off, a
 console user who can't sudo) with developer mode installed as an image
 would have it (devmode/install.sh), couchmix-system running as that user,

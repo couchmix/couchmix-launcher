@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The dev console (milestone 008, tasks 1 and 2), seen and driven only
+"""The dev console, seen and driven only
 through VNC from the Mac, the way Screen Sharing does: dev/rfb.py reads
 frames and types.
 
@@ -17,25 +17,17 @@ frames it checks as PNGs.
 """
 
 import os
-import shutil
-import subprocess
-import sys
-import tempfile
-import time
 import unittest
 
-from devconsole import IMAGE, REPO, Console, have_image, rfb
+from devconsole import Console, have_image, rfb
 from test_vnc_proxy import ScreenSharingLike
 
 SHOTS = os.environ.get("COUCHMIX_DEV_SHOTS")
 
-# The launcher's room palettes across day and night scenes
-# (couchmix_launcher/theme.py): light and dark grounds, text inks and
-# focused row/card fills.
-GROUNDS = ((244, 244, 241), (18, 19, 22))
+# The launcher's text inks across day and night scenes
+# (couchmix_launcher/theme.py).
 TEXT_LIGHT = (25, 25, 21)
 TEXT_DARK = (245, 245, 244)
-FOCUS_TINTS = ((255, 210, 168), (159, 222, 255), (96, 49, 33), (56, 242, 222))
 
 
 def near(ref, tol=3):
@@ -83,15 +75,6 @@ class Base(unittest.TestCase):
         self.assertIsNotNone(f, f"{name}: not on screen after {timeout}s"
                                 f"{' (last frame in ' + SHOTS + ')' if SHOTS else ''}")
         return f
-
-    def wait_log(self, name, pred, since, timeout=5.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            hits = [e for e in self.con.jsonl(name, since) if pred(e)]
-            if hits:
-                return hits
-            time.sleep(0.1)
-        return []
 
 
 @need_image

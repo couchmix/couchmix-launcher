@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Developer mode in couchmix-system (devmode.py, milestone 020), over its
+"""Developer mode in couchmix-system (devmode.py), over its
 socket as the launcher uses it, with the real root helper's logic
 (devhelper.py) behind a pretend systemctl over a pretend root: on and off,
 the state the launcher draws, the enrolling code and its listener over

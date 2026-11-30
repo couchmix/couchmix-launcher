@@ -1,6 +1,6 @@
 step_wifi_polkit() {
   say "Wi-Fi from the controller (polkit)"
-  # Milestone 018: couchmix-system joins, changes and forgets Wi-Fi through
+  # couchmix-system joins, changes and forgets Wi-Fi through
   # NetworkManager (nmcli) as the console's user, from its user service, with
   # no password. NetworkManager's own polkit policy and Debian's rule (sudo and
   # netdev groups) already allow it for the user of an active local session,
@@ -17,7 +17,7 @@ step_wifi_polkit() {
   local tmp
   tmp=$(mktemp)
   cat > "$tmp" <<RULES
-// Made by couchmix-console/pi/setup.sh (milestone 018): $CM_USER, the console's
+// Made by couchmix-console/pi/setup.sh: $CM_USER, the console's
 // user, may join, change and forget Wi-Fi networks through NetworkManager
 // without a password, so couchmix-system can do it from the controller.
 polkit.addRule(function(action, subject) {
@@ -38,10 +38,10 @@ RULES
 
 step_wifi_powersave() {
   say "Wi-Fi power saving off"
-  # On 2026-10-07 the console dropped off the home network for over an hour
-  # with its screen off: Wi-Fi stayed associated and NetworkManager saw
-  # nothing, the Pi still reached out, but nothing on the network could reach
-  # it (no ping, ssh or mDNS) until it joined again. The CYW43455's power
+  # A console with its screen off can drop off the home network for over an
+  # hour: Wi-Fi stays associated and NetworkManager sees nothing, the Pi
+  # still reaches out, but nothing on the network can reach it (no ping,
+  # ssh or mDNS) until it joins again. The CYW43455's power
   # saving with a mesh router is the likely cause, and a console on mains
   # power gains nothing from it. NetworkManager applies this to every Wi-Fi
   # connection as it comes up; iw turns it off on the one up now.

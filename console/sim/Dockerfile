@@ -7,8 +7,6 @@
 #
 #   docker build -t couchmix-sim -f sim/Dockerfile .     (from console/)
 #
-# Tag it couchmix-sim:m021 too (docker tag couchmix-sim couchmix-sim:m021):
-# the Godot probe builder defaults to that tag, while
 # tests/run-library-tests.sh and dev/couchmix-dev take the image from
 # COUCHMIX_SIM_IMAGE (default couchmix-sim).
 

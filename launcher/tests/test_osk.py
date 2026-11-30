@@ -351,7 +351,7 @@ class Plan(unittest.TestCase):
 
 
 class Password(unittest.TestCase):
-    """The Wi-Fi password keyboard (milestone 018)."""
+    """The Wi-Fi password keyboard."""
 
     def press(self, kb, actions):
         for a in actions:

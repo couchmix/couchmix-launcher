@@ -11,9 +11,9 @@ tools and tests that want a short timer.
 
 Written atomically: a temporary file next to it, fsynced, renamed over it,
 and the directory fsynced. On a thread of its own, because an fsync can
-wait tens of seconds behind a download's writeback on the SD card
-(milestone 003), and the service's loop answers the launcher. Saves that
-pile up while one is written collapse into the latest.
+wait tens of seconds behind a download's writeback on the SD card, and the
+service's loop answers the launcher. Saves that pile up while one is
+written collapse into the latest.
 """
 
 import copy

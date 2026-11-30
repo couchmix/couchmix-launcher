@@ -1,4 +1,4 @@
-// Who's playing? (milestone 017): with two or more profiles, at boot and
+// Who's playing? With two or more profiles, at boot and
 // when the screen wakes from off. The title as the pairing screen's (64 px,
 // centred), then every profile's avatar in a row across the middle, its
 // name under it. The one playing last has the focus: the artwork

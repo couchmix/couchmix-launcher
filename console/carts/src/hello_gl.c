@@ -1,6 +1,5 @@
 /* hello_gl: a GL ES 2 triangle, turning a little every frame, presented
- * with SDL_GL_SwapWindow: what a GL game looks like to the console (the
- * bench's GL check, and its perf against probe).
+ * with SDL_GL_SwapWindow: what a GL game looks like to the console.
  *
  *   --uncapped    swap without waiting for vsync
  *

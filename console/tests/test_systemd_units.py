@@ -83,10 +83,6 @@ class UnitArguments(unittest.TestCase):
                 except SystemExit as e:
                     self.fail(f"{unit}: {module} rejects {argv} (exit {e.code}): {err.getvalue()}")
 
-    def test_supervisor_unit_has_no_itch_leftovers(self):
-        with open(os.path.join(REPO, "console/pi/systemd/couchmix-supervisor.service")) as f:
-            text = f.read()
-        self.assertNotIn("itch", text.lower())
 
 
 if __name__ == "__main__":

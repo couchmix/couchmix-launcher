@@ -1,7 +1,6 @@
 """Player avatars and controller navigation for the profile form."""
 
 import secrets
-import zlib
 
 from . import osk
 
@@ -21,8 +20,7 @@ def avatar_index(p):
     index = p.get("avatar")
     if type(index) is int and 0 <= index < len(AVATARS):
         return index
-    # An older supervisor can still list profiles without an avatar.
-    return zlib.crc32(str(p.get("id", "")).encode()) % len(AVATARS)
+    return 0
 
 
 def random_avatar(profiles):
@@ -32,7 +30,7 @@ def random_avatar(profiles):
 
 def avatar(p):
     """The player badge shared by the header, profile menu and switcher."""
-    return {"id": p.get("id") or "", "name": p.get("name") or "", "art": AVATARS[avatar_index(p)]}
+    return {"name": p.get("name") or "", "art": AVATARS[avatar_index(p)]}
 
 
 class Form:
@@ -47,7 +45,7 @@ class Form:
         self.area = "keys"
         self.error = None
         self.pending = None  # when add_profile or edit_profile was sent
-        self.setup = False  # the first-time setup's Who's playing (milestone 018): Next
+        self.setup = False  # the first-time setup's Who's playing: Next
 
     def focus(self):
         """Where the focus is, for the log: [area, place]."""

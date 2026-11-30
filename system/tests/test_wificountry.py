@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Wi-Fi country (milestone 020, wificountry.py): reading what the
+"""The Wi-Fi country (wificountry.py): reading what the
 access points announce from iw's scan output (recorded on the Pi:
 tests/iw/), choosing, and the flow against a pretend radio and root helper
 (sim/fake_iw.py): announced, none announced and picked, the helper missing,

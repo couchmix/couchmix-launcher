@@ -1,4 +1,4 @@
-"""A pretend nmcli for the sims and couchmix-system's tests (milestone 018):
+"""A pretend nmcli for the sims and couchmix-system's tests:
 the few commands couchmix_system/network.py runs, answered as nmcli 1.52
 answers them in terse mode (checked against the real one, over
 python-dbusmock's NetworkManager, in system/tests/test_network.py).
@@ -13,7 +13,7 @@ NetworkManager bringing the last network back by itself, as it does, and
 with "back_s" that takes a while (activating meanwhile, as the real one
 is).
 
-The hands-on finding of 2026-10-06, after a wrong password: with
+What was found hands-on after a wrong password: with
 "refuse_s" every association is refused for that long after one (Azule's
 access point, the same radio as Azule-guest's, refused the Pi for 108 s).
 An activation meanwhile stays activating, as NetworkManager keeps trying,

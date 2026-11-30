@@ -374,8 +374,8 @@ def reach(*_a, **_k):
 
 
 class Tools(Home):
-    """The bench, the soak and the sweep check the claim before they touch
-    the console; --no-wait gives up with 75."""
+    """The soak checks the claim before it touches the console; --no-wait
+    gives up with 75."""
 
     def soak(self, *args):
         with mock.patch.object(soak, "Soak", reach), mock.patch.object(soak, "clean_main", reach), \

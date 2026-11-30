@@ -1,10 +1,10 @@
-// The first-time setup's last step (milestone 018), the TV check, laid
+// The first-time setup's last step, the TV check, laid
 // out as the pairing screen: centred, the title "Does this look right?",
 // a line saying the mode the TV is in (the automatic one, as picked), and
 // two buttons as a dialog has them, side by side: Keep, focused, and
 // Choose another, which opens the TV mode picker over it. Keep ends the
 // setup on home. The top bar says the step. Under the buttons, muted, the
-// time zone (decided 2026-10-08): the one looked up, or what it is until
+// time zone: the one looked up, or what it is until
 // then, and that Settings changes it.
 import QtQuick
 

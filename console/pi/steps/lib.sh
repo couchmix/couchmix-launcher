@@ -56,12 +56,8 @@ board() {
     return
   fi
   if [ -f /etc/couchmix-release ]; then
-    local b
-    b=$(sed -n 's/^BOARD=//p' /etc/couchmix-release | head -n 1)
-    if [ -n "$b" ]; then
-      printf '%s\n' "$b"
-      return
-    fi
+    sed -n 's/^BOARD=//p' /etc/couchmix-release | head -n 1
+    return
   fi
   local dt_compat=${CM_DT_COMPATIBLE:-/proc/device-tree/compatible}
   if [ -r "$dt_compat" ]; then
@@ -109,12 +105,8 @@ board_family() {
     return
   fi
   if [ -z "${CM_BOARD:-}" ] && [ -f /etc/couchmix-release ]; then
-    local fam
-    fam=$(sed -n 's/^BOARD_FAMILY=//p' /etc/couchmix-release | head -n 1)
-    if [ -n "$fam" ]; then
-      printf '%s\n' "$fam"
-      return
-    fi
+    sed -n 's/^BOARD_FAMILY=//p' /etc/couchmix-release | head -n 1
+    return
   fi
   case $(board) in
     rock5*|orangepi5*) printf 'armbian-rk3588\n' ;;

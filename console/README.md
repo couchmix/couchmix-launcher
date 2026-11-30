@@ -62,7 +62,9 @@ save-worker progress when that service provides a nonblocking snapshot.
 
    That copies the repo's `launcher/` too, and setup installs it: the Pi
    boots straight into labwc and the Qt launcher. Reboot if setup says so.
-4. Pair a Bluetooth controller (`bluetoothctl`, then press the pad's pair button).
+4. Pair a Bluetooth controller: press the pad's pair button. The launcher's
+   pairing screen opens by itself while no controller is connected.
+
 The reboot fallback only logs while `~/.config/couchmix/reboot-dry-run`
 exists: setup.sh makes it on the dev Pi. A console from the image has none,
 so a launcher or supervisor that keeps failing reboots it; developer mode's

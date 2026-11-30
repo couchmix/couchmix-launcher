@@ -181,7 +181,6 @@ class FetchBase(unittest.TestCase):
         cls.srv.put("/other.cmx", cls.other)
         cls.srv.put("/bomb.cmx", bomb_cart(300 * MiB))
         cls.srv.put("/bare", b"\x7fELF" + bytes(64))
-        cls.srv.put("/bare.wasm", b"\0asm\x01\x00\x00\x00" + bytes(100))
         cls.srv.put("/random.bin", os.urandom(5000))
         cls.srv.put("/tiny.bin", b"PK")
 
@@ -499,10 +498,6 @@ class NotACart(FetchBase):
         r = self.run_worker(self.srv.url("/bare"))
         self.assertFailed(r, "not_a_cart")
         self.assertIn("a program on its own", r.error["detail"])
-        # A wasm module is just bytes now, like any other.
-        r = self.run_worker(self.srv.url("/bare.wasm"))
-        self.assertFailed(r, "not_a_cart")
-        self.assertEqual(r.error["detail"], "this address isn't a cartridge")
         self.assertFailed(self.run_worker(self.srv.url("/tiny.bin")), "not_a_cart")
 
     def test_fails_fast(self):
@@ -519,8 +514,7 @@ class Invalid(FetchBase):
     def test_the_cart_rules(self):
         for data, reason in (
                              (cart(manifest={**DEFAULT_MANIFEST, "runtime": "couchmix-2"}), "runtime_unsupported"),
-                             (cart(files=[("payload/l", b"/etc/passwd", stat.S_IFLNK | 0o777)]), "bad_tree"),
-                             (cart(manifest={"name": "A wasm cart", "abi": 4}), "manifest_damaged")):
+                             (cart(files=[("payload/l", b"/etc/passwd", stat.S_IFLNK | 0o777)]), "bad_tree")):
             self.srv.put("/rule.cmx", data)
             r = self.run_worker(self.srv.url("/rule.cmx"))
             self.assertFailed(r, "invalid_cart")

@@ -1,4 +1,4 @@
-# The runner (milestone 021): console/runner, Python, which the supervisor
+# The runner: console/runner, Python, which the supervisor
 # runs games with, and its one compiled piece, the shim preloaded into
 # every game, built here into $CM/lib (where runner/jail.py looks).
 

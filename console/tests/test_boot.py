@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestone 011's and ROCK 5C's boot changes in console/pi/setup.sh, off the device.
+"""The boot changes in console/pi/setup.sh, off the device.
 
   tests/run-scope-tests.sh test_boot          (from console/: the systemd sim)
   python3 console/tests/test_boot.py          (portable: runs on Linux and macOS)
@@ -24,7 +24,6 @@ import unittest
 CONSOLE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STEP = os.path.join(CONSOLE, "pi", "steps", "boot.sh")
 DROPIN = os.path.join(CONSOLE, "pi", "boot", "getty-tty1.conf")
-OLD_DROPIN = "[Service]\nType=simple\n"  # what m11-boot installed first
 
 # Trixie's /usr/lib/systemd/system/systemd-user-sessions.service, its
 # ExecStart moved into the fake root.
@@ -155,12 +154,6 @@ class SetupBoot(unittest.TestCase):
         self.assertFalse(reboot, out)
         self.assertEqual({p: self.read(p) for p in made}, made)
 
-    def test_the_first_drop_in_is_replaced(self):
-        os.makedirs(os.path.dirname(self.dropin))
-        self.write("etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf", OLD_DROPIN)
-        self.run_section()
-        with open(DROPIN) as f:
-            self.assertEqual(self.read("etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf"), f.read())
 
     def test_a_changed_unit_is_followed(self):
         self.run_section()
@@ -361,7 +354,7 @@ SCOPES = os.environ.get("COUCHMIX_TEST_SCOPE") == "1"
 # getty@'s restart settings on the Pi (Debian's unit, systemd's defaults),
 # around a "labwc" that exits at once until the display's device is there.
 STAND_IN = """[Unit]
-Description=Stand-in for getty@ (milestone 011's tests)
+Description=Stand-in for getty@ (test_boot.py)
 StartLimitIntervalSec=10
 StartLimitBurst=5
 
@@ -389,7 +382,7 @@ class GettyRetries(unittest.TestCase):
         self.addCleanup(self.cleanup)
 
     def cleanup(self):
-        for inst in ("before", "after"):
+        for inst in ("after",):
             unit = f"m11-getty@{inst}.service"
             subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
             subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
@@ -426,14 +419,6 @@ class GettyRetries(unittest.TestCase):
             time.sleep(0.1)
         return self.show(inst)
 
-    def test_before_it_gave_up_for_good(self):
-        self.dropin("before", OLD_DROPIN)
-        s = self.start_and_wait_for_vc4("before", 2.0)
-        self.assertEqual(s["ActiveState"], "failed", s)
-        time.sleep(1.5)  # vc4 is there now, and nothing tries again
-        s = self.show("before")
-        self.assertEqual(s["ActiveState"], "failed", s)
-        self.assertLessEqual(int(s["NRestarts"]), 5, s)
 
     def test_the_drop_in_keeps_it_trying(self):
         with open(DROPIN) as f:

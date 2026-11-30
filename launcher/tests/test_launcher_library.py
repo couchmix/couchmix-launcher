@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""The launcher against the real supervisor and library: milestone 003's
-task 7 flow, with presses injected the way couchmix-input sends them
-(driver.py).
+"""The launcher against the real supervisor and library, with presses
+injected the way couchmix-input sends them (driver.py).
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
 
@@ -386,7 +385,7 @@ class Play(Base, unittest.TestCase):
 
     def test_a_restart_from_elsewhere(self):
         """The supervisor's restart, from a tool (the launcher has no Restart
-        game since milestone 014): the game saves as it quits, the same
+        game): the game saves as it quits, the same
         game starts again from that save, and home never shows."""
         la = self.la
         gid = self.add_by_pasting("/savecart.cmx")

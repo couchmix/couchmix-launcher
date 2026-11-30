@@ -1,4 +1,4 @@
-"""Makes tick.wav, the sound a volume step plays (milestone 015): 40 ms at
+"""Makes tick.wav, the sound a volume step plays: 40 ms at
 48 kHz, 16-bit stereo, a 1.4 kHz tone with a little of its octave, a 1 ms
 rise and a quick fall, at about -10 dBFS, so it sits under a game's sound
 rather than over it. Kept so the sound can be made again or changed:

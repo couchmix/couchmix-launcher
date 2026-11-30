@@ -56,9 +56,9 @@ class Screens(Driver, unittest.TestCase):
                 "silent": False, "layout": "nintendo", **kw}
 
     def ready(self, launch_seconds=0.2, system=True, tv=None):
-        """The launcher on home, the mockups' library in, the Pro
-        Controller connected as player 1, couchmix-system's TV known (the
-        mockup's, or the recorded tv)."""
+        """The launcher on home, the design seed's library in, the Pro
+        Controller connected as player 1, couchmix-system's TV known
+        (design_tv's four modes, or the recorded tv)."""
         import fake_bt
         import fake_library_supervisor as fls
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
@@ -246,7 +246,6 @@ class Screens(Driver, unittest.TestCase):
         self.assertTrue(has_enlarged_row("picker"))
         v = self.backend.views["picker"]
         self.assertEqual((len(v["rows"]), v["more"]), (7, f"1–7 of {len(la.output()['modes'])}"))
-        self.assert_item_absent("hints")
         self.both("settings-display-picker", lambda m: (self.inside("picker"), self.readable("picker")))
         self.tap("down", 9)
         v = self.backend.views["picker"]
@@ -291,7 +290,7 @@ class Screens(Driver, unittest.TestCase):
         self.assertEqual(self.backend.views["dialog"], {}, "automatic needs no keeping")
 
     def test_player_order_in_both_modes(self):
-        """Settings > Controllers > Change player order (milestone 015),
+        """Settings > Controllers > Change player order,
         with two pads: A on the second makes it player 1."""
         la = self.ready()
         xbox = {"key": "usb-045e-028e", "slot": 1, "name": "Xbox 360 Controller", "battery": None,
@@ -303,7 +302,7 @@ class Screens(Driver, unittest.TestCase):
         self.tap("down")
         self.tap("a")
         self.assertEqual(la.screen, "order")
-        self.assertFalse(self.item("orderDone").isVisible(), "no Done until every pad has pressed (milestone 018)")
+        self.assertFalse(self.item("orderDone").isVisible(), "no Done until every pad has pressed")
         self.both("order", lambda m: (self.on_screen("orderPage"), self.readable("orderPage"),
                                       self.fits_under_the_bar("orderPage")))
         self.input({"event": "press", "action": "confirm", "slot": 1, "key": xbox["key"], "repeat": False})
@@ -338,7 +337,6 @@ class Screens(Driver, unittest.TestCase):
         self.tap("down")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["title"], "Forget Pro Controller?")
-        self.assert_item_absent("dialogHints")
         self.assertEqual(self.backend.views["dialog"]["focus"], "no")
         self.both("dialog-forget", lambda m: (self.inside("dialogBox"), self.balanced("dialogBody", 928),
                                               self.left_of("dialogYes", "dialogNo")))
@@ -349,7 +347,6 @@ class Screens(Driver, unittest.TestCase):
         self.tap("a")
         self.tap("a")
         self.assertEqual(self.backend.views["dialog"]["focus"], "no")
-        self.assert_item_absent("dialogHints")
         self.both("dialog-restart", lambda m: self.balanced("dialogBody", 928))
         self.tap("left")
         self.assertEqual(self.backend.views["dialog"]["focus"], "yes")
@@ -417,8 +414,7 @@ class Screens(Driver, unittest.TestCase):
 
     def balanced(self, name, most):
         """item name, a wrapping text at most px wide, takes as few lines
-        as it must, and they're even: none is left with a word or two
-        (milestone 014's review)."""
+        as it must, and they're even: none is left with a word or two."""
         import math
         from PySide6.QtGui import QFontMetricsF
         it = self.item(name)
@@ -439,7 +435,7 @@ class Screens(Driver, unittest.TestCase):
             self.assertGreaterEqual(top, bar[3], f"{it.objectName() or type(it).__name__} is up in the top bar")
 
     def left_of(self, a, b):
-        """The action at the left, Cancel at the right (milestone 015)."""
+        """The action at the left, Cancel at the right."""
         self.assertLess(self.box(self.item(a))[2], self.box(self.item(b))[0])
 
     def inside(self, name):
@@ -465,7 +461,6 @@ class Screens(Driver, unittest.TestCase):
         self.backend.wrap(la.power_pressed)()
         self.assertTrue(self.item("powerMenu").isVisible())
         self.assertEqual(self.backend.views["powerScreen"]["focus"], 2, "on Cancel")
-        self.assert_item_absent("powerHints")
         self.both("power-menu", lambda m: self.inside("powerMenu"))
         self.tap("up")
         self.tap("a")
@@ -530,7 +525,7 @@ class Screens(Driver, unittest.TestCase):
         self.assertLess(long_toast[2], self.box(self.item("clock"))[0])
         self.both("toast-quiet-long", toasts=True)
         # Two lines at most, so it never reaches a screen's title at 160
-        # px (milestone 014's review).
+        # px.
         self.assertEqual(self.item("toastText").property("lineCount"), 2)
         self.assertLessEqual(self.box(self.item("toastText").parentItem())[3], 160)
         # A game blocked for failing: one line, and balanced when two.
@@ -557,12 +552,11 @@ class Screens(Driver, unittest.TestCase):
         def check_launch(mode):
             room = self.item("roomFallback")
             self.assertTrue(room.isVisible())
-            self.assert_item_absent("launchHints")
         self.both("starting", check_launch)
         self.assertTrue(self.pump(lambda: la.state == "running" and self.backend.frozen_, timeout=6))
         self.fake_quit()
 
-    # ── milestone 016 ──
+    # ── a slow launch, the test screen, the screen going off ──
     def test_cancel_on_the_starting_screen(self):
         """B on the starting screen: the launch stops, and home is back,
         on the same tile."""

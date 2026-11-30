@@ -5,7 +5,7 @@ Owns the game process and the cart library. Talks to the launcher (and test
 harness) over a Unix socket using one JSON object per line.
 
 Commands (client -> supervisor):
-  {"cmd": "list"}                      dev carts in --carts, for the bench
+  {"cmd": "list"}                      dev carts in --carts
   {"cmd": "carts_changed"}             someone put a cart in --carts (couchmix-dev
                                        push): tells every client, so the launcher
                                        lists them again
@@ -71,8 +71,8 @@ Commands (client -> supervisor):
                                        comes after
   {"cmd": "force_quit"}                SIGKILL the game
   {"cmd": "restart"}                   quit the game as quit does, then launch it
-                                       again (same game or dev cart, arguments
-                                       and pads); the state goes to launching at
+                                       again (same game or dev cart, same
+                                       pads); the state goes to launching at
                                        once and stays there until the new game's
                                        first frame, never idle in between
   {"cmd": "hold_raise"}                while a game launches: when it has its
@@ -86,7 +86,7 @@ Commands (client -> supervisor):
                                        game took the focus as its window
                                        mapped: give the game the focus back,
                                        if it's still in front -> {focused}
-  {"cmd": "status"}                    -> state, cart, game, pid, pause_mode,
+  {"cmd": "status"}                    -> state, cart, game, pid,
                                        slots, later_slots, profile (the active
                                        one's id), drawn ([w, h] of the game's
                                        buffers, or null). "makes_pads": true
@@ -117,7 +117,7 @@ Commands (client -> supervisor):
   {"cmd": "sync_log"}                  replies once every event logged before
                                        it is in events.jsonl (tests, tools)
 
-Profile commands (milestone 017; see library/store.py). Errors are
+Profile commands (see library/store.py). Errors are
 {"ok": false, "error": code, "detail": words}:
   {"cmd": "profiles"}                  -> profiles [{id, name, avatar}], active,
                                        max (8)
@@ -141,8 +141,7 @@ Profile commands (milestone 017; see library/store.py). Errors are
                                        first left active
 
 Library records reach the disk on the store's writer thread, not the loop
-(see store.Writer). Network permission replies wait for a durable receipt;
-ordinary record replies come from memory and the files follow.
+(see store.Writer): replies come from memory and the files follow.
 
 Events (supervisor -> every client):
   {"event": "state", "state": "idle|launching|running|paused", "cart": ..., "game": ...}
@@ -176,8 +175,8 @@ Events (supervisor -> every client):
 "cart" in game events is the dev cart's file name, or the game's id.
 terminated's reason is "cancelled" for a launch cancelled by quit.
 
-Playtime (milestone 016): a library game's record keeps playtime_s, its
-time in front all told, for each profile (milestone 017): while the state
+Playtime: a library game's record keeps playtime_s, its
+time in front all told, for each profile: while the state
 is running for it, from its first frame or a resume to a pause, its end or
 a restart. Not while it launches, nor paused or suspended; dev carts get
 none. It's added to the record at each of those, and while the game runs
@@ -185,16 +184,15 @@ each time the total passes a whole minute (--playtime-step), so a
 supervisor that dies loses less than a minute: the record's whole minutes
 are right.
 
-Profiles (milestone 017): a game is launched for the active profile and
+Profiles: a game is launched for the active profile and
 stays that profile's (Game.profile) until it ends, restart included: its
 save, playtime, last played and play count are that profile's.
 A game's saves are a directory, <saves>/<profile>/<id>/ (a dev cart's
 dev-<name>/), bound into its jail as /save, so they live outside the
 library. Games run in a private, offline network namespace.
 
-Durable saves (milestone 021): games don't fsync their saves (SDL leaves
-it to the game; Defold's sys.save renames a file it never synced), and the
-old runner did it for them on a thread of its own. Each save the save
+Durable saves: games don't fsync their saves (SDL leaves
+it to the game; Defold's sys.save renames a file it never synced). Each save the save
 watcher sees settle is synced, file by file and then its directories, by
 a thread beside it (sync_loop; save_synced in events.jsonl), so the game
 never waits for the card, and the watcher (the save and cache caps) never
@@ -204,7 +202,7 @@ card is slower (save_sync_late), and the sync goes on. A game that has
 exited is left alone while it waits (game.exited): no watchdog, no
 quit timer, no kill, so a Close game it obeyed isn't a quit_timeout.
 
-Pads before the game (milestone 021): a game's pads are couchmix-input's
+Pads before the game: a game's pads are couchmix-input's
 clones, which it makes when the state goes to launching, and a game that
 looks for pads only as it starts (Neverball opens one right after
 SDL_Init and no later) found none when bwrap started at once: in the sim
@@ -218,7 +216,7 @@ its own, not under the lock. A quit meanwhile cancels the launch with
 nothing started. A restart's second launch doesn't wait: the clones stay
 from the first.
 
-Quit without SIGTERM (milestone 021): a quit, a restart and a cancel
+Quit without SIGTERM: a quit, a restart and a cancel
 tell a game to save and go with SIGTERM, which SDL turns into SDL_QUIT. A
 game with no handler of its own dies of it on the spot and saves nothing:
 GLFW has none, so Defold's engine and many a port die so. For a game
@@ -233,7 +231,7 @@ quit, "did not close within ...": a game may take no notice of a close.
 A game with no window yet (one that hasn't drawn), or under --focus
 none, or whose close wlrctl couldn't send, gets SIGTERM as before.
 
-TasksMax (milestone 011): each game's scope has --tasks-max, and the
+TasksMax: each game's scope has --tasks-max, and the
 watchdog reads the scope's pids.events. Once the kernel has refused the
 game a thread, it ends the game (SIGTERM, then SIGKILL after --quit-grace)
 with reason tasks_max: the runner hangs when it's refused most of its
@@ -246,8 +244,8 @@ tasks_refused; a game's record keeps tasks_peak_max.
 
 Hangs and pause fallback: once a game has drawn its first frame, the
 supervisor never kills it merely for going quiet or loading for a long time;
-the player owns recovery via Home -> Close game / Force quit. On Home in
---pause coop mode, the shim is asked to pause cooperatively (fading audio and
+the player owns recovery via Home -> Close game / Force quit. On Home,
+the shim is asked to pause cooperatively (fading audio and
 replying S); if S has not arrived within --coop-pause-fallback seconds (a
 shader compile, blocking load, or main-thread hang), the watchdog escalates
 the pause to SIGSTOP, mutes pad rumble, and logs pause_fallback so Home stays
@@ -273,7 +271,7 @@ the longest a launch or quit waits without a frame while loads move, counted
 from its last frame (or other line from between frames, or its start). Past it
 a launch is a launch_timeout and a quit is a quit_timeout. 30 s is about
 1.9 GiB at the Pi's cold rate, twice a game's memory. Time stopped under a
-SIGSTOP pause doesn't count. A launch whose loads move (including startup
+SIGSTOP fallback doesn't count. A launch whose loads move (including startup
 asset loads before the first frame) may go past --launch-deadline up to
 --load-deadline from its start. The run's log is cut (--run-log-max) during loads as during frames.
 
@@ -294,7 +292,7 @@ refused until reset_failures, the launcher's Play anyway. A launch that
 works clears the count: one that has run --launched-after seconds past its
 first frame, or that quit or exited cleanly after one; a cancel leaves it
 as it was, and isn't pending any more. The count is on
-disk (milestone 011), through the store's writer: a game's in its record,
+disk, through the store's writer: a game's in its record,
 a dev cart's in <results>/dev-failures.json. So is a launch under way,
 until it works or ends, and a supervisor that finds one at start counts it
 as a failure: the last supervisor, or the whole console, went down while
@@ -309,7 +307,7 @@ thread's of their own (see JsonLog): a line is in the file a moment after
 the reply or event it goes with, and a reader that needs it there asks
 sync_log first.
 
-Logs stay bounded on the console's card (milestone 007):
+Logs stay bounded on the console's card:
   - events.jsonl becomes events.jsonl.1 past --log-max, and a new one
     starts (every service's log does the same);
   - each launch writes <results>/runs/<n>-<id or cart>.log (the runner's
@@ -352,8 +350,6 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "di
                     "set_profile", "delete_profile",
                     "lan_drop_start", "lan_drop_stop", "lan_drop_status")
 
-ASYNC_LIBRARY_COMMANDS = ("add", "download")
-
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
 SCOPE_QUERY_SECONDS = 1.0
@@ -378,7 +374,7 @@ HEARTBEAT_LINE_MAX = 4096  # longer is junk: skipped as it's read (heartbeat_lin
 # ─── Small helpers ────────────────────────────────────────────────────────
 
 # A dev cart's refusals that say what kind of program it is, kept as the
-# validator gives them; any other is "malformed", as the bench knows it.
+# validator gives them; any other is "malformed".
 DEV_REASONS = ("format_unsupported", "runtime_unsupported",
                "save_too_large")
 
@@ -592,13 +588,6 @@ def panthor_kernel_bytes(pid, proc_root="/proc"):
     return total
 
 
-def profile_id(s):
-    """--profile: a directory under saves/, so an id like any profile's."""
-    if not store.valid_profile_id(s):
-        raise argparse.ArgumentTypeError(f"not a profile id: {s!r}")
-    return s
-
-
 def heartbeat_deadline(s):
     seconds = float(s)
     if not math.isfinite(seconds) or seconds < 2e-9 or seconds * 1e9 >= 1 << 64:
@@ -610,7 +599,7 @@ def later(seconds, fn, *args):
     """fn(*args) after a while, on a thread that doesn't hold up the exit.
     threading.Timer's own is joined at exit: stopped within 3 s of a Quit,
     the supervisor waited out the quit grace, and so did every restart and
-    shutdown with a game running (milestone 011)."""
+    shutdown with a game running."""
     t = threading.Timer(seconds, fn, args=args)
     t.daemon = True
     t.start()
@@ -637,7 +626,7 @@ class JsonLog:
     path. Every service's log follows the same rule (couchmix-input's
     JsonLog); each has its own copy, as each is deployed on its own.
 
-    Written by a thread of its own (milestone 021): on the Pi, under a big
+    Written by a thread of its own: on the Pi, under a big
     synced write elsewhere (dd conv=fsync), one append waited 3.08 s. The
     heartbeat's reader logs every frame, and stuck there it read a
     cooperatively paused game's S line 3.4 s late: the watchdog killed a
@@ -770,7 +759,7 @@ class Game:
         self.prepare_cancel = threading.Event()
         self.prepare_thread = None
         self.prepare_deadline = None
-        self.prepare_conn = None  # a legacy launch's deferred reply, until handed to the pad wait
+        self.prepare_conn = None  # a plain launch's deferred reply, until handed to the pad wait
         self.pid = None             # bwrap's
         self.hb = None
         self.hb_thread = None       # read_heartbeat's
@@ -812,7 +801,7 @@ class Game:
         self.drawn_written = None
         self.drawn_logged = 0.0
         # The last sign of life from between frames (F, H, S, R or P), from
-        # which --load-deadline counts; when a SIGSTOP pause began; when the
+        # which --load-deadline counts; when a pause's SIGSTOP fallback began; when the
         # game was sent SIGTERM.
         self.frame_beat = None
         self.stopped_at = None
@@ -837,7 +826,7 @@ class Game:
         self.tasks_base = 0
         self.tasks_rebased = False  # tasks_where moved to its scope's parent
         self.tasks_peak = None  # the scope's pids.peak, or the most threads seen
-        # The jail (milestone 021): bwrap is proc; the game itself is
+        # The jail: bwrap is proc; the game itself is
         # game_pid, found from bwrap's info fd, and jail_pid is the jail's
         # first process (bwrap's reaper), whose death takes all of it.
         self.jail = None
@@ -1213,7 +1202,7 @@ class Supervisor:
 
     @staticmethod
     def _dev_refusal_reason(reason):
-        # The reasons the milestone 001/002 bench knows, kept.
+        # A size refusal is cart_too_large; DEV_REASONS says the rest.
         return {"too_large": "cart_too_large", "file_too_large": "cart_too_large"}.get(
             reason, reason if reason in DEV_REASONS else "malformed")
 
@@ -1493,8 +1482,8 @@ class Supervisor:
                 if self.dev_cart_key(path) != source_key:
                     raise OSError("the cart changed while it was being prepared; launch it again")
                 self.dev_checks[path] = (source_key, res, tree)
-                # Async clients were acknowledged already. Legacy clients get
-                # their one reply here, or from the existing pad-wait owner.
+                # Async clients were acknowledged already. A plain launch gets
+                # its one reply here, or from the existing pad-wait owner.
                 r = self.launch(**game.spec, relaunch=relaunch, preparing=game, conn=game.prepare_conn)
                 if r is None:
                     game.prepare_conn = None  # start_when_ready owns the reply
@@ -1553,38 +1542,15 @@ class Supervisor:
         self.broadcast(ev)
         return {"ok": False, "reason": reason, "detail": detail}
 
-    @staticmethod
-    def _validate_extra_args(extra_args):
-        """(the args as a list, None), or (None, why they're refused): a
-        launch's extra args, which go on a native cart's command line."""
-        if not isinstance(extra_args, (list, tuple)):
-            return None, "args must be a list of strings"
-        if len(extra_args) > cartmanifest.MAX_ARGS:
-            return None, f"args has more than {cartmanifest.MAX_ARGS} items"
-        for a in extra_args:
-            if not isinstance(a, str) or "\0" in a:
-                return None, "args has an item that isn't a valid string"
-            try:
-                encoded = a.encode("utf-8")
-            except UnicodeEncodeError:
-                return None, "args contains characters that aren't valid UTF-8"
-            if len(encoded) > cartmanifest.MAX_ARG_LEN:
-                return None, f"args has an item over {cartmanifest.MAX_ARG_LEN} bytes"
-        return list(extra_args), None
-
-    def launch(self, cart=None, extra_args=(), game=None, profile=None, conn=None, relaunch=False,
+    def launch(self, cart=None, game=None, profile=None, conn=None, relaunch=False,
                preparing=None, async_prepare=False):
         """profile: the active one's, but for a restart's relaunch, which is
-        the game's. extra_args go on a native game's command line. A launch that
-        waits for its pads (pads_wait) says launching and returns None: conn,
-        the client that asked, is answered once bwrap has started
-        (start_when_ready)."""
+        the game's. A launch that waits for its pads (pads_wait) says
+        launching and returns None: conn, the client that asked, is answered
+        once bwrap has started (start_when_ready)."""
         with self.lock:
             if self.game and self.game is not preparing:
                 return {"ok": False, "error": "a game is already running"}
-            extra_args, arg_err = self._validate_extra_args(extra_args)
-            if arg_err:
-                return {"ok": False, "error": "bad_args", "detail": arg_err}
             profile = profile or self.library.active
             if not self.library.profile(profile):
                 return {"ok": False, "error": f"no such profile: {profile}"}
@@ -1615,8 +1581,7 @@ class Supervisor:
                     if not cached or cached[0] != source_key:
                         if preparing is not None:
                             return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
-                        spec = {"cart": cart, "extra_args": list(extra_args), "game": None,
-                                "profile": profile}
+                        spec = {"cart": cart, "game": None, "profile": profile}
                         g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir, spec)
                         g.preparing = True
                         g.prepare_deadline = time.monotonic() + DEV_PREPARE_SECONDS
@@ -1642,18 +1607,12 @@ class Supervisor:
             self.events.write("precheck", cart=key, game=gid, info=info, problem=problem)
             if problem:
                 return self.reject(key, gid, *problem)
-            if extra_args:
-                if len(man.exec) + len(extra_args) > cartmanifest.MAX_ARGS:
-                    return {"ok": False, "error": "bad_args",
-                            "detail": f"command line exceeds {cartmanifest.MAX_ARGS} items"}
-                man.exec = man.exec + list(extra_args)
 
             os.makedirs(cache_dir, exist_ok=True)
             if save_dir is not None:
                 os.makedirs(save_dir, exist_ok=True)
 
-            spec = {"cart": cart, "extra_args": list(extra_args), "game": game,
-                    "profile": profile}
+            spec = {"cart": cart, "game": game, "profile": profile}
             g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, spec, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
             wait = 0.0 if relaunch else self.pads_wait()
@@ -1795,7 +1754,6 @@ class Supervisor:
             extra_env[k] = v
         if getattr(self, "vram_budget", 0) > 0:
             extra_env.setdefault("COUCHMIX_VRAM_BUDGET", str(self.vram_budget))
-        extra_env["COUCHMIX_HEARTBEAT_DEADLINE_NS"] = str(int(self.args.heartbeat_deadline * 1e9))
         jail_kwargs = {
             "heartbeat_fd": w,
             "control_fd": ctl_r,
@@ -2168,7 +2126,7 @@ class Supervisor:
 
     # ── signals to the game in its jail ──
     def to_game(self, game, sig):
-        """sig, as the old runner took it, to the game in its jail:
+        """sig to the game in its jail:
         SIGUSR1/SIGUSR2 are the shim's pause and resume (the control pipe);
         SIGTERM is the game's, with a Q so a paused one lets go; SIGKILL
         is the jail's first process, which takes every process in it;
@@ -2333,9 +2291,8 @@ class Supervisor:
                     pass
                 continue
             # The shim's I, the save space it was given, before the first
-            # frame. Not a heartbeat. The old runner's L, W and E lines are
-            # nothing now: the game holds this fd and could write them, or
-            # anything else, and a line that isn't a kind, a frame and a
+            # frame. Not a heartbeat. The game holds this fd and could write
+            # anything, and a line that isn't a kind, a frame and a
             # time is skipped, not the end of this thread.
             if parts and parts[0] == "I":
                 try:
@@ -2519,8 +2476,7 @@ class Supervisor:
 
         Its slot is couchmix-input's (game_slot), the game's numbering: a
         pad that came mid-game took the next free one, which self.slots,
-        the library's, never had (the old runner's L lines put it there).
-        From an older couchmix-input that doesn't say it, self.slots'.
+        the library's, never had. Without one, self.slots'.
         """
         valid_slot = type(game_slot) is int and 0 <= game_slot < 64
         valid_key = isinstance(key, str) and bool(key) and "\0" not in key and len(key) <= 256
@@ -2583,7 +2539,7 @@ class Supervisor:
         """The game's cgroup, once it's in it. systemd-run starts in our
         cgroup and moves itself into the scope before it execs bwrap,
         so a look too early finds ours: then the game's memory peak was the
-        supervisor's (19-20 MB on the Pi, milestone 009), and its OOM count
+        supervisor's (19-20 MB on the Pi), and its OOM count
         ours. With a scope, only the scope will do; None means look again."""
         path = self.cgroup_of(game.pid)
         if game.unit and (not path or os.path.basename(path) not in (game.unit, game.unit + ".scope")):
@@ -2609,7 +2565,7 @@ class Supervisor:
         if game.cgroup:
             game.oom_kills = max(game.oom_kills, oom_kills_in(game.cgroup) - game.oom_base)
 
-    # ── TasksMax (milestone 011) ──
+    # ── TasksMax ──
     def tasks_fallback(self, unit, ours):
         """Where to count a game's refused tasks if it dies before the
         watchdog has read its scope (a runner that aborts the moment a
@@ -2697,8 +2653,7 @@ class Supervisor:
         # Its playtime ends with it, not after the sync below.
         with self.lock:
             self.add_playtime(game, self.behind(game))
-        # What it saved as it quit, synced before terminated says it's over
-        # (the old runner's last fsync was the game's own exit). A card
+        # What it saved as it quit, synced before terminated says it's over. A card
         # that takes longer than --save-sync-wait doesn't hold the console:
         # the sync goes on, and the game is over. Meanwhile it's still
         # self.game, but gone (game.exited): the watchdog, a quit's timer
@@ -2834,7 +2789,7 @@ class Supervisor:
                                         game.mem_peak, tasks_peak=game.tasks_peak)
             if self.game is game:
                 self.game = None
-            if game.paused and (self.args.pause == "sigstop" or game.sigstop_fallback):
+            if game.paused and game.sigstop_fallback:
                 self.mute_rumble(False)
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
@@ -2875,7 +2830,7 @@ class Supervisor:
                             "reason": "restart_failed", "detail": r.get("error")})
         return False
 
-    # ── playtime (milestone 016) ──
+    # ── playtime ──
     def front(self, game):
         """The state is running for game from now: its playtime counts.
         Library games only."""
@@ -3113,7 +3068,7 @@ class Supervisor:
         try:
             if not closed:
                 self.to_game(game, sig)
-            if game.paused and sig != signal.SIGKILL and (self.args.pause == "sigstop" or game.sigstop_fallback):
+            if game.paused and sig != signal.SIGKILL and game.sigstop_fallback:
                 self.to_game(game, signal.SIGCONT)
                 self.continued(game)
         except ProcessLookupError:
@@ -3216,24 +3171,16 @@ class Supervisor:
             t0 = time.monotonic()
             game.suspended = False
             game.sigstop_fallback = False
-            self.to_game(game, signal.SIGSTOP if self.args.pause == "sigstop" else signal.SIGUSR1)
+            self.to_game(game, signal.SIGUSR1)
             game.paused = True
-            if self.args.pause == "sigstop":
-                game.stopped_at = time.monotonic()
-                game.paused_at = None
-            else:
-                game.paused_at = time.monotonic()
+            game.paused_at = time.monotonic()
             played = self.behind(game)
-            self.events.write("pause", mode=self.args.pause, t_press=t_press)
+            self.events.write("pause", t_press=t_press)
             self.set_state("paused")
             self.focus("couchmix-launcher")
             self.events.write("home_done", t_press=t_press, took=time.monotonic() - t0)
             # The playtime after the menu is up too: it's a record to write.
             self.add_playtime(game, played)
-            # After the menu is up: scanning the input devices takes ~80 ms
-            # on the Pi, and the menu matters more than a short buzz.
-            if self.args.pause == "sigstop":
-                self.events.write("rumble_muted", pads=self.mute_rumble(True))
             return {"ok": True}
 
     def resume(self, t_press=None):
@@ -3247,27 +3194,23 @@ class Supervisor:
                 # On its way out (a Quit saving, or a kill): in front again
                 # it would show its last moments and drop back to the menu,
                 # and a launcher waiting to start another game after it
-                # would be told it's running (milestone 014's review).
+                # would be told it's running.
                 return {"ok": False, "error": f"the game is closing ({game.kill_reason})"}
             self.focus("couchmix-game")
             was_fallback = game.sigstop_fallback
-            if self.args.pause == "sigstop":
+            self.to_game(game, signal.SIGUSR2)
+            if was_fallback:
                 self.to_game(game, signal.SIGCONT)
-            elif was_fallback:
-                self.to_game(game, signal.SIGUSR2)
-                self.to_game(game, signal.SIGCONT)
-            else:
-                self.to_game(game, signal.SIGUSR2)
             self.continued(game)
             game.paused = False
             game.paused_at = None
             game.sigstop_fallback = False
             game.suspended = False
             self.display_lost_since = None
-            self.events.write("resume", mode=self.args.pause, t_press=t_press)
+            self.events.write("resume", t_press=t_press)
             self.set_state("running")
             self.front(game)
-            if self.args.pause == "sigstop" or was_fallback:
+            if was_fallback:
                 self.mute_rumble(False)
             return {"ok": True}
 
@@ -3381,7 +3324,7 @@ class Supervisor:
     def tasks_max_hit(self, game, now):
         """The game was refused a thread (or a process). A game refused one
         may wait forever for it (Mesa's disk cache, a library's workers) or
-        play on without SDL's audio thread (milestone 011); and the limit
+        play on without SDL's audio thread; and the limit
         has room for several times what any game uses, so it's in trouble. End it now, with the reason, not at
         the launch deadline as a launch_timeout. SIGTERM first, so
         it saves if it can, as Quit does; the watchdog sends SIGKILL after
@@ -3496,7 +3439,7 @@ class Supervisor:
                 elif not display_lost and now - effective_started > limit:
                     detail = f"no frame within {limit}s"
                     self.kill_game("launch_timeout", self.load_stopped(game, detail))
-            elif (self.state == "paused" and a.pause == "coop" and not game.suspended
+            elif (self.state == "paused" and not game.suspended
                   and not game.sigstop_fallback and not game.kill_reason
                   and game.paused_at is not None and now - game.paused_at >= a.coop_pause_fallback):
                 self.to_game(game, signal.SIGSTOP)
@@ -3705,16 +3648,12 @@ class Supervisor:
                 expected_size=msg.get("expected_size"),
             )
         if cmd == "launch":
-            return self.launch(msg.get("cart", ""), msg["args"] if "args" in msg else [],
-                               game=msg.get("game"), conn=conn,
+            return self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
                                async_prepare=msg.get("async_prepare") is True)
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
             try:
-                if cmd in ASYNC_LIBRARY_COMMANDS and conn is not None:
-                    return getattr(self.library, "cmd_" + cmd)(
-                        msg, reply=lambda result, _c=cmd: self.reply(conn, {**result, "reply_to": _c}))
                 return getattr(self.library, "cmd_" + cmd)(msg)
             except OSError as e:
                 # A full or failing disk is an answer, not a supervisor crash.
@@ -3748,7 +3687,6 @@ class Supervisor:
                 "cart": g.cart if g else None,
                 "game": g.game_id if g else None,
                 "pid": g.pid if g else None,
-                "pause_mode": self.args.pause,
                 "game_pid": g.game_pid if g else None,
                 "unit": g.unit if g else None,
                 "process_start_ticks": g.game_start_ticks if g else None,
@@ -3794,13 +3732,6 @@ class Supervisor:
         if cmd == "sync_log":
             self.events.after(lambda: self.reply(conn, {"ok": True, "reply_to": "sync_log"}))
             return None
-        if cmd == "set_pause_mode":  # lets the bench compare modes
-            if self.game:
-                return {"ok": False, "error": "a game is running"}
-            if msg.get("mode") not in ("sigstop", "coop"):
-                return {"ok": False, "error": "mode must be sigstop or coop"}
-            self.args.pause = msg["mode"]
-            return {"ok": True, "pause_mode": self.args.pause}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
     def serve(self):
@@ -3947,10 +3878,6 @@ def arg_parser():
     p.add_argument("--downloads", default=os.path.expanduser("~/couchmix/downloads"))
     p.add_argument("--saves", default=os.path.expanduser("~/couchmix/saves"),
                    help="saves, under <profile id>/; never touched by uninstall or remove")
-    p.add_argument("--profile", default="default", type=profile_id,
-                   help="the first profile's id, from before there were profiles (milestone 017): "
-                        "made Player 1 when there's no profiles.json, and a record from milestone "
-                        "016's play history is its")
     p.add_argument("--profiles", default=None,
                    help="the profiles and the active one (default: profiles.json beside --saves)")
     p.add_argument("--fetch-python", default=sys.executable or "python3")
@@ -3968,7 +3895,6 @@ def arg_parser():
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")
     p.add_argument("--video-driver", default="wayland" if os.environ.get("WAYLAND_DISPLAY") else "",
                    help="SDL video driver for games (default: wayland when WAYLAND_DISPLAY is set)")
-    p.add_argument("--pause", choices=["sigstop", "coop"], default="coop")
     p.add_argument("--coop-pause-fallback", type=float, default=0.3,
                    help="seconds Home waits for cooperative pause before falling back to SIGSTOP")
     p.add_argument("--focus", choices=["wlrctl", "none"], default="wlrctl")
@@ -3993,11 +3919,10 @@ def arg_parser():
                         f"{validate.CAPS['cart_bytes'] >> 30}G)")
     p.add_argument("--max-entry-bytes", default=None,
                    help="the largest file in a cart (default: the validator's, "
-                        f"{validate.CAPS['entry_bytes'] >> 20}M; the bench's big_loads check loads 600 MiB "
-                        "with 600M)")
+                        f"{validate.CAPS['entry_bytes'] >> 20}M)")
     p.add_argument("--tasks-max", type=int, default=64,
                    help="each game scope's TasksMax, bwrap and its jail included: room for several "
-                        "times what a game uses (milestone 011 measured them)")
+                        "times what a game uses")
     p.add_argument("--game-cpu-weight", type=int, default=50)
     p.add_argument("--heartbeat-deadline", type=heartbeat_deadline, default=2.0)
     p.add_argument("--launch-deadline", type=float, default=15.0)
@@ -4006,7 +3931,7 @@ def arg_parser():
                    help="the longest a game's end waits for its last save to be synced before terminated")
     p.add_argument("--load-deadline", type=float, default=30.0,
                    help="the longest a game may go without a frame while its loads' bytes move: past it, "
-                        "a launch_timeout; a quit waits for a load no longer (milestone 019)")
+                        "a launch_timeout; a quit waits for a load no longer")
     p.add_argument("--drm", default="/sys/class/drm",
                    help="sysfs DRM class directory to check connector status (empty disables checks)")
     p.add_argument("--display-loss-pause", type=float, default=5.0,
@@ -4019,7 +3944,6 @@ def arg_parser():
     # Tests only: playtime reaches the record each time it passes a whole one of these.
     p.add_argument("--playtime-step", type=float, default=60.0, help=argparse.SUPPRESS)
     p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--system-socket", default=None, help=argparse.SUPPRESS)
     p.add_argument("--log-max", default="8M", help="events.jsonl rotates to events.jsonl.1 past this")
     p.add_argument("--runs-keep", type=int, default=40, help="the newest games' run logs kept in runs/")
     p.add_argument("--runs-max-bytes", default="100M", help="and no more than this of them")

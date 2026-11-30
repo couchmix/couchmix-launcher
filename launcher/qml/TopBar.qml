@@ -1,8 +1,8 @@
 // The header holds Home, Library, Search, the clock, avatar and settings.
 // Up from Continue Playing focuses Home. The avatar is the
-// active profile's (milestone 017): its illustration. Who's playing
+// active profile's: its illustration. Who's playing
 // hides the buttons: nobody's playing yet. In the first-time setup
-// (milestone 018) "Step 2 of 4" stands where the time and buttons are.
+// "Step 2 of 4" stands where the time and buttons are.
 import QtQuick
 
 Item {

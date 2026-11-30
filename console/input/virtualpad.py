@@ -1,6 +1,6 @@
-"""The pads a game sees (milestone 021): for each player slot, a uinput
-clone of the real pad in it, which couchmix-input feeds with the real
-pad's own input, Home taken out, while the game has the pads.
+"""The pads a game sees: for each player slot, a uinput clone of the real
+pad in it, which couchmix-input feeds with the real pad's own input, Home
+taken out, while the game has the pads.
 
 A clone has the real pad's name, bus, vendor, product and version and its
 buttons and axes, so a game's SDL takes it for that pad: the same mapping,
@@ -13,9 +13,9 @@ where each clone's node is made as it appears (by the udev rule
 sim); real pads and keyboards aren't there at all. A clone's node there is
 named for its slot, event<slot>, not the kernel's eventN: GLFW (Defold's)
 numbers the pads it finds at the start by their nodes' names, in strcmp
-order, and SDL by their numbers, so a game's pad index is its slot (as the
-old runner made it: the LEDs, the player numbers, and rumble by index),
-while no slot below it is empty. A clone made mid-game comes after the
+order, and SDL by their numbers, so a game's pad index is its slot (as
+the LEDs and the player numbers are, and rumble by index), while no slot
+below it is empty. A clone made mid-game comes after the
 others in both, whatever its slot.
 The kernel's numbers follow whatever else came and went, and strcmp puts
 event10 before event9. Slots are 0 to 3, one digit, so both orders agree.
@@ -103,8 +103,8 @@ class VirtualPad:
     def drop_own_handle(self):
         """python-evdev's UInput opens the clone's own event node (its
         .device), which nothing here reads, and UInput.close() closes it
-        before it destroys the clone. Kept, that deadlocks (milestone 021,
-        on the Pi): a game's rumble upload holds the node's lock while it
+        before it destroys the clone. Kept, that deadlocks (seen on the
+        Pi): a game's rumble upload holds the node's lock while it
         waits for us to answer, and we can't while we're closing that node,
         which waits for the lock: the kernel gives up on the upload after
         30 s, and until then couchmix-input reads no pad and the next game

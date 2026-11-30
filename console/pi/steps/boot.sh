@@ -217,7 +217,7 @@ step_console_mode() {
 
 step_boot_time() {
   say "boot time"
-  # Milestone 011: the launcher on screen within 12 s of the kernel starting.
+  # The launcher on screen within 12 s of the kernel starting.
   # Undo:
   #   sudo rm /etc/cloud/cloud-init.disabled \
   #     /etc/systemd/system/getty@tty1.service.d/couchmix-boot.conf \

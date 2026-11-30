@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The time zone (decided 2026-10-08, timezone.py): tzdata's zones as the
+"""The time zone (timezone.py): tzdata's zones as the
 picker lists them, the zone in use read from /etc/localtime, the look-up
 (one GET to GeoJS, its answer's time zone and nothing else of it), and the
 flow against a pretend timedated and look-up: looked up once online on a

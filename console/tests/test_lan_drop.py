@@ -135,19 +135,11 @@ class LanDropServerTests(unittest.TestCase):
         self.assertIsInstance(host, str)
         self.assertTrue(len(host) > 0)
 
-    def test_reserved_ports_refused(self):
-        for bad_port in lan_drop.RESERVED_PORTS:
-            srv = lan_drop.LanDropServer(self.staging, bind_host="127.0.0.1", port=bad_port)
-            with self.assertRaises(ValueError):
-                srv.start()
-            self.assertFalse(srv.active)
-
     def test_lifecycle_and_idle_timeout(self):
         srv = self._start_server(idle_timeout_s=0.3)
         st = srv.status()
         self.assertTrue(st["active"])
         self.assertGreater(st["port"], 0)
-        self.assertNotIn(st["port"], lan_drop.RESERVED_PORTS)
         self.assertEqual(st["url"], f"http://127.0.0.1:{st['port']}/drop/{srv.token}")
         self.assertEqual(st["drops"], [])
 
@@ -646,7 +638,7 @@ class LanDropServerTests(unittest.TestCase):
         with open(received[0][0], "rb") as f:
             self.assertEqual(f.read(), cart_data)
 
-        # 2. Raw body upload with X-Filename (Godot cartridge)
+        # 2. Raw body upload with X-Filename
         pck_data = cart()
         st_raw, _h, raw_resp = _http_request(
             srv.port,

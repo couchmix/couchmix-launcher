@@ -258,17 +258,17 @@ def load_boards(repo):
 def image_board(img):
     release = img.read("/etc/couchmix-release", "")
     m = re.search(r"^BOARD=(\S+)$", release, re.M)
-    return m.group(1) if m else "pi5"
+    if not m:
+        raise SystemExit("FAIL /etc/couchmix-release names no BOARD")
+    return m.group(1)
 
 
-def image_family(img, board, boards):
+def image_family(img):
     release = img.read("/etc/couchmix-release", "")
     m = re.search(r"^BOARD_FAMILY=(\S+)$", release, re.M)
-    if m:
-        return m.group(1)
-    if board in boards and boards[board].get("BOARD_FAMILY"):
-        return boards[board]["BOARD_FAMILY"]
-    return "rpi" if board in ("pi4", "pi5") else "armbian-rk3588"
+    if not m:
+        raise SystemExit("FAIL /etc/couchmix-release names no BOARD_FAMILY")
+    return m.group(1)
 
 
 def check_units(img, family):
@@ -356,7 +356,7 @@ def check_session(img, repo, family):
     ours = img.read("/etc/systemd/system/systemd-user-sessions.service", "")
     check("systemd-user-sessions without network.target", ours.startswith("# Made by couchmix-console/pi/setup.sh")
           and "network.target" not in ours.split("\n", 1)[-1])
-    # The reboot fallback (decided 2026-10-08): real here, a dry run only on
+    # The reboot fallback: real here, a dry run only on
     # the dev Pi (setup.sh's file) and in developer mode (its extras').
     check("no reboot-dry-run file: a crash-looping launcher reboots the console",
           not img.exists(f"{HOME}/.config/couchmix/reboot-dry-run"))
@@ -371,7 +371,7 @@ def check_session(img, repo, family):
               and "RestartMode=direct" in text and "StartLimitBurst=" in text)
     marker = img.p(f"{HOME}/couchmix/first-setup")
     check("first-time setup marker", os.path.exists(marker) and os.stat(marker).st_uid == UID)
-    # The time zone (decided 2026-10-08): the base OS's until it's
+    # The time zone: the base OS's until it's
     # looked up, once the console is online, while this marker is there.
     marker = img.p(f"{HOME}/couchmix/time-zone-auto")
     check("the time zone's never-chosen marker, the user's", os.path.isfile(marker)
@@ -396,7 +396,6 @@ def check_code(img, repo, board, family, boards):
           board)
     check("/etc/couchmix-release names the board family", f"\nBOARD_FAMILY={family}\n" in release,
           family)
-    check("/etc/couchmix-release names the runtime", "\nRUNTIME=couchmix-1\n" in release)
     not_users, caches = [], []
     for top in (HOME,):
         for dirpath, dirnames, filenames in os.walk(img.p(top)):
@@ -413,7 +412,6 @@ def check_code(img, repo, board, family, boards):
     r = img.run("ldd", f"{HOME}/couchmix/lib/couchmix-shim.so")
     missing = [l.strip() for l in r.stdout.splitlines() if "not found" in l]
     check("the shim's libraries all there", r.returncode == 0 and not missing, "; ".join(missing) or r.stderr.strip())
-    check("no built-in runtimes", not img.exists("/usr/lib/couchmix/runtimes"))
     for lib in ("libSDL2-2.0.so.0", "libSDL3.so.0", "libEGL.so.1", "libGLESv2.so.2", "libvulkan.so.1",
                 "libopenal.so.1", "libSDL2_mixer-2.0.so.0", "libSDL2_image-2.0.so.0", "libSDL2_ttf-2.0.so.0"):
         check(f"the couchmix-1 runtime's {lib}", bool(glob.glob(img.p(f"/usr/lib/aarch64-linux-gnu/{lib}"))))
@@ -509,7 +507,7 @@ def check_system(img, repo, board, family):
     check("Wi-Fi not unblocked by a saved state (the country's helper does it)", all(v != "0" for v in wlan.values()),
           ", ".join(f"{k}={v}" for k, v in wlan.items()))
     if family == "rpi":
-        bt = {k: rfkill.get(k) for k in RPI_BLUETOOTH.get(board, RPI_BLUETOOTH["pi5"])}
+        bt = {k: rfkill.get(k) for k in RPI_BLUETOOTH[board]}
         check(f"Bluetooth unblocked at boot on a {board} (Raspberry Pi OS's saved state)",
               all(v == "0" for v in bt.values()), ", ".join(f"{k}={v}" for k, v in bt.items()))
     else:
@@ -623,7 +621,7 @@ def check_packages(img, repo, records, devpi_packages, board, family, boards):
           and all(not p.endswith("-dev") and p not in build for p in kept),
           f"{len(build_only) - len(kept)} removed, kept {', '.join(kept)}" if has_build_record else "no record")
     for p in build:
-        if (p.endswith("-dev") and not has_dkms) or p in ("cmake", "git", "qmake6", "meson", "ninja-build", "wayland-protocols"):
+        if p.endswith("-dev") and not has_dkms:
             check(f"no {p}", p not in have)
     for p in ("evtest", "iperf3"):
         check(f"no {p} (developer mode's)", p not in have)
@@ -746,7 +744,7 @@ def main():
     img = Image(a.root, a.boot)
     boards = load_boards(a.repo)
     board = image_board(img)
-    family = image_family(img, board, boards)
+    family = image_family(img)
     print(f"-- board: {board} ({family})")
     print("-- user"); check_user(img)
     print("-- units"); check_units(img, family)

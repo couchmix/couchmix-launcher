@@ -1,4 +1,4 @@
-# The Wi-Fi country's root helper (milestone 020): couchmix-wifi-country@US
+# The Wi-Fi country's root helper: couchmix-wifi-country@US
 # sets the country, couchmix-wifi-country@world unblocks Wi-Fi in the world
 # domain while none is set. couchmix-system starts it (systemctl start), and
 # polkit lets the console's user do that and nothing more

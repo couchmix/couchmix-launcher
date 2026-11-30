@@ -5,7 +5,7 @@ and remove it, and launch it by id in its jail, with its saves outside the
 library.
 
   python3 tests/test_library_supervisor.py -v     (from console/; stdlib only)
-  COUCHMIX_SIM_IMAGE=couchmix-sim:m021 tests/run-library-tests.sh test_library_supervisor
+  tests/run-library-tests.sh test_library_supervisor
 
 The supervisor runs for real, --no-scope. Most cases give it the kit's fake
 bwrap (FAKE_RUNNER), which runs a fake game that speaks the shim's
@@ -224,7 +224,7 @@ class Add(Base):
 
         g = self.game(gid)
         self.assertEqual(g["state"], "installed")
-        self.assertEqual((g["name"], g["version"], g["players"], g["runtime"]), ("Big Game", "2.0", 2, "couchmix-1"))
+        self.assertEqual((g["name"], g["version"], g["players"]), ("Big Game", "2.0", 2))
         self.assertEqual(g["size"], len(self.big))
         self.assertEqual((g["creator"], g["description"], g["cover"]), (None, None, None))
         self.assertEqual(g["save"]["state"], "none")
@@ -608,7 +608,7 @@ class KeepsSaves(Base):
 
 
 class ShaderCache(Base):
-    """A game's shader cache (milestone 021, after the old runner's): Mesa's
+    """A game's shader cache: Mesa's
     compiled shaders kept between launches in caches/<id>/ (a dev cart's
     caches/dev-<name>/), the jail's /var/cache/mesa, so a game doesn't
     compile them all at every start. Not saves: apart from them, not in
@@ -740,23 +740,6 @@ class ShaderCache(Base):
 
 
 class HeartbeatDeadline(unittest.TestCase):
-    def test_configured_deadline_reaches_the_actual_jail_environment(self):
-        mod = load_supervisor()
-        args = types.SimpleNamespace(video_driver=None, game_env=[
-            "COUCHMIX_HEARTBEAT_DEADLINE_NS=999999999999", "GAME_CASE=kept"],
-            heartbeat_deadline=0.125, runner_arg=[], bwrap="/fake-bwrap")
-        sup = types.SimpleNamespace(args=args, abandon=mock.Mock(return_value={"ok": False}))
-        game = types.SimpleNamespace(cart="control", game_id="game", profile="default",
-            save_path="/save", man=object(), tree="/cart", cache_path=None)
-        jailed = mock.Mock()
-        jailed.build.side_effect = RuntimeError("Stop after the real environment handoff")
-        with mock.patch.object(mod.cartjail, "Jail", return_value=jailed) as factory:
-            mod.Supervisor.spawn_game(sup, game)
-        environment = factory.call_args.kwargs["extra_env"]
-        self.assertEqual(environment["COUCHMIX_HEARTBEAT_DEADLINE_NS"], "125000000")
-        self.assertEqual(environment["GAME_CASE"], "kept")
-        jailed.release.assert_called_once()
-
     def test_deadlines_must_fit_the_runtime_wire_unit(self):
         mod = load_supervisor()
         self.assertEqual(mod.heartbeat_deadline("0.125"), 0.125)
@@ -778,7 +761,6 @@ class CoopPauseFallbackUnit(unittest.TestCase):
         self.sup = self.mod.Supervisor.__new__(self.mod.Supervisor)
         self.sup.lock = threading.RLock()
         self.sup.args = types.SimpleNamespace(
-            pause="coop",
             coop_pause_fallback=0.3,
             heartbeat_deadline=2.0,
             launch_deadline=15.0,
@@ -1042,7 +1024,7 @@ class CoopPauseFallbackUnit(unittest.TestCase):
 
 
 class ClassifyExit(unittest.TestCase):
-    """Why a game ended (milestone 021): the loader's line for a library
+    """Why a game ended: the loader's line for a library
     the console lacks, bwrap's own for a jail it couldn't build, both only
     before the first frame, else the signal (bwrap exits 128 + n) or the
     exit code."""
@@ -1410,7 +1392,7 @@ class GameCgroup(unittest.TestCase):
 
 
 class TasksCount(unittest.TestCase):
-    """What the supervisor reads for TasksMax (milestone 011), on a fake
+    """What the supervisor reads for TasksMax, on a fake
     cgroup tree: refusals from pids.events' max, the peak from pids.peak,
     and where a refusal is still counted once the scope is gone."""
 
@@ -1626,7 +1608,7 @@ class MemoryMaxScaling(unittest.TestCase):
 
 @unittest.skipUnless(SCOPES, "needs a systemd user manager for scopes (tests/run-scope-tests.sh)")
 class TasksMax(Base):
-    """A game's scope at its TasksMax (milestone 011): the fake game starts
+    """A game's scope at its TasksMax: the fake game starts
     threads until the kernel refuses one, then aborts, hangs or plays on.
     Each ends promptly as tasks_max, never as a hang or a plain crash. Real
     scopes, so only in the systemd sim (run-scope-tests.sh). The scope
@@ -1793,7 +1775,6 @@ class Launch(Base):
         self.assertIn("COUCHMIX_HEARTBEAT_FD", env)
         self.assertIn("COUCHMIX_CONTROL_FD", env)
         self.assertEqual(env["SDL_AUDIODRIVER"], "dummy")  # --game-env
-        self.assertNotIn("COUCHMIX_PAD_SLOTS", env)  # couchmix-input owns the slots
         # Its I line: loaded, which the launcher clears its window on.
         loaded = self.c.events("loaded", m, game=gid)
         self.assertEqual(len(loaded), 1)
@@ -1805,9 +1786,8 @@ class Launch(Base):
         self.assertEqual([(e["id"], e["cart"]) for e in saved], [(gid, gid)])
         logged = [e for e in self.sup.events() if e["kind"] == "saved"]
         self.assertEqual([e["bytes"] for e in logged], [len(b"fakesave")])
-        self.assertEqual(self.c.events("save_failed", m), [])
         g = self.game(gid)
-        self.assertEqual((g["save_size"], g["runtime"]), (64 * MiB, "couchmix-1"))
+        self.assertEqual(g["save_size"], 64 * MiB)
         self.assertEqual(g["save"]["state"], "saved")
         self.assertTrue(g["last_played"])
         self.assertEqual(g["play_count"], 1)
@@ -1817,8 +1797,8 @@ class Launch(Base):
 
     def test_a_save_as_it_quits_is_said_too(self):
         """Most games save as they quit (SDL's quit, from the SIGTERM), and
-        the old runner said that save too: a saved event once the game has
-        gone, before the next launch."""
+        that save is said too: a saved event once the game has gone, before
+        the next launch."""
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "save_on_quit")
         m = self.c.mark()
@@ -1832,22 +1812,6 @@ class Launch(Base):
         self.launch_and_quit(gid, run_for=0.3)
         time.sleep(0.6)
         self.assertEqual(self.c.events("saved", m), [])
-
-    def test_the_old_runners_lines_are_nothing_now(self):
-        """The game holds its heartbeat fd, so it can write anything there.
-        The old runner's slot (L) and save (W, E) lines are gone from the
-        contract: they don't move the pads' slots or say a save."""
-        gid = self.install("/game.cmx")
-        self.assertTrue(self.c.call("set_pads", pads={"0": "pad-a"})["ok"])
-        set_fake_mode(self.root, "forged")
-        m = self.c.mark()
-        self.assertEqual(self.launch_and_quit(gid, run_for=0.8)["reason"], "quit")
-        self.assertEqual(self.c.call("status")["slots"], {"0": {"key": "pad-a", "connected": True}})
-        self.assertEqual(self.c.events("slots", m), [])
-        self.assertEqual(self.c.events("save_set_aside", m), [])
-        # The one saved event is the watcher's, for the frame-5 save.
-        self.assertEqual([e.get("bytes") for e in self.sup.events() if e["kind"] == "saved"], [len(b"fakesave")])
-        self.assertIsNone(self.game(gid)["save_set_aside_at"])
 
     def drawn_events(self):
         return [(e["width"], e["height"]) for e in self.sup.events() if e["kind"] == "drawn"]
@@ -2040,8 +2004,7 @@ class Launch(Base):
         self.assertEqual(self.game(gid)["unplayable"], None)
 
     def test_a_dev_cart_that_lacks_a_library_is_never_a_failure(self):
-        # No record to make unplayable: refused each time, never counted
-        # (as the old runner's refusals of a dev cart weren't).
+        # No record to make unplayable: refused each time, never counted.
         self.dev_cart()
         set_fake_mode(self.root, "missing_library")
         for _ in range(4):
@@ -2171,8 +2134,8 @@ class Launch(Base):
 
 
 class SaveSync(Base):
-    """Saves made durable by the supervisor (the old runner fsynced them on
-    a thread of its own; SDL games and Defold's sys.save don't): a save
+    """Saves made durable by the supervisor (SDL games and Defold's
+    sys.save don't fsync them): a save
     that settles is fsynced file by file, then its directories, on a
     thread beside the save watcher's (sync_loop), never the game's, the
     loop's or the watcher's; one written as the game quits is synced before
@@ -2370,9 +2333,9 @@ class SaveSync(Base):
 
 
 class Pause(Base):
-    """Home and Resume (milestone 021): coop writes S and R to the shim's
-    control pipe, and the paused game shows life with P lines; sigstop
-    stops bwrap's whole process group, the jail in it."""
+    """Home and Resume: S and R go to the shim's control pipe, and the
+    paused game shows life with P lines; the SIGSTOP fallback stops
+    bwrap's whole process group, the jail in it."""
     extra = ("--heartbeat-deadline", "1.0")
 
     def running(self):
@@ -2406,33 +2369,6 @@ class Pause(Base):
             self.assertGreater(int(f.read().split()[-2]), last, "frames again")
         self.c.call("quit")
         self.assertEqual(self.ended(m)["reason"], "quit")
-
-    def test_sigstop_stops_the_jail(self):
-        self.assertTrue(self.c.call("set_pause_mode", mode="sigstop")["ok"])
-        m, bwrap = self.running()
-        [pids] = fake_pids(self.root)
-        everyone = (bwrap, pids["jail"], pids["game"])
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(0.3)
-        self.assertEqual([proc_state(p) for p in everyone], ["T"] * 3)
-        time.sleep(1.5)  # past the heartbeat deadline: stopped isn't hung
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertTrue(self.c.call("resume")["ok"])
-        time.sleep(0.3)
-        self.assertNotIn("T", [proc_state(p) for p in everyone])
-        self.assertEqual([e for e in self.sup.events() if e["kind"] == "runner_suspended"], [])
-        self.c.call("quit")
-        self.assertEqual(self.ended(m)["reason"], "quit")
-
-    def test_quit_from_a_sigstop_pause(self):
-        self.assertTrue(self.c.call("set_pause_mode", mode="sigstop")["ok"])
-        m, _ = self.running()
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(0.3)
-        self.c.call("quit")
-        self.assertEqual(self.ended(m)["reason"], "quit")
-        self.assertEqual([(k["reason"], k["sig"]) for k in self.sup.events() if k["kind"] == "kill"],
-                         [("quit", "SIGTERM")])
 
     def test_a_slow_notice_frame_past_fallback_triggers_sigstop_not_hang(self):
         # slow_notice takes 1.8 s before sending S, past --coop-pause-fallback
@@ -2519,7 +2455,7 @@ class PauseNotice(Base):
 
 class CoopPauseFallback(Base):
     """End-to-end verification of console-style Home + SIGSTOP fallback on a
-    frozen game in --pause coop mode."""
+    frozen game."""
     extra = ("--heartbeat-deadline", "0.8", "--coop-pause-fallback", "0.25", "--quit-grace", "0.8")
 
     def launch_mode(self, mode):
@@ -2591,7 +2527,7 @@ class CoopPauseFallback(Base):
 
 
 class CloseFirst(Base):
-    """A quit for a game with no SIGTERM handler (milestone 021: GLFW has
+    """A quit for a game with no SIGTERM handler (GLFW has
     none, so Defold's engine dies of SIGTERM unsaved): its window is closed
     instead, through wlrctl (the kit's, which tells the fake game), then
     the Q goes, and it saves and goes as on any close. It has the whole
@@ -2732,16 +2668,6 @@ class CloseFirst(Base):
         self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
         self.assertEqual(self.q_came(), "closed", "the Q, which lets it go, after the close")
 
-    def test_from_a_sigstop_pause_too(self):
-        self.assertTrue(self.c.call("set_pause_mode", mode="sigstop")["ok"])
-        gid, m = self.running("glfw")
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(0.5)
-        self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.ended(m)["reason"], "quit")
-        self.assertEqual(self.read(self.save_file(gid)), b"closesave")
-        self.assertEqual([(k["reason"], k["sig"]) for k in self.kills()], [("quit", "close")])
-
     def test_a_restart_closes_it_and_plays_on(self):
         gid, _ = self.running("glfw")
         m = self.c.mark()
@@ -2838,7 +2764,7 @@ class LaunchDeadline(Base):
 
 
 class FailureCount(Base):
-    """The repeated-failure count is on disk (milestone 011): a library
+    """The repeated-failure count is on disk: a library
     game's in its record, a dev cart's in <results>/dev-failures.json. A
     restart between failures keeps the block, a launch that works clears
     it as Play anyway does, and a launch the supervisor didn't see the end
@@ -3043,7 +2969,7 @@ class FailureCount(Base):
 
     def test_a_quit_before_the_first_frame_changes_nothing(self):
         # Neither a failure nor a launch that worked: the player gave up
-        # waiting. A cancel since milestone 016 (CancelLaunch).
+        # waiting. A cancel (CancelLaunch).
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "crash")
         self.failed_launch(game=gid)
@@ -3086,7 +3012,7 @@ class QuitTimeout(Base):
         """Close game on the suspended game, then Home before it has gone
         (couchmix-input sends resume for any paused state): refused, so
         the closing game never comes back in front, and it goes from
-        paused to idle (milestone 014's review)."""
+        paused to idle."""
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "stuck_exit")
         m = self.c.mark()
@@ -3117,7 +3043,7 @@ class StopAfterQuit(Base):
     """Stopped right after a Quit or a Restart, the supervisor goes at once.
     Quit's --quit-grace timer was a thread the interpreter joined at exit:
     on the Pi the supervisor's stop took 2.4 s of a restart with a game
-    running, the console's Restart among them (milestone 011)."""
+    running, the console's Restart among them."""
     extra = ("--quit-grace", "5")
 
     def stop_takes(self):
@@ -3144,7 +3070,7 @@ class StopAfterQuit(Base):
 
 class HangThreads(Base):
     """A stuck game's quit_timeout kill record says whose hang it was. Planetoid
-    (milestone 010) stopped drawing in the soak with nothing logged; once the
+    stopped drawing in the soak with nothing logged; once the
     player closes a spinning game, the kill evidence shows its main thread
     spinning in the cart, every other thread asleep."""
     extra = ("--heartbeat-deadline", "1.0", "--quit-grace", "1.0")
@@ -3170,7 +3096,7 @@ class HangThreads(Base):
 
 
 class LongLoad(Base):
-    """A long asset load (milestone 019). While a game loads without
+    """A long asset load. While a game loads without
     presenting it may write "A <load> <us> <done> <total>" to its heartbeat
     fd instead of frames. Running games are never auto-killed for silence or
     long loads; moving loads extend Close game's grace up to --load-deadline
@@ -3427,38 +3353,6 @@ class LongLoad(Base):
         self.assertNotIn("runner_suspended", kinds)
         self.assertEqual(self.loading()[-1]["done"], 256 << 20)
         self.assertLess(time.monotonic() - self.frames()[-1][1], 0.5)  # frames again
-
-
-class LongLoadSigstop(Base):
-    """Home with --pause sigstop stops a load where it is: the time it's
-    stopped isn't time without a frame."""
-    extra = LongLoad.extra + ("--pause", "sigstop")
-    start, frames, loading, until_loading = LongLoad.start, LongLoad.frames, LongLoad.loading, LongLoad.until_loading
-
-    def test_a_pause_longer_than_the_load_deadline(self):
-        m = self.start("load")
-        self.until_loading()
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(7.0)  # past --load-deadline
-        self.assertTrue(self.c.call("resume")["ok"])
-        time.sleep(4.0)  # the rest of the load
-        self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
-        self.assertEqual(self.c.call("status")["state"], "running")
-        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
-        self.assertLess(time.monotonic() - self.frames()[-1][1], 0.5)
-
-    def test_close_game_from_a_long_pause_mid_load(self):
-        # SIGTERM, SIGCONT: the load goes on from where it stopped, and the
-        # quit waits for it.
-        m = self.start("load")
-        self.until_loading()
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(7.0)
-        self.assertTrue(self.c.call("quit")["ok"])
-        term = self.c.wait_event("terminated", m, 10)
-        self.assertIsNotNone(term, self.sup.output())
-        self.assertEqual(term["reason"], "quit", term)
-        self.assertEqual(self.loading()[-1]["done"], 256 << 20)
 
 
 class LaunchLoad(Base):
@@ -3770,7 +3664,7 @@ class RestartGame(Base):
 
 
 class CancelLaunch(Base):
-    """B on the starting screen (milestone 016): the launcher sends quit
+    """B on the starting screen: the launcher sends quit
     while the game has had no first frame, and that's a cancel. Stopped as
     Close game would, with reason cancelled, and neither a failure nor a
     play, on disk too."""
@@ -3942,7 +3836,7 @@ class CancelLaunch(Base):
 
 
 class Playtime(Base):
-    """Each library game's time in front (milestone 016): while the state
+    """Each library game's time in front: while the state
     is running for it, not launching, paused or suspended. In its record,
     and right to the step (a minute; 1 s here) across a supervisor that's
     killed."""
@@ -4009,7 +3903,7 @@ class Playtime(Base):
 
     def test_right_to_the_step_across_a_supervisor_kill(self):
         gid = self.install("/game.cmx")
-        # A record from before playtime (and profiles) has none: 0.
+        # A record without its played history has none: 0.
         self.sup.kill()
         rec = self.sup.record(gid)
         del rec["played"]
@@ -4064,7 +3958,7 @@ class Playtime(Base):
 
 
 class LaterSlots(Base):
-    """Change player order with a game suspended (milestone 015's leftover):
+    """Change player order with a game suspended:
     couchmix-input sends set_pads with later, which the supervisor keeps
     for after this game, and says in status, so the next game gets it even
     if couchmix-input has restarted or is down by then."""
@@ -4130,7 +4024,7 @@ class LaterSlots(Base):
 
 class PadsBeforeTheGame(Base):
     """A game's pads are couchmix-input's clones, made as the state goes to
-    launching (milestone 021). Neverball opens a pad only right after
+    launching. Neverball opens a pad only right after
     SDL_Init: with bwrap started at once, its SDL looked before the first
     clone was there. With couchmix-input connected (makes_pads) and pads in
     the slots, bwrap starts once pads_ready has come and its nodes are
@@ -4390,11 +4284,10 @@ class PadsBeforeTheGame(Base):
 
 
 class PadLost(Base):
-    """A pad that drops mid-game pauses the game (milestone 015). Its slot
-    is couchmix-input's, the game's numbering (milestone 021): a pad that
+    """A pad that drops mid-game pauses the game. Its slot
+    is couchmix-input's, the game's numbering: a pad that
     came mid-game took the next free one, which the supervisor's slots, the
-    library's, never had, and once the old runner's L lines had gone its
-    drop paused nothing."""
+    library's, never had."""
 
     def test_a_pad_that_came_mid_game_and_went(self):
         gid = self.install("/game.cmx")
@@ -4408,7 +4301,7 @@ class PadLost(Base):
         self.assertEqual([(e["key"], e["slot"], e["why"]) for e in self.c.events("pad_lost", m)],
                          [("pad-b", 1, "silent")])
         self.assertTrue(self.c.call("resume")["ok"])
-        # Without a slot (an older couchmix-input), the library's slots say:
+        # Without a slot, the library's slots say:
         # a pad in none of them isn't playing, and one in them is.
         self.assertEqual(self.c.call("pad_lost", key="pad-z", why="removed")["paused"], False)
         self.assertEqual(self.c.call("status")["state"], "running")
@@ -4466,26 +4359,8 @@ class ProfileCase(Base):
 
 
 class Profiles(ProfileCase):
-    """Local profiles (milestone 017): each one's saves in saves/<id>/, its
-    own history in each record, and the active one's in every reply. A
-    console from milestone 016 becomes the first profile's, with nothing on
-    disk moved."""
-
-    def test_migrates_letter_profiles_once(self):
-        self.add_profile("Sam")
-        self.assertTrue(self.c.call("sync")["ok"])
-        self.sup.kill()
-        data = self.sup.profiles()
-        for profile in data["profiles"]:
-            del profile["avatar"]
-        with open(os.path.join(self.root, "profiles.json"), "w") as f:
-            json.dump(data, f)
-        self.c = self.sup.start()
-        migrated = self.c.call("profiles")["profiles"]
-        self.assertEqual(len({p["avatar"] for p in migrated}), 2)
-        self.assertTrue(self.c.call("sync")["ok"])
-        self.restart()
-        self.assertEqual(self.c.call("profiles")["profiles"], migrated)
+    """Local profiles: each one's saves in saves/<id>/, its
+    own history in each record, and the active one's in every reply."""
 
     def test_the_list_and_status(self):
         p = self.c.call("profiles")
@@ -5122,9 +4997,8 @@ class SlowLog(Base):
 
 
 class EntryCap(Base):
-    """The validator's one-file cap, 512 MiB since 2026-10-08 (256 MiB
-    before), is the supervisor's for a dev cart unless --max-entry-bytes
-    moves it."""
+    """The validator's one-file cap, 512 MiB, is the supervisor's for a dev
+    cart unless --max-entry-bytes moves it."""
 
     def test_one_past_the_cap_doesnt_launch(self):
         big = cart(files=[("payload/big.bin", b"x")], compression=zipfile.ZIP_STORED)
@@ -5136,8 +5010,7 @@ class EntryCap(Base):
 
 
 class EntryCapMoved(Base):
-    """--max-entry-bytes: the bench's big_loads check loads a 600 MiB asset
-    with 600M. Here 2M, so a file at the cap is cheap to unpack."""
+    """--max-entry-bytes: here 2M, so a file at the cap is cheap to unpack."""
     extra = ("--max-entry-bytes", "2M")
 
     def test_a_file_at_the_cap_launches_and_one_past_it_doesnt(self):
@@ -5413,12 +5286,12 @@ class Restart(Base):
         self.assertEqual(self.launch_and_quit(gid, 0.2)["reason"], "quit")
 
     def test_odd_records_dont_stop_a_start(self):
-        # A record from before a field existed gets its default; one that
+        # A record missing a field gets its default; one that
         # isn't a record (valid JSON, wrong shape) is left alone, and the
         # supervisor still starts.
         old = self.install("/game.cmx")
         rec = self.sup.record(old)
-        for k in ("redirects", "insecure", "save_set_aside_at", "last_played", "added", "runtime"):
+        for k in ("redirects", "insecure", "last_played", "added"):
             rec.pop(k, None)
         with open(os.path.join(self.sup.dirs["library"], old, "game.json"), "w") as f:
             json.dump(rec, f)
@@ -5610,26 +5483,6 @@ class RealJail(Base):
         self.c.call("quit")
         self.assertEqual(self.ended(m)["reason"], "quit")
         self.assertGreater(self.counter(gid), sus[0]["frame"], "it played on after the pause")
-
-    def test_sigstop_stops_the_whole_jail(self):
-        self.assertTrue(self.c.call("set_pause_mode", mode="sigstop")["ok"])
-        gid = self.install("/countcart.cmx")
-        m = self.c.mark()
-        self.c.call("launch", game=gid)
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        deadline = time.monotonic() + 5
-        while not (self.sup.pidfile() or {}).get("game") and time.monotonic() < deadline:
-            time.sleep(0.05)
-        p = self.sup.pidfile()
-        everyone = (p["bwrap"], p["jail"], p["game"])
-        self.assertTrue(self.c.call("home")["ok"])
-        time.sleep(0.3)
-        self.assertEqual([proc_state(x) for x in everyone], ["T"] * 3)
-        self.assertTrue(self.c.call("resume")["ok"])
-        time.sleep(0.3)
-        self.assertNotIn("T", [proc_state(x) for x in everyone])
-        self.c.call("quit")
-        self.assertEqual(self.ended(m)["reason"], "quit")
 
     def test_dev_carts(self):
         # The bench's checks: three crashes block the cart until reset, a

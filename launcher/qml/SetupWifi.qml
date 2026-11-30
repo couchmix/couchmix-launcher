@@ -1,13 +1,13 @@
-// The first-time setup's Wi-Fi step (milestone 018), laid out as the
+// The first-time setup's Wi-Fi step, laid out as the
 // pairing screen (Pairing.qml): centred, 960 px wide, the title, what to
 // do, then the networks nearby on one raised panel (80 px rows, 2 px of
 // ground between them), strongest first, each with its signal, a lock
 // when it's secured and Saved when the console knows it. Four networks
 // show at a time, scrolling past that and saying which, and the last row
-// is always Set up Wi-Fi later (milestone 018's review). The focused row
+// is always Set up Wi-Fi later. The focused row
 // enlarges like a Settings row. The top bar says the step.
 //
-// The Wi-Fi country (milestone 020) uses the same page: while it's being
+// The Wi-Fi country uses the same page: while it's being
 // found, only Set up Wi-Fi later, and "Finding Wi-Fi..." under it; when no
 // network says it, "Choose your country" over the countries, plain rows
 // (no signal, no lock) four at a time, as the networks are.

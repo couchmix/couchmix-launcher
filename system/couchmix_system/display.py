@@ -1,7 +1,7 @@
 """The display mode: what the TV offers (wlr-randr), which mode to use, and
 setting it.
 
-A console can't assume one TV: milestone 001's prefers 4K at 30 Hz, where
+A console can't assume one TV: the dev Pi's prefers 4K at 30 Hz, where
 nothing reaches 60 fps. So every enabled output, at start and whenever an
 output changes, gets:
 
@@ -24,7 +24,7 @@ game draws that and labwc scales it up to the TV, where at scale 1 a game
 drew 3840x2160: four times the fill and the memory. (Told the scale, some
 would still draw at the TV's own pixels: the shim hides it from them.) The
 launcher draws at the TV's own pixels either way: Qt honours the scale.
-1080p, 1440p and 720p are at scale 1, as before. A whole number, since
+1080p, 1440p and 720p are at scale 1. A whole number, since
 wl_output tells a client a fraction as the next one up, and an integer
 scale stays sharp. A scale changed alone is no modeset: the TV doesn't
 resync.
@@ -133,11 +133,11 @@ class Output:
 
 
 def text_or_none(v):
-    return None if v in (None, "", "(null)") else str(v)
+    return None if v in (None, "") else str(v)
 
 
 def parse_json(text):
-    """wlr-randr --json (0.4 and later)."""
+    """wlr-randr --json."""
     out = []
     for h in json.loads(text):
         o = Output(str(h["name"]), text_or_none(h.get("make")), text_or_none(h.get("model")),
@@ -147,48 +147,6 @@ def parse_json(text):
             mode = Mode(int(m["width"]), int(m["height"]), round(float(m.get("refresh") or 0) * 1000))
             o.add(mode, bool(m.get("preferred")), bool(m.get("current")))
         out.append(o)
-    return out
-
-
-HEAD_LINE = re.compile(r'^(\S+)(?: "(.*)")?$')
-MODE_LINE = re.compile(r"^\s+(\d+)x(\d+) px(?:, ([0-9.]+) Hz)?(?: \(([a-z, ]+)\))?\s*$")
-
-
-def parse_text(text):
-    """wlr-randr's plain output, for one before 0.4 (no --json)."""
-    out, cur, in_modes = [], None, False
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        if not line[0].isspace():
-            m = HEAD_LINE.match(line)
-            cur = Output(m[1] if m else line.split()[0])
-            out.append(cur)
-            in_modes = False
-            continue
-        if cur is None:
-            continue
-        if in_modes and (m := MODE_LINE.match(line)):
-            flags = (m[4] or "").split(", ")
-            cur.add(Mode(int(m[1]), int(m[2]), round(float(m[3] or 0) * 1000)),
-                    "preferred" in flags, "current" in flags)
-            continue
-        key, _, value = line.strip().partition(":")
-        value = value.strip()
-        in_modes = key == "Modes"
-        if key == "Make":
-            cur.make = text_or_none(value)
-        elif key == "Model":
-            cur.model = text_or_none(value)
-        elif key == "Serial":
-            cur.serial = text_or_none(value)
-        elif key == "Enabled":
-            cur.enabled = value == "yes"
-        elif key == "Scale":
-            try:
-                cur.scale = float(value)
-            except ValueError:
-                pass
     return out
 
 
@@ -223,7 +181,6 @@ class Randr:
 
     def __init__(self, cmd="wlr-randr", run=subprocess.run, timeout=5.0):
         self.cmd, self.run, self.timeout = cmd, run, timeout
-        self.json = True  # until it turns out to be older than 0.4
         self.error = None
 
     def call(self, args):
@@ -242,23 +199,15 @@ class Randr:
 
     def outputs(self):
         """Every output, or None (and self.error says why)."""
-        if self.json:
-            out, err = self.call(["--json"])
-            if out is not None:
-                try:
-                    return parse_json(out)
-                except (ValueError, KeyError, TypeError):
-                    pass  # read the plain output instead
-            elif "unrecognized option" in err:
-                self.json = False
-            else:
-                self.error = err
-                return None
-        out, err = self.call([])
+        out, err = self.call(["--json"])
         if out is None:
             self.error = err
             return None
-        return parse_text(out)
+        try:
+            return parse_json(out)
+        except (ValueError, KeyError, TypeError):
+            self.error = "wlr-randr's output couldn't be read"
+            return None
 
     def set_mode(self, output, mode, scale=None):
         """(True, None), or (False, why). With a scale, the mode and the

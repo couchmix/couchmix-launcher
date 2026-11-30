@@ -360,53 +360,28 @@ class Carts(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.src = os.path.join(self.tmp.name, "src.cmx")
+        self.src = os.path.join(self.tmp.name, "fake.cmx")
         with open(self.src, "wb") as f:
             f.write(b"PK fake cart " * 100)
-        self.sha = hashlib.sha256(read(self.src)).hexdigest()
         self.cache = os.path.join(self.tmp.name, "cache")
         self.logged = []
 
-    def write_list(self, sha=None, kind="test", file="src.cmx"):
-        """A list beside the cart: its file is relative to the list."""
-        path = os.path.join(self.tmp.name, "carts.json")
-        cart = {"name": "fake", "kind": kind, "expect": "plays", "file": file}
-        if sha:
-            cart["sha256"] = sha
-        with open(path, "w") as f:
-            json.dump({"carts": [cart]}, f)
-        return path
+    def cache_it(self):
+        soak.ensure_cache(self.cache, ["fake"], self.tmp.name, log=self.logged.append)
 
-    def cache_it(self, list_path, names=("fake",), dev=None):
-        soak.ensure_cache(self.cache, list(names), list_path, dev or self.tmp.name, log=self.logged.append)
-
-    def test_the_lists_file_checked(self):
-        self.cache_it(self.write_list(self.sha))
+    def test_a_cart_comes_from_the_dev_carts(self):
+        self.cache_it()
         self.assertEqual(read(os.path.join(self.cache, "fake.cmx")), read(self.src))
 
-    def test_a_file_that_isnt_the_lists_build_is_refused(self):
-        with self.assertRaisesRegex(RuntimeError, "isn't the list's build"):
-            self.cache_it(self.write_list("0" * 64))
-        self.assertEqual(os.listdir(self.cache), [])
-
     def test_the_same_build_isnt_copied_again_and_a_new_one_is(self):
-        lst = self.write_list()
-        self.cache_it(lst)
-        self.cache_it(lst)
+        self.cache_it()
+        self.cache_it()
         self.assertEqual(len(self.logged), 1)
         with open(self.src, "wb") as f:
             f.write(b"a new build")
-        self.cache_it(lst)
+        self.cache_it()
         self.assertEqual(len(self.logged), 2)
         self.assertEqual(read(os.path.join(self.cache, "fake.cmx")), b"a new build")
-
-    def test_one_the_list_doesnt_have_comes_from_the_dev_carts(self):
-        dev = os.path.join(self.tmp.name, "dev")
-        os.makedirs(dev)
-        with open(os.path.join(dev, "zz-ours.cmx"), "wb") as f:
-            f.write(b"ours")
-        self.cache_it(self.write_list(self.sha), ["zz-ours"], dev)
-        self.assertEqual(read(os.path.join(self.cache, "zz-ours.cmx")), b"ours")
 
     def test_the_server_serves_the_cache_and_the_churn_url(self):
         os.makedirs(os.path.join(self.tmp.name, "c"))
@@ -486,7 +461,7 @@ class CheckSave(unittest.TestCase):
     """A native game's save is a directory: once it has quit, one that
     saved has files there, within its manifest's space."""
 
-    def check(self, files, saved=True, save_size=1024, failed=False, on_quit=False, late=None):
+    def check(self, files, saved=True, save_size=1024, on_quit=False, late=None):
         """on_quit: files are written after the scan the quit (at t 4)
         takes; late: a record the supervisor writes 0.3 s into the check."""
         tmp = tempfile.TemporaryDirectory()
@@ -508,8 +483,6 @@ class CheckSave(unittest.TestCase):
         recs = [{"kind": "runner_info", "t": 2, "game": "g1", "save_size": save_size}]
         if saved:
             recs.append({"kind": "saved", "t": 3, "game": "g1", "bytes": 8})
-        if failed:
-            recs.append({"kind": "save_failed", "t": 3, "game": "g1", "reason": "write_failed"})
         recs.append({"kind": "saved", "t": 3, "game": "another"})
         with open(log, "a") as f:
             f.write("".join(json.dumps(r) + "\n" for r in recs))
@@ -541,10 +514,6 @@ class CheckSave(unittest.TestCase):
 
     def test_nothing_saved_isnt_looked_for(self):
         self.assertEqual(self.check({}, saved=False), {"saves": 0})
-
-    def test_a_failed_write(self):
-        r = self.check({"probe.sav": b"12345678"}, failed=True)
-        self.assertEqual(r["reason"], "save failed: write_failed")
 
     def test_a_save_on_quit_waits_for_its_saved_event(self):
         """probe saves only as it quits, and the supervisor's saved event
@@ -614,7 +583,7 @@ class Summary(unittest.TestCase):
             s["units"]["couchmix-launcher.service"]["nrestarts"] = launcher_restarts * i // minutes
             if i == minutes // 2:
                 s["terminated"] = {"quit": 3, "hang": 1}
-                s["saves"] = {"saved": 2, "save_failed": 1}
+                s["saves"] = {"saved": 2}
             samples.append(s)
         self.write("samples.jsonl", samples)
         acts = []
@@ -623,6 +592,8 @@ class Summary(unittest.TestCase):
             acts.append({"t": t, "elapsed": t, "kind": "home", "ok": True, "latency_ms": 20 + (i % 5)})
             acts.append({"t": t + 5, "elapsed": t + 5, "kind": "launch", "ok": True, "latency_ms": 400})
         acts.append({"t": 300.0, "elapsed": 300.0, "kind": "resume", "ok": False, "reason": "never ran again"})
+        acts.append({"t": 310.0, "elapsed": 310.0, "kind": "quit", "ok": False,
+                     "reason": "save missing: nothing in /saves/g1"})
         acts += [{"t": 100.0 * (k + 1), "kind": "kill_launcher", "ok": True, "latency_ms": 1200}
                  for k in range(kills)]
         acts.append({"t": 1.0, "kind": "kill_supervisor", "skipped": "needs the systemd units"})
@@ -632,7 +603,7 @@ class Summary(unittest.TestCase):
         with open(os.path.join(self.d, "run.json"), "w") as f:
             json.dump({"t0": 0.0, "t_end": minutes * MIN, "wall0": 1e9, "seed": 1, "host": "test",
                        "args": {"pad": "uinput", "scale": 10, "sample_every": 60}, "systemd": True,
-                       "qt_launcher": True, "kills": {"couchmix-launcher.service": kills},
+                       "kills": {"couchmix-launcher.service": kills},
                        "limits": {"home_ms": 30}}, f)
 
     def test_the_planted_leak_and_only_it(self):
@@ -651,7 +622,7 @@ class Summary(unittest.TestCase):
         md = read(os.path.join(self.d, "soak.md")).decode()
         flags = " / ".join(res["flags"])
         self.assertIn("1 failed actions (resume 1)", flags)
-        self.assertIn("saves: 1 failed", flags)
+        self.assertIn("saves: 1 missing or over their space after a quit", flags)
         self.assertIn("games ended badly: hang 1", flags)
         self.assertIn("| resume | 1 | 1 |", md)
         self.assertIn("kill_supervisor (needs the systemd units)", md)
@@ -704,7 +675,7 @@ class Summary(unittest.TestCase):
         self.assertIn(line, read(os.path.join(self.d, "soak.md")).decode())
 
     def test_files_the_run_never_wrote_dont_count_against_the_bounds(self):
-        # An old 300 MB log from before milestone 007's rotation, untouched.
+        # An old 300 MB log no service writes, untouched.
         self.run_dir()
 
         def old(i, s):
@@ -1102,7 +1073,7 @@ time.sleep(30)
         # A launch from the soak's socket before the launcher had
         # reconnected covered a launcher still showing the library, which
         # couldn't clear or freeze: a freeze_without_clear_frame after every
-        # supervisor kill in the library (milestone 010's trials).
+        # supervisor kill in the library.
         out, waited = self.kill_supervisor(launcher_back=True)
         self.assertEqual(waited, [("events", "cmd", {"cmd": "list"})])
         self.assertTrue(out.get("ok", True), out)

@@ -183,10 +183,6 @@ class Driver:
         return [tile for card in strip.childItems() if card.property("jacket") for tile in card.childItems()
                 if tile.objectName() == "shelfTile"]
 
-    def assert_item_absent(self, name):
-        from PySide6.QtQuick import QQuickItem
-        self.assertIsNone(self.view.rootObject().findChild(QQuickItem, name), name)
-
     def item(self, name):
         """The QML item with this objectName."""
         from PySide6.QtQuick import QQuickItem

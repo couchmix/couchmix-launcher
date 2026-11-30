@@ -330,7 +330,6 @@ class ResumeAndReconcileMetadataTests(unittest.TestCase):
                 downloads=self.dl_dir,
                 saves=self.saves_dir,
                 profiles=os.path.join(self.tmp, "profiles.json"),
-                profile="default",
                 results=self.results_dir,
                 runtime_dir=self.tmp,
                 fetch_python=sys.executable,
@@ -345,7 +344,6 @@ class ResumeAndReconcileMetadataTests(unittest.TestCase):
             broadcast=mock.Mock(),
             running_game_id=lambda: None,
             game=None,
-            revoke_game_network=lambda gid, cb: cb(None),
         )
         lib = store.Library(sup_stub)
         try:
@@ -402,7 +400,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             "probe.cmx", None, "default", "probe",
             os.path.join(self.saves, "default", "dev-probe"),
             os.path.join(self.library, "caches", "dev-probe"),
-            {"cart": "probe.cmx", "extra_args": [], "game": None, "profile": "default"},
+            {"cart": "probe.cmx", "game": None, "profile": "default"},
         )
         g.proc = types.SimpleNamespace(pid=5001, returncode=0, poll=lambda: 0)
         g.pid = 5001
@@ -512,7 +510,7 @@ class SupervisorHardeningTests(unittest.TestCase):
 
         g = self.sup.new_game(
             "rapid.cmx", None, "default", "rapid", save_dir, None,
-            {"cart": "rapid.cmx", "extra_args": [], "game": None, "profile": "default"},
+            {"cart": "rapid.cmx", "game": None, "profile": "default"},
         )
         g.save_dir = save_dir
         g.saves = sup_mod.SaveWatch(save_dir, 1024)  # 1 KiB quota; slot1.dat is settled at launch!
@@ -566,27 +564,7 @@ class SupervisorHardeningTests(unittest.TestCase):
         self.assertEqual(self.sup.handle(None, {"cmd": "list"})["carts"], [])
         os.makedirs(self.carts, exist_ok=True)
 
-    def test_launch_extra_args_set_pads_and_pad_lost_validation(self):
-        tree = os.path.join(self.carts, "argtree")
-        os.makedirs(os.path.join(tree, "bin"), exist_ok=True)
-        Path(tree, "manifest.json").write_text(json.dumps(DEFAULT_MANIFEST))
-        Path(tree, "bin", "game").write_bytes(elf())
-
-        bad_arg_cases = [
-            "not-a-list",
-            123,
-            None,
-            [123],
-            ["bad\x00arg"],
-            ["x" * 4097],
-            ["a"] * 33,
-        ]
-        for bad_args in bad_arg_cases:
-            with self.subTest(bad_args=repr(bad_args)[:60]):
-                r = self.sup.handle(None, {"cmd": "launch", "cart": "argtree", "args": bad_args})
-                self.assertFalse(r["ok"])
-                self.assertEqual(r["error"], "bad_args")
-
+    def test_set_pads_and_pad_lost_validation(self):
         # set_pads validation
         for bad_pads in (
             5,

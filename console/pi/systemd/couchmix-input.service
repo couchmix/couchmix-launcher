@@ -12,6 +12,3 @@ Restart=always
 RestartSec=0.5
 # Home goes through here: keep it ahead of the game's scope (CPUWeight=50).
 CPUWeight=200
-
-[Install]
-WantedBy=couchmix.target

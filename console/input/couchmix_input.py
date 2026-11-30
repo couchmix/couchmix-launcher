@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""couchmix-input: every gamepad, for whichever UI is in front (milestone 004).
+"""couchmix-input: every gamepad, for whichever UI is in front.
 
 The pad handling as a service with no window, so any UI only needs
 sockets. It reads every pad through
 SDL2's joystick and game controller subsystems (nothing else is
-initialized: no video, no audio), with the same hints and mapping file the
-runner uses, and:
+initialized: no video, no audio), with the same hints a game's jail sets
+(runner/jail.py), and:
 
-  - keys each pad the way the runner does (the input node's uniq, else its
-    phys) and numbers players in connection order;
+  - keys each pad by its input node's uniq, else its phys, and numbers
+    players in connection order;
   - hands the numbering to the supervisor, takes the game's numbering back
     when the game ends, and lights each pad's player LEDs;
   - reads Home from the raw joystick button, not SDL's controller Guide
@@ -17,18 +17,17 @@ runner uses, and:
   - follows each pad's labels for confirm and back: on a Nintendo-layout
     pad A (the right button) confirms and B (the bottom one) goes back;
   - logs each new pad's report count over its first 30 s, so a pad that
-    connects and then sends nothing shows (milestone 012);
+    connects and then sends nothing shows;
   - sends Home to the supervisor itself (pause while a game runs, resume
     while it's paused), so a UI that's hidden or stalled can't delay it;
   - notices a streaming pad going silent and tells the supervisor;
   - streams one pad's buttons, sticks and triggers to a client that asks,
-    for the launcher's controller test (milestone 016), and while it does,
-    drives that pad's motors from its own triggers (milestone 018);
-  - rumbles a Switch pad (hid-nintendo's) by writing its hidraw node
-    (milestone 013): through the kernel each packet waited about 5 s in
-    hid-nintendo's rate limiter, and the 8BitDo felt nothing. Other pads
-    rumble through SDL;
-  - gives a game its pads (milestone 021, virtualpad.py): for each player
+    for the launcher's controller test, and while it does, drives that
+    pad's motors from its own triggers;
+  - rumbles a Switch pad (hid-nintendo's) by writing its hidraw node:
+    through the kernel each packet waits about 5 s in hid-nintendo's rate
+    limiter, and the 8BitDo feels nothing. Other pads rumble through SDL;
+  - gives a game its pads (virtualpad.py): for each player
     slot a uinput clone of the real pad in it (its name, IDs and buttons,
     so the game's SDL takes it for that pad), made as the game launches,
     fed the real pad's own input but Home while the game has the pads
@@ -64,7 +63,7 @@ Events (service -> every client), one JSON object per line:
       every other pad they're positions, which on Xbox and PlayStation pads
       are the same thing: the bottom button confirms, the right one goes
       back, the left one is x and the top one y. A game sees positions
-      whatever the pad: the runner reads its own SDL.
+      whatever the pad: its own SDL reads the pad's clone.
       Held directions, x, lb and rb repeat (repeat: true, no release
       between). The left stick is a d-pad (via "stick"). Start on a pad
       without Home presses on release, unless it was held into Home (via
@@ -87,7 +86,7 @@ Events (service -> every client), one JSON object per line:
       goes, which ends the test.
       While a pad is tested its triggers drive its motors: the left trigger
       the left (low-frequency) motor, the right trigger the right one, each
-      as hard as it's pulled (milestone 018). They stop when the triggers
+      as hard as it's pulled. They stop when the triggers
       are let go and when the test ends.
 
 Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
@@ -118,10 +117,10 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                          were, until off or the client goes:
                                          the launcher's Wi-Fi password keyboard
                                          is up, and the presses would spell the
-                                         password (milestone 018's review)
+                                         password
   While a game has the pads (launching, running), a pad test ends, the
-  motors stop, and test_pad and rumble are refused: the runner writes the
-  same hidraw node.
+  motors stop, and test_pad and rumble are refused: the game's rumble
+  writes the same hidraw node.
 
 To the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect
 (with "makes_pads": true, so a launch waits for this service's
@@ -148,7 +147,6 @@ time it's connected, on pads that have one) and its presses.
 import argparse
 import ctypes
 import ctypes.util
-import glob
 import json
 import os
 import selectors
@@ -164,10 +162,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import virtualpad  # noqa: E402
 
 # Before SDL starts. With no window SDL doesn't drop pad input anyway; the
-# hint is for parity with the runner. HIDAPI off: evdev and the kernel
+# hint is for parity with a game's jail. HIDAPI off: evdev and the kernel
 # drivers only, or SDL would send pads its own init, LED and rumble
 # commands. Button labels off: SDL's buttons are positions on every pad,
-# as in the runner, and the Nintendo swap is ours (LAYOUT_BUTTONS), so it
+# as in a game's jail, and the Nintendo swap is ours (LAYOUT_BUTTONS), so it
 # doesn't depend on which mapping file is loaded. No signal handlers:
 # SIGTERM stops us.
 os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
@@ -202,8 +200,8 @@ BUTTONS = {0: "confirm", 1: "back", 2: "x", 3: "y", 4: "select", 6: "start",
            9: "lb", 10: "rb", 11: "up", 12: "down", 13: "left", 14: "right"}
 # A Nintendo-layout pad's labels are the other way round: A is the right
 # button and B the bottom one, X the top and Y the left. The launcher's
-# confirm and back follow the labels (milestone 012: on the 8BitDo, the
-# player pressed A, its right button, to confirm), and so do x and y, so
+# confirm and back follow the labels (on the 8BitDo, the player presses
+# A, its right button, to confirm), and so do x and y, so
 # a hint that says X names the button marked X.
 LAYOUT_BUTTONS = {"nintendo": {**BUTTONS, 0: "back", 1: "confirm", 2: "y", 3: "x"}}
 GUIDE = 5
@@ -222,7 +220,7 @@ PLAYSTATION_TYPES = (3, 4, 7)  # PS3, PS4, PS5
 XBOX_TYPES = (1, 2)  # Xbox 360, Xbox One
 VENDORS = {0x057E: "nintendo", 0x054C: "playstation", 0x045E: "xbox"}
 
-# Rumble (milestone 018). A Switch pad hid-nintendo drives is written
+# Rumble. A Switch pad hid-nintendo drives is written
 # report 0x10 on its hidraw node: on a change, then every SWITCH_REFRESH_S
 # while it lasts (the pad keeps its motors going ~150 ms past a packet),
 # never closer than SWITCH_GAP_S (SDL's floor; faster can drop the link),
@@ -547,7 +545,7 @@ class PadWatch:
     trixie's python3-evdev 1.9.1 leaks about 90 bytes for every event its
     read_one() or read() returns, and a Pro Controller's sensor sends about
     200 reports a second, 1,600 events. couchmix-input grew 8 MB a minute
-    while one was connected (MILESTONE_019's soak) and never gave it back.
+    while one was connected (in a soak) and never gave it back.
     """
 
     def __init__(self, every=WATCH_EVERY_S):
@@ -639,9 +637,7 @@ class PadWatch:
 # ── SDL through ctypes ──
 
 class SDL:
-    """The few SDL2 calls this needs, through ctypes: pygame's event API
-    won't run without the video subsystem, and there's no window here.
-    Loads the same libSDL2 pygame and the runner use."""
+    """The few SDL2 calls this needs, through ctypes."""
 
     JOYBUTTONDOWN, JOYBUTTONUP, JOYDEVICEADDED, JOYDEVICEREMOVED = 0x603, 0x604, 0x605, 0x606
     CAXIS, CBUTTONDOWN, CBUTTONUP, CADDED, CREMOVED, CREMAPPED = 0x650, 0x651, 0x652, 0x653, 0x654, 0x655
@@ -689,13 +685,6 @@ class SDL:
     @staticmethod
     def load():
         names = ["libSDL2-2.0.so.0", "libSDL2.so", ctypes.util.find_library("SDL2")]
-        try:  # the Mac: the dylib pygame bundles
-            import importlib.util
-            spec = importlib.util.find_spec("pygame")
-            if spec and spec.origin:
-                names += glob.glob(os.path.join(os.path.dirname(spec.origin), ".dylibs", "libSDL2*.dylib"))
-        except ImportError:
-            pass
         for name in filter(None, names):
             try:
                 return ctypes.CDLL(name)
@@ -711,10 +700,10 @@ class SDL:
             raise OSError(f"SDL_Init: {self.error()}")
 
     def add_mappings(self, path):
-        """The runner's mapping file, loaded the way the runner loads it:
-        this platform's lines only (SDL_GameControllerAddMapping ignores the
-        platform field, and another platform's line for the same GUID can
-        replace the right one)."""
+        """A mapping file's lines for this platform only
+        (SDL_GameControllerAddMapping ignores the platform field, and
+        another platform's line for the same GUID can replace the right
+        one)."""
         platform = (self.lib.SDL_GetPlatform() or b"").decode()
         n = 0
         with open(path, errors="replace") as f:
@@ -991,8 +980,8 @@ class SwitchRumble:
         unless the last report was too recent: then tick() sends it."""
         r = switch_motor(low) + switch_motor(high)
         # On is what's encoded: a strength too small for code 1 is silent,
-        # and nothing goes out for it (milestone 018's review: on with no
-        # report sent crashed tick()).
+        # and nothing goes out for it (on with no report sent would crash
+        # tick()).
         self.on = r != switch_motor(0) * 2
         if r != self.rumble:
             self.rumble, self.dirty = r, True
@@ -1043,7 +1032,7 @@ class Pad:
         self.axes = [0] * len(PAD_AXES)
         self.state_sent = 0.0  # when the last pad_state went
         self.state_due = False  # it changed since
-        # Its motors (milestone 018): what they're asked for, (left, right)
+        # Its motors: what they're asked for, (left, right)
         # 0-65535, until when (None: until changed), and how they're driven:
         # a SwitchRumble on its hidraw node, or SDL (renewed at sdl_due).
         self.motors = (0, 0)
@@ -1069,11 +1058,11 @@ class JsonLog:
     it becomes path.1 (replacing the last one) and a new file starts, so it
     never takes more than twice that, and the newest lines are always in
     path. Every service's log follows the same rule (the supervisor's
-    JsonLog); each has its own copy, as each is deployed on its own.
+    JsonLog); each has its own copy.
 
-    Written by a thread of its own (milestone 021): under a big write
-    elsewhere (a game's save), the Pi's SD card held an append for 3 s, and
-    with it every pad press, Home included. Lines are in the file a moment
+    Written by a thread of its own: under a big write elsewhere (a game's
+    save), the Pi's SD card can hold an append for 3 s, and with it every
+    pad press, Home included. Lines are in the file a moment
     after write_line returns; flush() waits for them."""
 
     def __init__(self, path, max_bytes=LOG_MAX):
@@ -1277,10 +1266,9 @@ class Service:
                 self.log("pad_leds", key=p.key, slot=slot)
 
     def order_for_later(self):
-        """A player order set while a game is suspended (milestone 015): the
-        game keeps the numbering it has (the runner's sticky slots) until
-        it's started again, and this becomes the library's numbering, and
-        so the next game's (COUCHMIX_PAD_SLOTS), once it ends. The pads'
+        """A player order set while a game is suspended: the game keeps the
+        numbering it has until it's started again, and this becomes the
+        library's numbering, and so the next game's, once it ends. The pads'
         LEDs show the new order meanwhile, so each lights as it's pressed;
         a resume puts the game's back. The supervisor keeps it too
         (set_pads with later), so it outlives a restart of this service:
@@ -1430,7 +1418,7 @@ class Service:
         self.log("pad_removed", name=p.name, key=p.key, **early)
         self.publish_pads()
 
-    # ── a game's pads (milestone 021) ──
+    # ── a game's pads ──
     def game_slot(self, key):
         return next((s for s, v in self.game_slots.items() if v["key"] == key), None)
 
@@ -1649,7 +1637,7 @@ class Service:
             p.state_sent = time.monotonic()
             self.publish({**p.state(), "t": p.state_sent}, [c])
 
-    # ── rumble (milestone 018) ──
+    # ── rumble ──
     def rumble_path(self, p):
         """How this pad's motors are driven: its hidraw node for a Switch
         pad hid-nintendo drives (opened once, logged), else SDL."""
@@ -2029,11 +2017,10 @@ class Service:
 
     def check_reports(self, now):
         """A new pad's input so far, at 5, 10 and 30 s: one that connected
-        and then sent nothing (milestone 012, finding 7) shows here.
+        and then sent nothing shows here.
         sensor_reports is null for a pad with no motion-sensor node, and 0
-        for one whose sensor sent nothing: on 2026-10-04 the 8BitDo came up
-        that way after a pairing (milestone 013), and null couldn't tell
-        the two apart."""
+        for one whose sensor sent nothing: the 8BitDo can come up that way
+        after a pairing, and null couldn't tell the two apart."""
         for p in self.pads.values():
             while p.checks and now - p.added >= p.checks[0]:
                 after = p.checks.pop(0)

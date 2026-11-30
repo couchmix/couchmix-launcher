@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for milestone 016 in console.py: the screen dimming and going
+"""Unit tests for console.py: the screen dimming and going
 off, cancelling a slow launch, playtime in Game info, and the controller
 test screen. Standard library only:
 
@@ -480,7 +480,7 @@ class Playtime(LivingBase):
 class PadTest(LivingBase):
     """Settings > Controllers: A on a pad's row offers Test beside Forget;
     the test screen shows every input, and only B held for 2 s leaves
-    (milestone 018: a tap of B lights up like any button)."""
+    (a tap of B lights up like any button)."""
 
     PADS = [{"key": "aa:00", "slot": 0, "name": "Pro Controller", "layout": "nintendo"}]
 
@@ -523,7 +523,7 @@ class PadTest(LivingBase):
         c.on_input({"event": "pad_state", "key": "aa:00", "buttons": ["b", "lb", "guide"],
                     "axes": {"lx": -32000, "ly": 16000, "rx": 0, "ry": 0, "lt": 32767, "rt": 0}})
         self.assertEqual(len(self.kinds("test_input")), 1, "logged only as what it shows changes")
-        # No Rumble button (milestone 018): the triggers drive the motors,
+        # No Rumble button: the triggers drive the motors,
         # in couchmix-input. The screen draws its own hint, Hold B to leave.
         self.assertEqual(v["motors"], "Pull ZL and ZR to feel each motor.")
         self.assertEqual(c.padtest_view()["hold"], {"before": "Hold", "button": "B", "after": "to leave",
@@ -646,7 +646,7 @@ class PadTest(LivingBase):
     def test_the_screen_going_off_ends_it(self):
         """A trigger held steady isn't a press: the screen dims and goes off
         with the test up. couchmix-input silences the motors in the dark;
-        the test itself ends with the screen (milestone 018's review)."""
+        the test itself ends with the screen."""
         c = self.open()
         self.press("confirm")
         c.on_pad_state({"event": "pad_state", "key": "aa:00", "buttons": [],

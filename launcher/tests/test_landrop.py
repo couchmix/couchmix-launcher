@@ -79,8 +79,7 @@ class LanDropTests(unittest.TestCase):
         c.on_sup({
             "event": "lan_drop", "active": True, "url": url,
             "drops": [
-                {"id": "ld2", "filename": "demo.cmx", "title": "Demo",
-                 "runtime": "couchmix-1", "status": "installed"},
+                {"id": "ld2", "filename": "demo.cmx", "title": "Demo", "status": "installed"},
             ],
         })
         lv = c.landrop_view()

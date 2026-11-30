@@ -1,4 +1,4 @@
-"""The time zone (decided 2026-10-08).
+"""The time zone.
 
 A console from the image starts in Raspberry Pi OS's time zone,
 Europe/London, and the household's isn't known until the console is

@@ -1,4 +1,4 @@
-"""Supervisor, virtual pad and log helpers for the console soak tests."""
+"""Supervisor client and virtual pad for the console soak."""
 
 import json
 import os
@@ -87,12 +87,6 @@ class Sup:
                     return None
                 self.cv.wait(left)
 
-    def wait_state(self, state, since, timeout=15):
-        return self.wait(lambda e: e.get("event") == "state" and e.get("state") == state, since, timeout)
-
-    def wait_terminated(self, since, timeout=30):
-        return self.wait(lambda e: e.get("event") in ("terminated", "disconnected"), since, timeout)
-
 
 # ─── virtual gamepad ──────────────────────────────────────────────────────
 
@@ -102,7 +96,6 @@ class Pad:
 
     def __init__(self, phys="couchmix-bench/pad0", settle=1.5):
         from evdev import AbsInfo, UInput, ecodes as e
-        self.key = phys  # the runner and launcher key a uinput pad by phys
         self.e = e
         stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
         trig = AbsInfo(0, 0, 255, 0, 0, 0)
@@ -129,16 +122,6 @@ class Pad:
             self.ui.write(e.EV_ABS, e.ABS_HAT0Y, (-1 if name == "up" else 1) if value else 0)
         elif name in ("left", "right"):
             self.ui.write(e.EV_ABS, e.ABS_HAT0X, (-1 if name == "left" else 1) if value else 0)
-        elif name in ("lstick_left", "lstick_right", "lstick_up", "lstick_down"):
-            axis = e.ABS_X if name in ("lstick_left", "lstick_right") else e.ABS_Y
-            full = -32767 if name in ("lstick_left", "lstick_up") else 32767
-            self.ui.write(e.EV_ABS, axis, full if value else 0)
-        elif name in ("rstick_left", "rstick_right", "rstick_up", "rstick_down"):
-            axis = e.ABS_RX if name in ("rstick_left", "rstick_right") else e.ABS_RY
-            full = -32767 if name in ("rstick_left", "rstick_up") else 32767
-            self.ui.write(e.EV_ABS, axis, full if value else 0)
-        elif name in ("lt", "rt"):
-            self.ui.write(e.EV_ABS, e.ABS_Z if name == "lt" else e.ABS_RZ, 255 if value else 0)
         else:
             self.ui.write(e.EV_KEY, self.keys[name], 1 if value else 0)
         self.ui.syn()
@@ -156,77 +139,3 @@ class Pad:
         time.sleep(hold)
         self.up(name)
         return t
-
-
-# ─── log access ───────────────────────────────────────────────────────────
-
-
-def _read_records(path, since, start, out):
-    try:
-        with open(path) as f:
-            if start <= os.fstat(f.fileno()).st_size:
-                f.seek(start)
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if r.get("t", 0) >= since:
-                    out.append(r)
-    except OSError:
-        pass
-
-
-def read_jsonl(path, since=0.0, start=0, inode=None):
-    """Records with t >= since that were written after byte offset start of
-    the file whose inode is given. The logs rotate by size (path.1 holds
-    the ones before path): if the file was rotated since, the rest of it is
-    in path.1, and path is read from the top. So is a file shorter than
-    start: it was replaced, and ext4 and overlayfs hand a freed inode to
-    the next file at once, so the inode alone doesn't show it."""
-    out = []
-    try:
-        cur = os.stat(path).st_ino
-    except OSError:
-        cur = None
-    if inode is None or cur == inode:
-        _read_records(path, since, start, out)
-        return out
-    try:
-        if os.stat(path + ".1").st_ino == inode:
-            _read_records(path + ".1", since, start, out)
-    except OSError:
-        pass
-    _read_records(path, since, 0, out)
-    return out
-
-
-class Log:
-    """A JSON-lines log the services append to, read from where it ended
-    when the bench started. Its timestamps are CLOCK_MONOTONIC, which starts
-    again at every boot: after a reboot, the earlier boots' records have
-    larger timestamps than this run's, and a "since" alone would take them
-    for this run's."""
-
-    def __init__(self, path):
-        self.path = path
-        try:
-            st = os.stat(path)
-            self.start, self.inode = st.st_size, st.st_ino
-        except OSError:
-            self.start, self.inode = 0, None
-
-    def read(self, since=0.0):
-        return read_jsonl(self.path, since, self.start, self.inode)
-
-    def recent(self, nbytes=2 << 20):
-        """The last records, from before the bench started too: what state
-        a service was left in (the screen asleep, say). File order, not
-        timestamps, says which came last."""
-        try:
-            size = os.stat(self.path).st_size
-        except OSError:
-            return []
-        out = []
-        _read_records(self.path, float("-inf"), max(0, size - nbytes), out)
-        return out

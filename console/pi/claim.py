@@ -2,7 +2,7 @@
 """The Pi's claim: who is using the Pi for tests, and until when.
 
 People and Claude sessions share the Pi. Whoever deploys to it or runs the
-bench, the soak or the cart sweep on it claims it first, with pi/claim.sh
+soak or a hardware check on it claims it first, with pi/claim.sh
 from the Mac, and releases it after. The claim is ~/couchmix/claim.json on
 the Pi:
 
@@ -116,7 +116,7 @@ def wait_turn(me=None, no_wait=False, path=None, log=say, poll=None):
         time.sleep(POLL_S if poll is None else poll)
 
 
-# ─── for the bench, the soak and the sweep ───────────────────────────────
+# ─── for the soak ────────────────────────────────────────────────────────
 
 
 def add_args(p):

@@ -9,7 +9,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | Path | What |
 |---|---|
 | `couchmix_system/service.py` | The loop and the socket protocol (its docstring has every command and event), the supervisor link, power. |
-| `couchmix_system/display.py` | wlr-randr's output read (`--json`, or the plain text before 0.4), the mode rules, the player's choice with a 15 s trial; turning the outputs off and on with `wlopm`. |
+| `couchmix_system/display.py` | wlr-randr's output read (`--json`), the mode rules, the player's choice with a 15 s trial; turning the outputs off and on with `wlopm`. |
 | `couchmix_system/scanout.py` | Read-only atomic KMS plane queries through libdrm (`vc4` on Pi 5, `rockchip` VOP2 on ROCK 5C), without root or DRM master. |
 | `couchmix_system/edid.py` | The mode the kernel command line's `video=` makes up for a TV that doesn't list it, told apart by the TV's EDID, so it's never picked. |
 | `couchmix_system/sound.py` | Which sink is the HDMI one (`vc4-hdmi-0`/`1` on Pi 5, `rockchiphdmi0`/`rockchip-hdmi0`/`hdmi0-sound` on ROCK 5C), and volume and mute through `wpctl`, behind an interface tests fake. Each volume step plays `tick.wav` on the HDMI sink with `pw-play`, at most one every 0.12 s. |
@@ -26,7 +26,7 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `root/` | The Wi-Fi country's root helper (`couchmix-wifi-country`), its oneshot system unit and the polkit rule that lets the console's user start it and nothing more; `install.sh USER` puts them in place, as root (setup.sh, the image's build). |
 | `systemd/couchmix-system.service` | The user unit, in `couchmix.target`, ordered before the launcher. |
 | `sim/` | Stand-ins for wlr-randr (a recorded TV), wlopm, nmcli (`fake_nmcli.py`: a few Wi-Fi networks, wrong passwords and all) and PipeWire (`pw-dump`, `wpctl`, `pw-play`) for the Docker sims; `sim/nm/`, the image that runs the Wi-Fi tests against the real nmcli; `sim/pipewire/`, a check against the real PipeWire; `sim/edid/`, the EDID reading checked against edid-decode over real displays' EDIDs; `fake_iw.py`, iw and the country's helper pretended; `sim/wificountry/`, the helper itself in a systemd container, through polkit; `sim/devmode/`, developer mode end to end (`run.py`: a systemd container standing in for a household console, with another as the Mac; `spoof_mdns.py`, a host claiming the console's mDNS name). |
-| `tests/` | Unit tests, `wlr-randr/`: what wlr-randr prints for four kinds of TV and the sim's headless output, and `iw/`: the Pi's iw (a scan, its domain, its devices; names and addresses changed). `nm_mock.py` is python-dbusmock's NetworkManager template, made to join and fail like NetworkManager, for `test_network.py` against the real nmcli (`sim/nm/`). |
+| `tests/` | Unit tests, `wlr-randr/`: what `wlr-randr --json` prints for four kinds of TV and the sim's headless output, and `iw/`: the Pi's iw (a scan, its domain, its devices; names and addresses changed). `nm_mock.py` is python-dbusmock's NetworkManager template, made to join and fail like NetworkManager, for `test_network.py` against the real nmcli (`sim/nm/`). |
 | `pi/` | Checks that need the real Pi: `check_sound.py` (volume and mute against a PipeWire recording of the HDMI sink), `check_tick.py` (the volume step's tick against the same recording: one per step, none stacked while a direction is held), `check_restart.py` (a real Restart over a game with a save, timed) and `check_display.py` (the physical KMS scanout plane across mode changes, Home/Resume and screen wake; see Defaults). |
 
 ## Defaults
@@ -57,11 +57,8 @@ The recovery exercise supplies the captured mismatch to the real reset path;
 it does not claim to reproduce the original compositor trigger. Screenshots
 are deliberately excluded because they can temporarily hide this failure.
 
-The 2026-10-28 Pi run passed three cycles and 225 physical-plane samples,
-including wake, Home/Resume and the supplied-observation recovery exercise.
-The system suite passed 323 tests; 21 environment-dependent cases skipped.
-The original compositor trigger remains unconfirmed. This guard detects and
-repairs the observed scanout mismatch rather than patching labwc itself.
+This guard detects and repairs the observed scanout mismatch rather than
+patching labwc itself.
 
 - **Display:** 1920x1080 at 60 Hz (or 59.94); else the largest mode up to
   1080p at 50 Hz or more, of the TV's shape if it offers one; else the TV's
@@ -340,6 +337,4 @@ A sink's monitor hears what goes into the sink, before its volume and mute,
 unless `monitor.channel-volumes` is on: `check_sound.py` turns it on for the
 recording and off after.
 
-In the Docker sims it runs with `COUCHMIX_SYSTEM` set (see
-`console/sim/run-checks.sh` and `systemd-run-checks.sh`), and always in
-`launcher/sim/run.sh`.
+In the Docker sim, `launcher/sim/run.sh` starts it.

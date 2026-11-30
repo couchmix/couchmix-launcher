@@ -757,8 +757,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(self.ui.events("press")), n)
 
     def test_game_slots_while_it_runs_then_back_in_the_library(self):
-        """A game's slots are couchmix-input's to give (milestone 021; the
-        old runner numbered them and said so in "slots" events): the
+        """A game's slots are couchmix-input's to give: the
         library's numbering as it launches, the next free slot for a pad
         that joins, the slot kept for one that goes; and back in the
         library, the game's numbering for the pads still here."""
@@ -790,9 +789,9 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.svc.slots.wire(), {"0": "pad-a", "2": "pad-c"})
 
     def test_a_player_order_in_the_library(self):
-        """The launcher's Change player order (milestone 015): each press
-        sends the whole numbering; the supervisor has it for the next
-        game (COUCHMIX_PAD_SLOTS), and it sticks as slots do."""
+        """The launcher's Change player order: each press sends the whole
+        numbering; the supervisor has it for the next game, and it sticks
+        as slots do."""
         self.start()
         for iid, key in ((10, "pad-a"), (11, "pad-b"), (12, "pad-c")):
             self.add_pad(iid, key)
@@ -849,12 +848,10 @@ class ServiceTest(unittest.TestCase):
                              {"0": "pad-a", "1": "pad-b"}, "the game's numbering isn't touched")
             self.assertEqual({p["key"]: p["slot"] for p in self.ui.events("pads")[-1]["pads"]},
                              {"pad-a": 0, "pad-b": 1}, "the game's numbering while it's suspended")
-            # A pad arriving, or the runner renumbering, while it's still
-            # suspended doesn't put the game's numbering back on the LEDs.
+            # A pad arriving while it's still suspended doesn't put the
+            # game's numbering back on the LEDs.
             shown.clear()
             self.add_pad(12, "pad-c")
-            self.sup.send({"event": "slots", "slots": {"0": {"key": "pad-a", "connected": True},
-                                                       "1": {"key": "pad-b", "connected": True}}})
             self.settle()
             self.assertEqual(shown, [])
             self.svc.pad_removed(12)
@@ -1003,9 +1000,9 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual((gone["key"], gone["reports"], gone["presses"]), ("pad-b", 0, 0))
 
     def test_a_motion_sensor_that_sends_nothing_says_0_not_null(self):
-        # The 8BitDo after a pairing on 2026-10-04: its sensor node was
-        # there and sent nothing, and the log said null, as for a pad with
-        # no sensor at all.
+        # The 8BitDo after a pairing: its sensor node is there and sends
+        # nothing, and a null in the log would read as a pad with no sensor
+        # at all.
         self.start()
         self.add_pad(10, "silent")
         self.svc.watch.watch("silent", None, fds=[FakeSensor(self).fd])
@@ -1043,7 +1040,7 @@ class ServiceTest(unittest.TestCase):
         return [m for m in ui.msgs if m.get("reply_to") == msg["cmd"]][-1]
 
     def test_back_cancels_a_launch_and_nothing_else_goes_out(self):
-        """The starting screen's B (milestone 016): back, press and release,
+        """The starting screen's B: back, press and release,
         reaches the launcher while a game launches. Everything else is the
         game's, and once it's running so is back."""
         self.start()
@@ -1189,9 +1186,9 @@ class ServiceTest(unittest.TestCase):
         return sdl
 
     def test_a_tested_pads_triggers_drive_its_motors_through_hidraw(self):
-        """Milestone 018: on the test screen ZL drives the left motor and ZR
-        the right, as hard as each is pulled, through the pad's hidraw node
-        as the runner does: through the kernel the 8BitDo felt nothing."""
+        """On the test screen ZL drives the left motor and ZR the right, as
+        hard as each is pulled, through the pad's hidraw node: through the
+        kernel the 8BitDo feels nothing."""
         S = ci.SDL
         sdl = self.switch_pad()
         self.ask(cmd="test_pad", key="sdl-10")
@@ -1265,8 +1262,8 @@ class ServiceTest(unittest.TestCase):
         self.assertFalse(self.ask(cmd="rumble", key="sdl-10", strength=True)["ok"])
 
     def test_a_rumble_too_small_to_feel_is_nothing_not_a_crash(self):
-        """Milestone 018's review: a strength under code 1 encodes to silence,
-        so nothing was written, and the next tick did now - None."""
+        """A strength under code 1 encodes to silence, so nothing is
+        written, and the next tick must not do now - None."""
         self.switch_pad()
         r = self.ask(cmd="rumble", key="sdl-10", strength=0.0005, ms=250)
         self.assertTrue(r["ok"])
@@ -1277,7 +1274,7 @@ class ServiceTest(unittest.TestCase):
     def test_the_screen_going_off_stops_a_tested_pads_motors(self):
         """A trigger held on the test screen (a pad lying on it) doesn't buzz
         through dim and off: silent while asleep, back as the triggers stand
-        once it wakes (milestone 018's review)."""
+        once it wakes."""
         S = ci.SDL
         sdl = self.switch_pad()
         self.ask(cmd="test_pad", key="sdl-10")
@@ -1339,7 +1336,7 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: self.svc.quiet is None)
 
     def test_asleep_home_only_wakes_the_screen(self):
-        """The screen off (milestone 016): the press that wakes it does
+        """The screen off: the press that wakes it does
         nothing else, so Home doesn't resume the suspended game. Any press
         wakes it, and still goes out: the launcher drops it."""
         self.start(state="paused")
@@ -1444,7 +1441,7 @@ class ServiceTest(unittest.TestCase):
         return made, pads_dir
 
     def test_pads_ready_once_a_launching_games_clones_are_published(self):
-        """Milestone 021: as a game launches each slot's clone is made and
+        """As a game launches each slot's clone is made and
         published, in slot order, and then pads_ready names their nodes, in
         slot order: the supervisor starts the game on it, so a game that
         looks for pads only as it starts finds them."""
@@ -1554,7 +1551,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(made, [("made", 0, "event-a"), ("published", 0)])
 
     def test_a_player_order_survives_a_restart_of_this_service(self):
-        """Set while a game is suspended (milestone 015's review): the
+        """Set while a game is suspended: the
         supervisor keeps it too, so a restarted couchmix-input picks it up
         from status as if it had been set here: on the LEDs, and the
         numbering once the game ends."""
@@ -1606,11 +1603,9 @@ def can_uinput():
 
 
 class SwitchRumbleTest(unittest.TestCase):
-    """A Switch pad's rumble written to its hidraw node (milestone 018),
-    as the runner's src/switch_rumble.h does it."""
+    """A Switch pad's rumble written to its hidraw node."""
 
     def test_the_encoding_is_the_runners(self):
-        # From switch_rumble_encode, compiled from the fork's header.
         for mag, want in ((0, "00014040"), (4753, "001bc046"), (19303, "00594056"), (38703, "00994066"),
                           (65535, "00c94072")):
             self.assertEqual(ci.switch_motor(mag).hex(), want, mag)
@@ -1747,8 +1742,8 @@ class UinputTest(unittest.TestCase):
     def nintendo_pad(self):
         """A uinput copy of a Switch Pro Controller as hid-nintendo makes it
         over Bluetooth (the 8BitDo in Switch mode): its buttons, Nintendo's
-        IDs and the driver's version, so SDL types it and the runner's
-        mapping file maps it, by position, as it does the real one."""
+        IDs and the driver's version, so SDL types it and maps it, by
+        position, as it does the real one."""
         from evdev import AbsInfo, UInput, ecodes as e
         stick = AbsInfo(0, -32767, 32767, 16, 128, 0)
         hat = AbsInfo(0, -1, 1, 0, 0, 0)
@@ -1801,7 +1796,7 @@ class UinputTest(unittest.TestCase):
         return got
 
     def test_a_game_gets_a_virtual_pad(self):
-        """Milestone 021: a game's pad is a uinput copy of the real one in
+        """A game's pad is a uinput copy of the real one in
         its slot, published where its jail looks, fed while the game has
         the pads, never with Home, let go at a pause and gone at the end."""
         from evdev import InputDevice
@@ -1856,7 +1851,7 @@ class UinputTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.pads_dir), [], "its node gone with the game")
 
     def test_pads_ready_once_the_clones_are_there_in_slot_order(self):
-        """Milestone 021: two real pads, and a launch. pads_ready comes once
+        """Two real pads, and a launch. pads_ready comes once
         both clones' nodes are in the pads directory, slot 0's first, each
         the clone of the pad in its slot: the supervisor starts the game on
         it, and a game that opens its pads only as it starts has them."""
@@ -2030,7 +2025,7 @@ time.sleep({then})
         self.assertEqual(len([r for r in logged if r["kind"] == "home_press"]), 2)
 
     def test_a_pad_test_sees_a_button_a_stick_and_a_trigger(self):
-        """The launcher's controller test (milestone 016), on SDL's own
+        """The launcher's controller test, on SDL's own
         state: a snapshot, then each change, and gone when the pad goes."""
         e = self.e
         self.sup.set_state("paused")
@@ -2075,8 +2070,8 @@ class SensorMemoryTest(unittest.TestCase):
     """A Pro Controller's motion sensor streams about 200 reports a second
     for as long as it's connected, and PadWatch reads them all. Through
     python-evdev 1.9.1's read_one each event kept about 90 bytes:
-    couchmix-input grew 8 MB a minute with one connected (MILESTONE_019's
-    soak). Read raw, they keep nothing."""
+    couchmix-input grew 8 MB a minute with one connected (in a soak). Read
+    raw, they keep nothing."""
 
     def test_a_streaming_sensor_costs_no_memory(self):
         from evdev import AbsInfo, UInput, ecodes as e
@@ -2210,8 +2205,8 @@ class PadNodeTest(unittest.TestCase):
 @unittest.skipUnless(sys.platform.startswith("linux") and can_uinput() and os.geteuid() == 0,
                      "needs Linux, python3-evdev, /dev/uinput and root (run it in the sim, as root)")
 class CloneNodeTest(unittest.TestCase):
-    """A clone's node is event<slot> (milestone 021, after the old runner:
-    a game's pad index is its slot). Published over a node the slot's last
+    """A clone's node is event<slot> (a game's pad index is its slot).
+    Published over a node the slot's last
     clone left, and on close not removed if the slot's next clone has the
     name by then."""
 
@@ -2244,7 +2239,7 @@ class CloneNodeTest(unittest.TestCase):
                      "needs Linux, python3-evdev and /dev/uinput (run it in the sim, as root)")
 class CloneCloseTest(unittest.TestCase):
     """Closing a game's clone while the game waits on a rumble upload we
-    haven't answered (milestone 021, on the Pi): with python-evdev's own
+    haven't answered (seen on the Pi): with python-evdev's own
     handle on the clone's node, close() waited 30 s on the node's lock,
     which the game's upload held, and couchmix-input read nothing."""
 
@@ -2382,8 +2377,8 @@ class LogFile(unittest.TestCase):
         self.assertLessEqual(os.path.getsize(path), 600)
 
     def test_a_stalled_card_doesnt_hold_the_loop(self):
-        """The Pi's SD card held one append for 3 s under a big write
-        (milestone 021): the loop that logs a press goes on regardless."""
+        """The Pi's SD card can hold one append for 3 s under a big write:
+        the loop that logs a press goes on regardless."""
         tmp = tempfile.mkdtemp(prefix="logstall-")
         self.addCleanup(shutil.rmtree, tmp, True)
         path = os.path.join(tmp, "input.jsonl")

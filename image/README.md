@@ -88,8 +88,7 @@ restarts). Around them, only what's the image's:
   (the world regulatory domain), and a preset that stops the first boot
   enabling anything (`00-couchmix.preset`);
 - the build's packages removed (the couchmix-1 runtime's libraries kept), and no
-  caches, logs, seed files, Wi-Fi networks or per-device state left;
-- no built-in runtimes: every game is a cart that brings its own program.
+  caches, logs, seed files, Wi-Fi networks or per-device state left.
 
 Among setup.sh's steps are the two narrow root helpers couchmix-system
 starts through polkit (`steps/helpers.sh`): the Wi-Fi country's
@@ -151,8 +150,8 @@ Couchmix's code is the console user's, in its home, as on the dev Pi:
 | `~/couchmix/` (carts, library, saves, results, `first-setup`, `time-zone-auto`, later `time-zone.json`) | state |
 | `~/.config/systemd/user`, `~/.config/labwc`, `~/.bash_profile` | the session |
 
-The user can replace any of it without root, so an update (a later
-milestone) can write a new tree beside the old and swap it in. What's
+The user can replace any of it without root, so an update can write a
+new tree beside the old and swap it in. What's
 root's, and changes only with the image: the udev rules, the polkit rules,
 `/usr/local/libexec/couchmix-lsto` (its capability), the root helpers
 (`/usr/local/libexec/couchmix-devmode` and `couchmix-wifi-country`, their

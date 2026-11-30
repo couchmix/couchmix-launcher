@@ -1,5 +1,5 @@
-"""The time zone (decided 2026-10-08), as part of the Console (console.py
-mixes this in). Without Qt, so a press's effect is testable
+"""The time zone, as part of the Console (console.py mixes this in).
+Without Qt, so a press's effect is testable
 (tests/test_console_timezone.py).
 
 couchmix-system keeps it (its timezone.py): a console from the image looks

@@ -1,4 +1,4 @@
-"""A pretend wlopm for a sim without one (milestone 016). The outputs are
+"""A pretend wlopm for a sim without one. The outputs are
 the fake wlr-randr's enabled ones when that's the wlr-randr on PATH (a
 recorded TV's HDMI-A-1), else the headless labwc's HEADLESS-1. Each one's
 power is kept in wlopm.json in $COUCHMIX_FAKE_DIR (default

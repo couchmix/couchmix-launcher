@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Developer mode on the image itself (milestone 020): image/test-firstboot.sh
+"""Developer mode on the image itself: image/test-firstboot.sh
 runs this once the image's root filesystem has booted twice in its
 container, with nothing of the repo's code in the console but what the
 image has. Standard library only; it drives Docker.

@@ -130,7 +130,7 @@ class ImportTest(unittest.TestCase):
     def test_the_launcher_starts_without_evdev(self):
         """python3-evdev imports asyncio: with it, 0.13 s of the launcher's
         cold start at boot, before its first frame. It's imported once the
-        first frame is up, when the button is watched (milestone 011)."""
+        first frame is up, when the button is watched."""
         code = "import sys, couchmix_launcher.app; print(sorted({'evdev', 'asyncio'} & set(sys.modules)))"
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
                              cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Milestone 017's screens in the launcher, headless (as test_system_ui):
+"""The profile screens in the launcher, headless (as test_system_ui):
 the avatar, the profile menu, Add and Edit profile with the keyboard and
 the avatar chooser, Delete's question, Who's playing, and the question before
 a switch with a game suspended, in light and dark. Against the fake
-library supervisor's design seed (the mockups' games) and its profiles.
+library supervisor's design seed and its profiles.
 
-With one profile home is milestone 016's, by its mockup. Needs PySide6: in
+With one profile nothing asks who's playing. Needs PySide6: in
 the sim, from the repo root,
 
   docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_profiles_ui
@@ -32,13 +32,11 @@ if qt:
 
 SAM = {"id": "p00000001", "name": "Sam", "avatar": 7}
 KIM = {"id": "p00000002", "name": "Kim", "avatar": 22}
-ONE = [{"id": "default", "name": "Player 1"}]
+ONE = [{"id": "default", "name": "Player 1", "avatar": 31}]
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
 class Profiles(Driver, unittest.TestCase):
-    CLOCK = (1460, 34, 1634, 98)
-
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="m17ui-")
         self.sock = os.path.join(self.tmp, "sup.sock")
@@ -47,7 +45,7 @@ class Profiles(Driver, unittest.TestCase):
         self.assertEqual(self.qml_warnings(), [])
 
     def ready(self, people=None, active="default"):
-        """The launcher on home (or Who's playing), the mockups' library in,
+        """The launcher on home (or Who's playing), the design seed's library in,
         and the profiles the fake was given before it started."""
         import fake_library_supervisor as fls
         self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed="design", play_seconds=600,
@@ -335,7 +333,6 @@ class Profiles(Driver, unittest.TestCase):
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.profile and la.profile != "default" and la.screen == "home"))
         self.assertEqual((self.fake.active, self.item("headerAvatar").property("art")), (la.profile, "Robot"))
-        self.assertNotIn("fill", self.backend.views["header"])
         self.assertIsNone(la.whos, "nobody asked who's playing")
         # Sam's home: nothing played yet, so not Player 1's order.
         self.assertTrue(self.pump(lambda: not any(g.get("last_played") for g in la.games)))
@@ -421,7 +418,7 @@ class Profiles(Driver, unittest.TestCase):
         self.assertGreater(after[0], after[1])
 
     def test_eight_fit(self):
-        people = ONE + [{"id": f"p{i}", "name": n}
+        people = ONE + [{"id": f"p{i}", "name": n, "avatar": i}
                         for i, n in enumerate(["Sam", "Kim", "Alexandra-Maria", "Jo", "Ravi", "Ana", "Lee"], 1)]
         la = self.ready(people)
         self.assertEqual(la.screen, "whos")

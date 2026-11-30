@@ -49,7 +49,7 @@ ENV_KEYS = frozenset((
     "SDL_VIDEODRIVER", "SDL_VIDEO_WAYLAND_WMCLASS", "SDL_VIDEO_X11_WMCLASS", "SDL_APP_ID",
     "SDL_APP_NAME", "SDL_AUDIO_DEVICE_APP_NAME", "SDL_JOYSTICK_HIDAPI",
     "SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS",
-    "SDL_JOYSTICK_DISABLE_UDEV", "SDL_DISKAUDIOFILE", "SDL_DYNAMIC_API", "SDL_NO_SIGNAL_HANDLERS",
+    "SDL_JOYSTICK_DISABLE_UDEV", "SDL_DYNAMIC_API", "SDL_NO_SIGNAL_HANDLERS",
 ))
 
 
@@ -118,7 +118,6 @@ class Manifest:
             raise Refused("manifest_damaged", "manifest.json has no \"couchmix\" format number")
         if fmt != FORMAT:
             raise Refused("format_unsupported", f"made for cart format {fmt}; this console plays format {FORMAT}")
-        self.raw = obj
         name = obj.get("name")
         self.name = name if isinstance(name, str) else None
 
@@ -129,9 +128,6 @@ class Manifest:
             raise Refused("runtime_unsupported",
                           f"built for runtime {runtime[:64]}; this console has {', '.join(RUNTIMES)}")
         self.runtime = runtime
-        # No cart reaches the network: the jail has none to give it.
-        if obj.get("net") not in (None, {}, {"endpoints": []}):
-            raise Refused("manifest_damaged", "carts run offline; \"net\" can't name endpoints")
 
         exe = obj.get("exec")
         if not isinstance(exe, list) or not exe:

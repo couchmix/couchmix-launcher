@@ -25,6 +25,3 @@ RestartSec=0.5
 RestartMode=direct
 # Ahead of a game's scope (CPUWeight=50), so Home is drawn at once.
 CPUWeight=200
-
-[Install]
-WantedBy=couchmix.target

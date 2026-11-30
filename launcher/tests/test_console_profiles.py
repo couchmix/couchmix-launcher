@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for milestone 017 in console.py: profiles. The avatar, the
+"""Unit tests for profiles in console.py. The avatar, the
 profile menu, Add and Edit profile with the keyboard and avatar picker,
 Delete, Who's playing at boot and after the screen was off, a switch with a
 game suspended, and home's place per profile. With one profile nothing
@@ -70,13 +70,13 @@ class ProfileBase(Base):
 
 
 class OneProfile(ProfileBase):
-    """The migrated profile alone: everything as in milestone 016, but the
-    avatar is the profile's and A on it opens the menu."""
+    """One profile alone: nothing asks who's playing, the avatar is the
+    profile's and A on it opens the menu."""
 
     def test_asks_for_the_profiles_and_shows_the_avatar(self):
         c = self.connect()
         self.assertIn("profiles", self.sup.cmds())
-        self.assertEqual(c.header_view(), {"initial": "C"}, "the mockups' until the supervisor says")
+        self.assertEqual(c.header_view(), {"initial": "C"}, "the monogram until the supervisor says")
         c.on_sup(profiles_msg(ONE))
         self.assertEqual(c.header_view(), {"art": "Fox"})
 
@@ -252,7 +252,7 @@ class Menu(ProfileBase):
         self.assertEqual(c.toasts_said[-1], "Close The game first.")
 
     def test_no_add_at_eight(self):
-        ps = [{"id": f"p{i}", "name": f"P{i}"} for i in range(8)]
+        ps = [{"id": f"p{i}", "name": f"P{i}", "avatar": i} for i in range(8)]
         c = self.join(ps, active="p0")
         c.whos = None
         c.set_screen("home")
@@ -260,7 +260,7 @@ class Menu(ProfileBase):
         self.assertEqual([r["kind"] for r in c.pmenu_view()["rows"]], ["profile"] * 8)
 
     def test_second_row_actions_follow_the_player(self):
-        people = [{"id": f"p{i}", "name": f"Player {i}"} for i in range(7)]
+        people = [{"id": f"p{i}", "name": f"Player {i}", "avatar": i} for i in range(7)]
         c = self.join(people, active="p0")
         self.press("confirm", *TO_AVATAR, "confirm", "right", "right", "right", "down")
         self.assertEqual(c.pmenu_view()["focus"], 6)
@@ -319,7 +319,6 @@ class Form(ProfileBase):
         c = self.open_add()
         v = c.pform_view()
         self.assertEqual((v["title"], v["text"], v["area"]), ("Add profile", "", "keys"))
-        self.assertNotIn("colors", v)
         self.assertTrue(v["shift"], "a name starts with a capital")
         self.type_name("Sam")
         self.assertEqual(c.pform.kb.text, "Sam", "a capital, then small letters")
@@ -444,7 +443,7 @@ class Delete(ProfileBase):
         self.assertEqual(c.toasts_said[-1], "Deleted Sam.")
 
     def test_with_two_left_who_is_playing_now(self):
-        three = TWO + [{"id": "p2", "name": "Kim"}]
+        three = TWO + [{"id": "p2", "name": "Kim", "avatar": 9}]
         c = self.edit(three, active="p2")
         self.to_delete()
         self.press("confirm", "left", "confirm")
@@ -495,10 +494,10 @@ class Place(ProfileBase):
         self.assertEqual(c.row_items()[c.row_index()][0], ("game", "c3"))
         self.press("confirm") if c.screen == "whos" else None
 
-    def test_a_place_from_before_profiles_is_the_active_ones(self):
+    def test_a_place_with_no_profile_is_the_active_ones(self):
         path = os.path.join(self.tmp, "launcher-state.json")
         with open(path, "w") as f:
-            json.dump({"focus": ["game", "c3"], "index": 1, "appearance": "dark"}, f)
+            json.dump({"focus": ["game", "c3"], "index": 1}, f)
         self.c = c = self.console(place=path)
         self.join()
         self.assertEqual((c.row_items()[c.row_index()][0], c.background), (("game", "c3"), "auto"))

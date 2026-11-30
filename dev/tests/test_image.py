@@ -2,8 +2,7 @@
 """dev/Dockerfile copies the console's files one directory at a time, and
 Dockerfile.dockerignore lets only those into the context: a directory new
 in launcher/ or system/couchmix_system's sibling files is left out of the
-dev console unless both say so (the launcher's fonts and assets were, from
-milestone 014 to 017, and it never came up). No Docker needed.
+dev console unless both say so. No Docker needed.
 """
 
 import importlib.machinery
@@ -17,7 +16,7 @@ DOCKERFILE = os.path.join(REPO, "dev", "Dockerfile")
 IGNORE = os.path.join(REPO, "dev", "Dockerfile.dockerignore")
 
 # What deploy.sh sends to the Pi but the console doesn't run. system's
-# devmode/ and root/ are its root helpers' installs (milestone 020), which
+# devmode/ and root/ are its root helpers' installs, which
 # setup.sh and the image put in place as root: not the dev console's.
 NOT_RUN = {
     "launcher": {"README.md", "deploy.sh", "install-pi.sh", "packages.txt", "sim", "systemd", "tests",

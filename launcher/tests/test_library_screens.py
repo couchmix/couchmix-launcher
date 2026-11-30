@@ -43,7 +43,7 @@ class Base(Driver):
 
     def start(self, seed="demo", layout="nintendo"):
         """The fake library supervisor with seed, and the launcher on a pad
-        of layout (the mockups draw a Nintendo pad's +)."""
+        of layout."""
         import fake_library_supervisor as fls
         self.fake = fls.Fake(types.SimpleNamespace(socket=self.sock, carts=None, seed=seed, play_seconds=600,
                                                    launch_seconds=0.2))
@@ -114,7 +114,6 @@ class Design(Base, unittest.TestCase):
             self.look(mode)
             self.shot(f"design-all-{mode}")
             self.assertTrue(self.item("mainPaneGlass").isVisible())
-            self.assert_item_absent("hints")
 
 
 @unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
@@ -135,10 +134,10 @@ class AllGames(Base, unittest.TestCase):
         return [(t, self.box(t)) for t in self.under("allView", "allTile") if t.isVisible()]
 
     def test_two_whole_rows_the_next_peeking_and_the_grid_slides_to_it(self):
-        """Two rows, whole, as the mockup, and the next peeking in under
-        them, its top quarter in view, so it's plain there's more
-        (milestone 015). Its badges wait until it's in view: the clip would
-        cut through them (milestone 014's review)."""
+        """Two rows, whole, and the next peeking in under
+        them, its top quarter in view, so it's plain there's more.
+        Its badges wait until it's in view: the clip would
+        cut through them."""
         la = self.start()
         self.more_games(8)
         self.assertTrue(self.pump(lambda: len(la.all_items()) > 2 * console.COLS))
@@ -283,24 +282,25 @@ class GameInfo(Base, unittest.TestCase):
                     self.assertIsNotNone(first_ink, item.objectName())
                     self.assertAlmostEqual(first_ink, cover_left, delta=1, msg=item.objectName())
 
-    def test_cover_glass_is_tinted_once_in_both_modes(self):
+    def test_room_glass_is_tinted_once_in_both_modes(self):
         from PySide6.QtGui import QImage
 
         self.start(seed="design")
         self.open("Mansion")
-        for mode, opacity in (("light", 0.43), ("dark", 0.35)):
+        for mode, scene, opacity in (("light", "midday", 0.43), ("dark", "late-night", 0.35)):
             self.look(mode)
             frame = self.draw()
             root = self.view.rootObject()
             texture = root.property("glassTexture").toLocalFile()
-            self.assertTrue(texture.endswith("/covers/glass/mansion.jpg"))
+            self.assertTrue(texture.endswith(f"/room/glass/{scene}.jpg"))
             art = QImage(texture)
             self.assertFalse(art.isNull())
-            # Sample unobstructed glass in the right half of the panel. The square
-            # art fills the screen width and is cropped equally above and below.
+            # Sample unobstructed glass in the right half of the panel. The room
+            # fills the screen, zoomed about its bottom-right corner.
             x, y = 1500, 320
-            scale = art.width() / frame.width()
-            source = art.pixelColor(int(x * scale), int((y - frame.height() / 2) * scale + art.height() / 2))
+            w, h = (side * root.property("roomZoom") for side in (frame.width(), frame.height()))
+            source = art.pixelColor(int((x - frame.width() + w) / w * art.width()),
+                                    int((y - frame.height() + h) / h * art.height()))
             ground = root.property("ground")
             actual = frame.pixelColor(x, y).getRgb()[:3]
             for value, bg, fg in zip(actual, ground.getRgb(), source.getRgb()):
@@ -319,7 +319,6 @@ class GameInfo(Base, unittest.TestCase):
             self.assertFalse({"Creator", "Description", "Details"} & {f["label"] for f in v["facts"]}, name)
             self.assertFalse({lib.NOT_PROVIDED, lib.NOT_KNOWN} & set(values), name)
             self.assertIn("Delete", v["actions"], name)
-            self.assertFalse({"Uninstall", "Remove from library"} & set(v["actions"]), name)
             for part in ("about", "buttons", "details"):
                 self.on_screen(part)
             drawn = [it.property("text") for it, _ in self.drawn(self.item("buttons")) if it.property("text")]

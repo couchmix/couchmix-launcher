@@ -164,7 +164,7 @@ class Home(Base):
         self.assertEqual((tiles["game:c3"]["badge"], tiles["game:c3"]["icon"]), ("Downloading", "busy"))
         self.assertEqual((tiles["all"]["name"], tiles["all"]["cover"]), ("All games", {}))
         self.assertEqual(tiles["cart:probe.cmx"]["name"], "Probe")
-        self.assertEqual(tiles["game:a1"]["cover"], covers.cover("a1"), "the mockups' cover for its id")
+        self.assertEqual(tiles["game:a1"]["cover"], covers.cover("a1"), "the generated cover for its id")
         self.assertEqual(c.row_index(), 0)
         self.assertEqual(home["focus"], 0)
 
@@ -393,7 +393,7 @@ class Options(Base):
         self.assertIsNone(c.opts)
 
     def test_delete_asks_first_on_cancel(self):
-        """Delete (milestone 015) asks, with the focus on Cancel: A there,
+        """Delete asks, with the focus on Cancel: A there,
         or B, keeps the game; left, then A, deletes it, cart and all, and
         the save stays (the supervisor's remove)."""
         c = self.open("a1")
@@ -612,7 +612,7 @@ class GameInfo(Base):
         self.assertEqual([f["label"] for f in v["facts"]], ["Address"])
         self.assertEqual(v["actions"], ["Retry", "Delete"])
         c.page_rec = game("d4", "Delta", players=None, version=None, size=1000, state="installed",
-                          manifest={}, save={"state": "none"}, url="")
+                          validation={}, save={"state": "none"}, url="")
         self.assertEqual([f["label"] for f in c.page_view()["facts"]], ["Size"])
 
     def test_play(self):
@@ -676,8 +676,8 @@ class GameInfo(Base):
 
     def test_cancel_keeps_it_and_discard_asks_first(self):
         """Pausing keeps the partial file: two presses of A on a downloading
-        tile land on it, and used to throw away hours of a big game's
-        download. Now the part is kept, Resume download picks it up, and
+        tile land on it, and would throw away hours of a big game's
+        download. The part is kept, Resume download picks it up, and
         Discard download asks, saying how much goes, focus on Cancel."""
         c = self.open("c3")
         c.on_sup({"event": "download", "id": "c3", "state": "downloading", "got": 9, "total": 16})
@@ -716,15 +716,14 @@ class GameInfo(Base):
         self.assertEqual(c.screen, "home")
         self.assertEqual(c.toasts_said[-1], "Deleted Alpha.")
 
-    def test_no_uninstall_anywhere(self):
-        """Delete took the place of Uninstall and Remove from library
-        (milestone 015), in Game info as in the Options menu."""
+    def test_delete_in_every_state(self):
+        """Delete is there whatever state the game is in, in Game info as
+        in the Options menu."""
         for g in GAMES + [game("u6", "Upsilon", state="unplayable", installed_at=NOW)]:
             with self.subTest(gid=g["id"]):
                 self.setUp()
                 self.open(g["id"], games=GAMES + [game("u6", "Upsilon", state="unplayable", installed_at=NOW)])
                 self.assertIn("Delete", self.labels())
-                self.assertFalse({"Uninstall", "Remove from library"} & set(self.labels()))
 
     def test_resume_on_the_suspended_game(self):
         c = self.open("a1", state="running")
@@ -805,7 +804,7 @@ class Launching(Base):
     def test_the_game_waits_below_until_the_window_is_clear(self):
         """A launch asks the supervisor to hold the game's window below ours
         from its first frame. Held, the starting screen stays past "loaded"
-        until that frame (a Godot cart: seconds), and "cleared" goes once,
+        until that frame (a slow cart: seconds), and "cleared" goes once,
         when the backend has frozen on a clear frame."""
         c = self.connect()
         self.press("confirm")
@@ -828,13 +827,13 @@ class Launching(Base):
         self.assertEqual(self.sup.cmds().count("cleared"), 1)
         self.assertEqual(self.kinds("cleared_sent")[-1]["state"], "running")
 
-    def test_a_supervisor_that_wont_hold_the_game(self):
-        """An older supervisor: "loaded" clears the screen, as before."""
+    def test_a_hold_the_supervisor_refuses(self):
+        """Then "loaded" clears the screen, and nothing is said."""
         c = self.connect()
         self.press("confirm")
         c.send_launch("frame")
         c.on_sup({"event": "state", "state": "launching", "game": "a1"})
-        c.on_sup({"reply_to": "hold_raise", "ok": False, "error": "unknown command 'hold_raise'"})
+        c.on_sup({"reply_to": "hold_raise", "ok": False, "error": "no game launching (state running)"})
         self.advance(1.1)
         self.assertEqual(c.look(), "launching")
         c.on_sup({"event": "loaded", "game": "a1", "cart": "a1"})
@@ -1066,7 +1065,7 @@ class Suspend(Base):
         self.assertEqual(c.page_status_view()["status"], "Suspended.")
         self.press("down", "confirm")
         self.assertEqual(self.sup.cmds()[-1], "resume")
-        for cmd in ("uninstall", "remove", "clear_save", "set_network"):
+        for cmd in ("remove", "clear_save"):
             self.assertNotIn(cmd, self.sup.cmds())
         # Its own refusal, should one come, says Close.
         self.assertEqual(lib.command_error({"error": "running", "detail": "quit the game first"}),
@@ -1452,8 +1451,8 @@ class AddGame(Base):
 
 
 class Controllers(Base):
-    """Settings' Controllers (milestone 014): Pair a controller, Change
-    player order (milestone 015, with a pad here), then the pads, those
+    """Settings' Controllers: Pair a controller, Change
+    player order (with a pad here), then the pads, those
     playing by player number; A on a paired one asks to forget it."""
     PADS = [{"address": "AA:00", "name": "DualSense", "connected": True, "battery": 80},
             {"address": "BB:00", "name": "Pro Controller", "connected": False, "battery": None}]
@@ -1512,7 +1511,7 @@ class Controllers(Base):
         self.assertEqual(c.toasts_said[-1], "Bluetooth isn't running, so pairing and forgetting don't work right now.")
 
     def test_a_pad_by_cable_has_nothing_to_forget(self):
-        """Its A opens Test straight away (milestone 016): there's no
+        """Its A opens Test straight away: there's no
         Forget to offer beside it."""
         c = self.open()
         c.on_bt({"reply_to": "list", "ok": True, "pads": []})
@@ -1529,8 +1528,7 @@ class Controllers(Base):
                          ("Bluetooth isn't running, so pairing and forgetting don't work right now.", "bad"))
 
     def test_a_prompt_has_two_buttons(self):
-        """Connect on the left, with the focus, Cancel on the right
-        (milestone 015)."""
+        """Connect on the left, with the focus, Cancel on the right."""
         c = self.connect()
         c.on_bt({"event": "prompt", "id": 3, "request": "authorize_service", "address": "1C:00",
                  "name": "Wireless Controller"})
@@ -1549,7 +1547,7 @@ class Controllers(Base):
 
 
 class Pairing(Base):
-    """The pairing screen (milestone 012): one multi-pad session with
+    """The pairing screen: one multi-pad session with
     couchmix-bt for as long as it's up, every pad on it by player number,
     and only B or Done closes it."""
 
@@ -1702,7 +1700,7 @@ class Pairing(Base):
 
     def test_a_session_that_ends_by_itself_starts_again(self):
         c = self.open()
-        # couchmix-bt from before multi-pad sessions stops after one pad.
+        # A session that paired one pad and stopped.
         c.on_bt({"event": "session_done", "session": 7, "result": "paired", "address": "E4:17:D8:00:00:01"})
         self.assertEqual(self.bt.cmds().count("pair_start"), 2)
         self.reply(8)
@@ -1836,7 +1834,7 @@ class Pairing(Base):
 
 class NoPad(Base):
     """No controller connected for NO_PAD_GRACE_S opens the pairing screen
-    by itself, and it stays until it's closed (milestone 012)."""
+    by itself, and it stays until it's closed."""
 
     def start(self, pads=(), state="idle", bt=True):
         c = self.c
@@ -2103,7 +2101,7 @@ class NoPad(Base):
 
 
 class LostPad(NoPad):
-    """A pad that goes quiet mid-game (milestone 015): the game is paused
+    """A pad that goes quiet mid-game: the game is paused
     at once, as before (couchmix-input tells the supervisor 0.5 s into the
     silence), and the pairing screen comes over it about 5 s after the pad
     went quiet, without waiting for the kernel to drop the link."""
@@ -2180,7 +2178,7 @@ class LostPad(NoPad):
 
     def test_in_the_library_a_silent_pad_still_counts(self):
         """There the kernel decides: the 8BitDo stalled up to 3.5 s sitting
-        in the library (milestone 012), and with couchmix-bt's 5 s link
+        in the library, and with couchmix-bt's 5 s link
         supervision timeout a pad that's really gone is dropped about as
         soon."""
         c = self.start(pads=[self.PAD])
@@ -2208,8 +2206,7 @@ class LostPad(NoPad):
 class Dialogs(Base):
     """Every dialog has two buttons, the action at the left and Cancel at
     the right; left and right move the focus, A presses the focused one, B
-    cancels; the focus starts on the action unless it can't be taken back
-    (milestone 015)."""
+    cancels; the focus starts on the action unless it can't be taken back."""
 
     def suspended(self):
         c = self.connect(games=GAMES + [game("e5", "Epsilon", last_played=NOW - 50)], state="running")
@@ -2277,7 +2274,7 @@ class Dialogs(Base):
 
 
 class PlayerOrder(Base):
-    """Settings > Controllers > Change player order (milestone 015): A on
+    """Settings > Controllers > Change player order: A on
     each pad in the order wanted; each press goes to couchmix-input as the
     whole numbering (set_slots), so the pads' LEDs follow at once; the pads
     that never press keep their order after the others; B, or Done, ends
@@ -2330,7 +2327,7 @@ class PlayerOrder(Base):
         self.assertEqual([r[0] for r in self.rows()], ["Xbox Controller", "DualSense", "Pro Controller"])
         self.assertEqual(self.inp.cmds().count("set_slots"), 2)
         # A again on one that has pressed, before the last has: nothing
-        # (milestone 018: an early Done left the rest unordered).
+        # (an early Done would leave the rest unordered).
         self.tap("p2")
         c.press("confirm", "keyboard")
         self.assertEqual((c.screen, c.order_view()["done"]), ("order", ""))
@@ -2409,7 +2406,7 @@ class PlayerOrder(Base):
 
     def test_with_a_game_suspended_it_says_when(self):
         """The suspended game keeps the order it started with: couchmix-
-        input takes the new one for the next start (COUCHMIX_PAD_SLOTS)."""
+        input takes the new one for the next start."""
         c = self.open(state="paused")
         self.assertEqual(c.order_view()["note"], "The suspended game keeps its order until it's started again.")
         self.tap("p1")
@@ -2523,7 +2520,7 @@ class Toasts(Base):
         self.assertEqual(len(c.toasts_said), 1)
 
     def test_a_game_the_console_cant_run(self):
-        """Milestone 021's refusals, at the launch and as the game starts:
+        """The supervisor's refusals, at the launch and as the game starts:
         a sentence of the launcher's own, then the supervisor's detail."""
         c = self.connect()
         c.on_sup({"event": "rejected", "game": "a1", "reason": "bad_elf",
@@ -2543,7 +2540,7 @@ class Toasts(Base):
             self.assertNotIn(reason, said)
 
     def test_too_many_threads(self):
-        """The supervisor's tasks_max (milestone 011): a sentence, not the code."""
+        """The supervisor's tasks_max: a sentence, not the code."""
         c = self.connect(state="running")
         c.on_sup({"event": "terminated", "game": "a1", "cart": "a1", "reason": "tasks_max",
                   "detail": "a new thread was refused at TasksMax=64"})
@@ -2718,7 +2715,7 @@ class LogFile(unittest.TestCase):
 
     def test_a_stalled_card_doesnt_hold_the_screen(self):
         """The Pi's SD card held one append for 3 to 9.5 s under a big
-        synced write (milestone 021): the GUI and render threads that log
+        synced write: the GUI and render threads that log
         go on regardless."""
         tmp = tempfile.mkdtemp(prefix="logstall-")
         self.addCleanup(shutil.rmtree, tmp, True)

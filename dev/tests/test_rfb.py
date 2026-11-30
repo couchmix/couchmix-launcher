@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dev/rfb.py against a fake VNC server in a thread: the handshake, raw
-rectangles, a resize, PNG output, key events and the clipboard. No Docker.
+rectangles, a resize, PNG output and key events. No Docker.
 
   python3 -m unittest discover -s dev/tests -p test_rfb.py -v
 """
@@ -184,14 +184,6 @@ class Client(unittest.TestCase):
         c.close()
         srv.done.wait(5)
         self.assertEqual(srv.got["keys"], [(1, 0xFFBE), (0, 0xFFBE), (1, 0xFF0D), (0, ord("z"))])
-
-    def test_the_clipboard(self):
-        srv = FakeServer()
-        c = self.connect(srv)
-        c.cut("https://example.com/caf\xe9.cmx")
-        c.close()
-        srv.done.wait(5)
-        self.assertEqual(srv.got["cut"], [b"https://example.com/caf\xe9.cmx"])
 
     def test_a_password_is_refused_clearly(self):
         srv = FakeServer(security=(2,))

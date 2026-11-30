@@ -64,7 +64,7 @@ class RestartOverAGame(Base):
         self.restart_over_a_game(None)
 
     def test_a_second_profiles_game_saves_to_its_saves(self):
-        # Milestone 017: the game is the profile's that launched it, and
+        # The game is the profile's that launched it, and
         # its save on the way out is that profile's.
         self.restart_over_a_game("Sam")
         self.assertFalse(os.path.exists(os.path.join(self.real.dirs["saves"], "default", "dev-savecart")))

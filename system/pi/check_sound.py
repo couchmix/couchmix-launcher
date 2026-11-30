@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Volume and mute against what PipeWire hears (milestone 006, task 3).
+"""Volume and mute against what PipeWire hears.
 
 Run on the Pi with the console up. The probe cart plays a 440 Hz sine at
-amplitude 0.2; pw-record records the default sink's monitor (milestone
-001's method, console/bench/couchmix_bench.py) for a few seconds at each
-setting, set through couchmix-system's socket, and prints each one's RMS.
+amplitude 0.2; pw-record records the default sink's monitor for a few
+seconds at each setting, set through couchmix-system's socket, and prints
+each one's RMS.
 Ends at volume 80, not muted.
 
   python3 check_sound.py [--seconds 3] [--steps 80,40,mute] [--source probe|tone]

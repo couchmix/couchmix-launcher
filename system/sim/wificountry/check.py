@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Wi-Fi country's root helper in a container (milestone 020), as root
+"""The Wi-Fi country's root helper in a container, as root
 inside the m20-country image (Dockerfile here has how to run it):
 
   - system/root/install.sh puts the helper, its unit and the polkit rule

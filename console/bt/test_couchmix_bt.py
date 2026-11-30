@@ -218,7 +218,7 @@ raise dbus.exceptions.DBusException("Authentication Failed", name="org.bluez.Err
 
 
 # A pad whose own key is gone, connected with the Pi's old one: the link
-# comes up and drops, and Connect fails as it did on 2026-10-06.
+# comes up and drops, and Connect fails.
 CONNECT_FLAPS = """
 self.UpdateProperties("org.bluez.Device1", {"Connected": dbus.Boolean(True)})
 time.sleep(0.1)
@@ -1127,7 +1127,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(c.all("forgotten") + c.all("failed") + c.all("paired"), [])
         self.assertEqual(self.session()["state"], "discovering")
 
-    # ── a pad whose own key is gone (milestone 018) ──
+    # ── a pad whose own key is gone ──
     def hear(self, address, until, timeout=15.0, what="condition"):
         """A pad in pairing mode answers every inquiry: while discovery
         runs, report its RSSI, whichever object BlueZ has for it now (its
@@ -1156,7 +1156,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         return self.add_device(address, rssi=None, **kw)
 
     def test_multi_a_pad_whose_key_is_gone_is_paired_fresh(self):
-        """The hands-on case of 2026-10-06: the 8BitDo put in pairing mode
+        """The hands-on case: the 8BitDo put in pairing mode
         dropped its own key. The Pi still has its pairing; heard by inquiry
         and not reconnecting, the pairing is removed first and the pad
         paired fresh, never tried as it was."""
@@ -1211,9 +1211,9 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
 
     def test_multi_connect_follows_a_pair_that_leaves_the_link_up(self):
         """BlueZ's Pair brings the link up and leaves it up, and connects
-        no profile: the pad's HID needs our Connect all the same. Milestone
-        018 waited for Connected instead, which the Pair's own link set at
-        once, so Connect never came (its review)."""
+        no profile: the pad's HID needs our Connect all the same. Waiting
+        for Connected instead isn't enough: the Pair's own link sets it at
+        once, so Connect would never come."""
         sid = self.start_multi()
         c = self.client
         pad = self.add_device(self.PAD_A, rssi=-60, pair=PAIR_CONNECTS_FIRST)
@@ -1246,7 +1246,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         last heard it, between idle bursts. A pad that failed three times
         and is still in pairing mode then comes back as a new object: it
         stays given up on, not three more Pairs and two more minutes of
-        fast bursts each time (milestone 018's review)."""
+        fast bursts each time."""
         self.start_multi("--retry-after", "0.3")
         c = self.client
         a = self.add_device(self.PAD_A, rssi=None, pair=pair_error("org.bluez.Error.ConnectionAttemptFailed"))
@@ -1773,7 +1773,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(self.client.all("no_input"), [])
         self.assertEqual(self.calls(path, "Disconnect"), [])
 
-    # ── a gamepad that says nothing (milestone 013) ──
+    # ── a gamepad that says nothing ──
     def talking(self, address=PAD):
         return [r for r in self.logged("pad_setup", address=address) if r["first_event_after_s"] is not None]
 
@@ -1917,7 +1917,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         self.assertEqual(c.all("silent_pad") + c.all("no_input"), [])
         self.assertEqual(self.calls(path, "Disconnect"), [])
 
-    # ── no discovery around a connection (milestone 013) ──
+    # ── no discovery around a connection ──
     def test_hold_lasts_while_its_driver_sets_it_up(self):
         # A pad wakes mid-burst: the burst ends at once, and none starts
         # while its driver sets it up, nor --settle after its input device
@@ -2070,7 +2070,7 @@ class BluezTest(dbusmock.DBusTestCase if dbusmock else unittest.TestCase):
         c.cmd("pair_cancel")
         c.wait("session_done", session=sid)
 
-    # ── a gamepad's link supervision timeout (milestone 015) ──
+    # ── a gamepad's link supervision timeout ──
     FAKE_LSTO = """#!/usr/bin/env python3
 # couchmix-lsto as the tests have it: records its arguments, and answers as
 # lsto-mode.json says (fail this many times with this error, then work).
@@ -2379,8 +2379,8 @@ class FakeBackendTest(unittest.TestCase):
 
 
 class FakeStaleTest(unittest.TestCase):
-    """The hands-on case in the sim's fake backend (milestone 018): its own
-    pad, bonded and connected, put in pairing mode drops its key."""
+    """The hands-on case in the sim's fake backend: its own pad, bonded and
+    connected, put in pairing mode drops its key."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="cmbt-")
@@ -2436,8 +2436,7 @@ class LogFile(unittest.TestCase):
 
     def test_a_stalled_card_doesnt_hold_the_loop(self):
         """The Pi's SD card held one append for 3 to 9.5 s under a big
-        synced write (milestone 021): the event loop that logs goes on
-        regardless."""
+        synced write: the event loop that logs goes on regardless."""
         sys.path.insert(0, HERE)
         import couchmix_bt
         tmp = tempfile.mkdtemp(prefix="logstall-")

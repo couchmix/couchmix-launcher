@@ -12,7 +12,7 @@ The pacing of the input reports is what hid-nintendo's rate limiter looks
 at before each rumble packet:
   even     one every 15 ms, as a Nintendo pad sends them
   clumped  four back to back every 40 ms, as the 8BitDo's arrive on the Pi
-           (MILESTONE_013, measured with btmon)
+           (measured with btmon)
 
   fake_switch_pad.py [--pacing even|clumped] [--seconds N]
       bring one up, print its nodes and what it's sent, and remove it

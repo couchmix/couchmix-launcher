@@ -1,4 +1,4 @@
-// Developer mode (milestone 020), laid out as the pairing screen: centred,
+// Developer mode, laid out as the pairing screen: centred,
 // 960 px wide, the title and a line under it, then what it is now. The
 // code is the screen's own: its six digits big on a raised panel, the
 // command that sends a key with it under them; a key that came with it,

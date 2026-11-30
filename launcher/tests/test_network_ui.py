@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Milestone 018's screens in the launcher, headless (as test_system_ui):
+"""The network screens in the launcher, headless (as test_system_ui):
 Settings > Network, the password keyboard, joining (Connected, and a wrong
 password going back), forgetting the network in use, Ethernet above
 Wi-Fi, and the first-time setup's four steps, in light and dark.
@@ -43,7 +43,7 @@ PRO = "E4:17:D8:00:00:01"
 class NetSystem(System if qt else object):
     """couchmix-system in a thread, as test_settings_ui's, with NetworkManager
     the pretend nmcli's world, and the setup's marker in tmp. With radio
-    (milestone 020: the Wi-Fi country), iw and the country's root helper
+    (the Wi-Fi country), iw and the country's root helper
     are fake_iw's, over a cmdline.txt in tmp with no country, and the
     countries tzdata's (the sim image has it)."""
 
@@ -260,8 +260,8 @@ class Network(Driver, unittest.TestCase):
         self.assertNotIn("not the password", open(os.path.join(self.tmp, "system.jsonl")).read())
 
     def test_a_slow_way_back(self):
-        """The hands-on finding of 2026-10-06: after a wrong password the
-        old network's access point refused the console for a while. The
+        """After a wrong password the old network's access point refuses
+        the console for a while. The
         title says the join failed at once, the line how the way back goes,
         B leaves meanwhile, and a toast says when it's back."""
         from couchmix_system import network as sysnet
@@ -311,8 +311,7 @@ class Network(Driver, unittest.TestCase):
 
     def test_a_long_network_name_stays_in_its_menu(self):
         """32 characters, the most a network's name has: the network menu's
-        title is cut short inside its panel (milestone 018's review: it ran
-        out over Settings)."""
+        title is cut short inside its panel, not run out over Settings."""
         name = "VIRGIN-MEDIA-HUB3-GUEST-WWWWWWWW"
         w = self.world()
         w["aps"][0]["ssid"] = name
@@ -371,7 +370,7 @@ class Network(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: not os.path.exists(self.netsys.marker)))
         self.assertTrue(self.item("gear").isVisible())
 
-    # ── the Wi-Fi country (milestone 020) ──
+    # ── the Wi-Fi country ──
     def setup_offline(self, aps):
         """The setup on a console from the image: no country, Wi-Fi blocked,
         these access points nearby; on to step 2, where it's finding."""

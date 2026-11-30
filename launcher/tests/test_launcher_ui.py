@@ -366,7 +366,7 @@ class Headless(Driver, unittest.TestCase):
 
     def test_a_restart_from_elsewhere_draws_nothing(self):
         """The supervisor's restart, from a tool (the launcher has no Restart
-        game since milestone 014): the same game again, with nothing of home
+        game): the same game again, with nothing of home
         drawn in between, and frozen behind it after a clear frame."""
         self.start_fake(play_seconds=30)
         la = self.launcher()
@@ -674,7 +674,7 @@ class Headless(Driver, unittest.TestCase):
     def test_up_to_the_top_bar_the_tile_goes_back_to_its_size(self):
         """With the avatar or gear focused, the selected game tile is the
         others' size and has no ring: only what A presses is highlighted.
-        Down again, it grows back (milestone 015)."""
+        Down again, it grows back."""
         la = self.ready()
         def first():
             return self.continue_playing_tiles()[0]
@@ -782,7 +782,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(len(bt.sessions), 1, "nothing scans once it's closed")
         self.assertTrue(self.pump(lambda: len(la.bt_pads) == 2))
         self.tap("down", 3)  # past Change player order and the test's pad (by cable, player 1)
-        self.tap("a")  # connected: Test and Forget (milestone 016)
+        self.tap("a")  # connected: Test and Forget
         self.assertEqual([r["label"] for r in self.backend.views["picker"]["rows"]], ["Test", "Forget"])
         self.tap("down")
         self.tap("a")  # Forget it?
@@ -915,7 +915,7 @@ class Headless(Driver, unittest.TestCase):
         self.tap("b")
         self.assertFalse(self.item("powerMenu").isVisible())
         # On the Pi one press of the button comes both ways, from its evdev
-        # node and from labwc as a key: one press (milestone 013).
+        # node and from labwc as a key: one press.
         n = len(self.logged("power_button"))
         self.backend.wrap(la.power_pressed)("button")
         self.key(Qt.Key_PowerOff)
@@ -1057,7 +1057,7 @@ class Headless(Driver, unittest.TestCase):
     def test_the_power_button_is_watched_from_the_first_frame(self):
         """Its scan, systemd-inhibit and python3-evdev's import (which pulls
         in asyncio) were 0.15 s of the launcher's cold start at boot, before
-        its first frame (milestone 011). Now they come right after it."""
+        its first frame. Now they come right after it."""
         from unittest import mock
         from couchmix_launcher import backend as be
         made = []
@@ -1098,13 +1098,12 @@ class Headless(Driver, unittest.TestCase):
         """The same, when the supervisor's "running" arrives before the
         window's first expose. The gate, still while a game runs, held that
         expose: the window never mapped until Home, nothing handed the focus
-        back, and the next Home waited for a first frame (launcher/sim/
-        drive.py systemd failed about one run in two)."""
+        back, and the next Home waited for a first frame."""
         self.start_fake(play_seconds=30)
         self.fake_call({"cmd": "launch", "game": next(iter(self.fake.games))})
         time.sleep(0.8)
         running = {"reply_to": "status", "ok": True, "state": "running", "game": None, "cart": None,
-                   "pid": None, "pause_mode": "coop", "slots": {}}
+                   "pid": None, "slots": {}}
         held = []
 
         def hear_running_first(backend):
@@ -1144,7 +1143,7 @@ class Headless(Driver, unittest.TestCase):
         covered surface, and Qt Wayland holds the window's update requests
         until it comes. The clear frame never came, and the launcher froze
         on its fallback over a stale menu: every Resume inside the menu's
-        fade-in in the sim, and in milestone 010's soak after a launcher
+        fade-in in the sim, and in the soak after a launcher
         restart. Here the update requests are held the same way, all but
         the one the backend posts itself once the clear frame is late: it
         has to draw the clear frame and freeze on it all the same."""
@@ -1203,10 +1202,9 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.logged("window_fit")[-1]["was"], [3840, 2160])
 
     def test_a_stale_configure_while_awake_is_fitted_too(self):
-        """The fit at waking isn't the end of it (the review of the hands-on
-        fixes): wlroots kept labwc's 4K, and labwc's next configure for
-        anything else (focus, as Home comes back from a game) said 4K
-        again, on a 1080p screen. Any size other than the screen's is
+        """The fit at waking isn't the end of it: wlroots kept labwc's 4K,
+        and labwc's next configure for anything else (focus, as Home comes
+        back from a game) said 4K again, on a 1080p screen. Any size other than the screen's is
         fitted, and the UI is never laid out at it meanwhile."""
         from PySide6.QtGui import QWindow
         la = self.ready()
@@ -1237,7 +1235,7 @@ class Headless(Driver, unittest.TestCase):
         Once settled, more cycles add next to nothing: a delegate kept
         alive, a JS object kept per Home or a list that only grows would
         show here. The Pi's soak saw the launcher grow 11 MB in its first
-        two hours, then level off (milestone 010)."""
+        two hours, then level off."""
         la = self.ready()
         b = self.backend
         self.fake.args.play_seconds = 3600
@@ -1344,7 +1342,7 @@ class Design(Driver, unittest.TestCase):
             self.look(mode)
             self.shot(f"design-suspended-{mode}")
             self.tap("start")
-            self.assertTrue(self.item("optionsMenu").isVisible())
+            self.assertEqual(self.backend.views["options"]["items"][0], "Close game")
             self.shot(f"design-options-{mode}")
             self.tap("b")
         self.fake_call({"cmd": "force_quit"})

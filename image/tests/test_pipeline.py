@@ -6,7 +6,7 @@
 setup.sh and image/customize.sh share console/pi/steps; these check they
 still agree (every step, in the same order, the development console's own
 left out of the image), that the image lays the code out as deploy.sh does,
-that both pi5 and rock5c board profiles are pinned with SHA-256, that GPT /
+that every board profile is pinned with SHA-256, that GPT /
 Rockchip U-Boot sectors are protected, and that image mode won't run on a
 console. The image itself is checked by image/check-rootfs.sh and
 image/test-firstboot.sh.
@@ -150,7 +150,7 @@ class Steps(unittest.TestCase):
             self.assertNotRegex(calls, r"timedatectl|/etc/localtime|time-zone-auto", "no zone set, no marker")
 
     def test_the_time_zone(self):
-        """Decided 2026-10-08: the console's user may set the time zone
+        """The console's user may set the time zone
         through timedated (polkit) and nothing else of timedated's; only
         the image marks it never chosen, so setup.sh's console (the dev
         Pi) is never changed by itself."""
@@ -168,7 +168,7 @@ class Steps(unittest.TestCase):
                       "couchmix-system's default marker is the one the image writes")
 
     def test_rpi_connect_out_of_the_image_only(self):
-        """Decided 2026-10-08: purged from the Pi image, with what only it
+        """Purged from the Pi image, with what only it
         brought, and nothing else may go with it; the dev Pi's is left."""
         custom = read("image", "customize.sh")
         self.assertIn("apt-get -s purge rpi-connect-lite", custom)
@@ -179,7 +179,7 @@ class Steps(unittest.TestCase):
             self.assertNotIn("rpi-connect", read("console", "pi", "steps", f), f)
 
     def test_the_reboot_fallback(self):
-        """Decided 2026-10-08: real on a console from the image; the dev
+        """Real on a console from the image; the dev
         Pi keeps the dry run setup.sh's file makes."""
         unit = read("console", "pi", "systemd", "couchmix-reboot@.service")
         self.assertIn("reboot-dry-run", unit)
@@ -191,15 +191,10 @@ class Steps(unittest.TestCase):
         for name in ("launcher/systemd/couchmix-launcher.service", "console/pi/systemd/couchmix-supervisor.service"):
             self.assertIn("OnFailure=couchmix-reboot@%n.service", read(*name.split("/")), name)
 
-    def test_the_shim_is_built_and_there_are_no_builtin_runtimes(self):
+    def test_the_shim_is_built(self):
         runner = read("console", "pi", "steps", "runner.sh")
         self.assertIn("make -s -C", runner)
         self.assertIn("couchmix-shim.stamp", runner)
-        self.assertNotIn("fetch.py", runner)
-        custom = read("image", "customize.sh")
-        self.assertIn("RUNTIME=couchmix-1\n", custom)
-        self.assertNotIn("godot", custom.lower())
-        self.assertIn("no built-in runtimes", read("image", "check", "check_rootfs.py"))
 
 
 class Layout(unittest.TestCase):

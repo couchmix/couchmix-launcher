@@ -23,7 +23,7 @@ Item {
     readonly property bool frozen: backend.frozen
     readonly property string look: backend.look
     readonly property string screen: backend.screen
-    // The screen is dim or off with nobody using it (milestone 016).
+    // The screen is dim or off with nobody using it.
     readonly property bool asleep: backend.sleep !== "awake"
     // Content is on screen and may animate. Not while it sleeps: the
     // window freezes once the veil is down, and a render-thread animator
@@ -79,14 +79,6 @@ Item {
         TopBar {
             id: bar
             objectName: "topBar"
-            visible: root.browsePage || root.screen === "home" || root.screen === "all"
-                     || root.screen === "game" || root.screen === "add"
-                     || root.screen === "pairing" || root.screen === "settings"
-                     || root.screen === "order" || root.screen === "padtest"
-                     || root.screen === "profile" || root.screen === "whos"
-                     || root.screen === "wifipass" || root.screen === "wifijoin"
-                     || root.screen === "setupwifi" || root.screen === "setuptv"
-                     || root.screen === "devmode" || root.screen === "landrop"
             heading: root.screen === "search" ? "Search" : root.browsePage ? "Home" : root.profilePage ? "Profile" : root.screen === "settings" ? "Settings"
                      : root.screen === "all" ? "Library" : ""
             focused: root.modalOpen ? "" : root.tabFocus
@@ -122,12 +114,12 @@ Item {
         PadTest { anchors.fill: parent; active: root.screen === "padtest" }
         WhosPlaying { anchors.fill: parent; active: root.screen === "whos" }
         ProfileForm { anchors.fill: parent; active: root.screen === "profile" }
-        // Milestone 018: Wi-Fi, and the first-time setup's own steps.
+        // Wi-Fi, and the first-time setup's own steps.
         WifiPassword { anchors.fill: parent; active: root.screen === "wifipass" }
         WifiJoin { anchors.fill: parent; active: root.screen === "wifijoin" }
         SetupWifi { anchors.fill: parent; active: root.screen === "setupwifi" }
         SetupTv { anchors.fill: parent; active: root.screen === "setuptv" }
-        // Milestone 020: developer mode, from Settings > About.
+        // Developer mode, from Settings > About.
         DevMode { anchors.fill: parent; active: root.screen === "devmode" }
         LanDrop { anchors.fill: parent; active: root.screen === "landrop" }
     }
@@ -166,7 +158,7 @@ Item {
     }
 
     // The screen dimming with nobody using it, then going black before
-    // couchmix-system turns the output off (milestone 016): a veil over
+    // couchmix-system turns the output off: a veil over
     // everything, faded in (SLEEP_FADE_MS in backend.py), and quickly out
     // on the press that wakes it. Once it's at its end the window freezes,
     // and nothing more is drawn until then.

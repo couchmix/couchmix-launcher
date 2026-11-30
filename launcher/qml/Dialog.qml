@@ -1,9 +1,9 @@
-// A question over everything, in the milestone 014 design: the screen
+// A question over everything: the screen
 // under the ground's scrim, as behind the Options menu, and a raised panel
 // in the middle with the question, a muted line on what it means, and its
 // two buttons. Used for library actions, controller requests and system settings.
 //
-// Every one has buttons you select (milestone 015): the action at the
+// Every one has buttons you select: the action at the
 // left, Cancel (or what stands for it) at the right; the focused one grows (info.focus "yes" or "no"), left and right move it, A presses
 // it and B cancels. The focus
 // starts on the action, or on Cancel where the action can't be taken back.
@@ -81,9 +81,8 @@ Item {
                     elide: Text.ElideRight
                 }
             }
-            Item { width: 1; height: 48 * dlg.u; visible: !dlg.info.waiting }
+            Item { width: 1; height: 48 * dlg.u }
             Row {
-                visible: !dlg.info.waiting
                 spacing: 24 * dlg.u
                 Answer {
                     objectName: "dialogYes"

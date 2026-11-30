@@ -1,4 +1,4 @@
-# A household console as far as developer mode goes (milestone 020):
+# A household console as far as developer mode goes:
 # Debian trixie with systemd as PID 1, polkit, D-Bus, avahi, and an SSH
 # server that's installed but off, with no host keys (an image makes them
 # at first boot), and a console user, couchmix, who can't sudo. No apt

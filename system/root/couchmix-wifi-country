@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""couchmix-wifi-country: the Wi-Fi country's root helper (milestone 020).
+"""couchmix-wifi-country: the Wi-Fi country's root helper.
 
   couchmix-wifi-country XX      set the regulatory country XX, for good
   couchmix-wifi-country world   unblock Wi-Fi in the world domain, while

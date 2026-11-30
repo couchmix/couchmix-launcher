@@ -5,11 +5,11 @@
 
 step_bench_extras() {
   say "uhid and hid-tools for the bench's fake Bluetooth pads"
-  # fake_pads.py makes DualShock 4 and DualSense pads out of uhid, which the
-  # real hid-playstation driver binds to. Its node is root-only by default,
+  # fake_switch_pad.py makes a Switch Pro Controller out of uhid, which the
+  # real hid-nintendo driver binds to. Its node is root-only by default,
   # and nothing but the bench and the tests needs it: a console from the
   # image gets this rule only in developer mode (its extras). (uinput, for
-  # the bench's virtual gamepad, is every console's since milestone 021:
+  # the bench's virtual gamepad, is every console's:
   # step_virtual_pads. evtest and iperf3 are in PKGS_BENCH.) On a console
   # from the image they're developer mode's extras already, and left to it,
   # so turning it off takes them away.
@@ -34,10 +34,9 @@ step_bench_extras() {
 step_restart_services() {
   say "services on the new code"
   # The launcher's install restarts it. The others run the code they started
-  # with until they're restarted, so a deploy changed nothing in them until
-  # the next boot: on 2026-10-07 the supervisor still had the day before's
-  # 256 MiB cart cap after a deploy that raised it. A game that's running is
-  # ended. try-restart leaves a stopped service stopped.
+  # with until they're restarted, so without this a deploy would change
+  # nothing in them until the next boot. A game that's running is ended.
+  # try-restart leaves a stopped service stopped.
   systemctl --user try-restart couchmix-system.service couchmix-bt.service couchmix-input.service \
     couchmix-supervisor.service
   local u

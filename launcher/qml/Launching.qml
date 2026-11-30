@@ -1,13 +1,12 @@
-// A game that's slow to start, in the milestone 014 design: on the
-// ground, the game's tile (its cover and name, 400 px),
-// "Starting <name>..." under it and a bar whose block sweeps, the
-// download bar's colours. Most carts are in front within a second on the
-// Pi, which this waits out (console.py, LAUNCH_SHOW_S); a Godot one took
-// 9 s, a blank screen until now. It stays until the game's first frame,
-// the game's window held below ours, and goes with a clear frame before
-// the supervisor raises the game: the frame left here is what a later
-// Home raises (backend.py). With a supervisor that won't hold the game, it
-// goes when the runner says it has loaded the cart.
+// A game that's slow to start: on the ground, the game's tile (its cover
+// and name, 400 px), "Starting <name>..." under it and a bar whose block
+// sweeps, the download bar's colours. Most carts are in front within a
+// second on the Pi, which this waits out (console.py, LAUNCH_SHOW_S); a
+// slow one takes 9 s. It stays until the game's first frame, the game's
+// window held below ours, and goes with a clear frame before the
+// supervisor raises the game: the frame left here is what a later Home
+// raises (backend.py). Without that hold, it goes when the runner says it
+// has loaded the cart.
 import QtQuick
 
 Item {
@@ -60,10 +59,9 @@ Item {
 
         Item { width: 1; height: 36 * launching.u }
 
-        // A sweep for normal launches, or determinate fill during Wake-on-LAN.
+        // A block sweeping back and forth: how long a launch takes isn't known.
         Rectangle {
             id: track
-            readonly property bool determinate: launching.info.progress !== undefined && launching.info.progress >= 0
             anchors.horizontalCenter: parent.horizontalCenter
             width: 400 * launching.u
             height: 12 * launching.u
@@ -72,17 +70,7 @@ Item {
             clip: true
 
             Rectangle {
-                objectName: "launchProgressFill"
-                visible: track.determinate
-                width: Math.max(track.height, track.width * Math.min(1, launching.info.progress || 0))
-                height: track.height
-                radius: track.radius
-                color: Theme.accent
-            }
-
-            Rectangle {
                 id: sweep
-                visible: !track.determinate
                 width: track.width / 4
                 height: track.height
                 radius: track.radius
@@ -90,7 +78,7 @@ Item {
             }
 
             SequentialAnimation {
-                running: launching.shown && !root.frozen && !track.determinate
+                running: launching.shown && !root.frozen
                 loops: Animation.Infinite
                 onRunningChanged: backend.anim("progress", running)
                 XAnimator { target: sweep; from: 0; to: track.width - sweep.width; duration: 900; easing.type: Easing.InOutSine }

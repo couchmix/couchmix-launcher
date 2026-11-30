@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Wi-Fi country's root helper (milestone 020), installed for USER, the
+# The Wi-Fi country's root helper, installed for USER, the
 # console's user. Run as root, on the console (console/pi/setup.sh runs it
 # with sudo) or in the image's chroot:
 #

@@ -1,4 +1,4 @@
-// Made by couchmix-system's root/install.sh (milestone 020): @USER@, the
+// Made by couchmix-system's root/install.sh: @USER@, the
 // console's user, may start couchmix-wifi-country@<XX|world>.service, the
 // Wi-Fi country's root helper, without a password, so couchmix-system can
 // set the country the access points announce (or the household picks).

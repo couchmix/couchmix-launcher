@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""switch_rumble_pi_test.py: a held rumble reaches a Switch pad steadily (milestone 013).
+"""switch_rumble_pi_test.py: a held rumble reaches a Switch pad steadily.
 
 Runs on the Pi with a fake Bluetooth Pro Controller (bench/fake_switch_pad.py)
 going through the real hid-nintendo driver, its input reports paced the way
@@ -9,7 +9,7 @@ the 8BitDo's arrive (four every 40 ms) or the way a Nintendo pad sends them
 For each pacing, on a fresh pad:
   input   couchmix-input rumbles the pad at full strength for 2 s (its
           rumble command), through its hidraw node: the path a game's
-          rumble takes too since milestone 021 (the game's clone of the pad,
+          rumble takes too (the game's clone of the pad,
           then couchmix-input). The pad must get a rumble packet at least
           every 100 ms for the whole 2 s, at full strength, and a silent one
           within 200 ms of the end.
@@ -40,7 +40,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bench"))
 from fake_switch_pad import FakeSwitchPad, amp_codes  # noqa: E402
 
-MAX_GAP = 0.100               # the pad holds a packet ~150 ms (MILESTONE_013)
+MAX_GAP = 0.100               # the pad holds a packet ~150 ms
 STOP_WITHIN = 0.200
 
 

@@ -2444,12 +2444,11 @@ static void *vulkan_dlsym(void *result, const char *name)
  * own goes with the console's string.
  *
  * With COUCHMIX_HIDE_CURSOR=1 the pointer is hidden over the game's
- * windows, as the old runner hid it (SDL_ShowCursor). The jail passes the
- * console's XCURSOR_SIZE on to no one, and it wouldn't do: a client draws
- * its own cursor (GLFW, from libwayland-cursor's built-in arrow when it
- * finds no theme), or asks the compositor for a shape (SDL 2.32 and 3,
- * through cursor-shape-v1), which labwc draws from its own. So the shim
- * sends each wl_pointer.set_cursor with no surface, and each
+ * windows. The jail passes the console's XCURSOR_SIZE on to no one, and it
+ * wouldn't do: a client draws its own cursor (GLFW, from libwayland-cursor's
+ * built-in arrow when it finds no theme), or asks the compositor for a
+ * shape (SDL 2.32 and 3, through cursor-shape-v1), which labwc draws from its
+ * own. So the shim sends each wl_pointer.set_cursor with no surface, and each
  * wp_cursor_shape_device_v1.set_shape as set_cursor with none on that
  * device's pointer, with the client's serial: a cursor of none hides the
  * pointer while it's over the client's surfaces. A device's pointer is the

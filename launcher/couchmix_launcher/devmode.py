@@ -1,5 +1,5 @@
-"""Developer mode (milestone 020), as part of the Console (console.py mixes
-this in). Without Qt, so a press's effect is testable
+"""Developer mode, as part of the Console (console.py mixes this in).
+Without Qt, so a press's effect is testable
 (tests/test_console_devmode.py).
 
 Every console runs the same image: no SSH, and the console's user can't
@@ -76,7 +76,7 @@ def clean_devmode(d, safe):
     keys = d.get("keys")
     return {"available": d.get("available") is True, "on": d.get("on") is True,
             "locked": s(d.get("locked"), 20), "busy": d.get("busy") if d.get("busy") in ("on", "off") else None,
-            "how": s(d.get("how"), 10), "ssh": s(d.get("ssh"), 20),
+            "ssh": s(d.get("ssh"), 20),
             "keys": keys if isinstance(keys, int) and not isinstance(keys, bool) and keys >= 0 else 0,
             "user": s(d.get("user"), 32) or "couchmix", "host": s(d.get("host"), 64) or "couchmix",
             "extras": d.get("extras") if d.get("extras") in EXTRAS else "none",

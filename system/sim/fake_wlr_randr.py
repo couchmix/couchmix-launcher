@@ -1,10 +1,9 @@
 """A pretend wlr-randr for a sim with no TV and no wlr-randr: one output,
-a recorded TV's (system/tests/wlr-randr/, the 4K30 Samsung unless
-COUCHMIX_FAKE_TV names another), whose current mode --mode changes, and
-its scale --scale. The
-state is a JSON file in $COUCHMIX_FAKE_DIR (default
-$XDG_RUNTIME_DIR/couchmix-fakes). It prints what wlr-randr 0.4.1 prints,
-with or without --json, and refuses a mode the TV doesn't list as it does.
+a recorded TV's (system/tests/wlr-randr/, the 4K30 Samsung), whose current
+mode --mode changes, and its scale --scale. The state is a JSON file in
+$COUCHMIX_FAKE_DIR (default $XDG_RUNTIME_DIR/couchmix-fakes). It prints
+what wlr-randr 0.4.1 prints with --json, and refuses a mode the TV doesn't
+list as it does.
 """
 
 import argparse
@@ -28,7 +27,7 @@ def load():
     if os.path.exists(path):
         with open(path) as f:
             return json.load(f)
-    with open(os.path.join(TVS, (os.environ.get("COUCHMIX_FAKE_TV") or "samsung-4k30") + ".json")) as f:
+    with open(os.path.join(TVS, "samsung-4k30.json")) as f:
         heads = json.load(f)
     save(heads)
     return heads
@@ -39,37 +38,14 @@ def save(heads):
         json.dump(heads, f)
 
 
-def hz(refresh):
-    return "%f" % refresh  # already a float32's value, as recorded
-
-
-def text(heads):
-    out = []
-    for h in heads:
-        out.append(f'{h["name"]} "{h["description"]}"')
-        out += [f"  {k}: {h[k.lower()] if h[k.lower()] is not None else '(null)'}" for k in ("Make", "Model", "Serial")]
-        if h["physical_size"]["width"] and h["physical_size"]["height"]:
-            out.append("  Physical size: %dx%d mm" % (h["physical_size"]["width"], h["physical_size"]["height"]))
-        out.append(f"  Enabled: {'yes' if h['enabled'] else 'no'}")
-        out.append("  Modes:")
-        for m in h["modes"]:
-            flags = [f for f in ("preferred", "current") if m[f]]
-            out.append(f"    {m['width']}x{m['height']} px, {hz(m['refresh'])} Hz"
-                       + (f" ({', '.join(flags)})" if flags else ""))
-        if h["enabled"]:
-            out += ["  Position: 0,0", "  Transform: normal", "  Scale: %f" % h.get("scale", 1.0),
-                    "  Adaptive Sync: disabled"]
-    return "\n".join(out) + "\n"
-
-
 def as_json(heads):
     return json.dumps(heads, indent=2) + "\n"
 
 
 def main(argv):
     heads = load()
-    if not argv or argv == ["--json"]:
-        sys.stdout.write(as_json(heads) if argv else text(heads))
+    if argv == ["--json"]:
+        sys.stdout.write(as_json(heads))
         return 0
     parser = argparse.ArgumentParser(prog="fake wlr-randr")
     parser.add_argument("--output", required=True)

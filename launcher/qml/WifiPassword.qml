@@ -1,4 +1,4 @@
-// A Wi-Fi network's password (milestone 018), built as Add a game is: the
+// A Wi-Fi network's password, built as Add a game is: the
 // network's name as the heading and a line on what to do, the field, one
 // line under it (what went wrong), then the keyboard (osk.PASSWORD: every
 // key a US keyboard has, Shift giving each its other character). What's
@@ -59,7 +59,7 @@ Fader {
         TextMetrics {
             id: before
             font: fieldText.font
-            text: pw.info.before !== undefined ? pw.info.before : (pw.info.text || "").substring(0, pw.info.cursor || 0)
+            text: pw.info.before || ""
         }
         Item {
             id: inside

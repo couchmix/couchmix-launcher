@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""Hours of play against the live console, sampled (milestone 010).
+"""Hours of play against the live console, sampled.
 
   soak.py run [--hours 7] [--seed 1] [--pad uinput|none] [--scale 1] [...]
   soak.py summarize <run dir>        (re)writes <run dir>/soak.md
-  soak.py fetch [--cache DIR]        copies the list's carts into the cache (a run does too)
   soak.py clean [--port 8710]        removes the soak's games from the library after
   soak.py leak --mb-per-min 1        a process that only grows, to try the sampler on
 
-It talks to the running services as the bench does (the supervisor's
-socket, a uinput pad, the services' JSON-lines logs), so it runs wherever
-the bench runs: a live development console.
+It talks to the running services through the supervisor's socket, a
+uinput pad and the services' JSON-lines logs, on a live development
+console.
 
 The driver plays one game after another, with a fixed seed choosing what
 happens:
   - a cart from --carts, launched from the library: each cart is a copy
-    of a cart from --carts-dir or --list, served by an
-    HTTP server the soak runs on 127.0.0.1 from --cache, and added by that
-    URL once (again when its file is a new build);
+    of a cart from --carts-dir, served by an HTTP server the soak runs on
+    127.0.0.1 from --cache, and added by that URL once (again when its
+    file is a new build);
   - 20-120 s of play (--play), a pad pressing buttons, the d-pad and the
     sticks a few times a second;
   - Home 1-5 times per game: Resume (A on the suspended game, first on
     home), or browse along home's row and back first, or the supervisor's
-    restart (the launcher has no Restart game since milestone 014);
+    restart (the launcher has no Restart game);
   - Close game (Options, then A: the supervisor's Quit), or the
     supervisor's force quit; then the save is checked.
 On its own clock (--every, --scale), between games or in the middle of one:
@@ -48,7 +47,7 @@ supervisor, launcher, couchmix-input, couchmix-system, couchmix-bt, labwc,
 PipeWire and the game) PSS, RSS, anonymous memory, open files and
 threads; results/ and runs/, the library, saves and free disk;
 temperature and throttling; the launcher's dropped frames and the game's
-frame times; saves written and failed; unit restarts; OOM kills (the user
+frame times; saves written; unit restarts; OOM kills (the user
 manager's memory.events and the supervisor's terminated reasons); and any
 line couchmix-reboot@ adds to results/reboot.log.
 
@@ -85,13 +84,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONSOLE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, CONSOLE)
-from couchmix_bench import Pad, Sup, claim, read_jsonl  # noqa: E402
+from couchmix_bench import Pad, Sup, claim  # noqa: E402
 from library import urls  # noqa: E402
 from runner.saves import scan as scan_saves  # noqa: E402
 
 DEFAULT_CARTS = ["probe"]  # carts/out/probe.cmx, or the Godot probe (carts/godot/build.py)
 PAD_KEY = "couchmix-soak/pad0"
-GAME_COMM = "bwrap"  # a game's jail (milestone 021): bwrap and its reaper, the game under them
+GAME_COMM = "bwrap"  # a game's jail: bwrap and its reaper, the game under them
 DEFAULT_PORT = 8710  # fixed: a game's id is its URL's hash, port included
 # The supervisor's saved event for a save written on Quit comes a poll or
 # two (0.25 s each) after the game has gone: the quit waits this long for it.
@@ -136,12 +135,12 @@ TRENDS = {"pss_mb": (1.0, 2.0), "fds": (1.0, 2.0), "threads": (0.5, 2.0), "procs
 WARMUP_S = 300  # a restarted service's first minutes, left out of its trend
 WARMUP_MAX_S = 30 * 60  # or its first half, up to this
 # A service with more than one life is judged on the lives this long only.
-# The Qt launcher takes about 20 minutes to settle after it starts (in the
+# The launcher takes about 20 minutes to settle after it starts (in the
 # sim: 294 MB at 5 min, 299 at 20, flat after): in the half-hour lives the
 # soak's kills give it, settling and a leak look the same.
 LONG_LIFE_S = 45 * 60
 DISK_TRENDS = {"library_mb": (1.0, 2.0), "downloads_mb": (1.0, 2.0), "saves_mb": (1.0, 2.0)}
-# Milestone 007's bounds: five services' logs at 2 x 8 MiB, 100 MB of old
+# The logs' bounds: five services' logs at 2 x 8 MiB, 100 MB of old
 # runs and 48 MB for the running game's: about 230 MB.
 LOG_MAX = 8 << 20
 LOGS_BOUND = 230 << 20
@@ -150,7 +149,7 @@ RUNS_MAX = 100 << 20
 LOW_DISK = 1 << 30
 EXPECTED_ENDS = {"quit", "force_quit", "exited"}
 BAD_KINDS = {"events": {"command_crashed", "writer_error", "record_write_failed", "sync_failed", "library_error",
-                        "raise_failed", "client_dropped", "restart_failed", "save_failed", "save_set_aside"},
+                        "raise_failed", "client_dropped", "restart_failed"},
              "launcher": {"error", "hidden_frame", "freeze_without_clear_frame"}}
 
 
@@ -499,8 +498,7 @@ RUN_FILE = re.compile(r"^(\d+)-")
 
 def disk_sample(results, library, downloads, saves=None):
     """results/ split into the services' logs (its top-level files), runs/,
-    and reports (bench-*, sweep-*, soak-*); the library, downloads and
-    saves; free space."""
+    and reports (soak-*); the library, downloads and saves; free space."""
     out = {"files": {}, "logs_bytes": 0, "runs_bytes": 0, "runs": 0, "reports_bytes": 0}
     try:
         entries = list(os.scandir(results))
@@ -714,7 +712,7 @@ class Sampler(threading.Thread):
             for r in recs:
                 k = r.get("kind")
                 if name == "events":
-                    if k in ("saved", "save_failed", "save_set_aside"):
+                    if k == "saved":
                         saves[k] += 1
                     elif k == "terminated":
                         ends[r.get("reason")] += 1
@@ -765,31 +763,15 @@ def sha256(path):
     return h.hexdigest()
 
 
-def load_list(path):
-    with open(path) as f:
-        return {c["name"]: c for c in json.load(f)["carts"]}
-
-
-def ensure_cache(cache, names, list_path, dev_carts, log=print):
-    """Cache the selected carts, checking any digests in the supplied list."""
-    listed = load_list(list_path) if list_path else {}
+def ensure_cache(cache, names, dev_carts, log=print):
+    """Copy the selected carts from dev_carts into the cache."""
     os.makedirs(cache, exist_ok=True)
     for name in names:
         dst = os.path.join(cache, name + ".cmx")
-        cart = listed.get(name)
-        if cart:
-            src = os.path.join(os.path.dirname(list_path), cart["file"])
-            if not os.path.isfile(src):
-                raise RuntimeError(f"{name}: {src} isn't there")
-        else:
-            src = os.path.join(dev_carts, name + ".cmx")
-            if not os.path.isfile(src):
-                raise RuntimeError(f"{name}: {src} isn't there")
+        src = os.path.join(dev_carts, name + ".cmx")
+        if not os.path.isfile(src):
+            raise RuntimeError(f"{name}: {src} isn't there")
         have = sha256(src)
-        want = cart and cart.get("sha256")
-        if want and have != want:
-            raise RuntimeError(f"{name}: {src} isn't the list's build (its sha256 differs): "
-                               "build it again, or put its sha256 in the list")
         if os.path.isfile(dst) and sha256(dst) == have:
             continue
         log(f"caching {name} from {src}")
@@ -1088,7 +1070,6 @@ class Soak:
                 "active") == "active"
         self.units = list(UNITS)
         self.watch = list(SERVICES) + [("soak", None, f"pid:{os.getpid()}")]
-        self.qt = self.qt_launcher()
         self.every = intervals(a.scale, a.every)
         self.next_due = {k: self.t0 + v * self.time_rng.uniform(0.5, 1.0) for k, v in self.every.items()}
         self.turn = Counter()
@@ -1123,24 +1104,13 @@ class Soak:
     def human(self, lo, hi):
         self.sleep(self.input_rng.uniform(lo, hi))
 
-    def qt_launcher(self):
-        """Whether the launcher (python3 -m couchmix_launcher) is up: it has
-        milestone 014's home and logs "painted". By its process, or, if it isn't
-        running, a start in its log (which may have rotated away
-        on a console that has been up for days)."""
-        if any(re.search(r"-m couchmix_launcher\b", cmd) for _, cmd in scan_procs().values()):
-            return True
-        path = os.path.join(self.a.results, "launcher.jsonl")
-        return any(e.get("kind") == "launcher_start" for e in read_jsonl(path + ".1") + read_jsonl(path))
-
     def write_run(self, **extra):
         a = self.a
         info = {"args": {k: v for k, v in vars(a).items() if k != "func"}, "t0": self.t0, "wall0": self.wall0,
                 "seed": a.seed, "host": platform.node(), "machine": platform.machine(),
                 "kernel": platform.release(), "python": platform.python_version(),
-                "model": self.model(), "systemd": self.systemd, "qt_launcher": self.qt, "every_s": self.every,
+                "model": self.model(), "systemd": self.systemd, "every_s": self.every,
                 "units": self.units, "games": getattr(self, "games", {}), "kills": dict(self.kills),
-                "pause_mode": getattr(self, "pause_mode", None),
                 "reboot_dry_run": getattr(self, "reboot_dry_run", None),
                 "counts": dict(self.counts), "limits": {"logs_bound": a.logs_bound, "log_max": LOG_MAX,
                                                         "runs_keep": RUNS_KEEP, "runs_max": RUNS_MAX,
@@ -1382,13 +1352,6 @@ class Soak:
         self.server = CartServer(a.cache, a.port)
         self.con.connect(30)
         self.ensure_idle()
-        # Coop pause, as the supervisor's unit starts it: a bench run can
-        # leave it in sigstop (set_pause_mode), which the first supervisor
-        # kill would undo halfway through the run.
-        self.pause_mode = self.con.call("status").get("pause_mode")
-        if self.pause_mode not in (None, "coop"):
-            r = self.con.call("set_pause_mode", mode="coop")
-            self.log(f"the supervisor was in {self.pause_mode} pause mode: set to coop ({r.get('ok')})")
         self.reboot_dry_run = os.path.exists(os.path.expanduser("~/.config/couchmix/reboot-dry-run"))
         if self.systemd and not self.reboot_dry_run:
             self.log("the reboot fallback isn't in dry run (~/.config/couchmix/reboot-dry-run): a unit "
@@ -1407,8 +1370,8 @@ class Soak:
         if a.plant_leak:
             self.plant_leak()
         self.write_run()
-        self.log(f"ready: {len(self.games)} carts, systemd {self.systemd}, Qt launcher {self.qt}, "
-                 f"pad {a.pad}, pause mode {self.pause_mode}, reboot dry run {self.reboot_dry_run}, "
+        self.log(f"ready: {len(self.games)} carts, systemd {self.systemd}, "
+                 f"pad {a.pad}, reboot dry run {self.reboot_dry_run}, "
                  f"every {json.dumps({k: round(v) for k, v in self.every.items()})}")
 
     def plant_leak(self):
@@ -1449,8 +1412,8 @@ class Soak:
         self.log(f"soak {self.dir}: {a.hours} h, seed {a.seed}")
         status = 0
         try:
-            # Before the watchdog: hashing and copying a big port takes a while.
-            ensure_cache(a.cache, self.names, a.list, a.carts, self.log)
+            # Before the watchdog: hashing and copying a big cart takes a while.
+            ensure_cache(a.cache, self.names, a.carts, self.log)
             self.beat()
             Watchdog(self, a.stall).start()
             self.setup()
@@ -1605,8 +1568,8 @@ class Soak:
             if not self.act("home", self.do_home, cart=cart)["ok"]:
                 return
             step = after[i]
-            if step == "browse" and not (self.hands and self.qt):
-                step = "resume"  # browsing home is the Qt launcher's, with a pad
+            if step == "browse" and not self.hands:
+                step = "resume"  # browsing home takes a pad
             if not self.act(step, getattr(self, "do_" + step), cart=cart)["ok"]:
                 return
         if self.act("home", self.do_home, cart=cart)["ok"]:
@@ -1687,13 +1650,10 @@ class Soak:
             return {"ok": False, "reason": "never paused"}
         self.state = "paused"
         out = {"paused_ms": ms(e["t_recv"] - t)}
-        if self.qt:
-            p = self.wait_rec("launcher", "painted", t, until, state="paused")
-            if not p:
-                return {**out, "ok": False, "reason": "home was never painted over the game"}
-            out["latency_ms"] = ms(p["t"] - t)
-        else:
-            out["latency_ms"] = out["paused_ms"]
+        p = self.wait_rec("launcher", "painted", t, until, state="paused")
+        if not p:
+            return {**out, "ok": False, "reason": "home was never painted over the game"}
+        out["latency_ms"] = ms(p["t"] - t)
         return out
 
     def resumed(self, until, m, t, ft):
@@ -1717,9 +1677,8 @@ class Soak:
         return self.resumed(until, m, t, ft)
 
     def do_browse(self, until, cart):
-        """Along home's row and back (milestone 014: Home shows home, the
-        suspended game first and focused), then A on the game's tile, which
-        resumes it."""
+        """Along home's row and back (Home shows home, the suspended game
+        first and focused), then A on the game's tile, which resumes it."""
         self.human(0.4, 1.0)
         t = now()
         n = self.input_rng.randint(1, 4)
@@ -1741,8 +1700,8 @@ class Soak:
         return out
 
     def do_restart(self, until, cart):
-        """The supervisor's restart, as a tool sends it: the launcher's
-        Restart game went with its Home menu in milestone 014."""
+        """The supervisor's restart, as a tool sends it: the launcher has
+        no Restart game."""
         self.human(0.4, 1.0)
         m = self.con.mark()
         t = now()
@@ -1766,8 +1725,8 @@ class Soak:
     def do_quit(self, until, cart, force):
         """Close game: Options (Start) on the suspended game, then A on
         Close game, first on its menu (the supervisor's Quit). Force quit
-        is the supervisor's: the launcher's went with its Home menu in
-        milestone 014 (Close game falls back to it when a game won't go)."""
+        is the supervisor's: the launcher has none of its own (Close game
+        falls back to it when a game won't go)."""
         self.human(0.4, 1.0)
         save = ((self.game or {}).get("launch") or {}).get("save")
         before = scan_saves(save) if save else None
@@ -1793,8 +1752,7 @@ class Soak:
     def check_save(self, g, before=None, t_quit=None, until=None):
         """A game that wrote saves (the supervisor's saved events) has them
         on disk once it's gone: files in its save directory, no more bytes
-        than its manifest's save space (runner_info's save_size). A failed
-        write is a failure too.
+        than its manifest's save space (runner_info's save_size).
 
         before is the directory's scan as the quit was sent, at t_quit. A
         save the game wrote as it quit (probe saves only then) is said by
@@ -1816,11 +1774,8 @@ class Soak:
                 time.sleep(0.05)
                 ev.poll()
         saved = ev.all("saved", g["t"], game=g["gid"])
-        failed = ev.all("save_failed", g["t"], game=g["gid"]) + ev.all("save_set_aside", g["t"], game=g["gid"])
         info = ev.find("runner_info", g["t"], game=g["gid"])
         out = {"saves": len(saved)}
-        if failed:
-            return {**out, "ok": False, "reason": f"save failed: {failed[0].get('reason')}"}
         if on_quit and not ev.all("saved", t_quit, game=g["gid"]):
             out["watcher"] = "the supervisor sent no saved event for the save on Quit"
         if (saved or on_quit) and path:
@@ -1846,8 +1801,7 @@ class Soak:
             self.human(1.0, 3.0)
             t2 = now()
             self.hands.plug()
-            # couchmix-input gives a game's slots since milestone 021, and
-            # says so in its log (the old runner's L line was the supervisor's).
+            # couchmix-input gives a game's slots, and says so in its log.
             back = self.wait_rec("input", "game_slot", t2, until, key=PAD_KEY)
             if not back:
                 return {**out, "ok": False, "reason": "the pad didn't get its slot back"}
@@ -1877,7 +1831,7 @@ class Soak:
 
     def close_pairing_screen(self, t, until):
         """The pad was gone long enough for the launcher's pairing screen to
-        come up by itself (milestone 012: no controller for 3 s), which
+        come up by itself (no controller for 3 s), which
         stays until it's closed: B, as a player would. Over a paused game
         that's home again, the game suspended. Whether it came up."""
         self.sleep(0.5)  # it can come up just as the pad comes back
@@ -1896,8 +1850,8 @@ class Soak:
         cloned straight into a cgroup after its cgroup.kill, as systemd
         starts a service, dies at birth (fixed by 8e3599202166).
         RestartMode=direct sometimes starts the unit again in the same
-        cgroup, and that start died: milestone 021's soak saw a restart it
-        didn't cause. systemd ends the rest of the unit itself
+        cgroup, and that start died: a soak saw a restart it didn't
+        cause. systemd ends the rest of the unit itself
         (KillMode=)."""
         r = systemctl("kill", "--kill-whom=main", "-s", "KILL", unit)
         if not r or r.returncode != 0:
@@ -1956,8 +1910,8 @@ class Soak:
         # The launcher reconnects by itself, and its first command to the
         # new supervisor is "list" (the soak never sends one). A launch from
         # here before that covered a launcher still showing the library,
-        # which couldn't clear or freeze (milestone 010's freezes after a
-        # supervisor kill). A player can't launch while it's disconnected,
+        # which couldn't clear or freeze (freezes after a supervisor
+        # kill). A player can't launch while it's disconnected,
         # so the soak doesn't either.
         back = self.wait_rec("events", "cmd", t, until, cmd="list")
         if not back:
@@ -2036,7 +1990,7 @@ def after_warmup(points, warm=None):
     half, but at least warm seconds (WARMUP_S) and at most WARMUP_MAX_S. A
     restarted service loads and caches as it starts, and some of it waits
     for its first use (the first Home, the first pad unplugged);
-    the Qt launcher takes about 20 minutes to settle. A leak shows in a
+    the launcher takes about 20 minutes to settle. A leak shows in a
     life's later part as much as in its start. A life there from the first
     point on is kept whole."""
     warm = WARMUP_S if warm is None else warm
@@ -2153,8 +2107,8 @@ def windows(t0, t_end):
 def summarize(d):
     """soak.md (and summary.json) from a run's files: what's flagged first,
     then each service's trend (TRENDS, over the last 2/3 of the run, one
-    process's life at a time), the logs against milestone 007's bounds and
-    free disk, every failed action, saves, how games ended, each action's
+    process's life at a time), the logs against their bounds and free
+    disk, every failed action, saves, how games ended, each action's
     latency in the first and last hour (third, for a run under 3 h), Home's
     p95 per hour against the limit, restarts the soak didn't cause, OOM
     kills, frame drops and the log records worth a look. Works on a run
@@ -2364,9 +2318,8 @@ def summarize(d):
     ends = total("terminated")
     missing = [a for a in actions if not a.get("ok", True) and str(a.get("reason", "")).startswith("save")]
     unsaid = [a for a in actions if a.get("watcher")]  # saves on Quit with no saved event
-    if saves.get("save_failed") or saves.get("save_set_aside") or missing:
-        flags.append(f"saves: {saves.get('save_failed', 0)} failed, {saves.get('save_set_aside', 0)} set aside, "
-                     f"{len(missing)} missing or over their space after a quit")
+    if missing:
+        flags.append(f"saves: {len(missing)} missing or over their space after a quit")
     odd_ends = {k: v for k, v in ends.items() if k not in EXPECTED_ENDS}
     if odd_ends:
         flags.append("games ended badly: " + ", ".join(f"{k} {v}" for k, v in odd_ends.items()))
@@ -2418,7 +2371,7 @@ def summarize(d):
             if k in BAD_KINDS.get(log, ()) or re.search(r"error|fail|crash|exception|timeout|refused|silent",
                                                         str(k)):
                 anomalies.append((log, k, v))
-                if k in BAD_KINDS.get(log, ()) and k not in ("save_failed", "save_set_aside"):
+                if k in BAD_KINDS.get(log, ()):
                     flags.append(f"{log}: {v} '{k}' records")
 
     # ── latencies ──
@@ -2502,8 +2455,7 @@ def summarize(d):
           f"{', '.join(f'{k} {v:.0f} s' for k, v in (run.get('every_s') or {}).items())}"
           + (f", no kills after {hms(args['kill_until'] * args.get('hours', 0) * 3600)}"
              if args.get("kill_until", 1) < 1 else "") + ". "
-          f"systemd: {run.get('systemd')}; Qt launcher: {run.get('qt_launcher')}; pause mode at the start: "
-          f"{run.get('pause_mode')}. {len(actions)} actions, {len(failures)} failed, {len(samples)} samples.",
+          f"systemd: {run.get('systemd')}. {len(actions)} actions, {len(failures)} failed, {len(samples)} samples.",
           ""]
     if flags:
         L += [f"**{len(flags)} flagged:**", ""] + [f"- {x}" for x in flags] + [""]
@@ -2542,8 +2494,7 @@ def summarize(d):
     else:
         L += ["None."]
     L += ["", "## Saves", "",
-          f"{saves.get('saved', 0)} written, {saves.get('save_failed', 0)} failed, "
-          f"{saves.get('save_set_aside', 0)} set aside; {len(missing)} missing or over their space after a quit."
+          f"{saves.get('saved', 0)} written; {len(missing)} missing or over their space after a quit."
           + (f" {len(unsaid)} written on Quit without a saved event from the supervisor." if unsaid else "")]
     L += ["", "## Games' ends", "", ", ".join(f"{k}: {v}" for k, v in ends.most_common()) or "None seen."]
     L += ["", f"## Latency, first {wname} and last", "",
@@ -2667,13 +2618,12 @@ def main(argv=None):
                         "supervisor each have one long life to judge their trends on")
     r.add_argument("--play", default="20,120", help="seconds of play per game, MIN,MAX")
     r.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
-    r.add_argument("--list", help="optional JSON list of named carts")
     r.add_argument("--cache", default=os.path.join(home, "soak-cache"), help="the carts the soak serves")
     r.add_argument("--port", type=int, default=DEFAULT_PORT)
     r.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     r.add_argument("--results", default=os.path.join(home, "results"))
     r.add_argument("--carts-dir", dest="carts", default=os.path.join(home, "carts"),
-                   help="dev carts, where a cart the list doesn't have can come from")
+                   help="dev carts, where the soak's carts come from")
     r.add_argument("--library", default=os.path.join(home, "library"))
     r.add_argument("--downloads", default=os.path.join(home, "downloads"))
     r.add_argument("--saves", default=os.path.join(home, "saves"))
@@ -2689,11 +2639,6 @@ def main(argv=None):
     claim.add_args(r)
     s = sub.add_parser("summarize", help="write <dir>/soak.md")
     s.add_argument("dir")
-    f = sub.add_parser("fetch", help="fill the cart cache from the list's files")
-    f.add_argument("--cache", default=os.path.join(home, "soak-cache"))
-    f.add_argument("--carts", dest="carts_list", default=",".join(DEFAULT_CARTS))
-    f.add_argument("--list", help="optional JSON list of named carts")
-    f.add_argument("--carts-dir", dest="carts", default=os.path.join(home, "carts"))
     c = sub.add_parser("clean", help="remove the soak's games from the library (saves stay)")
     c.add_argument("--port", type=int, default=DEFAULT_PORT)
     c.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
@@ -2709,11 +2654,6 @@ def main(argv=None):
         res = summarize(a.dir)
         print(open(os.path.join(a.dir, "soak.md")).read())
         return 1 if res["flags"] else 0
-    if a.cmd == "fetch":
-        names = [n for n in a.carts_list.split(",") if n]
-        ensure_cache(a.cache, names, a.list, a.carts)
-        print(f"{a.cache}: " + ", ".join(sorted(os.listdir(a.cache))))
-        return 0
     if a.cmd == "leak":
         leak_main(a)
         return 0

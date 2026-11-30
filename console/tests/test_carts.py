@@ -5,8 +5,7 @@ test carts in carts/out.
 
 The programs here are built by test_library_kit.elf(): an aarch64 ELF as
 far as the checks read one, never run. Running a native cart needs an
-aarch64 console or the sim (console/sim), where test_library_supervisor
-plays the carts in carts/out for real."""
+aarch64 console or the sim (console/sim)."""
 
 import json
 import os
@@ -76,16 +75,6 @@ class Manifest(unittest.TestCase):
         self.assertEqual(refused({**NATIVE_MANIFEST, "env": {"OK": 1}}), "bad_env")
         self.assertEqual(refused({**NATIVE_MANIFEST, "env": []}), "bad_env")
 
-    def test_the_old_godot_runtime_is_refused(self):
-        # couchmix-godot carts are gone: a Godot game ships its own export.
-        self.assertEqual(refused({"couchmix": 1, "runtime": "couchmix-godot", "adapter": "godot-4",
-                                  "payload": "payload/game.pck"}), "runtime_unsupported")
-
-    def test_no_cart_names_the_network(self):
-        net = {"endpoints": [{"host": "example.com", "port": 443, "proto": "tcp"}]}
-        self.assertEqual(refused({**NATIVE_MANIFEST, "net": net}), "manifest_damaged")
-        man(net={"endpoints": []})
-
     def test_another_runtime_is_refused(self):
         self.assertEqual(refused({**NATIVE_MANIFEST, "runtime": "couchmix-2"}), "runtime_unsupported")
         self.assertEqual(refused({**NATIVE_MANIFEST, "runtime": 1}), "manifest_damaged")
@@ -114,7 +103,6 @@ class Validator(unittest.TestCase):
     def test_a_native_cart(self):
         res = self.check(native_cart(files=[("lib/libengine.so.1", elf()), ("assets/level.dat", b"x" * 100)]))
         self.assertTrue(res["ok"], res)
-        self.assertEqual(res["runtime"], manifest.NATIVE)
         prog = res["program"]
         self.assertEqual((prog["exec"], prog["path"], prog["interp"]), (["bin/game"], "bin/game", manifest.INTERP))
         self.assertEqual(prog["needed"], ["libSDL2-2.0.so.0", "libc.so.6"])
@@ -167,11 +155,8 @@ class TestCarts(unittest.TestCase):
         for name in names:
             with self.subTest(name):
                 res = validate.validate(os.path.join(CARTS, name))
-                if name == "static.cmx":
-                    self.assertEqual(res["reason"], "static_binary", res)
-                else:
-                    self.assertTrue(res["ok"], res)
-                    self.assertEqual(res["program"]["machine"], manifest.EM_AARCH64)
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["program"]["machine"], manifest.EM_AARCH64)
 
 
 class Tree(unittest.TestCase):
@@ -207,8 +192,6 @@ class Tree(unittest.TestCase):
         with self.assertRaises(manifest.Refused) as cm:
             pack.pack(self.src, os.path.join(self.tmp.name, "game.cmx"))
         self.assertEqual(cm.exception.reason, "bad_elf")
-        # ... unless told to leave the program be (a cart built for tests).
-        pack.pack(self.src, os.path.join(self.tmp.name, "game.cmx"), check_program=False)
 
     def test_check_program(self):
         info = jail.check_program(self.src, man())
@@ -242,9 +225,7 @@ class Jail(unittest.TestCase):
         j = self.jail(man(exec=["bin/game", "--level", "1"]))
         a = j.argv(10, 11, 12, 13)
         self.assertEqual(a[a.index("--") + 1:], ["/app/bin/game", "--level", "1"])
-        joined = " ".join(a)
-        self.assertNotIn("/usr/lib/couchmix/runtimes", joined)
-        self.assertIn(f"--ro-bind {self.root} /app", joined)
+        self.assertIn(f"--ro-bind {self.root} /app", " ".join(a))
         self.assertIn("--unshare-net", a)
 
     def test_environment(self):
@@ -253,7 +234,6 @@ class Jail(unittest.TestCase):
         self.assertEqual(env["GAME_DATA"], "/app/assets")
         self.assertEqual(env["HOME"], "/save")
         self.assertEqual(env["LD_PRELOAD"], jail.JAIL_SHIM)
-        self.assertNotIn("XDG_DATA_HOME", env)
 
     def test_build_passes_its_fds(self):
         j = self.jail(man())

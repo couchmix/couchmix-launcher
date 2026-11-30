@@ -1,4 +1,4 @@
-// Joining a Wi-Fi network (milestone 018), laid out as the pairing screen
+// Joining a Wi-Fi network, laid out as the pairing screen
 // (Pairing.qml): centred, 960 px wide, the title, then one row on a raised
 // panel saying how it's going (the pairing screen's spinner while it
 // joins), then its button once it's done: Done, Next in the first-time

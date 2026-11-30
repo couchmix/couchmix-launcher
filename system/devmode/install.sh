@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install developer mode's root side (milestone 020): the helper, its
+# Install developer mode's root side: the helper, its
 # units, the polkit rule that lets the console's user start it, and the
 # console's user's name for it. Run as root:
 #
@@ -51,7 +51,7 @@ EOF
   chmod 644 "$ROOT/etc/couchmix/devmode-setup-sh"
   echo "marked: developer mode stays on ($ROOT/etc/couchmix/devmode-setup-sh)"
 fi
-printf '# The console'"'"'s user, for developer mode'"'"'s root helper (milestone 020).\nuser=%s\n' "$USER_" \
+printf '# The console'"'"'s user, for developer mode'"'"'s root helper.\nuser=%s\n' "$USER_" \
   > "$ROOT/etc/couchmix/devmode.conf.new"
 chmod 644 "$ROOT/etc/couchmix/devmode.conf.new"
 mv -f "$ROOT/etc/couchmix/devmode.conf.new" "$ROOT/etc/couchmix/devmode.conf"

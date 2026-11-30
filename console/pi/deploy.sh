@@ -23,7 +23,7 @@ pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
 rsync -az --delete \
   --exclude results/ --exclude '__pycache__/' \
   --exclude tests/ --exclude sim/ \
-  --exclude 'runner/tests/' --exclude 'runner/couchmix-shim.so' \
+  --exclude 'runner/couchmix-shim.so' \
   -- ./ "$HOST:couchmix-console/"
 rsync -az --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ../launcher/ "$HOST:couchmix-launcher/"
 rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ../system/ "$HOST:couchmix-system/"

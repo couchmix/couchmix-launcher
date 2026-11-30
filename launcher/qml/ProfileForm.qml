@@ -65,7 +65,7 @@ Fader {
             TextMetrics {
                 id: before
                 font: nameText.font
-                text: form.f.before !== undefined ? form.f.before : (form.f.text || "").substring(0, form.f.cursor || 0)
+                text: form.f.before || ""
             }
             Text {
                 id: nameText

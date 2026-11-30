@@ -1,4 +1,4 @@
-# couchmix-system's Wi-Fi tests against the real nmcli (milestone 018):
+# couchmix-system's Wi-Fi tests against the real nmcli:
 # Debian trixie's NetworkManager (for nmcli, 1.52, the Pi's) and
 # python-dbusmock's NetworkManager template on a private system bus. No
 # NetworkManager daemon runs: the mock is the one on the bus. From the repo
