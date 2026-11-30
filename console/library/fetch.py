@@ -88,7 +88,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import urls, validate  # noqa: E402
+from library import bundle, urls, validate  # noqa: E402
 
 _CANONICAL_URI_RE = re.compile(
     r"^landrop://[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
@@ -114,7 +114,14 @@ SYNC_EVERY = 4 * MiB
 BLOCK = 4096  # the card's block: what an unpacked file takes at least
 fdatasync = getattr(os, "fdatasync", os.fsync)  # macOS has no fdatasync
 
-EXIT = {"installed": 0, "failed": 1, "interrupted": 2, "cancelled": 3}
+EXIT = {
+    "installed": 0,
+    "up_to_date": 0,
+    "checked": 0,
+    "failed": 1,
+    "interrupted": 2,
+    "cancelled": 3,
+}
 
 # Whether pressing Retry might help. The launcher offers Retry for every
 # error; this decides the wording.
@@ -294,21 +301,38 @@ class SafeHTTPSHandler(urllib.request.HTTPSHandler):
 class Redirects(urllib.request.HTTPRedirectHandler):
     max_redirections = MAX_REDIRECTS
 
-    def __init__(self, log):
+    def __init__(self, log, cond_for_url=None):
         super().__init__()
         self.log = log
+        self.cond_for_url = None
+        if isinstance(cond_for_url, str) and cond_for_url:
+            try:
+                self.cond_for_url = urls.normalize(cond_for_url)
+            except urls.BadURL:
+                self.cond_for_url = cond_for_url
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old_u = urllib.parse.urlsplit(req.full_url)
         scheme = urllib.parse.urlsplit(newurl).scheme.lower()
         if scheme not in ("http", "https"):
             raise RedirectRefused(f"redirected to a {scheme}: address ({newurl}); only http and https are followed")
         try:
-            urls.normalize(newurl)
+            norm_new = urls.normalize(newurl)
         except urls.BadURL as e:
             raise Fail("access_denied", f"refused redirect to {newurl}: {e.detail}") from None
+        if old_u.scheme.lower() == "https" and scheme == "http":
+            raise Fail("secure_connection_failed", f"refused redirect from https to plain http ({newurl})")
         self.log.append(newurl)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
+            # Do not send validators from an old destination to a different redirect target.
+            if not self.cond_for_url or norm_new != self.cond_for_url:
+                for hdr in list(new.headers):
+                    if hdr.lower() in ("if-none-match", "if-modified-since"):
+                        new.remove_header(hdr)
+                for hdr in list(new.unredirected_hdrs):
+                    if hdr.lower() in ("if-none-match", "if-modified-since"):
+                        new.unredirected_hdrs.pop(hdr, None)
             # urllib reads the whole redirect body (fp.read()) before it
             # follows the redirect: a 302 with an endless body would be read
             # into memory until the cap killed us. Closed, it reads as empty.
@@ -316,13 +340,13 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         return new
 
 
-def build_opener(hops, allow_private=False):
+def build_opener(hops, allow_private=False, cond_for_url=None):
     """http and https only (urlopen's default opener also reads file:// and
     ftp://), no proxies, our own redirect limit."""
     o = urllib.request.OpenerDirector()
     for h in (urllib.request.UnknownHandler(), SafeHTTPHandler(allow_private=allow_private),
               SafeHTTPSHandler(context=ssl.create_default_context(), allow_private=allow_private),
-              Redirects(hops), urllib.request.HTTPDefaultErrorHandler(),
+              Redirects(hops, cond_for_url=cond_for_url), urllib.request.HTTPDefaultErrorHandler(),
               urllib.request.HTTPErrorProcessor()):
         o.add_handler(h)
     return o
@@ -549,7 +573,7 @@ class Fetch:
     def __init__(self, a):
         self.a = a
         self.url = a.url
-        self.host = urllib.parse.urlsplit(self.url).hostname or "?"
+        self.target_url = self.url
         self.part = os.path.join(a.downloads, a.id + ".part")
         self.side = os.path.join(a.downloads, a.id + ".json")
         self.dest_dir = os.path.join(a.library, a.id)
@@ -571,11 +595,16 @@ class Fetch:
         self.last_progress = time.monotonic()
         self.samples = collections.deque()
         self.last_emit = 0.0
-        self.etag = self.last_modified = None
+        self.etag = self.weak_etag = self.last_modified = None
         self.final_url = self.url
         self.hops = []
         self.prior_hops = []
         self.prior_insecure = False
+        self.bundle = None
+        self.expected_sha256 = None
+        self.expected_size = None
+        self.bundle_insecure = False
+        self.updating = bool(getattr(a, "replace", False))
         self.allow_private = bool(getattr(a, "allow_private", False))
         self.prechecked = False
         # Verifying's pace: whether a game is in front (--front-flag), looked
@@ -583,6 +612,10 @@ class Fetch:
         self.slow = False
         self.slow_seen = None
         self.pace_mark = None
+
+    @property
+    def host(self):
+        return urllib.parse.urlsplit(self.target_url).hostname or "?"
 
     # progress, the stall clock and the rate all hang off this
     def progress(self, force=False):
@@ -627,18 +660,19 @@ class Fetch:
     def current_host(self):
         return urllib.parse.urlsplit(self.hops[-1]).hostname if self.hops else self.host
 
-    def resolve(self):
+    def resolve(self, url=None):
         """Look the host up before urllib does, so a failure or a hung DNS
         server is reported as what it is. The watchdog covers the hang."""
         self.phase = "resolving"
-        u = urllib.parse.urlsplit(self.url)
+        u = urllib.parse.urlsplit(url or self.target_url)
+        host = u.hostname or "?"
         try:
             infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80),
                                        0, socket.SOCK_STREAM)
         except socket.gaierror as e:
-            raise classify_os(e, self.host, False) from None
+            raise classify_os(e, host, False) from None
         for _, _, _, _, sockaddr in infos:
-            check_peer_ip(sockaddr[0], self.host, allow_private=self.allow_private)
+            check_peer_ip(sockaddr[0], host, allow_private=self.allow_private)
 
     def request(self, have, sc):
         self.phase = "connecting"
@@ -647,7 +681,7 @@ class Fetch:
         if have:
             headers["Range"] = f"bytes={have}-"
             headers["If-Range"] = sc.get("etag") or sc["last_modified"]
-        req = urllib.request.Request(self.url, headers=headers)
+        req = urllib.request.Request(self.target_url, headers=headers)
         self.hops.clear()
         try:
             return build_opener(self.hops, allow_private=self.allow_private).open(req, timeout=self.a.stall)
@@ -671,7 +705,7 @@ class Fetch:
         self.last_progress = time.monotonic()
         headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*",
                    "Range": f"bytes={start}-{end - 1}", "If-Range": validator}
-        req = urllib.request.Request(self.url, headers=headers)
+        req = urllib.request.Request(self.target_url, headers=headers)
         try:
             resp = build_opener([], allow_private=self.allow_private).open(req, timeout=self.a.stall)
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
@@ -716,7 +750,52 @@ class Fetch:
         if not res["ok"] and res["reason"] in PRECHECK_REFUSES:
             raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
 
+    def _recover_dir(self):
+        """Safely reconcile half-finished install/replace state in dest_dir."""
+        backups = []
+        root_parts = []
+        try:
+            names = sorted(os.listdir(self.dest_dir))
+        except OSError:
+            names = []
+        for name in names:
+            if name.startswith(".root-old-"):
+                backups.append(os.path.join(self.dest_dir, name))
+            elif name == "root.part" or name.startswith("root.part-"):
+                root_parts.append(os.path.join(self.dest_dir, name))
+        installed_new = self.installed + ".new"
+        if backups and os.path.isfile(installed_new) and os.path.lexists(self.root) and not root_parts:
+            try:
+                os.replace(installed_new, self.installed)
+                fsync_dir(self.dest_dir)
+            except OSError as e:
+                # Preserve installed.json.new and .root-old-* so recovery can be retried
+                # without pairing the new root tree with the old receipt.
+                raise Fail(
+                    "interrupted",
+                    f"couldn't finish previous install recovery: {e}",
+                    keep_part=True,
+                ) from None
+        unlink(installed_new)
+        for rp in root_parts:
+            shutil.rmtree(rp, ignore_errors=True)
+        if backups and not os.path.lexists(self.root) and os.path.isfile(self.installed):
+            try:
+                os.rename(backups[-1], self.root)
+                backups.pop()
+                fsync_dir(self.dest_dir)
+            except OSError as e:
+                raise Fail(
+                    "interrupted",
+                    f"couldn't restore previous install backup: {e}",
+                    keep_part=True,
+                ) from None
+        for b in backups:
+            shutil.rmtree(b, ignore_errors=True)
+
     def run(self):
+        if getattr(self.a, "check_update", False):
+            return self.check_update()
         os.makedirs(self.a.downloads, exist_ok=True)
         if not os.path.isdir(self.dest_dir):
             raise Fail("interrupted", "the game was removed from the library during the download")
@@ -739,31 +818,50 @@ class Fetch:
             for f in os.listdir(self.dest_dir):
                 if f.startswith("installed.json.tmp-"):
                     unlink(os.path.join(self.dest_dir, f))
-            if os.path.lexists(self.root_part):
-                shutil.rmtree(self.root_part)
+            self._recover_dir()
             emit(state="connecting")
             self.check_space()
-            self.resolve()
 
             sc = self.load_sidecar()
             have = os.path.getsize(self.part) if os.path.exists(self.part) else 0
-            if have and not (sc and sc.get("url") == self.url and (sc.get("etag") or sc.get("last_modified"))):
+            if have and not (
+                sc
+                and sc.get("url") == self.url
+                and bool(sc.get("updating")) == self.updating
+                and (sc.get("etag") or sc.get("last_modified"))
+            ):
                 self.discard()  # can't resume safely without a validator
                 have, sc = 0, None
             if have and sc.get("total") is not None and have > sc["total"]:
                 self.discard()
                 have, sc = 0, None
+            if have and sc.get("cart_url"):
+                resumed = self._revalidate_bundle_resume(have, sc)
+                if resumed is None:
+                    return 0  # up_to_date short-circuit already reported
+                have, sc = resumed
+
+            self.resolve()
 
             for attempt in range(2):
                 try:
-                    return self.transfer(have, sc)
+                    return self.transfer(have, sc, allow_bundle=not bool(self.bundle))
                 except Restart:
                     if attempt:
                         raise Fail("interrupted", f"{self.host} keeps changing the file; try again") from None
                     self.discard()
                     self.prior_hops = []
                     self.prior_insecure = False
+                    self.target_url = self.url
+                    self.final_url = self.url
+                    self.hops = []
+                    self.bundle = None
+                    self.expected_sha256 = None
+                    self.expected_size = None
+                    self.bundle_insecure = False
+                    self.prechecked = False
                     have, sc = 0, None
+                    self.resolve()
         finally:
             os.close(self.lock_fd)
 
@@ -777,13 +875,20 @@ class Fetch:
         else:
             cur_safe = set(self.hops)
             self.hops = [u for u in prior_hops if u not in cur_safe] + list(self.hops)
-        if self.final_url == self.url and isinstance(sc.get("final_url"), str) and sc["final_url"]:
+        if self.final_url == self.target_url and isinstance(sc.get("final_url"), str) and sc["final_url"]:
             self.final_url = sc["final_url"]
 
     def write_sidecar(self, started=None):
         write_json_atomic(self.side, {
             "url": self.url,
+            "cart_url": self.target_url if self.bundle else None,
+            "expected_sha256": self.expected_sha256,
+            "expected_size": self.expected_size,
+            "bundle": self.bundle,
+            "bundle_insecure": self.bundle_insecure,
+            "updating": self.updating,
             "etag": self.etag,
+            "weak_etag": self.weak_etag,
             "last_modified": self.last_modified,
             "total": self.total,
             "final_url": self.final_url,
@@ -792,14 +897,509 @@ class Fetch:
             "started": started if isinstance(started, (int, float)) else time.time(),
         })
 
-    def transfer(self, have, sc):
+    def _revalidate_bundle_resume(self, have, sc):
+        """Re-check the bundle index before resuming a paused bundle cartridge so
+        resume always follows the latest release and never loops on a removed cart."""
+        cart_url = sc.get("cart_url")
+        binfo = sc.get("bundle") if isinstance(sc.get("bundle"), dict) else None
+        if not isinstance(cart_url, str):
+            self.discard()
+            return 0, None
+        try:
+            norm_cart = urls.normalize(cart_url)
+        except urls.BadURL:
+            self.discard()
+            return 0, None
+        if norm_cart != cart_url:
+            self.discard()
+            return 0, None
+
+        self.target_url = self.url
+        self.final_url = self.url
+        self.resolve()
+
+        cond = {}
+        cond_for_url = None
+        if binfo:
+            b_etag = binfo.get("etag") or binfo.get("weak_etag")
+            b_lm = binfo.get("last_modified")
+            if b_etag:
+                cond["If-None-Match"] = b_etag
+            elif b_lm:
+                cond["If-Modified-Since"] = b_lm
+            cond_for_url = binfo.get("final_url")
+
+        code, h, final_url, resp = self._open_check(
+            self.url,
+            method="GET",
+            headers=cond,
+            cond_for_url=cond_for_url,
+        )
+        self.final_url = final_url
+        if code == 304:
+            rel = binfo.get("release") if binfo else None
+            cur_rel = getattr(self.a, "current_release", None)
+            if self.updating and cur_rel is not None and rel is not None and rel < cur_rel:
+                raise Fail(
+                    "invalid_cart",
+                    f"bundle release {rel} is older than installed release {cur_rel}",
+                    reason="rollback",
+                )
+            self.target_url = cart_url
+            self.bundle = binfo
+            self.expected_sha256 = sc.get("expected_sha256")
+            self.expected_size = sc.get("expected_size")
+            self.bundle_insecure = bool(sc.get("bundle_insecure"))
+            self.final_url = self.target_url
+            self.hops = []
+            return have, sc
+
+        raw_etag = h.get("ETag")
+        strong = raw_etag if raw_etag and not raw_etag.startswith("W/") else None
+        weak = raw_etag if raw_etag and raw_etag.startswith("W/") else None
+        lm = h.get("Last-Modified")
+        ctype = (h.get("Content-Type") or "").lower()
+        cl = h.get("Content-Length")
+        total = int(cl) if cl and cl.strip().isdigit() else None
+        if total is not None and total > bundle.BUNDLE_MAX and "json" not in ctype:
+            resp.close()
+            self.discard()
+            self.hops = []
+            self.target_url = self.url
+            self.final_url = self.url
+            return 0, None
+        raw = self._read_bounded_bundle(resp, expected_total=total)
+        if not bundle.looks_like_json(raw[:64], ctype):
+            if raw[:4] == validate.ZIP_MAGIC:
+                self.discard()
+                self.hops = []
+                self.target_url = self.url
+                self.final_url = self.url
+                return 0, None
+            self.sniff(raw[:64], ctype)
+
+        b = self._parse_bundle_bytes(raw)
+        new_bundle = {
+            "format": b["format"],
+            "release": b["release"],
+            "name": b["name"],
+            "version": b["version"],
+            "creator": b["creator"],
+            "description": b["description"],
+            "cart_url": b["cart"]["url"],
+            "cart_sha256": b["cart"]["sha256"],
+            "cart_size": b["cart"]["size"],
+            "etag": strong,
+            "weak_etag": weak,
+            "last_modified": lm,
+            "final_url": self.final_url,
+            "redirects": list(self.hops),
+            "insecure": self.insecure(),
+        }
+        if self.updating:
+            cmp = bundle.compare_update(
+                getattr(self.a, "current_sha256", None),
+                getattr(self.a, "current_release", None),
+                b,
+            )
+            if cmp == "rollback":
+                raise Fail(
+                    "invalid_cart",
+                    f"bundle release {b['release']} is older than installed release {self.a.current_release}",
+                    reason="rollback",
+                )
+            if cmp == "up_to_date":
+                self.discard()
+                finish(
+                    "up_to_date",
+                    size=new_bundle["cart_size"],
+                    sha256=self.a.current_sha256,
+                    etag=strong,
+                    weak_etag=weak,
+                    last_modified=lm,
+                    final_url=self.final_url,
+                    redirects=list(self.hops),
+                    insecure=self.insecure(),
+                    bundle=new_bundle,
+                )
+                return None
+
+        self.bundle = new_bundle
+        self.bundle_insecure = self.insecure()
+        self.hops = []
+        self.expected_sha256 = b["cart"]["sha256"]
+        self.expected_size = b["cart"]["size"]
+        if b["cart"]["url"] == cart_url and b["cart"]["sha256"] == sc.get("expected_sha256"):
+            self.target_url = cart_url
+            self.final_url = self.target_url
+            return have, sc
+
+        # Index now points at a newer/different cartridge: discard old partial and start fresh.
+        self.discard()
+        self.target_url = b["cart"]["url"]
+        self.final_url = self.target_url
+        self.etag = self.weak_etag = self.last_modified = None
+        self.prior_hops = []
+        self.prior_insecure = False
+        self.prechecked = False
+        if self.expected_size is not None:
+            if self.expected_size > self.max_bytes:
+                raise Fail(
+                    "too_large",
+                    f"the cartridge is {validate.mib(self.expected_size)}; the limit is {validate.mib(self.max_bytes)}",
+                    size=self.expected_size,
+                )
+            self.check_space(self.expected_size)
+        return 0, None
+
+    def _open_check(self, url, method="GET", headers=None, cond_for_url=None):
+        self.phase = "connecting"
+        self.last_progress = time.monotonic()
+        hdrs = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*"}
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(url, headers=hdrs, method=method)
+        self.hops.clear()
+        try:
+            resp = build_opener(
+                self.hops,
+                allow_private=self.allow_private,
+                cond_for_url=cond_for_url,
+            ).open(req, timeout=self.a.stall)
+            final_url = getattr(resp, "url", None) or resp.geturl() or url
+            code = getattr(resp, "status", None) or resp.getcode()
+            return code, resp.headers, final_url, resp
+        except urllib.error.HTTPError as e:
+            final_url = getattr(e, "url", None) or e.geturl() or url
+            if e.code == 304 or (method == "HEAD" and e.code in (405, 501)):
+                hdr_out = e.headers
+                e.close()
+                return e.code, hdr_out, final_url, None
+            raise classify_http(e.code, e.headers, self.current_host(), len(self.hops)) from None
+        except RedirectRefused as e:
+            raise classify_os(e, self.current_host(), False) from None
+        except urllib.error.URLError as e:
+            reason = e.reason if isinstance(e.reason, BaseException) else e
+            raise classify_os(reason, self.current_host(), False) from None
+        except (OSError, http.client.HTTPException) as e:
+            raise classify_os(e, self.current_host(), False) from None
+
+    def _read_bounded_bundle(self, resp, expected_total=None):
+        if expected_total is not None and expected_total > bundle.BUNDLE_MAX:
+            resp.close()
+            raise Fail(
+                "invalid_cart",
+                f"bundle index is over {bundle.BUNDLE_MAX >> 10} KiB",
+                reason="bundle_damaged",
+            )
+        buf = bytearray()
+        try:
+            while len(buf) <= bundle.BUNDLE_MAX:
+                chunk = resp.read1(min(CHUNK, bundle.BUNDLE_MAX + 1 - len(buf)))
+                if not chunk:
+                    break
+                self.last_progress = time.monotonic()
+                buf += chunk
+                if expected_total is not None and len(buf) > expected_total:
+                    raise Fail("interrupted", f"{self.current_host()} sent more bytes than Content-Length")
+        except (Fail, Cancelled):
+            raise
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            raise classify_os(e, self.current_host(), True) from None
+        finally:
+            resp.close()
+        if expected_total is not None and len(buf) < expected_total:
+            raise Fail("interrupted", f"the connection closed after {len(buf)} of {expected_total} bytes")
+        return bytes(buf)
+
+    def _parse_bundle_bytes(self, raw):
+        orig_is_http = urllib.parse.urlsplit(self.url).scheme.lower() == "http"
+        if not orig_is_http and self.insecure():
+            raise Fail("secure_connection_failed", "an https bundle redirected to plain http")
+        try:
+            return bundle.parse(
+                raw,
+                base_url=self.final_url,
+                allow_http=orig_is_http,
+                max_cart_bytes=self.max_bytes,
+            )
+        except bundle.NotABundle:
+            raise Fail("not_a_cart", "this address is JSON, not a cartridge or bundle") from None
+        except validate.Refused as r:
+            if r.reason == "too_large":
+                raise Fail("too_large", r.detail) from None
+            raise Fail("invalid_cart", r.detail, reason=r.reason) from None
+
+    def _finish_bundle_check(self, raw, strong, weak, lm):
+        b = self._parse_bundle_bytes(raw)
+        b_meta = {
+            "format": b["format"],
+            "release": b["release"],
+            "name": b["name"],
+            "version": b["version"],
+            "creator": b["creator"],
+            "description": b["description"],
+            "cart_url": b["cart"]["url"],
+            "cart_sha256": b["cart"]["sha256"],
+            "cart_size": b["cart"]["size"],
+            "etag": strong,
+            "weak_etag": weak,
+            "last_modified": lm,
+            "final_url": self.final_url,
+            "redirects": list(self.hops),
+            "insecure": self.insecure(),
+        }
+        cmp = bundle.compare_update(
+            getattr(self.a, "current_sha256", None),
+            getattr(self.a, "current_release", None),
+            b,
+        )
+        if cmp == "up_to_date":
+            finish(
+                "checked",
+                status="up_to_date",
+                bundle_etag=strong,
+                bundle_weak_etag=weak,
+                bundle_last_modified=lm,
+                final_url=self.final_url,
+                insecure=self.insecure(),
+                bundle=b_meta,
+            )
+            return 0
+        if cmp == "rollback":
+            finish(
+                "checked",
+                status="up_to_date",
+                rollback_ignored=True,
+                remote_release=b["release"],
+                bundle_etag=strong,
+                bundle_weak_etag=weak,
+                bundle_last_modified=lm,
+                final_url=self.final_url,
+                insecure=self.insecure(),
+            )
+            return 0
+        finish(
+            "checked",
+            status="update_available",
+            release=b["release"],
+            version=b["version"],
+            name=b["name"],
+            size=b["cart"]["size"],
+            sha256=b["cart"]["sha256"],
+            cart_url=b["cart"]["url"],
+            bundle_etag=strong,
+            bundle_weak_etag=weak,
+            bundle_last_modified=lm,
+            final_url=self.final_url,
+            insecure=self.insecure(),
+        )
+        return 0
+
+    def check_update(self):
+        emit(state="connecting")
+        self.resolve()
+        cond = {}
+        cur_etag = getattr(self.a, "current_etag", None)
+        cur_lm = getattr(self.a, "current_last_modified", None)
+        cur_size = getattr(self.a, "current_size", None)
+        cur_final_url = getattr(self.a, "current_final_url", None)
+        if cur_final_url:
+            try:
+                cur_final_url = urls.normalize(cur_final_url)
+            except urls.BadURL:
+                pass
+        if cur_etag:
+            cond["If-None-Match"] = cur_etag
+        elif cur_lm:
+            cond["If-Modified-Since"] = cur_lm
+
+        source_kind = getattr(self.a, "source_kind", "url")
+        if source_kind == "bundle":
+            code, h, final_url, resp = self._open_check(
+                self.url, method="GET", headers=cond, cond_for_url=cur_final_url
+            )
+            self.final_url = final_url
+            if code == 304:
+                finish("checked", status="up_to_date", final_url=self.final_url, insecure=self.insecure())
+                return 0
+            raw_etag = h.get("ETag")
+            strong = raw_etag if raw_etag and not raw_etag.startswith("W/") else None
+            weak = raw_etag if raw_etag and raw_etag.startswith("W/") else None
+            lm = h.get("Last-Modified")
+            ctype = (h.get("Content-Type") or "").lower()
+            cl = h.get("Content-Length")
+            total = int(cl) if cl and cl.strip().isdigit() else None
+            if total is not None and total > bundle.BUNDLE_MAX and "json" not in ctype:
+                try:
+                    head = self._read_sniff(resp)
+                except (OSError, http.client.HTTPException, ValueError) as e:
+                    raise classify_os(e, self.current_host(), True) from None
+                finally:
+                    resp.close()
+                if head[:4] != validate.ZIP_MAGIC:
+                    self.sniff(head, ctype)
+                if total > self.max_bytes:
+                    raise Fail(
+                        "too_large",
+                        f"the cartridge is {validate.mib(total)}; the limit is {validate.mib(self.max_bytes)}",
+                        size=total,
+                    )
+                finish(
+                    "checked",
+                    status="update_available",
+                    size=total,
+                    etag=strong,
+                    weak_etag=weak,
+                    last_modified=lm,
+                    final_url=self.final_url,
+                    insecure=self.insecure(),
+                )
+                return 0
+            raw = self._read_bounded_bundle(resp, expected_total=total)
+            if not bundle.looks_like_json(raw[:64], ctype):
+                if raw[:4] == validate.ZIP_MAGIC:
+                    size_val = total if total is not None else len(raw)
+                    if size_val > self.max_bytes:
+                        raise Fail(
+                            "too_large",
+                            f"the cartridge is {validate.mib(size_val)}; the limit is {validate.mib(self.max_bytes)}",
+                            size=size_val,
+                        )
+                    finish(
+                        "checked",
+                        status="update_available",
+                        size=size_val,
+                        etag=strong,
+                        weak_etag=weak,
+                        last_modified=lm,
+                        final_url=self.final_url,
+                        insecure=self.insecure(),
+                    )
+                    return 0
+                self.sniff(raw[:64], ctype)
+            return self._finish_bundle_check(raw, strong, weak, lm)
+
+        code, h, final_url, resp = self._open_check(
+            self.url, method="HEAD", headers=cond, cond_for_url=cur_final_url
+        )
+        if resp is not None:
+            resp.close()
+        if code in (405, 501):
+            code, h, final_url, resp = self._open_check(
+                self.url,
+                method="GET",
+                headers={**cond, "Range": "bytes=0-0"},
+                cond_for_url=cur_final_url,
+            )
+            if resp is not None:
+                resp.close()
+        self.final_url = final_url
+        if code == 304:
+            finish("checked", status="up_to_date", final_url=self.final_url, insecure=self.insecure())
+            return 0
+        if code not in (200, 206):
+            raise classify_http(code, h, self.current_host(), len(self.hops))
+        ctype = (h.get("Content-Type") or "").lower()
+        if "html" in ctype:
+            raise Fail("not_a_cart", "this address is a web page, not a cartridge", hint="web_page")
+        if "json" in ctype:
+            code, h, final_url, resp = self._open_check(
+                self.url, method="GET", headers=cond, cond_for_url=cur_final_url
+            )
+            self.final_url = final_url
+            if code == 304:
+                finish("checked", status="up_to_date", final_url=self.final_url, insecure=self.insecure())
+                return 0
+            raw_etag = h.get("ETag")
+            strong = raw_etag if raw_etag and not raw_etag.startswith("W/") else None
+            weak = raw_etag if raw_etag and raw_etag.startswith("W/") else None
+            lm = h.get("Last-Modified")
+            cl = h.get("Content-Length")
+            total = int(cl) if cl and cl.strip().isdigit() else None
+            raw = self._read_bounded_bundle(resp, expected_total=total)
+            if bundle.looks_like_json(raw[:64], ctype):
+                return self._finish_bundle_check(raw, strong, weak, lm)
+        raw_etag = h.get("ETag")
+        strong = raw_etag if raw_etag and not raw_etag.startswith("W/") else None
+        weak = raw_etag if raw_etag and raw_etag.startswith("W/") else None
+        lm = h.get("Last-Modified")
+        remote_size = None
+        if code == 206:
+            cr = content_range(h.get("Content-Range"))
+            if cr is not None:
+                remote_size = cr[2]
+        else:
+            cl = h.get("Content-Length")
+            if cl and cl.strip().isdigit():
+                remote_size = int(cl)
+        if remote_size is not None and remote_size > self.max_bytes:
+            raise Fail(
+                "too_large",
+                f"the cartridge is {validate.mib(remote_size)}; the limit is {validate.mib(self.max_bytes)}",
+                size=remote_size,
+            )
+        norm_final = self.final_url
+        try:
+            norm_final = urls.normalize(self.final_url)
+        except urls.BadURL:
+            pass
+        if cur_final_url and norm_final != cur_final_url:
+            status = "update_available"
+        elif cur_etag and raw_etag:
+            status = "up_to_date" if raw_etag == cur_etag else "update_available"
+        elif cur_lm and lm:
+            if lm != cur_lm:
+                status = "update_available"
+            elif cur_size is not None and remote_size is not None and remote_size != cur_size:
+                status = "update_available"
+            else:
+                status = "up_to_date"
+        elif cur_size is not None and remote_size is not None and remote_size != cur_size:
+            status = "update_available"
+        else:
+            status = "unknown"
+        finish(
+            "checked",
+            status=status,
+            size=remote_size,
+            etag=strong,
+            weak_etag=weak,
+            last_modified=lm,
+            final_url=self.final_url,
+            insecure=self.insecure(),
+        )
+        return 0
+
+    def _read_sniff(self, resp):
+        head = bytearray()
+        while len(head) < 4:
+            chunk = resp.read1(CHUNK)
+            if not chunk:
+                break
+            self.last_progress = time.monotonic()
+            head += chunk
+            if len(head) >= 4 and head[:4] in (validate.ZIP_MAGIC, validate.ELF_MAGIC):
+                return bytes(head)
+        stripped = bytes(head).removeprefix(b"\xef\xbb\xbf").lstrip()
+        while not stripped and len(head) < 1024:
+            chunk = resp.read1(CHUNK)
+            if not chunk:
+                break
+            self.last_progress = time.monotonic()
+            head += chunk
+            stripped = bytes(head).removeprefix(b"\xef\xbb\xbf").lstrip()
+        return bytes(head)
+
+    def transfer(self, have, sc, allow_bundle=True):
         resp = self.request(have, sc)
-        self.final_url = getattr(resp, "url", None) or resp.geturl() or self.url
+        self.final_url = getattr(resp, "url", None) or resp.geturl() or self.target_url
         host = urllib.parse.urlsplit(self.final_url).hostname or self.host
         code = getattr(resp, "status", None) or resp.getcode()
         h = resp.headers
         etag = h.get("ETag")
         strong = etag if etag and not etag.startswith("W/") else None
+        weak = etag if etag and etag.startswith("W/") else None
         last_mod = h.get("Last-Modified")
 
         if code == 416:
@@ -809,6 +1409,7 @@ class Fetch:
             if have and sc and sc.get("total") == have:
                 self.total, self.got = have, have
                 self.etag, self.last_modified = sc.get("etag"), sc.get("last_modified")
+                self.weak_etag = sc.get("weak_etag")
                 self.restore_sidecar_hops(sc)
                 return self.verify(None)
             raise Restart()
@@ -835,36 +1436,166 @@ class Fetch:
                 raise Restart()
             self.total = total
             self.etag, self.last_modified = sc.get("etag"), sc.get("last_modified")
+            self.weak_etag = sc.get("weak_etag") or weak
             self.restore_sidecar_hops(sc)
         elif code == 200:
             if have:
+                if self.bundle:
+                    resp.close()
+                    raise Restart()
                 self.discard()  # the server sent it all again (If-Range said it changed)
                 self.prior_hops = []
                 self.prior_insecure = False
                 have = 0
             cl = h.get("Content-Length")
             self.total = int(cl) if cl and cl.strip().isdigit() else None
-            self.etag, self.last_modified = strong, last_mod
+            self.etag, self.weak_etag, self.last_modified = strong, weak, last_mod
         else:
             resp.close()
             raise classify_http(code, h, host)
 
+        if not allow_bundle and self.expected_size is not None and self.total is not None and self.total != self.expected_size:
+            resp.close()
+            raise Fail(
+                "invalid_cart",
+                f"cartridge size ({self.total}) doesn't match bundle index ({self.expected_size})",
+                reason="hash_mismatch",
+            )
         if self.total is not None and self.total > self.max_bytes:
             resp.close()
             raise Fail("too_large", f"the cartridge is {validate.mib(self.total)}; the limit is {validate.mib(self.max_bytes)}",
                        size=self.total)
         self.check_space((self.total - have) if self.total is not None else None)
 
-        if (code == 200 and not self.prechecked
-                and self.total is not None and self.total >= self.a.precheck_from
+        ctype = (h.get("Content-Type") or "").lower()
+        initial = b""
+        if code == 200 and not have:
+            can_precheck_now = (
+                not self.prechecked
+                and self.total is not None
+                and self.total >= self.a.precheck_from
                 and (self.etag or self.last_modified)
-                and "bytes" in (h.get("Accept-Ranges") or "").lower()):
-            # A big cart: checked from the server before its body comes,
-            # then asked for again (this answer's body is left unread).
-            resp.close()
-            self.prechecked = True
-            self.precheck()
-            return self.transfer(0, None)
+                and "bytes" in (h.get("Accept-Ranges") or "").lower()
+                and (not allow_bundle or (self.total > bundle.BUNDLE_MAX and "json" not in ctype))
+            )
+            if can_precheck_now:
+                resp.close()
+                self.prechecked = True
+                self.precheck()
+                return self.transfer(0, None, allow_bundle=False)
+
+            try:
+                initial = self._read_sniff(resp)
+            except (OSError, http.client.HTTPException, ValueError) as e:
+                resp.close()
+                raise classify_os(e, self.current_host(), True) from None
+
+            if allow_bundle and bundle.looks_like_json(initial, ctype):
+                if self.total is not None and self.total > bundle.BUNDLE_MAX:
+                    resp.close()
+                    raise Fail(
+                        "invalid_cart",
+                        f"bundle index is over {bundle.BUNDLE_MAX >> 10} KiB",
+                        reason="bundle_damaged",
+                    )
+                buf = bytearray(initial)
+                try:
+                    while len(buf) <= bundle.BUNDLE_MAX:
+                        chunk = resp.read1(min(CHUNK, bundle.BUNDLE_MAX + 1 - len(buf)))
+                        if not chunk:
+                            break
+                        self.last_progress = time.monotonic()
+                        buf += chunk
+                        if self.total is not None and len(buf) > self.total:
+                            raise Restart()
+                except (Fail, Cancelled, Restart):
+                    resp.close()
+                    raise
+                except (OSError, http.client.HTTPException, ValueError) as e:
+                    raise classify_os(e, self.current_host(), True) from None
+                finally:
+                    resp.close()
+                if self.total is not None and len(buf) < self.total:
+                    raise Fail("interrupted", f"the connection closed after {len(buf)} of {self.total} bytes")
+                b = self._parse_bundle_bytes(bytes(buf))
+                self.bundle = {
+                    "format": b["format"],
+                    "release": b["release"],
+                    "name": b["name"],
+                    "version": b["version"],
+                    "creator": b["creator"],
+                    "description": b["description"],
+                    "cart_url": b["cart"]["url"],
+                    "cart_sha256": b["cart"]["sha256"],
+                    "cart_size": b["cart"]["size"],
+                    "etag": self.etag,
+                    "weak_etag": self.weak_etag,
+                    "last_modified": self.last_modified,
+                    "final_url": self.final_url,
+                    "redirects": list(self.hops),
+                    "insecure": self.insecure(),
+                }
+                if self.updating:
+                    cmp = bundle.compare_update(
+                        getattr(self.a, "current_sha256", None),
+                        getattr(self.a, "current_release", None),
+                        b,
+                    )
+                    if cmp == "rollback":
+                        raise Fail(
+                            "invalid_cart",
+                            f"bundle release {b['release']} is older than installed release {self.a.current_release}",
+                            reason="rollback",
+                        )
+                    if cmp == "up_to_date":
+                        self.discard()
+                        finish(
+                            "up_to_date",
+                            size=self.bundle["cart_size"],
+                            sha256=self.a.current_sha256,
+                            etag=self.etag,
+                            weak_etag=self.weak_etag,
+                            last_modified=self.last_modified,
+                            final_url=self.final_url,
+                            redirects=list(self.hops),
+                            insecure=self.insecure(),
+                            bundle=self.bundle,
+                        )
+                        return 0
+                self.bundle_insecure = self.insecure()
+                self.target_url = b["cart"]["url"]
+                self.expected_sha256 = b["cart"]["sha256"]
+                self.expected_size = b["cart"]["size"]
+                self.etag = self.weak_etag = self.last_modified = None
+                self.hops = []
+                self.prior_hops = []
+                self.prior_insecure = False
+                self.final_url = self.target_url
+                self.prechecked = False
+                if self.expected_size is not None:
+                    if self.expected_size > self.max_bytes:
+                        raise Fail(
+                            "too_large",
+                            f"the cartridge is {validate.mib(self.expected_size)}; the limit is {validate.mib(self.max_bytes)}",
+                            size=self.expected_size,
+                        )
+                    self.check_space(self.expected_size)
+                self.resolve()
+                return self.transfer(0, None, allow_bundle=False)
+
+            if initial[:4] != validate.ZIP_MAGIC:
+                resp.close()
+                self.sniff(initial, ctype)
+
+            if (not self.prechecked
+                    and self.total is not None
+                    and self.total >= self.a.precheck_from
+                    and (self.etag or self.last_modified)
+                    and "bytes" in (h.get("Accept-Ranges") or "").lower()):
+                resp.close()
+                self.prechecked = True
+                self.precheck()
+                return self.transfer(0, None, allow_bundle=False)
 
         if not have:
             self.write_sidecar()
@@ -876,21 +1607,25 @@ class Fetch:
         # stall deadline to see, took longer than the deadline from ~2.7 GiB
         # on the Pi, and every retry started over.
         hasher = None if have else hashlib.sha256()
-        ctype = (h.get("Content-Type") or "").lower()
-        return self.body(resp, have, hasher, ctype)
+        return self.body(resp, have, hasher, ctype, initial=initial)
 
-    def body(self, resp, have, hasher, ctype):
+    def body(self, resp, have, hasher, ctype, initial=b""):
         self.got = have
         self.phase = "body"
         self.progress(force=True)
-        sniff = b"" if not have else None
+        sniff = b"" if not have and not initial else None
         since_space = since_sync = 0
         # Unbuffered: if the watchdog has to exit the process, what's on
         # disk is exactly what was written, a clean prefix to resume from.
         with open(self.part, "ab" if have else "wb", buffering=0) as f:
             try:
+                pending_first = initial
                 while True:
-                    chunk = resp.read1(CHUNK)  # whatever has arrived: a stall loses nothing
+                    if pending_first:
+                        chunk = pending_first
+                        pending_first = b""
+                    else:
+                        chunk = resp.read1(CHUNK)  # whatever has arrived: a stall loses nothing
                     if not chunk:
                         break
                     if sniff is not None:
@@ -900,6 +1635,12 @@ class Fetch:
                             sniff = None
                     if self.got + len(chunk) > self.max_bytes:
                         raise Fail("too_large", f"the cartridge is over the {validate.mib(self.max_bytes)} limit")
+                    if self.expected_size is not None and self.got + len(chunk) > self.expected_size:
+                        raise Fail(
+                            "invalid_cart",
+                            f"cartridge exceeded bundle index size ({self.expected_size} bytes)",
+                            reason="hash_mismatch",
+                        )
                     if self.total is not None and self.got + len(chunk) > self.total:
                         # More than the Content-Range total said (a chunked
                         # 206): whatever this is, it isn't that file.
@@ -981,37 +1722,58 @@ class Fetch:
         installed_payload = {
             "version": 1,
             "url": self.url,
+            "cart_url": self.target_url if self.bundle else None,
+            "bundle": self.bundle,
             "size": size,
             "sha256": sha,
             "etag": self.etag,
+            "weak_etag": self.weak_etag,
             "last_modified": self.last_modified,
             "final_url": self.final_url,
             "redirects": list(self.hops),
             "insecure": self.insecure(),
             "installed_at": time.time(),
-            "source": {"kind": "url"},
+            "source": {"kind": "bundle" if self.bundle else "url"},
             "validation": res,
         }
 
+        old_backup = None
         try:
             # Stage installed.json.new before touching the live tree so ENOSPC
             # or serialization errors never leave self.root swapped without metadata.
             write_json_atomic(installed_new, installed_payload, sync=True)
+            fsync_dir(self.dest_dir)
             if os.path.lexists(self.root):
                 if os.path.exists(self.installed):
-                    raise Fail("interrupted", "the game is installed already")
+                    if not self.updating:
+                        raise Fail("interrupted", "the game is installed already")
+                    old_backup = os.path.join(self.dest_dir, f".root-old-{time.time_ns()}")
+                    os.rename(self.root, old_backup)
                 else:
                     shutil.rmtree(self.root)
             os.rename(self.root_part, self.root)
             fsync_dir(self.dest_dir)
             os.replace(installed_new, self.installed)
             fsync_dir(self.dest_dir)
+            if old_backup and os.path.lexists(old_backup):
+                shutil.rmtree(old_backup, ignore_errors=True)
+                fsync_dir(self.dest_dir)
             unlink(self.part)
             unlink(self.side)
             fsync_dir(self.a.downloads)
         except FileNotFoundError:
+            if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
+                try:
+                    os.rename(old_backup, self.root)
+                except OSError:
+                    pass
             raise Fail("interrupted", "the game was removed from the library during the download") from None
         except OSError as e:
+            if old_backup and os.path.lexists(old_backup) and not os.path.lexists(self.root):
+                try:
+                    os.rename(old_backup, self.root)
+                except OSError:
+                    pass
             if e.errno == errno.ENOSPC:
                 raise Fail("no_space", "the disk filled up while installing", keep_part=True) from None
             raise
@@ -1027,6 +1789,37 @@ class Fetch:
         self.check_progress(0, to_check, force=True)
         if sha is None:
             sha = validate.sha256_file(self.part, progress=lambda done, _: self.check_progress(done, to_check))
+        if self.expected_size is not None and size != self.expected_size:
+            raise Fail(
+                "invalid_cart",
+                f"cartridge size ({size}) doesn't match bundle index ({self.expected_size})",
+                reason="hash_mismatch",
+            )
+        if self.expected_sha256 is not None and sha != self.expected_sha256:
+            raise Fail(
+                "invalid_cart",
+                "cartridge checksum doesn't match bundle index",
+                reason="hash_mismatch",
+            )
+        cur_sha = getattr(self.a, "current_sha256", None)
+        if self.updating and cur_sha and sha == cur_sha.lower():
+            unlink(self.part)
+            unlink(self.side)
+            fsync_dir(self.a.downloads)
+            finish(
+                "up_to_date",
+                size=size,
+                sha256=sha,
+                etag=self.etag,
+                weak_etag=self.weak_etag,
+                last_modified=self.last_modified,
+                final_url=self.final_url,
+                redirects=list(self.hops),
+                insecure=self.insecure(),
+                cart_url=self.target_url if self.bundle else None,
+                bundle=self.bundle,
+            )
+            return 0
 
         def checked(done, total):
             self.check_progress(hashed + (done * size // total if total else size), to_check)
@@ -1037,9 +1830,10 @@ class Fetch:
             raise Fail("invalid_cart", res["detail"], reason=res["reason"], validation=res)
         self.check_progress(hashed + size, to_check, force=True)
         self.install(res, size, sha, hashed + size, to_check)
-        finish("installed", size=self.got, sha256=sha, etag=self.etag, last_modified=self.last_modified,
-               final_url=self.final_url, redirects=list(self.hops),
-               insecure=self.insecure(), validation=res)
+        finish("installed", size=self.got, sha256=sha, etag=self.etag, weak_etag=self.weak_etag,
+               last_modified=self.last_modified, final_url=self.final_url, redirects=list(self.hops),
+               insecure=self.insecure(), validation=res,
+               cart_url=self.target_url if self.bundle else None, bundle=self.bundle)
         return 0
 
     def install(self, res, size, sha, base, to_check):
@@ -1051,8 +1845,10 @@ class Fetch:
         installed cart."""
         if os.path.lexists(self.root):
             if os.path.exists(self.installed):
-                raise Fail("interrupted", "the game is installed already")
-            shutil.rmtree(self.root)  # a worker's, cut off before its installed.json
+                if not self.updating:
+                    raise Fail("interrupted", "the game is installed already")
+            else:
+                shutil.rmtree(self.root)  # a worker's, cut off before its installed.json
         # What the tree takes on the card: its bytes, and up to a 4 KiB
         # block more for each file (ext4's), which for a cart of many small
         # files is most of it. Short of that, unpacking would fill the card
@@ -1089,9 +1885,9 @@ class Fetch:
     def insecure(self):
         """Whether any hop was plain http. urllib follows https -> http
         without a word, so a game added as https can arrive over http."""
-        return bool(getattr(self, "prior_insecure", False)) or any(
+        return bool(getattr(self, "prior_insecure", False)) or bool(getattr(self, "bundle_insecure", False)) or any(
             urllib.parse.urlsplit(u).scheme.lower() == "http"
-            for u in [self.url, *getattr(self, "prior_hops", ()), *self.hops]
+            for u in [self.url, self.target_url, *getattr(self, "prior_hops", ()), *self.hops]
         )
 
 
@@ -1126,6 +1922,17 @@ def main():
     p.add_argument("--slow-rate", type=int, default=SLOW_RATE, help="bytes a second")
     p.add_argument("--allow-private", action="store_true",
                    help="allow loopback and private peer addresses (tests only)")
+    p.add_argument("--replace", action="store_true",
+                   help="replace an already-installed cart atomically in place")
+    p.add_argument("--check-update", action="store_true",
+                   help="check the source URL for updates without modifying disk")
+    p.add_argument("--current-sha256", default=None)
+    p.add_argument("--current-etag", default=None)
+    p.add_argument("--current-last-modified", default=None)
+    p.add_argument("--current-size", type=int, default=None)
+    p.add_argument("--current-release", type=int, default=None)
+    p.add_argument("--current-final-url", default=None)
+    p.add_argument("--source-kind", choices=("url", "bundle"), default="url")
     a = p.parse_args()
     if urls.normalize(a.url) != a.url or urls.game_id(a.url) != a.id:
         p.error("--url must be normalized and --id must be its id")
@@ -1180,7 +1987,7 @@ def main():
         sys.exit(EXIT["cancelled"])
     except Fail as f:
         fx.reporting = True
-        if f.kind in DISCARD_PART and not f.keep_part:
+        if not a.check_update and f.kind in DISCARD_PART and not f.keep_part:
             fx.discard()
         state = "interrupted" if f.kind == "interrupted" else "failed"
         extra = dict(f.extra)

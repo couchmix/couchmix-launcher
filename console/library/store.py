@@ -367,8 +367,9 @@ def du(path):
 
 
 class Download:
-    def __init__(self, gid):
+    def __init__(self, gid, updating=False):
         self.gid = gid
+        self.updating = updating
         self.proc = None  # the worker, once the writer has the record on disk
         self.unit = None
         self.state = "connecting"
@@ -402,6 +403,7 @@ class Library:
         self.active = PROFILE_FIRST
         self.games = {}
         self.dl = None
+        self._update_checks = {}
         self.seq = 0
         self.writer = Writer(self.write_failed)
         self.closing = False  # shutting down: start no more workers
@@ -519,15 +521,16 @@ class Library:
                 "notes": [],
                 "creator": None, "description": None, "cover": None, "cover_file": None,
                 "source": {"kind": "url"},
-                "size": None, "sha256": None, "etag": None, "last_modified": None,
+                "size": None, "sha256": None, "etag": None, "weak_etag": None, "last_modified": None,
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
                 "installed_at": None, "validation": None, "error": None,
-                "unplayable": None, "partial": None, "played": {},
+                "unplayable": None, "partial": None, "bundle": None, "update": None,
+                "played": {},
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None,
                 "save_size": None,
                 "failures": 0, "launch_pending": False}
 
-    def apply_validation(self, rec, res):
+    def apply_validation(self, rec, res, bundle_info=None):
         """Copy what the game page shows from a validation result."""
         meta = res.get("meta") or {}
         for k in ("name", "name_source", "version", "players", "notes",
@@ -538,6 +541,13 @@ class Library:
                 or meta.get("name_source") == "manifest"
             ):
                 rec[k] = meta[k]
+        if isinstance(bundle_info, dict):
+            if bundle_info.get("name") and rec.get("name_source") != "manifest":
+                rec["name"] = bundle_info["name"]
+                rec["name_source"] = "bundle"
+            for k in ("version", "creator", "description"):
+                if rec.get(k) is None and bundle_info.get(k):
+                    rec[k] = bundle_info[k]
         rec["validation"] = res
 
     def set_unplayable(self, rec, reason, detail, source):
@@ -565,6 +575,7 @@ class Library:
         played = self.played_by(rec)
         source = rec.get("source") or {"kind": "url"}
         manifest = (rec.get("validation") or {}).get("manifest")
+        upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
         out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
                "players": rec.get("players"), "tags": game_tags(source, manifest),
                "has_save": save["state"] == "saved", "last_saved": save["last_saved"],
@@ -573,6 +584,9 @@ class Library:
                "error": rec["error"], "unplayable": rec["unplayable"],
                "source": source,
                "cover_file": rec.get("cover_file"),
+               "update": upd,
+               "update_available": bool(upd and upd.get("state") == "available"),
+               "update_version": upd.get("version") if upd and upd.get("state") == "available" else None,
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
                "partial": rec["partial"]}
@@ -583,7 +597,7 @@ class Library:
     @staticmethod
     def download_view(dl):
         return {"state": dl.state, "got": dl.got, "total": dl.total, "rate": dl.rate,
-                "checked": dl.checked, "to_check": dl.to_check}
+                "checked": dl.checked, "to_check": dl.to_check, "updating": dl.updating}
 
     # ── commands ──
     def cmd_add(self, msg):
@@ -632,6 +646,9 @@ class Library:
         game["running"] = self.sup.running_game_id() == gid
         game["failures"] = self.sup.failures.get(gid, 0)
         game["playtime_s"] = self.playtime(gid)
+        upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
+        game["update_available"] = bool(upd and upd.get("state") == "available")
+        game["update_version"] = upd.get("version") if upd and upd.get("state") == "available" else None
         game["download"] = None
         if self.dl and self.dl.gid == gid:
             game["download"] = self.download_view(self.dl)
@@ -667,6 +684,83 @@ class Library:
             if self.dl is dl:
                 self.signal_worker(dl, signal.SIGKILL)
 
+    def cmd_check_update(self, msg):
+        gid = msg.get("id")
+        rec = self.games.get(gid)
+        if not rec:
+            return {"ok": False, "error": "no_such_game"}
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if src.get("kind") == "lan_drop":
+            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to update."}
+        norm_url = str(rec.get("normalized_url") or "")
+        if not norm_url.startswith(("http://", "https://")):
+            return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be checked for updates."}
+        if rec["state"] != "installed" or self.installed_info(gid) is None:
+            return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
+        if self.dl and self.dl.gid == gid:
+            return {"ok": False, "error": "downloading", "detail": "This game is currently downloading."}
+        if gid in self._update_checks:
+            return {"ok": True, "already": True}
+
+        prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
+        rec["update"] = {**prev, "state": "checking", "phase": "check", "error": None}
+        self.write(rec)
+        self.sup.broadcast({"event": "update_check", "id": gid, "state": "checking", "update": rec["update"]})
+        self.changed(gid)
+
+        a = self.sup.args
+        b = rec.get("bundle") if isinstance(rec.get("bundle"), dict) else None
+        is_bundle = b is not None or src.get("kind") == "bundle"
+        cmd = [
+            a.fetch_python, FETCH, "--check-update",
+            "--url", norm_url, "--id", gid,
+            "--library", self.root, "--downloads", self.downloads,
+            "--stall", str(a.download_stall),
+            "--caps", json.dumps(self.sup.caps, sort_keys=True),
+            "--source-kind", "bundle" if is_bundle else "url",
+        ]
+        if rec.get("sha256"):
+            cmd += ["--current-sha256", rec["sha256"]]
+        cur_etag = (
+            (b.get("etag") or b.get("weak_etag")) if b else None
+        ) if is_bundle else (rec.get("etag") or rec.get("weak_etag"))
+        cur_lm = (b.get("last_modified") if b else None) if is_bundle else rec.get("last_modified")
+        cur_final_url = (b.get("final_url") if b else None) if is_bundle else rec.get("final_url")
+        if cur_etag:
+            cmd += ["--current-etag", cur_etag]
+        if cur_lm:
+            cmd += ["--current-last-modified", cur_lm]
+        if cur_final_url:
+            cmd += ["--current-final-url", cur_final_url]
+        if rec.get("size") is not None:
+            cmd += ["--current-size", str(rec["size"])]
+        if b and b.get("release") is not None:
+            cmd += ["--current-release", str(b["release"])]
+        if getattr(a, "allow_private", False):
+            cmd.append("--allow-private")
+        self.seq += 1
+        unit = None
+        if a.scope:
+            unit = f"couchmix-check-{os.getpid()}-{self.seq}"
+            cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
+                   "-p", f"CPUWeight={a.fetch_cpu_weight}", "-p", f"MemoryMax={a.fetch_memory_max}",
+                   "-p", "MemorySwapMax=0", "--"] + cmd
+
+        chk = {"proc": None, "unit": unit, "cancelled": False}
+        self._update_checks[gid] = chk
+        threading.Thread(target=self._run_update_check, args=(gid, chk, cmd), daemon=True).start()
+        return {"ok": True}
+
+    def cmd_update(self, msg):
+        gid = msg.get("id")
+        rec = self.games.get(gid)
+        if not rec:
+            return {"ok": False, "error": "no_such_game"}
+        r = self.start_update(gid)
+        if r.get("ok"):
+            self.changed(gid)
+        return r
+
     def cmd_discard_download(self, msg):
         """Discard download: what a download that stopped part way kept to
         resume from (a cancel's, an interrupted one's), gigabytes for a big
@@ -677,8 +771,31 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         if self.dl and self.dl.gid == gid:
             return {"ok": False, "error": "downloading", "detail": "cancel the download first"}
-        if rec["state"] in ("installed", "unplayable"):
+        upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
+        has_upd_partial = bool(
+            rec["state"] == "installed"
+            and ((upd and upd.get("partial")) or (self._sidecar_updating(gid) and os.path.exists(self.part(gid))))
+        )
+        if rec["state"] in ("installed", "unplayable") and not has_upd_partial:
             return {"ok": False, "error": "installed"}
+        if has_upd_partial:
+            freed = ((upd or {}).get("partial") or self.partial(gid) or {}).get("got") or 0
+            unlink(self.part(gid))
+            unlink(self.sidecar(gid))
+            self.writer.dirty(self.downloads)
+            if upd:
+                new_upd = {**upd, "partial": None}
+                if new_upd.get("state") in ("paused", "failed"):
+                    if new_upd.get("sha256") or new_upd.get("version") or new_upd.get("release") is not None:
+                        new_upd["state"] = "available"
+                        new_upd["error"] = None
+                    else:
+                        new_upd = None
+                rec["update"] = new_upd
+            self.write(rec)
+            self.sup.events.write("download_discarded", id=gid, freed=freed)
+            self.changed(gid)
+            return {"ok": True, "freed": freed}
         freed = (self.partial(gid) or {}).get("got") or 0
         unlink(self.part(gid))
         unlink(self.sidecar(gid))
@@ -699,6 +816,7 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
+        self.cancel_update_check(gid)
         self.drop_download(gid)
         unlink(self.part(gid))
         unlink(self.sidecar(gid))
@@ -707,7 +825,8 @@ class Library:
         # not_installed. The other order would bring the tree back. The
         # writer syncs the directory before it renames the record in.
         removed = self.remove_tree(gid)
-        rec.update(state="not_installed", error=None, partial=None, unplayable=None, installed_at=None)
+        rec.update(state="not_installed", error=None, partial=None, unplayable=None,
+                   installed_at=None, bundle=None, update=None)
         self.write(rec)
         self.sup.events.write("uninstalled", id=gid, removed_cart=removed)
         self.changed(gid)
@@ -719,6 +838,7 @@ class Library:
             return {"ok": False, "error": "no_such_game"}
         if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
+        self.cancel_update_check(gid)
         self.drop_download(gid)
         unlink(self.part(gid))
         unlink(self.sidecar(gid))
@@ -1219,6 +1339,151 @@ class Library:
             "drops": [],
         }
 
+    def close(self):
+        self.closing = True
+        for gid in list(self._update_checks):
+            self.cancel_update_check(gid)
+        self.stop_lan_drop()
+
+    def cancel_update_check(self, gid):
+        chk = self._update_checks.pop(gid, None)
+        if not chk:
+            return
+        chk["cancelled"] = True
+        proc = chk.get("proc")
+        if proc is not None:
+            try:
+                os.kill(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.kill(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+        unit = chk.get("unit")
+        if unit:
+            subprocess.run(["systemctl", "--user", "reset-failed", unit + ".scope"], capture_output=True)
+
+    def _run_update_check(self, gid, chk, cmd):
+        proc = None
+        last_line = None
+        rc = None
+        err_msg = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                start_new_session=True,
+            )
+            chk["proc"] = proc
+            if chk["cancelled"] or self.closing:
+                try:
+                    os.kill(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            for line in proc.stdout:
+                try:
+                    last_line = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+            proc.stdout.close()
+            rc = proc.wait()
+        except OSError as e:
+            err_msg = str(e)
+        with self.sup.lock:
+            self._on_update_check_done(gid, chk, last_line, rc, err_msg)
+
+    def _on_update_check_done(self, gid, chk, msg, rc, err_msg):
+        if self._update_checks.get(gid) is chk:
+            del self._update_checks[gid]
+        if chk.get("unit"):
+            subprocess.run(["systemctl", "--user", "reset-failed", chk["unit"] + ".scope"], capture_output=True)
+        if chk["cancelled"] or self.closing:
+            return
+        rec = self.games.get(gid)
+        if rec is None or rec["state"] != "installed":
+            return
+        if self.dl and self.dl.gid == gid:
+            return
+
+        prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
+        existing_partial = prev.get("partial") or (self.partial(gid) if self._sidecar_updating(gid) else None)
+        now = time.time()
+        if isinstance(msg, dict) and msg.get("state") == "checked":
+            status = msg.get("status")
+            if status == "update_available":
+                rec["update"] = {
+                    "state": "available",
+                    "version": msg.get("version"),
+                    "release": msg.get("release"),
+                    "size": msg.get("size"),
+                    "sha256": msg.get("sha256"),
+                    "cart_url": msg.get("cart_url"),
+                    "etag": msg.get("etag"),
+                    "last_modified": msg.get("last_modified"),
+                    "bundle_etag": msg.get("bundle_etag"),
+                    "bundle_last_modified": msg.get("bundle_last_modified"),
+                    "checked_at": now,
+                    "error": None,
+                    "partial": existing_partial,
+                }
+            elif status == "up_to_date":
+                if isinstance(rec.get("bundle"), dict):
+                    if msg.get("bundle_etag"):
+                        rec["bundle"]["etag"] = msg["bundle_etag"]
+                    if msg.get("bundle_weak_etag"):
+                        rec["bundle"]["weak_etag"] = msg["bundle_weak_etag"]
+                    if msg.get("bundle_last_modified"):
+                        rec["bundle"]["last_modified"] = msg["bundle_last_modified"]
+                if existing_partial or self._sidecar_updating(gid):
+                    unlink(self.part(gid))
+                    unlink(self.sidecar(gid))
+                    self.writer.dirty(self.downloads)
+                rec["update"] = {
+                    "state": "up_to_date",
+                    "checked_at": now,
+                    "error": None,
+                    "partial": None,
+                }
+            else:
+                rec["update"] = {
+                    "state": "unknown",
+                    "checked_at": now,
+                    "error": None,
+                    "partial": existing_partial,
+                }
+        else:
+            err = (msg.get("error") if isinstance(msg, dict) else None) or {
+                "kind": "interrupted",
+                "retryable": True,
+                "detail": err_msg or f"update check failed (exit {rc})",
+            }
+            rec["update"] = {
+                **prev,
+                "state": "failed",
+                "phase": "check",
+                "error": err,
+                "checked_at": now,
+                "partial": existing_partial,
+            }
+        self.write(rec)
+        self.sup.broadcast({
+            "event": "update_check",
+            "id": gid,
+            "state": rec["update"]["state"],
+            "update": rec["update"],
+        })
+        self.changed(gid)
     # ── downloads ──
     def start_download(self, gid):
         rec = self.games[gid]
@@ -1248,6 +1513,34 @@ class Library:
         self.writer.after(lambda: self.spawn(dl))
         return {"ok": True}
 
+    def start_update(self, gid):
+        rec = self.games[gid]
+        sup_game = getattr(self.sup, "game", None)
+        if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
+            return {"ok": False, "error": "running", "detail": "quit the game first"}
+        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+        if src.get("kind") == "lan_drop":
+            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to update."}
+        norm_url = str(rec.get("normalized_url") or "")
+        if not norm_url.startswith(("http://", "https://")):
+            return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be updated directly."}
+        if rec["state"] != "installed" or self.installed_info(gid) is None:
+            return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
+        if self.dl:
+            if self.dl.gid == gid:
+                return {"ok": True, "already": True}
+            return {"ok": False, "error": "busy", "busy": self.dl.gid}
+        self.cancel_update_check(gid)
+        dl = Download(gid, updating=True)
+        self.dl = dl
+        prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
+        rec["update"] = {**prev, "state": "downloading", "phase": "download", "error": None}
+        self.write(rec)
+        self.event(dl, "connecting")
+        self.changed(gid)
+        self.writer.after(lambda: self.spawn(dl))
+        return {"ok": True}
+
     def spawn(self, dl):
         """On the writer's thread, everything queued before the download
         now durable."""
@@ -1256,11 +1549,19 @@ class Library:
                 return  # cancelled, uninstalled or removed meanwhile, or shutting down
             gid = dl.gid
             a = self.sup.args
-            cmd = [a.fetch_python, FETCH, "--url", self.games[gid]["normalized_url"], "--id", gid,
+            rec = self.games[gid]
+            cmd = [a.fetch_python, FETCH, "--url", rec["normalized_url"], "--id", gid,
                    "--library", self.root, "--downloads", self.downloads,
                    "--stall", str(a.download_stall), "--reserve", str(a.download_reserve),
                    "--caps", json.dumps(self.sup.caps, sort_keys=True)]
             cmd += ["--front-flag", self.front_flag()]
+            if dl.updating:
+                cmd.append("--replace")
+                if rec.get("sha256"):
+                    cmd += ["--current-sha256", rec["sha256"]]
+                b = rec.get("bundle")
+                if isinstance(b, dict) and b.get("release") is not None:
+                    cmd += ["--current-release", str(b["release"])]
             if getattr(a, "allow_private", False):
                 cmd.append("--allow-private")
             unit = None
@@ -1353,7 +1654,8 @@ class Library:
         """progress: the same state as the last event, further on."""
         dl.last_event = time.monotonic()
         msg = {"event": "download", "id": dl.gid, "state": state, "got": dl.got, "total": dl.total,
-               "rate": dl.rate, "checked": dl.checked, "to_check": dl.to_check, "error": error}
+               "rate": dl.rate, "checked": dl.checked, "to_check": dl.to_check, "error": error,
+               "updating": dl.updating}
         # Progress can be skipped for a client that's behind; the next one
         # says the same and more. State changes can't.
         self.sup.broadcast(msg, droppable=state == "downloading" or progress)
@@ -1382,7 +1684,7 @@ class Library:
         dl.rate = msg.get("rate", dl.rate)
         dl.checked = msg.get("checked", dl.checked)
         dl.to_check = msg.get("to_check", dl.to_check)
-        if state in ("installed", "failed", "interrupted", "cancelled"):
+        if state in ("installed", "up_to_date", "failed", "interrupted", "cancelled"):
             dl.final = msg
             return
         changed = state != dl.state
@@ -1413,18 +1715,85 @@ class Library:
         err = msg.get("error")
         dl.state = state
         self.sup.events.write("download_end", id=dl.gid, rc=rc, state=state, error=err,
-                              took=time.monotonic() - dl.started)
+                              took=time.monotonic() - dl.started, updating=dl.updating)
         # A worker killed while it unpacked, or between its rename and its
-        # installed.json, leaves half a tree: it goes.
+        # installed.json, leaves half a tree: it goes (or restores .root-old-*).
         self.clear_half_install(dl.gid)
         inst = self.installed_info(dl.gid)
-        if state == "installed" and inst is not None:
-            self.apply_validation(rec, msg.get("validation") or {})
+        if dl.updating:
+            if state == "installed" and inst is not None:
+                b = msg.get("bundle") if isinstance(msg.get("bundle"), dict) else inst.get("bundle")
+                src = {"kind": "bundle" if b else "url"}
+                self.apply_validation(rec, msg.get("validation") or {}, bundle_info=b)
+                rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
+                           etag=msg.get("etag"), weak_etag=msg.get("weak_etag"),
+                           last_modified=msg.get("last_modified"),
+                           final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
+                           insecure=bool(msg.get("insecure")), installed_at=time.time(),
+                           source=src, bundle=b, update=None, error=None, unplayable=None, partial=None,
+                           failures=0, launch_pending=False)
+                self.sup.failures.pop(dl.gid, None)
+                self.drop_cache(dl.gid)
+            elif inst is not None and inst.get("sha256") != rec.get("sha256"):
+                self.reconcile_one(rec, [])
+                if rec["state"] == "installed":
+                    state, err = "installed", None
+                    dl.state = state
+                    rec.update(failures=0, launch_pending=False)
+                    self.sup.failures.pop(dl.gid, None)
+                    self.drop_cache(dl.gid)
+            elif state == "up_to_date":
+                if isinstance(msg.get("bundle"), dict):
+                    new_b = dict(msg["bundle"])
+                    old_b = rec.get("bundle") if isinstance(rec.get("bundle"), dict) else None
+                    if old_b and old_b.get("release") is not None:
+                        new_rel = new_b.get("release")
+                        if new_rel is None or new_rel < old_b["release"]:
+                            new_b["release"] = old_b["release"]
+                    rec["bundle"] = new_b
+                if not rec.get("bundle"):
+                    if msg.get("etag"):
+                        rec["etag"] = msg["etag"]
+                    if msg.get("weak_etag"):
+                        rec["weak_etag"] = msg["weak_etag"]
+                    if msg.get("last_modified"):
+                        rec["last_modified"] = msg["last_modified"]
+                rec.update(
+                    state="installed",
+                    update={"state": "up_to_date", "checked_at": time.time(), "error": None, "partial": None},
+                )
+            elif state == "cancelled":
+                p = self.partial(dl.gid)
+                prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
+                if p:
+                    rec["update"] = {**prev, "state": "paused", "phase": "download", "error": None, "partial": p}
+                elif prev.get("sha256") or prev.get("version") or prev.get("release") is not None:
+                    rec["update"] = {**prev, "state": "available", "phase": "download", "error": None, "partial": None}
+                else:
+                    rec["update"] = None
+                rec["state"] = "installed"
+            else:
+                p = self.partial(dl.gid)
+                prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
+                rec["state"] = "installed"
+                rec["update"] = {
+                    **prev,
+                    "state": "failed",
+                    "phase": "download",
+                    "error": err,
+                    "partial": p,
+                    "checked_at": time.time(),
+                }
+        elif state == "installed" and inst is not None:
+            b = msg.get("bundle") if isinstance(msg.get("bundle"), dict) else inst.get("bundle")
+            src = {"kind": "bundle" if b else "url"}
+            self.apply_validation(rec, msg.get("validation") or {}, bundle_info=b)
             rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
-                       etag=msg.get("etag"), last_modified=msg.get("last_modified"),
+                       etag=msg.get("etag"), weak_etag=msg.get("weak_etag"),
+                       last_modified=msg.get("last_modified"),
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
-                       insecure=bool(msg.get("insecure")), installed_at=time.time(), error=None,
-                       unplayable=None, partial=None)
+                       insecure=bool(msg.get("insecure")), installed_at=time.time(),
+                       source=src, bundle=b, update=None, error=None, unplayable=None, partial=None)
         elif inst is not None:
             # An install in place, but no "installed" from the worker: it was
             # killed between its installed.json and its last line (the
@@ -1457,6 +1826,14 @@ class Library:
         self.write(rec)
         self.event(dl, state, err)
         self.changed(dl.gid)
+
+    def _sidecar_updating(self, gid):
+        try:
+            with open(self.sidecar(gid)) as f:
+                sc = json.load(f)
+            return isinstance(sc, dict) and bool(sc.get("updating"))
+        except (OSError, ValueError, RecursionError):
+            return False
 
     def partial(self, gid):
         try:
@@ -1772,10 +2149,6 @@ class Library:
                 if f.startswith(("game.json.tmp", "installed.json.tmp")):
                     unlink(os.path.join(path, f))
                     notes.append(("temp_removed", f"{name}/{f}"))
-                elif f == "root.part" or f.startswith("root.part-"):
-                    shutil.rmtree(os.path.join(path, f), ignore_errors=True)
-                    self.writer.dirty(path)
-                    notes.append(("half_install_removed", f"{name}/{f}"))
             try:
                 with open(os.path.join(path, "game.json")) as f:
                     rec = json.load(f)
@@ -1810,12 +2183,15 @@ class Library:
                 unlink(os.path.join(self.downloads, f))
                 notes.append(("download_removed", f))
             elif self.games[gid]["state"] == "installed" and f in (gid + ".json", gid + ".part"):
-                # An install's download, which its worker deletes once its
-                # installed.json is down: a worker killed in between, or a
-                # power cut that brought them back.
-                unlink(os.path.join(self.downloads, f))
-                self.writer.dirty(self.downloads)
-                notes.append(("sidecar_removed" if f.endswith(".json") else "download_removed", f))
+                upd = self.games[gid].get("update")
+                keep_update_part = isinstance(upd, dict) and bool(upd.get("partial"))
+                if not keep_update_part:
+                    # An install's download, which its worker deletes once its
+                    # installed.json is down: a worker killed in between, or a
+                    # power cut that brought them back.
+                    unlink(os.path.join(self.downloads, f))
+                    self.writer.dirty(self.downloads)
+                    notes.append(("sidecar_removed" if f.endswith(".json") else "download_removed", f))
         self.reconcile_caches(notes)
         for name in sorted(os.listdir(self.saves_root)):
             path = os.path.join(self.saves_root, name)
@@ -1909,10 +2285,48 @@ class Library:
                 # presses Play.
                 refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
                 if refusal is None:
+                    upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
+                    if upd and upd.get("state") == "downloading":
+                        rec["update"] = {
+                            **upd,
+                            "state": "failed",
+                            "phase": "download",
+                            "partial": self.partial(gid),
+                            "error": {
+                                "kind": "interrupted",
+                                "retryable": True,
+                                "detail": "the update stopped when the console restarted",
+                            },
+                        }
+                        notes.append(("update_interrupted", gid))
+                    elif upd and upd.get("state") == "checking":
+                        if upd.get("sha256") or upd.get("version") or upd.get("release") is not None:
+                            rec["update"] = {**upd, "state": "available", "error": None}
+                        elif upd.get("partial"):
+                            rec["update"] = {**upd, "state": "paused", "error": None}
+                        else:
+                            rec["update"] = None
+                    elif (
+                        (not upd or not upd.get("partial"))
+                        and self._sidecar_updating(gid)
+                        and os.path.exists(self.part(gid))
+                    ):
+                        rec["update"] = {
+                            **(upd or {}),
+                            "state": "failed",
+                            "phase": "download",
+                            "partial": self.partial(gid),
+                            "error": {
+                                "kind": "interrupted",
+                                "retryable": True,
+                                "detail": "the update stopped when the console restarted",
+                            },
+                        }
+                        notes.append(("update_interrupted", gid))
                     return
                 self.remove_tree(gid)
                 self.set_unplayable(rec, *refusal, "validation")
-                rec.update(installed_at=None)
+                rec.update(installed_at=None, bundle=None, update=None)
                 notes.append(("runtime_now_refused", gid))
                 return
             if rec["state"] == "unplayable" and u.get("source") == "runner" and same:
@@ -1945,7 +2359,8 @@ class Library:
                 rec.update(installed_at=None)
                 notes.append(("invalid_cart_removed", f"{gid}: {refusal[0]}"))
                 return
-            self.apply_validation(rec, res)
+            b = inst.get("bundle") if isinstance(inst.get("bundle"), dict) else None
+            self.apply_validation(rec, res, bundle_info=b)
             installed_at = inst.get("installed_at")
             redirects = inst.get("redirects")
             if not isinstance(redirects, list) or not all(isinstance(u, str) for u in redirects):
@@ -1959,14 +2374,23 @@ class Library:
             inst_src = inst.get("source") if isinstance(inst.get("source"), dict) else None
             if not same and inst_src and inst_src.get("kind") in NON_URL_SOURCE_KINDS:
                 rec["source"] = inst_src
+            elif inst_src and inst_src.get("kind") in ("url", "bundle"):
+                rec["source"] = inst_src
+            old_sha = rec.get("sha256")
             rec.update(state="installed", size=inst["size"], sha256=inst["sha256"],
                        etag=inst.get("etag", rec.get("etag")),
+                       weak_etag=inst.get("weak_etag", rec.get("weak_etag")),
                        last_modified=inst.get("last_modified", rec.get("last_modified")),
                        final_url=inst.get("final_url") or rec.get("final_url"),
                        redirects=redirects,
                        insecure=insecure,
                        installed_at=installed_at if type(installed_at) in (int, float) else time.time(),
+                       bundle=b, update=None,
                        error=None, unplayable=None, partial=None)
+            if not same and old_sha:
+                rec.update(failures=0, launch_pending=False)
+                self.sup.failures.pop(gid, None)
+                self.drop_cache(gid)
             # The worker deletes its download once installed.json is down;
             # killed in between, it's here still.
             if unlink(self.part(gid)) | unlink(self.sidecar(gid)):
@@ -1975,8 +2399,12 @@ class Library:
             return
         if rec["state"] == "unplayable" and u.get("source") == "validation" and u.get("reason") in RUNTIME_REASONS:
             # Refused for its format or runtime: judged again by today's,
-            # so a console that gains a runtime takes its carts.
-            refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
+            # so a console that gains a runtime takes its carts. Only re-judge
+            # cartridge manifests here; bundle format refusals have no manifest.
+            manifest = (rec.get("validation") or {}).get("manifest")
+            if not isinstance(manifest, dict):
+                return
+            refusal = validate.runtime_refusal(manifest)
             if refusal is None:
                 rec.update(state="not_installed", error=None, unplayable=None, partial=None)
                 notes.append(("runtime_now_playable", gid))

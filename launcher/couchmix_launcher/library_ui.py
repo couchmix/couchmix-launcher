@@ -71,6 +71,9 @@ UNPLAYABLE = {
     "zip_ambiguous": "This cartridge is packed in a way this console doesn't accept.",
     "zip_unsupported": "This cartridge is packed in a way this console doesn't accept.",
     "cart_changed": "The installed copy changed on disk, so it was taken out. Download it again.",
+    "bundle_damaged": "This game's bundle file is damaged or invalid.",
+    "hash_mismatch": "The downloaded cartridge didn't match the game's checksum.",
+    "rollback": "This update is older than the version already installed.",
 }
 UNPLAYABLE_DEFAULT = "This game can't run on this console."
 
@@ -93,6 +96,8 @@ COMMAND_ERRORS = {
     "running": "Close the game first.",
     "already_installed": "It's already installed.",
     "installed": "It's already installed.",
+    "not_installed": "Download the game first.",
+    "local_only": "Re-drop this game via LAN Drop to update it.",
     "not_downloading": "It isn't downloading anymore.",
     "downloading": "It's downloading. Cancel the download first.",
     "no_such_game": "That game isn't in the library anymore.",
@@ -221,7 +226,12 @@ def split_url(url):
 def url_stem(url):
     path = split_url(url).path
     stem = urllib.parse.unquote(path.rstrip("/").rsplit("/", 1)[-1])
-    return stem[:-4] if stem.lower().endswith(".cmx") else stem
+    low = stem.lower()
+    if low.endswith(".cmx"):
+        return stem[:-4]
+    if low.endswith(".json"):
+        return stem[:-5]
+    return stem
 
 
 def display_name(rec):
@@ -415,10 +425,51 @@ def checked_percent(dl):
     return max(0, min(100, int(100 * done / total)))
 
 
+def update_info(rec):
+    u = rec.get("update") if isinstance(rec, dict) else None
+    return u if isinstance(u, dict) else {}
+
+
+def is_updating(dl):
+    return bool(isinstance(dl, dict) and dl.get("updating"))
+
+
+def update_resumable(rec):
+    p = update_info(rec).get("partial")
+    return isinstance(p, dict) and isinstance(p.get("got"), int) and not isinstance(p["got"], bool) \
+        and p["got"] > 0
+
+
+def is_updatable(rec):
+    if not isinstance(rec, dict):
+        return True
+    src = rec.get("source")
+    if isinstance(src, dict) and src.get("kind") == "lan_drop":
+        return False
+    for k in ("normalized_url", "url"):
+        u = rec.get(k)
+        if isinstance(u, str) and u.strip():
+            return u.strip().lower().startswith(("http://", "https://"))
+    return True
+
+
 def progress(dl):
     """(fraction or None, text) for a download in progress."""
     st = (dl or {}).get("state")
     got, total = (dl or {}).get("got") or 0, (dl or {}).get("total")
+    if is_updating(dl):
+        if st == "connecting":
+            return None, "Connecting..."
+        if st == "verifying":
+            pct = checked_percent(dl)
+            if pct is None:
+                return 1.0, "Checking the update..."
+            return pct / 100, f"Checking the update... {pct}%"
+        if st == "downloading":
+            if total:
+                return max(0.0, min(1.0, got / total)), f"Updating {fmt_size(got)} of {fmt_size(total)}"
+            return None, f"Updating {fmt_size(got)}"
+        return None, "Starting the update..."
     if st == "connecting":
         return None, "Connecting..."
     if st == "verifying":
@@ -458,15 +509,16 @@ def transfer_detail(dl):
 def row_status(dl):
     """A downloading game's tile badge: how far its download has got."""
     d = dl or {}
+    upd = is_updating(d)
     if d.get("state") == "downloading" and d.get("total"):
         pct = max(0, min(100, int(100 * (d.get("got") or 0) / d["total"])))
-        return f"Downloading {pct}%"
+        return f"Updating {pct}%" if upd else f"Downloading {pct}%"
     if d.get("state") == "verifying":
         pct = checked_percent(d)
         return "Checking..." if pct is None else f"Checking {pct}%"
     if d.get("state") == "connecting":
         return "Connecting..."
-    return "Downloading"
+    return "Updating" if upd else "Downloading"
 
 
 def status(rec, dl=None):
@@ -479,6 +531,30 @@ def status(rec, dl=None):
         detail = transfer_detail(dl) if dl and dl.get("state") == "downloading" else None
         return "busy", text, detail, frac if frac is not None else -1.0
     if st == "installed":
+        upd = update_info(rec)
+        ust = upd.get("state")
+        if ust == "checking":
+            return "busy", "Checking for updates...", None, -1.0
+        if ust == "available" or (not ust and rec.get("update_available")):
+            ver = upd.get("version") or rec.get("update_version")
+            sentence = f"Update available ({ver})." if ver else "Update available."
+            return "accent", sentence, fmt_size(upd.get("size")), None
+        if ust == "paused" or (ust != "failed" and update_resumable(rec)):
+            if update_resumable(rec):
+                partial = upd["partial"]
+                saved = fmt_size(partial["got"])
+                total = fmt_size(partial.get("total"))
+                detail = f"{saved} of {total} saved" if total else f"{saved} saved"
+            else:
+                detail = None
+            return "dim", "Update paused.", detail, None
+        if ust == "up_to_date":
+            return "ok", "Ready to play. Up to date.", None, None
+        if ust == "unknown":
+            return "ok", "Ready to play.", "This server doesn't report updates.", None
+        if ust == "failed":
+            err = upd.get("error") or {}
+            return "bad", f"Update failed: {error_sentence(err)}", error_detail(err), None
         return "ok", "Ready to play.", None, None
     if st == "failed":
         e = error_of(rec, dl) or {}
@@ -514,6 +590,8 @@ def resumable(rec):
 def kept_size(rec):
     """How much a stopped download kept, for Discard download's question,
     or None."""
+    if isinstance(rec, dict) and rec.get("state") == "installed" and update_resumable(rec):
+        return fmt_size(update_info(rec)["partial"]["got"])
     return fmt_size(rec["partial"]["got"]) if resumable(rec) else None
 
 
@@ -537,8 +615,22 @@ def actions(rec, dl=None):
     out = []
     if st == "installed":
         out.append(("Play", "play"))
+        if is_updatable(rec):
+            upd = update_info(rec)
+            ust = upd.get("state")
+            if update_resumable(rec):
+                out.append(("Resume update", "update"))
+                out.append(("Discard update", "discard_download"))
+            elif ust in ("available", "unknown") or rec.get("update_available"):
+                out.append(("Update", "update"))
+            elif ust == "failed" and upd.get("phase") == "download":
+                out.append(("Retry update", "update"))
+            elif ust == "checking":
+                out.append(("Checking for updates...", "check_update"))
+            else:
+                out.append(("Check for updates", "check_update"))
     elif st == "downloading":
-        out.append(("Pause download", "cancel_download"))
+        out.append(("Pause update" if is_updating(dl) else "Pause download", "cancel_download"))
     elif st == "failed" and can_download:
         e = error_of(rec, dl) or {}
         out.append(("Resume download" if e.get("kind") == "interrupted" else "Retry", "download"))

@@ -143,9 +143,9 @@ class Actions(unittest.TestCase):
     def test_by_state(self):
         """One Delete in every state; Download stays for a game that isn't
         installed."""
-        self.assertEqual(self.labels({"state": "installed"}), ["Play", "Delete"])
+        self.assertEqual(self.labels({"state": "installed"}), ["Play", "Check for updates", "Delete"])
         self.assertEqual(self.labels({"state": "installed", "has_save": True}),
-                         ["Play", "Delete", "Clear save data"])
+                         ["Play", "Check for updates", "Delete", "Clear save data"])
         self.assertEqual(self.labels({"state": "downloading"}), ["Pause download", "Delete"])
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "offline"}}), ["Retry", "Delete"])
         self.assertEqual(self.labels({"state": "failed", "error": {"kind": "interrupted"}}),
@@ -160,7 +160,8 @@ class Actions(unittest.TestCase):
         the save stays (store.py), so adding the game again brings it
         back. It asks first."""
         cmds = dict(lib.actions({"state": "installed", "has_save": True}))
-        self.assertEqual(cmds, {"Play": "play", "Delete": "remove", "Clear save data": "clear_save"})
+        self.assertEqual(cmds, {"Play": "play", "Check for updates": "check_update",
+                                "Delete": "remove", "Clear save data": "clear_save"})
         self.assertEqual(dict(lib.actions({"state": "failed"}))["Retry"], "download")
         self.assertEqual(sorted(lib.CONFIRM), ["clear_save", "discard_download", "remove"])
         title, body, yes = lib.CONFIRM["remove"]
@@ -374,6 +375,81 @@ class StoreRecords(unittest.TestCase):
         dl = {"state": "downloading", "got": 7_000, "total": 5_000}
         self.assertEqual(lib.row_status(dl), "Downloading 100%")
         self.assertEqual(lib.fmt_ago(-1e300, NOW), "a long time ago")
+
+    def test_url_stem_and_updatable_sources(self):
+        self.assertEqual(lib.url_stem("https://example.com/blocks/game.json"), "game")
+        self.assertEqual(lib.url_stem("https://example.com/blocks/BLOCKS.CMX"), "BLOCKS")
+        self.assertTrue(lib.is_updatable({"state": "installed"}))
+        self.assertTrue(lib.is_updatable({"state": "installed", "source": {"kind": "bundle"}}))
+        self.assertTrue(lib.is_updatable({"state": "installed", "url": "https://example.com/game.json"}))
+        self.assertFalse(lib.is_updatable({"state": "installed", "source": {"kind": "lan_drop"}}))
+        self.assertFalse(lib.is_updatable({"state": "installed", "url": "landrop://deadbeef"}))
+        self.assertEqual([a[0] for a in lib.actions({"state": "installed", "source": {"kind": "lan_drop"}})],
+                         ["Play", "Delete"])
+
+    def test_update_states_status_progress_and_actions(self):
+        rec = {"state": "installed", "url": "https://example.com/game.json"}
+        # Checking
+        checking = {**rec, "update": {"state": "checking"}}
+        self.assertEqual(lib.status(checking), ("busy", "Checking for updates...", None, -1.0))
+        self.assertEqual([a[0] for a in lib.actions(checking)],
+                         ["Play", "Checking for updates...", "Delete"])
+
+        # Available (with version + size, and without)
+        avail = {**rec, "update": {"state": "available", "version": "1.2.0", "size": 5_000_000}}
+        self.assertEqual(lib.status(avail), ("accent", "Update available (1.2.0).", "5.0 MB", None))
+        self.assertEqual([a[0] for a in lib.actions(avail)], ["Play", "Update", "Delete"])
+        avail_min = {**rec, "update": {"state": "available"}}
+        self.assertEqual(lib.status(avail_min), ("accent", "Update available.", None, None))
+
+        # Active updating
+        dl_conn = {"state": "connecting", "updating": True}
+        self.assertEqual(lib.progress(dl_conn), (None, "Connecting..."))
+        self.assertEqual(lib.row_status(dl_conn), "Connecting...")
+        dl_prog = {"state": "downloading", "got": 2_000_000, "total": 4_000_000, "rate": 1_000_000, "updating": True}
+        self.assertEqual(lib.progress(dl_prog), (0.5, "Updating 2.0 MB of 4.0 MB"))
+        self.assertEqual(lib.row_status(dl_prog), "Updating 50%")
+        self.assertEqual([a[0] for a in lib.actions(rec, dl_prog)], ["Pause update", "Delete"])
+        dl_ver = {"state": "verifying", "checked": 100, "to_check": 400, "updating": True}
+        self.assertEqual(lib.progress(dl_ver), (0.25, "Checking the update... 25%"))
+        self.assertEqual(lib.row_status(dl_ver), "Checking 25%")
+
+        # Paused update with partial
+        paused = {**rec, "update": {"state": "paused", "partial": {"got": 2_000_000, "total": 8_000_000}}}
+        self.assertEqual(lib.status(paused), ("dim", "Update paused.", "2.0 MB of 8.0 MB saved", None))
+        self.assertEqual(lib.kept_size(paused), "2.0 MB")
+        self.assertEqual([a[0] for a in lib.actions(paused)],
+                         ["Play", "Resume update", "Discard update", "Delete"])
+
+        # Up to date & unknown (unknown still offers Update so user can pull directly)
+        self.assertEqual(lib.status({**rec, "update": {"state": "up_to_date"}}),
+                         ("ok", "Ready to play. Up to date.", None, None))
+        unk = {**rec, "update": {"state": "unknown"}}
+        self.assertEqual(lib.status(unk),
+                         ("ok", "Ready to play.", "This server doesn't report updates.", None))
+        self.assertEqual([a[0] for a in lib.actions(unk)], ["Play", "Update", "Delete"])
+
+        # Failed update (check vs download phase — Play stays first!)
+        chk_fail = {**rec, "update": {"state": "failed", "phase": "check",
+                                      "error": {"kind": "not_found", "detail": "HTTP 404"}}}
+        self.assertEqual(lib.status(chk_fail), ("bad", f"Update failed: {lib.ERRORS['not_found']}", "HTTP 404", None))
+        self.assertEqual([a[0] for a in lib.actions(chk_fail)],
+                         ["Play", "Check for updates", "Delete"])
+
+        dl_fail = {**rec, "update": {"state": "failed", "phase": "download",
+                                     "error": {"kind": "invalid_cart", "reason": "rollback", "detail": "older"}}}
+        self.assertEqual(lib.status(dl_fail), ("bad", f"Update failed: {lib.UNPLAYABLE['rollback']}", "older", None))
+        self.assertEqual([a[0] for a in lib.actions(dl_fail)],
+                         ["Play", "Retry update", "Delete"])
+
+    def test_bundle_and_update_error_messages(self):
+        for reason in ("bundle_damaged", "hash_mismatch", "rollback"):
+            self.assertIn(reason, lib.UNPLAYABLE)
+            rec = store_record(state="failed", error={"kind": "invalid_cart", "reason": reason, "detail": "x"})
+            self.assertEqual(lib.error_sentence(rec["error"]), lib.UNPLAYABLE[reason])
+        for err in ("not_installed", "local_only"):
+            self.assertIn(err, lib.COMMAND_ERRORS)
+            self.assertTrue(lib.command_error({"error": err}))
 
 
 if __name__ == "__main__":

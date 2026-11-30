@@ -11,16 +11,20 @@ would refuse are refused here first. Standard library only.
 """
 
 import argparse
+import json
 import os
 import shutil
 import stat
 import sys
+import urllib.parse
 import zipfile
 
 try:
+    from library import bundle
     from runner import manifest
 except ImportError:  # run as a file
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from library import bundle
     from runner import manifest
 
 DATE = (2026, 1, 1, 0, 0, 0)
@@ -97,9 +101,32 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Pack a cart tree into a .cmx.")
     p.add_argument("src", help="the tree: manifest.json and the program it names")
     p.add_argument("-o", "--output", required=True, help="the .cmx to write")
+    p.add_argument("--write-bundle", metavar="PATH",
+                   help="also write a game.json bundle index pointing at the packed .cmx")
+    p.add_argument("--cart-url",
+                   help="URL to record in bundle cart.url (default: output basename)")
+    p.add_argument("--release", type=int, default=None,
+                   help="positive integer release number for the bundle index")
     a = p.parse_args(argv)
+    if a.release is not None and a.release < 1:
+        print("couchmix-pack: --release must be a positive integer", file=sys.stderr)
+        return 1
+    if a.write_bundle and os.path.realpath(os.path.abspath(a.write_bundle)) == os.path.realpath(os.path.abspath(a.output)):
+        print("couchmix-pack: --write-bundle cannot be the same path as --output", file=sys.stderr)
+        return 1
     try:
         m = pack(a.src, a.output)
+        if a.write_bundle:
+            cart_url = a.cart_url or urllib.parse.quote(os.path.basename(a.output), safe="-._~")
+            idx = bundle.build_index(a.output, cart_url, release=a.release)
+            raw_bundle = (json.dumps(idx, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            bundle.parse(raw_bundle, base_url="https://example.invalid/game.json", allow_http=True)
+            parent = os.path.dirname(os.path.abspath(a.write_bundle))
+            os.makedirs(parent, exist_ok=True)
+            tmp = a.write_bundle + ".part"
+            with open(tmp, "wb") as f:
+                f.write(raw_bundle)
+            os.replace(tmp, a.write_bundle)
     except manifest.Refused as e:
         print(f"couchmix-pack: refused {e.reason}: {e.detail}", file=sys.stderr)
         return 1
@@ -107,6 +134,8 @@ def main(argv=None):
         print(f"couchmix-pack: {e}", file=sys.stderr)
         return 1
     print(f"{a.output}: {m.name or os.path.basename(a.src)}, {os.path.getsize(a.output)} bytes")
+    if a.write_bundle:
+        print(f"{a.write_bundle}: bundle index written")
     return 0
 
 

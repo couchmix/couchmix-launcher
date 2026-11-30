@@ -103,6 +103,8 @@ Commands (client -> supervisor):
                                        save and history at the top are the
                                        active profile's, played has everyone's
   {"cmd": "download", "id": ...}       download, retry or resume
+  {"cmd": "check_update", "id": ...}   check an installed URL/bundle game for updates
+  {"cmd": "update", "id": ...}         download and apply an update in place (keeps saves)
   {"cmd": "cancel_download", "id": ...}   stops it; what it got is kept, to resume
   {"cmd": "discard_download", "id": ...}  deletes what a stopped download kept
                                        -> {freed}; refused while it downloads
@@ -152,9 +154,11 @@ Events (supervisor -> every client):
       (its I line); its window maps with its first frame, which can be
       moments or seconds later (a big engine loading its data)
   {"event": "pad_lost", "key": ..., "slot": ..., "why": ...}
-  {"event": "download", "id", "state", "got", "total", "rate", "error"}
-      state: connecting, downloading, verifying, installed, failed,
+  {"event": "download", "id", "state", "got", "total", "rate", "error", "updating"}
+      state: connecting, downloading, verifying, installed, up_to_date, failed,
       cancelled or interrupted; error: {kind, retryable, detail}; ~4/s at most
+  {"event": "update_check", "id", "state", "update"}
+      state: checking, available, up_to_date, unknown or failed
   {"event": "library_changed", "id": ...}
       id null: every game may be different (another active profile)
   {"event": "profiles", "profiles": [...], "active": ...}
@@ -344,7 +348,8 @@ from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  # noqa: E402
 
-LIBRARY_COMMANDS = ("add", "library", "game", "download", "cancel_download", "discard_download",
+LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "update",
+                    "cancel_download", "discard_download",
                     "uninstall", "remove",
                     "clear_save", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile",
@@ -3986,7 +3991,7 @@ def main():
             sup.dev_prepares.clear()
             if sup.game:  # the next supervisor stops it: its playtime ends here
                 sup.add_playtime(sup.game, sup.behind(sup.game))
-        sup.library.stop_lan_drop()
+        sup.library.close()
         sup.library.writer.flush()
         sup.events.close()  # what it had queued is in events.jsonl
 

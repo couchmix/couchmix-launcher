@@ -183,6 +183,56 @@ Screen Sharing with the keyboard as player 1.
 [dev/README.md](../dev/README.md) has the details, and covers working on a
 hardware console.
 
+## Updating a published game (`game.json`)
+
+The console identifies each downloaded game by a hash of the URL you added
+in **Enter a game link**, and keeps the game's `/save` data under that ID:
+
+- **Direct `.cmx` URL:** publish a new cartridge at the same URL with a new
+  `ETag` or `Last-Modified`. Choosing **Check for updates** and **Update**
+  downloads the new cartridge, validates it, swaps it into place
+  atomically, clears the old shader cache, and leaves `/save` untouched.
+- **Bundle index (`game.json`):** give players a stable `game.json` URL so
+  `.cmx` files themselves can live at immutable versioned filenames:
+
+```json
+{
+  "couchmix_bundle": 1,
+  "release": 2,
+  "name": "Blocks",
+  "version": "1.2.0",
+  "creator": "You",
+  "description": "A falling-blocks game for up to four players.",
+  "cart": {
+    "url": "blocks-1.2.0.cmx",
+    "sha256": "<64 lowercase hex chars>",
+    "size": 12345678
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `couchmix_bundle` | The bundle format. Always `1`. Unknown top-level keys are ignored for forward compatibility. |
+| `release` | Optional positive whole number used for monotonic downgrade protection (a smaller `release` than installed is refused). |
+| `name`, `version`, `creator`, `description` | Optional display metadata shown when a field is not set in `manifest.json`. |
+| `cart.url` | Required URL to the `.cmx` cartridge, resolved relative to the `game.json` URL (an `https://` bundle cannot point to an `http://` cartridge). |
+| `cart.sha256` | Required 64-character hex SHA-256 checksum verified against the downloaded `.cmx`. |
+| `cart.size` | Optional positive byte length checked against the server and download size. |
+
+`dev/couchmix-pack` can generate `game.json` alongside your cartridge:
+
+```sh
+dev/couchmix-pack DIR -o dist/blocks-1.2.0.cmx --write-bundle dist/game.json --release 2
+```
+
+Pass `--cart-url https://cdn.example.com/blocks-1.2.0.cmx` when hosting the
+`.cmx` on a separate URL from `game.json` (defaults to the `.cmx` basename).
+Updating via `Check for updates` -> `Update` fails safely if the server
+errors, the hash fails, validation fails, or `release` is older than what is
+already installed—the previous version stays installed and playable, and `/save`
+is never modified.
+
 ## Why a cart is refused
 
 The game's page says why, in a sentence. The reasons:
@@ -196,6 +246,9 @@ The game's page says why, in a sentence. The reasons:
 | `bad_tree` | A symlink or a special file in the cart. |
 | `runtime_unsupported` | A `runtime` other than `couchmix-1`. |
 | `manifest_damaged` | `manifest.json` isn't valid, or has a field of the wrong kind. |
+| `bundle_damaged` | `game.json` isn't valid, exceeds 64 KiB, or has an invalid `cart.url` / `cart.sha256` / `release`. |
+| `hash_mismatch` | The downloaded `.cmx` byte count or SHA-256 didn't match `game.json`. |
+| `rollback` | `game.json` specifies a `release` older than the installed copy. |
 | `missing_library` | The program needs a library neither the console nor `lib/` has. |
 | `save_too_large` | `/save` went over `save.max_bytes`. |
 | `file_too_large`, `too_large` | A file over 512 MiB (the program over 256 MiB), or a cart over 16 GiB. |

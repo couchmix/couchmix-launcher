@@ -122,7 +122,7 @@ TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
 HOME_MAX = 12
 ADD_SOURCES = (
     ("file", "Send a file from phone or PC", "Scan a QR code to upload a game over Wi-Fi."),
-    ("link", "Enter a game link", "Download a .cmx game file."),
+    ("link", "Enter a game link", "Download a .cmx cartridge or game.json bundle."),
 )
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
 # The top bar's monogram, shown until the profiles arrive.
@@ -299,6 +299,7 @@ def clean_download(d, gid):
     return {**d, "id": gid, "state": string(d.get("state")), "got": number(d.get("got")),
             "total": number(d.get("total")), "rate": number(d.get("rate")),
             "checked": number(d.get("checked")), "to_check": number(d.get("to_check")),
+            "updating": bool(d.get("updating")),
             "error": err if isinstance(err, dict) else None}
 
 
@@ -1317,6 +1318,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         else:
             self.say(NOT_ANSWERING)
 
+    def check_update(self, gid):
+        self.log("check_update_press", id=gid)
+        if not self.send_game_cmd("check_update", gid):
+            self.say(NOT_ANSWERING)
+
+    def update_game(self, gid):
+        self.log("update_press", id=gid)
+        if self.send_game_cmd("update", gid):
+            self.downloads.pop(gid, None)
+        else:
+            self.say(NOT_ANSWERING)
+
     # ── the Options menu ──
     def option_items(self, key):
         """[(label, command)] for a tile's Options menu: Close game on the
@@ -1340,11 +1353,13 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             download_actions = {cmd: label for label, cmd in lib.actions(rec, self.downloads.get(gid))}
             items.append(("Game info", "info"))
             if "cancel_download" in download_actions:
-                items.append(("Pause download", "cancel_download"))
+                items.append((download_actions["cancel_download"], "cancel_download"))
+            elif "update" in download_actions:
+                items.append((download_actions["update"], "update"))
             elif "download" in download_actions:
                 items.append((download_actions["download"], "download"))
             if "discard_download" in download_actions:
-                items.append(("Discard download", "discard_download"))
+                items.append((download_actions["discard_download"], "discard_download"))
             items.append(("Delete", "remove"))
         return items
 
@@ -1401,6 +1416,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.open_game(key[1])
             elif cmd == "download":
                 self.download(key[1])
+            elif cmd == "update":
+                self.update_game(key[1])
+            elif cmd == "check_update":
+                self.check_update(key[1])
             elif cmd == "cancel_download":
                 self.log("cancel_press", id=key[1])
                 if not self.send_game_cmd("cancel_download", key[1]):
@@ -1581,6 +1600,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.start_play(gid)
         elif cmd == "download":
             self.download(gid)
+        elif cmd == "check_update":
+            self.check_update(gid)
+        elif cmd == "update":
+            self.update_game(gid)
         elif cmd == "cancel_download":
             self.log("cancel_press", id=gid)
             if not self.send_game_cmd("cancel_download", gid):
@@ -1593,7 +1616,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         download says how much goes (a big game's is gigabytes)."""
         self.confirm = {"cmd": cmd, "id": gid, "name": self.name_of(gid)}
         if cmd == "discard_download":
-            self.confirm["size"] = lib.kept_size(self.game_rec(gid) or {})
+            rec = self.page_rec if self.page == gid and self.page_rec else (self.game_rec(gid) or {})
+            self.confirm["size"] = lib.kept_size(rec)
+            self.confirm["updating"] = rec.get("state") == "installed"
         self.log("confirm_open", cmd=cmd, id=gid)
 
     def start_play(self, gid):
@@ -2942,6 +2967,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("loaded_seen", game=msg.get("game"), cart=msg.get("cart"))
         elif ev == "download":
             self.on_download(msg)
+        elif ev == "update_check":
+            self.on_update_check(msg)
         elif ev == "library_changed":
             self.refresh_library()
         elif ev == "profiles" or rt == "profiles":
@@ -2967,7 +2994,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if msg.get("ok"):
                 self.storage = msg
                 self.check_storage()
-        elif rt in ("download", "cancel_download", "discard_download", "remove", "clear_save"):
+        elif rt in ("download", "cancel_download", "discard_download", "remove", "clear_save",
+                    "check_update", "update"):
             self.on_done(msg)
         elif rt == "hold_raise":
             self.raise_held = bool(msg.get("ok")) and self.state == "launching"
@@ -3062,7 +3090,28 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.page_rec = rec
         for i, g in enumerate(self.games):
             if g.get("id") == gid:
-                self.games[i] = {**g, **{k: rec[k] for k in ("state", "name", "has_save", "size") if k in rec}}
+                self.games[i] = {
+                    **g,
+                    **{k: rec[k] for k in ("state", "name", "has_save", "size",
+                                            "update", "update_available", "update_version") if k in rec},
+                }
+
+    def on_update_check(self, msg):
+        gid = string(msg.get("id"))
+        if not gid:
+            return
+        upd = msg.get("update") if isinstance(msg.get("update"), dict) else None
+        avail = bool(upd and upd.get("state") == "available")
+        ver = upd.get("version") if avail else None
+        if self.page == gid and self.page_rec is not None:
+            self.page_rec["update"] = upd
+            self.page_rec["update_available"] = avail
+            self.page_rec["update_version"] = ver
+        for g in self.games:
+            if g.get("id") == gid:
+                g["update"] = upd
+                g["update_available"] = avail
+                g["update_version"] = ver
 
     def on_add(self, msg):
         pending, self.add_pending = self.add_pending, None
@@ -3124,11 +3173,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 rec.update(has_save=False, save={"state": "cleared"})
             self.say("Save data cleared.")
         elif cmd == "discard_download":
+            was_updating = bool(rec and rec.get("state") == "installed")
             self.downloads.pop(gid, None)
             for r in (self.game_rec(gid), self.page_rec if self.page == gid else None):
                 if r:
                     r["partial"] = None
-            self.say(f"Discarded the download of {name}.")
+                    if isinstance(r.get("update"), dict):
+                        r["update"] = {**r["update"], "partial": None}
+            self.say(f"Discarded the update for {name}." if was_updating else f"Discarded the download of {name}.")
         self.refresh_library()
 
     def on_download(self, msg):
@@ -3146,16 +3198,19 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                  error=err.get("kind"))
         if st in ("failed", "interrupted") and self.page == gid and self.screen == "game":
             self.log("error_shown", id=gid, error=err.get("kind") or st)
-        if st in ("installed", "failed", "cancelled", "interrupted"):
+        if st in ("installed", "up_to_date", "failed", "cancelled", "interrupted"):
             self.refresh_library()
             if not (self.screen == "game" and self.page == gid):
                 name = self.name_of(gid)
-                if st == "installed":
-                    self.say(f"{name} is ready to play.")
+                updating = bool(msg.get("updating"))
+                if st == "up_to_date":
+                    self.say(f"{name} is up to date.")
+                elif st == "installed":
+                    self.say(f"Updated {name}." if updating else f"{name} is ready to play.")
                 elif err.get("kind") == "no_space":
-                    self.say(f"{name} didn't download: there isn't enough free space.")
+                    self.say(f"{name} didn't {'update' if updating else 'download'}: there isn't enough free space.")
                 elif st != "cancelled":
-                    self.say(f"{name} didn't download.")
+                    self.say(f"{name} didn't {'update' if updating else 'download'}.")
 
     def on_saved(self, msg):
         gid = msg.get("id") or msg.get("game")
@@ -3469,6 +3524,12 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.confirm and self.at_screens() and self.confirm["cmd"] == "forget":
             return {"kind": "confirm", "title": safe(f"Forget {self.confirm['name']}?", 300),
                     "body": "To play with it again, pair it again.", "yes": "Forget", "no": "Cancel"}
+        if self.confirm and self.at_screens() and self.confirm["cmd"] == "discard_download" and self.confirm.get("updating"):
+            size = self.confirm.get("size")
+            size_text = lib.DISCARD_SIZE.format(size=size) if size else ""
+            return {"kind": "confirm", "title": safe(f"Discard the update for {self.confirm['name']}?", 300),
+                    "body": f"{size_text}Updating it again starts from the beginning.",
+                    "yes": "Discard", "no": "Cancel"}
         if self.confirm and self.at_screens():
             title, body, yes = lib.CONFIRM[self.confirm["cmd"]]
             size = self.confirm.get("size")

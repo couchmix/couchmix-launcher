@@ -5323,6 +5323,325 @@ class Restart(Base):
         self.assertEqual(self.game(gid)["state"], "installed")
 
 
+class Updates(Base):
+    def make_bundle(self, cart_rel, cart_bytes, *, release=1, version="1.0.0", name="Bundle Game", sha=None):
+        obj = {
+            "couchmix_bundle": 1,
+            "release": release,
+            "name": name,
+            "version": version,
+            "cart": {
+                "url": cart_rel,
+                "sha256": sha if sha is not None else hashlib.sha256(cart_bytes).hexdigest(),
+                "size": len(cart_bytes),
+            },
+        }
+        return json.dumps(obj).encode("utf-8")
+
+    def wait_check(self, gid, since=0, timeout=15):
+        ev = self.c.wait(
+            lambda m: (
+                m.get("event") == "update_check"
+                and m.get("id") == gid
+                and m.get("state") != "checking"
+            ),
+            since,
+            timeout,
+        )
+        self.assertIsNotNone(ev, f"no update_check finish for {gid}:\n{self.sup.output()}")
+        return ev
+
+    def test_bundle_update_flow_preserves_saves_and_clears_cache(self):
+        v1 = cart(
+            manifest={**DEFAULT_MANIFEST, "name": "Episodic", "version": "1.0.0"},
+            files=[("payload/ver.txt", b"v1")],
+        )
+        v2 = cart(
+            manifest={**DEFAULT_MANIFEST, "name": "Episodic", "version": "2.0.0"},
+            files=[("payload/ver.txt", b"v2")],
+        )
+        self.srv.put("/ep/v1.cmx", v1)
+        self.srv.put("/ep/v2.cmx", v2)
+        self.srv.put("/ep/game.json", self.make_bundle("v1.cmx", v1, release=1, version="1.0.0", name="Episodic"))
+
+        gid = self.install("/ep/game.json")
+        g1 = self.game(gid)
+        self.assertEqual(g1["source"], {"kind": "bundle"})
+        self.assertEqual(g1["bundle"]["release"], 1)
+        self.assertEqual(g1["version"], "1.0.0")
+
+        # Write custom save data and create shader cache.
+        save_p = os.path.join(self.sup.save_path(gid), "custom_save.dat")
+        os.makedirs(os.path.dirname(save_p), exist_ok=True)
+        with open(save_p, "wb") as f:
+            f.write(b"episode-1-save")
+        cache_file = os.path.join(self.sup.cache_path(gid), "mesa", "stale.bin")
+        os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+        with open(cache_file, "wb") as f:
+            f.write(b"old-cache")
+
+        # Publish v2 in game.json.
+        self.srv.put("/ep/game.json", self.make_bundle("v2.cmx", v2, release=2, version="2.0.0", name="Episodic"))
+
+        m = self.c.mark()
+        self.assertTrue(self.c.call("check_update", id=gid)["ok"])
+        ev = self.wait_check(gid, m)
+        self.assertEqual(ev["state"], "available")
+        summary = next(x for x in self.c.call("library")["games"] if x["id"] == gid)
+        self.assertTrue(summary["update_available"])
+        self.assertEqual(summary["update_version"], "2.0.0")
+
+        m2 = self.c.mark()
+        self.assertTrue(self.c.call("update", id=gid)["ok"])
+        dl_ev = self.wait_download(gid, m2)
+        self.assertEqual((dl_ev["state"], dl_ev["updating"]), ("installed", True))
+
+        self.assertTrue(self.c.call("sync")["ok"])
+        g2 = self.game(gid)
+        self.assertEqual((g2["state"], g2["version"], g2["bundle"]["release"]), ("installed", "2.0.0", 2))
+        self.assertIsNone(g2["update"])
+        self.assertEqual(self.read(os.path.join(self.sup.cart_path(gid), "payload", "ver.txt")), b"v2")
+        self.assertEqual(self.read(save_p), b"episode-1-save")
+        self.assertFalse(os.path.exists(self.sup.cache_path(gid)))
+
+        # Launch v2 and confirm save file stays intact.
+        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
+        self.assertEqual(self.read(save_p), b"episode-1-save")
+
+    def test_direct_cmx_update_and_running_refusal(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "DirectUpd", "version": "1.0"})
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "DirectUpd", "version": "1.1"})
+        self.srv.put("/direct.cmx", v1, etag='"v1"')
+        gid = self.install("/direct.cmx")
+        save_p = self.write_save(gid, b"keep-me")
+
+        # Refused while running or paused.
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
+        self.assertEqual(self.c.call("update", id=gid)["error"], "running")
+        self.assertTrue(self.c.call("home")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, 10, state="paused"))
+        self.assertEqual(self.c.call("update", id=gid)["error"], "running")
+        self.c.call("quit")
+        self.ended(m)
+
+        # Publish v2 at same URL.
+        self.srv.put("/direct.cmx", v2, etag='"v2"')
+        mc = self.c.mark()
+        self.assertTrue(self.c.call("check_update", id=gid)["ok"])
+        self.assertEqual(self.wait_check(gid, mc)["state"], "available")
+
+        mu = self.c.mark()
+        self.assertTrue(self.c.call("update", id=gid)["ok"])
+        self.assertEqual(self.wait_download(gid, mu)["state"], "installed")
+        self.assertEqual(self.game(gid)["version"], "1.1")
+        self.assertEqual(self.read(save_p), b"keep-me")
+
+    def test_failed_invalid_and_rollback_updates_keep_v1_playable(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "SafeUpdate", "version": "2.0"})
+        bad_rt = cart(manifest={**DEFAULT_MANIFEST, "runtime": "couchmix-2", "version": "3.0"})
+        v_old = cart(manifest={**DEFAULT_MANIFEST, "name": "SafeUpdate", "version": "1.0"})
+        self.srv.put("/safe/v1.cmx", v1)
+        self.srv.put("/safe/bad.cmx", bad_rt)
+        self.srv.put("/safe/old.cmx", v_old)
+        self.srv.put("/safe/game.json", self.make_bundle("v1.cmx", v1, release=5, version="2.0", name="SafeUpdate"))
+
+        gid = self.install("/safe/game.json")
+        v1_sha = self.game(gid)["sha256"]
+
+        # 1. Server 404 on cart URL
+        self.srv.put("/safe/game.json", self.make_bundle("missing.cmx", v_old, release=6))
+        m = self.c.mark()
+        self.c.call("update", id=gid)
+        self.assertEqual(self.wait_download(gid, m)["state"], "failed")
+        self.assertEqual((self.game(gid)["state"], self.game(gid)["sha256"]), ("installed", v1_sha))
+        self.assertEqual(self.game(gid)["update"]["state"], "failed")
+
+        # 2. Hash mismatch
+        self.srv.put("/safe/game.json", self.make_bundle("bad.cmx", bad_rt, release=6, sha="f" * 64))
+        m = self.c.mark()
+        self.c.call("update", id=gid)
+        ev = self.wait_download(gid, m)
+        self.assertEqual((ev["state"], ev["error"]["reason"]), ("failed", "hash_mismatch"))
+        self.assertEqual((self.game(gid)["state"], self.game(gid)["sha256"]), ("installed", v1_sha))
+
+        # 3. Invalid cartridge (wrong runtime)
+        self.srv.put("/safe/game.json", self.make_bundle("bad.cmx", bad_rt, release=6))
+        m = self.c.mark()
+        self.c.call("update", id=gid)
+        ev = self.wait_download(gid, m)
+        self.assertEqual((ev["state"], ev["error"]["reason"]), ("failed", "runtime_unsupported"))
+        self.assertEqual((self.game(gid)["state"], self.game(gid)["sha256"]), ("installed", v1_sha))
+
+        # 4. Rollback (release 4 < 5)
+        self.srv.put("/safe/game.json", self.make_bundle("old.cmx", v_old, release=4, version="1.0"))
+        m = self.c.mark()
+        self.c.call("update", id=gid)
+        ev = self.wait_download(gid, m)
+        self.assertEqual((ev["state"], ev["error"]["reason"]), ("failed", "rollback"))
+        self.assertEqual((self.game(gid)["state"], self.game(gid)["sha256"]), ("installed", v1_sha))
+
+        # v1 still launches and runs cleanly after all four failed update attempts.
+        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
+
+    def test_update_pause_resume_and_discard(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "PauseUpd", "version": "1.0"})
+        v2 = big(2 * MiB, seed=b"upd-pause")
+        self.srv.put("/pu/v1.cmx", v1)
+        self.srv.put("/pu/v2.cmx", v2)
+        self.srv.put("/pu/game.json", self.make_bundle("v1.cmx", v1, release=1, version="1.0"))
+        gid = self.install("/pu/game.json")
+
+        self.srv.put("/pu/game.json", self.make_bundle("v2.cmx", v2, release=2, version="2.0"))
+        self.srv.always("/pu/v2.cmx", {"rate": MiB})
+        m = self.c.mark()
+        self.c.call("update", id=gid)
+        self.assertIsNotNone(
+            self.c.wait(
+                lambda e: e.get("event") == "download" and e.get("state") == "downloading" and e.get("got", 0) > 150_000,
+                m,
+                15,
+            )
+        )
+        self.assertTrue(self.c.call("cancel_download", id=gid)["ok"])
+        self.assertEqual(self.wait_download(gid, m)["state"], "cancelled")
+        g = self.game(gid)
+        self.assertEqual((g["state"], g["update"]["state"]), ("installed", "paused"))
+        got = g["update"]["partial"]["got"]
+        self.assertGreater(got, 150_000)
+
+        # Resume with unthrottled server using Range request.
+        self.srv.always("/pu/v2.cmx", None)
+        m2 = self.c.mark()
+        self.assertTrue(self.c.call("update", id=gid)["ok"])
+        self.assertEqual(self.wait_download(gid, m2)["state"], "installed")
+        self.assertEqual(self.srv.requests("/pu/v2.cmx")[-1]["range"], f"bytes={got}-")
+        self.assertEqual(self.game(gid)["bundle"]["release"], 2)
+
+        # Test discard_download on another paused update.
+        v3 = big(2 * MiB, seed=b"upd-discard")
+        self.srv.put("/pu/v3.cmx", v3)
+        self.srv.put("/pu/game.json", self.make_bundle("v3.cmx", v3, release=3, version="3.0"))
+        self.srv.always("/pu/v3.cmx", {"rate": MiB})
+        m3 = self.c.mark()
+        self.c.call("update", id=gid)
+        self.assertIsNotNone(
+            self.c.wait(
+                lambda e: e.get("event") == "download" and e.get("state") == "downloading" and e.get("got", 0) > 150_000,
+                m3,
+                15,
+            )
+        )
+        self.c.call("cancel_download", id=gid)
+        self.wait_download(gid, m3)
+        r_disc = self.c.call("discard_download", id=gid)
+        self.assertTrue(r_disc["ok"])
+        self.assertGreater(r_disc["freed"], 150_000)
+        self.assertEqual(self.game(gid)["state"], "installed")
+        self.assertEqual(self.game(gid)["bundle"]["release"], 2)
+
+    @unittest.skipUnless(os.path.exists("/proc/self/stat"), "finds orphaned workers through /proc")
+    def test_restart_recovery_mid_update(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "RestartUpd", "version": "1.0"})
+        v2 = big(2 * MiB, seed=b"upd-restart")
+        self.srv.put("/ru/v1.cmx", v1)
+        self.srv.put("/ru/v2.cmx", v2)
+        self.srv.put("/ru/game.json", self.make_bundle("v1.cmx", v1, release=1, version="1.0"))
+        gid = self.install("/ru/game.json")
+
+        self.srv.put("/ru/game.json", self.make_bundle("v2.cmx", v2, release=2, version="2.0"))
+        self.srv.always("/ru/v2.cmx", {"rate": MiB})
+        m = self.c.mark()
+        self.c.call("update", id=gid)
+        self.assertIsNotNone(
+            self.c.wait(
+                lambda e: e.get("event") == "download" and e.get("got", 0) > 200_000,
+                m,
+                15,
+            )
+        )
+        self.sup.kill()
+        self.c = self.sup.start()
+        g = self.game(gid)
+        self.assertEqual(g["state"], "installed")
+        self.assertEqual(g["update"]["state"], "failed")
+        self.assertEqual(g["update"]["error"]["kind"], "interrupted")
+        self.assertGreater(g["update"]["partial"]["got"], 200_000)
+
+        self.srv.always("/ru/v2.cmx", None)
+        m2 = self.c.mark()
+        self.c.call("update", id=gid)
+        self.assertEqual(self.wait_download(gid, m2)["state"], "installed")
+        self.assertEqual(self.game(gid)["bundle"]["release"], 2)
+
+    def test_update_clears_failure_block_across_restart_and_unsupported_bundle_persists(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Flaky", "version": "1.0"})
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "Flaky", "version": "2.0"})
+        self.srv.put("/fl/v1.cmx", v1)
+        self.srv.put("/fl/v2.cmx", v2)
+        self.srv.put("/fl/game.json", self.make_bundle("v1.cmx", v1, release=1, version="1.0"))
+        gid = self.install("/fl/game.json")
+
+        # Trip repeated_failures (3 crashes in a row) so launch is blocked.
+        set_fake_mode(self.root, "crash")
+        for _ in range(3):
+            m = self.c.mark()
+            self.assertTrue(self.c.call("launch", game=gid)["ok"])
+            self.ended(m)
+        self.assertEqual(self.c.call("launch", game=gid)["reason"], "repeated_failures")
+        self.assertGreaterEqual(self.game(gid)["failures"], 3)
+
+        # Update to v2: failures must clear in memory AND on disk (survive reboot).
+        set_fake_mode(self.root, "normal")
+        self.srv.put("/fl/game.json", self.make_bundle("v2.cmx", v2, release=2, version="2.0"))
+        mu = self.c.mark()
+        self.assertTrue(self.c.call("update", id=gid)["ok"])
+        self.assertEqual(self.wait_download(gid, mu)["state"], "installed")
+        self.assertEqual(self.game(gid)["failures"], 0)
+        self.assertTrue(self.c.call("sync")["ok"])
+
+        # Add an unsupported format-2 bundle and verify it stays unplayable after restart.
+        self.srv.put("/future.json", json.dumps({"couchmix_bundle": 2}).encode())
+        mf_mark = self.c.mark()
+        fut_id = self.add("/future.json")["id"]
+        self.wait_download(fut_id, mf_mark)
+        self.assertEqual(self.game(fut_id)["state"], "unplayable")
+        self.assertEqual(self.game(fut_id)["unplayable"]["reason"], "format_unsupported")
+        self.assertTrue(self.c.call("sync")["ok"])
+
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.assertEqual(self.game(gid)["failures"], 0)
+        self.assertEqual(self.launch_and_quit(gid, 0.3)["reason"], "quit")
+        self.assertEqual(self.game(fut_id)["state"], "unplayable")
+        self.assertEqual(self.game(fut_id)["unplayable"]["reason"], "format_unsupported")
+
+    def test_paused_bundle_update_moves_to_release_3_when_release_2_removed(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Episodes", "version": "1.0"})
+        v2 = big(520_000, seed=b"ep2")
+        v3 = big(515_000, seed=b"ep3")
+        self.srv.put("/ep2/1.cmx", v1)
+        self.srv.put("/ep2/2.cmx", v2)
+        self.srv.put("/ep2/3.cmx", v3)
+        self.srv.put("/ep2/game.json", self.make_bundle("1.cmx", v1, release=1, version="1.0"))
+        gid = self.install("/ep2/game.json")
+
+        self.srv.put("/ep2/game.json", self.make_bundle("2.cmx", v2, release=2, version="2.0"))
+        self.srv.script("/ep2/2.cmx", {"kind": "short", "after": 80_000})
+        m1 = self.c.mark()
+        self.assertTrue(self.c.call("update", id=gid)["ok"])
+        self.assertEqual(self.wait_download(gid, m1)["state"], "interrupted")
+
+        # Publish release 3 and remove release 2 (404).
+        self.srv.put("/ep2/game.json", self.make_bundle("3.cmx", v3, release=3, version="3.0"))
+        self.srv.always("/ep2/2.cmx", {"kind": "status", "code": 404})
+        m2 = self.c.mark()
+        self.assertTrue(self.c.call("update", id=gid)["ok"])
+        self.assertEqual(self.wait_download(gid, m2)["state"], "installed")
+        self.assertEqual(self.game(gid)["bundle"]["release"], 3)
+
+
 @unittest.skipUnless(jail_works(), "needs the real jail: bwrap with user namespaces, python3-seccomp, the shim, "
                                    "and cc with SDL2 (the sim, as run-library-tests.sh starts it)")
 class RealJail(Base):

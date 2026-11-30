@@ -105,7 +105,7 @@ def game_id(url):
 def pretty(url):
     """A manifest name for a downloaded game: its file name, tidied."""
     stem = urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
-    stem = re.sub(r"\.cmx$", "", stem, flags=re.I)
+    stem = re.sub(r"\.(cmx|json)$", "", stem, flags=re.I)
     return " ".join(w.capitalize() for w in re.split(r"[-_.]+", stem) if w) or "Untitled"
 
 
@@ -249,15 +249,23 @@ class Fake:
 
     def summary(self, g):
         keep = ("id", "url", "name", "state", "size", "added", "players", "tags", "error", "unplayable",
-                "partial")
+                "partial", "update")
         out = {k: g[k] for k in keep if k in g}
+        upd = g.get("update") if isinstance(g.get("update"), dict) else None
+        out["update_available"] = bool(upd and upd.get("state") == "available")
+        out["update_version"] = upd.get("version") if out["update_available"] else None
         p = self.mine(g)
         out.update({k: p[k] for k in ("last_played", "playtime_s") if k in p})
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"
+        if g["id"] in self.progress and (g["state"] == "downloading" or self.progress[g["id"]].get("updating")):
+            out["download"] = self.progress[g["id"]]
         return out
 
     def full(self, g):
         out = {k: v for k, v in g.items() if not k.startswith("_")}
+        upd = out.get("update") if isinstance(out.get("update"), dict) else None
+        out["update_available"] = bool(upd and upd.get("state") == "available")
+        out["update_version"] = upd.get("version") if out["update_available"] else None
         p = self.mine(g)
         for k in ("last_played", "playtime_s", "save"):
             out.pop(k, None)
@@ -266,12 +274,12 @@ class Fake:
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"
         out.setdefault("save", {"state": "none", "last_saved": None})
         out["save_path"] = f"/home/couch/couchmix/saves/{self.active}/{g['id']}"  # a directory, the game's /save
-        if g["id"] in self.progress and g["state"] == "downloading":
+        if g["id"] in self.progress and (g["state"] == "downloading" or self.progress[g["id"]].get("updating")):
             out["download"] = self.progress[g["id"]]
         return out
 
     # ── downloads ──
-    def plan(self, g):
+    def plan(self, g, updating=False):
         url = g["url"]
         # 2 to 12 MB, the same for the same URL: a few seconds at SPEED.
         n = int(g["id"][:2], 16) if re.fullmatch(r"[0-9a-f]{2}", g["id"][:2]) else 0  # the design seed's aren't hex
@@ -280,18 +288,19 @@ class Fake:
         m = re.search(r"fail-([a-z_]+)", url)
         if m and m.group(1) in KINDS:
             p["fail"] = m.group(1)
-        elif not urllib.parse.urlsplit(url).path.lower().endswith(".cmx"):
+        elif not urllib.parse.urlsplit(url).path.lower().endswith((".cmx", ".json")):
             p["fail"] = "not_a_cart"
         if "slow" in url:
             p["speed"] //= 10
         if "nosize" in url:
             p["total"] = None
-        p["got"] = max(p["got"], g.get("_got", 0))  # resume after an interruption
+        got_key = "_upd_got" if updating else "_got"
+        p["got"] = max(p["got"], g.get(got_key, 0))  # resume after an interruption
         return p
 
-    def emit(self, gid, state, got=0, total=None, rate=None, error=None, **more):
+    def emit(self, gid, state, got=0, total=None, rate=None, error=None, updating=False, **more):
         ev = {"event": "download", "id": gid, "state": state, "got": got, "total": total,
-              "rate": rate, "error": error, **more}
+              "rate": rate, "error": error, "updating": bool(updating), **more}
         with self.lock:
             self.progress[gid] = ev
         self.broadcast(ev)
@@ -302,80 +311,133 @@ class Fake:
         self.games[gid]["state"] = "downloading"
         self.games[gid].pop("error", None)
         self.games[gid].pop("unplayable", None)
-        threading.Thread(target=self.download, args=(gid, cancel), daemon=True).start()
+        threading.Thread(target=self.download, args=(gid, cancel, False), daemon=True).start()
 
-    def download(self, gid, cancel):
+    def start_update(self, gid):
+        cancel = threading.Event()
+        self.cancels[gid] = cancel
+        prev = self.games[gid].get("update") if isinstance(self.games[gid].get("update"), dict) else {}
+        self.games[gid]["update"] = {**prev, "state": "downloading", "phase": "download", "error": None}
+        threading.Thread(target=self.download, args=(gid, cancel, True), daemon=True).start()
+
+    def download(self, gid, cancel, updating=False):
         g = self.games[gid]
-        p = self.plan(g)
+        p = self.plan(g, updating=updating)
         total = p["total"]
-        self.emit(gid, "connecting")
+        self.emit(gid, "connecting", updating=updating)
         if cancel.wait(0.8):
-            return self.finish(gid, "cancelled")
+            return self.finish(gid, "cancelled", updating=updating)
         fail = p["fail"]
         if fail and fail not in ("no_space", "interrupted", "invalid_cart", "too_large"):
-            return self.finish(gid, "failed", fail)
+            return self.finish(gid, "failed", fail, updating=updating)
         if fail == "too_large":
-            return self.finish(gid, "failed", fail)
+            return self.finish(gid, "failed", fail, updating=updating)
         got = p["got"]
         size = total or 6_500_000
         stop_at = size * 0.6 if fail in ("no_space", "interrupted") else None
         while got < size:
             if cancel.wait(0.25):
-                self.keep_part(g, got, total)  # as the store does: Resume picks it up
-                return self.finish(gid, "cancelled")
+                self.keep_part(g, got, total, updating=updating)  # as the store does: Resume picks it up
+                return self.finish(gid, "cancelled", updating=updating)
             got = min(size, got + p["speed"] // 4)
-            self.emit(gid, "downloading", got, total, p["speed"])
+            self.emit(gid, "downloading", got, total, p["speed"], updating=updating)
             if stop_at and got >= stop_at:
                 if fail == "interrupted":
-                    self.keep_part(g, got, total)
+                    self.keep_part(g, got, total, updating=updating)
                 else:
-                    g["_got"] = 0
-                return self.finish(gid, "interrupted" if fail == "interrupted" else "failed", fail)
+                    g["_upd_got" if updating else "_got"] = 0
+                return self.finish(
+                    gid,
+                    "interrupted" if fail == "interrupted" else "failed",
+                    fail,
+                    updating=updating,
+                )
         # The check reads the whole file: checked of to_check, as the
         # worker says it.
         for checked in (0, got // 2, got):
-            self.emit(gid, "verifying", got, total, checked=checked, to_check=got)
+            self.emit(gid, "verifying", got, total, checked=checked, to_check=got, updating=updating)
             if cancel.wait(0.27):
-                self.keep_part(g, got, total)
-                return self.finish(gid, "cancelled")
+                self.keep_part(g, got, total, updating=updating)
+                return self.finish(gid, "cancelled", updating=updating)
         if "runtime2" in g["url"] or fail == "invalid_cart":
+            err = {"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
+                   "detail": DETAILS["invalid_cart"]}
+            if updating:
+                return self.finish(gid, "failed", error=err, updating=True)
             g.update(state="unplayable", size=got, has_cart=False, players=1)
             g.setdefault("name", pretty(g["url"]))
             # As the store files a validation refusal: the download's error
             # says invalid_cart, unplayable says why.
-            g["error"] = {"kind": "invalid_cart", "retryable": False, "reason": "runtime_unsupported",
-                          "detail": DETAILS["invalid_cart"]}
+            g["error"] = err
             g["unplayable"] = {"reason": "runtime_unsupported", "detail": DETAILS["invalid_cart"],
                                "source": "validation"}
-            return self.finish(gid, "failed", keep_state=True, error=g["error"])
+            return self.finish(gid, "failed", keep_state=True, error=err)
         g.update(state="installed", size=got, has_cart=True)
         g.setdefault("name", pretty(g["url"]))
-        g.setdefault("version", "1.0.0")
+        if updating:
+            upd = g.get("update") if isinstance(g.get("update"), dict) else {}
+            next_ver = upd.get("version") or self._next_version(g.get("version"))
+            g["version"] = next_ver
+            g["update"] = None
+            g.pop("_upd_got", None)
+        else:
+            g.setdefault("version", "1.0.0")
         g.setdefault("players", 1)
         g.pop("_got", None)
         g["partial"] = None
-        self.finish(gid, "installed", total=got)
+        self.finish(gid, "installed", total=got, updating=updating)
 
     @staticmethod
-    def keep_part(g, got, total):
-        """What a stopped download kept, to resume (the store's partial)."""
-        g["_got"] = got
-        g["partial"] = {"got": got, "total": total}
+    def _next_version(cur):
+        if isinstance(cur, str) and cur.strip():
+            parts = cur.strip().split(".")
+            if parts[-1].isdigit():
+                parts[-1] = str(int(parts[-1]) + 1)
+                return ".".join(parts)
+            return cur.strip() + ".1"
+        return "1.0.1"
 
-    def finish(self, gid, state, kind=None, keep_state=False, total=None, error=None):
+    @staticmethod
+    def keep_part(g, got, total, updating=False):
+        """What a stopped download kept, to resume (the store's partial)."""
+        if updating:
+            g["_upd_got"] = got
+            prev = g.get("update") if isinstance(g.get("update"), dict) else {}
+            g["update"] = {**prev, "partial": {"got": got, "total": total}}
+        else:
+            g["_got"] = got
+            g["partial"] = {"got": got, "total": total}
+
+    def finish(self, gid, state, kind=None, keep_state=False, total=None, error=None, updating=False):
         g = self.games.get(gid)
         self.cancels.pop(gid, None)
         if kind and not error:
             error = {"kind": kind, "retryable": kind in RETRYABLE, "detail": DETAILS.get(kind)}
             if kind == "no_space":  # what the worker adds: bytes still to come plus the reserve, and free
                 error.update(need=2_840_000_000, free=2_040_000_000)
-        if g and not keep_state:
+        if g and updating:
+            g["state"] = "installed"
+            prev = g.get("update") if isinstance(g.get("update"), dict) else {}
+            partial = prev.get("partial")
+            if state in ("failed", "interrupted"):
+                g["update"] = {**prev, "state": "failed", "phase": "download", "error": error,
+                               "partial": partial, "checked_at": time.time()}
+            elif state == "cancelled":
+                if partial:
+                    g["update"] = {**prev, "state": "paused", "phase": "download", "error": None,
+                                   "partial": partial}
+                elif prev.get("version"):
+                    g["update"] = {**prev, "state": "available", "phase": "download", "error": None,
+                                   "partial": None}
+                else:
+                    g["update"] = None
+        elif g and not keep_state:
             if state in ("failed", "interrupted"):
                 g["state"] = "failed"
                 g["error"] = error
             elif state == "cancelled":
                 g["state"] = "installed" if g.get("has_cart") else "not_installed"
-        self.emit(gid, state, total or 0, total, None, error)
+        self.emit(gid, state, total or 0, total, None, error, updating=updating)
         with self.lock:
             self.progress.pop(gid, None)
         self.changed()
@@ -527,8 +589,8 @@ class Fake:
             self.start_download(nid)
             self.changed()
             return {"ok": True, "id": nid, "duplicate": False}
-        if cmd in ("game", "download", "cancel_download", "discard_download", "uninstall", "remove",
-                   "clear_save") and not g:
+        if cmd in ("game", "download", "cancel_download", "discard_download", "check_update",
+                   "update", "uninstall", "remove", "clear_save") and not g:
             return {"ok": False, "id": gid, "error": "no_such_game", "detail": "That game isn't in the library."}
         busy = self.running and self.running[0] == gid
         if cmd == "game":
@@ -541,6 +603,33 @@ class Fake:
             self.start_download(gid)
             self.changed()
             return {"ok": True}
+        if cmd == "check_update":
+            if g["state"] != "installed":
+                return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
+            if gid in self.cancels:
+                return {"ok": False, "error": "downloading", "detail": "This game is currently downloading."}
+            prev_partial = (g.get("update") or {}).get("partial") if isinstance(g.get("update"), dict) else None
+            if g.get("_up_to_date"):
+                g["update"] = {"state": "up_to_date", "checked_at": time.time(), "error": None, "partial": None}
+            else:
+                next_ver = self._next_version(g.get("version"))
+                g["update"] = {"state": "available", "version": next_ver,
+                               "size": g.get("size") or 2_000_000, "checked_at": time.time(),
+                               "error": None, "partial": prev_partial}
+            self.broadcast({"event": "update_check", "id": gid, "state": g["update"]["state"],
+                            "update": g["update"]})
+            self.changed()
+            return {"ok": True}
+        if cmd == "update":
+            if busy:
+                return {"ok": False, "error": "running", "detail": "Quit the game first."}
+            if g["state"] != "installed":
+                return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
+            if gid in self.cancels:
+                return {"ok": True, "already": True}
+            self.start_update(gid)
+            self.changed()
+            return {"ok": True}
         if cmd == "cancel_download":
             ev = self.cancels.get(gid)
             if not ev:
@@ -550,6 +639,18 @@ class Fake:
         if cmd == "discard_download":
             if gid in self.cancels:
                 return {"ok": False, "error": "downloading", "detail": "cancel the download first"}
+            upd = g.get("update") if isinstance(g.get("update"), dict) else None
+            if g["state"] == "installed":
+                if not (upd and upd.get("partial")):
+                    return {"ok": False, "error": "installed"}
+                freed = upd["partial"].get("got") or 0
+                g.pop("_upd_got", None)
+                if upd.get("version"):
+                    g["update"] = {**upd, "state": "available", "error": None, "partial": None}
+                else:
+                    g["update"] = None
+                self.changed()
+                return {"ok": True, "freed": freed}
             freed = (g.get("partial") or {}).get("got") or 0
             g.pop("_got", None)
             g["partial"] = None
@@ -562,6 +663,8 @@ class Fake:
         if cmd == "uninstall":
             g.update(state="not_installed", has_cart=False, partial=None)
             g.pop("_got", None)
+            g.pop("_upd_got", None)
+            g.pop("update", None)
             g.pop("error", None)
             g.pop("unplayable", None)
             self.changed()

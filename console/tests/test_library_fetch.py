@@ -17,6 +17,7 @@ are skipped without it:
 """
 
 import argparse
+import errno
 import hashlib
 import io
 import json
@@ -1157,6 +1158,501 @@ class Cancel(FetchBase):
         r = self.run_worker(self.srv.url("/game.cmx"), stall=30, on_line=on_line)
         self.assertEqual(r.state, "cancelled", r)
         self.assertLess(r.took, 3)
+
+
+class BundlesAndUpdates(FetchBase):
+    def make_bundle(self, cart_rel, cart_bytes, *, release=1, version="1.0.0", name="Bundle Game",
+                    sha=None, size=True):
+        obj = {
+            "couchmix_bundle": 1,
+            "name": name,
+            "version": version,
+            "creator": "Studio",
+            "description": "Bundled game.",
+            "cart": {
+                "url": cart_rel,
+                "sha256": sha if sha is not None else hashlib.sha256(cart_bytes).hexdigest(),
+            },
+        }
+        if release is not None:
+            obj["release"] = release
+        if size is True:
+            obj["cart"]["size"] = len(cart_bytes)
+        elif size is not None:
+            obj["cart"]["size"] = size
+        return json.dumps(obj).encode("utf-8")
+
+    def test_bundle_download_and_relative_url(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Bundled", "version": "1.0.0"})
+        self.srv.put("/sub/v1.cmx", v1)
+        b_raw = self.make_bundle("v1.cmx", v1, release=1, version="1.0.0")
+        self.srv.put("/sub/game.json", b_raw)
+        self.srv.always("/sub/game.json", {"content_type": "application/json"})
+
+        r = self.run_worker(self.srv.url("/sub/game.json"))
+        self.assertInstalled(r, v1)
+        inst = self.installed()
+        self.assertEqual(inst["source"], {"kind": "bundle"})
+        self.assertEqual(inst["cart_url"], self.srv.url("/sub/v1.cmx"))
+        self.assertEqual(inst["bundle"]["release"], 1)
+        self.assertEqual(inst["bundle"]["cart_sha256"], hashlib.sha256(v1).hexdigest())
+
+    def test_bundle_resume_and_restart_when_cart_changes(self):
+        v1 = big_cart(2 * MiB, seed=b"bun1")
+        v2 = big_cart(2 * MiB, seed=b"bun2")
+        self.srv.put("/b1.cmx", v1)
+        self.srv.put("/b2.cmx", v2)
+        self.srv.put("/rel.json", self.make_bundle("b1.cmx", v1, release=1))
+        self.srv.always("/rel.json", {"content_type": "application/json"})
+        self.srv.script("/b1.cmx", {"kind": "short", "after": 500_000})
+
+        r = self.run_worker(self.srv.url("/rel.json"))
+        self.assertFailed(r, "interrupted", state="interrupted")
+        self.assertEqual(os.path.getsize(self.part()), 500_000)
+        with open(self.sidecar()) as f:
+            sc = json.load(f)
+        self.assertEqual(sc["cart_url"], self.srv.url("/b1.cmx"))
+        self.assertEqual(sc["expected_sha256"], hashlib.sha256(v1).hexdigest())
+
+        # Normal resume finishes v1 from offset 500_000.
+        r2 = self.run_worker(self.srv.url("/rel.json"))
+        self.assertInstalled(r2, v1)
+        self.assertEqual(self.srv.requests("/b1.cmx")[-1]["range"], "bytes=500000-")
+
+        # Now test paused bundle where server swaps cart -> If-Range triggers 200 & Restart re-fetches game.json.
+        shutil.rmtree(self.game_dir())
+        self.srv.clear()
+        self.srv.put("/rel2.json", self.make_bundle("b1.cmx", v1, release=1))
+        self.srv.always("/rel2.json", {"content_type": "application/json"})
+        self.srv.script("/b1.cmx", {"kind": "short", "after": 400_000})
+        r3 = self.run_worker(self.srv.url("/rel2.json"))
+        self.assertFailed(r3, "interrupted", state="interrupted")
+
+        # Update rel2.json -> b2.cmx and make /b1.cmx change ETag so If-Range returns 200.
+        self.srv.put("/rel2.json", self.make_bundle("b2.cmx", v2, release=2))
+        self.srv.put("/b1.cmx", v1 + b"", etag='"changed-etag"')
+        r4 = self.run_worker(self.srv.url("/rel2.json"))
+        self.assertInstalled(r4, v2)
+
+    def test_bundle_hash_and_size_mismatch_refused(self):
+        v1 = cart()
+        self.srv.put("/m.cmx", v1)
+        self.srv.put("/badsha.json", self.make_bundle("m.cmx", v1, sha="0" * 64))
+        r = self.run_worker(self.srv.url("/badsha.json"))
+        self.assertFailed(r, "invalid_cart")
+        self.assertEqual(r.error["reason"], "hash_mismatch")
+
+        self.srv.put("/badsize.json", self.make_bundle("m.cmx", v1, size=len(v1) + 50))
+        r2 = self.run_worker(self.srv.url("/badsize.json"))
+        self.assertFailed(r2, "invalid_cart")
+        self.assertEqual(r2.error["reason"], "hash_mismatch")
+
+    def test_bundle_cart_url_ssrf_blocked_without_allow_private(self):
+        v1 = cart()
+        self.srv.put("/ssrf.cmx", v1)
+        self.srv.put("/public.json", self.make_bundle(self.srv.url("/ssrf.cmx"), v1))
+        self.srv.always("/public.json", {"content_type": "application/json"})
+        ssrf_wrapper = """
+import socket
+real_gai = socket.getaddrinfo
+real_connect = socket.socket.connect
+def fake_gai(host, port, *a, **kw):
+    if host == "bundle.example":
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+    return real_gai(host, port, *a, **kw)
+def fake_connect(self, addr):
+    if isinstance(addr, tuple) and addr[0] == "93.184.216.34":
+        addr = ("127.0.0.1", addr[1])
+    return real_connect(self, addr)
+socket.getaddrinfo = fake_gai
+socket.socket.connect = fake_connect
+""" + _RUN_WORKER
+        r = self.run_worker(
+            self.srv.url("/public.json", host="bundle.example"),
+            allow_private=False,
+            wrapper=ssrf_wrapper,
+        )
+        self.assertFailed(r, "access_denied")
+        self.assertIn("non-public address", r.error["detail"])
+
+    def test_replace_in_place_for_direct_cmx_and_bundle(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Direct", "version": "1.0"})
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "Direct", "version": "2.0"})
+        self.srv.put("/d.cmx", v1)
+        r1 = self.run_worker(self.srv.url("/d.cmx"))
+        self.assertInstalled(r1, v1)
+
+        # Without --replace, installing again refuses.
+        self.srv.put("/d.cmx", v2)
+        ref = self.run_worker(self.srv.url("/d.cmx"))
+        self.assertEqual((ref.state, ref.kind), ("interrupted", "interrupted"))
+        self.assertIn("installed already", ref.error["detail"])
+
+        # With --replace, swaps root atomically and matches v2.
+        r2 = self.run_worker(
+            self.srv.url("/d.cmx"),
+            extra=("--replace", "--current-sha256", r1.last["sha256"]),
+        )
+        self.assertInstalled(r2, v2)
+        self.assertEqual(self.installed()["validation"]["meta"]["version"], "2.0")
+
+        # Bundle --replace
+        self.srv.put("/b1.cmx", v1)
+        self.srv.put("/b2.cmx", v2)
+        self.srv.put("/u.json", self.make_bundle("b1.cmx", v1, release=1, version="1.0"))
+        rb1 = self.run_worker(self.srv.url("/u.json"))
+        self.assertInstalled(rb1, v1)
+
+        self.srv.put("/u.json", self.make_bundle("b2.cmx", v2, release=2, version="2.0"))
+        rb2 = self.run_worker(
+            self.srv.url("/u.json"),
+            extra=(
+                "--replace",
+                "--current-sha256", rb1.last["sha256"],
+                "--current-release", "1",
+            ),
+        )
+        self.assertInstalled(rb2, v2)
+        self.assertEqual(self.installed()["bundle"]["release"], 2)
+
+    def test_replace_crash_recovery_scenarios(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Crash", "version": "1.0"})
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "Crash", "version": "2.0"})
+        self.srv.put("/c.cmx", v1)
+        r1 = self.run_worker(self.srv.url("/c.cmx"))
+        self.assertInstalled(r1, v1)
+        self.srv.put("/c.cmx", v2)
+
+        # (a) root.part + installed.json.new while old root still exists -> discards half unpack & installs v2
+        os.makedirs(os.path.join(self.game_dir(), "root.part"), exist_ok=True)
+        with open(os.path.join(self.game_dir(), "installed.json.new"), "w") as f:
+            json.dump({"stale": True}, f)
+        r2 = self.run_worker(self.srv.url("/c.cmx"), extra=("--replace",))
+        self.assertInstalled(r2, v2)
+
+        # (b) .root-old-* + root.part with no root -> restores old root, removes root.part, then updates
+        old_backup = os.path.join(self.game_dir(), ".root-old-123")
+        os.rename(self.root(), old_backup)
+        os.makedirs(os.path.join(self.game_dir(), "root.part"), exist_ok=True)
+        v3 = cart(manifest={**DEFAULT_MANIFEST, "name": "Crash", "version": "3.0"})
+        self.srv.put("/c.cmx", v3)
+        r3 = self.run_worker(self.srv.url("/c.cmx"), extra=("--replace",))
+        self.assertInstalled(r3, v3)
+        self.assertEqual(self.installed()["validation"]["meta"]["version"], "3.0")
+
+        # (c) .root-old-* + new root + installed.json.new without root.part -> completes receipt swap in _recover_dir
+        os.makedirs(os.path.join(self.game_dir(), ".root-old-456"), exist_ok=True)
+        new_inst = {**self.installed(), "etag": '"recovered-etag"'}
+        with open(os.path.join(self.game_dir(), "installed.json.new"), "w") as f:
+            json.dump(new_inst, f)
+        r_same = self.run_worker(
+            self.srv.url("/c.cmx"),
+            extra=("--replace", "--current-sha256", r3.last["sha256"]),
+        )
+        self.assertEqual(r_same.state, "up_to_date")
+        self.assertEqual(self.installed()["etag"], '"recovered-etag"')
+        self.assertFalse(any(n.startswith(".root-old-") for n in os.listdir(self.game_dir())))
+
+    def test_replace_up_to_date_short_circuit_and_rollback_refusal(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Same", "version": "1.0"})
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "Same", "version": "2.0"})
+        self.srv.put("/v1.cmx", v1)
+        self.srv.put("/v2.cmx", v2)
+        self.srv.put("/idx.json", self.make_bundle("v1.cmx", v1, release=5))
+        r1 = self.run_worker(self.srv.url("/idx.json"))
+        self.assertInstalled(r1, v1)
+
+        # Bundle with matching sha256 short-circuits without fetching v1.cmx again.
+        before_reqs = len(self.srv.requests("/v1.cmx"))
+        r_utd = self.run_worker(
+            self.srv.url("/idx.json"),
+            extra=("--replace", "--current-sha256", r1.last["sha256"], "--current-release", "5"),
+        )
+        self.assertEqual((r_utd.rc, r_utd.state), (0, "up_to_date"))
+        self.assertEqual(len(self.srv.requests("/v1.cmx")), before_reqs)
+
+        # Rollback bundle (release 4 < 5) is refused before touching installed root.
+        self.srv.put("/idx.json", self.make_bundle("v2.cmx", v2, release=4))
+        r_rb = self.run_worker(
+            self.srv.url("/idx.json"),
+            extra=("--replace", "--current-sha256", r1.last["sha256"], "--current-release", "5"),
+        )
+        self.assertEqual((r_rb.state, r_rb.kind, r_rb.error["reason"]), ("failed", "invalid_cart", "rollback"))
+        self.assertTree(v1)
+
+        # Direct .cmx whose bytes hash to current_sha256 also finishes up_to_date without swapping.
+        r_direct = self.run_worker(
+            self.srv.url("/v1.cmx"),
+            extra=("--replace", "--current-sha256", hashlib.sha256(v1).hexdigest()),
+        )
+        self.assertEqual((r_direct.rc, r_direct.state), (0, "up_to_date"))
+
+    def test_check_update_bundle_and_direct_modes(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Upd", "version": "1.0"})
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "Upd", "version": "2.0"})
+        sha1 = hashlib.sha256(v1).hexdigest()
+        self.srv.put("/v1.cmx", v1)
+        self.srv.put("/v2.cmx", v2)
+        self.srv.put("/b.json", self.make_bundle("v1.cmx", v1, release=2, version="1.0"), etag='"b-e1"')
+
+        # Bundle 304 -> up_to_date
+        r = self.run_worker(
+            self.srv.url("/b.json"),
+            extra=("--check-update", "--source-kind", "bundle",
+                   "--current-sha256", sha1, "--current-etag", '"b-e1"', "--current-release", "2"),
+        )
+        self.assertEqual((r.rc, r.state, r.last["status"]), (0, "checked", "up_to_date"))
+
+        # Bundle 200 with newer release/hash -> update_available
+        self.srv.put("/b.json", self.make_bundle("v2.cmx", v2, release=3, version="2.0"), etag='"b-e2"')
+        r = self.run_worker(
+            self.srv.url("/b.json"),
+            extra=("--check-update", "--source-kind", "bundle",
+                   "--current-sha256", sha1, "--current-etag", '"b-e1"', "--current-release", "2"),
+        )
+        self.assertEqual((r.rc, r.last["status"], r.last["version"], r.last["release"], r.last["size"]),
+                         (0, "update_available", "2.0", 3, len(v2)))
+
+        # Bundle 200 with same sha256 -> up_to_date
+        self.srv.put("/b.json", self.make_bundle("v1.cmx", v1, release=3, version="1.0"), etag='"b-e3"')
+        r = self.run_worker(
+            self.srv.url("/b.json"),
+            extra=("--check-update", "--source-kind", "bundle",
+                   "--current-sha256", sha1, "--current-etag", '"b-e1"', "--current-release", "2"),
+        )
+        self.assertEqual((r.rc, r.last["status"]), (0, "up_to_date"))
+
+        # Bundle 200 with older release -> up_to_date + rollback_ignored=True
+        self.srv.put("/b.json", self.make_bundle("v2.cmx", v2, release=1, version="0.9"), etag='"b-e4"')
+        r = self.run_worker(
+            self.srv.url("/b.json"),
+            extra=("--check-update", "--source-kind", "bundle",
+                   "--current-sha256", sha1, "--current-etag", '"b-e1"', "--current-release", "2"),
+        )
+        self.assertEqual((r.rc, r.last["status"], r.last.get("rollback_ignored")),
+                         (0, "up_to_date", True))
+
+        # Direct .cmx HEAD 304 -> up_to_date
+        etag1 = self.srv.files["/v1.cmx"]["etag"]
+        r = self.run_worker(
+            self.srv.url("/v1.cmx"),
+            extra=("--check-update", "--source-kind", "url",
+                   "--current-etag", etag1, "--current-size", str(len(v1))),
+        )
+        self.assertEqual((r.rc, r.last["status"]), (0, "up_to_date"))
+
+        # Direct .cmx HEAD new ETag -> update_available
+        self.srv.put("/v1.cmx", v2, etag='"new-etag"')
+        r = self.run_worker(
+            self.srv.url("/v1.cmx"),
+            extra=("--check-update", "--source-kind", "url",
+                   "--current-etag", etag1, "--current-size", str(len(v1))),
+        )
+        self.assertEqual((r.rc, r.last["status"], r.last["etag"]), (0, "update_available", '"new-etag"'))
+
+        # Direct .cmx HEAD 405 -> falls back to GET Range: bytes=0-0 and detects update
+        self.srv.script("/v1.cmx", {"kind": "status", "code": 405})
+        r = self.run_worker(
+            self.srv.url("/v1.cmx"),
+            extra=("--check-update", "--source-kind", "url",
+                   "--current-etag", etag1, "--current-size", str(len(v1))),
+        )
+        self.assertEqual((r.rc, r.last["status"]), (0, "update_available"))
+        reqs = self.srv.requests("/v1.cmx")
+        self.assertEqual([q["method"] for q in reqs[-2:]], ["HEAD", "GET"])
+        self.assertEqual(reqs[-1]["range"], "bytes=0-0")
+
+        # Direct .cmx with no validators (and no matching saved validator) -> unknown
+        self.srv.put("/noval.cmx", v1, etag=None, last_modified=None)
+        r = self.run_worker(
+            self.srv.url("/noval.cmx"),
+            extra=("--check-update", "--source-kind", "url", "--current-size", str(len(v1))),
+        )
+        self.assertEqual((r.rc, r.last["status"]), (0, "unknown"))
+        self.srv.put("/hasval.cmx", v1)
+        r = self.run_worker(
+            self.srv.url("/hasval.cmx"),
+            extra=("--check-update", "--source-kind", "url", "--current-size", str(len(v1))),
+        )
+        self.assertEqual((r.rc, r.last["status"]), (0, "unknown"))
+
+        # HTTP 500 -> failed
+        self.srv.script("/b.json", {"kind": "status", "code": 500})
+        r = self.run_worker(
+            self.srv.url("/b.json"),
+            extra=("--check-update", "--source-kind", "bundle"),
+        )
+        self.assertEqual((r.state, r.kind), ("failed", "publisher_unavailable"))
+
+    def test_failed_check_update_preserves_paused_partial(self):
+        v1 = big_cart(512 * 1024, seed=b"keep-part")
+        self.srv.put("/kp/v1.cmx", v1)
+        self.srv.put("/kp/game.json", self.make_bundle("v1.cmx", v1, release=1))
+        self.srv.script("/kp/v1.cmx", {"kind": "short", "after": 120_000})
+        r = self.run_worker(self.srv.url("/kp/game.json"))
+        self.assertFailed(r, "interrupted", state="interrupted")
+        self.assertEqual(os.path.getsize(self.part()), 120_000)
+
+        # Malformed bundle during --check-update must NOT delete .part or .json.
+        self.srv.put("/kp/game.json", b"{not valid json")
+        rc = self.run_worker(
+            self.srv.url("/kp/game.json"),
+            extra=("--check-update", "--source-kind", "bundle"),
+        )
+        self.assertEqual((rc.state, rc.kind), ("failed", "invalid_cart"))
+        self.assertEqual(os.path.getsize(self.part()), 120_000)
+        self.assertTrue(os.path.exists(self.sidecar()))
+
+    def test_recover_dir_preserves_receipt_and_backup_on_replace_failure(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Rec", "version": "1.0"})
+        self.srv.put("/rec.cmx", v1)
+        r = self.run_worker(self.srv.url("/rec.cmx"))
+        self.assertInstalled(r, v1)
+
+        backup = os.path.join(self.game_dir(), ".root-old-100")
+        os.makedirs(backup, exist_ok=True)
+        inst_new = os.path.join(self.game_dir(), "installed.json.new")
+        with open(inst_new, "w") as f:
+            json.dump({"staged": True}, f)
+
+        a = argparse.Namespace(
+            url=urls.normalize(self.srv.url("/rec.cmx")),
+            id=self.gid,
+            library=self.lib,
+            downloads=self.dl,
+            replace=True,
+        )
+        fx = fetch.Fetch(a)
+        real_replace = os.replace
+        try:
+            def boom(src, dst):
+                raise OSError(errno.EIO, "injected failure")
+            os.replace = boom
+            with self.assertRaises(fetch.Fail) as ctx:
+                fx._recover_dir()
+            self.assertEqual(ctx.exception.kind, "interrupted")
+        finally:
+            os.replace = real_replace
+        self.assertTrue(os.path.isfile(inst_new))
+        self.assertTrue(os.path.isdir(backup))
+
+    def test_bundle_resume_follows_newer_release_even_when_old_cart_is_404(self):
+        v2 = big_cart(520_000, seed=b"rel2")
+        v3 = big_cart(515_000, seed=b"rel3")
+        self.srv.put("/ep/v2.cmx", v2)
+        self.srv.put("/ep/v3.cmx", v3)
+        self.srv.put("/ep/game.json", self.make_bundle("v2.cmx", v2, release=2, version="2.0"))
+        self.srv.script("/ep/v2.cmx", {"kind": "short", "after": 80_000})
+
+        r1 = self.run_worker(self.srv.url("/ep/game.json"))
+        self.assertFailed(r1, "interrupted", state="interrupted")
+        self.assertEqual(os.path.getsize(self.part()), 80_000)
+
+        # Publish release 3 and remove release 2 (404).
+        self.srv.put("/ep/game.json", self.make_bundle("v3.cmx", v3, release=3, version="3.0"))
+        self.srv.always("/ep/v2.cmx", {"kind": "status", "code": 404})
+        r2 = self.run_worker(self.srv.url("/ep/game.json"))
+        self.assertInstalled(r2, v3)
+        self.assertEqual(self.installed()["bundle"]["release"], 3)
+
+    def test_https_to_http_redirect_refused(self):
+        redir = fetch.Redirects([])
+        req = fetch.urllib.request.Request("https://games.example.com/game.json")
+        with self.assertRaises(fetch.Fail) as ctx:
+            redir.redirect_request(req, io.BytesIO(), 302, "Found", {}, "http://cdn.example.com/game.json")
+        self.assertEqual(ctx.exception.kind, "secure_connection_failed")
+
+    def test_redirect_target_change_with_same_etag_detects_update(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Redir", "version": "1.0"})
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "Redir", "version": "2.0"})
+        self.srv.put("/dest1.cmx", v1, etag='"same-etag"')
+        self.srv.put("/dest2.cmx", v2, etag='"same-etag"')
+        self.srv.always("/latest.cmx", {"kind": "redirect", "to": "/dest1.cmx"})
+        r1 = self.run_worker(self.srv.url("/latest.cmx"))
+        self.assertInstalled(r1, v1)
+        self.assertEqual(r1.last["final_url"], self.srv.url("/dest1.cmx"))
+
+        # Same redirect target still gets 304 -> up_to_date.
+        rc1 = self.run_worker(
+            self.srv.url("/latest.cmx"),
+            extra=(
+                "--check-update", "--source-kind", "url",
+                "--current-etag", '"same-etag"',
+                "--current-final-url", r1.last["final_url"],
+                "--current-size", str(len(v1)),
+            ),
+        )
+        self.assertEqual((rc1.rc, rc1.last["status"]), (0, "up_to_date"))
+
+        # Redirect target switches to /dest2.cmx with identical ETag -> detects update_available.
+        self.srv.always("/latest.cmx", {"kind": "redirect", "to": "/dest2.cmx"})
+        rc2 = self.run_worker(
+            self.srv.url("/latest.cmx"),
+            extra=(
+                "--check-update", "--source-kind", "url",
+                "--current-etag", '"same-etag"',
+                "--current-final-url", r1.last["final_url"],
+                "--current-size", str(len(v1)),
+            ),
+        )
+        self.assertEqual((rc2.rc, rc2.last["status"]), (0, "update_available"))
+
+    def test_weak_etag_change_on_same_size_direct_cmx_detects_update(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "WeakA", "version": "1.0"})
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "WeakB", "version": "1.0"})
+        self.assertEqual(len(v1), len(v2))
+        self.srv.put("/weak.cmx", v1, etag='W/"1"', last_modified=None)
+        r1 = self.run_worker(self.srv.url("/weak.cmx"))
+        self.assertInstalled(r1, v1)
+        self.assertEqual(r1.last["weak_etag"], 'W/"1"')
+
+        self.srv.put("/weak.cmx", v2, etag='W/"2"', last_modified=None)
+        rc = self.run_worker(
+            self.srv.url("/weak.cmx"),
+            extra=(
+                "--check-update", "--source-kind", "url",
+                "--current-etag", 'W/"1"',
+                "--current-size", str(len(v1)),
+            ),
+        )
+        self.assertEqual((rc.rc, rc.last["status"]), (0, "update_available"))
+
+    def test_chunked_bundle_download_aborts_when_exceeding_declared_size(self):
+        big_data = big_cart(512 * 1024, seed=b"chunk-over")
+        self.srv.put("/over.cmx", big_data)
+        self.srv.always("/over.cmx", {"kind": "chunked"})
+        self.srv.put("/over.json", self.make_bundle("over.cmx", big_data, size=10_000))
+        r = self.run_worker(self.srv.url("/over.json"))
+        self.assertFailed(r, "invalid_cart")
+        self.assertEqual(r.error["reason"], "hash_mismatch")
+        self.assertLessEqual(r.last["got"], 10_000)
+
+    def test_check_update_rejects_large_html_page_and_respects_caps(self):
+        html_page = b"<html><body>" + b"Maintenance " * 6000 + b"</body></html>"
+        self.assertGreater(len(html_page), 64 * 1024)
+        self.srv.put("/maint.json", html_page)
+        self.srv.always("/maint.json", {"content_type": "text/html"})
+        r_html = self.run_worker(
+            self.srv.url("/maint.json"),
+            extra=("--check-update", "--source-kind", "bundle"),
+        )
+        self.assertEqual((r_html.state, r_html.kind), ("failed", "not_a_cart"))
+
+        # Check worker enforces --caps cart_bytes for both bundle and direct checks.
+        big_data = big_cart(200_000, seed=b"cap-check")
+        self.srv.put("/cap.cmx", big_data)
+        self.srv.put("/cap.json", self.make_bundle("cap.cmx", big_data, release=2))
+        caps_arg = json.dumps({"cart_bytes": 50_000})
+        r_cap_b = self.run_worker(
+            self.srv.url("/cap.json"),
+            extra=("--check-update", "--source-kind", "bundle", "--caps", caps_arg),
+        )
+        self.assertEqual((r_cap_b.state, r_cap_b.kind), ("failed", "too_large"))
+        r_cap_d = self.run_worker(
+            self.srv.url("/cap.cmx"),
+            extra=("--check-update", "--source-kind", "url", "--caps", caps_arg),
+        )
+        self.assertEqual((r_cap_d.state, r_cap_d.kind), ("failed", "too_large"))
 
 
 class ZzCoverage(FetchBase):

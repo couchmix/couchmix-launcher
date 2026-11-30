@@ -599,7 +599,7 @@ class GameInfo(Base):
         self.assertEqual([(f["label"], f["value"]) for f in v["facts"]], [
             ("Version", "1.2"), ("Size", "5.0 MB"), ("Players", "Up to 2 players"),
             ("Save data", "On this console"), ("Address", "https://x.example/a1.cmx")])
-        self.assertEqual(v["actions"], ["Play", "Delete", "Clear save data"])
+        self.assertEqual(v["actions"], ["Play", "Check for updates", "Delete", "Clear save data"])
         self.assertEqual(v["focus"], 0)
         self.assertEqual(st["progress"], -2.0)
 
@@ -642,10 +642,10 @@ class GameInfo(Base):
                                                                save={"state": "saved"})})
         self.press("up")
         self.assertEqual(self.focused(), "Play")
-        self.press("down", "down", "down", "down", "left", "right")
+        self.press("down", "down", "down", "down", "down", "left", "right")
         self.assertEqual(self.focused(), "Clear save data")
         self.assertEqual([(m["from"], m["to"]) for m in self.kinds("focus_moved") if m["screen"] == "game"],
-                         [(0, 1), (1, 2)])
+                         [(0, 1), (1, 2), (2, 3)])
 
     def test_progress(self):
         c = self.open("c3")
@@ -662,7 +662,7 @@ class GameInfo(Base):
         c = self.open("a1")
         c.on_sup({"reply_to": "game", "ok": True, "game": game("a1", "Alpha", has_save=True,
                                                                save={"state": "saved"})})
-        self.press("down", "down")
+        self.press("down", "down", "down")
         self.assertEqual(self.focused(), "Clear save data")
         self.press("confirm")
         d = c.dialog_view()
@@ -670,7 +670,8 @@ class GameInfo(Base):
         self.press("left", "confirm")
         self.assertEqual(self.sup.last("clear_save"), {"cmd": "clear_save", "id": "a1"})
         c.on_sup({"reply_to": "clear_save", "ok": True})
-        self.assertEqual((c.page_view()["actions"], c.toasts_said[-1]), (["Play", "Delete"], "Save data cleared."))
+        self.assertEqual((c.page_view()["actions"], c.toasts_said[-1]),
+                         (["Play", "Check for updates", "Delete"], "Save data cleared."))
         self.assertEqual({f["label"]: f["value"] for f in c.page_view()["facts"]}["Save data"], "Cleared")
         self.assertEqual(self.focused(), "Delete", "the focus stays where it was")
 
@@ -705,7 +706,7 @@ class GameInfo(Base):
 
     def test_delete_asks_first_then_closes_it(self):
         c = self.open("a1")
-        self.press("down", "confirm")
+        self.press("down", "down", "confirm")
         self.assertEqual((c.dialog_view()["title"], c.dialog_view()["focus"]), ("Delete Alpha?", "no"))
         self.press("confirm")
         self.assertEqual((c.dialog_view(), c.screen), ({}, "game"), "A on Cancel keeps it")
@@ -751,6 +752,71 @@ class GameInfo(Base):
         c.on_sup({"reply_to": "game", "ok": False, "error": "no_such_game"})
         self.assertEqual(c.screen, "home")
         self.assertEqual(c.toasts_said[-1], "That game isn't in the library anymore.")
+
+    def test_check_update_and_apply_update_flow(self):
+        c = self.open("a1")
+        self.assertEqual(self.labels(), ["Play", "Check for updates", "Delete"])
+        self.press("down", "confirm")
+        self.assertEqual(self.sup.last("check_update"), {"cmd": "check_update", "id": "a1"})
+        c.on_sup({"reply_to": "check_update", "ok": True})
+        c.on_sup({"event": "update_check", "id": "a1", "state": "checking",
+                  "update": {"state": "checking", "phase": "check"}})
+        self.assertEqual(c.page_status_view()["status"], "Checking for updates...")
+
+        avail = {"state": "available", "version": "2.0.0", "size": 4_000_000}
+        c.on_sup({"event": "update_check", "id": "a1", "state": "available", "update": avail})
+        self.assertEqual(c.page_status_view()["tone"], "accent")
+        self.assertEqual(c.page_status_view()["status"], "Update available (2.0.0).")
+        self.assertEqual(self.labels(), ["Play", "Update", "Delete"])
+
+        # Options menu exposes Update when available.
+        self.assertEqual(c.option_items(("game", "a1")),
+                         [("Game info", "info"), ("Update", "update"), ("Delete", "remove")])
+
+        self.press("confirm")
+        self.assertEqual(self.sup.last("update"), {"cmd": "update", "id": "a1"})
+        c.on_sup({"event": "download", "id": "a1", "state": "downloading",
+                  "got": 1_000_000, "total": 4_000_000, "rate": 1_000_000, "updating": True})
+        self.assertEqual(c.page_status_view()["status"], "Updating 1.0 MB of 4.0 MB")
+        self.assertEqual(self.labels(), ["Pause update", "Delete"])
+        self.assertEqual(c.option_items(("game", "a1")),
+                         [("Game info", "info"), ("Pause update", "cancel_download"), ("Delete", "remove")])
+
+        # Navigating back to home and receiving completion shows Updated toast.
+        self.press("back")
+        c.on_sup({"event": "download", "id": "a1", "state": "installed",
+                  "got": 4_000_000, "total": 4_000_000, "updating": True})
+        self.assertEqual(c.toasts_said[-1], "Updated Alpha.")
+
+    def test_update_up_to_date_and_discard_update(self):
+        c = self.open("a1")
+        self.press("down", "confirm")
+        c.on_sup({"event": "download", "id": "a1", "state": "up_to_date", "updating": True})
+        c.on_sup({"event": "update_check", "id": "a1", "state": "up_to_date",
+                  "update": {"state": "up_to_date"}})
+        self.assertEqual(c.page_status_view()["status"], "Ready to play. Up to date.")
+        # Outside Game info, up_to_date shows a toast too.
+        self.press("back")
+        c.on_sup({"event": "download", "id": "b2", "state": "up_to_date", "updating": True})
+        self.assertEqual(c.toasts_said[-1], "Beta is up to date.")
+
+        # Paused update -> Discard update asks and says Discarded the update for ...
+        c.open_game("a1")
+        part = {"got": 2_000_000, "total": 8_000_000}
+        c.on_sup({"reply_to": "game", "ok": True, "game": game(
+            "a1", "Alpha", state="installed", update={"state": "paused", "partial": part})})
+        self.assertEqual(self.labels(), ["Play", "Resume update", "Discard update", "Delete"])
+        self.assertEqual(c.option_items(("game", "a1")),
+                         [("Game info", "info"), ("Resume update", "update"),
+                          ("Discard update", "discard_download"), ("Delete", "remove")])
+        self.press("down", "down", "confirm")
+        d = c.dialog_view()
+        self.assertEqual((d["title"], d["yes"]), ("Discard the update for Alpha?", "Discard"))
+        self.assertTrue(d["body"].startswith("It's 2.0 MB so far."))
+        self.press("left", "confirm")
+        self.assertEqual(self.sup.last("discard_download"), {"cmd": "discard_download", "id": "a1"})
+        c.on_sup({"reply_to": "discard_download", "ok": True, "freed": 2_000_000})
+        self.assertEqual(c.toasts_said[-1], "Discarded the update for Alpha.")
 
 
 class Launching(Base):

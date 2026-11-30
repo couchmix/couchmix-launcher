@@ -270,7 +270,7 @@ class GameInfo(Base, unittest.TestCase):
                 cover_left = round(self.box(self.item("pageCover"))[0])
                 self.assertEqual(cover_left, frame.width() // 16)
                 buttons = self.under("buttons", "pageButton")
-                self.assertEqual(len(buttons), 2)
+                self.assertEqual(len(buttons), 3)
                 self.assertEqual(round(self.box(self.item("homeTab"))[0]), cover_left)
                 for item in buttons:
                     _, top, _, bottom = self.box(item)
@@ -327,7 +327,8 @@ class GameInfo(Base, unittest.TestCase):
             la.close_game()
         # Installed, with a save: Play first, its save's age.
         self.open("Probe")
-        self.assertEqual(self.backend.views["page"]["actions"], ["Play", "Delete", "Clear save data"])
+        self.assertEqual(self.backend.views["page"]["actions"],
+                         ["Play", "Check for updates", "Delete", "Clear save data"])
         facts = {f["label"]: f["value"] for f in self.backend.views["page"]["facts"]}
         self.assertEqual(facts["Save data"], "Last written 20 minutes ago")
 

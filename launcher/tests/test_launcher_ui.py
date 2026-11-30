@@ -991,14 +991,14 @@ class Headless(Driver, unittest.TestCase):
 
         la.page_rec = dict(la.page_rec, state="installed", error=None, network=None)
         la.blocked.add(la.page)
-        self.assertEqual(len(la.page_actions()), 3)
-        la.page_idx, la.page_sel = 2, None
+        self.assertEqual(len(la.page_actions()), 4)
+        la.page_idx, la.page_sel = 3, None
         buttons = on_screen("buttons")
         labels = [it.property("text") for it, _ in buttons if it.property("text")]
         self.assertEqual(labels, [a[0] for a in la.page_actions()])
         boxes = sorted((self.box(it) for it in self.item("buttons").childItems()
                         if it.objectName() == "pageButton"), key=lambda b: b[1])
-        self.assertEqual(len(boxes), 3)
+        self.assertEqual(len(boxes), 4)
         self.assertTrue(all(a[3] <= b[1] for a, b in zip(boxes, boxes[1:])), f"buttons overlap: {boxes}")
         self.shot("game-most-buttons")
 

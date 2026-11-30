@@ -156,8 +156,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def fs(self):
         return self.server.fault
 
+    def do_HEAD(self):
+        self.serve(head=True)
+
     def do_GET(self):
-        self.serve()
+        self.serve(head=False)
 
     def simple(self, code, body, ctype="text/plain", extra=()):
         self.send_response(code)
@@ -174,7 +177,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def serve(self):
+    def serve(self, head):
         path = urllib.parse.urlsplit(self.path).path
 
         # /_hop/<k>/<path>: what redirect_chain sends the client through.
@@ -187,16 +190,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         else:
             fault = self.fs.take(path)
 
-        rec = {"path": path, "t": time.monotonic(), "range": self.headers.get("Range"),
-               "if_range": self.headers.get("If-Range"), "fault": fault}
+        rec = {"path": path, "method": "HEAD" if head else "GET", "t": time.monotonic(),
+               "range": self.headers.get("Range"),
+               "if_range": self.headers.get("If-Range"),
+               "if_none_match": self.headers.get("If-None-Match"),
+               "if_modified_since": self.headers.get("If-Modified-Since"),
+               "fault": fault}
         with self.fs.lock:
             self.fs.log.append(rec)
         try:
-            self.apply(path, fault)
+            self.apply(path, fault, head)
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
             self.close_connection = True
 
-    def apply(self, path, fault):
+    def apply(self, path, fault, head):
         if fault.get("delay"):
             self.fs.sleep(float(fault["delay"]))
         kind = fault.get("kind", "ok")
@@ -236,14 +243,30 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             content = self.fs.files.get(path)
         if content is None:
             return self.simple(404, b"not found\n")
-        self.send_content(content, fault)
+        self.send_content(content, fault, head)
 
-    def send_content(self, content, fault):
+    def send_content(self, content, fault, head):
         data = content["data"]
         etag = fault.get("etag", content["etag"])
         lm = content["last_modified"]
         size = len(data)
         start, end, status = 0, size - 1, 200
+
+        if not fault.get("ignore_conditional"):
+            inm = self.headers.get("If-None-Match")
+            ims = self.headers.get("If-Modified-Since")
+            matched = False
+            if inm and etag:
+                matched = inm.strip() == "*" or any(tok.strip() == etag for tok in inm.split(","))
+            elif ims and lm:
+                matched = ims.strip() == lm
+            if matched:
+                extra = []
+                if etag:
+                    extra.append(("ETag", etag))
+                if lm:
+                    extra.append(("Last-Modified", lm))
+                return self.simple(304, b"", extra=extra)
 
         rng = None if fault.get("no_range") else self.headers.get("Range")
         if rng and rng.startswith("bytes=") and "," not in rng:
@@ -276,6 +299,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             length = len(body) + int(fault.get("delta", 0)) if kind == "wrong_length" else len(body)
             self.send_header("Content-Length", str(length))
         self.end_headers()
+        if head:
+            return
 
         rate = float(fault.get("rate", 0))
         after = int(fault.get("after", len(body)))

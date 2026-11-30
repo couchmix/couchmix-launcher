@@ -868,6 +868,141 @@ class Trees(unittest.TestCase):
         self.assertLessEqual(r["free"], r["total"])
 
 
+class Updates(StoreCase):
+    def test_check_and_update_command_guards(self):
+        self.assertEqual(self.cmd("check_update", id="missing")[0]["error"], "no_such_game")
+        self.assertEqual(self.cmd("update", id="missing")[0]["error"], "no_such_game")
+
+        not_inst = self.game("ni", state="not_installed", cart=False)
+        self.assertEqual(self.cmd("check_update", id=not_inst)[0]["error"], "not_installed")
+        self.assertEqual(self.cmd("update", id=not_inst)[0]["error"], "not_installed")
+
+        gid = self.game("g1", state="installed", cart=True)
+        orig_running = self.sup.running_game_id
+        self.sup.running_game_id = lambda: gid
+        try:
+            self.assertEqual(self.cmd("update", id=gid)[0]["error"], "running")
+        finally:
+            self.sup.running_game_id = orig_running
+
+        with self.sup.lock:
+            self.lib.games[gid]["source"] = {"kind": "lan_drop"}
+        self.assertEqual(self.cmd("check_update", id=gid)[0]["error"], "local_only")
+        self.assertEqual(self.cmd("update", id=gid)[0]["error"], "local_only")
+
+    def test_discard_paused_update_keeps_installed(self):
+        gid = self.game("upd", state="installed", cart=True)
+        with open(self.lib.part(gid), "wb") as f:
+            f.write(b"p" * 2048)
+        with open(self.lib.sidecar(gid), "w") as f:
+            json.dump({"url": self.lib.games[gid]["normalized_url"], "updating": True, "total": 4096}, f)
+        with self.sup.lock:
+            self.lib.games[gid]["update"] = {
+                "state": "paused",
+                "phase": "download",
+                "version": "2.0.0",
+                "release": 2,
+                "partial": {"got": 2048, "total": 4096},
+                "error": None,
+            }
+            self.lib.write(self.lib.games[gid])
+        self.assertTrue(self.lib.writer.flush(10))
+
+        r, _ = self.cmd("discard_download", id=gid)
+        self.assertEqual(r, {"ok": True, "freed": 2048})
+        self.assertFalse(os.path.exists(self.lib.part(gid)))
+        self.assertFalse(os.path.exists(self.lib.sidecar(gid)))
+        with self.sup.lock:
+            rec = self.lib.games[gid]
+            self.assertEqual(rec["state"], "installed")
+            self.assertEqual(rec["update"]["state"], "available")
+            self.assertIsNone(rec["update"]["partial"])
+
+        # Without a partial, discard_download still refuses installed.
+        self.assertEqual(self.cmd("discard_download", id=gid)[0]["error"], "installed")
+
+    def test_reconcile_update_pause_crash_and_adopt(self):
+        # 1. Paused update keeps .part and .json sidecar across reconcile.
+        g_paused = self.game("paused", state="installed", cart=True)
+        with open(self.lib.part(g_paused), "wb") as f:
+            f.write(b"u" * 512)
+        with open(self.lib.sidecar(g_paused), "w") as f:
+            json.dump({"url": self.lib.games[g_paused]["normalized_url"], "updating": True}, f)
+        with self.sup.lock:
+            self.lib.games[g_paused]["update"] = {
+                "state": "paused",
+                "partial": {"got": 512, "total": 1024},
+            }
+            self.lib.write(self.lib.games[g_paused])
+        self.assertTrue(self.lib.writer.flush(10))
+
+        # 2. Crash mid-update (update.state == "downloading") turns into interrupted update failure while installed.
+        g_crash = self.game("crashed", state="installed", cart=True)
+        with open(self.lib.part(g_crash), "wb") as f:
+            f.write(b"v" * 256)
+        with open(self.lib.sidecar(g_crash), "w") as f:
+            json.dump({"url": self.lib.games[g_crash]["normalized_url"], "updating": True}, f)
+        with self.sup.lock:
+            self.lib.games[g_crash]["update"] = {
+                "state": "downloading",
+                "phase": "download",
+                "partial": None,
+            }
+            self.lib.write(self.lib.games[g_crash])
+
+        # 3. Crash after installed.json swap to v2 -> adopts v2 metadata, clears update, drops cache.
+        g_swap = self.game("swap", state="installed", cart=True)
+        os.makedirs(self.lib.cache_dir(g_swap), exist_ok=True)
+        with open(os.path.join(self.lib.cache_dir(g_swap), "shader.bin"), "wb") as f:
+            f.write(b"stale")
+        self.sup.failures[g_swap] = 2
+        v2_data = globals()["cart"](manifest={**DEFAULT_MANIFEST, "name": "SwapV2", "version": "2.0.0"})
+        shutil.rmtree(self.lib.cart(g_swap))
+        bundle_meta = {"format": 1, "release": 2, "version": "2.0.0", "name": "SwapV2"}
+        install(
+            self.lib,
+            g_swap,
+            v2_data,
+            source={"kind": "bundle"},
+            bundle=bundle_meta,
+        )
+        with self.sup.lock:
+            self.lib.games[g_swap]["update"] = {"state": "downloading", "phase": "download"}
+            self.lib.write(self.lib.games[g_swap])
+
+        # 4. clear_half_install recovery on installed game with .root-old-* + root.part
+        g_half = self.game("half", state="installed", cart=True)
+        orig_sha = self.lib.games[g_half]["sha256"]
+        os.rename(self.lib.cart(g_half), os.path.join(self.lib.dir(g_half), ".root-old-99"))
+        os.makedirs(self.lib.root_part(g_half), exist_ok=True)
+        self.assertTrue(self.lib.writer.flush(10))
+
+        reconciled = store.Library(self.sup)
+        self.addCleanup(reconciled.writer.flush, 10)
+        notes = reconciled.reconcile()
+
+        self.assertTrue(os.path.exists(reconciled.part(g_paused)))
+        self.assertEqual(reconciled.games[g_paused]["state"], "installed")
+
+        self.assertEqual(reconciled.games[g_crash]["state"], "installed")
+        self.assertEqual(reconciled.games[g_crash]["update"]["state"], "failed")
+        self.assertEqual(reconciled.games[g_crash]["update"]["error"]["kind"], "interrupted")
+        self.assertEqual(reconciled.games[g_crash]["update"]["partial"]["got"], 256)
+        self.assertIn(("update_interrupted", g_crash), notes)
+
+        self.assertEqual(reconciled.games[g_swap]["state"], "installed")
+        self.assertEqual(reconciled.games[g_swap]["version"], "2.0.0")
+        self.assertEqual(reconciled.games[g_swap]["bundle"]["release"], 2)
+        self.assertIsNone(reconciled.games[g_swap]["update"])
+        self.assertNotIn(g_swap, self.sup.failures)
+        self.assertFalse(os.path.exists(reconciled.cache_dir(g_swap)))
+
+        self.assertEqual(reconciled.games[g_half]["state"], "installed")
+        self.assertEqual(reconciled.games[g_half]["sha256"], orig_sha)
+        self.assertTrue(os.path.isdir(reconciled.cart(g_half)))
+        self.assertFalse(os.path.exists(reconciled.root_part(g_half)))
+
+
 def write_cart(d, data):
     path = os.path.join(d, "c.cmx")
     with open(path, "wb") as f:
