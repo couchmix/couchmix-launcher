@@ -72,8 +72,8 @@ About's Developer mode row opens its screen (devmode), About's Name,
 Address and Console ID say how a computer finds the console, and a
 computer asking to pair puts its prompt over every screen (the dialog
 kind "devpair"). And
-the time zone is timezone.py's: Settings > Time zone,
-its region and city pickers, and the zone on the setup's last step.
+the time zone is timezone.py's: Settings > Time zone and
+its region and city pickers.
 """
 
 import json
@@ -2350,8 +2350,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.pair_pads = {}
         self.pair_error = None
         if back == "setup" and self.setup and why not in ("game", "home"):
-            if self.setup["step"] == 1:
-                self.setup_go(2)  # Next
+            if self.setup["step"] == "pairing":
+                self.setup_go("tv")  # Next
             else:
                 self.setup_show()
         elif back == "settings" and why not in ("game", "home"):
@@ -2379,7 +2379,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.close_pairing("done" if action == "confirm" else "back")
 
     def setup_first_step(self):
-        return bool(self.setup) and self.setup["step"] == 1 and self.screen == "pairing"
+        return bool(self.setup) and self.setup["step"] == "pairing" and self.screen == "pairing"
 
     def pair_wanted(self):
         """A session runs while the pairing screen is up, and only then:
@@ -3360,14 +3360,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             rows.append({"kind": "add", "label": "Add profile", "check": False})
         form = self.pmenu.get("form")
         kb = form.kb if form else None
+        k = kb.focused() if kb else None
         return {"editRow": min(self.pmenu.get("editRow", 0), 2 if self.profile_deletable() else 1),
                 "editor": self.pmenu.get("editor", ""), "avatars": list(prof.AVATARS),
                 "columns": prof.GRID_COLUMNS, "art": prof.avatar(self.current())["art"],
-                "cursor": form.avatar_cursor if form else 0, "keyRow": kb.row if kb else 0,
-                "keyCol": kb.focused().col if kb and kb.focused() else -1,
+                "cursor": form.avatar_cursor if form else 0, "keyRow": k.row if k else (-1 if kb else 0),
+                "keyCol": k.col if k else -1,
                 "before": kb.before() if kb else "", "after": kb.after() if kb else "",
                 "note": (form.error or ("Saving…" if form.pending is not None else "")) if form else "",
-                "shift": kb.shift if kb else False, "deletable": self.profile_deletable(),
+                "shift": kb.shift if kb else False, "shiftMode": kb.shift_mode if kb else osk.SHIFT_OFF,
+                "deletable": self.profile_deletable(),
                 "rows": rows, "focus": self.pmenu["idx"], "section": self.pmenu["section"],
                 "inside": self.pmenu["inside"], "player": self.profile_name(self.profile)}
 
@@ -3396,12 +3398,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 "avatars": list(prof.AVATARS) if f.area == "avatars" else [],
                 "avatarCursor": f.avatar_cursor, "avatarColumns": prof.AVATAR_COLUMNS,
                 "text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "shift": kb.shift, "area": f.area,
-                "row": kb.row if k else -1, "col": k.col if k else 0,
-                "note": note, "tone": tone,
-                # The keyboard's Done key: the setup's
-                # step goes on, it isn't done.
-                "done": "Next" if f.setup else "",
+                "shift": kb.shift, "shiftMode": kb.shift_mode, "area": f.area,
+                "row": k.row if k else -1, "col": k.col if k else 0,
+                "note": note, "tone": tone, "hints": self.kb_hints("Done"),
                 "avatar": {"art": prof.AVATARS[f.avatar]}}
 
     def page_status_view(self):
@@ -3461,16 +3460,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             note, tone = "Adding...", "busy"
         elif self.add_error:
             note, tone = self.add_error, "bad"
-        elif kb.shift:
-            note, tone = "Shift is on: letters are capitals.", "accent"
         elif self.add_restored and not (kb.inputs or kb.typed or kb.pasted):
             note, tone = "This is what you typed last time. Clear starts over.", "dim"
         else:
             note, tone = "", "dim"
         return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "shift": kb.shift,
-                "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
-                "note": note, "tone": tone}
+                "shift": kb.shift, "shiftMode": kb.shift_mode,
+                "row": -1 if k is None else k.row, "col": 0 if k is None else k.col,
+                "note": note, "tone": tone, "hints": self.kb_hints("Add game")}
 
     @staticmethod
     def player(slot):
@@ -3577,6 +3574,19 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if (layout or self.pad_layout()) == "playstation":
             return FACE_LABELS["playstation"].get(label.lower(), label)
         return label
+
+    def kb_hints(self, submit, shift=True):
+        """Controller shortcut hints under an on-screen keyboard, labelled for
+        the active pad."""
+        layout = self.pad_layout()
+        labels = PAD_LABELS.get(layout, PAD_LABELS["xbox"])
+        start = {"nintendo": "+", "playstation": "Options", "xbox": "Menu"}.get(layout, "Start")
+        hints = [{"keys": [self.glyph("X", layout)], "label": "Delete"}]
+        if shift:
+            hints.append({"keys": [self.glyph("Y", layout)], "label": "Shift"})
+        hints.append({"keys": [labels["lb"], labels["rb"]], "label": "Move cursor"})
+        hints.append({"keys": [start], "label": submit})
+        return hints
 
     def launch_view(self):
         """The starting screen, for a game that's slow to start: on the Pi

@@ -261,8 +261,10 @@ class Profiles(Driver, unittest.TestCase):
             self.view.resize(height * 16 // 9, height)
             for area in ("edit", "avatars"):
                 if area == "avatars":
-                    while la.pform.area != "avatar":
+                    while la.pform.area not in ("field", "avatar"):
                         self.tap("up")
+                    if la.pform.area == "field":
+                        self.tap("right")
                     self.tap("a")
                 frame = self.draw()
                 left, top, right, bottom = self.box(pane)
@@ -312,8 +314,20 @@ class Profiles(Driver, unittest.TestCase):
         self.both("profile-add", lambda m: self.on_screen("profileKeys"))
         original_art = self.item("headerAvatar").property("art")
         self.type_name("Sam")
-        while la.pform.area != "avatar":
+        field_box = self.box(self.item("profileField"))
+        preview_box = self.box(self.item("profilePreview"))
+        action_box = self.box(self.item("profileActions"))
+        keys_box = self.box(self.item("profileKeys"))
+        self.assertLess(field_box[2], action_box[0])
+        self.assertGreater(preview_box[0], action_box[0])
+        self.assertLess(preview_box[2], action_box[2])
+        self.assertAlmostEqual(action_box[1], field_box[1], delta=1)
+        self.assertAlmostEqual(action_box[2], keys_box[2], delta=1)
+        while la.pform.area not in ("field", "avatar"):
             self.tap("up")
+        if la.pform.area == "field":
+            self.tap("right")
+        self.assertEqual(la.pform.area, "avatar")
         self.tap("a")
         self.assertEqual(la.pform.area, "avatars")
         self.tap("left", 7)

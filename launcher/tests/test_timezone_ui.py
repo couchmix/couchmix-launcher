@@ -185,7 +185,7 @@ class TimeZone(Driver, unittest.TestCase):
         self.assertTrue(seen, name)
 
     # ── the setup ──
-    def test_the_setup_says_the_zone_it_looked_up(self):
+    def test_the_setup_looks_up_the_zone_for_home_clock(self):
         la = self.ready({"active": {"wlan0": None, "eth0": None}}, setup=True, marked=True)
         self.assertTrue(self.pump(lambda: la.setup and la.screen == "pairing"))
         self.assertEqual((la.tz["zone"], la.tz["auto"]), ("Europe/London", True))
@@ -199,20 +199,13 @@ class TimeZone(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.screen, "profile")
         self.tap("start")
-        self.assertTrue(self.pump(lambda: la.screen == "setuptv"))
+        self.assertTrue(self.pump(lambda: la.screen == "home" and not la.setup))
         self.assertTrue(self.pump(lambda: la.tz.get("how") == "looked_up", timeout=10), la.tz)
         self.assertEqual(self.sys.set_calls, ["America/Los_Angeles"])
         self.assertEqual(len(self.server.seen), 1, "one request")
         self.assertFalse(os.path.exists(self.sys.tz_marker), "never looked up again")
-        self.assertTrue(self.pump(lambda: self.item("setupTvZone").property("text")
-                                  == "Time zone: Los Angeles, United States. You can change it in Settings."))
-        buttons = [self.box(it) for it in self.named(self.item("setupTvPage"), "setupTvButton")]
-        zone = self.box(self.item("setupTvZone"))
-        self.assertTrue(buttons and all(zone[1] > b[3] for b in buttons), "under the buttons")
-        self.both("tz-setup-4", lambda m: (self.on_screen("setupTvPage"), self.readable("setupTvPage")))
-        self.tap("a")  # Keep
-        self.assertTrue(self.pump(lambda: la.screen == "home" and not la.setup))
-        self.assertEqual(self.item("clock").property("text"), clock_text(), "the clock in Los Angeles")
+        self.assertTrue(self.pump(lambda: self.item("clock").property("text") == clock_text(), timeout=5),
+                        "the clock in Los Angeles")
 
     # ── Settings ──
     def to_section(self):

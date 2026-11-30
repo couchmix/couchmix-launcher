@@ -16,8 +16,6 @@ household's choice:
   with its country, seven at a time, LB and RB a letter at a time, the
   zone in use ticked. A on a city sets it; B goes back to the regions,
   and B there back to Settings.
-- The first-time setup's last step (the TV check) says the zone under its
-  buttons, and where to change it.
 - "Online" here is what couchmix-system looks it up at: connectivity full
   (Ethernet plugged in, with no way out, isn't).
 - The top bar's clock is drawn again as soon as the zone changes (the
@@ -60,8 +58,7 @@ def clean_zones(rows, safe):
 
 
 class TimeZoneScreens:
-    """Mixed into Console: Settings > Time zone, its two pickers, and the
-    zone on the setup's last step."""
+    """Mixed into Console: Settings > Time zone and its two pickers."""
 
     def init_tz(self):
         self.tz = {}  # couchmix-system's time_zone, cleaned
@@ -113,11 +110,6 @@ class TimeZoneScreens:
         self.log("time_zones_ask", sent=self.system.send(cmd="time_zone"))
 
     # ── Settings > Time zone ──
-    def tz_where(self):
-        """"Los Angeles, United States", or the zone's own name."""
-        t = self.tz
-        return ", ".join(x for x in (t.get("city") or t.get("zone") or "", t.get("country") or "") if x)
-
     def tz_groups(self):
         R, G = self.setting_row, self.setting_group
         if not self.system.up:
@@ -205,21 +197,3 @@ class TimeZoneScreens:
             self.say(self.NO_SYSTEM)
             return
         self.tz_picked = zone
-
-    # ── the setup's last step ──
-    def tz_setup_line(self):
-        if not self.tz.get("zone"):
-            return ""
-        where = self.tz_where()
-        t = self.tz
-        if t.get("auto") and self.tz_looking():
-            return f"Time zone: {where} for now. Looking up the one where the console is..."
-        if t.get("auto") and t.get("gave_up"):
-            return f"Time zone: {where}. The console couldn't look up its own: you can choose it in Settings."
-        if t.get("auto") and t.get("error") and self.tz_online():
-            return (f"Time zone: {where} for now. The console couldn't look up its own yet and tries again later. "
-                    "You can choose it in Settings.")
-        if t.get("auto"):
-            return (f"Time zone: {where}, until the console is online and looks up its own. You can choose it in "
-                    "Settings.")
-        return f"Time zone: {where}. You can change it in Settings."

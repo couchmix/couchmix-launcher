@@ -1,28 +1,37 @@
-"""On-screen keyboard for typing a cartridge's URL with a controller.
+"""On-screen keyboard for typing with a controller.
 
-Pure logic, no Qt, so it can be tested anywhere: qml/AddGame.qml draws the
-grid and the launcher feeds it presses. The field starts as "https://" and
-the grid has what URLs are made of, plus shortcut keys for the long parts of
-GitHub release URLs. A real keyboard types straight into the field: typed
-text and paste both go through type_text().
+Pure logic, no Qt, so it can be tested anywhere: qml/OnScreenKeyboard.qml
+draws the grid and the launcher feeds it presses. A real keyboard types
+straight into the field: typed text and paste both go through type_text().
 
-Focus is a row and a goal column. Row FIELD is the text field itself, above
-the grid: there, left and right move the caret and A submits. Wide keys span
-several columns, and moving up or down keeps the goal column, the way a text
-editor keeps the column across short lines. Both directions wrap.
+Every layout uses an ortholinear 10-column typing core (cols 0–9) plus a
+2-column right-hand action rail (cols 10–11): Backspace at the top-right,
+Clear and cursor arrows in the middle, and a two-row primary submit button
+at the bottom-right. Straight vertical columns keep D-pad Up/Down
+predictable, and the 1–0 number row stays visible at the top.
 
-Controller mapping (the launcher's): A presses the focused key, Y toggles
-shift, X deletes, LB/RB move the caret, Start submits, B cancels.
+Focus is a row and a goal column. Row FIELD is above the grid: on URL and
+name keyboards it is the text field itself (left/right move the caret, A
+submits); on PASSWORD, columns 10–11 on FIELD focus the Show/Hide eye
+toggle beside the text field (also reachable by pressing Right past the
+end of the password). Both directions wrap.
 
-NAMES is a second layout, for a profile's name: letters,
-digits, a space and a little punctuation, no prefill, at most NAME_MAX
-characters, and a capital at the start of each word unless Shift says
-otherwise.
+Shift cycles through one-shot Shift (auto-releases after one character),
+Caps Lock (stays on until toggled off), and off. Controller shortcuts
+(the launcher's): A presses the focused key, Y cycles Shift, X deletes,
+LB/RB move the caret, Start submits, B cancels.
 
-PASSWORD is a third, for a Wi-Fi password: every printable
-ASCII character, as a US keyboard has them, Shift giving each key's other
-one (1 and !, [ and {), and a space; at most PASSWORD_MAX. What's typed is
-hidden until Show.
+LAYOUT is for a cartridge's URL: prefilled with "https://", all URL
+characters, and GitHub release shortcut keys.
+
+NAMES is for a profile's name: letters, digits, common punctuation, Space,
+no prefill, at most NAME_MAX characters, and one-shot auto-capitalization
+at the start of each word unless Caps Lock is active.
+
+PASSWORD is for a Wi-Fi password: a letters layer plus a dedicated #+=
+symbols layer (toggled with #+= / abc) covering all 95 printable ASCII
+characters (including Space), at most PASSWORD_MAX characters, hidden as
+dots with a brief last-character peek until Show.
 """
 
 import re
@@ -30,18 +39,33 @@ import re
 PREFILL = "https://"
 MAX_LEN = 2048
 COLS = 12
+RAIL_COL = 10
 FIELD = -1
 
-SHIFT, DELETE, CLEAR, DONE, SPACE, SHOW = "shift", "delete", "clear", "done", "space", "show"
+SHIFT = "shift"
+DELETE = "delete"
+CLEAR = "clear"
+DONE = "done"
+SPACE = "space"
+SHOW = "show"
+SYMBOLS = "symbols"
+CARET_LEFT = "caret_left"
+CARET_RIGHT = "caret_right"
+
+SHIFT_OFF, SHIFT_ONCE, SHIFT_LOCK = "off", "once", "lock"
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 class Key:
-    def __init__(self, label, span=1, action=None, shifted=None):
+    def __init__(self, label, span=1, action=None, shifted=None, rowspan=1, icon=None, kind=None):
         self.label = label
         self.span = span
+        self.rowspan = rowspan
         self.action = action  # None: the key types its label
         self.shifted = shifted  # what it types with Shift, if not its capital
+        self.icon = icon  # optional Theme.icons key
+        self.kind = kind or ("done" if action == DONE else "action" if action else "char")
+        self.row = 0  # first row, set below
         self.col = 0  # first column, set below
 
     def text(self, shift):
@@ -63,51 +87,88 @@ def _chars(s):
     return [Key(c) for c in s]
 
 
-# a-z, 0-9 and - _ . ~ / : ? = & % # + @, QWERTY like every console's.
+def _place(layout):
+    """Assign each Key's top row and column and verify the 12-column grid."""
+    placed = {}
+    for r, row in enumerate(layout):
+        c = 0
+        for k in row:
+            if id(k) in placed:
+                pr, pc = placed[id(k)]
+                assert pc == c, f"{k} misaligned across rows {pr} and {r}: {pc} != {c}"
+                assert r - pr < k.rowspan, f"{k} spans more than rowspan={k.rowspan}"
+            else:
+                k.row, k.col = r, c
+                placed[id(k)] = (r, c)
+            c += k.span
+        assert c == COLS, f"row {r} ({row}) spans {c} columns"
+    for k in layout_keys(layout):
+        seen = sum(1 for row in layout if any(x is k for x in row))
+        assert seen == k.rowspan, f"{k} appears in {seen} rows, expected rowspan={k.rowspan}"
+
+
+def layout_keys(layout):
+    """Unique Key objects in layout, in row-major order (tall keys once)."""
+    seen, out = set(), []
+    for row in layout:
+        for k in row:
+            if id(k) not in seen:
+                seen.add(id(k))
+                out.append(k)
+    return out
+
+
+# ── Add a game URL keyboard (6 rows: 10-col core + 2-col right rail) ──
+_URL_BS = Key("Delete", 2, DELETE, rowspan=2, icon="backspace")
+_URL_DONE = Key("Add game", 2, DONE, rowspan=2)
 LAYOUT = [
-    _chars("1234567890-_"),
-    _chars("qwertyuiop/:"),
-    _chars("asdfghjkl.~?"),
-    _chars("zxcvbnm=&%#+"),
-    [Key("github.com/", 3), Key("/releases/download/", 3), Key("/raw/", 2),
-     Key(".cmx", 2), Key(".com"), Key(".io")],
-    [Key("@"), Key("Shift", 3, SHIFT), Key("Delete", 3, DELETE), Key("Clear", 2, CLEAR),
-     Key("Add game", 3, DONE)],
+    _chars("1234567890") + [_URL_BS],
+    _chars("qwertyuiop") + [_URL_BS],
+    _chars("asdfghjkl/") + [Key("Clear", 2, CLEAR)],
+    [Key("Shift", 1, SHIFT, icon="shift")] + _chars("zxcvbnm.-")
+    + [Key("Left", 1, CARET_LEFT, icon="caretLeft"), Key("Right", 1, CARET_RIGHT, icon="caretRight")],
+    _chars(":_~?=&%#+@") + [_URL_DONE],
+    [Key("github.com/", 2, kind="shortcut"), Key("/releases/download/", 3, kind="shortcut"),
+     Key("/raw/", 2, kind="shortcut"), Key(".cmx", 1, kind="shortcut"), Key(".com", 1, kind="shortcut"),
+     Key(".io", 1, kind="shortcut"), _URL_DONE],
 ]
 
-# A profile's name: QWERTY too, with Space where the URL keys were.
+# ── Profile name keyboard (5 rows: 10-col core + 2-col right rail) ──
 NAME_MAX = 16
+_NAME_DONE = Key("Done", 2, DONE, rowspan=2)
 NAMES = [
-    _chars("1234567890-'"),
-    _chars("qwertyuiop.!"),
-    _chars("asdfghjkl?&,"),
-    _chars("zxcvbnm") + [Key("Space", 5, SPACE)],
-    [Key("Shift", 3, SHIFT), Key("Delete", 3, DELETE), Key("Clear", 2, CLEAR), Key("Done", 4, DONE)],
+    _chars("1234567890") + [Key("Delete", 2, DELETE, icon="backspace")],
+    _chars("qwertyuiop") + [Key("Clear", 2, CLEAR)],
+    _chars("asdfghjkl'") + [Key("Left", 1, CARET_LEFT, icon="caretLeft"),
+                            Key("Right", 1, CARET_RIGHT, icon="caretRight")],
+    [Key("Shift", 1, SHIFT, icon="shift")] + _chars("zxcvbnm-.") + [_NAME_DONE],
+    _chars("!?&,") + [Key("Space", 6, SPACE), _NAME_DONE],
 ]
 
-# A Wi-Fi password: a US keyboard's keys, each with its shifted character.
+# ── Wi-Fi password keyboard (5 rows: letters + dedicated #+= symbols layer) ──
 PASSWORD_MAX = 64  # a WPA passphrase is 8 to 63 characters; 64 is the key in hex
-
-
-def _shifted(s, t):
-    return [Key(c, shifted=u) for c, u in zip(s, t)]
-
-
+_PASS_DONE = Key("Join", 2, DONE, rowspan=2)
 PASSWORD = [
-    _shifted("1234567890-=", "!@#$%^&*()_+"),
-    _shifted("qwertyuiop[]", "QWERTYUIOP{}"),
-    _shifted("asdfghjkl;'\\", "ASDFGHJKL:\"|"),
-    _shifted("zxcvbnm,./`", "ZXCVBNM<>?~") + [Key("Clear", 1, CLEAR)],
-    [Key("Shift", 2, SHIFT), Key("Show", 2, SHOW), Key("Space", 4, SPACE), Key("Delete", 2, DELETE),
-     Key("Join", 2, DONE)],
+    _chars("1234567890") + [Key("Delete", 2, DELETE, icon="backspace")],
+    _chars("qwertyuiop") + [Key("Clear", 2, CLEAR)],
+    _chars("asdfghjkl-") + [Key("Left", 1, CARET_LEFT, icon="caretLeft"),
+                            Key("Right", 1, CARET_RIGHT, icon="caretRight")],
+    [Key("Shift", 1, SHIFT, icon="shift")] + _chars("zxcvbnm_.") + [_PASS_DONE],
+    [Key("#+=", 2, SYMBOLS), Key("Space", 8, SPACE), _PASS_DONE],
 ]
 
-for _row in LAYOUT + NAMES + PASSWORD:
-    _c = 0
-    for _k in _row:
-        _k.col = _c
-        _c += _k.span
-    assert _c == COLS, f"row {_row} spans {_c} columns"
+_SYM_DONE = Key("Join", 2, DONE, rowspan=2)
+PASSWORD_SYMBOLS = [
+    _chars("1234567890") + [Key("Delete", 2, DELETE, icon="backspace")],
+    _chars("!@#$%^&*()") + [Key("Clear", 2, CLEAR)],
+    _chars("-_=+[]{}\\|") + [Key("Left", 1, CARET_LEFT, icon="caretLeft"),
+                             Key("Right", 1, CARET_RIGHT, icon="caretRight")],
+    _chars(";:'\",.<>/?") + [_SYM_DONE],
+    [Key("abc", 2, SYMBOLS)] + _chars("`~") + [Key("Space", 6, SPACE), _SYM_DONE],
+]
+
+for _layout in (LAYOUT, NAMES, PASSWORD, PASSWORD_SYMBOLS):
+    _place(_layout)
 
 
 def key_at(row, col, layout=LAYOUT):
@@ -129,17 +190,19 @@ def clean(s, spaces=False):
 class Keyboard:
     def __init__(self, text=PREFILL, names=False, password=False):
         # names: a profile's name (NAMES); password: a Wi-Fi password
-        # (PASSWORD), hidden until shown; else a URL (LAYOUT).
+        # (PASSWORD + PASSWORD_SYMBOLS), hidden until shown; else a URL (LAYOUT).
         self.names = names
         self.password = password
-        self.layout = NAMES if names else PASSWORD if password else LAYOUT
+        self.base_layout = NAMES if names else PASSWORD if password else LAYOUT
+        self.symbols = False  # PASSWORD_SYMBOLS layer active (password only)
         self.prefill = "" if names or password else PREFILL
         self.max_len = NAME_MAX if names else PASSWORD_MAX if password else MAX_LEN
         self.hidden = password  # a password shows as dots until Show
         self.peek = None  # index of one briefly revealed char while hidden
+        self.field_show = False  # True when FIELD focus is on the Show/Hide eye button
         self.text = text[:self.max_len]
         self.cursor = len(self.text)
-        self.shift = False
+        self.shift_mode = SHIFT_OFF
         self.row = 0
         self.goal = 0
         # For "how long does typing a URL take": controller inputs, and
@@ -149,20 +212,61 @@ class Keyboard:
         self.pasted = 0
         self._auto_cap()
 
+    @property
+    def layout(self):
+        return PASSWORD_SYMBOLS if self.password and self.symbols else self.base_layout
+
+    @property
+    def shift(self):
+        return self.shift_mode != SHIFT_OFF
+
+    @shift.setter
+    def shift(self, value):
+        if value:
+            if self.shift_mode == SHIFT_OFF:
+                self.shift_mode = SHIFT_ONCE
+        else:
+            self.shift_mode = SHIFT_OFF
+
+    @property
+    def caps_lock(self):
+        return self.shift_mode == SHIFT_LOCK
+
     # ── focus ──
     def focused(self):
-        """The focused key, or None when the field has focus."""
+        """The focused key, or None when the field (or its Show toggle) has focus."""
         return None if self.row == FIELD else key_at(self.row, self.goal, self.layout)
 
     def move(self, dx, dy):
         self.inputs += 1
         if dy:
+            if self.row == FIELD:
+                self.field_show = False
+                self.row = 0 if dy > 0 else len(self.layout) - 1
+                return
+            cur = self.focused()
             rows = len(self.layout) + 1  # the field, then the grid
-            self.row = (self.row + 1 + dy) % rows - 1
+            for _ in range(rows):
+                self.row = (self.row + 1 + dy) % rows - 1
+                if self.row == FIELD:
+                    self.field_show = self.password and self.goal >= RAIL_COL
+                    break
+                if self.focused() is not cur:
+                    break
         elif self.row == FIELD:
-            self.hide_peek()
-            self.cursor = max(0, min(len(self.text), self.cursor + dx))
-            self._auto_cap()
+            if self.field_show:
+                if dx < 0:
+                    self.field_show = False
+                    self.cursor = len(self.text)
+                    self.goal = RAIL_COL - 1
+            else:
+                self.hide_peek()
+                if dx > 0 and self.password and self.cursor >= len(self.text):
+                    self.field_show = True
+                    self.goal = RAIL_COL
+                else:
+                    self.cursor = max(0, min(len(self.text), self.cursor + dx))
+                    self._auto_cap()
         else:
             row = self.layout[self.row]
             k = row[(row.index(self.focused()) + dx) % len(row)]
@@ -170,24 +274,54 @@ class Keyboard:
 
     def focus_field(self):
         self.row = FIELD
+        self.field_show = False
+
+    def focus_show(self):
+        if self.password:
+            self.row = FIELD
+            self.field_show = True
+            self.goal = RAIL_COL
 
     # ── editing ──
+    def _cycle_shift(self):
+        if self.password and self.symbols:
+            return
+        self.shift_mode = {
+            SHIFT_OFF: SHIFT_ONCE,
+            SHIFT_ONCE: SHIFT_LOCK,
+            SHIFT_LOCK: SHIFT_OFF,
+        }[self.shift_mode]
+
     def press(self):
         """A. Returns "submit" when the player is done."""
         self.inputs += 1
+        if self.row == FIELD and self.field_show:
+            self.hidden = not self.hidden
+            self.hide_peek()
+            return None
         k = self.focused()
         if k is None or k.action == DONE:
             self.hide_peek()
             return "submit"
         if k.action == SHIFT:
-            self.shift = not self.shift
+            self._cycle_shift()
         elif k.action == SHOW:
             self.hidden = not self.hidden
             self.hide_peek()
+        elif k.action == SYMBOLS and self.password:
+            self.symbols = not self.symbols
+            if self.symbols:
+                self.shift_mode = SHIFT_OFF
+            self.row = len(self.layout) - 1
+            self.goal = 0
         elif k.action == DELETE:
             self._backspace()
         elif k.action == CLEAR:
             self.clear()
+        elif k.action == CARET_LEFT:
+            self._caret(-1)
+        elif k.action == CARET_RIGHT:
+            self._caret(1)
         elif k.action == SPACE:
             self.insert(" ")
         else:
@@ -196,7 +330,7 @@ class Keyboard:
 
     def toggle_shift(self):
         self.inputs += 1
-        self.shift = not self.shift
+        self._cycle_shift()
 
     def backspace(self):
         self.inputs += 1
@@ -214,12 +348,15 @@ class Keyboard:
         self.hide_peek()
         self.text = self.text[:self.cursor] + self.text[self.cursor + 1:]
 
-    def caret(self, dx):
-        """LB/RB, or a keyboard's arrows while the field has focus."""
-        self.inputs += 1
+    def _caret(self, dx):
         self.hide_peek()
         self.cursor = max(0, min(len(self.text), self.cursor + dx))
         self._auto_cap()
+
+    def caret(self, dx):
+        """LB/RB, or a keyboard's arrows while the field has focus."""
+        self.inputs += 1
+        self._caret(dx)
 
     def caret_home(self):
         self.hide_peek()
@@ -259,6 +396,8 @@ class Keyboard:
             self.cursor += len(s)
             if single and self.password and self.hidden:
                 self.peek = pos
+            if self.shift_mode == SHIFT_ONCE:
+                self.shift_mode = SHIFT_OFF
         self._drop_prefill()
         self._auto_cap()
 
@@ -284,6 +423,8 @@ class Keyboard:
             self.cursor += len(s)
             if single and self.password and self.hidden:
                 self.peek = pos
+            if self.shift_mode == SHIFT_ONCE:
+                self.shift_mode = SHIFT_OFF
         self._drop_prefill()
         self._auto_cap()
         return len(s)
@@ -299,12 +440,13 @@ class Keyboard:
             self.cursor = max(0, self.cursor - len(PREFILL))
 
     def _auto_cap(self):
-        """A name's words start with a capital: Shift comes on at the start
-        and after a space, and goes off after the next key, wherever the
-        caret goes and whatever typed it (the pad or a real keyboard). Y
-        still turns it on or off in between."""
-        if self.names:
-            self.shift = self.cursor == 0 or self.text[:self.cursor].endswith(" ")
+        """A name's words start with a capital: one-shot Shift comes on at
+        the start and after a space, and goes off after the next key,
+        wherever the caret goes and whatever typed it (the pad or a real
+        keyboard). Caps Lock stays on until toggled off."""
+        if self.names and self.shift_mode != SHIFT_LOCK:
+            want = self.cursor == 0 or self.text[:self.cursor].endswith(" ")
+            self.shift_mode = SHIFT_ONCE if want else SHIFT_OFF
 
     # ── result ──
     def value(self):
@@ -344,21 +486,23 @@ MOVES = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 
 def _route(kb, target):
     """The fewest d-pad moves from kb's focus to the key target: a
-    breadth-first search over (row, goal column), wrapping as move() does."""
+    breadth-first search over (row, goal column, field_show), wrapping as
+    move() does."""
     from collections import deque
-    start = (kb.row, kb.goal)
+    start = (kb.row, kb.goal, kb.field_show)
     seen = {start: []}
     queue = deque([start])
     probe = Keyboard("", names=kb.names, password=kb.password)
+    probe.symbols = kb.symbols
     while queue:
         state = queue.popleft()
-        probe.row, probe.goal = state
+        probe.row, probe.goal, probe.field_show = state
         if probe.focused() is target:
             return seen[state]
         for name, (dx, dy) in MOVES.items():
-            probe.row, probe.goal = state
+            probe.row, probe.goal, probe.field_show = state
             probe.move(dx, dy)
-            nxt = (probe.row, probe.goal)
+            nxt = (probe.row, probe.goal, probe.field_show)
             if nxt not in seen:
                 seen[nxt] = seen[state] + [name]
                 queue.append(nxt)
@@ -379,7 +523,7 @@ def plan(url):
         out, text = ["x"] * len(PREFILL), url
     for name in out:
         {"lb": lambda: kb.caret(-1), "rb": lambda: kb.caret(1), "x": kb.backspace}[name]()
-    keys = {k.label: k for row in LAYOUT for k in row}
+    keys = {k.label: k for k in layout_keys(LAYOUT)}
     shortcuts = sorted((k for k in keys.values() if len(k.label) > 1 and not k.action),
                        key=lambda k: -len(k.label))
     i = 0
@@ -398,7 +542,7 @@ def plan(url):
             if key is None:
                 raise ValueError(f"{ch!r} isn't on the keyboard")
             steps, n = [], 1
-            if ch.isalpha() and ch.isupper() != kb.shift:
+            while ch.isalpha() and ch.isupper() != kb.shift:
                 steps.append("y")
                 kb.toggle_shift()
         route = _route(kb, key)
@@ -411,24 +555,35 @@ def plan(url):
     return out + ["start"]
 
 
+def _find_pass_key(layout, ch):
+    if ch == " ":
+        return next((k for k in layout_keys(layout) if k.action == SPACE), None)
+    return next((k for k in layout_keys(layout) if not k.action and ch in (k.text(False), k.text(True))), None)
+
 
 def plan_password(text):
     """The controller presses that type a Wi-Fi password on a fresh
     password keyboard and join with it: d-pad moves, "confirm" (A), "y"
-    (Shift, for a key's other character) and "start". For the sim and the
-    bench."""
+    (Shift) and "start", switching between letters and #+= symbols as
+    needed. For the sim and the bench."""
     kb = Keyboard("", password=True)
     out = []
     for ch in text:
-        key = next((k for row in PASSWORD for k in row if not k.action and ch in (k.text(False), k.text(True))),
-                   None)
-        if ch == " ":
-            key = next(k for row in PASSWORD for k in row if k.action == SPACE)
+        key = _find_pass_key(kb.layout, ch)
+        if key is None:
+            toggle = next(k for k in layout_keys(kb.layout) if k.action == SYMBOLS)
+            route = _route(kb, toggle)
+            for name in route:
+                kb.move(*MOVES[name])
+            kb.press()
+            out += route + ["confirm"]
+            key = _find_pass_key(kb.layout, ch)
         if key is None:
             raise ValueError(f"{ch!r} isn't on the keyboard")
-        if not key.action and (key.text(True) == ch) != kb.shift and key.text(False) != key.text(True):
-            out.append("y")
-            kb.toggle_shift()
+        if not key.action and key.text(False) != key.text(True):
+            while (key.text(True) == ch) != kb.shift:
+                out.append("y")
+                kb.toggle_shift()
         route = _route(kb, key)
         for name in route:
             kb.move(*MOVES[name])

@@ -3,9 +3,9 @@
 (couchmix_launcher/timezone.py): Settings > Time zone and what it says of
 how the zone came to be, the regions and then the cities over it (LB and RB
 a letter at a time, B back a level), the household's choice sent and seen
-through, the zone on the setup's last step, and the clock's zone in the
-header. couchmix-system's side is faked: its state and its list, as
-timezone.py in system/ sends them. Standard library only:
+through, and the clock's zone in the header. couchmix-system's side is
+faked: its state and its list, as timezone.py in system/ sends them.
+Standard library only:
 
   python3 -m unittest tests.test_console_timezone      (from launcher/)
 """
@@ -19,8 +19,7 @@ sys.path.insert(0, HERE)
 
 from couchmix_launcher import timezone  # noqa: E402
 from couchmix_launcher.console import NO_SYSTEM, PICKER_SHOWN  # noqa: E402
-from test_console_network import NetBase, network  # noqa: E402
-from test_console_profiles import ONE, profiles_msg  # noqa: E402
+from test_console_network import network  # noqa: E402
 from test_console_settings import SystemBase, system_state  # noqa: E402
 
 ZONES = [["America/Argentina/Buenos_Aires", "Americas", "Buenos Aires", "Argentina"],
@@ -206,57 +205,6 @@ class Pickers(TzBase):
         self.assertIsNone(timezone.clean_zones("nope", lambda s, n: s))
         self.assertEqual(timezone.clean_tz({"zone": "../x", "auto": "yes", "busy": "rm"}, lambda s, n: s)["zone"],
                          None)
-
-
-class SetupsLastStep(NetBase):
-    def to_step_4(self, **t):
-        c = self.connect()
-        c.on_sup(profiles_msg(ONE))
-        msg = system_state()
-        msg.update(network=network(), setup={"wanted": True}, time_zone=tz(**t))
-        c.on_system(msg)
-        self.press("confirm")  # online: Wi-Fi skipped
-        c.pform.kb.text, c.pform.kb.cursor = "", 0
-        c.type_text("Sam")
-        self.press("start")
-        c.on_sup({"reply_to": "edit_profile", "ok": True})
-        self.assertEqual(c.screen, "setuptv")
-        return c
-
-    def test_the_zone_under_the_buttons(self):
-        c = self.to_step_4(zone="America/Los_Angeles", auto=False, how="looked_up")
-        self.assertEqual(c.setuptv_view()["zone"],
-                         "Time zone: Los Angeles, United States. You can change it in Settings.")
-
-    def test_still_looking(self):
-        c = self.to_step_4(busy="looking")
-        self.assertEqual(c.setuptv_view()["zone"],
-                         "Time zone: London, United Kingdom for now. Looking up the one where the console is...")
-
-    def test_online_and_failed(self):
-        """Wi-Fi joined at step 2 and the first look failed (a refusal, a
-        timeout): online, and tried again later."""
-        c = self.to_step_4(error="lookup_failed")
-        self.assertEqual(c.setuptv_view()["zone"], "Time zone: London, United Kingdom for now. The console couldn't "
-                                                   "look up its own yet and tries again later. You can choose it in "
-                                                   "Settings.")
-
-    def test_offline(self):
-        c = self.to_step_4()
-        for net in (network(in_use=None, connectivity="none"),
-                    network(in_use=None, ethernet={"connected": True}, connectivity="limited")):
-            for error in (None, "lookup_failed"):
-                msg = system_state()
-                msg.update(network=net, setup={"wanted": True}, time_zone=tz(error=error))
-                c.on_system(msg)
-                self.assertEqual(c.setuptv_view()["zone"], "Time zone: London, United Kingdom, until the console is "
-                                                           "online and looks up its own. You can choose it in "
-                                                           "Settings.", (net["connectivity"], error))
-
-    def test_given_up(self):
-        c = self.to_step_4(error="lookup_failed", gave_up=True)
-        self.assertEqual(c.setuptv_view()["zone"], "Time zone: London, United Kingdom. The console couldn't look up "
-                                                   "its own: you can choose it in Settings.")
 
 
 if __name__ == "__main__":

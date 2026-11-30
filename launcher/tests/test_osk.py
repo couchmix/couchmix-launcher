@@ -28,7 +28,7 @@ def type_on_grid(kb, text):
     """Press keys on the grid to type text, shifting for capitals."""
     for ch in text:
         want_shift = ch.isupper()
-        if kb.shift != want_shift:
+        while ch.isalpha() and kb.shift != want_shift:
             kb.toggle_shift()
         focus_label(kb, ch.lower())
         assert kb.press() is None
@@ -41,16 +41,17 @@ class Layout(unittest.TestCase):
             self.assertIn(ch, labels)
 
     def test_shortcuts_and_actions(self):
-        labels = {k.label for row in osk.LAYOUT for k in row}
+        labels = {k.label for k in osk.layout_keys(osk.LAYOUT)}
         for s in ("github.com/", "/releases/download/", "/raw/", ".cmx", ".com", ".io"):
             self.assertIn(s, labels)
-        actions = {k.action for row in osk.LAYOUT for k in row if k.action}
-        self.assertEqual(actions, {osk.SHIFT, osk.DELETE, osk.CLEAR, osk.DONE})
+        actions = {k.action for k in osk.layout_keys(osk.LAYOUT) if k.action}
+        self.assertEqual(actions, {osk.SHIFT, osk.DELETE, osk.CLEAR, osk.DONE, osk.CARET_LEFT, osk.CARET_RIGHT})
 
     def test_rows_fill_the_columns(self):
-        for row in osk.LAYOUT:
-            self.assertEqual(sum(k.span for k in row), osk.COLS)
-            self.assertEqual(row[0].col, 0)
+        for layout in (osk.LAYOUT, osk.NAMES, osk.PASSWORD, osk.PASSWORD_SYMBOLS):
+            for row in layout:
+                self.assertEqual(sum(k.span for k in row), osk.COLS)
+                self.assertEqual(row[0].col, 0)
 
 
 class Editing(unittest.TestCase):
@@ -74,13 +75,45 @@ class Editing(unittest.TestCase):
         self.assertTrue(kb.ready())
 
     def test_shift_only_capitalizes_letters(self):
+        # One-shot Shift auto-releases after a single character.
         kb = Keyboard("")
         kb.toggle_shift()
+        self.assertEqual(kb.shift_mode, osk.SHIFT_ONCE)
+        focus_label(kb, "a")
+        kb.press()
+        focus_label(kb, "b")
+        kb.press()
+        self.assertEqual((kb.text, kb.shift_mode, kb.shift), ("Ab", osk.SHIFT_OFF, False))
+        # Second tap locks Caps Lock, which stays on across letters, digits, punctuation and shortcuts.
+        kb = Keyboard("")
+        kb.toggle_shift()
+        kb.toggle_shift()
+        self.assertEqual((kb.shift_mode, kb.caps_lock), (osk.SHIFT_LOCK, True))
         for label in ("a", "1", "-", "github.com/"):
             focus_label(kb, label)
             kb.press()
         self.assertEqual(kb.text, "A1-github.com/")
-        self.assertTrue(kb.shift, "shift stays on until toggled")
+        self.assertTrue(kb.caps_lock, "caps lock stays on until toggled off")
+        kb.toggle_shift()
+        self.assertEqual((kb.shift_mode, kb.shift, kb.caps_lock), (osk.SHIFT_OFF, False, False))
+
+    def test_names_auto_cap_and_caps_lock(self):
+        kb = Keyboard("", names=True)
+        self.assertEqual(kb.shift_mode, osk.SHIFT_ONCE)
+        kb.insert("S")
+        self.assertEqual(kb.shift_mode, osk.SHIFT_OFF)
+        kb.insert("a")
+        kb.insert("m")
+        kb.insert(" ")
+        self.assertEqual(kb.shift_mode, osk.SHIFT_ONCE, "capital after space")
+        # Tapping Shift while auto-capped locks Caps Lock, which survives typing and spaces.
+        kb.toggle_shift()
+        self.assertEqual(kb.shift_mode, osk.SHIFT_LOCK)
+        for ch in ("D", "J", " ", "M", "A", "X"):
+            kb.insert(ch)
+        self.assertEqual((kb.text, kb.shift_mode), ("Sam DJ MAX", osk.SHIFT_LOCK))
+        kb.toggle_shift()
+        self.assertEqual(kb.shift_mode, osk.SHIFT_OFF)
 
     def test_shift_key_on_the_grid(self):
         kb = Keyboard("")
@@ -234,7 +267,7 @@ class Focus(unittest.TestCase):
     def test_left_right_wrap_within_a_row(self):
         kb = Keyboard()
         kb.move(-1, 0)
-        self.assertEqual(kb.focused().label, "_")
+        self.assertEqual(kb.focused().action, osk.DELETE)
         kb.move(1, 0)
         self.assertEqual(kb.focused().label, "1")
 
@@ -244,7 +277,7 @@ class Focus(unittest.TestCase):
         self.assertEqual(kb.row, FIELD)
         self.assertIsNone(kb.focused())
         kb.move(0, -1)
-        self.assertEqual(kb.row, len(osk.LAYOUT) - 1)  # the bottom row: Add game is near
+        self.assertEqual(kb.row, len(osk.LAYOUT) - 1)  # the bottom row: shortcuts & Add game
         kb.move(0, 1)
         self.assertEqual(kb.row, FIELD)
         kb.move(0, 1)
@@ -252,21 +285,33 @@ class Focus(unittest.TestCase):
 
     def test_columns_hold_across_wide_keys(self):
         kb = Keyboard()
-        focus_label(kb, "e")  # column 2
-        kb.move(0, 3)
-        self.assertEqual(kb.focused().label, "github.com/")
-        kb.move(0, -3)
+        focus_label(kb, "e")  # column 2 (row 1)
+        kb.move(0, 4)  # down to bottom shortcut row (row 5): /releases/download/ spans cols 2–4
+        self.assertEqual(kb.focused().label, "/releases/download/")
+        kb.move(0, -4)
         self.assertEqual(kb.focused().label, "e")
 
-    def test_moving_along_a_wide_row_then_down(self):
+    def test_moving_along_a_wide_row_then_up_and_tall_keys(self):
         kb = Keyboard()
         focus_label(kb, "github.com/")
         kb.move(1, 0)
-        self.assertEqual(kb.focused().label, "/releases/download/")
-        kb.move(0, 1)  # its middle column lands on Delete
-        self.assertEqual(kb.focused().label, "Delete")
-        kb.move(0, -2)
-        self.assertEqual(kb.focused().label, "b")
+        self.assertEqual(kb.focused().label, "/releases/download/")  # cols 2–4, middle col 3
+        kb.move(0, -1)
+        self.assertEqual(kb.focused().label, "?")  # row 4, col 3
+        kb.move(0, -1)
+        self.assertEqual(kb.focused().label, "c")  # row 3, col 3
+        # Tall right-rail keys skip their duplicate row on vertical navigation.
+        focus_label(kb, "Add game")  # col 10
+        kb.move(0, -1)
+        self.assertEqual(kb.focused().action, osk.CARET_LEFT)
+        kb.move(0, 1)
+        self.assertEqual(kb.focused().action, osk.DONE)
+        kb.move(0, 1)
+        self.assertEqual(kb.row, FIELD)
+        kb.move(0, 1)
+        self.assertEqual(kb.focused().action, osk.DELETE)
+        kb.move(0, 1)
+        self.assertEqual(kb.focused().action, osk.CLEAR)
 
     def test_left_right_on_the_field_move_the_caret(self):
         kb = Keyboard("https://ab")
@@ -376,10 +421,40 @@ class Password(unittest.TestCase):
         self.assertEqual((kb.text, kb.hidden, kb.shift), ("", True, False), "no prefill, no capital first")
         kb.insert("open sesame")
         self.assertEqual(kb.shown(), "•" * 11)
-        show = next(k for row in osk.PASSWORD for k in row if k.action == osk.SHOW)
-        kb.row, kb.goal = next(r for r, row in enumerate(osk.PASSWORD) if show in row), show.col
-        kb.press()
+        # Reach Show/Hide eye toggle by moving up from top-right Backspace.
+        kb.move(-1, 0)  # wraps to top-right Delete (cols 10-11)
+        self.assertEqual(kb.focused().action, osk.DELETE)
+        kb.move(0, -1)  # up into FIELD on right rail -> Show toggle
+        self.assertEqual((kb.row, kb.field_show), (osk.FIELD, True))
+        self.assertIsNone(kb.press())
         self.assertEqual((kb.hidden, kb.shown()), (False, "open sesame"))
+        # Moving left from Show returns to the text field; moving right past the end returns to Show.
+        kb.move(-1, 0)
+        self.assertEqual((kb.row, kb.field_show, kb.cursor), (osk.FIELD, False, 11))
+        kb.move(1, 0)
+        self.assertEqual((kb.row, kb.field_show), (osk.FIELD, True))
+        self.assertIsNone(kb.press())
+        self.assertEqual((kb.hidden, kb.shown()), (True, "•" * 11))
+
+    def test_symbols_layer_toggle_and_full_ascii_coverage(self):
+        kb = osk.Keyboard("", password=True)
+        kb.toggle_shift()
+        self.assertEqual(kb.shift_mode, osk.SHIFT_ONCE)
+        # Switch to #+= symbols layer: Shift clears and layout switches to PASSWORD_SYMBOLS.
+        self._focus(kb, lambda k: k.action == osk.SYMBOLS)
+        kb.press()
+        self.assertEqual((kb.symbols, kb.shift_mode, kb.layout is osk.PASSWORD_SYMBOLS), (True, osk.SHIFT_OFF, True))
+        self.assertEqual(kb.focused().label, "abc")
+        # Pressing Y on symbols layer is a no-op.
+        kb.toggle_shift()
+        self.assertEqual(kb.shift_mode, osk.SHIFT_OFF)
+        # Every symbol is visibly labelled on PASSWORD_SYMBOLS.
+        sym_chars = {k.label for k in osk.layout_keys(osk.PASSWORD_SYMBOLS) if not k.action}
+        for ch in "0123456789!@#$%^&*()-_=+[]{}\\|;:'\",.<>/?`~":
+            self.assertIn(ch, sym_chars)
+        # Toggle back to letters with abc.
+        kb.press()
+        self.assertEqual((kb.symbols, kb.layout is osk.PASSWORD, kb.focused().label), (False, True, "#+="))
 
     def test_a_real_keyboard_and_paste(self):
         kb = osk.Keyboard("", password=True)
@@ -498,14 +573,15 @@ class Password(unittest.TestCase):
         self.assertEqual(kb.shown(), "••••g•")
         kb.delete()
         self.assertEqual((kb.peek, kb.shown()), (None, "•••••"))
-        # OSK Show/Hide clears peek so hiding again does not show an old peek.
+        # Show/Hide eye toggle clears peek so hiding again does not show an old peek.
         kb.type_text("h")
         self.assertEqual(kb.shown(), "•••••h")
-        self._focus(kb, lambda k: k.action == osk.SHOW)
+        kb.focus_show()
         kb.press()
         self.assertEqual((kb.hidden, kb.peek, kb.shown()), (False, None, kb.text))
         kb.type_text("i")
         self.assertIsNone(kb.peek)
+        kb.focus_show()
         kb.press()  # Hide again
         self.assertEqual((kb.hidden, kb.peek, kb.shown()), (True, None, "•" * len(kb.text)))
         # Clear key clears peek.

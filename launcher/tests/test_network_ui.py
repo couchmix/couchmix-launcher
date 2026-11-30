@@ -47,7 +47,7 @@ class NetSystem(System if qt else object):
     are fake_iw's, over a cmdline.txt in tmp with no country, and the
     countries tzdata's (the sim image has it)."""
 
-    def __init__(self, tmp, sup_sock, world, setup=False, radio=None, **more):
+    def __init__(self, tmp, sup_sock, world, setup=False, radio=None, outs=None, **more):
         self.nm = fake_nmcli.Fake(world)
         self.marker = os.path.join(tmp, "first-setup")
         if setup:
@@ -58,8 +58,9 @@ class NetSystem(System if qt else object):
         self.radio = fake_iw.Fake(self.boot, radio) if radio is not None else None
         if self.radio:
             self.radio.hold = threading.Event()  # finding, until the test lets it go on
-        super().__init__(tmp, sup_sock, outs=design_tv(), nmcli="nmcli", setup_marker=self.marker,
-                         boot_cmdline=self.boot, regdb=os.path.join(tmp, "no-regdb"), **more)
+        super().__init__(tmp, sup_sock, outs=outs if outs is not None else design_tv(), nmcli="nmcli",
+                         setup_marker=self.marker, boot_cmdline=self.boot,
+                         regdb=os.path.join(tmp, "no-regdb"), **more)
         self.svc.network.scan_wait = 0  # the pretend radio's scan is done at once
 
     def go_on(self):
@@ -94,7 +95,7 @@ class Network(Driver, unittest.TestCase):
         w.update(join_s=0.4, **changes)
         return w
 
-    def ready(self, world=None, setup=False, pads=True, radio=None):
+    def ready(self, world=None, setup=False, pads=True, radio=None, outs=None):
         import fake_bt
         import fake_library_supervisor as fls
         self.bt = fake_bt.FakeBt(os.path.join(self.tmp, "bt.sock"))
@@ -107,7 +108,7 @@ class Network(Driver, unittest.TestCase):
             if os.path.exists(self.sock):
                 break
             time.sleep(0.02)
-        self.netsys = NetSystem(self.tmp, self.sock, world or self.world(), setup, radio)
+        self.netsys = NetSystem(self.tmp, self.sock, world or self.world(), setup, radio, outs=outs)
         self.addCleanup(self.netsys.close)
         la = self.launcher(bt_socket=self.bt.path, system_socket=self.netsys.path)
         if pads:
@@ -292,6 +293,38 @@ class Network(Driver, unittest.TestCase):
             logged = f.read()
         self.assertNotIn("abcde", logged)
 
+    def test_password_symbols_layer_and_eye_toggle_in_qml(self):
+        la = self.ready()
+        self.to_network()
+        self.tap("a")
+        self.on_row("Upstairs")
+        self.tap("a")
+        self.assertEqual(la.screen, "wifipass")
+        # Switch to #+= symbols layer (bottom-left: down 4 -> confirm).
+        self.tap("down", 4)
+        self.assertEqual(la.wifi["kb"].focused().action, osk.SYMBOLS)
+        self.tap("a")
+        self.assertTrue(self.backend.views["wifipass"]["symbols"])
+        self.both("wifi-password-symbols", lambda m: self.on_screen("passKeys"))
+        # Type '!' (row 1, col 0) and toggle back to letters.
+        self.tap("up", 3)
+        self.tap("a")
+        self.assertEqual(la.wifi["kb"].text, "!")
+        self.tap("down", 3)
+        self.tap("a")  # abc -> back to letters
+        self.assertFalse(self.backend.views["wifipass"]["symbols"])
+        # Navigate up from top-right Backspace to the eye Show/Hide toggle and press A.
+        self.tap("up", 4)  # row 0, col 0 ('1')
+        self.tap("left")   # wraps to top-right Backspace (cols 10-11)
+        self.tap("up")     # eye Show/Hide toggle beside field
+        self.assertTrue(self.backend.views["wifipass"]["showFocused"])
+        self.assertEqual(self.item("passShowLabel").property("text"), "Show")
+        self.tap("a")
+        self.assertFalse(self.backend.views["wifipass"]["hidden"])
+        self.assertEqual(self.item("passShowLabel").property("text"), "Hide")
+        self.assertEqual(self.item("passText").property("text"), "!")
+        self.on_screen("passShow")
+
     def test_a_slow_way_back(self):
         """After a wrong password the old network's access point refuses
         the console for a while. The
@@ -363,12 +396,13 @@ class Network(Driver, unittest.TestCase):
     def test_the_first_time_setup(self):
         la = self.ready(self.world(active={"wlan0": None, "eth0": None}), setup=True)
         self.assertTrue(self.pump(lambda: la.setup and la.screen == "pairing"))
-        self.assertEqual(self.item("setupStep").property("text"), "Step 1 of 4")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 1 of 3")
         self.assertFalse(self.item("gear").isVisible())
         self.assertEqual(self.backend.views["pairing"]["done"], "Next")
         self.both("setup-1-pairing", lambda m: self.on_screen("pairPage"))
         self.tap("a")
         self.assertEqual(la.screen, "setupwifi")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 2 of 3")
         self.assertTrue(self.pump(lambda: len(self.backend.views["setupwifi"]["rows"]) > 1))
         rows = self.backend.views["setupwifi"]["rows"]
         self.assertEqual((len(rows), rows[-1]["label"]), (5, "Set up Wi-Fi later"), "later always in view")
@@ -381,27 +415,42 @@ class Network(Driver, unittest.TestCase):
         self.both("setup-2-joined")
         self.tap("a")
         self.assertEqual(la.screen, "profile")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 3 of 3")
         self.assertEqual(self.backend.views["pform"]["title"], "Who's playing?")
         self.draw()
         keys = [it.property("text") for it, _ in self.drawn(self.item("profileKeys"))
                 if it.inherits("QQuickText")]
-        self.assertIn("Next", keys, "the setup keyboard labels its Done key Next")
-        self.assertNotIn("Done", keys)
+        self.assertIn("Done", keys, "Who's playing is the last step, so its Done key says Done")
         self.both("setup-3-profile", lambda m: self.on_screen("profileKeys"))
         self.tap("start")
-        self.assertTrue(self.pump(lambda: la.screen == "setuptv"))
-        self.both("setup-4-tv", lambda m: (self.on_screen("setupTvPage"),
+        self.assertTrue(self.pump(lambda: la.screen == "home" and not la.setup))
+        self.assertTrue(self.pump(lambda: not os.path.exists(self.netsys.marker)))
+        self.assertTrue(self.item("gear").isVisible())
+
+    def test_first_time_setup_with_tv_check(self):
+        from couchmix_system.display import Mode, Output
+        modes = [Mode(1280, 720, 60000), Mode(1280, 720, 50000)]
+        tv720 = [Output("HDMI-A-1", "Sharp", "LC-32", None, True, modes, modes[0], modes[0])]
+        la = self.ready(self.world(active={"wlan0": None, "eth0": None}), setup=True, outs=tv720)
+        self.assertTrue(self.pump(lambda: la.setup and la.screen == "pairing"))
+        self.assertEqual(self.item("setupStep").property("text"), "Step 1 of 4")
+        self.tap("a")
+        self.assertEqual(la.screen, "setuptv")
+        self.assertEqual(self.item("setupStep").property("text"), "Step 2 of 4")
+        # Immediate second A is guarded by SETTLE_S.
+        self.tap("a")
+        self.assertEqual(la.screen, "setuptv")
+        self.both("setup-2-tv", lambda m: (self.on_screen("setupTvPage"),
                                            self.readable("setupTvPage", self.panel_fill)))
         self.tap("right")
         self.tap("a")
         self.assertEqual(self.backend.views["picker"]["title"], "TV mode")
-        self.both("setup-4-tv-modes")
+        self.both("setup-2-tv-modes")
         self.tap("b")
         self.tap("left")
-        self.tap("a")
-        self.assertTrue(self.pump(lambda: la.screen == "home" and not la.setup))
-        self.assertTrue(self.pump(lambda: not os.path.exists(self.netsys.marker)))
-        self.assertTrue(self.item("gear").isVisible())
+        self.tap("a")  # Keep -> advances to Wi-Fi
+        self.assertTrue(self.pump(lambda: la.screen == "setupwifi"))
+        self.assertEqual(self.item("setupStep").property("text"), "Step 3 of 4")
 
     # ── the Wi-Fi country ──
     def setup_offline(self, aps):

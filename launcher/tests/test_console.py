@@ -1592,9 +1592,15 @@ class AddGame(Base):
     def test_shift_and_caret(self):
         c = self.open()
         self.press("y")
-        self.assertEqual(c.kb_view()["note"], "Shift is on: letters are capitals.")
+        self.assertEqual((c.kb_view()["shiftMode"], c.kb_view()["note"]), (osk.SHIFT_ONCE, ""))
+        self.press("y")
+        self.assertEqual((c.kb_view()["shiftMode"], c.kb_view()["note"]), (osk.SHIFT_LOCK, ""))
+        self.press("y")
+        self.assertEqual((c.kb_view()["shiftMode"], c.kb_view()["note"]), (osk.SHIFT_OFF, ""))
         self.press("lb")
         self.assertEqual(c.kb_view()["cursor"], len("https://") - 1)
+        # Hints reflect the active controller's labels.
+        self.assertEqual([h["label"] for h in c.kb_view()["hints"]], ["Delete", "Shift", "Move cursor", "Add game"])
 
 
 class Controllers(Base):

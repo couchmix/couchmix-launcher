@@ -9,6 +9,9 @@ QtObject {
     readonly property color ground: v.ground  // the background
     readonly property color raised: v.raised  // panels, a step from the ground
     readonly property color raised2: v.raised2  // a panel's focused row, the avatar
+    readonly property color keyChar: light ? ground : raised2  // character keycaps
+    readonly property color keyAction: light ? raised2 : raised  // modifier/action keycaps
+    readonly property color keyBorder: Qt.alpha(text, light ? 0.10 : 0.08)
     readonly property color glassRow: light ? Qt.alpha(raised, 0.58) : "#dc414a5d"
     readonly property color focusTint: v.focusTint
     readonly property color focusText: v.focusText
@@ -65,7 +68,14 @@ QtObject {
         // A secured network.
         lock: "M8 11V8.5a4 4 0 0 1 8 0V11M6 11h12v9H6z",
         // A network cable's socket.
-        ethernet: "M4 6h16v12H4zM8.5 18v-3h7v3M8 9v2M11 9v2M13 9v2M16 9v2"
+        ethernet: "M4 6h16v12H4zM8.5 18v-3h7v3M8 9v2M11 9v2M13 9v2M16 9v2",
+        // On-screen keyboard keys and password visibility toggle.
+        shift: "M12 4.5L19.5 12H15v7.5H9V12H4.5z",
+        backspace: "M21 6H9.5L4 12l5.5 6H21zM12.5 9.5l5 5M17.5 9.5l-5 5",
+        eye: "M2.5 12C4.7 8 8 6 12 6s7.3 2 9.5 6c-2.2 4-5.5 6-9.5 6s-7.3-2-9.5-6zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z",
+        eyeOff: "M3 3l18 18M10.2 10.2a2.6 2.6 0 0 0 3.6 3.6M6.2 7.2C4.5 8.5 3.2 10.2 2.5 12c2.2 4 5.5 6 9.5 6c1.6 0 3.1-.3 4.4-.9M19.8 15.2c.7-.9 1.3-2 1.7-3.2c-2.2-4-5.5-6-9.5-6c-.9 0-1.8.1-2.6.3",
+        caretLeft: "M15 6l-6 6 6 6",
+        caretRight: "M9 6l6 6-6 6"
     })
 
     // How wide to make a wrapping text so it takes no more lines than it

@@ -55,8 +55,10 @@ class NetBase(Base):
         self.c = LauncherMenus(self.sup, self.inp, self.bt, self.log, self.timer, clock=self.clock,
                                system=self.system)
 
-    def sys(self, net=None, setup=False, country=None):
-        msg = system_state()
+    def sys(self, net=None, setup=False, country=None, tv="samsung-4k30", display=None):
+        msg = system_state(tv=tv)
+        if display is not None:
+            msg["display"] = display
         msg["network"] = network() if net is None else net
         msg["setup"] = {"wanted": setup}
         if country is not None:
@@ -305,14 +307,14 @@ class NetworkSection(NetBase):
         # OSK single char peeks '1' (focused at row 0, col 0) and survives grid moves / Shift.
         self.pad("confirm")
         self.assertEqual(c.wifipass_view()["text"], "1")
-        self.pad("right", "y")  # move to '2' and turn Shift on -> '@'
+        self.pad("down", "y")  # move to 'q' and turn one-shot Shift on -> 'Q'
         self.advance(PASSWORD_PEEK_S * 0.5)
         self.assertEqual(c.wifipass_view()["text"], "1", "still peeked before timeout")
-        # Typing a second char masks '1', peeks '@', and invalidates '1's earlier timer.
+        # Typing a second char masks '1', peeks 'Q', auto-releases Shift, and invalidates '1's earlier timer.
         self.pad("confirm")
-        self.assertEqual(c.wifipass_view()["text"], "•@")
+        self.assertEqual((c.wifipass_view()["text"], c.wifipass_view()["shiftMode"]), ("•Q", osk.SHIFT_OFF))
         self.advance(PASSWORD_PEEK_S * 0.6)
-        self.assertEqual(c.wifipass_view()["text"], "•@", "stale timer from first char must not mask second")
+        self.assertEqual(c.wifipass_view()["text"], "•Q", "stale timer from first char must not mask second")
         self.advance(PASSWORD_PEEK_S * 0.5)
         self.assertEqual(c.wifipass_view()["text"], "••", "second char masked once its own timer fires")
         # Real USB keyboard single-char typing also peeks and auto-masks.
@@ -320,7 +322,7 @@ class NetworkSection(NetBase):
         self.assertEqual(c.wifipass_view()["text"], "••Z")
         self.advance(PASSWORD_PEEK_S)
         self.assertEqual(c.wifipass_view()["text"], "•••")
-        self.secret_free("1@Z")
+        self.secret_free("1QZ")
 
     def test_password_peek_cleared_on_paste_edits_caret_show_hide_and_lifecycle(self):
         c = self.to_network()
@@ -359,12 +361,11 @@ class NetworkSection(NetBase):
         self.assertEqual(c.wifipass_view()["text"], "•••••••j•")
         self.pad("delete")
         self.assertEqual(c.wifipass_view()["text"], "••••••••")
-        # Show -> Hide via OSK clears peek.
+        # Show -> Hide via field eye toggle clears peek.
         c.type_text("k")
         self.assertEqual(c.wifipass_view()["text"], "••••••••k")
         kb = c.wifi["kb"]
-        show_r, show_k = next((r, k) for r, row in enumerate(osk.PASSWORD) for k in row if k.action == osk.SHOW)
-        kb.row, kb.goal = show_r, show_k.col
+        kb.focus_show()
         self.pad("confirm")  # Show
         self.assertEqual(c.wifipass_view()["hidden"], False)
         self.assertEqual(c.wifipass_view()["text"], kb.text)
@@ -794,26 +795,27 @@ class WayBack(NetBase):
 
 
 class Setup(NetBase):
-    """The first-time setup: the pairing screen, Wi-Fi, who's playing, the
-    TV check, each with Step N of 4, ending on home."""
+    """The first-time setup: the pairing screen, conditional TV check,
+    conditional Wi-Fi, and Who's playing, with dynamic Step N of M, ending
+    on home."""
 
-    def start(self, net=None, profiles=ONE, state="idle"):
+    def start(self, net=None, profiles=ONE, state="idle", tv="samsung-4k30", display=None):
         c = self.connect(state=state)
         c.on_sup(profiles_msg(profiles))
-        self.sys(net if net is not None else network(in_use=None), setup=True)
+        self.sys(net if net is not None else network(in_use=None), setup=True, tv=tv, display=display)
         return c
 
     def test_from_nothing_to_home(self):
         c = self.start()
-        self.assertEqual((c.screen, c.header_view()["step"]), ("pairing", "Step 1 of 4"))
+        self.assertEqual((c.screen, c.header_view()["step"]), ("pairing", "Step 1 of 3"))
         v = c.pairing_view()
-        self.assertEqual((v["done"], v["step"]), ("Next", "Step 1 of 4"))
+        self.assertEqual((v["done"], v["step"]), ("Next", "Step 1 of 3"))
         self.press("back")
         c.press("home", "keyboard")
         self.assertEqual(c.screen, "pairing", "B and Home do nothing here")
         self.press("confirm")
-        # Offline: the Wi-Fi step.
-        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+        # Clean 1080p60 TV skips TV check -> offline goes to Wi-Fi.
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 3"))
         self.settle()
         self.assertEqual(self.system.last("wifi_scan"), {"cmd": "wifi_scan"})
         v = c.setupwifi_view()
@@ -821,44 +823,38 @@ class Setup(NetBase):
                          "later always in view, last")
         self.assertEqual(v["more"], "1–4 of 5 networks")
         self.press("down", "confirm")  # Upstairs
-        self.assertEqual((c.screen, c.wifipass_view()["step"]), ("wifipass", "Step 2 of 4"))
+        self.assertEqual((c.screen, c.wifipass_view()["step"]), ("wifipass", "Step 2 of 3"))
         c.type_text("up the stairs")
         self.press("start")
         c.on_system({"reply_to": "wifi_join", "ok": True, "n": 1})
         self.sys(network(in_use=UP, saved=(UP,), job=self.job(1, result="joined")), setup=True)
         self.assertEqual(c.wifijoin_view()["button"], "Next")
         self.press("confirm")
-        # Who's playing: the first profile, renamed.
-        self.assertEqual(c.screen, "profile")
+        # Who's playing: final step, renames first profile and finishes on Home.
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 3"))
         v = c.pform_view()
-        self.assertEqual((v["title"], v["text"], v["done"]), ("Who's playing?", "Player 1", "Next"))
+        self.assertEqual((v["title"], v["text"]), ("Who's playing?", "Player 1"))
+        self.assertNotIn("done", v)
         c.pform.kb.text, c.pform.kb.cursor = "", 0
         c.type_text("Sam")
         self.press("start")
         self.assertEqual(self.sup.last("edit_profile"), {"cmd": "edit_profile", "id": "default", "name": "Sam",
                                                          "avatar": c.current()["avatar"]})
         c.on_sup({"reply_to": "edit_profile", "ok": True})
-        # The TV check.
-        self.assertEqual(c.screen, "setuptv")
-        v = c.setuptv_view()
-        self.assertEqual((v["title"], v["line"], v["buttons"], v["focus"], v["step"]),
-                         ("Does this look right?", "The TV is showing 1920 × 1080 at 60 Hz, picked automatically.",
-                          ["Keep", "Choose another"], 0, "Step 4 of 4"))
-        self.press("right", "confirm")
-        self.assertEqual(c.picker_view()["title"], "TV mode", "the mode picker, over it")
-        self.press("back")
-        self.press("left", "confirm")
         self.assertEqual((c.screen, c.setup), ("home", None))
         self.assertEqual(self.system.last("setup"), {"cmd": "setup", "done": True})
         self.assertNotIn("step", c.header_view())
-        self.assertEqual([r["step"] for r in self.kinds("setup_step")], [2, 3, 4])
+        self.assertEqual([r["step"] for r in self.kinds("setup_step")], ["wifi", "profile"])
+        done = self.kinds("setup_done")[-1]
+        self.assertEqual((done["tv_skipped"], done["wifi_skipped"]), (True, False))
 
     def test_online_already_skips_wifi_and_back_skips_it_too(self):
         c = self.start(network())
+        self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 2"))
         self.press("confirm")
-        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 4"))
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 2 of 2"))
         self.press("back")
-        self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 4"))
+        self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 2"))
 
     def test_set_up_wifi_later(self):
         """Up from the first network goes round to it, always in view at
@@ -870,20 +866,117 @@ class Setup(NetBase):
         self.press("up")
         self.assertTrue(c.setupwifi_view()["rows"][-1]["later"] and c.setupwifi_view()["rows"][-1]["focused"])
         self.press("confirm")
-        self.assertEqual(c.screen, "profile")
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 3"))
         self.press("back")
-        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 3"))
 
     def test_a_second_a_on_next_isnt_taken(self):
         """A pressed twice on step 1's Next: the second lands on step 2 as
         it opens, and isn't taken (it would join, or choose a country)."""
         c = self.start()
         self.press("confirm", "confirm")
-        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 3"))
         self.assertEqual(self.kinds("setup_wifi_press_early")[-1]["row"], HOME)
         self.settle()
         self.press("confirm")
         self.assertEqual(c.screen, "wifijoin", "now it is: Home, saved")
+
+    def test_tv_check_shown_right_after_pairing_for_non_1080p60(self):
+        """A 720p TV (rule 'largest') shows TV check right after pairing with
+        Step N of 4, guards early A presses, advances to Wi-Fi on Keep, and
+        supports full Back navigation across all 4 steps."""
+        c = self.start(tv="sharp-720p")
+        self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 4"))
+        # Double-tapping A on Step 1's Next must not accidentally confirm Keep.
+        self.press("confirm", "confirm")
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 4"))
+        self.assertEqual(self.kinds("setup_tv_press_early")[-1]["button"], "Keep")
+        v = c.setuptv_view()
+        self.assertEqual((v["title"], v["line"], v["buttons"], v["focus"], v["step"]),
+                         ("Does this look right?", "The TV is showing 1280 × 720 at 60 Hz, picked automatically.",
+                          ["Keep", "Choose another"], 0, "Step 2 of 4"))
+        self.assertNotIn("zone", v)
+        self.settle()
+        self.press("right", "confirm")
+        self.assertEqual(c.picker_view()["title"], "TV mode", "the mode picker, over it")
+        self.press("back")
+        self.press("left", "confirm")  # Keep -> Wi-Fi
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 3 of 4"))
+        self.settle()
+        self.press("up", "confirm")  # Set up Wi-Fi later -> Who's playing
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 4 of 4"))
+        # Back walks cleanly through every shown step: profile -> wifi -> tv -> pairing.
+        self.press("back")
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 3 of 4"))
+        self.press("back")
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 4"))
+        self.press("back")
+        self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 4"))
+        # Forward through all 4 steps and finish on Who's playing.
+        self.press("confirm")
+        self.settle()
+        self.press("confirm")  # Keep
+        self.settle()
+        self.press("up", "confirm")  # later
+        self.press("start")
+        c.on_sup({"reply_to": "edit_profile", "ok": True})
+        self.assertEqual((c.screen, c.setup), ("home", None))
+        done = self.kinds("setup_done")[-1]
+        self.assertEqual((done["tv_skipped"], done["wifi_skipped"]), (False, False))
+
+    def test_tv_check_with_ethernet_is_3_steps_and_back_skips_wifi(self):
+        c = self.start(network(), tv="sharp-720p")
+        self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 3"))
+        self.press("confirm")
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 3"))
+        self.settle()
+        self.press("confirm")  # Keep -> skips Wi-Fi straight to Who's playing
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 3"))
+        self.press("back")
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 3"))
+        self.press("back")
+        self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 3"))
+
+    def test_tv_check_skipped_on_1080p5994(self):
+        c = self.start(tv="vizio-1080p5994")
+        self.assertEqual((c.screen, c.step_text()), ("pairing", "Step 1 of 3"))
+        self.press("confirm")
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 3"))
+
+    def test_tv_check_shown_for_preferred_failed_modeset_missing_output_and_system_down(self):
+        # 1. Preferred fallback rule.
+        d = system_state()["display"]
+        d["outputs"][0]["rule"] = "preferred"
+        c = self.start(display=d)
+        self.assertEqual(c.step_text(), "Step 1 of 4")
+        self.press("confirm")
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 4"))
+        # 2. Failed modeset: rule is 1080p60, auto is 1080p60, but active mode stuck at 4K@30.
+        self.setUp()
+        d = system_state()["display"]
+        stuck = next(m for m in d["outputs"][0]["modes"] if m["id"].startswith("3840x2160@"))
+        d["outputs"][0]["mode"] = stuck
+        c = self.start(display=d)
+        self.assertEqual(c.step_text(), "Step 1 of 4")
+        self.press("confirm")
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 4"))
+        self.assertEqual(c.setuptv_view()["line"], "The TV is showing 3840 × 2160 at 30 Hz.")
+        # 3. Missing output.
+        self.setUp()
+        d = system_state()["display"]
+        d["outputs"] = []
+        c = self.start(display=d)
+        self.assertEqual(c.step_text(), "Step 1 of 4")
+        self.press("confirm")
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 4"))
+        # 4. couchmix-system down after setup started.
+        self.setUp()
+        c = self.start()
+        self.assertEqual(c.step_text(), "Step 1 of 3")
+        self.system.up = False
+        self.assertEqual(c.step_text(), "Step 1 of 4")
+        self.press("confirm")
+        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 2 of 4"))
 
     def test_later_is_one_press_away_however_many_networks(self):
         many = [{"ssid": f"Flat {i}", "signal": 90 - i, "security": "WPA2", "secure": True, "kind": "psk",
@@ -953,17 +1046,16 @@ class Setup(NetBase):
         self.assertEqual(c.screen, "setupwifi")
         self.sys(network(in_use=UP, saved=(UP,), scanning=True), setup=True)
         self.sys(network(in_use=UP, saved=(UP,)), setup=True)
-        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 3"))
 
     def test_the_markers_removal_is_asked_again(self):
-        """couchmix-system down at Keep: its removal is asked again once a
-        state still says wanted, so the next start doesn't run the setup
-        again."""
+        """couchmix-system down when setup ends: its removal is asked again
+        once a state still says wanted, so the next start doesn't run the
+        setup again."""
         c = self.start(network())
         self.press("confirm", "start")
-        c.on_sup({"reply_to": "edit_profile", "ok": True})
         self.system.up = False
-        self.press("confirm")  # Keep
+        c.on_sup({"reply_to": "edit_profile", "ok": True})
         self.assertEqual((c.screen, c.setup, self.system.last("setup")), ("home", None, None))
         self.system.up = True
         self.sys(network(), setup=True)  # back, the marker still there
@@ -990,7 +1082,7 @@ class Setup(NetBase):
         self.sys(network(), setup=True)
         self.assertEqual(c.screen, "pairing")
         self.press("confirm")
-        self.assertEqual((c.screen, c.pform.pid), ("profile", None))
+        self.assertEqual((c.screen, c.pform.pid, c.step_text()), ("profile", None, "Step 2 of 2"))
         c.type_text("Sam")
         self.press("start")
         self.assertIsNone(self.sup.last("add_profile"))
@@ -1001,22 +1093,24 @@ class Setup(NetBase):
         self.assertEqual(self.sup.last("edit_profile"), {"cmd": "edit_profile", "id": "default", "name": "Sam",
                                                          "avatar": c.current()["avatar"]})
         c.on_sup({"reply_to": "edit_profile", "ok": True})
-        self.assertEqual((c.screen, c.step_text()), ("setuptv", "Step 4 of 4"))
+        self.assertEqual((c.screen, c.setup), ("home", None))
 
     def test_a_failed_join_goes_back_to_the_list(self):
         c = self.start()
-        self.press("confirm", "down", "down", "down", "confirm")  # Cafe Guest: open
+        self.press("confirm")
+        self.settle()
+        self.press("down", "down", "down", "confirm")  # Cafe Guest: open
         c.on_system({"reply_to": "wifi_join", "ok": True, "n": 2})
         self.sys(network(in_use=None, job=self.job(2, ssid=CAFE, result="failed", error="portal")), setup=True)
         self.press("confirm")
-        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 3"))
 
     def test_online_meanwhile_moves_on(self):
         c = self.start()
         self.press("confirm")
         self.assertEqual(c.screen, "setupwifi")
         self.sys(network(ethernet={"connected": True}, in_use=None), setup=True)
-        self.assertEqual(c.screen, "profile")
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 2 of 2"))
 
     def test_not_for_the_users_console(self):
         c = self.connect()
@@ -1028,7 +1122,7 @@ class Setup(NetBase):
         c = self.start(state="paused")
         self.assertIsNone(c.setup)
         c.on_sup({"event": "state", "state": "idle"})
-        self.assertEqual((c.screen, c.setup["step"]), ("pairing", 1))
+        self.assertEqual((c.screen, c.setup["step"]), ("pairing", "pairing"))
 
     def test_no_pad_the_pairing_screen_up_already(self):
         """A new console has no pad: the pairing screen is up by itself
@@ -1051,7 +1145,6 @@ class Setup(NetBase):
         self.press("confirm")  # online: on to Who's playing
         self.press("start")
         c.on_sup({"reply_to": "edit_profile", "ok": True})
-        self.press("confirm")  # Keep
         self.assertEqual((c.screen, c.setup), ("home", None))
         self.sys(network(), setup=True)  # sent before couchmix-system took the marker away
         self.assertEqual((c.screen, c.setup), ("home", None))
@@ -1097,7 +1190,7 @@ class Country(NetBase):
         c.on_sup(profiles_msg(ONE))
         self.sys(network(in_use=None), setup=True, country=country(state))
         self.press("confirm")  # step 1's Next
-        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 4"))
+        self.assertEqual((c.screen, c.step_text()), ("setupwifi", "Step 2 of 3"))
         self.settle()
         return c
 
@@ -1182,7 +1275,7 @@ class Country(NetBase):
         self.countries()
         self.assertEqual(self.focused(), "Set up Wi-Fi later")
         self.press("confirm")
-        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 4"))
+        self.assertEqual((c.screen, c.step_text()), ("profile", "Step 3 of 3"))
         self.assertIsNone(self.system.last("wifi_country").get("set"), "no country set")
         self.press("back")
         self.assertEqual((c.screen, c.setupwifi_view()["mode"]), ("setupwifi", "pick"), "back to the countries")

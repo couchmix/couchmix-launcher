@@ -6,11 +6,7 @@ Fader {
 
     readonly property real u: root.u
     readonly property real edge: surface.contentInset
-    readonly property real gap: 12 * u
-    readonly property real colW: (width - 2 * edge - 11 * gap) / 12
-    readonly property real keyH: 66 * u
     readonly property var f: backend.pform
-    readonly property bool shift: f.shift === true
 
     function toneColor(t) {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
@@ -30,6 +26,7 @@ Fader {
         anchors.fill: parent
         visible: form.f.area !== "avatars"
         Text {
+            visible: !note.visible
             x: form.edge
             y: 222 * form.u
             textFormat: Text.PlainText
@@ -40,61 +37,13 @@ Fader {
             font.pixelSize: 28 * form.u
         }
 
-        Avatar {
-            id: preview
-            objectName: "profilePreview"
-            x: form.edge
-            y: 276 * form.u
-            width: 96 * form.u
-            art: (form.f.avatar || {}).art || ""
-
-        }
-
-        Rectangle {
-            id: field
-            readonly property bool selected: form.f.area === "field"
-            transform: FocusLift { item: field; selected: field.selected }
-            objectName: "profileField"
-            x: form.edge + 120 * form.u
-            y: 276 * form.u
-            width: form.width - 2 * form.edge - 120 * form.u
-            height: 96 * form.u
-            radius: 18 * form.u
-            color: selected ? Theme.focusTint : Theme.raised
-
-            TextMetrics {
-                id: before
-                font: nameText.font
-                text: form.f.before || ""
-            }
-            Text {
-                id: nameText
-                x: 31 * form.u
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: form.f.text || ""
-                color: field.selected ? Theme.focusText : Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.medium
-                font.pixelSize: 36 * form.u
-            }
-            Rectangle {
-                objectName: "caret"
-                x: nameText.x + before.advanceWidth
-                anchors.verticalCenter: parent.verticalCenter
-                width: 3 * form.u
-                height: 48 * form.u
-                color: field.selected ? Theme.focusText : Theme.text
-            }
-        }
-
-        // One line under the field: what went wrong, or what's happening.
+        // Replaces the subtitle line above the field when an error or status is shown.
         Item {
             id: note
             objectName: "profileNote"
             readonly property bool bad: form.f.tone === "bad"
             x: form.edge
-            y: 388 * form.u
+            y: 222 * form.u
             width: form.width - 2 * form.edge
             height: 34 * form.u
             visible: (form.f.note || "") !== ""
@@ -122,27 +71,77 @@ Fader {
             }
         }
 
-        Item {
-            id: actions
-            objectName: "profileActions"
+        Rectangle {
+            id: field
+            readonly property bool selected: form.f.area === "field"
+            transform: FocusLift { item: field; selected: field.selected }
+            objectName: "profileField"
             x: form.edge
-            y: 440 * form.u
-            width: form.width - 2 * form.edge
-            height: 64 * form.u
+            y: 276 * form.u
+            width: keys.coreWidth
+            height: 96 * form.u
+            radius: 18 * form.u
+            color: selected ? Theme.focusTint : Theme.raised
+            border.width: selected ? 0 : Math.max(1, Math.round(form.u))
+            border.color: Theme.keyBorder
 
+            TextMetrics {
+                id: before
+                font: nameText.font
+                text: form.f.before || ""
+            }
+            Text {
+                id: nameText
+                x: 31 * form.u
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: form.f.text || ""
+                color: field.selected ? Theme.focusText : Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.medium
+                font.pixelSize: 36 * form.u
+            }
             Rectangle {
-                id: chooseAvatar
-                readonly property bool selected: form.f.area === "avatar"
-                transform: FocusLift { item: chooseAvatar; selected: chooseAvatar.selected }
-                width: avatarLabel.implicitWidth + 56 * form.u
-                height: actions.height
-                radius: height / 2
-                color: selected ? Theme.focusTint : Theme.raised
+                objectName: "caret"
+                x: nameText.x + before.advanceWidth
+                anchors.verticalCenter: parent.verticalCenter
+                width: 3 * form.u
+                height: 48 * form.u
+                color: field.selected ? Theme.focusText : Theme.text
+            }
+        }
+
+        // Avatar button aligned with the 2-column right action rail.
+        Rectangle {
+            id: chooseAvatar
+            objectName: "profileActions"
+            readonly property bool selected: form.f.area === "avatar"
+            transform: FocusLift { item: chooseAvatar; selected: chooseAvatar.selected }
+            x: form.edge + keys.railX
+            y: field.y
+            width: keys.railWidth
+            height: field.height
+            radius: 18 * form.u
+            color: selected ? Theme.focusTint : Theme.keyAction
+            border.width: selected ? 0 : Math.max(1, Math.round(form.u))
+            border.color: Theme.keyBorder
+
+            Row {
+                anchors.centerIn: parent
+                spacing: 14 * form.u
+
+                Avatar {
+                    id: preview
+                    objectName: "profilePreview"
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 64 * form.u
+                    art: (form.f.avatar || {}).art || ""
+                }
                 Text {
                     id: avatarLabel
-                    anchors.centerIn: parent
+                    anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: "Choose avatar"
+                    text: "Avatar"
                     color: chooseAvatar.selected ? Theme.focusText : Theme.text
                     font.family: Theme.sans
                     font.weight: Theme.semibold
@@ -151,48 +150,19 @@ Fader {
             }
         }
 
-        Item {
+        OnScreenKeyboard {
             id: keys
             objectName: "profileKeys"
             x: form.edge
-            y: 536 * form.u
+            y: 400 * form.u
             width: form.width - 2 * form.edge
-            height: 5 * form.keyH + 4 * form.gap
-
-            Repeater {
-                model: backend.nameLayout
-                delegate: Rectangle {
-                    id: key
-                    required property var modelData
-                    readonly property bool selected: form.f.area === "keys" && modelData.row === form.f.row
-                                                     && modelData.col === form.f.col
-                    transform: FocusLift { item: key; selected: key.selected }
-                    readonly property bool done: modelData.action === "done"
-                    readonly property bool lit: modelData.action === "shift" && form.shift
-                    readonly property bool word: modelData.label.length > 1
-                    objectName: "key"
-                    x: modelData.col * (form.colW + form.gap)
-                    y: modelData.row * (form.keyH + form.gap)
-                    width: modelData.span * form.colW + (modelData.span - 1) * form.gap
-                    height: form.keyH
-                    radius: 14 * form.u
-                    color: selected ? Theme.focusTint : done ? Theme.accent : lit ? Theme.text : Theme.raised
-                    Text {
-                        anchors.centerIn: parent
-                        width: parent.width - 16 * form.u
-                        horizontalAlignment: Text.AlignHCenter
-                        elide: Text.ElideRight
-                        textFormat: Text.PlainText
-                        // Done reads Next in the first-time setup (f.done).
-                        text: parent.done && form.f.done ? form.f.done
-                              : form.shift ? parent.modelData.upper : parent.modelData.label
-                        color: parent.selected ? Theme.focusText : parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
-                        font.family: Theme.sans
-                        font.weight: parent.done ? Theme.bold : Theme.semibold
-                        font.pixelSize: (parent.word ? 28 : 34) * form.u
-                    }
-                }
-            }
+            rows: 5
+            model: backend.nameLayout
+            keyboardFocused: form.f.area === "keys"
+            focusRow: form.f.row ?? -1
+            focusCol: form.f.col ?? 0
+            shiftMode: form.f.shiftMode || "off"
+            hints: form.f.hints || []
         }
     }
 

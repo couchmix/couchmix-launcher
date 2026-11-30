@@ -35,12 +35,14 @@ by name, here or in couchmix-input.
 
 The first-time setup runs while couchmix-system says it's wanted (its
 marker file, which an image for a new household has and console/pi/setup.sh
-doesn't write). Four steps, each a screen of the design's own with "Step N
-of 4" in the top bar: the pairing screen; Wi-Fi (skipped if the console is
-online already; its list's focus kept by network, Set up Wi-Fi later
-always in view); Who's playing, the Add profile screen renaming the first
-profile; and the TV check, "Does this look right?", Keep or the mode
-picker. It ends on home, and couchmix-system takes the marker away.
+doesn't write). Steps run in order with dynamic "Step N of M" in the top
+bar: the pairing screen; the TV check ("Does this look right?", Keep or
+the mode picker — skipped when the TV is already cleanly in its automatic
+1080p60/59.94 mode); Wi-Fi (skipped if the console is online already; its
+list's focus kept by network, Set up Wi-Fi later always in view); and
+Who's playing, the Add profile screen renaming the first profile. Saving
+Who's playing ends setup on home, and couchmix-system takes the marker
+away.
 
 The Wi-Fi country: a console from the image has none, and
 couchmix-system listens for the one the access points nearby announce
@@ -64,7 +66,7 @@ import unicodedata
 from . import osk
 from . import profiles as prof
 
-SETUP_STEPS = 4
+SETUP_ORDER = ("pairing", "tv", "wifi", "profile")
 SCAN_EVERY_S = 20.0  # while the Network screen, or the setup's Wi-Fi step, is up
 NETS_SHOWN = 5  # nearby networks in view at once in Settings (3 with Ethernet above)
 NETS_SHOWN_ETH = 3
@@ -265,8 +267,8 @@ class NetSetup:
         # apart from the screen, so leaving it loses nothing.
         self.net_job = None
         self.net_scan_at = None  # the next scan's due time, while a list of networks is up
-        # The first-time setup: {"step", "wifi_skipped" (online: step 2 was
-        # never shown), "wifi_later"} while it runs.
+        # The first-time setup: {"step", "tv_skipped", "wifi_skipped",
+        # "wifi_later"} while it runs.
         self.setup = None
         self.setup_sel = 0  # the setup's Wi-Fi list's focus, or the TV check's button
         self.setup_key = None  # the Wi-Fi list's focused row: its network's name, or "later"
@@ -298,14 +300,14 @@ class NetSetup:
         was_online = self.online()
         self.net = clean_network(n, self.safe_text)
         self.follow_job()
-        if self.setup and self.setup["step"] == 2 and self.screen == "setupwifi" and not was_online \
+        if self.setup and self.setup["step"] == "wifi" and self.screen == "setupwifi" and not was_online \
                 and self.online():
             # Online after all, while the list is up (a cable plugged in,
             # NetworkManager's own autoconnect): nothing to set up here. Only
             # as it comes online: back on this step by B, online already,
             # the list stays.
             self.log("setup_wifi_online", connectivity=self.net.get("connectivity"))
-            self.setup_go(3, skipped=True)
+            self.setup_go("profile", skipped=True)
 
     def follow_job(self):
         """Our join or forget, as couchmix-system's state has it: over, or
@@ -747,17 +749,17 @@ class NetSetup:
         k = kb.focused()
         if w.get("error"):
             note, tone = w["error"], "bad"
-        elif kb.shift:
-            note, tone = "Shift is on: each key types its other character.", "accent"
         else:
             note, tone = "", "dim"
         shown = kb.shown()
-        return {"title": self.safe_text(w["ssid"], 64), "line": "Type the network's password. A keyboard works too.",
+        return {"title": self.safe_text(w["ssid"], 64), "line": "Type the network's password.",
                 "text": shown, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "shift": kb.shift, "hidden": kb.hidden,
-                "show": "Show" if kb.hidden else "Hide",
-                "row": -1 if k is None else kb.row, "col": 0 if k is None else k.col,
-                "note": note, "tone": tone,
+                "shift": kb.shift, "shiftMode": kb.shift_mode, "symbols": kb.symbols,
+                "hidden": kb.hidden, "show": "Show" if kb.hidden else "Hide",
+                "fieldFocused": kb.row == osk.FIELD and not kb.field_show,
+                "showFocused": kb.row == osk.FIELD and kb.field_show,
+                "row": -1 if k is None else k.row, "col": 0 if k is None else k.col,
+                "note": note, "tone": tone, "hints": self.kb_hints("Join", shift=not kb.symbols),
                 "step": self.step_text()}
 
     # ── joining ──
@@ -879,7 +881,7 @@ class NetSetup:
         self.log("wifijoin_close", ssid=w.get("ssid"), result=job.get("result"))
         if w.get("from") == "setup" and self.setup:
             if ok and next_step:
-                return self.setup_go(3)
+                return self.setup_go("profile")
             return self.setup_show()
         self.set_screen("settings")
         self.scan_now()
@@ -905,43 +907,89 @@ class NetSetup:
             self.start_setup()
 
     def start_setup(self):
-        self.setup = {"step": 1, "wifi_skipped": False}
+        self.setup = {"step": "pairing", "tv_skipped": None, "wifi_skipped": None}
         self.log("setup_start")
         self.close_screens()
         self.whos = None
         self.setup_show()
 
+    def setup_tv_clean(self):
+        """True when couchmix-system is up and the TV is cleanly in its
+        automatic 1080p60 (or 59.94 Hz) mode, so the TV check can be skipped."""
+        if not self.system.up:
+            return False
+        o = self.output()
+        if not o or o.get("rule") != "1080p60":
+            return False
+        mode, auto = o.get("mode"), o.get("auto")
+        return bool(mode and auto and mode.get("id") == auto.get("id"))
+
+    def setup_active_steps(self):
+        """Active steps in order: pairing, optional TV check, optional Wi-Fi,
+        and Who's playing."""
+        s = self.setup
+        if not s:
+            return ()
+        tv_skip = self.setup_tv_clean() if s["tv_skipped"] is None else s["tv_skipped"]
+        wifi_skip = self.online() if s["wifi_skipped"] is None else s["wifi_skipped"]
+        steps = ["pairing"]
+        if not tv_skip:
+            steps.append("tv")
+        if not wifi_skip:
+            steps.append("wifi")
+        steps.append("profile")
+        return tuple(steps)
+
     def step_text(self):
-        return f"Step {self.setup['step']} of {SETUP_STEPS}" if self.setup else ""
+        s = self.setup
+        if not s:
+            return ""
+        steps = self.setup_active_steps()
+        i = steps.index(s["step"]) + 1 if s["step"] in steps else 1
+        return f"Step {i} of {len(steps)}"
 
     def setup_go(self, step, skipped=False):
         s = self.setup
         if s is None:
             return
-        if step == 2 and skipped is False and self.online():
-            skipped = True  # online already, by cable or by the Imager's settings
-        if step == 2 and skipped:
+        if step == "tv":
+            if skipped or self.setup_tv_clean():
+                s["tv_skipped"] = True
+                step = "wifi"
+                skipped = False
+            else:
+                s["tv_skipped"] = False
+        if step == "wifi":
+            if skipped or self.online():
+                s["wifi_skipped"] = True
+                step = "profile"
+            else:
+                s["wifi_skipped"] = False
+        elif step == "profile" and skipped:
             s["wifi_skipped"] = True
-            step = 3
-        elif step == 3 and skipped:
-            s["wifi_skipped"] = True
-        elif step == 2:
-            s["wifi_skipped"] = False
-        if step > SETUP_STEPS:
+        if step == "done":
             return self.finish_setup()
         old, s["step"] = s["step"], step
-        self.log("setup_step", step=step, **{"from": old}, wifi_skipped=s["wifi_skipped"])
+        self.log("setup_step", step=step, **{"from": old}, tv_skipped=s["tv_skipped"],
+                 wifi_skipped=s["wifi_skipped"])
         self.setup_show()
 
     def setup_back(self):
-        """B goes back a step: past Wi-Fi only if it was never shown (online
-        already); after Set up Wi-Fi later, back to its list."""
+        """B goes back a step across only the steps that were shown (after
+        Set up Wi-Fi later, back to its list)."""
         s = self.setup
-        if not s or s["step"] <= 1:
+        if not s or s["step"] == "pairing":
             return
-        back = s["step"] - 1
-        if back == 2 and s["wifi_skipped"]:
-            back = 1
+        steps = self.setup_active_steps()
+        i = steps.index(s["step"]) if s["step"] in steps else 0
+        if i <= 0:
+            return
+        back = steps[i - 1]
+        if back == "pairing":
+            s["tv_skipped"] = None
+            s["wifi_skipped"] = None
+        elif back == "tv":
+            s["wifi_skipped"] = None
         old, s["step"] = s["step"], back
         self.log("setup_step", step=back, **{"from": old}, back=True)
         self.setup_show()
@@ -950,12 +998,17 @@ class NetSetup:
         """The current step's screen."""
         s = self.setup
         self.picker = None
-        if s["step"] == 1:
+        if s["step"] == "pairing":
             self.pform = None
             if self.screen != "pairing":
                 self.open_pairing("setup")
             self.pair_return = "setup"  # up already (no pad), it's the first step now
-        elif s["step"] == 2:
+        elif s["step"] == "tv":
+            self.pform = None
+            self.setup_sel = 0
+            self.setup_settle_at = self.clock()
+            self.set_screen("setuptv")
+        elif s["step"] == "wifi":
             self.setup_sel, self.setup_first, self.setup_key = 0, 0, None
             self.setup_settle_at = self.clock()
             self.country_repick = False
@@ -964,7 +1017,7 @@ class NetSetup:
             if self.wcountry.get("state") == "pick" and self.countries is None:
                 self.ask_countries()
             self.setup_wifi_items()  # what it shows, from now: finding's clock starts
-        elif s["step"] == 3:
+        else:
             # On the first profile, renamed. Before the supervisor's list is
             # in there's none yet: the form waits for it (setup_profiles).
             p = self.current()
@@ -973,13 +1026,10 @@ class NetSetup:
             self.pform.setup = True
             self.set_screen("profile")
             self.log("profile_form_open", id=self.profile, deletable=False, setup=True)
-        else:
-            self.pform = None
-            self.setup_sel = 0
-            self.set_screen("setuptv")
 
     def finish_setup(self):
-        self.log("setup_done", wifi_skipped=self.setup["wifi_skipped"], wifi_later=self.setup.get("wifi_later"))
+        self.log("setup_done", tv_skipped=self.setup["tv_skipped"], wifi_skipped=self.setup["wifi_skipped"],
+                 wifi_later=self.setup.get("wifi_later"))
         self.setup = None
         self.setup_wanted = False
         self.setup_finished = True
@@ -1099,7 +1149,7 @@ class NetSetup:
             elif kind == "later":
                 self.log("setup_wifi_later", mode=self.setup_mode)
                 self.setup["wifi_later"] = True
-                self.setup_go(3)  # shown, not skipped: B comes back to it
+                self.setup_go("profile")  # shown, not skipped: B comes back to it
             elif kind == "country":
                 self.pick_country(x[0])
             else:
@@ -1165,12 +1215,12 @@ class NetSetup:
                 "rows": rows, "status": status, "tone": tone, "mode": mode,
                 "more": f"{first + 1}–{min(n, first + shown)} of {n} networks" if n > shown else ""}
 
-    # Step 3: who's playing (the profile form, profile_* in console.py).
+    # Final step: who's playing (the profile form, profile_* in console.py).
     def setup_profile_saved(self):
-        if self.setup and self.setup["step"] == 3:
-            self.setup_go(4)
+        if self.setup and self.setup["step"] == "profile":
+            self.setup_go("done")
 
-    # Step 4: the TV check.
+    # Optional TV check (right after pairing when the TV isn't cleanly at 1080p60).
     TV_BUTTONS = ("Keep", "Choose another")
 
     def press_setuptv(self, action):
@@ -1182,10 +1232,12 @@ class NetSetup:
                 self.log("focus_moved", screen="setuptv", **{"from": i, "to": j})
         elif action == "back":
             self.setup_back()
+        elif action == "confirm" and self.clock() - (self.setup_settle_at or 0) < SETTLE_S:
+            self.log("setup_tv_press_early", button=self.TV_BUTTONS[i])
         elif action == "confirm":
             if i == 0:
                 self.log("setup_tv", answer="keep", mode=self.tv_mode_name())
-                self.setup_go(SETUP_STEPS + 1)
+                self.setup_go("wifi")
             else:
                 self.log("setup_tv", answer="choose")
                 self.open_picker("modes")
@@ -1196,7 +1248,7 @@ class NetSetup:
             return None
         if o["override"]:
             return o["override"]["name"]
-        return (o["auto"] or o["mode"] or {}).get("name")
+        return (o["mode"] or o["auto"] or {}).get("name")
 
     def setuptv_view(self):
         if self.screen != "setuptv" or not self.setup:
@@ -1207,12 +1259,9 @@ class NetSetup:
             line = "The console can't read the TV right now. Keep goes on, and Settings has the TV's modes later."
         elif not o or not name:
             line = "The console couldn't read the TV's modes. Settings has them later."
-        elif o["override"]:
+        elif o["override"] or (o["mode"] and o["auto"] and o["mode"].get("id") != o["auto"].get("id")):
             line = f"The TV is showing {name}."
         else:
             line = f"The TV is showing {name}, picked automatically."
-        # The time zone, under the buttons: looked up
-        # by now if Wi-Fi joined at step 2 (timezone.py).
         return {"title": "Does this look right?", "line": self.safe_text(line, 300),
-                "buttons": list(self.TV_BUTTONS), "focus": self.setup_sel, "step": self.step_text(),
-                "zone": self.safe_text(self.tz_setup_line(), 300)}
+                "buttons": list(self.TV_BUTTONS), "focus": self.setup_sel, "step": self.step_text()}

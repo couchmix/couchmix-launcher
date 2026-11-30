@@ -15,7 +15,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/osk.py`, `library_ui.py`, `profiles.py`, `qr.py` | The on-screen keyboards (a URL, a profile's name, a Wi-Fi password), every sentence/badge the library UI says, profile avatars (`GRID_COLUMNS = 4`), and pure-Python ISO/IEC 18004 QR encoding. |
 | `couchmix_launcher/netsetup.py` | Settings > Network, joining and forgetting Wi-Fi, and the first-time setup, with automatic/manual Wi-Fi country selection, mixed into the Console. |
 | `couchmix_launcher/devmode.py` | Developer mode: Settings > About's row, its screen, and Turn off's question, mixed into the Console. |
-| `couchmix_launcher/timezone.py` | Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), and the zone under the setup's last step, mixed into the Console. |
+| `couchmix_launcher/timezone.py` | Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | Light and dark graphite palettes, room themes, and deterministic procedural game covers. |
 | `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game, LAN Drop, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
@@ -39,7 +39,7 @@ PYTHONPATH=launcher:console python3 -m unittest \
   launcher/tests/test_theme.py
 ```
 
-`test_console_devmode` and `test_devmode_ui` test developer mode and the pairing prompt (the UI suite headless, in both modes, against the real couchmix-system over a pretend root, a computer pairing over TCP as `couchmix-dev pair` does). `test_console_timezone` and `test_timezone_ui` test Settings > Time zone, its pickers, and the setup's last step against the real couchmix-system and a pretend timedated. `test_console_living` tests screen dimming/off, B on the starting screen, playtime in Game info, and the controller test. `test_console_profiles` and `test_profiles_ui` test profiles in both modes. `test_console_network` and `test_network_ui` test Wi-Fi, first-time setup, and Wi-Fi country against the real couchmix-system with the sim's pretend nmcli and iw. `test_console_settings` and `test_settings_ui` test Settings, the power menu, and home's place against couchmix-system. `test_theme` checks palette contrast invariants and procedural covers. `test_launcher_ui`, `test_library_screens`, and `test_system_ui` render Home, suspended games, Options, All games, Game info, Add a game, Settings, pairing, dialogs, toasts, power menu, and the starting screen in light and dark modes. `test_home_shelf_navigation` drives the controller through Home's shelves and header. `test_sockets` checks `LineSocket` against a Unix socket.
+`test_console_devmode` and `test_devmode_ui` test developer mode and the pairing prompt (the UI suite headless, in both modes, against the real couchmix-system over a pretend root, a computer pairing over TCP as `couchmix-dev pair` does). `test_console_timezone` and `test_timezone_ui` test Settings > Time zone, its pickers, and automatic time zone lookup during setup against the real couchmix-system and a pretend timedated. `test_console_living` tests screen dimming/off, B on the starting screen, playtime in Game info, and the controller test. `test_console_profiles` and `test_profiles_ui` test profiles in both modes. `test_console_network` and `test_network_ui` test Wi-Fi, first-time setup, and Wi-Fi country against the real couchmix-system with the sim's pretend nmcli and iw. `test_console_settings` and `test_settings_ui` test Settings, the power menu, and home's place against couchmix-system. `test_theme` checks palette contrast invariants and procedural covers. `test_launcher_ui`, `test_library_screens`, and `test_system_ui` render Home, suspended games, Options, All games, Game info, Add a game, Settings, pairing, dialogs, toasts, power menu, and the starting screen in light and dark modes. `test_home_shelf_navigation` drives the controller through Home's shelves and header. `test_sockets` checks `LineSocket` against a Unix socket.
 
 The rest need PySide6, so they run in the sim image. From the repo root,
 after building `couchmix-sim` (`console/README.md`):
@@ -161,9 +161,8 @@ console set up from a computer says nothing there. A opens the
 regions as tzdata names them (Americas, Europe, ...), and A on one its
 cities, each with its country, seven at a time, LB and RB a letter at a
 time, the zone in use ticked; B goes back a level. A city chosen is set
-through couchmix-system and never looked up after. The setup's last step
-says the zone under its buttons, and the top bar's clock is drawn again as
-soon as the zone changes.
+through couchmix-system and never looked up after, and the top bar's clock
+is drawn again as soon as the zone changes.
 
 The test screen draws the pad flat, its buttons, sticks
 and triggers live from couchmix-input's `test_pad` stream, named as the
@@ -238,13 +237,15 @@ them and couchmix-input logs them unnamed (`quiet`) while it's up.
 
 The first-time setup runs while couchmix-system says so (its marker,
 `~/couchmix/first-setup`, which `console/pi/setup.sh` doesn't write): the
-pairing screen (A is Next), Wi-Fi (skipped when the console is online
+pairing screen (A is Next), the TV check ("Does this look right?": Keep, or
+the TV mode picker — skipped when the TV is already cleanly in its automatic
+1080p60 or 59.94 Hz mode), Wi-Fi (skipped when the console is online
 already, by cable or the Imager's settings; "Set up Wi-Fi later" is always
 the list's last row in view, and Up from the first network goes to it),
-Who's playing (the profile form renaming the first profile), and the TV check
-("Does this look right?": Keep, or the TV mode picker), each with "Step N
-of 4" in the top bar. Home does nothing meanwhile. It ends on home, and
-the marker goes. To run it again, a hidden command:
+and Who's playing (the profile form renaming the first profile), each with
+dynamic "Step N of M" in the top bar for the active steps. Home does
+nothing meanwhile. Saving Who's playing ends setup on home, and the marker
+goes. To run it again, a hidden command:
 `python3 -m couchmix_system --send '{"cmd": "setup", "run": true}'` from
 `~/couchmix-system`.
 

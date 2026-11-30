@@ -128,34 +128,17 @@ Fader {
                         font.pixelSize: 32 * panel.u
                     }
                 }
-                Item {
+                OnScreenKeyboard {
                     id: keys
                     visible: editor.mode === "name"
                     width: parent.width
-                    height: 5 * 62 * panel.u
-                    readonly property real unitW: width / 12
-                    Repeater {
-                        model: keys.visible ? backend.nameLayout : []
-                        delegate: Ringed {
-                            required property var modelData
-                            x: modelData.col * keys.unitW
-                            y: modelData.row * 62 * panel.u
-                            width: modelData.span * keys.unitW - 7 * panel.u
-                            height: 55 * panel.u
-                            radius: 12 * panel.u
-                            focused: pm.info.keyRow === modelData.row && pm.info.keyCol === modelData.col
-                            fill: focused ? Theme.focusTint : Theme.glassRow
-                            Text {
-                                textFormat: Text.PlainText
-                                anchors.centerIn: parent
-                                text: parent.modelData.action === "done" ? "Save" : pm.info.shift ? parent.modelData.upper : parent.modelData.label
-                                color: parent.labelColor
-                                font.family: Theme.sans
-                                font.pixelSize: 24 * panel.u
-                                font.weight: Theme.semibold
-                            }
-                        }
-                    }
+                    rows: 5
+                    compact: true
+                    model: keys.visible ? backend.nameLayout : []
+                    focusRow: pm.info.keyRow ?? -1
+                    focusCol: pm.info.keyCol ?? 0
+                    shiftMode: pm.info.shiftMode || "off"
+                    doneLabel: "Save"
                 }
                 Grid {
                     objectName: "profileAvatarGrid"

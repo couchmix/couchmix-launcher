@@ -65,25 +65,37 @@ class Form:
             col = max(0, min(AVATAR_COLUMNS - 1, col + dx))
             self.avatar_cursor = min(len(AVATARS) - 1, row * AVATAR_COLUMNS + col)
         elif self.area == "avatar":
-            if dx:
-                return  # Choose avatar has nothing beside it
-            if dy < 0:
+            if dx < 0:
                 self.area = "field"
                 kb.focus_field()
-            else:
-                self.area, kb.row = "keys", 0
+                kb.cursor = len(kb.text)
+                kb.goal = osk.RAIL_COL - 1
+            elif dy:
+                self.area = "keys"
+                kb.row = 0 if dy > 0 else last
+                kb.goal = osk.RAIL_COL
         elif self.area == "field":
-            if dx:
+            if dx > 0 and kb.cursor >= len(kb.text):
+                self.area = "avatar"
+                kb.goal = osk.RAIL_COL
+            elif dx:
                 kb.move(dx, 0)
-            elif dy > 0:
+            elif dy:
+                self.area = "keys"
+                kb.row = 0 if dy > 0 else last
+                kb.goal = min(kb.goal, osk.RAIL_COL - 1)
+        elif dy < 0 and kb.focused().row == 0:
+            if kb.goal >= osk.RAIL_COL:
                 self.area = "avatar"
             else:
-                self.area, kb.row = "keys", last
-        elif dy < 0 and kb.row == 0:
-            self.area = "avatar"
-        elif dy > 0 and kb.row == last:
-            self.area = "field"
-            kb.focus_field()
+                self.area = "field"
+                kb.focus_field()
+        elif dy > 0 and kb.focused().row + kb.focused().rowspan - 1 == last:
+            if kb.goal >= osk.RAIL_COL:
+                self.area = "avatar"
+            else:
+                self.area = "field"
+                kb.focus_field()
         else:
             kb.move(dx, dy)
 
@@ -107,12 +119,12 @@ def plan(name):
     """Controller presses to type a name on a fresh Add profile form."""
     f, out = Form(), []
     for ch in name:
-        target = next(k for row in osk.NAMES for k in row
+        target = next(k for k in osk.layout_keys(osk.NAMES)
                       if (k.action == osk.SPACE and ch == " ") or (not k.action and k.label == ch.lower()))
-        if ch.isalpha() and ch.isupper() != f.kb.shift:
+        while ch.isalpha() and ch.isupper() != f.kb.shift:
             out.append("y")
             f.kb.toggle_shift()
-        r = next(i for i, row in enumerate(osk.NAMES) if target in row)
+        r = target.row
         while not (f.area == "keys" and f.kb.focused() is target):
             if f.area != "keys" or f.kb.row < r:
                 a = "down"

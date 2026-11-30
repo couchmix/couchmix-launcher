@@ -1,11 +1,10 @@
-// The first-time setup's last step, the TV check, laid
+// The first-time setup's conditional TV check (shown right after pairing
+// when the TV isn't already cleanly in its automatic 1080p60 mode), laid
 // out as the pairing screen: centred, the title "Does this look right?",
-// a line saying the mode the TV is in (the automatic one, as picked), and
-// two buttons as a dialog has them, side by side: Keep, focused, and
-// Choose another, which opens the TV mode picker over it. Keep ends the
-// setup on home. The top bar says the step. Under the buttons, muted, the
-// time zone: the one looked up, or what it is until
-// then, and that Settings changes it.
+// a line saying the mode the TV is in, and two buttons as a dialog has
+// them, side by side: Keep, focused, and Choose another, which opens the
+// TV mode picker over it. Keep moves on to the next setup step. The top
+// bar says the step.
 import QtQuick
 
 Fader {
@@ -87,35 +86,6 @@ Fader {
                         font.pixelSize: 32 * tv.u
                     }
                 }
-            }
-        }
-
-        Item { width: 1; height: 64 * tv.u }
-
-        Item {
-            visible: zone.text !== ""
-            width: parent.width
-            height: zone.lineCount * 39.2 * tv.u
-            FontMetrics {
-                id: zfm
-                font: zone.font
-            }
-            Text {
-                id: zone
-                objectName: "setupTvZone"
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: (39.2 * tv.u - zfm.height) / 2
-                width: Theme.balanced(text, 1200 * tv.u, zfm)  // one line, unless it's long
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                lineHeightMode: Text.FixedHeight
-                lineHeight: 39.2 * tv.u
-                textFormat: Text.PlainText
-                text: tv.info.zone || ""
-                color: Theme.text
-                font.family: Theme.sans
-                font.weight: Theme.medium
-                font.pixelSize: 28 * tv.u
             }
         }
     }

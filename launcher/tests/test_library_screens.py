@@ -385,22 +385,26 @@ class AddGame(Base, unittest.TestCase):
         la.open_add_link()
         self.on_screen("keys")
         keys = self.under("keys", "key")
-        self.assertEqual(len(keys), sum(len(r) for r in osk.LAYOUT))
+        self.assertEqual(len(keys), len(osk.layout_keys(osk.LAYOUT)))
         self.both("add")
 
-        # The focus is on the key the keyboard says: Add game, at the end.
+        # The focus is on the key the keyboard says: Add game, on the bottom-right rail.
         self.tap("down", 5)
-        self.tap("right", 4)
+        self.tap("left")  # wraps from col 0 to Add game on the right rail
         self.assertEqual(la.kb.focused().action, osk.DONE)
         self.draw()
         done = next(k for k in keys if k.property("done"))
         self.assertEqual([key for key in keys if key.property("selected")], [done])
         left, _, right, _ = self.box(done)
         self.assertGreater(right - left, done.width())
-        self.tap("y")  # shift
-        self.assertEqual(self.backend.views["kb"]["note"], "Shift is on: letters are capitals.")
+        self.tap("y")  # one-shot shift
+        self.assertEqual((self.backend.views["kb"]["shiftMode"], self.backend.views["kb"]["note"]),
+                         (osk.SHIFT_ONCE, ""))
         self.both("add-shift-done")
-        self.tap("y")
+        self.tap("y")  # caps lock
+        self.assertEqual((self.backend.views["kb"]["shiftMode"], self.backend.views["kb"]["note"]),
+                         (osk.SHIFT_LOCK, ""))
+        self.tap("y")  # off
 
         # Waiting for the supervisor's answer, then what it refused.
         la.add_pending = la.clock()

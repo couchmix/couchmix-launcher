@@ -5,11 +5,7 @@ Fader {
 
     readonly property real u: root.u
     readonly property real edge: surface.contentInset
-    readonly property real gap: 12 * u
-    readonly property real colW: (width - 2 * edge - 11 * gap) / 12
-    readonly property real keyH: 66 * u
     readonly property var kb: backend.kb
-    readonly property bool shift: kb.shift === true
 
     readonly property bool choosing: kb.sources !== undefined
 
@@ -73,12 +69,46 @@ Fader {
         width: kbs.width - 2 * kbs.edge
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        visible: !kbs.choosing
+        visible: !kbs.choosing && !note.visible
         text: "Enter a link to a .cmx cartridge."
         color: Theme.text
         font.family: Theme.sans
         font.weight: Theme.medium
         font.pixelSize: 28 * kbs.u
+    }
+
+    // Replaces the subtitle line above the field when an error or status is shown.
+    Item {
+        id: note
+        objectName: "addNote"
+        readonly property bool bad: kbs.kb.tone === "bad"
+        x: kbs.edge
+        y: 222 * kbs.u
+        width: kbs.width - 2 * kbs.edge
+        height: 34 * kbs.u
+        visible: !kbs.choosing && (kbs.kb.note || "") !== ""
+
+        Icon {
+            visible: note.bad
+            anchors.verticalCenter: parent.verticalCenter
+            width: 28 * kbs.u
+            height: width
+            path: note.bad ? Theme.icons.bad : ""
+            color: Theme.coral
+            stroke: 2.4
+        }
+        Text {
+            x: note.bad ? 40 * kbs.u : 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - x
+            textFormat: Text.PlainText
+            text: kbs.kb.note || ""
+            color: kbs.toneColor(kbs.kb.tone)
+            font.family: Theme.sans
+            font.weight: Theme.semibold
+            font.pixelSize: 28 * kbs.u
+            elide: Text.ElideRight
+        }
     }
 
     Rectangle {
@@ -151,81 +181,19 @@ Fader {
         }
     }
 
-    // One line under the field: what went wrong (with the icon a tile's
-    // badge has for it), or what's happening.
-    Item {
-        id: note
-        objectName: "addNote"
-        readonly property bool bad: kbs.kb.tone === "bad"
-        x: kbs.edge
-        y: 388 * kbs.u
-        width: kbs.width - 2 * kbs.edge
-        height: 34 * kbs.u
-        visible: (kbs.kb.note || "") !== ""
-
-        Icon {
-            visible: note.bad
-            anchors.verticalCenter: parent.verticalCenter
-            width: 28 * kbs.u
-            height: width
-            path: note.bad ? Theme.icons.bad : ""
-            color: Theme.coral
-            stroke: 2.4
-        }
-        Text {
-            x: note.bad ? 40 * kbs.u : 0
-            anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - x
-            textFormat: Text.PlainText
-            text: kbs.kb.note || ""
-            color: kbs.toneColor(kbs.kb.tone)
-            font.family: Theme.sans
-            font.weight: Theme.semibold
-            font.pixelSize: 28 * kbs.u
-            elide: Text.ElideRight
-        }
-    }
-
-    Item {
+    OnScreenKeyboard {
         id: keys
         visible: !kbs.choosing
         objectName: "keys"
         x: kbs.edge
-        y: 446 * kbs.u
+        y: 400 * kbs.u
         width: kbs.width - 2 * kbs.edge
-        height: 6 * kbs.keyH + 5 * kbs.gap
-
-        Repeater {
-            model: kbs.active && !kbs.choosing ? backend.kbLayout : []
-            delegate: Rectangle {
-                id: key
-                required property var modelData
-                readonly property bool selected: modelData.row === kbs.kb.row && modelData.col === kbs.kb.col
-                transform: FocusLift { item: key; selected: key.selected }
-                readonly property bool done: modelData.action === "done"
-                readonly property bool lit: modelData.action === "shift" && kbs.shift
-                readonly property bool word: modelData.label.length > 1
-                objectName: "key"
-                x: modelData.col * (kbs.colW + kbs.gap)
-                y: modelData.row * (kbs.keyH + kbs.gap)
-                width: modelData.span * kbs.colW + (modelData.span - 1) * kbs.gap
-                height: kbs.keyH
-                radius: 14 * kbs.u
-                color: selected ? Theme.focusTint : done ? Theme.glassRow : lit ? Theme.text : Theme.raised
-                Text {
-                    anchors.centerIn: parent
-                    width: parent.width - 16 * kbs.u
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: kbs.shift ? parent.modelData.upper : parent.modelData.label
-                    color: parent.selected ? Theme.focusText : parent.lit ? Theme.ground : Theme.text
-                    font.family: Theme.sans
-                    font.weight: parent.done ? Theme.bold : Theme.semibold
-                    font.pixelSize: (parent.word ? 28 : 34) * kbs.u
-                }
-            }
-        }
+        rows: 6
+        model: kbs.active && !kbs.choosing ? backend.kbLayout : []
+        focusRow: kbs.kb.row ?? -1
+        focusCol: kbs.kb.col ?? 0
+        shiftMode: kbs.kb.shiftMode || "off"
+        hints: kbs.kb.hints || []
     }
 
 }

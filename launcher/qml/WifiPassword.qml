@@ -1,10 +1,6 @@
-// A Wi-Fi network's password, built as Add a game is: the
-// network's name as the heading and a line on what to do, the field, one
-// line under it (what went wrong), then the keyboard (osk.PASSWORD: every
-// key a US keyboard has, Shift giving each its other character). What's
-// typed shows as dots until the Show key; Join is in the accent. The
-// focused control grows briefly as it settles. In the
-// first-time setup the top bar says the step.
+// A Wi-Fi network's password: the network's name, the password field with
+// its Show/Hide eye toggle in the right rail, a status/error note, and the
+// shared OnScreenKeyboard (letters + #+= symbols layer).
 import QtQuick
 
 Fader {
@@ -12,11 +8,7 @@ Fader {
 
     readonly property real u: root.u
     readonly property real edge: surface.contentInset
-    readonly property real gap: 12 * u
-    readonly property real colW: (width - 2 * edge - 11 * gap) / 12
-    readonly property real keyH: 66 * u
     readonly property var info: backend.wifipass
-    readonly property bool shift: info.shift === true
 
     function toneColor(t) {
         return t === "busy" ? Theme.sky : t === "bad" ? Theme.coral : t === "dim" ? Theme.muted : Theme.text
@@ -34,6 +26,7 @@ Fader {
         text: pw.info.title || ""
     }
     Text {
+        visible: !note.visible
         x: pw.edge
         y: 222 * pw.u
         textFormat: Text.PlainText
@@ -44,17 +37,54 @@ Fader {
         font.pixelSize: 28 * pw.u
     }
 
+    // Replaces the subtitle line above the field when an error is shown.
+    Item {
+        id: note
+        objectName: "passNote"
+        readonly property bool bad: pw.info.tone === "bad"
+        x: pw.edge
+        y: 222 * pw.u
+        width: pw.width - 2 * pw.edge
+        height: 34 * pw.u
+        visible: (pw.info.note || "") !== ""
+
+        Icon {
+            visible: note.bad
+            anchors.verticalCenter: parent.verticalCenter
+            width: 28 * pw.u
+            height: width
+            path: note.bad ? Theme.icons.bad : ""
+            color: Theme.coral
+            stroke: 2.4
+        }
+        Text {
+            x: note.bad ? 40 * pw.u : 0
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - x
+            textFormat: Text.PlainText
+            text: pw.info.note || ""
+            color: pw.toneColor(pw.info.tone)
+            font.family: Theme.sans
+            font.weight: Theme.semibold
+            font.pixelSize: 28 * pw.u
+            elide: Text.ElideRight
+        }
+    }
+
+    // Password input field aligned with the 10-column typing core.
     Rectangle {
         id: field
-        readonly property bool selected: (pw.info.row ?? -1) < 0
+        readonly property bool selected: pw.info.fieldFocused === true
         transform: FocusLift { item: field; selected: field.selected }
         objectName: "passField"
         x: pw.edge
         y: 276 * pw.u
-        width: pw.width - 2 * pw.edge
+        width: keys.coreWidth
         height: 96 * pw.u
         radius: 18 * pw.u
         color: selected ? Theme.focusTint : Theme.raised
+        border.width: selected ? 0 : Math.max(1, Math.round(pw.u))
+        border.color: Theme.keyBorder
 
         TextMetrics {
             id: before
@@ -91,81 +121,57 @@ Fader {
         }
     }
 
-    // One line under the field: what went wrong, or that Shift is on.
-    Item {
-        id: note
-        objectName: "passNote"
-        readonly property bool bad: pw.info.tone === "bad"
-        x: pw.edge
-        y: 388 * pw.u
-        width: pw.width - 2 * pw.edge
-        height: 34 * pw.u
-        visible: (pw.info.note || "") !== ""
+    // Show/Hide eye toggle aligned with the 2-column right action rail.
+    Rectangle {
+        id: showBtn
+        readonly property bool selected: pw.info.showFocused === true
+        readonly property bool revealed: pw.info.hidden === false
+        transform: FocusLift { item: showBtn; selected: showBtn.selected }
+        objectName: "passShow"
+        x: pw.edge + keys.railX
+        y: field.y
+        width: keys.railWidth
+        height: field.height
+        radius: 18 * pw.u
+        color: selected ? Theme.focusTint : revealed ? Theme.text : Theme.keyAction
+        border.width: selected || revealed ? 0 : Math.max(1, Math.round(pw.u))
+        border.color: Theme.keyBorder
 
-        Icon {
-            visible: note.bad
-            anchors.verticalCenter: parent.verticalCenter
-            width: 28 * pw.u
-            height: width
-            path: note.bad ? Theme.icons.bad : ""
-            color: Theme.coral
-            stroke: 2.4
-        }
-        Text {
-            x: note.bad ? 40 * pw.u : 0
-            anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - x
-            textFormat: Text.PlainText
-            text: pw.info.note || ""
-            color: pw.toneColor(pw.info.tone)
-            font.family: Theme.sans
-            font.weight: Theme.semibold
-            font.pixelSize: 28 * pw.u
-            elide: Text.ElideRight
-        }
-    }
-
-    Item {
-        id: keys
-        objectName: "passKeys"
-        x: pw.edge
-        y: 446 * pw.u
-        width: pw.width - 2 * pw.edge
-        height: 5 * pw.keyH + 4 * pw.gap
-
-        Repeater {
-            model: backend.passLayout
-            delegate: Rectangle {
-                id: key
-                required property var modelData
-                readonly property bool selected: modelData.row === pw.info.row && modelData.col === pw.info.col
-                transform: FocusLift { item: key; selected: key.selected }
-                readonly property bool done: modelData.action === "done"
-                readonly property bool lit: (modelData.action === "shift" && pw.shift)
-                                            || (modelData.action === "show" && pw.info.hidden === false)
-                readonly property bool word: modelData.label.length > 1
-                objectName: "key"
-                x: modelData.col * (pw.colW + pw.gap)
-                y: modelData.row * (pw.keyH + pw.gap)
-                width: modelData.span * pw.colW + (modelData.span - 1) * pw.gap
-                height: pw.keyH
-                radius: 14 * pw.u
-                color: selected ? Theme.focusTint : done ? Theme.accent : lit ? Theme.text : Theme.raised
-                Text {
-                    anchors.centerIn: parent
-                    width: parent.width - 16 * pw.u
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: parent.modelData.action === "show" ? (pw.info.show || "Show")
-                          : pw.shift ? parent.modelData.upper : parent.modelData.label
-                    color: parent.selected ? Theme.focusText : parent.done ? Theme.onAccent : parent.lit ? Theme.ground : Theme.text
-                    font.family: Theme.sans
-                    font.weight: parent.done ? Theme.bold : Theme.semibold
-                    font.pixelSize: (parent.word ? 28 : 34) * pw.u
-                }
+        Row {
+            anchors.centerIn: parent
+            spacing: 12 * pw.u
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 30 * pw.u
+                height: width
+                path: showBtn.revealed ? Theme.icons.eyeOff : Theme.icons.eye
+                color: showBtn.selected ? Theme.focusText : showBtn.revealed ? Theme.ground : Theme.text
+                stroke: 2.2
+            }
+            Text {
+                objectName: "passShowLabel"
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: pw.info.show || "Show"
+                color: showBtn.selected ? Theme.focusText : showBtn.revealed ? Theme.ground : Theme.text
+                font.family: Theme.sans
+                font.weight: Theme.semibold
+                font.pixelSize: 28 * pw.u
             }
         }
     }
 
+    OnScreenKeyboard {
+        id: keys
+        objectName: "passKeys"
+        x: pw.edge
+        y: 400 * pw.u
+        width: pw.width - 2 * pw.edge
+        rows: 5
+        model: pw.info.symbols === true ? backend.passSymbolsLayout : backend.passLayout
+        focusRow: pw.info.row ?? -1
+        focusCol: pw.info.col ?? 0
+        shiftMode: pw.info.shiftMode || "off"
+        hints: pw.info.hints || []
+    }
 }

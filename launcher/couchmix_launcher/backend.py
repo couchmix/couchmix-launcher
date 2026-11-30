@@ -490,23 +490,32 @@ class Backend(QObject):
     frozen = Property(bool, lambda self: self.frozen_, notify=frozenChanged)
     allTiles = Property(QObject, lambda self: self.all_, constant=True)
 
+    @staticmethod
+    def _serialize_layout(layout):
+        return [{"row": k.row, "col": k.col, "span": k.span, "rowspan": k.rowspan,
+                 "label": k.label, "upper": k.caption(True), "action": k.action or "",
+                 "icon": k.icon or "", "kind": k.kind}
+                for k in osk.layout_keys(layout)]
+
     def _kb_layout(self):
-        return [{"row": r, "col": k.col, "span": k.span, "label": k.label, "upper": k.caption(True),
-                 "action": k.action or ""} for r, row in enumerate(osk.LAYOUT) for k in row]
+        return self._serialize_layout(osk.LAYOUT)
 
     kbLayout = Property("QVariantList", _kb_layout, constant=True)
 
     def _name_layout(self):
-        return [{"row": r, "col": k.col, "span": k.span, "label": k.label, "upper": k.caption(True),
-                 "action": k.action or ""} for r, row in enumerate(osk.NAMES) for k in row]
+        return self._serialize_layout(osk.NAMES)
 
     nameLayout = Property("QVariantList", _name_layout, constant=True)
 
     def _pass_layout(self):
-        return [{"row": r, "col": k.col, "span": k.span, "label": k.label, "upper": k.caption(True),
-                 "action": k.action or ""} for r, row in enumerate(osk.PASSWORD) for k in row]
+        return self._serialize_layout(osk.PASSWORD)
 
     passLayout = Property("QVariantList", _pass_layout, constant=True)
+
+    def _pass_symbols_layout(self):
+        return self._serialize_layout(osk.PASSWORD_SYMBOLS)
+
+    passSymbolsLayout = Property("QVariantList", _pass_symbols_layout, constant=True)
 
     @Slot(int)
     def setLocalHour(self, hour):
