@@ -1654,6 +1654,224 @@ socket.socket.connect = fake_connect
         )
         self.assertEqual((r_cap_d.state, r_cap_d.kind), ("failed", "too_large"))
 
+    def test_bundle_relative_url_github_two_hop_install_resume_and_check_update(self):
+        v1 = big_cart(600_000, seed=b"gh-v1")
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "GHGame", "version": "2.0.0"})
+        sha1 = hashlib.sha256(v1).hexdigest()
+
+        # 2-hop GitHub Releases pattern: latest -> tag -> signed query blob URL.
+        # Relative cart.url must resolve against the tag hop, never /blob/.
+        self.srv.put("/blob/idx-1", self.make_bundle("blocks-1.0.cmx", v1, release=1, version="1.0.0"))
+        self.srv.always("/blob/idx-1", {"content_type": "application/json"})
+        self.srv.put("/blob/cart-1", v1)
+        self.srv.always("/blob/blocks-1.0.cmx", {"kind": "status", "code": 403})
+        self.srv.always("/releases/latest/download/game.json", {
+            "kind": "redirect", "to": "/releases/download/v1.0/game.json",
+        })
+        self.srv.always("/releases/download/v1.0/game.json", {
+            "kind": "redirect", "to": "/blob/idx-1?sp=r&sig=token1",
+        })
+        self.srv.always("/releases/download/v1.0/blocks-1.0.cmx", {
+            "kind": "redirect", "to": "/blob/cart-1?sp=r&sig=cart1",
+        })
+        self.srv.script("/blob/cart-1", {"kind": "short", "after": 200_000})
+
+        # First attempt interrupts midway; sidecar stores tag-pinned cart_url and signed final_url.
+        r1 = self.run_worker(self.srv.url("/releases/latest/download/game.json"))
+        self.assertFailed(r1, "interrupted", state="interrupted")
+        self.assertEqual(os.path.getsize(self.part()), 200_000)
+        self.assertEqual(self.srv.requests("/blob/blocks-1.0.cmx"), [])
+        with open(self.sidecar()) as f:
+            sc = json.load(f)
+        expected_v1_url = self.srv.url("/releases/download/v1.0/blocks-1.0.cmx")
+        self.assertEqual(sc["cart_url"], expected_v1_url)
+        self.assertEqual(sc["bundle"]["final_url"], self.srv.url("/blob/idx-1?sp=r&sig=token1"))
+
+        # Resume with rotated signed blob URLs: revalidation resolves the same tag-pinned cart_url
+        # and resumes from byte 200_000 without restarting.
+        self.srv.always("/releases/download/v1.0/game.json", {
+            "kind": "redirect", "to": "/blob/idx-1?sp=r&sig=token2",
+        })
+        self.srv.always("/releases/download/v1.0/blocks-1.0.cmx", {
+            "kind": "redirect", "to": "/blob/cart-1?sp=r&sig=cart2",
+        })
+        r2 = self.run_worker(self.srv.url("/releases/latest/download/game.json"))
+        self.assertInstalled(r2, v1)
+        self.assertEqual(self.srv.requests("/blob/blocks-1.0.cmx"), [])
+        self.assertEqual(self.srv.requests("/blob/cart-1")[-1]["range"], "bytes=200000-")
+        inst = self.installed()
+        self.assertEqual(inst["cart_url"], expected_v1_url)
+        self.assertEqual(inst["bundle"]["cart_url"], expected_v1_url)
+        self.assertEqual(inst["bundle"]["final_url"], self.srv.url("/blob/idx-1?sp=r&sig=token2"))
+
+        # check_update after v2.0 ships: resolves relative cart.url against v2.0 tag hop
+        # and keeps final_url as the actual signed blob URL.
+        self.srv.put("/blob/idx-2", self.make_bundle("blocks-2.0.cmx", v2, release=2, version="2.0.0"))
+        self.srv.always("/blob/idx-2", {"content_type": "application/json"})
+        self.srv.always("/releases/latest/download/game.json", {
+            "kind": "redirect", "to": "/releases/download/v2.0/game.json",
+        })
+        self.srv.always("/releases/download/v2.0/game.json", {
+            "kind": "redirect", "to": "/blob/idx-2?sp=r&sig=token3",
+        })
+        rc = self.run_worker(
+            self.srv.url("/releases/latest/download/game.json"),
+            extra=(
+                "--check-update", "--source-kind", "bundle",
+                "--current-sha256", sha1,
+                "--current-release", "1",
+                "--current-final-url", inst["bundle"]["final_url"],
+            ),
+        )
+        self.assertEqual((rc.rc, rc.state, rc.last["status"]), (0, "checked", "update_available"))
+        self.assertEqual(rc.last["cart_url"], self.srv.url("/releases/download/v2.0/blocks-2.0.cmx"))
+        self.assertEqual(rc.last["final_url"], self.srv.url("/blob/idx-2?sp=r&sig=token3"))
+
+    def test_bundle_relative_url_one_hop_direct_tag_redirect(self):
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "DirectTag", "version": "1.0.0"})
+        self.srv.put("/blob/direct-idx", self.make_bundle("game-1.0.cmx", v1, release=1, version="1.0.0"))
+        self.srv.always("/blob/direct-idx", {"content_type": "application/json"})
+        self.srv.put("/releases/download/v1.0/game-1.0.cmx", v1)
+        self.srv.always("/releases/download/v1.0/game.json", {
+            "kind": "redirect", "to": "/blob/direct-idx?sig=xyz",
+        })
+
+        r = self.run_worker(self.srv.url("/releases/download/v1.0/game.json"))
+        self.assertInstalled(r, v1)
+        inst = self.installed()
+        self.assertEqual(inst["cart_url"], self.srv.url("/releases/download/v1.0/game-1.0.cmx"))
+        self.assertEqual(inst["bundle"]["final_url"], self.srv.url("/blob/direct-idx?sig=xyz"))
+
+    def test_bundle_resume_when_redirect_base_changes_but_index_is_unchanged(self):
+        data = big_cart(600_000, seed=b"same-index")
+        index = "/blob/index?key=1"
+        url = self.srv.url("/entry/game.json")
+        self.srv.put("/blob/index", self.make_bundle("release.cmx", data), etag='"same-index"')
+        self.srv.always("/entry/game.json", {"kind": "redirect", "to": "/v1/game.json"})
+        self.srv.always("/v1/game.json", {"kind": "redirect", "to": index})
+        self.srv.put("/v1/release.cmx", data)
+        self.srv.script("/v1/release.cmx", {"kind": "short", "after": 200_000})
+        self.assertFailed(self.run_worker(url), "interrupted", state="interrupted")
+
+        # The blob returns 304, but removing the tag hop moves the relative cartridge.
+        self.srv.always("/entry/game.json", {"kind": "redirect", "to": index})
+        self.srv.always("/v1/release.cmx", {"kind": "status", "code": 404})
+        self.srv.put("/entry/release.cmx", data)
+        self.assertInstalled(self.run_worker(url), data)
+        self.assertEqual(self.installed()["cart_url"], self.srv.url("/entry/release.cmx"))
+        self.assertEqual(len(self.srv.requests("/v1/release.cmx")), 1)
+        self.assertEqual([r["if_none_match"] for r in self.srv.requests("/blob/index")],
+                         [None, '"same-index"', None])
+
+    def test_bundle_resume_from_sidecar_without_resolution_base(self):
+        data = big_cart(600_000, seed=b"legacy-index")
+        url = self.srv.url("/tag/game.json")
+        self.srv.always("/tag/game.json", {"kind": "redirect", "to": "/blob/index?key=1"})
+        self.srv.put("/blob/index", self.make_bundle("release.cmx", data))
+        self.srv.put("/tag/release.cmx", data)
+        self.srv.script("/tag/release.cmx", {"kind": "short", "after": 200_000})
+        self.assertFailed(self.run_worker(url), "interrupted", state="interrupted")
+
+        # Older launchers resolved the cart against the final blob URL.
+        with open(self.sidecar()) as f:
+            sc = json.load(f)
+        del sc["bundle"]["base_url"]
+        old_url = self.srv.url("/blob/release.cmx")
+        sc["cart_url"] = sc["final_url"] = sc["bundle"]["cart_url"] = old_url
+        with open(self.sidecar(), "w") as f:
+            json.dump(sc, f)
+
+        self.assertInstalled(self.run_worker(url), data)
+        self.assertEqual(self.installed()["cart_url"], self.srv.url("/tag/release.cmx"))
+        self.assertIsNone(self.srv.requests("/blob/index")[-1]["if_none_match"])
+        self.assertEqual(self.srv.requests("/blob/release.cmx"), [])
+
+    def test_bundle_relative_url_vanity_and_combined_redirects(self):
+        # Plain vanity redirect without query strings resolves against final_url.
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Vanity", "version": "1.0.0"})
+        self.srv.put("/cdn/v2/game.json", self.make_bundle("vanity.cmx", v1, release=1))
+        self.srv.always("/cdn/v2/game.json", {"content_type": "application/json"})
+        self.srv.put("/cdn/v2/vanity.cmx", v1)
+        self.srv.always("/short/vanity", {"kind": "redirect", "to": "/cdn/v2/game.json"})
+
+        r1 = self.run_worker(self.srv.url("/short/vanity"))
+        self.assertInstalled(r1, v1)
+        inst1 = self.installed()
+        self.assertEqual(inst1["cart_url"], self.srv.url("/cdn/v2/vanity.cmx"))
+        self.assertEqual(inst1["bundle"]["final_url"], self.srv.url("/cdn/v2/game.json"))
+
+        # Combined vanity -> GitHub latest -> tag -> signed query URL resolves against tag hop.
+        shutil.rmtree(self.game_dir())
+        os.makedirs(self.game_dir(), exist_ok=True)
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "Combo", "version": "2.0.0"})
+        self.srv.put("/blob/combo-idx", self.make_bundle("combo.cmx", v2, release=2))
+        self.srv.always("/blob/combo-idx", {"content_type": "application/json"})
+        self.srv.put("/gh/download/v2.0/combo.cmx", v2)
+        self.srv.always("/vanity/combo.json", {
+            "kind": "redirect", "to": "/gh/latest/download/game.json",
+        })
+        self.srv.always("/gh/latest/download/game.json", {
+            "kind": "redirect", "to": "/gh/download/v2.0/game.json",
+        })
+        self.srv.always("/gh/download/v2.0/game.json", {
+            "kind": "redirect", "to": "/blob/combo-idx?sp=r&sig=combo",
+        })
+
+        r2 = self.run_worker(self.srv.url("/vanity/combo.json"))
+        self.assertInstalled(r2, v2)
+        inst2 = self.installed()
+        self.assertEqual(inst2["cart_url"], self.srv.url("/gh/download/v2.0/combo.cmx"))
+        self.assertEqual(inst2["bundle"]["final_url"], self.srv.url("/blob/combo-idx?sp=r&sig=combo"))
+
+    def test_bundle_relative_url_all_query_chain_and_absolute_url(self):
+        # Non-redirecting URL with query string falls back to final_url.
+        v1 = cart(manifest={**DEFAULT_MANIFEST, "name": "Query1", "version": "1.0.0"})
+        self.srv.put("/qsub/game.json", self.make_bundle("q1.cmx", v1, release=1))
+        self.srv.always("/qsub/game.json", {"content_type": "application/json"})
+        self.srv.put("/qsub/q1.cmx", v1)
+
+        r1 = self.run_worker(self.srv.url("/qsub/game.json?v=1"))
+        self.assertInstalled(r1, v1)
+        inst1 = self.installed()
+        self.assertEqual(inst1["cart_url"], self.srv.url("/qsub/q1.cmx"))
+        self.assertEqual(inst1["bundle"]["final_url"], self.srv.url("/qsub/game.json?v=1"))
+
+        # Multi-hop all-query chain falls back to final_url.
+        shutil.rmtree(self.game_dir())
+        os.makedirs(self.game_dir(), exist_ok=True)
+        v2 = cart(manifest={**DEFAULT_MANIFEST, "name": "Query2", "version": "2.0.0"})
+        self.srv.put("/qb/v2/game.json", self.make_bundle("q2.cmx", v2, release=2))
+        self.srv.always("/qb/v2/game.json", {"content_type": "application/json"})
+        self.srv.put("/qb/v2/q2.cmx", v2)
+        self.srv.always("/qa/game.json", {"kind": "redirect", "to": "/qb/v2/game.json?sig=2"})
+
+        r2 = self.run_worker(self.srv.url("/qa/game.json?ref=1"))
+        self.assertInstalled(r2, v2)
+        inst2 = self.installed()
+        self.assertEqual(inst2["cart_url"], self.srv.url("/qb/v2/q2.cmx"))
+        self.assertEqual(inst2["bundle"]["final_url"], self.srv.url("/qb/v2/game.json?sig=2"))
+
+        # Absolute cart.url stays unchanged under redirects while final_url is preserved.
+        shutil.rmtree(self.game_dir())
+        os.makedirs(self.game_dir(), exist_ok=True)
+        v3 = cart(manifest={**DEFAULT_MANIFEST, "name": "Abs", "version": "3.0.0"})
+        abs_cart_url = self.srv.url("/explicit/abs.cmx")
+        self.srv.put("/explicit/abs.cmx", v3)
+        self.srv.put("/blob/abs-idx", self.make_bundle(abs_cart_url, v3, release=3))
+        self.srv.always("/blob/abs-idx", {"content_type": "application/json"})
+        self.srv.always("/abs/latest/game.json", {
+            "kind": "redirect", "to": "/abs/v3/game.json",
+        })
+        self.srv.always("/abs/v3/game.json", {
+            "kind": "redirect", "to": "/blob/abs-idx?sig=abs",
+        })
+
+        r3 = self.run_worker(self.srv.url("/abs/latest/game.json"))
+        self.assertInstalled(r3, v3)
+        inst3 = self.installed()
+        self.assertEqual(inst3["cart_url"], abs_cart_url)
+        self.assertEqual(inst3["bundle"]["final_url"], self.srv.url("/blob/abs-idx?sig=abs"))
+
 
 class ZzCoverage(FetchBase):
     @unittest.skipUnless(FULL, "only in the full test container")

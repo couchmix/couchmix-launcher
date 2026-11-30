@@ -920,7 +920,7 @@ class Fetch:
 
         cond = {}
         cond_for_url = None
-        if binfo:
+        if binfo and binfo.get("base_url"):
             b_etag = binfo.get("etag") or binfo.get("weak_etag")
             b_lm = binfo.get("last_modified")
             if b_etag:
@@ -929,15 +929,15 @@ class Fetch:
                 cond["If-Modified-Since"] = b_lm
             cond_for_url = binfo.get("final_url")
 
-        code, h, final_url, resp = self._open_check(
+        code, h, self.final_url, resp = self._open_check(
             self.url,
             method="GET",
             headers=cond,
             cond_for_url=cond_for_url,
         )
-        self.final_url = final_url
-        if code == 304:
-            rel = binfo.get("release") if binfo else None
+        if (code == 304 and cond and self.final_url == cond_for_url
+                and self._bundle_base_url() == binfo["base_url"]):
+            rel = binfo.get("release")
             cur_rel = getattr(self.a, "current_release", None)
             if self.updating and cur_rel is not None and rel is not None and rel < cur_rel:
                 raise Fail(
@@ -946,13 +946,21 @@ class Fetch:
                     reason="rollback",
                 )
             self.target_url = cart_url
-            self.bundle = binfo
+            self.bundle = {**binfo, "redirects": list(self.hops)}
             self.expected_sha256 = sc.get("expected_sha256")
             self.expected_size = sc.get("expected_size")
             self.bundle_insecure = bool(sc.get("bundle_insecure"))
             self.final_url = self.target_url
             self.hops = []
             return have, sc
+
+        if code == 304:
+            # The index bytes can stay the same while a redirect moves the
+            # base for its relative cart URL. Resolve the index again.
+            code, h, self.final_url, resp = self._open_check(self.url)
+            if code == 304:
+                raise Fail("publisher_unavailable", "the server returned HTTP 304 for an unconditional bundle request",
+                           keep_part=True)
 
         raw_etag = h.get("ETag")
         strong = raw_etag if raw_etag and not raw_etag.startswith("W/") else None
@@ -981,6 +989,7 @@ class Fetch:
         b = self._parse_bundle_bytes(raw)
         new_bundle = {
             "format": b["format"],
+            "base_url": b["base_url"],
             "release": b["release"],
             "name": b["name"],
             "version": b["version"],
@@ -1112,6 +1121,9 @@ class Fetch:
             raise Fail("interrupted", f"the connection closed after {len(buf)} of {expected_total} bytes")
         return bytes(buf)
 
+    def _bundle_base_url(self):
+        return bundle.resolve_base_url([self.url, *self.hops], fallback=self.final_url)
+
     def _parse_bundle_bytes(self, raw):
         orig_is_http = urllib.parse.urlsplit(self.url).scheme.lower() == "http"
         if not orig_is_http and self.insecure():
@@ -1119,7 +1131,7 @@ class Fetch:
         try:
             return bundle.parse(
                 raw,
-                base_url=self.final_url,
+                base_url=self._bundle_base_url(),
                 allow_http=orig_is_http,
                 max_cart_bytes=self.max_bytes,
             )
@@ -1134,6 +1146,7 @@ class Fetch:
         b = self._parse_bundle_bytes(raw)
         b_meta = {
             "format": b["format"],
+            "base_url": b["base_url"],
             "release": b["release"],
             "name": b["name"],
             "version": b["version"],
@@ -1520,6 +1533,7 @@ class Fetch:
                 b = self._parse_bundle_bytes(bytes(buf))
                 self.bundle = {
                     "format": b["format"],
+                    "base_url": b["base_url"],
                     "release": b["release"],
                     "name": b["name"],
                     "version": b["version"],
@@ -1600,7 +1614,7 @@ class Fetch:
         if not have:
             self.write_sidecar()
         elif sc and (list(self.hops) != sc.get("redirects") or self.insecure() != bool(sc.get("insecure"))
-                     or self.final_url != sc.get("final_url")):
+                     or self.final_url != sc.get("final_url") or self.bundle != sc.get("bundle")):
             self.write_sidecar(started=sc.get("started"))
         # A resumed download is hashed whole at verify instead: hashing the
         # part here, with the server's answer waiting and nothing for the

@@ -88,6 +88,24 @@ def looks_like_json(head, content_type=""):
     return "json" in (content_type or "").lower()
 
 
+def resolve_base_url(chain, fallback=None):
+    """Choose the base URL for resolving relative links in a bundle index.
+
+    Returns the last URL in chain ([request_url, *redirect_hops]) that has no
+    query string, so hosts that redirect assets to signed blob URLs (such as
+    GitHub Releases) resolve relative links against the release/tag URL rather
+    than the signed blob URL. Falls back to `fallback` (or the last non-empty
+    URL in `chain`) when every URL in the chain has a query string.
+    """
+    urls_in_chain = [u for u in chain if isinstance(u, str) and u]
+    for u in reversed(urls_in_chain):
+        if "?" not in u.split("#", 1)[0]:
+            return u
+    if fallback is not None:
+        return fallback
+    return urls_in_chain[-1] if urls_in_chain else ""
+
+
 def parse(raw, base_url, *, allow_http=False, max_cart_bytes=None):
     """Parse and validate a game.json bundle index.
 
@@ -188,6 +206,7 @@ def parse(raw, base_url, *, allow_http=False, max_cart_bytes=None):
 
     return {
         "format": FORMAT,
+        "base_url": base_url,
         "release": release,
         "name": _line(obj.get("name"), 100),
         "version": _line(obj.get("version"), 40),

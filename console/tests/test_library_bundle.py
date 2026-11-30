@@ -162,6 +162,73 @@ class BundleParseTests(unittest.TestCase):
         no_rel = bundle.parse(raw_bundle(release=None), base_url="https://example.com/game.json")
         self.assertEqual(bundle.compare_update("b" * 64, 99, no_rel), "update_available")
 
+    def test_resolve_base_url(self):
+        # 2-hop GitHub Releases chain: picks tag hop without query string.
+        self.assertEqual(
+            bundle.resolve_base_url(
+                [
+                    "https://github.com/o/r/releases/latest/download/game.json",
+                    "https://github.com/o/r/releases/download/v1.0/game.json",
+                    "https://release-assets.githubusercontent.com/1/uuid?sp=r&sig=abc",
+                ],
+                fallback="https://release-assets.githubusercontent.com/1/uuid?sp=r&sig=abc",
+            ),
+            "https://github.com/o/r/releases/download/v1.0/game.json",
+        )
+        # 1-hop direct tag URL -> signed blob URL: picks the initial request URL.
+        self.assertEqual(
+            bundle.resolve_base_url(
+                [
+                    "https://github.com/o/r/releases/download/v1.0/game.json",
+                    "https://release-assets.githubusercontent.com/1/uuid?sp=r&sig=abc",
+                ],
+                fallback="https://release-assets.githubusercontent.com/1/uuid?sp=r&sig=abc",
+            ),
+            "https://github.com/o/r/releases/download/v1.0/game.json",
+        )
+        # Vanity redirect without query string: picks the final URL.
+        self.assertEqual(
+            bundle.resolve_base_url(
+                [
+                    "https://alice.dev/blocks",
+                    "https://cdn.alice.dev/games/v2/game.json",
+                ],
+                fallback="https://cdn.alice.dev/games/v2/game.json",
+            ),
+            "https://cdn.alice.dev/games/v2/game.json",
+        )
+        # Combined vanity + GitHub Releases chain: picks the tag hop.
+        self.assertEqual(
+            bundle.resolve_base_url(
+                [
+                    "https://alice.dev/blocks.json",
+                    "https://github.com/o/r/releases/latest/download/game.json",
+                    "https://github.com/o/r/releases/download/v1.0/game.json",
+                    "https://release-assets.githubusercontent.com/1/uuid?sp=r&sig=abc",
+                ],
+                fallback="https://release-assets.githubusercontent.com/1/uuid?sp=r&sig=abc",
+            ),
+            "https://github.com/o/r/releases/download/v1.0/game.json",
+        )
+        # All-query chain: falls back to final_url.
+        self.assertEqual(
+            bundle.resolve_base_url(
+                ["https://example.com/sub/game.json?v=1"],
+                fallback="https://example.com/sub/game.json?v=1",
+            ),
+            "https://example.com/sub/game.json?v=1",
+        )
+        self.assertEqual(
+            bundle.resolve_base_url(
+                [
+                    "https://a.example.com/game.json?ref=1",
+                    "https://b.example.com/v2/game.json?sig=2",
+                ],
+                fallback="https://b.example.com/v2/game.json?sig=2",
+            ),
+            "https://b.example.com/v2/game.json?sig=2",
+        )
+
 
 class PackBundleTests(unittest.TestCase):
     def setUp(self):

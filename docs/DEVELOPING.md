@@ -228,7 +228,7 @@ in **Enter a game link**, and keeps the game's `/save` data under that ID:
 | `couchmix_bundle` | The bundle format. Always `1`. Unknown top-level keys are ignored for forward compatibility. |
 | `release` | Optional positive whole number used for monotonic downgrade protection (a smaller `release` than installed is refused). |
 | `name`, `version`, `creator`, `description` | Optional display metadata shown when a field is not set in `manifest.json`. |
-| `cart.url` | Required URL to the `.cmx` cartridge, resolved relative to the `game.json` URL (an `https://` bundle cannot point to an `http://` cartridge). |
+| `cart.url` | Required URL to the `.cmx` cartridge. A relative URL uses the last URL without a query string in the index's redirect chain, including the requested URL. If every URL has a query string, it uses the final URL. An HTTPS bundle cannot point to an HTTP cartridge. |
 | `cart.sha256` | Required 64-character hex SHA-256 checksum verified against the downloaded `.cmx`. |
 | `cart.size` | Optional positive byte length checked against the server and download size. |
 
@@ -240,6 +240,13 @@ dev/couchmix-pack DIR -o dist/blocks-1.2.0.cmx --write-bundle dist/game.json --r
 
 Pass `--cart-url https://cdn.example.com/blocks-1.2.0.cmx` when hosting the
 `.cmx` on a separate URL from `game.json` (defaults to the `.cmx` basename).
+An absolute cartridge URL also works when a short link redirects to a CDN
+index such as `game.json?rev=2` and the cartridge lives on the CDN.
+
+For GitHub Releases, upload both files to the same release and give players
+`https://github.com/OWNER/REPO/releases/latest/download/game.json`.
+The relative cartridge name resolves against the tagged release.
+
 Updating via `Check for updates` -> `Update` fails safely if the server
 errors, the hash fails, validation fails, or `release` is older than what is
 already installed—the previous version stays installed and playable, and `/save`
