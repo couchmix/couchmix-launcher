@@ -4,6 +4,7 @@ injected the way couchmix-input sends them (driver.py).
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
 
+import json
 import os
 import pathlib
 import re
@@ -23,7 +24,7 @@ from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
 
 from fault_server import FaultServer  # noqa: E402
-from test_library_kit import (DEFAULT_MANIFEST, Supervisor, cart, countcart, countcart_count,
+from test_library_kit import (DEFAULT_MANIFEST, Supervisor, cart, cart_manifest_bytes, countcart, countcart_count,
                               fake_runner, jail_works, set_fake_mode)  # noqa: E402
 
 
@@ -135,6 +136,68 @@ class Base(Driver):
 
 
 class Shelves(Base, unittest.TestCase):
+    def test_catalog_discovery_install_and_unfollow(self):
+        games = [{"manifest": f"game-{i}.cmx.json", "note": f"Pick {i}"} for i in range(7)]
+        doc = {"couchmix_catalog": 1, "name": "Co-op", "games": games}
+        self.srv.put("/studio/catalog.json", json.dumps(doc).encode())
+        data = cart()
+        self.srv.put("/studio/coop.cmx", data)
+        for i, entry in enumerate(games):
+            self.srv.put("/studio/" + entry["manifest"],
+                         cart_manifest_bytes(data, {**DEFAULT_MANIFEST, "name": f"Game {i}"}, cart_url="coop.cmx"))
+        la = self.la
+        la.open_add_link()
+        la.type_text(self.srv.url("/studio/catalog.json"), paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "catalog" and len(la.catalog_entries) == 6))
+        self.assertEqual(la.catalog_view()["title"], "Co-op")
+        self.assertEqual(la.games, [])
+        self.assertEqual(self.srv.requests("/studio/game-6.cmx.json"), [])
+        self.tap("rb")
+        self.assertTrue(self.pump(lambda: la.catalog_view()["cards"] and la.catalog_view()["cards"][0]["name"] == "Game 6"))
+        self.assertEqual(self.item("catalogNote").property("text"), "Pick 6")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.screen == "game"))
+        self.assertEqual(self.settle()[1], "Ready to play.")
+        gid = la.page
+        self.tap("b")
+        self.assertEqual((la.screen, la.catalog_index), ("catalog", 6))
+        self.assertTrue(self.pump(lambda: la.catalog_view()["cards"] and
+                                 la.catalog_view()["cards"][0]["badge"] == "Installed"))
+
+        # Another publisher's listing opens the same installed game.
+        studio_id = la.catalog_id
+        curator_url = self.srv.url("/picks.json")
+        self.srv.put("/picks.json", json.dumps({
+            "couchmix_catalog": 1, "name": "Picks",
+            "games": [{"manifest": self.srv.url("/studio/game-6.cmx.json")}],
+        }).encode())
+        la.open_add_link(catalog=True)
+        la.type_text(curator_url, paste=True)
+        self.tap("start")
+        self.assertTrue(self.pump(lambda: la.screen == "catalog" and la.catalog_id != studio_id and la.catalog_entries))
+        self.assertEqual(la.catalog_view()["cards"][0]["badge"], "Installed")
+        self.tap("a")
+        self.assertEqual((la.screen, la.page, len(la.games)), ("game", gid, 1))
+        self.tap("b")
+        self.tap("b")
+        la.choose(("catalog", studio_id))
+        self.tap("rb")
+
+        # A refreshed shelf may shrink while we are viewing its last row.
+        self.srv.put("/studio/catalog.json", json.dumps({**doc, "games": []}).encode())
+        self.tap("down")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.catalog_view()["count"] == 0 and not la.catalog_entries))
+        self.assertEqual(la.catalog_view()["status"], "This catalog has no games yet.")
+        self.tap("right")
+        self.tap("a")
+        self.assertEqual(la.dialog_view()["yes"], "Unfollow")
+        self.tap("left")
+        self.tap("a")
+        self.assertTrue(self.pump(lambda: la.screen == "all" and studio_id not in la.catalogs))
+        self.assertEqual(la.game_rec(gid)["state"], "installed")
+
     def test_installed_cart_metadata_reaches_home_and_search(self):
         name = "Doubles Circuit"
         self.srv.put("/doubles.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": name, "players": 2}))

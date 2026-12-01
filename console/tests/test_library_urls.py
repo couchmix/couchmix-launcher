@@ -130,6 +130,16 @@ class Normalize(unittest.TestCase):
 
 
 class Ids(unittest.TestCase):
+    def test_recognize_catalog_sources_only_at_add_time(self):
+        self.assertEqual(urls.catalog_source(" team/moon-rally "),
+                         "https://github.com/team/moon-rally/releases/latest/download/catalog.json")
+        self.assertEqual(urls.catalog_source("https://GAMES.example:443/picks/catalog.json?v=1#top"),
+                         "https://games.example/picks/catalog.json?v=1")
+        for entered in ["https://studio/game", "https://games.example/a.cmx.json",
+                        "team/..", "games.example/game", "team/repo/path", "ftp://studio/catalog.json",
+                        "myserver/game.CMX", "myserver/game.cmx.json", "LocalHost/game", "localhost/game.cmx.json"]:
+            self.assertIsNone(urls.catalog_source(entered))
+
     def test_id_is_sha256_prefix(self):
         n = "https://example.com/game.cmx"
         self.assertEqual(urls.game_id(n), hashlib.sha256(n.encode()).hexdigest()[:16])

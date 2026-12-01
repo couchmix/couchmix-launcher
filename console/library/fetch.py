@@ -241,15 +241,26 @@ class SafeHTTPSHandler(urllib.request.HTTPSHandler):
 class Redirects(urllib.request.HTTPRedirectHandler):
     max_redirections = MAX_REDIRECTS
 
-    def __init__(self, log, cond_for_url=None):
+    def __init__(self, log, cond_for_url=None, validators=None):
         super().__init__()
         self.log = log
+        self.validators = validators
         self.cond_for_url = None
         if isinstance(cond_for_url, str) and cond_for_url:
             try:
                 self.cond_for_url = urls.normalize(cond_for_url)
             except urls.BadURL:
                 self.cond_for_url = cond_for_url
+
+    def http_request(self, req):
+        # urllib calls this for the initial request and for every redirect.
+        # An unredirected header belongs only to this exact resource.
+        if self.validators and urls.normalize(req.full_url) == self.cond_for_url:
+            for name, value in self.validators.items():
+                req.add_unredirected_header(name, value)
+        return req
+
+    https_request = http_request
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         old_u = urllib.parse.urlsplit(req.full_url)
@@ -276,12 +287,12 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         return new
 
 
-def build_opener(hops, allow_private=False, cond_for_url=None, on_socket=None):
+def build_opener(hops, allow_private=False, cond_for_url=None, on_socket=None, *, validators=None):
     """http and https only, no proxies, our own redirect limit."""
     o = urllib.request.OpenerDirector()
     for h in (urllib.request.UnknownHandler(), SafeHTTPHandler(allow_private=allow_private, on_socket=on_socket),
               SafeHTTPSHandler(context=ssl.create_default_context(), allow_private=allow_private, on_socket=on_socket),
-              Redirects(hops, cond_for_url=cond_for_url), urllib.request.HTTPDefaultErrorHandler(),
+              Redirects(hops, cond_for_url=cond_for_url, validators=validators), urllib.request.HTTPDefaultErrorHandler(),
               urllib.request.HTTPErrorProcessor()):
         o.add_handler(h)
     return o
@@ -545,15 +556,20 @@ class Fetch:
         self.phase = "connecting"
         self.last_progress = time.monotonic()
         hdrs = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", "Accept": "*/*"}
-        if headers:
-            hdrs.update(headers)
+        validators = {}
+        for name, value in (headers or {}).items():
+            if name.lower() in ("if-none-match", "if-modified-since"):
+                validators[name] = value
+            else:
+                hdrs[name] = value
         req = urllib.request.Request(url, headers=hdrs, method=method)
         self.hops.clear()
         try:
             resp = build_opener(
                 self.hops,
                 allow_private=self.allow_private,
-                cond_for_url=cond_for_url,
+                cond_for_url=cond_for_url or url,
+                validators=validators,
             ).open(req, timeout=self.a.stall)
             final_url = getattr(resp, "url", None) or resp.geturl() or url
             code = getattr(resp, "status", None) or resp.getcode()
@@ -765,7 +781,7 @@ class Fetch:
 
         raise Fail("not_a_cart", "couldn't locate a .cmx.json manifest at this address")
 
-    def _fetch_cover(self, cover_url, cover_note):
+    def _fetch_cover(self, cover_url, cover_note, *, sync=True):
         """Fetch optional cover image from cover_url. Never fails the download;
         returns (local_filename_or_None, note_or_None)."""
         if cover_note:
@@ -803,13 +819,14 @@ class Fetch:
             final_name = "cover" + suffix
             if self.updating:
                 staged_name = "cover.new" + suffix
-                write_bytes_atomic(os.path.join(self.dest_dir, staged_name), data, sync=True)
+                write_bytes_atomic(os.path.join(self.dest_dir, staged_name), data, sync=sync)
                 self.staged_cover = (staged_name, final_name)
                 return final_name, None
             other = "cover.jpg" if suffix == ".png" else "cover.png"
-            write_bytes_atomic(os.path.join(self.dest_dir, final_name), data, sync=True)
+            write_bytes_atomic(os.path.join(self.dest_dir, final_name), data, sync=sync)
             unlink(os.path.join(self.dest_dir, other))
-            fsync_dir(self.dest_dir)
+            if sync:
+                fsync_dir(self.dest_dir)
             return final_name, None
         except Cancelled:
             raise
@@ -886,11 +903,21 @@ class Fetch:
             cond["If-None-Match"] = cur_etag
         elif cur_lm:
             cond["If-Modified-Since"] = cur_lm
+        if cur_final_url and cur_final_url != self.url and "?" in cur_final_url:
+            # Installed update records don't carry the old resolution base.
+            # A signed blob can stay identical while its release hop changes
+            # the URLs of the game's packs and other relative assets.
+            cond.clear()
 
         status, remote, info = self.fetch_manifest(cond_headers=cond, cond_for_url=cur_final_url)
         if status == "not_modified":
-            finish("checked", status="up_to_date", final_url=info["final_url"], insecure=info["insecure"])
-            return 0
+            if cond and urls.normalize(info["final_url"]) == (cur_final_url or self.url):
+                finish("checked", status="up_to_date", final_url=info["final_url"], insecure=info["insecure"])
+                return 0
+            if cond:
+                status, remote, info = self.fetch_manifest()
+            if status == "not_modified":
+                raise Fail("publisher_unavailable", "the server returned HTTP 304 for an unconditional manifest request")
 
         cmp = mf.compare_update(
             getattr(self.a, "current_sha256", None),

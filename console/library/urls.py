@@ -190,6 +190,29 @@ def cart_url_from_manifest(normalized):
     return None
 
 
+def catalog_source(raw):
+    """Recognize the catalog shortcuts accepted by Add a game.
+
+    A URL without the conventional filename can be followed explicitly.
+    Keep this separate from normalize(): a game publisher's relative URL
+    never implies a GitHub repository.
+    """
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    repo = re.fullmatch(r"([a-zA-Z0-9][a-zA-Z0-9-]*)/([a-zA-Z0-9_.-]+)", value)
+    if (repo and repo[1].lower() != "localhost" and repo[2] not in (".", "..")
+            and not repo[2].lower().endswith((".cmx", ".cmx.json"))):
+        return f"https://github.com/{value}/releases/latest/download/catalog.json"
+    try:
+        url = normalize(raw)
+    except BadURL:
+        return None
+    if _split_authority_tail(url)[1].lower().endswith("/catalog.json"):
+        return url
+    return None
+
+
 def game_id(normalized):
     """First 16 hex digits of the normalized URL's SHA-256."""
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]

@@ -28,7 +28,7 @@ from unittest import mock
 
 from test_library_kit import DEFAULT_MANIFEST, CONSOLE, PNG, cart, write_cart as kit_write_cart
 
-from library import store, urls, validate
+from library import catalog, store, urls, validate
 
 STALL = 10.0
 
@@ -284,6 +284,53 @@ class StoreCase(unittest.TestCase):
                     return True
             time.sleep(0.02)
         return False
+
+
+class CatalogSnapshotRace(StoreCase):
+    def test_late_snapshot_read_cannot_replace_a_completed_refresh(self):
+        catalogs = self.lib.catalogs
+        url = "https://studio.example/catalog.json"
+
+        def edition(name):
+            raw = json.dumps({"couchmix_catalog": 1, "name": name, "games": []}).encode()
+            return catalog.parse_catalog(raw, url), raw
+
+        def wait_for(name, loading):
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                with self.sup.lock:
+                    summary = catalogs.cmd_catalogs({})["catalogs"][0]
+                    if (summary["name"], summary["loading"]) == (name, loading):
+                        return
+                time.sleep(0.01)
+            self.fail(summary)
+
+        read, resume = threading.Event(), threading.Event()
+        original = catalogs._read_snapshot
+
+        def pause_before_adopting(cid, url):
+            doc = original(cid, url)
+            read.set()
+            resume.wait(5)
+            return doc
+
+        with (mock.patch.object(catalog, "fetch_catalog", side_effect=[edition("First"), edition("Second")]),
+              mock.patch.object(catalogs, "_read_snapshot", side_effect=pause_before_adopting)):
+            with self.sup.lock:
+                cid = catalogs.cmd_follow_catalog({"url": url})["id"]
+            wait_for("First", False)
+            with self.sup.lock:
+                catalogs.entries.pop(cid)  # prior edition evicted from the LRU
+                catalogs.cmd_catalog({"id": cid})
+            try:
+                self.assertTrue(read.wait(2))
+                with self.sup.lock:
+                    catalogs.cmd_refresh_catalog({"id": cid})
+                wait_for("Second", True)
+            finally:
+                resume.set()
+            wait_for("Second", False)
+        self.assertTrue(self.lib.writer.flush(5))
 
 
 class WriterTest(StoreCase):

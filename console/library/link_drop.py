@@ -141,7 +141,7 @@ _PAGE_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Add a Game · Couchmix</title>
+<title>Add a game or catalog · Couchmix</title>
 <style>
   :root {
     --ground: #121316;
@@ -189,7 +189,7 @@ _PAGE_HTML = """<!doctype html>
     letter-spacing: 0.08em; color: var(--muted); margin-bottom: 10px;
   }
   .sub { font-size: 0.9rem; color: var(--muted); margin: 0 0 14px; line-height: 1.4; }
-  input[type=url] {
+  input[name=url] {
     width: 100%;
     padding: 14px 14px;
     font-size: 1rem;
@@ -200,7 +200,9 @@ _PAGE_HTML = """<!doctype html>
     outline: none;
     margin-bottom: 12px;
   }
-  input[type=url]:focus { border-color: var(--accent); }
+  input[name=url]:focus { border-color: var(--accent); }
+  .catalog-choice { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .catalog-choice input { margin: 0; accent-color: var(--accent); }
   .btn {
     width: 100%;
     background: var(--accent);
@@ -242,16 +244,17 @@ _PAGE_HTML = """<!doctype html>
 <div class="wrap">
   <header>
     <div class="mark"></div>
-    <h1>Add a Game</h1>
+    <h1>Add a game or catalog</h1>
   </header>
 
   <section class="card">
-    <p class="sub">Paste an http:// or https:// link to a <strong>.cmx.json</strong> or <strong>.cmx</strong> game file.</p>
+    <p class="sub">Paste a <strong>.cmx.json</strong> or <strong>.cmx</strong> game link, a <strong>catalog.json</strong> link, or a GitHub <strong>owner/repo</strong>.</p>
     <form id="link-form" autocomplete="off">
-      <input id="url-input" name="url" type="url" inputmode="url"
+      <input id="url-input" name="url" type="text" inputmode="url"
              placeholder="https://example.com/game.cmx.json"
              autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
              required autofocus>
+      <label class="catalog-choice"><input type="checkbox" id="follow-catalog"> Follow as a catalog</label>
       <button id="send-btn" class="btn" type="submit">Add to Couchmix</button>
       <div id="msg" class="msg" role="status" aria-live="polite"></div>
     </form>
@@ -321,15 +324,18 @@ _PAGE_HTML = """<!doctype html>
     fetch(base + "/submit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: val }),
+      body: JSON.stringify({ url: val, kind: document.getElementById("follow-catalog").checked ? "catalog" : "auto" }),
       cache: "no-store"
     })
       .then(function(r) { return r.json().catch(function() { return { ok: false, detail: "Unexpected response" }; }); })
       .then(function(res) {
         if (res.ok) {
           msg.className = "msg ok";
-          msg.textContent = res.duplicate ? "Already in your library!" : "Sent to Couchmix!";
+          msg.textContent = res.catalog
+            ? (res.duplicate ? "Already following this catalog." : "Catalog sent to Couchmix.")
+            : (res.duplicate ? "Already in your library!" : "Sent to Couchmix!");
           input.value = "";
+          document.getElementById("follow-catalog").checked = false;
         } else {
           msg.className = "msg bad";
           msg.textContent = res.detail || res.error || "Could not add that link.";
@@ -596,11 +602,13 @@ class LinkDropServer:
 
                 ctype = (self.headers.get("Content-Type") or "").lower()
                 raw_url = None
+                kind = None
                 if "application/json" in ctype:
                     try:
                         obj = json.loads(body.decode("utf-8"))
                         if isinstance(obj, dict) and isinstance(obj.get("url"), str):
                             raw_url = obj["url"]
+                            kind = obj.get("kind")
                     except (UnicodeDecodeError, ValueError):
                         self._send_json(400, {"ok": False, "error": "bad_json", "detail": "Invalid JSON"})
                         return
@@ -610,6 +618,7 @@ class LinkDropServer:
                         vals = qs.get("url")
                         if vals:
                             raw_url = vals[0]
+                            kind = (qs.get("kind") or [None])[0]
                     except UnicodeDecodeError:
                         self._send_json(400, {"ok": False, "error": "bad_form", "detail": "Invalid form data"})
                         return
@@ -619,11 +628,12 @@ class LinkDropServer:
                         obj = json.loads(body.decode("utf-8"))
                         if isinstance(obj, dict) and isinstance(obj.get("url"), str):
                             raw_url = obj["url"]
+                            kind = obj.get("kind")
                     except (UnicodeDecodeError, ValueError):
                         pass
 
                 if not isinstance(raw_url, str) or not raw_url.strip():
-                    self._send_json(400, {"ok": False, "error": "empty", "detail": "Enter a game link first."})
+                    self._send_json(400, {"ok": False, "error": "empty", "detail": "Enter a game or catalog link first."})
                     return
 
                 cleaned = raw_url.strip()
@@ -631,15 +641,23 @@ class LinkDropServer:
                     res = {"ok": True, "url": cleaned, "duplicate": False}
                 else:
                     try:
-                        res = owner.on_link(cleaned)
+                        if kind == "catalog":
+                            res = owner.on_link(cleaned, kind="catalog")
+                        else:
+                            res = owner.on_link(cleaned)
                     except Exception as e:  # noqa: BLE001
                         res = {"ok": False, "error": "internal_error", "detail": str(e)}
 
                 if res.get("ok"):
-                    status_label = "Already in library" if res.get("duplicate") else "Added"
+                    if res.get("catalog"):
+                        status_label = "Already following" if res.get("duplicate") else "Following catalog"
+                        title = res["catalog"].get("name")
+                    else:
+                        status_label = "Already in library" if res.get("duplicate") else "Added"
+                        title = res.get("name")
                     owner._record_link({
                         "url": cleaned,
-                        "title": res.get("name") or cleaned,
+                        "title": title or cleaned,
                         "status": status_label,
                         "tone": "ok",
                         "id": res.get("id"),

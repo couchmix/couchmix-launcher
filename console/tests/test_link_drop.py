@@ -50,7 +50,8 @@ class LinkDropServerTests(unittest.TestCase):
         with urllib.request.urlopen(st["url"], timeout=3) as resp:
             self.assertEqual(resp.status, 200)
             body = resp.read().decode("utf-8")
-            self.assertIn('type="url"', body)
+            self.assertIn('inputmode="url"', body)
+            self.assertIn('catalog.json', body)
             self.assertIn(".cmx.json", body)
 
         # POST valid link via JSON
@@ -102,6 +103,24 @@ class LinkDropServerTests(unittest.TestCase):
             conn.close()
             self.assertEqual(resp.status, 403)
             self.assertNotIn(srv.token, body)
+
+    def test_accept_repo_shorthand_and_explicit_catalog(self):
+        received = []
+
+        def submit(url, *, kind=None):
+            received.append((url, kind))
+            return {"ok": True, "id": "abc", "catalog": {"name": "Favorites"}}
+
+        srv = self.make_server(on_link=submit)
+        base = srv.start()["url"]
+        for data in [{"url": "studio/game"}, {"url": "https://studio.example/picks", "kind": "catalog"}]:
+            req = urllib.request.Request(base + "/submit", data=json.dumps(data).encode(),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=3) as response:
+                self.assertTrue(json.load(response)["ok"])
+        self.assertEqual(received, [("studio/game", None), ("https://studio.example/picks", "catalog")])
+        self.assertEqual(srv.status()["links"][-1]["status"], "Following catalog")
+        self.assertEqual(srv.status()["links"][-1]["title"], "Favorites")
 
     def test_payload_size_cap_413(self):
         srv = self.make_server()

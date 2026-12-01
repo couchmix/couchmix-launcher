@@ -108,6 +108,7 @@ COMMAND_DEFAULT = "That didn't work. Try again."
 # Discard download deletes what a stopped download kept to resume from;
 # {size} is how much (the console's words, DISCARD_SIZE).
 CONFIRM = {
+    "unfollow_catalog": ("Unfollow {name}?", "You can follow this catalog again using its link.", "Unfollow"),
     "clear_save": ("Clear the save data for {name}?",
                    "The game will start over the next time you play it.", "Clear save data"),
     "remove": ("Delete {name}?",

@@ -19,7 +19,7 @@ how to get it onto the TV while you work on it.
    - **A link.** Host `game.cmx.json`, `game.cmx`, and any cover image on any
      http(s) server. On the TV: **Add a game** — scan the QR code on your
      phone (same Wi-Fi) to paste a link to `.cmx.json` or `.cmx`, or choose
-     **Type link on TV** to enter it with the on-screen keyboard.
+     **Type a game link** to enter it with the on-screen keyboard.
    - **Developer mode**, on from the console's first boot. On your
      computer, on the same network: `couchmix-dev find`, `couchmix-dev
      pair` (choose Allow on the TV), then `couchmix-dev push game.cmx
@@ -233,6 +233,55 @@ conditional HTTP headers, verifies `release` monotonicity and `cart.sha256`,
 swaps the new tree into place atomically, clears the old shader cache, and
 leaves `/save` untouched. If anything fails, the previous version stays
 installed and playable.
+
+## Publishing a catalog
+
+Publish `catalog.json` at a stable HTTP(S) URL to share an ordered list of
+games. A developer can link to manifests alongside the catalog, and a
+curator can link to other developers' manifests.
+
+```json
+{
+  "couchmix_catalog": 1,
+  "name": "Friday Night Games",
+  "description": "Games we play together.",
+  "games": [
+    { "manifest": "moon-rally.cmx.json" },
+    {
+      "manifest": "https://games.example.org/tower-twins.cmx.json",
+      "note": "Our pick for two players."
+    }
+  ]
+}
+```
+
+The UTF-8 JSON document requires the integer `couchmix_catalog: 1`, a
+nonempty string `name`, and a `games` array. An empty array is valid.
+Each game has a `manifest` link. The catalog's `description` and each
+game's `note` are optional plain text. The game manifest supplies the
+title, cover, and cartridge download. Unknown fields are ignored.
+
+Relative links resolve against the **URL the player followed**, before
+HTTP redirects. On GitHub, players can enter `OWNER/REPO` to follow
+`https://github.com/OWNER/REPO/releases/latest/download/catalog.json`.
+Use the full catalog URL for a repository whose name ends in `.cmx` or
+`.cmx.json`, since those endings also identify game links.
+If a catalog there lists `moon-rally.cmx.json`, publish an asset with
+that name in each latest release. Its stable URL keeps the same library
+entry and saves across releases. The manifest can link to a cartridge
+on a specific release. Curators should use the original stable manifest
+URL when including that game in their own catalog.
+
+The console keeps the first occurrence of each normalized manifest URL,
+preserves publisher order, and skips malformed entries. HTTPS catalogs
+can link only to HTTPS manifests. Each catalog is a single file up to
+4 MiB, with up to 4,096 bytes per resolved link and 16 MiB of resolved
+links in total. Following it makes the list available in the Library. Browsing
+loads previews as needed. Players choose individual games to install
+and keep those games and their saves when they unfollow the catalog.
+
+The [demo catalog](../console/carts/out/catalog.json) and its two games can
+be hosted together by serving the files in `console/carts/out/`.
 
 ## Content packs
 

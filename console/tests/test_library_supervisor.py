@@ -38,7 +38,7 @@ from test_library_kit import (Client, DEFAULT_MANIFEST, CONSOLE, PNG, SUPERVISOR
                               put_cart, put_tree, set_fake_mode)
 
 from fault_server import FaultServer
-from library import dev_install, store, urls
+from library import catalog_store, dev_install, store, urls
 
 DNS = os.environ.get("COUCHMIX_TEST_DNS") == "1"
 OTHER_RUNTIME = "built for runtime couchmix-2; this console has couchmix-1"
@@ -220,6 +220,198 @@ class Base(unittest.TestCase):
         self.assertIsNotNone(term, self.sup.output())
         self.assertIsNotNone(self.c.wait_event("state", m, 5, state="idle"))
         return term
+
+
+class Catalogs(Base):
+    def sup_env(self):
+        self.gate = os.path.join(self.root, "fsync-gate")
+        return {"COUCHMIX_TEST_FSYNC_GATE": self.gate}
+
+    def publish(self, path, name, games):
+        self.srv.put(path, json.dumps({"couchmix_catalog": 1, "name": name,
+                                      "games": games}).encode())
+
+    def shelf(self, cid, *, offset=0, limit=1):
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            reply = self.c.call("catalog", id=cid, offset=offset, limit=limit)
+            self.assertTrue(reply["ok"], reply)
+            if not reply["catalog"]["loading"]:
+                return reply
+            time.sleep(0.025)
+        self.fail(f"catalog fetch did not finish: {reply}")
+
+    def test_follow_browse_install_same_game_and_unfollow(self):
+        self.publish("/catalog.json", "Our games", [{"manifest": "game.cmx.json", "note": "First pick"}])
+        self.publish("/picks.json", "A friend's picks", [{"manifest": self.url("/game.cmx.json")}])
+        first = self.add("/catalog.json")
+        cid = first["catalog"]["id"]
+        self.assertTrue(self.c.call("follow_catalog", url=self.url("/catalog.json"))["duplicate"])
+        second = self.c.call("follow_catalog", url=self.url("/picks.json"))["id"]
+        entry = self.shelf(cid)["games"][0]
+        self.assertEqual((entry["manifest"], entry["note"]), (self.url("/game.cmx.json"), "First pick"))
+        self.assertEqual(self.c.call("library")["games"], [])
+        self.assertEqual(self.srv.requests("/game.cmx"), [])
+        gid = self.install("/game.cmx.json")
+        save = self.write_save(gid)
+        other_entry = self.shelf(second)["games"][0]
+        self.assertEqual((entry["id"], other_entry["id"], other_entry["state"]), (gid, gid, "installed"))
+        self.assertTrue(self.c.call("add", url=other_entry["manifest"], kind="game")["duplicate"])
+        for catalog_id in (cid, second):
+            self.assertTrue(self.c.call("unfollow_catalog", id=catalog_id)["ok"])
+        self.assertEqual([g["id"] for g in self.c.call("library")["games"]], [gid])
+        self.assertEqual(self.read(save), b"precious progress")
+
+    def test_restarts_and_bad_refresh_retain_snapshot(self):
+        self.publish("/catalog.json", "Before", [{"manifest": "other.cmx.json"}])
+        cid = self.add("/catalog.json")["id"]
+        self.assertEqual(self.shelf(cid)["catalog"]["name"], "Before")
+        self.assertTrue(self.c.call("sync")["ok"])
+        self.sup.kill()
+        self.srv.put("/catalog.json", b"{}")
+        self.c = self.sup.start()
+        self.assertEqual([row["name"] for row in self.c.call("catalogs")["catalogs"]], ["Before"])
+        cached = self.shelf(cid)
+        self.assertEqual(cached["games"][0]["manifest"], self.url("/other.cmx.json"))
+        self.assertEqual(len(self.srv.requests("/catalog.json")), 1)
+        self.assertTrue(self.c.call("refresh_catalog", id=cid)["ok"])
+        failed = self.shelf(cid)
+        self.assertEqual(failed["catalog"]["error"]["kind"], "invalid_catalog")
+        self.assertEqual(failed["games"][0]["manifest"], cached["games"][0]["manifest"])
+        self.publish("/catalog.json", "After", [])
+        self.c.call("refresh_catalog", id=cid)
+        empty = self.shelf(cid)
+        self.assertEqual(empty["catalog"]["name"], "After")
+        self.assertEqual(empty["games"], [])
+        self.assertIsNone(empty["catalog"]["error"])
+        self.c.call("unfollow_catalog", id=cid)
+        self.c.call("sync")
+        self.sup.kill()
+        self.c = self.sup.start()
+        self.assertEqual(self.c.call("catalogs")["catalogs"], [])
+
+    def test_cached_shelf_opens_while_another_publisher_is_stalled(self):
+        self.publish("/picks.json", "Offline picks", [{"manifest": "game.cmx.json"}])
+        cid = self.c.call("follow_catalog", url=self.url("/picks.json"))["id"]
+        self.assertEqual(self.shelf(cid)["catalog"]["name"], "Offline picks")
+        self.c.call("sync")
+        self.sup.kill()
+        self.c = self.sup.start()
+
+        # Keep the publisher blocked through the assertions, regardless of
+        # how quickly either supervisor worker or the test client runs.
+        entered, release = threading.Event(), threading.Event()
+
+        def stalled(_seconds):
+            entered.set()
+            release.wait(10)
+
+        self.publish("/busy.json", "Busy publisher", [])
+        self.srv.script("/busy.json", {"delay": 1})
+        with mock.patch.object(self.srv, "sleep", stalled):
+            try:
+                busy = self.c.call("follow_catalog", url=self.url("/busy.json"))["id"]
+                self.assertTrue(entered.wait(2))
+                # Both the cached snapshot and a network recheck are wanted.
+                self.c.call("refresh_catalog", id=cid)
+                until = time.monotonic() + 3
+                while time.monotonic() < until:
+                    cached = self.c.call("catalog", id=cid)
+                    if cached["games"]:
+                        break
+                    time.sleep(0.025)
+                self.assertEqual([row["manifest"] for row in cached["games"]], [self.url("/game.cmx.json")])
+                self.assertTrue(cached["catalog"]["loading"])
+                self.assertTrue(self.c.call("catalog", id=busy)["catalog"]["loading"])
+                self.assertEqual(len(self.srv.requests("/picks.json")), 1)
+            finally:
+                release.set()
+        self.assertEqual(self.shelf(cid)["catalog"]["name"], "Offline picks")
+        self.assertEqual(len(self.srv.requests("/picks.json")), 2)
+
+    def test_negative_persisted_count_recovers_from_snapshot(self):
+        self.publish("/catalog.json", "Shelf", [{"manifest": "other.cmx.json"}])
+        cid = self.add("/catalog.json")["id"]
+        self.shelf(cid)
+        self.c.call("sync")
+        self.sup.kill()
+        index = os.path.join(self.root, "catalogs", "sources.json")
+        with open(index, "r+") as f:
+            rows = json.load(f)
+            rows[0]["count"] = -7
+            f.seek(0)
+            json.dump(rows, f)
+            f.truncate()
+        self.c = self.sup.start()
+        self.assertEqual(self.c.call("catalogs")["catalogs"][0]["count"], 0)
+        self.assertEqual(self.shelf(cid)["catalog"]["count"], 1)
+
+    def test_catalog_size_does_not_expand_list_or_fetch_offscreen_games(self):
+        games = [{"manifest": f"game-{i}.cmx.json"} for i in range(2_000)]
+        self.publish("/catalog.json", "Big shelf", games)
+        cid = self.add("/catalog.json")["id"]
+        page = self.shelf(cid, offset=1_800, limit=2)
+        self.assertEqual(page["catalog"]["count"], len(games))
+        self.assertEqual([row["manifest"] for row in page["games"]],
+                         [self.url("/game-1800.cmx.json"), self.url("/game-1801.cmx.json")])
+        self.assertNotIn("games", self.c.call("catalogs")["catalogs"][0])
+        self.assertEqual(self.c.call("catalog", id=cid, limit=len(games))["error"], "bad_range")
+        self.assertEqual(self.srv.requests("/game-0.cmx.json"), [])
+
+    def test_unfollow_in_flight(self):
+        self.publish("/catalog.json", "Old shelf", [])
+        self.srv.script("/catalog.json", {"delay": 0.4})
+        cid = self.add("/catalog.json")["id"]
+        until = time.monotonic() + 2
+        while not self.srv.requests("/catalog.json") and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertTrue(self.srv.requests("/catalog.json"))
+        self.assertTrue(self.c.call("unfollow_catalog", id=cid)["ok"])
+        self.publish("/again.json", "Again", [])
+        next_id = self.c.call("follow_catalog", url=self.url("/again.json"))["id"]
+        self.assertEqual(self.shelf(next_id)["catalog"]["name"], "Again")
+        self.assertEqual([c["id"] for c in self.c.call("catalogs")["catalogs"]], [next_id])
+        self.assertEqual(self.c.call("catalog", id=cid)["error"], "no_such_catalog")
+
+    def test_snapshot_ahead_of_index_after_restart(self):
+        self.publish("/catalog.json", "Saved shelf", [{"manifest": "game.cmx.json"}])
+        cid = self.add("/catalog.json")["id"]
+        self.assertEqual(self.shelf(cid)["catalog"]["name"], "Saved shelf")
+        self.c.call("sync")
+        self.sup.kill()
+        # Simulate power loss after the snapshot rename and before its
+        # updated summary reaches disk. Only the subscription was indexed.
+        with open(os.path.join(self.root, "catalogs", "sources.json"), "w") as f:
+            json.dump([{"url": self.url("/catalog.json")}], f)
+        self.srv.always("/catalog.json", {"kind": "status", "code": 503})
+        self.c = self.sup.start()
+        page = self.shelf(cid)
+        self.assertEqual((page["catalog"]["name"], page["catalog"]["count"]), ("Saved shelf", 1))
+        self.assertEqual(len(self.srv.requests("/catalog.json")), 1)
+
+    def test_evicted_shelf_waits_for_its_queued_refresh_write(self):
+        self.publish("/catalog.json", "Old edition", [])
+        cid = self.add("/catalog.json")["id"]
+        self.assertEqual(self.shelf(cid)["catalog"]["name"], "Old edition")
+        self.c.call("sync")
+        self.publish("/catalog.json", "New edition", [])
+        open(self.gate, "w").close()
+        try:
+            self.c.call("refresh_catalog", id=cid)
+            self.assertEqual(self.shelf(cid)["catalog"]["name"], "New edition")
+            for i in range(catalog_store.CACHED_CATALOGS):
+                path = f"/shelf-{i}.json"
+                self.publish(path, f"Shelf {i}", [])
+                other = self.c.call("follow_catalog", url=self.url(path))["id"]
+                self.shelf(other)
+            # Page in the evicted document while its prior version is still on disk.
+            self.assertTrue(self.c.call("catalog", id=cid)["catalog"]["loading"])
+            mark = self.c.mark()
+            self.assertIsNone(self.c.wait_event("catalogs_changed", mark, timeout=0.15, id=cid))
+            self.assertTrue(self.c.call("catalog", id=cid)["catalog"]["loading"])
+        finally:
+            os.remove(self.gate)
+        self.assertEqual(self.shelf(cid)["catalog"]["name"], "New edition")
 
 
 class Add(Base):

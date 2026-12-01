@@ -52,7 +52,7 @@ class LinkDropScreen:
         btns = []
         if not st.get("active") and not st.get("starting"):
             btns.append(("restart", "Restart QR code"))
-        btns.append(("osk", "Type link on TV"))
+        btns += [("osk", "Type a game link"), ("catalog", "Type a catalog link")]
         return btns
 
     def _normalize_links(self, raw_links):

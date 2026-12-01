@@ -41,7 +41,7 @@ class LinkDropLauncherTests(unittest.TestCase):
         kv = c.kb_view()
         self.assertTrue(kv["qrMode"])
         self.assertTrue(kv["starting"])
-        self.assertEqual([b["id"] for b in kv["buttons"]], ["osk"])
+        self.assertEqual([b["id"] for b in kv["buttons"]], ["osk", "catalog"])
 
         url = "http://192.168.1.50:43210/tok123"
         c.on_sup({
@@ -89,6 +89,28 @@ class LinkDropLauncherTests(unittest.TestCase):
         self.assertEqual(c.screen, "all")
         self.assertEqual(sup.last("link_drop_stop"), {"cmd": "link_drop_stop"})
 
+    def test_explicit_catalog_entry_accepts_github_shorthand_and_keeps_drafts_separate(self):
+        c, sup = make_console()
+        c.open_add()
+        c.press("down", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(c.kb_view()["text"], "")
+        c.type_text("org/repo", paste=True)
+        c.press("back", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(c.kb_view()["text"], osk.PREFILL)
+        c.press("back", "pad")
+        c.press("down", "pad")
+        c.press("confirm", "pad")
+        self.assertEqual(c.kb_view()["text"], "org/repo")
+        c.press("start", "pad")
+        self.assertEqual(sup.last(), {"cmd": "follow_catalog", "url": "org/repo"})
+        summary = {"id": "ac1", "url": "https://example.org/catalog.json", "name": "Studio", "count": 0}
+        c.on_sup({"reply_to": "follow_catalog", "ok": True, "catalog": summary})
+        self.assertEqual(sup.last(), {"cmd": "catalog", "id": "ac1", "limit": 6, "offset": 0})
+        self.assertEqual((c.screen, c.catalog_draft), ("catalog", None))
+        self.assertIn((("catalog", "ac1"), summary), c.all_items())
+
     def test_idle_timeout_offers_restart_and_osk(self):
         c, sup = make_console()
         c.open_add()
@@ -107,7 +129,7 @@ class LinkDropLauncherTests(unittest.TestCase):
         })
         kv = c.kb_view()
         self.assertFalse(kv["active"])
-        self.assertEqual([b["id"] for b in kv["buttons"]], ["restart", "osk"])
+        self.assertEqual([b["id"] for b in kv["buttons"]], ["restart", "osk", "catalog"])
         self.assertEqual(kv["buttonIndex"], 0)
 
         # Confirm on button 0 restarts QR server

@@ -71,7 +71,7 @@ Item {
         height: width
         scale: tile.k
         transformOrigin: Item.TopLeft
-        path: tile.kind === "add" ? Theme.icons.add : ""
+        path: tile.kind === "add" ? Theme.icons.add : tile.kind === "catalog" ? Theme.icons.all : ""
         color: Theme.text
         stroke: 1.6
     }

@@ -1577,7 +1577,7 @@ class AddGame(Base):
         c.open_all()
         c.all_key = ("add",)
         self.press("confirm")
-        self.press("down", "down", "confirm")
+        self.press("confirm")
         self.assertEqual((c.screen, c.kb.text), ("add", "https://"))
         return c
 
@@ -1623,7 +1623,7 @@ class AddGame(Base):
         self.press("back")
         self.assertEqual(c.screen, "all")
         self.assertEqual(c.all_items()[c.all_index()][0], ("add",))
-        self.press("confirm", "down", "down", "confirm")
+        self.press("confirm", "confirm")
         self.assertEqual(c.kb.text, "https://x.example/long/way.cmx")
         self.assertEqual(c.kb_view()["note"], "This is what you typed last time. Clear starts over.")
 

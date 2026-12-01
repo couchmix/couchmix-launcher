@@ -90,7 +90,15 @@ Commands (client -> supervisor):
                                        which makes a game's pads and says
                                        pads_ready
   {"cmd": "reset_failures", "cart": "x.cmx"} or {"game": id}
-  {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the download
+  {"cmd": "add", "url": ...}           -> {id, duplicate}; starts the game download
+                                       or follows a catalog.json URL / org/repo
+  {"cmd": "follow_catalog", "url": ...} -> {id, catalog, duplicate}; asynchronous
+  {"cmd": "catalogs"}                  subscription summaries, including counts
+  {"cmd": "catalog", "id": ..., "offset"?: ..., "limit"?: 1-24}
+                                       -> {id, offset, catalog, games}; visible
+                                       entries with manifest, note, id and metadata
+  {"cmd": "refresh_catalog", "id": ...} recheck while retaining cached entries
+  {"cmd": "unfollow_catalog", "id": ...} remove the subscription and its snapshot
   {"cmd": "library"}                   every game: id, name, state, size,
                                        has_save, last_played, playtime_s,
                                        play_count (the active profile's), the
@@ -155,6 +163,8 @@ Events (supervisor -> every client):
       state: checking, available, up_to_date, unknown or failed
   {"event": "library_changed", "id": ...}
       id null: every game may be different (another active profile)
+  {"event": "catalogs_changed", "id": ...}   read the subscription or shelf again
+  {"event": "catalog_metadata_changed", "manifest": ...}   preview metadata changed
   {"event": "profiles", "profiles": [...], "active": ...}
       after add_profile, edit_profile, set_profile and delete_profile
   {"event": "carts_changed"}           the dev carts may be different: "list" again
@@ -343,12 +353,13 @@ from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  # noqa: E402
 
+CATALOG_COMMANDS = ("follow_catalog", "catalogs", "catalog", "refresh_catalog", "unfollow_catalog")
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "update",
                     "cancel_download", "discard_download",
                     "remove", "packs_seen", "retry_essential",
                     "clear_save", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile",
-                    "link_drop_start", "link_drop_stop", "link_drop_status")
+                    "link_drop_start", "link_drop_stop", "link_drop_status") + CATALOG_COMMANDS
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
@@ -3783,7 +3794,8 @@ class Supervisor:
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
             try:
-                return getattr(self.library, "cmd_" + cmd)(msg)
+                target = self.library.catalogs if cmd in CATALOG_COMMANDS else self.library
+                return getattr(target, "cmd_" + cmd)(msg)
             except OSError as e:
                 # A full or failing disk is an answer, not a supervisor crash.
                 self.events.write("library_error", cmd=cmd, error=str(e))

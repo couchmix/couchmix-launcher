@@ -59,6 +59,7 @@ import time
 import traceback
 
 from library import fetch, link_drop, urls, validate
+from library.catalog_store import CatalogStore
 from library.packs import PackManager
 from runner import manifest as mf
 
@@ -389,6 +390,7 @@ class Library:
         unlink(self.front_flag())  # a supervisor before us may have left it
         self.load_profiles()
         self.packs = PackManager(self)
+        self.catalogs = CatalogStore(self)
         self.next_poll = time.monotonic() + 5
 
     # ── paths ──
@@ -594,6 +596,9 @@ class Library:
     # ── commands ──
     def cmd_add(self, msg):
         entered = msg.get("url")
+        catalog_url = urls.catalog_source(entered) if msg.get("kind") != "game" else None
+        if catalog_url or msg.get("kind") == "catalog":
+            return self.catalogs.cmd_follow_catalog({"url": catalog_url or entered})
         try:
             url = urls.manifest_url(urls.normalize(entered))
         except urls.BadURL as e:
@@ -1134,9 +1139,9 @@ class Library:
         )
         self.sup.broadcast({"event": "link_drop", **st})
 
-    def _on_link_drop_submit(self, raw_url):
+    def _on_link_drop_submit(self, raw_url, *, kind=None):
         with self.sup.lock:
-            return self.cmd_add({"url": raw_url})
+            return self.cmd_add({"url": raw_url, "kind": kind})
 
     def _release_sup_lock_all(self):
         """Release self.sup.lock if owned by the current thread (RLock), returning count."""
@@ -1219,6 +1224,7 @@ class Library:
     def close(self):
         with self.sup.lock:
             self.closing = True
+            self.catalogs.metadata.close()
             self.packs.shutdown()
         for gid in list(self._update_checks):
             self.cancel_update_check(gid)

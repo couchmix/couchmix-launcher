@@ -84,7 +84,7 @@ import stat
 import tempfile
 import time
 
-from . import linkdrop
+from . import catalogs, linkdrop
 from . import covers
 from . import library_ui as lib
 from . import devmode
@@ -202,7 +202,8 @@ POWER_CANCEL = 2  # the menu opens on Cancel
 # A dialog's focus starts on its action, except where the action can't be
 # taken back: then on Cancel, and A takes a move left first (Restart and
 # Shut down too). Forget is one: the pad has to be paired again.
-DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download", "devmode_off")
+DESTRUCTIVE = ("remove", "clear_save", "forget", "delete_profile", "forget_net", "discard_download",
+               "devmode_off", "unfollow_catalog")
 POWER_WORDS = {"reboot": ("Restart", "Restarting..."), "poweroff": ("Shut down", "Shutting down...")}
 NO_BT = "Bluetooth isn't running, so pairing and forgetting don't work right now."
 
@@ -452,7 +453,8 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, linkdrop.LinkDropScreen):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, linkdrop.LinkDropScreen,
+              catalogs.CatalogScreen):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -464,6 +466,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.clock = clock
         self.started = clock()
         self.init_linkdrop()
+        self.init_catalogs()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -562,6 +565,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.picker = None
         self.kb = None  # the on-screen keyboard, on the add screen
         self.add_draft = None  # what was typed when B left the keyboard
+        self.catalog_draft = None
+        self.typing_catalog = False
         self.add_restored = False
         self.add_error = None
         self.add_pending = None  # when "add" was sent
@@ -830,7 +835,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "settings":
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
-                   "add": self.press_add, "all": self.press_all,
+                   "add": self.press_add, "all": self.press_all, "catalog": self.press_catalog,
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
@@ -1095,7 +1100,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         in all, then All games. With nothing to play yet, how to get a
         game on: Add a game, and developer mode."""
         if self.empty_library():
-            return [(("add",), None), (("devmode",), None)]
+            return [(("add",), None), (("devmode",), None)] + self.catalog_tiles()
         return self.game_items()[:HOME_MAX] + [(("all",), None)]
 
     def all_items(self):
@@ -1107,7 +1112,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             games.sort(key=lambda item: (lib.display_name(item[1]) if item[1] else item[0][-1]).casefold())
         elif self.library_sort == "Most played":
             games.sort(key=lambda item: (item[1] or {}).get("playtime_s") or 0, reverse=True)
-        return games + ([(("add",), None)] if self.has_library else [])
+        return games + self.catalog_tiles() + ([(("add",), None)] if self.has_library else [])
 
     @staticmethod
     def find(items, key, idx):
@@ -1230,6 +1235,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.open_all()
         if kind == "add":
             return self.open_add()
+        if kind == "catalog":
+            return self.open_catalog(key[1])
         if kind == "devmode":
             return self.open_devmode(back_to="home")
         if key == self.paused_key():
@@ -1531,7 +1538,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page_idx = 0
         if self.page_from == "all":
             self.all_key = ("game", gid)
-        else:
+        elif self.page_from != "catalog":
             self.row_key = ("game", gid)
             self.place_pending = None
         self.set_screen("game")
@@ -1545,6 +1552,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.page_rec = None
         self.confirm = None  # a question about this game has no answer now
         self.set_screen(self.page_from)
+        if self.page_from == "catalog":
+            self.request_catalog_page()
 
     def page_actions(self):
         """Game info's buttons, in library_ui.actions' order: first what A
@@ -1716,30 +1725,39 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.set_screen("add")
         self.start_link_drop_server()
 
-    def open_add_link(self):
+    def open_add_link(self, catalog=False):
         # A URL can take a couple of hundred presses, so one press of B
         # mustn't throw it away: what was typed comes back, and Clear
         # starts over.
         self.stop_link_drop_server()
-        self.kb = osk.Keyboard(self.add_draft) if self.add_draft else osk.Keyboard()
-        self.add_restored = bool(self.add_draft)
+        self.typing_catalog = catalog
+        draft = self.catalog_draft if catalog else self.add_draft
+        self.kb = osk.Keyboard(draft or ("" if catalog else osk.PREFILL))
+        if catalog:
+            self.kb.prefill = ""  # GitHub owner/repo is also a complete input here.
+        self.add_restored = bool(draft)
         self.add_error = None
         self.add_opened = self.clock()
         self.all_key = ("add",)
         self.set_screen("add")
-        self.log("add_open", draft=bool(self.add_draft))
+        self.log("add_open", draft=bool(draft), catalog=catalog)
+
+    def keep_add_draft(self):
+        if self.kb:
+            draft = self.kb.text if self.kb.text != self.kb.prefill else None
+            if self.typing_catalog:
+                self.catalog_draft = draft
+            else:
+                self.add_draft = draft
+            self.kb = None
 
     def close_add(self):
         self.stop_link_drop_server()
-        if self.kb:
-            self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
-            self.kb = None
+        self.keep_add_draft()
         self.set_screen("all")
 
     def leave_add_link(self):
-        if self.kb:
-            self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
-            self.kb = None
+        self.keep_add_draft()
         if self.screen == "add":
             self.start_link_drop_server()
 
@@ -1762,7 +1780,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 if choice == "restart":
                     self.start_link_drop_server()
                 else:
-                    self.open_add_link()
+                    self.open_add_link(catalog=choice == "catalog")
             return
         if action == "back":
             self.log("add_cancel", took_s=round(self.clock() - self.add_opened, 2),
@@ -1878,17 +1896,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def submit_add(self):
         kb = self.kb
         if not kb.ready():
-            self.add_error = "Type the game's address first."
+            self.add_error = "Type the catalog address first." if self.typing_catalog else "Type the game's address first."
             return
         url = self.add_url = kb.value()
         self.log("add_submit", url=url, took_s=round(self.clock() - self.add_opened, 2),
                  inputs=kb.inputs, typed=kb.typed, pasted=kb.pasted)
-        self.send_add(cmd="add", url=url)
+        self.send_add(cmd="follow_catalog" if self.typing_catalog else "add", url=url)
 
     def add_timeout(self, sent):
         if self.add_pending == sent:
             self.add_pending = None
             self.add_error = "The console didn't answer. Try again."
+            if self.catalog_install:
+                self.catalog_install = None
+                self.say(self.add_error)
 
     # ── profiles ──
     def current(self):
@@ -2868,6 +2889,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.sup.send(cmd="list")
         self.sup.send(cmd="status")
         self.refresh_library()
+        self.sup.send(cmd="catalogs")
+        self.request_catalog_page()
         self.sup.send(cmd="profiles")
 
     def on_sup_down(self):
@@ -2886,6 +2909,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # running may have ended without an event: drop both, or a stale
         # "downloading" would outrank the record forever.
         self.pending.clear()
+        self.catalog_request = self.catalog_install = None
+        self.catalog_dirty = False
         self.downloads.clear()
         self.on_linkdrop_sup_down()
         self.launch_failed()
@@ -2983,7 +3008,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.check_setup()
 
     def on_sup(self, msg):
-        if self.on_linkdrop_sup(msg):
+        if self.on_linkdrop_sup(msg) or self.on_catalog_sup(msg):
             return
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
@@ -3011,6 +3036,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.on_update_check(msg)
         elif ev == "library_changed":
             self.refresh_library()
+            self.request_catalog_page()
         elif ev == "profiles" or rt == "profiles":
             self.on_profiles(msg)
         elif rt in ("add_profile", "edit_profile", "set_profile", "delete_profile"):
@@ -3030,7 +3056,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.on_library(msg)
         elif rt == "game":
             self.on_game(msg)
-        elif rt == "add":
+        elif rt in ("add", "follow_catalog"):
             self.on_add(msg)
         elif rt == "storage":
             if msg.get("ok"):
@@ -3164,6 +3190,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_add(self, msg):
         pending, self.add_pending = self.add_pending, None
+        if self.on_catalog_add(msg):
+            return
         if not msg.get("ok"):
             self.log("add_refused", error=msg.get("error"), reason=msg.get("reason"), detail=msg.get("detail"))
             self.add_error = lib.add_error(msg)
@@ -3330,6 +3358,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             t.update(name="All games")
         elif key[0] == "devmode":
             t.update(name="Developer mode")
+        elif key[0] == "catalog":
+            t.update(name=safe(rec.get("name") or rec["url"], 120))
         else:
             t.update(name="Add a game")
         if key == self.paused_key():
@@ -3518,9 +3548,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         else:
             note, tone = "", "dim"
         return {"text": kb.text, "cursor": kb.cursor, "before": kb.before(), "after": kb.after(),
-                "shift": kb.shift, "shiftMode": kb.shift_mode,
+                "catalog": self.typing_catalog, "shift": kb.shift, "shiftMode": kb.shift_mode,
                 "row": -1 if k is None else k.row, "col": 0 if k is None else k.col,
-                "note": note, "tone": tone, "hints": self.kb_hints("Add game")}
+                "note": note, "tone": tone, "hints": self.kb_hints("Follow catalog" if self.typing_catalog else "Add game")}
 
     @staticmethod
     def player(slot):
@@ -3624,7 +3654,10 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def glyph(self, label, layout=None):
         # Input maps the A and B actions to the printed labels on Nintendo pads.
-        if (layout or self.pad_layout()) == "playstation":
+        layout = layout or self.pad_layout()
+        if label in ("LB", "RB"):
+            return PAD_LABELS.get(layout, PAD_LABELS["xbox"])[label.lower()]
+        if layout == "playstation":
             return FACE_LABELS["playstation"].get(label.lower(), label)
         return label
 

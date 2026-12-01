@@ -115,6 +115,13 @@ suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone.
 
+From **Add your own games**, scan the QR code or choose **Type a catalog link**.
+Enter a catalog URL or a public GitHub `owner/repo`. The catalog appears as a
+tile in Library. Left and Right move between games in the publisher's order,
+and the shoulder buttons move six at a time. Select a game to add it or open
+its Game info. Down focuses **Refresh catalog** and **Unfollow**. Games you
+install from a catalog stay in Library when you unfollow it.
+
 A game's tile, its Game info and its starting screen show the cart's cover
 art (the manifest's `cover`, which the supervisor hands over as a file:
 `cover_file` in a library game's record, the list's `covers` for a dev

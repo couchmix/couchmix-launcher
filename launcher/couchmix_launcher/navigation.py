@@ -68,7 +68,7 @@ class LauncherMenus(Console):
         if shelf == 2:
             return [(k, r) for k, r in games if r
                     and isinstance(r.get("players"), int) and r["players"] > 1]
-        return games
+        return games + self.catalog_tiles()
 
     def tile(self, key, rec):
         t = super().tile(key, rec)
@@ -159,7 +159,7 @@ class LauncherMenus(Console):
         if kind == "game":
             self.page_from = self.screen
             self.open_game(key[1])
-        elif kind == "cart":
+        elif kind in ("cart", "catalog"):
             self.choose(key)
 
     def typing(self):

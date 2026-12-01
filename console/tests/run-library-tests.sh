@@ -20,7 +20,7 @@
 # namespaces and a /proc of its own) for the supervisor's RealJail cases.
 set -e
 cd "$(dirname "$0")/.."
-[ $# -eq 0 ] && set -- test_library_urls test_library_validator test_library_fetch \
+[ $# -eq 0 ] && set -- test_library_urls test_library_catalog test_catalog_metadata test_library_validator test_library_fetch \
   test_library_store test_library_packs test_library_supervisor test_dev_install test_dev_install_files \
   test_dev_install_retirement test_dev_preparation test_library_crash test_link_drop
 exec docker run --rm --init --name "${COUCHMIX_TEST_CONTAINER:-m3lib-tests}-$$" --network none -u root \

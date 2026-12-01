@@ -30,7 +30,7 @@ Fader {
     PaneHeading {
         pane: surface
         objectName: "addHeading"
-        text: kbs.qrMode ? "Add a game" : "Enter a game link"
+        text: kbs.qrMode ? "Add a game or catalog" : kbs.kb.catalog ? "Follow a catalog" : "Enter a game link"
     }
 
     // ─── QR link-entry mode (default) ─────────────────────────────────────
@@ -42,7 +42,7 @@ Fader {
         width: kbs.width - 2 * kbs.edge
         elide: Text.ElideRight
         textFormat: Text.PlainText
-        text: "Scan on your phone (same Wi-Fi) to paste a .cmx.json or .cmx link."
+        text: "Scan on your phone (same Wi-Fi) to paste a game or catalog link."
         color: Theme.muted
         font.family: Theme.sans
         font.weight: Theme.medium
@@ -239,7 +239,7 @@ Fader {
         elide: Text.ElideRight
         textFormat: Text.PlainText
         visible: !kbs.qrMode && !note.visible
-        text: "Enter a link to a .cmx.json or .cmx cartridge."
+        text: kbs.kb.catalog ? "Enter a catalog URL or a GitHub owner/repo." : "Enter a link to a .cmx.json or .cmx cartridge."
         color: Theme.text
         font.family: Theme.sans
         font.weight: Theme.medium
@@ -355,6 +355,7 @@ Fader {
         y: 400 * kbs.u
         width: kbs.width - 2 * kbs.edge
         rows: 6
+        doneLabel: kbs.kb.catalog ? "Follow" : ""
         model: kbs.active && !kbs.qrMode ? backend.kbLayout : []
         focusRow: kbs.kb.row ?? -1
         focusCol: kbs.kb.col ?? 0
