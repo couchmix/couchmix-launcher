@@ -409,6 +409,10 @@ class StoreRecords(unittest.TestCase):
         dl_ver = {"state": "verifying", "checked": 100, "to_check": 400, "updating": True}
         self.assertEqual(lib.progress(dl_ver), (0.25, "Checking the update... 25%"))
         self.assertEqual(lib.row_status(dl_ver), "Checking 25%")
+        waiting = {"state": "waiting_for_space", "updating": True}
+        self.assertEqual(lib.progress(waiting), (None, "Waiting for storage space."))
+        self.assertEqual(lib.row_status(waiting), "Waiting for storage space")
+        self.assertEqual(lib.actions(rec, waiting)[0], ("Pause update", "cancel_download"))
 
         # Paused update with partial
         paused = {**rec, "update": {"state": "paused", "partial": {"got": 2_000_000, "total": 8_000_000}}}

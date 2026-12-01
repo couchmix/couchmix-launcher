@@ -32,7 +32,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from test_library_kit import (DEFAULT_MANIFEST, CONSOLE, PNG, SUPERVISOR, MiB, Supervisor, elf, cart,
+from test_library_kit import (Client, DEFAULT_MANIFEST, CONSOLE, PNG, SUPERVISOR, MiB, Supervisor, elf, cart,
                               cart_manifest_bytes, countcart, countcart_count, fake_pids, fake_runner,
                               fake_starts, fake_wlrctl, fake_wlrctl_calls, jail_works, patch_declared_size,
                               put_cart, put_tree, set_fake_mode)
@@ -1777,6 +1777,82 @@ class TasksMaxJail(Base):
         self.assertLess(tterm["t"] - kills[0]["t"], 1.5 + 0.5)
         self.assertEqual(tterm["tasks_peak"], int(self.limit))
         self.assertEqual(self.game(gid)["failures"], 1)
+
+
+class ContentPacks(Base):
+    extra = ("--pack-poll-interval", "1")
+
+    def test_new_chapter_appears_in_running_game(self):
+        first, second = b"level one", b"level two" * 65536
+        def chapter(pid, blob, delivery):
+            return {"id": pid, "url": pid, "size": len(blob),
+                    "sha256": hashlib.sha256(blob).hexdigest(), "delivery": delivery}
+
+        items = [chapter("one", first, "essential")]
+        base = cart()
+        man = {**DEFAULT_MANIFEST, "packs": {"items": items}}
+        self.srv.put("/one", b"corrupted")
+        self.put_cart("/episodes.cmx", base, man)
+        gid = self.install("/episodes.cmx")
+        self.assertFalse(self.c.events("download", id=gid, state="installed")[-1]["packs_ready"])
+
+        def wait_for(check):
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                if check(self.game(gid)):
+                    return
+                time.sleep(0.05)
+            self.fail(f"unexpected game state: {self.game(gid)}")
+
+        wait_for(lambda g: g["packs"][0]["state"] == "failed")
+        progress = self.c.wait_event("pack_progress", id=gid, pack_id="one")
+        self.assertIsNotNone(progress)
+        self.assertEqual((progress["got"], progress["total"]), (len(first), len(first)))
+        self.assertEqual(self.c.call("launch", game=gid)["error"], "packs_pending")
+        self.srv.put("/one", first)
+        self.assertTrue(self.c.call("retry_essential", id=gid)["ok"])
+        wait_for(lambda g: g["packs_ready"])
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", mark, state="running"))
+        start, = self.starts()
+        mount = start["binds"]["/packs"]
+        self.assertIn("/packs", start["ro"])
+        self.assertEqual(self.read(os.path.join(mount, "one")), first)
+        game_socket = start["binds"][start["env"]["COUCHMIX_PACKS_SOCK"]]
+        game = Client(game_socket)
+        self.addCleanup(game.close)
+        self.assertFalse(game.call("quit")["ok"])
+        self.assertFalse(game.call("remove", id=gid)["ok"])
+        self.assertTrue(game.call("list")["packs"][0]["path"].endswith("/one"))
+        self.assertFalse(self.game(gid)["new_content"])
+        installs = len(self.srv.requests("/episodes.cmx"))
+
+        # Same release and cart. Only the polled catalog changes.
+        items.append(chapter("two", second, "on_demand"))
+        self.srv.put("/two", second)
+        self.put_cart("/episodes.cmx", base, man)
+        wait_for(lambda g: g["new_content"])
+        self.assertFalse(self.game(gid)["update_available"])
+        self.assertEqual(len(self.srv.requests("/episodes.cmx")), installs)
+        target = os.path.join(mount, "two")
+        self.assertFalse(os.path.exists(target))
+        self.srv.always("/two", {"rate": 256 * 1024})
+        self.assertTrue(game.call("request", ids=["two"], urgent=True)["ok"])
+        self.assertIsNotNone(game.wait_event("pack_progress", id="two"))
+        self.assertFalse(os.path.exists(target))
+        self.assertIsNotNone(game.wait_event("pack_ready", id="two"))
+        self.assertEqual(self.read(target), second)
+        self.assertTrue(self.game(gid)["new_content"])
+        self.assertTrue(game.call("pin", id="two")["ok"])
+        self.assertEqual(game.call("remove", id="two")["error"], "pinned")
+        self.assertFalse(self.game(gid)["new_content"])
+        self.assertFalse(self.c.events("pack_progress", mark, id=gid, pack_id="two"))
+        self.c.call("quit")
+        self.ended(mark)
+        self.assertIsNotNone(game.wait_event("_closed"))
+        self.assertFalse(os.path.exists(game_socket))
+        self.assertFalse(self.game(gid)["packs"][1]["pinned"])
 
 
 class Launch(Base):
@@ -5191,6 +5267,38 @@ class Updates(Base):
         )
         self.assertIsNotNone(ev, f"no update_check finish for {gid}:\n{self.sup.output()}")
         return ev
+
+    def test_pending_base_update_keeps_old_essential_pack(self):
+        path = "/seasons.cmx"
+        old = {"id": "first", "url": "/first", "size": 5,
+               "sha256": hashlib.sha256(b"first").hexdigest(), "delivery": "essential"}
+        self.srv.put("/first", b"first")
+        self.put_cart(path, cart(), {**DEFAULT_MANIFEST, "packs": {"items": [old]}}, release=1)
+        gid = self.install(path)
+        deadline = time.monotonic() + 10
+        while not self.game(gid)["packs_ready"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.game(gid)["packs_ready"])
+        first = os.path.join(self.sup.dirs["library"], gid, "packs", "first")
+        fresh = {**old, "id": "second", "delivery": "on_demand"}
+        self.put_cart(path, cart(files=[("version", b"two")]),
+                      {**DEFAULT_MANIFEST, "packs": {"items": [fresh]}}, release=2)
+        mark = self.c.mark()
+        self.c.call("check_update", id=gid)
+        self.assertEqual(self.wait_check(gid, mark)["state"], "available")
+        page = self.game(gid)
+        self.assertEqual([(p["id"], p["state"]) for p in page["packs"]],
+                         [("first", "installed"), ("second", "requires_update")])
+        self.assertTrue(page["packs_ready"])
+        self.assertTrue(page["new_content"])
+        self.assertEqual(self.read(first), b"first")
+
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("update", id=gid)["ok"])
+        self.assertEqual(self.wait_download(gid, mark)["state"], "installed")
+        self.assertFalse(os.path.exists(first))
+        self.assertEqual([(p["id"], p["state"]) for p in self.game(gid)["packs"]],
+                         [("second", "not_installed")])
 
     def test_update_flow_preserves_saves_and_clears_cache(self):
         v1 = cart(files=[("payload/ver.txt", b"v1")])

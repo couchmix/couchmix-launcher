@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from test_library_kit import DEFAULT_MANIFEST, CONSOLE, PNG, cart, write_cart as kit_write_cart
 
@@ -491,6 +492,106 @@ class KeptDownloads(StoreCase):
     question, is what deletes it. The worker's sidecar outlives the
     install until the record says so, and verifying is slowed while a
     game is in front."""
+
+    def cache_pack(self, delivery="on_demand"):
+        cached = self.game("cached", state="installed")
+        item = {"id": "chapter", "delivery": delivery, "size": 1024, "sha256": "0" * 64}
+        rec = self.lib.games[cached]
+        rec["packs"] = {"items": [item]}
+        rec["pack_cache"] = {"chapter": {"installed": {"size": item["size"], "sha256": item["sha256"]}}}
+        path = os.path.join(self.lib.packs.directory(cached), item["id"])
+        with open(path, "wb") as f:
+            f.write(b"x" * item["size"])
+        return cached, item, path
+
+    def failed_for_space(self, need, area="library"):
+        gid = self.game("next", state="downloading")
+        dl = self.lib.dl = store.Download(gid)
+        dl.final = {"state": "failed", "error": {"kind": "no_space", "need": need, "space_area": area}}
+        return dl
+
+    def test_base_download_reclaims_optional_pack_then_retries(self):
+        cached, item, path = self.cache_pack()
+        dl = self.failed_for_space(1024)
+        with (
+            mock.patch("library.fetch.free_bytes", side_effect=lambda _: 0 if os.path.exists(path) else 1024),
+            mock.patch.object(self.lib, "spawn") as spawn,
+        ):
+            with self.sup.lock:
+                self.lib.on_exit(dl, 1)
+            self.assertTrue(self.lib.writer.flush(5))
+            spawn.assert_called_once_with(dl)
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(dl.state, "connecting")
+        self.assertIsNone(dl.final)
+        self.assertTrue(self.lib.games[cached]["pack_cache"][item["id"]]["suppressed"])
+
+    def test_unattainable_base_shortage_fails_without_deleting_partial_or_waiting(self):
+        cached, item, path = self.cache_pack("essential")
+        part = self.lib.packs._partial(cached, item)
+        os.makedirs(os.path.dirname(part))
+        with open(part, "wb") as f:
+            f.write(b"partial")
+        dl = self.failed_for_space(os.stat(part).st_blocks * 512 + 1)
+        self.sup.running_game_id = lambda: cached
+        with mock.patch("library.fetch.free_bytes", return_value=0), self.sup.lock:
+            self.lib.on_exit(dl, 1)
+        self.assertIsNone(self.lib.dl)
+        self.assertEqual(self.lib.games[dl.gid]["error"]["kind"], "no_space")
+        self.assertTrue(os.path.exists(part))
+        self.assertTrue(os.path.exists(path))
+
+    def test_base_wait_ends_when_running_game_keeps_lease(self):
+        cached, item, path = self.cache_pack()
+        self.sup.running_game_id = lambda: cached
+        self.lib.packs.pins.add((cached, item["id"]))
+        dl = self.failed_for_space(1024)
+        with mock.patch("library.fetch.free_bytes", return_value=0), self.sup.lock:
+            self.lib.on_exit(dl, 1)
+            self.assertEqual("waiting_for_space", dl.state)
+            self.lib.packs.pressure_deadline = 0
+            self.lib.maintenance()
+        self.assertIsNone(self.lib.dl)
+        self.assertEqual("no_space", self.lib.games[dl.gid]["error"]["kind"])
+        self.assertTrue(os.path.exists(path))
+
+    def test_full_download_volume_preserves_packs_on_other_device(self):
+        _, _, path = self.cache_pack()
+        dl = self.failed_for_space(1024, area="downloads")
+        real_stat = os.stat
+
+        def separate_download_device(p, *args, **kwargs):
+            st = real_stat(p, *args, **kwargs)
+            if p == self.lib.downloads:
+                fields = list(st)
+                fields[stat.ST_DEV] += 1
+                return os.stat_result(fields)
+            return st
+
+        with (
+            mock.patch("library.fetch.free_bytes", return_value=0),
+            mock.patch("os.stat", side_effect=separate_download_device),
+            self.sup.lock,
+        ):
+            self.lib.on_exit(dl, 1)
+        self.assertIsNone(self.lib.dl)
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual("no_space", self.lib.games[dl.gid]["error"]["kind"])
+
+    def test_base_retries_new_shortage_once_per_area(self):
+        dl = self.failed_for_space(4096, area="downloads")
+        unpack_failure = {"state": "failed", "error": {"kind": "no_space", "need": 1024, "space_area": "library"}}
+        with mock.patch.object(self.lib, "spawn") as spawn:
+            with self.sup.lock:
+                self.lib.on_exit(dl, 1)
+                dl.final = unpack_failure
+                self.lib.on_exit(dl, 1)
+                self.assertIsNone(dl.final)
+                dl.final = unpack_failure
+                self.lib.on_exit(dl, 1)
+                self.assertIsNone(self.lib.dl)
+            self.assertTrue(self.lib.writer.flush(5))
+            self.assertEqual([mock.call(dl), mock.call(dl)], spawn.call_args_list)
 
     def setUp(self):
         super().setUp()
@@ -993,6 +1094,60 @@ class Trees(unittest.TestCase):
 
 
 class Updates(StoreCase):
+    def test_offline_manifest_poll_preserves_update_state_and_waits_for_next_interval(self):
+        gid = self.game("poll", state="installed", cart=True)
+        rec = self.lib.games[gid]
+        error = {"kind": "offline", "detail": "no network"}
+        self.sup.args.pack_poll_interval = 3600
+        for existing in (None, {"state": "available", "version": "2.0"}):
+            with self.subTest(existing=existing), self.sup.lock:
+                rec["update"] = existing
+                chk = {"background": True, "cancelled": False}
+                self.lib._on_update_check_done(gid, chk, {"state": "failed", "error": error}, 1, None)
+                self.assertEqual(rec["update"], existing)
+                self.assertGreater(rec["last_poll_attempt"], 0)
+                self.lib.next_poll = 0
+                with mock.patch.object(self.lib, "cmd_check_update") as poll:
+                    self.lib.maintenance()
+                    poll.assert_not_called()
+        self.assertTrue(self.lib.writer.flush(5))
+
+    def test_explicit_check_joining_a_poll_reports_its_error(self):
+        gid = self.game("joining", state="installed", cart=True)
+        chk = self.lib._update_checks[gid] = {"background": True, "cancelled": False}
+        self.assertTrue(self.cmd("check_update", id=gid)[0]["already"])
+        self.assertEqual(self.lib.games[gid]["update"]["state"], "checking")
+        error = {"kind": "offline", "detail": "no network"}
+        with self.sup.lock:
+            self.lib._on_update_check_done(gid, chk, {"state": "failed", "error": error}, 1, None)
+        self.assertEqual(self.lib.games[gid]["update"]["error"], error)
+        self.assertEqual(self.lib.games[gid]["update"]["state"], "failed")
+        self.assertTrue(self.lib.writer.flush(5))
+
+    def test_startup_recovers_false_unknown_from_an_older_background_poll(self):
+        gid = self.game("older-poll", state="installed", cart=True)
+        rec = self.lib.games[gid]
+        failure = {"state": "unknown", "last_check_error": {"kind": "offline"}, "checked_at": time.time()}
+        rec["update"] = dict(failure)
+        self.lib.reconcile_one(rec, [])
+        self.assertIsNone(rec["update"])
+        self.assertEqual(rec["last_poll_attempt"], failure["checked_at"])
+        genuine = {**failure, "error": None, "partial": None}
+        rec["update"] = genuine
+        self.lib.reconcile_one(rec, [])
+        self.assertEqual(rec["update"], genuine)
+
+    def test_tile_and_game_detail_surface_the_same_required_failure(self):
+        gid = self.game("chapters", state="installed", cart=True)
+        rec = self.lib.games[gid]
+        item = {"delivery": "essential", "size": 25, "sha256": "0" * 64, "id": "opening"}
+        rec["packs"] = {"items": [item, {**item, "id": "finale"}, {**item, "id": "later", "min_release": 3}]}
+        rec["pack_cache"] = {"finale": {"error": "wrong digest"}, "later": {"error": "requires a new base"}}
+        for view in (self.lib.summary(rec), self.cmd("game", id=gid)[0]["game"]):
+            self.assertFalse(view["packs_ready"])
+            self.assertEqual(view["required_pack"]["id"], "finale")
+            self.assertEqual(view["required_pack"]["error"], "wrong digest")
+
     def test_check_and_update_command_guards(self):
         self.assertEqual(self.cmd("check_update", id="missing")[0]["error"], "no_such_game")
         self.assertEqual(self.cmd("update", id="missing")[0]["error"], "no_such_game")

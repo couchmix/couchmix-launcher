@@ -39,6 +39,7 @@ MAX_ENV = 32
 MAX_ARG_LEN = 4096
 MANIFEST_MAX = 64 * 1024
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+PACK_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 # The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
 EM_AARCH64 = 183
@@ -415,6 +416,62 @@ def manifest_sha256(obj):
     return hashlib.sha256(canonical).hexdigest()
 
 
+def base_manifest_sha256(obj):
+    """The installed base version. A change to the inline pack catalog alone
+    can take effect while the same installed cart is running."""
+    return manifest_sha256({key: value for key, value in obj.items() if key != "packs"})
+
+
+def _pack_number(value, field, minimum):
+    if not _whole(value) or not minimum <= value <= (1 << 63) - 1:
+        raise Refused("manifest_damaged", f'{field} must be a whole number of at least {minimum}')
+    return int(value)
+
+
+def pack_catalog(obj, base_url, *, allow_http=False):
+    """Validate the inline catalog and resolve publisher URLs against the same
+    redirect-aware base as cart.url. Pack IDs name files inside the game jail."""
+    from library import urls
+
+    if "packs" not in obj:
+        return {"soft_max_bytes": None, "items": []}
+    packs = obj["packs"]
+    if not isinstance(packs, dict) or not isinstance(packs.get("items"), list):
+        raise Refused("manifest_damaged", '"packs.items" must be a list of packs')
+    limit = packs.get("soft_max_bytes")
+    if limit is not None:
+        limit = _pack_number(limit, "packs.soft_max_bytes", 0)
+    items = []
+    ids = set()
+    for index, pack in enumerate(packs["items"]):
+        field = f"packs.items[{index}]"
+        if not isinstance(pack, dict):
+            raise Refused("manifest_damaged", f"{field} must be an object")
+        pid = pack.get("id")
+        if not isinstance(pid, str) or not PACK_ID_RE.fullmatch(pid):
+            raise Refused("manifest_damaged", f"{field}.id must match {PACK_ID_RE.pattern}")
+        if pid in ids:
+            raise Refused("manifest_damaged", f'{field}.id repeats pack "{pid}"')
+        ids.add(pid)
+        sha = pack.get("sha256")
+        if not isinstance(sha, str) or not SHA256_RE.fullmatch(sha):
+            raise Refused("manifest_damaged", f"{field}.sha256 must be a 64-character hex SHA-256 digest")
+        url = _resolve_link(pack.get("url"), base_url, f"{field}.url", allow_http=allow_http)
+        size = _pack_number(pack.get("size"), f"{field}.size", 1)
+        delivery = pack.get("delivery", "on_demand")
+        if delivery not in ("essential", "prefetch", "on_demand"):
+            raise Refused("manifest_damaged", f"{field}.delivery must be essential, prefetch, or on_demand")
+        order = _pack_number(pack.get("order", index), f"{field}.order", 0)
+        release = pack.get("min_release")
+        if release is not None:
+            release = _pack_number(release, f"{field}.min_release", 1)
+        name = pack.get("name")
+        name = urls.display_text(name) if isinstance(name, str) else ""
+        items.append({"id": pid, "name": name or pid, "url": url, "sha256": sha.lower(), "size": size,
+                      "delivery": delivery, "order": order, "min_release": release})
+    return {"soft_max_bytes": limit, "items": items}
+
+
 def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None):
     """Parse and validate a remote .cmx.json manifest.
 
@@ -478,7 +535,8 @@ def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None)
 
     return {
         "manifest": obj,
-        "manifest_sha256": manifest_sha256(obj),
+        "manifest_sha256": base_manifest_sha256(obj),
+        "packs": pack_catalog(obj, base_url, allow_http=allow_http),
         "base_url": base_url,
         "release": m.release,
         "save_max": m.save_max,

@@ -14,6 +14,7 @@ Item {
     readonly property var info: backend.picker
     readonly property var rows: info.rows || []
     readonly property bool open: rows.length > 0
+    readonly property bool stacked: info.stacked === true
 
     visible: shown && open
 
@@ -76,9 +77,10 @@ Item {
                     Text {
                         id: label
                         x: 31 * pick.u
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, row.width - 62 * pick.u - 56 * pick.u
-                                        - (detail.visible ? detail.implicitWidth + 20 * pick.u : 0))
+                        y: (row.height - height - (pick.stacked ? detail.height : 0)) / 2
+                        width: pick.stacked ? row.width - 2 * x
+                                            : Math.min(implicitWidth, row.width - 62 * pick.u - 56 * pick.u
+                                                       - (detail.visible ? detail.implicitWidth + 20 * pick.u : 0))
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: row.modelData.label
@@ -91,15 +93,17 @@ Item {
                     Text {
                         id: detail
                         visible: text !== ""
-                        x: label.x + label.width + 20 * pick.u
-                        anchors.verticalCenter: parent.verticalCenter
+                        x: pick.stacked ? label.x : label.x + label.width + 20 * pick.u
+                        y: pick.stacked ? label.y + label.height : (row.height - height) / 2
+                        width: pick.stacked ? label.width : implicitWidth
+                        elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: row.modelData.detail || ""
                         // Muted as fitted against the panel and its focused row.
                         color: row.focused ? Theme.focusDetail : Theme.muted
                         font.family: Theme.sans
                         font.weight: Theme.medium
-                        font.pixelSize: 28 * pick.u
+                        font.pixelSize: (pick.stacked ? 24 : 28) * pick.u
                     }
                     Icon {
                         objectName: "pickerTick"

@@ -12,11 +12,14 @@ packed into the zip. Standard library only.
 """
 
 import argparse
+import hashlib
 import json
 import os
+import posixpath
 import shutil
 import stat
 import sys
+import tempfile
 import urllib.parse
 import zipfile
 
@@ -80,15 +83,27 @@ def _local_cover_rel(src, obj):
     return None
 
 
-def check(src, manifest_path=None):
-    """The tree's manifest and program, checked as the runner would.
-    Returns the Manifest."""
-    obj = _load_manifest_obj(src, manifest_path=manifest_path)
+def _local_packs(obj, files):
+    """Map relative pack URLs that correspond to tree files to validated
+    descriptors. Absolute and separately hosted URLs need no local file."""
+    catalog = manifest.pack_catalog(obj, "https://publisher.invalid/", allow_http=True)
+    paths = {rel for rel, _, _ in files}
+    local = {}
+    for raw, item in zip(obj.get("packs", {}).get("items", []), catalog["items"]):
+        url = urllib.parse.urlsplit(raw["url"].strip())
+        rel = posixpath.normpath(urllib.parse.unquote(url.path))
+        if not url.scheme and not url.netloc and not url.path.endswith("/") and rel in paths:
+            if rel in local and (item["sha256"], item["size"]) != (local[rel]["sha256"], local[rel]["size"]):
+                raise manifest.Refused("manifest_damaged", f"pack descriptors disagree about {rel}")
+            local[rel] = item
+    return local
+
+
+def _checked_tree(src, obj, manifest_path):
     m = manifest.Manifest(obj)
-    exclude = set()
-    if manifest_path is None:
-        exclude.add("manifest.json")
-    file_list = entries(src, exclude=exclude)
+    files = entries(src, exclude=("manifest.json",) if manifest_path is None else ())
+    local_packs = _local_packs(obj, files)
+    file_list = [entry for entry in files if entry[0] not in local_packs]
     m.check_files((rel, os.path.getsize(full)) for rel, full, _ in file_list)
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
@@ -104,7 +119,45 @@ def check(src, manifest_path=None):
             with open(full, "rb") as lf:
                 manifest.check_shared_lib(lambda off, n, _f=lf: (_f.seek(off), _f.read(n))[1],
                                           os.path.getsize(full), f"the library {rel}")
-    return m
+    return m, file_list, local_packs
+
+
+def check(src, manifest_path=None):
+    """The tree's manifest and program, checked as the runner would."""
+    obj = _load_manifest_obj(src, manifest_path=manifest_path)
+    return _checked_tree(src, obj, manifest_path)[0]
+
+
+def _verify_pack(path, item, copy_to=None):
+    with open(path, "rb") as f:
+        if os.fstat(f.fileno()).st_size == item["size"]:
+            digest = hashlib.sha256()
+            while chunk := f.read(1 << 20):
+                digest.update(chunk)
+                if copy_to is not None:
+                    copy_to.write(chunk)
+            if digest.hexdigest() == item["sha256"]:
+                return
+    raise manifest.Refused("hash_mismatch", f"{path} doesn't match the size and SHA-256 of pack {item['id']}")
+
+
+def _publish_local_pack(src, dst, item):
+    # Re-running the build can share an existing matching asset. Never
+    # overwrite a different file at a publisher-selected relative path.
+    if os.path.lexists(dst):
+        if os.path.islink(dst) or not os.path.isfile(dst):
+            raise manifest.Refused("bad_tree", f"{dst} isn't a regular pack file")
+        _verify_pack(src, item)
+        if not os.path.samefile(src, dst):
+            _verify_pack(dst, item)
+        return
+    parent = os.path.dirname(dst)
+    os.makedirs(parent, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=parent) as tmp:
+        _verify_pack(src, item, copy_to=tmp)
+        tmp.flush()
+        os.fchmod(tmp.fileno(), 0o644)
+        os.link(tmp.name, dst)
 
 
 def _write_atomic(path, raw):
@@ -120,20 +173,28 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None):
     """Writes src's tree to out as a .cmx (without manifest.json) and writes
     the sibling out.json (.cmx.json) beside it. Returns the Manifest."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
-    m = check(src, manifest_path=manifest_path)
-    exclude = set()
-    if manifest_path is None:
-        exclude.add("manifest.json")
+    m, files, local_packs = _checked_tree(src, obj, manifest_path)
     local_cover = _local_cover_rel(src, obj)
-    if local_cover is not None:
-        exclude.add(local_cover)
 
     out_abs = os.path.abspath(out)
     out_dir = os.path.dirname(out_abs)
     os.makedirs(out_dir, exist_ok=True)
     tmp = out_abs + ".part"
+    protected = {os.path.realpath(p) for p in (out_abs, tmp, out_abs + ".json", out_abs + ".json.part")}
+    if local_cover:
+        protected.add(os.path.realpath(os.path.join(out_dir, local_cover + ".part")))
+    for rel, item in local_packs.items():
+        source = os.path.join(src, rel)
+        dest = os.path.join(out_dir, rel)
+        if os.path.realpath(source) in protected or os.path.realpath(dest) in protected:
+            raise manifest.Refused("bad_tree", f"pack {rel} conflicts with the output cartridge or manifest")
+        if os.path.commonpath([os.path.realpath(dest), os.path.realpath(out_dir)]) != os.path.realpath(out_dir):
+            raise manifest.Refused("bad_tree", f"pack {rel} points outside the output directory")
+        _publish_local_pack(source, dest, item)
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for rel, full, mode in entries(src, exclude=exclude):
+        for rel, full, mode in files:
+            if rel == local_cover:
+                continue
             zi = zipfile.ZipInfo(rel, DATE)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.create_system = 3  # unix: the mode below is read back
@@ -160,6 +221,10 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None):
         release=release,
     )
     raw_sidecar = (json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(raw_sidecar) > manifest.MANIFEST_MAX:
+        raw_sidecar = json.dumps(sidecar, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(raw_sidecar) > manifest.MANIFEST_MAX:
+            raise manifest.Refused("manifest_damaged", "packed manifest exceeds the 64 KiB sidecar limit")
     _write_atomic(manifest.sidecar_path(out_abs), raw_sidecar)
     return m
 

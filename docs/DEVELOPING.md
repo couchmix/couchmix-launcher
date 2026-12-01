@@ -79,6 +79,7 @@ game.cmx           zip of the game's tree (no manifest.json inside):
 | `cart.sha256` | Required 64-character hex SHA-256 checksum verified against the downloaded `.cmx`. |
 | `cart.url` | Optional relative path or absolute URL to the `.cmx` archive (defaults to stripping `.json` from a `.cmx.json` URL). An HTTPS manifest cannot point to an HTTP cartridge. |
 | `cart.size` | Optional positive byte length checked against the server and download size. |
+| `packs` | Optional inline catalog of downloadable files. See [Content packs](#content-packs). |
 
 - The program must be an **ELF64 aarch64 executable, dynamically linked**
   with `/lib/ld-linux-aarch64.so.1` as its interpreter. Static binaries
@@ -232,6 +233,120 @@ conditional HTTP headers, verifies `release` monotonicity and `cart.sha256`,
 swaps the new tree into place atomically, clears the old shader cache, and
 leaves `/save` untouched. If anything fails, the previous version stays
 installed and playable.
+
+## Content packs
+
+A game can ship its first chapter in the base cart and download later chapters
+while the player is playing. Each pack is a single file in whatever format
+your engine reads. Couchmix verifies the entire file's byte length and
+SHA-256 before making it visible to the game. For an archive, the pack cache
+accounts for the downloaded archive's bytes. Your engine can read its entries
+directly or unpack them into memory or the game's temporary directory.
+
+Add this top-level field to your manifest, substituting the size from
+`wc -c < chapters/two.pck` and digest from `sha256sum chapters/two.pck`.
+
+```json
+{
+  "packs": {
+    "soft_max_bytes": 1073741824,
+    "items": [
+      {
+        "id": "chapter-2.pck",
+        "name": "Chapter 2",
+        "url": "chapters/two.pck",
+        "sha256": "<64 hex characters>",
+        "size": 310000000,
+        "delivery": "prefetch"
+      }
+    ]
+  }
+}
+```
+
+Each entry needs a stable `id`, a `url`, a positive `size` in bytes, and
+a `sha256`. IDs start with an ASCII letter or digit, may also contain
+`.`, `_` and `-`, and can be up to 64 characters. Include the extension
+in the ID if your engine uses the filename to choose a loader. `name` is
+the player-facing label and defaults to the ID. Pack URLs resolve against
+the published manifest URL and follow the same HTTPS rules as the cart.
+
+For a relative URL such as `chapters/two.pck`, you can put the file at
+that path in the source game tree. `couchmix-pack` verifies it, leaves
+it out of the base cart, and copies it to the corresponding path beside
+the output manifest. To test the full workflow, publish the output directory
+on a publicly reachable HTTPS server and use **Add a game** with the
+`.cmx.json` URL. Direct developer-mode cart launches use local files and
+have no pack catalog endpoint.
+
+| Delivery | When the pack downloads |
+|---|---|
+| `essential` | During install. The Play action becomes available when all compatible essential packs are ready. |
+| `prefetch` | In the background after install, including while the game is running. |
+| `on_demand` (default) | When the game requests the pack. |
+
+Use optional `order` to set download order within a delivery priority
+(smaller comes first, defaulting to the position in the array). Set
+`min_release` if a pack requires newer game code. Use the game's numeric
+`release` for this check.
+
+Publish pack files first, then update the `packs.items` array at the
+game's existing `.cmx.json` URL. Couchmix periodically rechecks installed
+games, using conditional HTTP requests when the host supports them. A new
+ID gives each player a **New content** badge. Players can open **Game info
+→ Content packs** to see available chapters and their download states.
+Changes confined to `packs` take effect independently of base-cart updates,
+so a new chapter can ship with the same game release. To replace an existing
+chapter, keep its ID, upload its new bytes at a versioned URL, and update its
+size and digest. If you publish a base update at the same time, players can
+see its new chapters immediately. The installed game keeps its current pack
+files and catalog until the base update succeeds.
+
+### Game API
+
+In a published library game, `COUCHMIX_PACKS_DIR` points to the read-only
+`/packs` directory. Connect to the Unix stream socket named by
+`COUCHMIX_PACKS_SOCK`. Send one UTF-8 JSON object per line. Replies carry
+`reply_to` (the command name) and `ok`. A failed command includes `error`.
+Events arrive on the same socket and carry an `event` field. Keep reading
+the socket while downloads are in progress.
+
+| Command example | Result |
+|---|---|
+| `{"cmd":"list"}` | Returns `packs`. Each entry includes its ID, display name, size, delivery mode, state, nullable local path, progress, priority and pin status. |
+| `{"cmd":"mark_seen","ids":["chapter-2.pck"]}` | Acknowledges chapters displayed in your game's menu for the player who launched the game. Send just the IDs the player saw. |
+| `{"cmd":"request","ids":["chapter-2.pck"],"urgent":true}` | Queues the requested packs. Use `urgent` when the player is waiting. |
+| `{"cmd":"pin","id":"chapter-2.pck"}` | Protects a cached pack from eviction for this game session and marks that chapter seen for the player. Wait for success before opening it. |
+| `{"cmd":"unpin","id":"chapter-2.pck"}` | Releases that protection after the engine has closed or unmounted the file. All pins expire when the game exits. |
+| `{"cmd":"set_priority","id":"chapter-2.pck","priority":0.1}` | Sets this profile's retention preference from 0 (evict first) to 1 (keep longest). |
+| `{"cmd":"cancel","id":"chapter-2.pck","discard":true}` | Stops an optional download. Set `discard` to release its partial bytes. |
+| `{"cmd":"remove","id":"chapter-2.pck"}` | Deletes an unpinned optional pack from the shared cache and suppresses automatic re-download until the game requests it. |
+
+On startup or reconnect, send `list` to get the current state. A successful
+`request` queues any missing files. Check `list` after the reply in case
+the pack is already installed. Track `pack_progress` (`id`, `got`, `total`)
+and handle `pack_ready` (`id`, `path`) or `pack_failed` (`id`, `error`). For
+example, pin `chapter-2.pck` and pass its reported path to your engine's
+pack loader. If the pin fails because the file was evicted, request the
+pack again. A `requires_update` state means the pack needs a newer game
+release. When a replacement is queued or fails verification, the previous
+verified file can still be opened. Compare `installed_sha256` with `sha256`
+to identify which revision the local path contains. An offline console can
+use a compatible pack already in the cache.
+
+Essential and prefetch downloads retry transient network failures with
+backoff. On a failed pack, a non-null `retry_at` gives the scheduled retry
+as Unix time in seconds. Your game can request a pack again explicitly.
+
+With storage pressure, the running game receives `storage_pressure` with
+`reclaim_bytes` and a grace period in `deadline_ms`. Close packs the player
+has finished, then unpin and remove them. The console can evict unpinned
+optional packs after that grace period. Games above their optional
+`soft_max_bytes` are trimmed first. This limit counts shared pack files and
+only applies under pressure. If a download still cannot fit, Couchmix
+reports a space error for that pack and continues with other downloads.
+Put player progress in the profile's `/save`
+directory so a chapter can be downloaded again later.
 
 ## Why a cart is refused
 

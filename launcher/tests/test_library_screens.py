@@ -345,6 +345,27 @@ class GameInfo(Base, unittest.TestCase):
         self.assertGreater(right - left, button.width())
         self.shot("game-info-focus")
 
+    def test_content_pack_list_scrolls_on_a_tv(self):
+        la = self.start(seed="design")
+        self.open("Mansion")
+        packs = [{"id": f"chapter-{i}", "name": f"Chapter {i} — The Sunset Observatory",
+                  "size": 310000000, "state": "requires_update"} for i in range(12)]
+        la.page_rec = dict(la.page_rec, packs=packs, profile="default")
+        self.view.resize(1280, 720)
+        self.tap_to("Content packs")
+        self.tap("a")
+        self.assertEqual(self.item("pickerTitle").property("text"), "Content packs")
+        self.assertEqual(self.item("pickerMore").property("text"), "1–7 of 12")
+        self.on_screen("picker", (1280, 720))
+        self.tap("down", 11)
+        self.assertEqual(self.item("pickerMore").property("text"), "6–12 of 12")
+        row = self.under("picker", "pickerRow")[-1]
+        texts = {i.property("text"): self.box(i) for i, _ in self.drawn(row) if i.property("text")}
+        self.assertLessEqual(texts["Chapter 11 — The Sunset Observatory"][3],
+                             texts["Requires game update · 310.0 MB"][1] + 1)
+        self.tap("b")
+        self.assertEqual(la.screen, "game")
+
     def test_downloading_then_ready(self):
         la = self.start()
         self.open("Lantern Keep")

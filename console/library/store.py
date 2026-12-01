@@ -59,6 +59,7 @@ import time
 import traceback
 
 from library import fetch, link_drop, urls, validate
+from library.packs import PackManager
 from runner import manifest as mf
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
@@ -356,6 +357,7 @@ class Download:
         self.checked = None   # while verifying: bytes read of to_check
         self.to_check = None
         self.final = None        # the worker's outcome line
+        self.last_space_need = {}  # largest shortage already retried in each area
         self.cancelled = False   # cancel_download asked for it
         self.dropped = False     # remove killed it; ignore its outcome
         self.last_event = 0.0
@@ -386,6 +388,8 @@ class Library:
         self.game_front = False  # a game is launching or in front: verifying goes slow (set_front)
         unlink(self.front_flag())  # a supervisor before us may have left it
         self.load_profiles()
+        self.packs = PackManager(self)
+        self.next_poll = time.monotonic() + 5
 
     # ── paths ──
     def dir(self, gid):
@@ -545,6 +549,13 @@ class Library:
             return {"state": "cleared", "last_saved": None, "cleared_at": played["save_cleared_at"]}
         return {"state": "none", "last_saved": None}
 
+    @staticmethod
+    def required_pack(packs):
+        """The required download to show, giving an actionable failure precedence."""
+        order = {"failed": 0, "downloading": 1}
+        waiting = (p for p in packs if p["delivery"] == "essential" and p["state"] not in ("installed", "requires_update"))
+        return min(waiting, key=lambda p: order.get(p["state"], 2), default=None)
+
     def summary(self, rec):
         """What the library's lists show: the save and the history are the
         active profile's."""
@@ -560,6 +571,8 @@ class Library:
                "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
                "source": source,
+               "new_content": self.packs.has_new(gid, self.active),
+               "packs_ready": self.packs.can_launch(gid),
                "cover_file": self.cover_file(rec),
                "update": upd,
                "update_available": bool(upd and upd.get("state") == "available"),
@@ -567,6 +580,8 @@ class Library:
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
                "partial": rec["partial"]}
+        if not out["packs_ready"]:
+            out["required_pack"] = self.required_pack(self.packs.list(gid, self.active))
         if self.dl and self.dl.gid == gid:
             out["download"] = self.download_view(self.dl)
         return out
@@ -613,7 +628,7 @@ class Library:
         if not rec:
             return {"ok": False, "error": "no_such_game"}
         gid = rec["id"]
-        game = dict(rec)
+        game = {k: v for k, v in rec.items() if k not in ("pack_cache", "pack_baseline", "pack_seen")}
         # The active profile's history at the top; the record's played has
         # every profile's.
         played = self.played_by(rec)
@@ -629,10 +644,55 @@ class Library:
         game["update_available"] = bool(upd and upd.get("state") == "available")
         game["update_version"] = upd.get("version") if upd and upd.get("state") == "available" else None
         game["cover_file"] = self.cover_file(rec)
+        game["packs"] = self.packs.list(gid, self.active)
+        game["new_content"] = self.packs.has_new(gid, self.active)
+        game["required_pack"] = self.required_pack(game["packs"])
+        game["packs_ready"] = game["required_pack"] is None
         game["download"] = None
         if self.dl and self.dl.gid == gid:
             game["download"] = self.download_view(self.dl)
         return {"ok": True, "game": game}
+
+    def cmd_retry_essential(self, msg):
+        gid = msg.get("id")
+        if not isinstance(gid, str) or gid not in self.games:
+            return {"ok": False, "error": "no_such_game"}
+        self.packs.retry_essential(gid)
+        return {"ok": True}
+
+    def cmd_packs_seen(self, msg):
+        gid, ids = msg.get("id"), msg.get("ids")
+        if not isinstance(gid, str) or gid not in self.games:
+            return {"ok": False, "error": "no_such_game"}
+        profile = msg.get("profile", self.active)
+        if profile != self.active:
+            return {"ok": False, "error": "profile_changed"}
+        return self.packs.mark_seen(gid, profile, ids)
+
+    def maintenance(self):
+        dl = self.dl
+        if dl and dl.state == "waiting_for_space":
+            if not self.retry_after_space_error(dl, dl.final["error"]["need"]):
+                self.on_exit(dl, None)
+            return
+        self.packs.tick()
+        interval = self.sup.args.pack_poll_interval
+        now = time.monotonic()
+        if interval <= 0 or now < self.next_poll:
+            return
+        self.next_poll = now + min(interval, 30)
+        if self._update_checks or self.dl:
+            return
+        cutoff = time.time() - interval
+        due = []
+        for gid, rec in self.games.items():
+            upd = rec.get("update") or {}
+            checked = max(upd.get("checked_at") or 0, rec.get("last_poll_attempt") or 0, rec.get("installed_at") or 0)
+            if rec["state"] == "installed" and checked <= cutoff:
+                due.append((checked, gid))
+        for _, gid in sorted(due):
+            if self.cmd_check_update({"id": gid}, background=True).get("ok"):
+                break
 
     def cmd_download(self, msg):
         gid = msg.get("id")
@@ -650,6 +710,8 @@ class Library:
         if not dl or dl.gid != gid:
             return {"ok": False, "error": "not_downloading"}
         dl.cancelled = True
+        if dl.state == "waiting_for_space":
+            dl.final = None
         if dl.proc is None:
             # Still waiting for its record to reach the disk: there's no
             # worker to stop, and spawn() won't start one now.
@@ -664,7 +726,7 @@ class Library:
             if self.dl is dl:
                 self.signal_worker(dl, signal.SIGKILL)
 
-    def cmd_check_update(self, msg):
+    def cmd_check_update(self, msg, *, background=False):
         gid = msg.get("id")
         rec = self.games.get(gid)
         if not rec:
@@ -676,14 +738,20 @@ class Library:
             return {"ok": False, "error": "not_installed", "detail": "Download the game first."}
         if self.dl and self.dl.gid == gid:
             return {"ok": False, "error": "downloading", "detail": "This game is currently downloading."}
-        if gid in self._update_checks:
+        active_check = self._update_checks.get(gid)
+        if active_check and (background or not active_check.get("background")):
             return {"ok": True, "already": True}
 
         prev = rec.get("update") if isinstance(rec.get("update"), dict) else {}
-        rec["update"] = {**prev, "state": "checking", "phase": "check", "error": None}
-        self.write(rec)
-        self.sup.broadcast({"event": "update_check", "id": gid, "state": "checking", "update": rec["update"]})
-        self.changed(gid)
+        if not background:
+            rec["update"] = {**prev, "state": "checking", "phase": "check", "error": None}
+            self.write(rec)
+            self.sup.broadcast({"event": "update_check", "id": gid, "state": "checking", "update": rec["update"]})
+            self.changed(gid)
+            if active_check:
+                # A player joined the poll. Its result should answer their explicit check.
+                active_check["background"] = False
+                return {"ok": True, "already": True}
 
         a = self.sup.args
         cmd = [
@@ -699,6 +767,10 @@ class Library:
             cmd += ["--current-manifest-sha256", rec["manifest_sha256"]]
         cur_etag = rec.get("etag") or rec.get("weak_etag")
         cur_lm = rec.get("last_modified")
+        if "packs" not in rec and "packs" in ((rec.get("validation") or {}).get("manifest") or {}):
+            # An older install retained the raw catalog without indexing it.
+            # Fetch it once even if the publisher still serves the same ETag.
+            cur_etag = cur_lm = None
         cur_final_url = rec.get("final_url")
         if cur_etag:
             cmd += ["--current-etag", cur_etag]
@@ -718,7 +790,7 @@ class Library:
                    "-p", f"CPUWeight={a.fetch_cpu_weight}", "-p", f"MemoryMax={a.fetch_memory_max}",
                    "-p", "MemorySwapMax=0", "--"] + cmd
 
-        chk = {"proc": None, "unit": unit, "cancelled": False}
+        chk = {"proc": None, "unit": unit, "cancelled": False, "background": background}
         self._update_checks[gid] = chk
         threading.Thread(target=self._run_update_check, args=(gid, chk, cmd), daemon=True).start()
         return {"ok": True}
@@ -788,6 +860,7 @@ class Library:
         if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
         self.cancel_update_check(gid)
+        self.packs.remove_game(gid)
         self.drop_download(gid)
         unlink(self.part(gid))
         unlink(self.sidecar(gid))
@@ -850,7 +923,8 @@ class Library:
         # game goes, which no other line counts.
         return {"ok": True, "free": st.f_bavail * st.f_frsize, "total": (used + st.f_bavail) * st.f_frsize,
                 "reserve": self.sup.args.download_reserve, "carts_bytes": carts,
-                "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads),
+                "packs_bytes": sum(self.packs.cached_bytes(g) for g in self.games),
+                "saves_bytes": du(self.saves_root), "downloads_bytes": du(self.downloads) + sum(self.packs.partial_bytes(g) for g in self.games),
                 "caches_bytes": du(self.caches_root), "games": len(self.games)}
 
     # ── profiles ──
@@ -1034,6 +1108,7 @@ class Library:
         except FileNotFoundError:
             removed = False  # never launched anything
         self.profiles.remove(self.profile(pid))
+        self.packs.delete_profile(pid)
         if self.active == pid:
             self.active = self.profiles[0]["id"]
         self.write_profiles()
@@ -1142,7 +1217,9 @@ class Library:
         }
 
     def close(self):
-        self.closing = True
+        with self.sup.lock:
+            self.closing = True
+            self.packs.shutdown()
         for gid in list(self._update_checks):
             self.cancel_update_check(gid)
         self.stop_link_drop()
@@ -1223,7 +1300,18 @@ class Library:
         now = time.time()
         if isinstance(msg, dict) and msg.get("state") == "checked":
             status = msg.get("status")
-            if status == "update_available":
+            if "packs" in msg:
+                if status == "update_available":
+                    self.packs.preview_catalog(rec, msg["packs"])
+                else:
+                    self.packs.reconcile_catalog(rec, msg["packs"])
+            elif status == "up_to_date" and any(
+                    p.get("pending_base") for p in (rec.get("packs") or {}).get("items", [])):
+                self.packs.preview_catalog(rec, {"items": []})
+            if chk.get("background") and existing_partial:
+                # Refresh content discovery without disturbing a paused cart transfer.
+                rec["update"] = {**prev, "checked_at": now}
+            elif status == "update_available":
                 rec["update"] = {
                     "state": "available",
                     "version": msg.get("version"),
@@ -1238,12 +1326,10 @@ class Library:
                     "partial": existing_partial,
                 }
             elif status == "up_to_date":
-                if msg.get("etag"):
-                    rec["etag"] = msg["etag"]
-                if msg.get("weak_etag"):
-                    rec["weak_etag"] = msg["weak_etag"]
-                if msg.get("last_modified"):
-                    rec["last_modified"] = msg["last_modified"]
+                if "packs" in msg:
+                    # HTTP 200. A validator omitted by the publisher has expired.
+                    for k in ("etag", "weak_etag", "last_modified", "final_url"):
+                        rec[k] = msg.get(k)
                 if existing_partial or self._sidecar_updating(gid):
                     unlink(self.part(gid))
                     unlink(self.sidecar(gid))
@@ -1267,14 +1353,13 @@ class Library:
                 "retryable": True,
                 "detail": err_msg or f"update check failed (exit {rc})",
             }
-            rec["update"] = {
-                **prev,
-                "state": "failed",
-                "phase": "check",
-                "error": err,
-                "checked_at": now,
-                "partial": existing_partial,
-            }
+            if chk.get("background"):
+                rec["last_poll_attempt"] = now
+                self.write(rec)
+                self.sup.events.write("manifest_poll_failed", id=gid, error=err)
+                return
+            rec["update"] = {**prev, "state": "failed", "phase": "check", "error": err,
+                             "checked_at": now, "partial": existing_partial}
         self.write(rec)
         self.sup.broadcast({
             "event": "update_check",
@@ -1446,6 +1531,8 @@ class Library:
         msg = {"event": "download", "id": dl.gid, "state": state, "got": dl.got, "total": dl.total,
                "rate": dl.rate, "checked": dl.checked, "to_check": dl.to_check, "error": error,
                "updating": dl.updating}
+        if state == "installed":
+            msg["packs_ready"] = self.packs.can_launch(dl.gid)
         # Progress can be skipped for a client that's behind; the next one
         # says the same and more. State changes can't.
         self.sup.broadcast(msg, droppable=state == "downloading" or progress)
@@ -1495,7 +1582,38 @@ class Library:
         if changed or time.monotonic() - dl.last_event >= PROGRESS_EVERY:
             self.event(dl, state, progress=not changed)
 
+    def retry_after_space_error(self, dl, need):
+        """Retry a failed worker when pack eviction makes its transfer fit."""
+        area = dl.final["error"].get("space_area", "library")
+        dest = self.downloads if area == "downloads" else self.dir(dl.gid)
+        try:
+            ready = self.packs.request_space(max(0, need - self.sup.args.download_reserve), directory=dest)
+        except OSError:
+            return False  # retain the worker's disk error
+        if ready is False:
+            return False
+        if dl.state != "waiting_for_space":
+            if dl.unit:
+                subprocess.run(["systemctl", "--user", "reset-failed", dl.unit + ".scope"], capture_output=True)
+            dl.unit, dl.proc = None, None
+            dl.last_space_need[area] = need
+            self.write_pidfile()
+        if ready:
+            dl.final, dl.state = None, "connecting"
+            self.event(dl, dl.state)
+            self.writer.after(lambda: self.spawn(dl))
+        elif dl.state != "waiting_for_space":
+            dl.state = "waiting_for_space"
+            self.event(dl, dl.state)
+        return True
+
     def on_exit(self, dl, rc):
+        error = (dl.final or {}).get("error") or {}
+        if (self.dl is dl and not dl.cancelled and not self.closing
+                and error.get("kind") == "no_space" and type(error.get("need")) is int
+                and error["need"] > dl.last_space_need.get(error.get("space_area", "library"), -1)
+                and self.retry_after_space_error(dl, error["need"])):
+            return
         if self.dl is dl:
             self.dl = None
             self.write_pidfile()
@@ -1628,6 +1746,8 @@ class Library:
             rec.update(state="not_installed", error=err, partial=self.partial(dl.gid))
         else:
             rec.update(state="failed", error=err, partial=self.partial(dl.gid))
+        if rec["state"] == "installed" and state in ("installed", "up_to_date") and "packs" in msg:
+            self.packs.reconcile_catalog(rec, msg["packs"], initial=not dl.updating)
         self.write(rec)
         self.event(dl, state, err)
         self.changed(dl.gid)
@@ -2028,6 +2148,7 @@ class Library:
                     unlink(os.path.join(self.downloads, f))
                     self.writer.dirty(self.downloads)
                     notes.append(("sidecar_removed" if f.endswith(".json") else "download_removed", f))
+        self.packs.recover()
         self.reconcile_caches(notes)
         for name in sorted(os.listdir(self.saves_root)):
             path = os.path.join(self.saves_root, name)
@@ -2098,6 +2219,12 @@ class Library:
                 refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
                 if refusal is None:
                     upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
+                    # Earlier background checks invented "unknown" on their first
+                    # network error. A server's actual unknown result includes error and partial.
+                    if (upd and upd.get("state") == "unknown" and upd.get("last_check_error")
+                            and "error" not in upd and "partial" not in upd):
+                        rec["last_poll_attempt"] = upd.get("checked_at")
+                        rec["update"] = upd = None
                     if upd and upd.get("state") == "downloading":
                         rec["update"] = {
                             **upd,
@@ -2198,6 +2325,8 @@ class Library:
                        installed_at=installed_at if type(installed_at) in (int, float) else time.time(),
                        update=None,
                        error=None, unplayable=None, partial=None)
+            if "packs" in inst:
+                self.packs.reconcile_catalog(rec, inst["packs"], initial=not old_sha)
             if not same and old_sha:
                 rec.update(failures=0, launch_pending=False)
                 self.sup.failures.pop(gid, None)

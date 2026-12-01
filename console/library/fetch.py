@@ -32,12 +32,14 @@ no private/loopback peer IPs unless --allow-private is passed.
 
 import argparse
 import collections
+import email.utils
 import errno
 import fcntl
 import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import os
 import shutil
 import signal
@@ -132,7 +134,12 @@ def check_peer_ip(addr, host, allow_private=False):
         raise Fail("access_denied", f"refused non-public address {addr} for {host}")
 
 
-def _connect_checked(host, port, timeout, source_address=None, allow_private=False):
+def _connect_checked(host, port, timeout, source_address=None, allow_private=False, on_socket=None):
+    # A pack worker can be cancelled while libc resolves or connect waits.
+    # None ends the previous connection on redirects and checks cancellation
+    # before each blocking phase. The validated socket follows on success.
+    if on_socket is not None:
+        on_socket(None)
     infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
     if not infos:
         raise OSError("getaddrinfo returned an empty result")
@@ -140,6 +147,8 @@ def _connect_checked(host, port, timeout, source_address=None, allow_private=Fal
         check_peer_ip(sockaddr[0], host, allow_private=allow_private)
     err = None
     for af, socktype, proto, _, sockaddr in infos:
+        if on_socket is not None:
+            on_socket(None)
         sock = None
         try:
             sock = socket.socket(af, socktype, proto)
@@ -148,7 +157,12 @@ def _connect_checked(host, port, timeout, source_address=None, allow_private=Fal
             if source_address:
                 sock.bind(source_address)
             sock.connect(sockaddr)
+            if on_socket is not None:
+                on_socket(sock)
             return sock
+        except Fail:
+            sock.close()
+            raise
         except OSError as e:
             err = e
             if sock is not None:
@@ -160,20 +174,22 @@ def _connect_checked(host, port, timeout, source_address=None, allow_private=Fal
 
 class SafeHTTPConnection(http.client.HTTPConnection):
     allow_private = False
+    on_socket = None
 
     def connect(self):
         self.sock = _connect_checked(self.host, self.port, self.timeout,
-                                     self.source_address, self.allow_private)
+                                     self.source_address, self.allow_private, self.on_socket)
         if self._tunnel_host:
             self._tunnel()
 
 
 class SafeHTTPSConnection(http.client.HTTPSConnection):
     allow_private = False
+    on_socket = None
 
     def connect(self):
         sock = _connect_checked(self.host, self.port, self.timeout,
-                                self.source_address, self.allow_private)
+                                self.source_address, self.allow_private, self.on_socket)
         try:
             if self._tunnel_host:
                 self.sock = sock
@@ -188,9 +204,10 @@ class SafeHTTPSConnection(http.client.HTTPSConnection):
 
 
 class SafeHTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, allow_private=False):
+    def __init__(self, allow_private=False, on_socket=None):
         super().__init__()
         self.allow_private = allow_private
+        self.on_socket = on_socket
 
     def http_open(self, req):
         return self.do_open(self._conn, req)
@@ -198,13 +215,15 @@ class SafeHTTPHandler(urllib.request.HTTPHandler):
     def _conn(self, host, **kwargs):
         c = SafeHTTPConnection(host, **kwargs)
         c.allow_private = self.allow_private
+        c.on_socket = self.on_socket
         return c
 
 
 class SafeHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, context, allow_private=False):
+    def __init__(self, context, allow_private=False, on_socket=None):
         super().__init__(context=context)
         self.allow_private = allow_private
+        self.on_socket = on_socket
 
     def https_open(self, req):
         kw = {"context": self._context}
@@ -215,6 +234,7 @@ class SafeHTTPSHandler(urllib.request.HTTPSHandler):
     def _conn(self, host, **kwargs):
         c = SafeHTTPSConnection(host, **kwargs)
         c.allow_private = self.allow_private
+        c.on_socket = self.on_socket
         return c
 
 
@@ -256,11 +276,11 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         return new
 
 
-def build_opener(hops, allow_private=False, cond_for_url=None):
+def build_opener(hops, allow_private=False, cond_for_url=None, on_socket=None):
     """http and https only, no proxies, our own redirect limit."""
     o = urllib.request.OpenerDirector()
-    for h in (urllib.request.UnknownHandler(), SafeHTTPHandler(allow_private=allow_private),
-              SafeHTTPSHandler(context=ssl.create_default_context(), allow_private=allow_private),
+    for h in (urllib.request.UnknownHandler(), SafeHTTPHandler(allow_private=allow_private, on_socket=on_socket),
+              SafeHTTPSHandler(context=ssl.create_default_context(), allow_private=allow_private, on_socket=on_socket),
               Redirects(hops, cond_for_url=cond_for_url), urllib.request.HTTPDefaultErrorHandler(),
               urllib.request.HTTPErrorProcessor()):
         o.add_handler(h)
@@ -310,9 +330,16 @@ def classify_http(code, headers, host, hops=0):
         return Fail("not_found", f"nothing at this address on {host} (HTTP {code})")
     if code == 429 or code >= 500:
         extra = {}
-        ra = headers.get("Retry-After") if headers else None
-        if ra and ra.strip().isdigit():
-            extra["retry_after"] = int(ra.strip())
+        ra = (headers.get("Retry-After", "") if headers else "").strip()
+        if ra and len(ra) <= 10 and ra.isascii() and ra.isdigit():
+            extra["retry_after"] = int(ra)
+        elif ra and len(ra) <= 64:
+            try:
+                when = email.utils.parsedate_to_datetime(ra)
+                if when.tzinfo is not None:
+                    extra["retry_after"] = max(0, math.ceil(when.timestamp() - time.time()))
+            except (ValueError, OverflowError, OSError):
+                pass
         what = "is rate limiting downloads" if code == 429 else "had an error"
         return Fail("publisher_unavailable", f"{host} {what} (HTTP {code})", **extra)
     if 300 <= code < 400:
@@ -431,6 +458,7 @@ class Fetch:
         # Manifest (.cmx.json) state
         self.manifest_obj = None
         self.manifest_sha256 = None
+        self.packs = None
         self.manifest_base_url = None
         self.manifest_etag = None
         self.manifest_weak_etag = None
@@ -493,10 +521,10 @@ class Fetch:
         if more is None:
             if free < self.a.reserve:
                 raise Fail("no_space", f"{mib(free)} is free, under the {mib(self.a.reserve)} kept free",
-                           keep_part=True, free=free)
+                           keep_part=True, free=free, need=self.a.reserve, space_area="downloads")
         elif free < more + self.a.reserve:
             raise Fail("no_space", f"needs {mib(more)} more and {mib(self.a.reserve)} kept free; {mib(free)} is free",
-                       keep_part=True, free=free, need=more + self.a.reserve)
+                       keep_part=True, free=free, need=more + self.a.reserve, space_area="downloads")
 
     def current_host(self):
         return urllib.parse.urlsplit(self.hops[-1]).hostname if self.hops else self.host
@@ -868,7 +896,7 @@ class Fetch:
             getattr(self.a, "current_sha256", None),
             getattr(self.a, "current_release", None),
             remote,
-            installed_manifest_sha256=getattr(self.a, "current_manifest_sha256", None),
+            installed_manifest_sha256=self.current_base_hash(remote),
         )
         obj = remote["manifest"]
         meta = validate.page_meta(obj, self.url)
@@ -883,6 +911,7 @@ class Fetch:
                 insecure=info["insecure"],
                 release=remote["release"],
                 manifest_sha256=remote["manifest_sha256"],
+                packs=remote["packs"],
             )
             return 0
         if cmp == "rollback":
@@ -907,6 +936,7 @@ class Fetch:
             size=remote["cart"]["size"],
             sha256=remote["cart"]["sha256"],
             manifest_sha256=remote["manifest_sha256"],
+            packs=remote["packs"],
             cart_url=remote["cart"]["url"],
             etag=info["etag"],
             weak_etag=info["weak_etag"],
@@ -916,9 +946,24 @@ class Fetch:
         )
         return 0
 
+    def current_base_hash(self, remote):
+        """Pre-pack consoles hashed the whole installed sidecar, including
+        any publisher-supplied packs field they didn't understand."""
+        current = getattr(self.a, "current_manifest_sha256", None)
+        if not current or current == remote["manifest_sha256"]:
+            return current
+        try:
+            installed = mf.read_file(self.manifest_file)
+        except mf.Refused:
+            return current
+        if "packs" in installed and mf.manifest_sha256(installed) == current.lower():
+            return mf.base_manifest_sha256(installed)
+        return current
+
     def _apply_remote_manifest(self, remote, info):
         self.manifest_obj = remote["manifest"]
         self.manifest_sha256 = remote["manifest_sha256"]
+        self.packs = remote["packs"]
         self.manifest_base_url = remote["base_url"]
         self.manifest_etag = info.get("etag")
         self.manifest_weak_etag = info.get("weak_etag")
@@ -978,7 +1023,7 @@ class Fetch:
                 getattr(self.a, "current_sha256", None),
                 getattr(self.a, "current_release", None),
                 remote,
-                installed_manifest_sha256=getattr(self.a, "current_manifest_sha256", None),
+                installed_manifest_sha256=self.current_base_hash(remote),
             )
             if cmp == "rollback":
                 if remote["release"] is None:
@@ -993,6 +1038,7 @@ class Fetch:
                     size=remote["cart"]["size"],
                     sha256=self.a.current_sha256,
                     manifest_sha256=remote["manifest_sha256"],
+                    packs=remote["packs"],
                     etag=info.get("etag"),
                     weak_etag=info.get("weak_etag"),
                     last_modified=info.get("last_modified"),
@@ -1276,7 +1322,8 @@ class Fetch:
                         if free < self.a.reserve:
                             extra = {"need": self.total - self.got + self.a.reserve} if self.total else {}
                             raise Fail("no_space", f"the disk filled up: {validate.mib(free)} is free, and "
-                                                   f"{validate.mib(self.a.reserve)} is kept free", free=free, **extra)
+                                                   f"{validate.mib(self.a.reserve)} is kept free",
+                                       free=free, space_area="downloads", **extra)
                     self.progress()
             except (Fail, Cancelled):
                 raise
@@ -1341,6 +1388,7 @@ class Fetch:
             "size": size,
             "sha256": sha,
             "manifest_sha256": self.manifest_sha256,
+            "packs": self.packs,
             "etag": self.manifest_etag,
             "weak_etag": self.manifest_weak_etag,
             "last_modified": self.manifest_last_modified,
@@ -1435,6 +1483,7 @@ class Fetch:
                 size=size,
                 sha256=sha,
                 manifest_sha256=self.manifest_sha256,
+                packs=self.packs,
                 etag=self.manifest_etag,
                 weak_etag=self.manifest_weak_etag,
                 last_modified=self.manifest_last_modified,
@@ -1460,6 +1509,7 @@ class Fetch:
         self.install(res, size, sha, hashed + size, to_check)
         finish("installed", size=self.got, sha256=sha,
                manifest_sha256=self.manifest_sha256,
+               packs=self.packs,
                etag=self.manifest_etag, weak_etag=self.manifest_weak_etag,
                last_modified=self.manifest_last_modified,
                final_url=self.manifest_final_url,
@@ -1485,7 +1535,8 @@ class Fetch:
             raise Fail("interrupted", "the game was removed from the library during the download") from None
         if free < unpacked + self.a.reserve:
             raise Fail("no_space", f"the game unpacks to {mib(unpacked)} and {mib(self.a.reserve)} is kept free; "
-                                   f"{mib(free)} is free", keep_part=True, free=free, need=unpacked + self.a.reserve)
+                                   f"{mib(free)} is free",
+                       keep_part=True, free=free, need=unpacked + self.a.reserve, space_area="library")
 
         def unpacking(done, total):
             self.check_progress(base + (done * size // total if total else size), to_check)

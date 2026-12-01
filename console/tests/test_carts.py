@@ -7,6 +7,7 @@ The programs here are built by test_library_kit.elf(): an aarch64 ELF as
 far as the checks read one, never run. Running a native cart needs an
 aarch64 console or the sim (console/sim)."""
 
+import hashlib
 import json
 import os
 import stat
@@ -172,6 +173,30 @@ class Tree(unittest.TestCase):
         os.chmod(os.path.join(self.src, "bin", "game"), 0o755)
         write(os.path.join(self.src, "lib", "libengine.so"), elf(interp=None))
         write(os.path.join(self.src, "data.bin"), b"data")
+
+    def test_local_packs_ship_beside_the_cart(self):
+        # The file can be anything, including an ELF the base validator would refuse.
+        payload = x86_program()
+        rel = "lib/optional.so"
+        write(os.path.join(self.src, rel), payload)
+        item = {"id": "one", "url": rel, "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+        obj = {**NATIVE_MANIFEST, "packs": {"items": [item, {**item, "id": "two", "url": "elsewhere.pck"}]}}
+        write(os.path.join(self.src, "manifest.json"), json.dumps(obj).encode())
+        out = os.path.join(self.tmp.name, "dist", "game.cmx")
+        pack.pack(self.src, out)
+        with zipfile.ZipFile(out) as z:
+            self.assertNotIn(rel, z.namelist())
+        output_pack = os.path.join(os.path.dirname(out), rel)
+        with open(output_pack, "rb") as f:
+            self.assertEqual(f.read(), payload)
+        with open(out + ".json") as f:
+            self.assertEqual(json.load(f)["packs"], obj["packs"])
+        pack.pack(self.src, out)
+        write(output_pack, b"unrelated")
+        with self.assertRaises(manifest.Refused):
+            pack.pack(self.src, out)
+        with open(output_pack, "rb") as f:
+            self.assertEqual(f.read(), b"unrelated")
 
     def test_pack_then_extract(self):
         out = os.path.join(self.tmp.name, "game.cmx")
