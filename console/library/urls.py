@@ -156,6 +156,40 @@ def normalize(raw):
     return out
 
 
+def _split_authority_tail(normalized):
+    """Return (scheme_and_authority, path, sep, query) for a normalized URL."""
+    scheme, _, rest = normalized.partition("://")
+    cut = len(rest)
+    for sep in "/?":
+        i = rest.find(sep)
+        if i != -1:
+            cut = min(cut, i)
+    authority, tail = rest[:cut], rest[cut:]
+    path, q, query = tail.partition("?")
+    return f"{scheme}://{authority}", path, q, query
+
+
+def manifest_url(normalized):
+    """Canonical manifest URL for a user-entered cart or manifest link.
+
+    Pasting .../game.cmx derives .../game.cmx.json (inserting .json on the path
+    before any query string), so pasting either .cmx or .cmx.json maps to the
+    same normalized URL and game ID.
+    """
+    prefix, path, q, query = _split_authority_tail(normalized)
+    if path.lower().endswith(".cmx"):
+        path = path + ".json"
+    return f"{prefix}{path}{q}{query}"
+
+
+def cart_url_from_manifest(normalized):
+    """Derive a sibling .cmx URL from a .cmx.json URL, or None."""
+    prefix, path, q, query = _split_authority_tail(normalized)
+    if path.lower().endswith(".cmx.json"):
+        return f"{prefix}{path[:-5]}{q}{query}"
+    return None
+
+
 def game_id(normalized):
     """First 16 hex digits of the normalized URL's SHA-256."""
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
@@ -167,7 +201,10 @@ def file_stem(normalized):
     rest = normalized.split("://", 1)[-1].split("?", 1)[0]
     path = rest[rest.find("/"):] if "/" in rest else ""
     seg = path.rstrip("/").rsplit("/", 1)[-1]
-    if "." in seg:
+    low = seg.lower()
+    if low.endswith(".cmx.json"):
+        seg = seg[:-9]
+    elif "." in seg:
         seg = seg.rsplit(".", 1)[0]
     return display_text(unquote(seg))
 

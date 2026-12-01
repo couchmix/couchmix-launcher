@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from test_library_kit import cart
+from test_library_kit import cart, write_cart as kit_write_cart
 from library import dev_install, dev_retirement, validate
 
 
@@ -32,7 +32,7 @@ class Retirement(unittest.TestCase):
 
     @staticmethod
     def write_cart(source, content):
-        source.write_bytes(cart(files=[("payload/level.pck", content)]))
+        kit_write_cart(source, cart(files=[("payload/level.pck", content)]))
 
     def prepare(self, source=None):
         source = self.source if source is None else source
@@ -72,6 +72,7 @@ class Retirement(unittest.TestCase):
         original = self.prepare()
         shared_source = self.base / "shared.cmx"
         shared_source.write_bytes(self.source.read_bytes())
+        Path(str(shared_source) + ".json").write_bytes(Path(str(self.source) + ".json").read_bytes())
         self.assertEqual(self.prepare(shared_source), original)
         self.write_cart(self.source, b"replacement content")
         self.prepare()
@@ -129,6 +130,7 @@ class Retirement(unittest.TestCase):
     def test_a_new_source_reference_during_retirement_keeps_the_prior_installation(self):
         original = self.prepare()
         archive = self.source.read_bytes()
+        manifest_bytes = Path(str(self.source) + ".json").read_bytes()
         shared = self.base / "shared.cmx"
         injected = False
         def guard(target, operation):
@@ -136,6 +138,7 @@ class Retirement(unittest.TestCase):
             if Path(target) == original.parent and not injected:
                 injected = True
                 shared.write_bytes(archive)
+                Path(str(shared) + ".json").write_bytes(manifest_bytes)
                 self.assertEqual(self.prepare(shared), original)
             return self.guard(target, operation)
         dev_install.set_retirement(str(self.trees), guard, self.report)
@@ -185,7 +188,7 @@ class Retirement(unittest.TestCase):
         home = original.parent.parent
         for content in (b"cancel one", b"cancel two", b"cancel three", b"cancel four"):
             self.write_cart(self.source, content)
-            digest = validate.sha256_file(self.source)
+            digest = dev_install.cart_digest(self.source)
             target = home / digest
 
             def cancel_after_directory_publish(operation):
@@ -206,7 +209,7 @@ class Retirement(unittest.TestCase):
     def test_startup_reclaims_a_ticketed_candidate_left_before_locator_publication(self):
         original = self.prepare()
         self.write_cart(self.source, b"crashed candidate")
-        digest = validate.sha256_file(self.source)
+        digest = dev_install.cart_digest(self.source)
         target = original.parent.parent / digest
 
         def stop_after_directory_publish(operation):

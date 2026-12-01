@@ -121,7 +121,6 @@ Item {
         SetupTv { anchors.fill: parent; active: root.screen === "setuptv" }
         // Developer mode, from Settings > About.
         DevMode { anchors.fill: parent; active: root.screen === "devmode" }
-        LanDrop { anchors.fill: parent; active: root.screen === "landrop" }
     }
 
     Launching {

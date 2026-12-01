@@ -58,11 +58,10 @@ import threading
 import time
 import traceback
 
-from library import fetch, lan_drop, urls, validate
+from library import fetch, link_drop, urls, validate
 from runner import manifest as mf
 
 GAME_STATES = ("downloading", "installed", "failed", "not_installed", "unplayable")
-NON_URL_SOURCE_KINDS = frozenset(("lan_drop",))
 FETCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fetch.py")
 PROGRESS_EVERY = 0.25  # at most ~4 download events a second
 KILL_GRACE = 3.0
@@ -373,9 +372,8 @@ class Library:
         self.caches_root = os.path.join(os.path.dirname(os.path.abspath(a.saves)), "caches")
         self.profiles_path = getattr(a, "profiles", None) or os.path.join(
             os.path.dirname(os.path.abspath(a.saves)), "profiles.json")
-        self._lan_drop_server = None
-        self._lan_drop_lock = threading.Lock()
-        self._install_lock = threading.Lock()
+        self._link_drop_server = None
+        self._link_drop_lock = threading.Lock()
 
         self.profiles = []  # [{"id", "name", "avatar", "created"}], in the order they were made
         self.active = PROFILE_FIRST
@@ -403,6 +401,9 @@ class Library:
 
     def installed_path(self, gid):
         return os.path.join(self.root, gid, "installed.json")
+
+    def manifest_path(self, gid):
+        return os.path.join(self.root, gid, "manifest.json")
 
     def record_path(self, gid):
         return os.path.join(self.root, gid, "game.json")
@@ -492,40 +493,39 @@ class Library:
         self.sup.broadcast({"event": "library_changed", "id": gid})
 
     def new_record(self, entered, url, gid):
-        stem = "" if fetch.is_canonical_uri(url) else urls.file_stem(url)
+        stem = urls.file_stem(url)
         return {"id": gid, "url": entered, "normalized_url": url, "state": "not_installed",
                 "added": time.time(), "name": stem or "Untitled game",
                 "name_source": "url" if stem else "default", "version": None, "players": None,
                 "notes": [],
                 "creator": None, "description": None, "cover": None,
                 "source": {"kind": "url"},
-                "size": None, "sha256": None, "etag": None, "weak_etag": None, "last_modified": None,
+                "size": None, "sha256": None, "manifest_sha256": None, "release": None, "cart_url": None,
+                "etag": None, "weak_etag": None, "last_modified": None,
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
                 "installed_at": None, "validation": None, "error": None,
-                "unplayable": None, "partial": None, "bundle": None, "update": None,
+                "unplayable": None, "partial": None, "update": None,
                 "played": {},
                 "last_run": None, "memory_peak_max": None, "tasks_peak_max": None,
                 "save_size": None,
                 "failures": 0, "launch_pending": False}
 
-    def apply_validation(self, rec, res, bundle_info=None):
-        """Copy what the game page shows from a validation result."""
-        meta = res.get("meta") or {}
+    def apply_meta(self, rec, meta):
+        """Copy display metadata fields onto a library record."""
+        if not isinstance(meta, dict):
+            return
         for k in ("name", "name_source", "version", "players", "notes",
-                  "creator", "description", "cover"):
-            if k in meta and (
-                k != "name"
-                or rec.get("name_source") not in NON_URL_SOURCE_KINDS
-                or meta.get("name_source") == "manifest"
-            ):
+                  "creator", "description"):
+            if k in meta:
                 rec[k] = meta[k]
-        if isinstance(bundle_info, dict):
-            if bundle_info.get("name") and rec.get("name_source") != "manifest":
-                rec["name"] = bundle_info["name"]
-                rec["name_source"] = "bundle"
-            for k in ("version", "creator", "description"):
-                if rec.get(k) is None and bundle_info.get(k):
-                    rec[k] = bundle_info[k]
+        if "cover" in meta:
+            cov = meta["cover"]
+            if cov in ("cover.png", "cover.jpg", None):
+                rec["cover"] = cov
+
+    def apply_validation(self, rec, res):
+        """Copy what the game page shows from a validation result."""
+        self.apply_meta(rec, res.get("meta") or {})
         rec["validation"] = res
 
     def set_unplayable(self, rec, reason, detail, source):
@@ -580,12 +580,13 @@ class Library:
     def cmd_add(self, msg):
         entered = msg.get("url")
         try:
-            url = urls.normalize(entered)
+            url = urls.manifest_url(urls.normalize(entered))
         except urls.BadURL as e:
             return {"ok": False, "error": "bad_url", "reason": e.reason, "detail": e.detail}
         gid = urls.game_id(url)
         if gid in self.games:
-            return {"ok": True, "id": gid, "duplicate": True, "state": self.games[gid]["state"]}
+            rec = self.games[gid]
+            return {"ok": True, "id": gid, "duplicate": True, "state": rec["state"], "name": rec["name"]}
         os.makedirs(self.dir(gid), exist_ok=True)
         self.writer.dirty(self.root)
         rec = self.new_record(entered.strip(), url, gid)
@@ -594,7 +595,8 @@ class Library:
         self.sup.events.write("game_added", id=gid, url=url)
         started = self.start_download(gid)
         self.changed(gid)
-        out = {"ok": True, "id": gid, "duplicate": False, "started": started.get("ok", False)}
+        out = {"ok": True, "id": gid, "duplicate": False, "name": rec["name"],
+               "started": started.get("ok", False)}
         if not started.get("ok"):
             out["not_started"] = started.get("error")
             if "busy" in started:
@@ -667,9 +669,6 @@ class Library:
         rec = self.games.get(gid)
         if not rec:
             return {"ok": False, "error": "no_such_game"}
-        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        if src.get("kind") == "lan_drop":
-            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to update."}
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
             return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be checked for updates."}
@@ -687,33 +686,28 @@ class Library:
         self.changed(gid)
 
         a = self.sup.args
-        b = rec.get("bundle") if isinstance(rec.get("bundle"), dict) else None
-        is_bundle = b is not None or src.get("kind") == "bundle"
         cmd = [
             a.fetch_python, FETCH, "--check-update",
             "--url", norm_url, "--id", gid,
             "--library", self.root, "--downloads", self.downloads,
             "--stall", str(a.download_stall),
             "--caps", json.dumps(self.sup.caps, sort_keys=True),
-            "--source-kind", "bundle" if is_bundle else "url",
         ]
         if rec.get("sha256"):
             cmd += ["--current-sha256", rec["sha256"]]
-        cur_etag = (
-            (b.get("etag") or b.get("weak_etag")) if b else None
-        ) if is_bundle else (rec.get("etag") or rec.get("weak_etag"))
-        cur_lm = (b.get("last_modified") if b else None) if is_bundle else rec.get("last_modified")
-        cur_final_url = (b.get("final_url") if b else None) if is_bundle else rec.get("final_url")
+        if rec.get("manifest_sha256"):
+            cmd += ["--current-manifest-sha256", rec["manifest_sha256"]]
+        cur_etag = rec.get("etag") or rec.get("weak_etag")
+        cur_lm = rec.get("last_modified")
+        cur_final_url = rec.get("final_url")
         if cur_etag:
             cmd += ["--current-etag", cur_etag]
         if cur_lm:
             cmd += ["--current-last-modified", cur_lm]
         if cur_final_url:
             cmd += ["--current-final-url", cur_final_url]
-        if rec.get("size") is not None:
-            cmd += ["--current-size", str(rec["size"])]
-        if b and b.get("release") is not None:
-            cmd += ["--current-release", str(b["release"])]
+        if rec.get("release") is not None:
+            cmd += ["--current-release", str(rec["release"])]
         if getattr(a, "allow_private", False):
             cmd.append("--allow-private")
         self.seq += 1
@@ -1056,161 +1050,18 @@ class Library:
         self.profiles_changed(library=True)
         return {"ok": True, "active": self.active, "saves_removed": removed}
 
-    def _on_lan_drop_change(self, st):
+    def _on_link_drop_change(self, st):
         self.sup.events.write(
-            "lan_drop",
+            "link_drop",
             active=st.get("active"),
             port=st.get("port"),
-            drops_count=len(st.get("drops") or ()),
+            links_count=len(st.get("links") or ()),
         )
-        self.sup.broadcast({"event": "lan_drop", **st})
+        self.sup.broadcast({"event": "link_drop", **st})
 
-    def _make_local_pacer(self):
-        """Return a progress(done, total) callback that paces local extraction/copying
-        to fetch.SLOW_RATE while a game is in front (self.game_front)."""
-        pace_mark = [None]
-
-        def _pace(done, _total):
-            if not self.game_front:
-                pace_mark[0] = None
-                return
-            now = time.monotonic()
-            mark = pace_mark[0]
-            if mark is None or done < mark[1]:
-                pace_mark[0] = (now, done)
-                return
-            t0, d0 = mark
-            ahead = (done - d0) / fetch.SLOW_RATE - (now - t0)
-            if ahead > 0:
-                time.sleep(min(ahead, 1.0))
-
-        return _pace
-
-    def _on_lan_drop_file(self, staged_path, ident):
-        try:
-            with self._install_lock:
-                return self._install_lan_cart(staged_path, ident)
-        finally:
-            unlink(staged_path)
-
-    def _install_lan_cart(self, staged_path, ident):
-        sha = ident.get("sha256") or ""
-        if len(sha) < 16:
-            return {"ok": False, "error": "bad_hash", "detail": "Missing file hash"}
-        ident_uri = f"landrop://{sha[:16]}"
-        gid = urls.game_id(ident_uri)
-        fname = os.path.basename(staged_path)
-        staged_size = int(ident.get("size") or os.path.getsize(staged_path))
-
-        created_new_record = False
-        new_record = None
+    def _on_link_drop_submit(self, raw_url):
         with self.sup.lock:
-            existing = self.games.get(gid)
-            if existing is not None and existing.get("state") == "installed" and self.installed_info(gid) is not None:
-                return {"ok": True, "id": gid, "game_id": gid, "duplicate": True, "status": "installed"}
-            if self.dl and self.dl.gid == gid:
-                return {"ok": False, "error": "downloading", "detail": "Game is currently downloading"}
-            os.makedirs(self.dir(gid), exist_ok=True)
-            self.writer.dirty(self.root)
-            # Record-before-tree (#38): persist game.json BEFORE committing root/ so a crash
-            # never leaves an orphaned cart tree without a library record.
-            if existing is None:
-                rec = self.new_record(ident_uri, ident_uri, gid)
-                rec["name"] = urls.display_text(str(ident.get("title") or fname), 100)
-                rec["name_source"] = "lan_drop"
-                rec["source"] = {"kind": "lan_drop", "sha256": sha, "filename": fname}
-                self.games[gid] = new_record = rec
-                self.write(rec)
-                created_new_record = True
-        if created_new_record:
-            self.writer.flush(timeout=5.0)
-
-        pacer = self._make_local_pacer()
-        root_part = os.path.join(self.dir(gid), f"root.part-{secrets.token_hex(4)}")
-        try:
-            res = validate.validate(staged_path, url=ident_uri, caps=self.sup.caps, progress=pacer)
-            if not res["ok"]:
-                raise validate.Refused(res["reason"], res["detail"])
-            needed = res["unpacked_total"] + res["files"] * fetch.BLOCK + self.sup.args.download_reserve
-            if fetch.free_bytes(self.dir(gid)) < needed:
-                raise validate.Refused("no_space", "Not enough free space to install the cartridge")
-            validate.extract(staged_path, root_part, progress=pacer)
-
-            now = time.time()
-            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-            source_rec = {
-                "kind": "lan_drop",
-                "sha256": sha,
-                "filename": fname,
-                "dropped_at": now_iso,
-            }
-            installed_payload = {
-                "version": 1,
-                "url": ident_uri,
-                "size": staged_size,
-                "sha256": sha,
-                "etag": None,
-                "last_modified": None,
-                "final_url": None,
-                "redirects": [],
-                "insecure": False,
-                "installed_at": now,
-                "source": source_rec,
-                "validation": res,
-            }
-            inst_new = self.installed_path(gid) + ".new"
-            old_backup = None
-            with self.sup.lock:
-                rec = self.games.get(gid)
-                if rec is not (existing if existing is not None else new_record):
-                    # The upload must not resurrect a removed tile.
-                    shutil.rmtree(root_part, ignore_errors=True)
-                    return {"ok": False, "error": "no_such_game", "detail": "Game was removed before commit"}
-                fetch.write_json_atomic(inst_new, installed_payload, sync=True)
-                root_dest = self.cart(gid)
-                if os.path.lexists(root_dest):
-                    old_backup = os.path.join(self.dir(gid), f".root-old-{time.time_ns()}")
-                    os.rename(root_dest, old_backup)
-                os.rename(root_part, root_dest)
-                os.replace(inst_new, self.installed_path(gid))
-                self.apply_validation(rec, res)
-                if ident.get("title") and rec.get("name_source") != "manifest":
-                    rec["name"] = ident["title"]
-                    rec["name_source"] = "lan_drop"
-                rec.update(
-                    state="installed",
-                    source=source_rec,
-                    size=installed_payload["size"],
-                    sha256=sha,
-                    installed_at=now,
-                    error=None,
-                    unplayable=None,
-                )
-                self.write(rec)
-                self.sup.events.write("lan_drop_installed", id=gid, title=rec.get("name"))
-                self.changed(gid)
-            fsync_dir(self.dir(gid))
-            if old_backup and os.path.lexists(old_backup):
-                shutil.rmtree(old_backup, ignore_errors=True)
-        except validate.Refused as e:
-            if os.path.lexists(root_part):
-                shutil.rmtree(root_part, ignore_errors=True)
-            if created_new_record:
-                with self.sup.lock:
-                    if self.games.get(gid) is new_record:
-                        self.games.pop(gid, None)
-                        unlink(self.record_path(gid))
-            return {"ok": False, "error": getattr(e, "kind", None) or getattr(e, "reason", "invalid_cart"), "detail": e.detail}
-        except OSError as e:
-            if os.path.lexists(root_part):
-                shutil.rmtree(root_part, ignore_errors=True)
-            if created_new_record:
-                with self.sup.lock:
-                    if self.games.get(gid) is new_record:
-                        self.games.pop(gid, None)
-                        unlink(self.record_path(gid))
-            return {"ok": False, "error": "io_error", "detail": str(e)}
-        return {"ok": True, "id": gid, "game_id": gid, "status": "installed", "duplicate": False}
+            return self.cmd_add({"url": raw_url})
 
     def _release_sup_lock_all(self):
         """Release self.sup.lock if owned by the current thread (RLock), returning count."""
@@ -1235,54 +1086,50 @@ class Library:
             for _ in range(count):
                 lock.acquire()
 
-    def cmd_lan_drop_start(self, msg):
-        self.stop_lan_drop()
-        staging_dir = os.path.join(self.caches_root, "lan-drop-staging", secrets.token_hex(6))
-        srv = lan_drop.LanDropServer(
-            staging_dir=staging_dir, bind_host="0.0.0.0",
-            on_drop=self._on_lan_drop_file, on_change=self._on_lan_drop_change,
+    def cmd_link_drop_start(self, msg=None):
+        self.stop_link_drop()
+        srv = link_drop.LinkDropServer(
+            bind_host="0.0.0.0",
+            on_link=self._on_link_drop_submit,
+            on_change=self._on_link_drop_change,
         )
         try:
             st = srv.start()
         except (ValueError, OSError, RuntimeError) as e:
-            shutil.rmtree(staging_dir, ignore_errors=True)
-            return {"ok": False, "error": "lan_drop_start_failed", "detail": str(e)}
-        with self._lan_drop_lock:
-            self._lan_drop_server = srv
+            return {"ok": False, "error": "link_drop_start_failed", "detail": str(e)}
+        with self._link_drop_lock:
+            self._link_drop_server = srv
         token_hint = (srv.token or "")[:6]
         return {"ok": True, **st, "token_hint": token_hint}
 
-    def stop_lan_drop(self):
-        with self._lan_drop_lock:
-            srv = self._lan_drop_server
-            self._lan_drop_server = None
+    def stop_link_drop(self):
+        with self._link_drop_lock:
+            srv = self._link_drop_server
+            self._link_drop_server = None
         if srv is None:
             return False
-        staging_dir = srv.staging_dir
         released = self._release_sup_lock_all()
         try:
             srv.stop()
         finally:
-            if staging_dir:
-                shutil.rmtree(staging_dir, ignore_errors=True)
             self._reacquire_sup_lock(released)
         return True
 
-    def cmd_lan_drop_stop(self, msg=None):
-        was_active = self.stop_lan_drop()
+    def cmd_link_drop_stop(self, msg=None):
+        was_active = self.stop_link_drop()
         if not was_active:
             self.sup.broadcast({
-                "event": "lan_drop",
+                "event": "link_drop",
                 "active": False,
                 "url": "",
                 "port": None,
-                "drops": [],
+                "links": [],
             })
         return {"ok": True, "active": False}
 
-    def cmd_lan_drop_status(self, msg=None):
-        with self._lan_drop_lock:
-            srv = self._lan_drop_server
+    def cmd_link_drop_status(self, msg=None):
+        with self._link_drop_lock:
+            srv = self._link_drop_server
         if srv is not None and srv.active:
             st = srv.status()
             return {"ok": True, **st, "token_hint": (srv.token or "")[:6]}
@@ -1291,14 +1138,14 @@ class Library:
             "active": False,
             "url": "",
             "port": None,
-            "drops": [],
+            "links": [],
         }
 
     def close(self):
         self.closing = True
         for gid in list(self._update_checks):
             self.cancel_update_check(gid)
-        self.stop_lan_drop()
+        self.stop_link_drop()
 
     def cancel_update_check(self, gid):
         chk = self._update_checks.pop(gid, None)
@@ -1386,20 +1233,17 @@ class Library:
                     "cart_url": msg.get("cart_url"),
                     "etag": msg.get("etag"),
                     "last_modified": msg.get("last_modified"),
-                    "bundle_etag": msg.get("bundle_etag"),
-                    "bundle_last_modified": msg.get("bundle_last_modified"),
                     "checked_at": now,
                     "error": None,
                     "partial": existing_partial,
                 }
             elif status == "up_to_date":
-                if isinstance(rec.get("bundle"), dict):
-                    if msg.get("bundle_etag"):
-                        rec["bundle"]["etag"] = msg["bundle_etag"]
-                    if msg.get("bundle_weak_etag"):
-                        rec["bundle"]["weak_etag"] = msg["bundle_weak_etag"]
-                    if msg.get("bundle_last_modified"):
-                        rec["bundle"]["last_modified"] = msg["bundle_last_modified"]
+                if msg.get("etag"):
+                    rec["etag"] = msg["etag"]
+                if msg.get("weak_etag"):
+                    rec["weak_etag"] = msg["weak_etag"]
+                if msg.get("last_modified"):
+                    rec["last_modified"] = msg["last_modified"]
                 if existing_partial or self._sidecar_updating(gid):
                     unlink(self.part(gid))
                     unlink(self.sidecar(gid))
@@ -1444,9 +1288,6 @@ class Library:
         rec = self.games[gid]
         if self.sup.running_game_id() == gid:
             return {"ok": False, "error": "running", "detail": "quit the game first"}
-        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        if src.get("kind") == "lan_drop":
-            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to reinstall."}
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
             return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be downloaded directly."}
@@ -1461,10 +1302,6 @@ class Library:
         rec.update(state="downloading", error=None, unplayable=None)
         self.write(rec)
         self.event(dl, "connecting")
-        # The worker puts its tree into library/<id>/. Before it can, the
-        # record and the directory must be on disk, or a crash could leave
-        # a tree with no record (or an old record that says "installed").
-        # The writer starts it once they are; the loop doesn't wait.
         self.writer.after(lambda: self.spawn(dl))
         return {"ok": True}
 
@@ -1473,9 +1310,6 @@ class Library:
         sup_game = getattr(self.sup, "game", None)
         if self.sup.running_game_id() == gid or (sup_game is not None and getattr(sup_game, "game_id", None) == gid):
             return {"ok": False, "error": "running", "detail": "quit the game first"}
-        src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
-        if src.get("kind") == "lan_drop":
-            return {"ok": False, "error": "local_only", "detail": "Re-drop this game via QR LAN Drop to update."}
         norm_url = str(rec.get("normalized_url") or "")
         if not norm_url.startswith(("http://", "https://")):
             return {"ok": False, "error": "not_downloadable", "detail": "This game cannot be updated directly."}
@@ -1514,9 +1348,10 @@ class Library:
                 cmd.append("--replace")
                 if rec.get("sha256"):
                     cmd += ["--current-sha256", rec["sha256"]]
-                b = rec.get("bundle")
-                if isinstance(b, dict) and b.get("release") is not None:
-                    cmd += ["--current-release", str(b["release"])]
+                if rec.get("manifest_sha256"):
+                    cmd += ["--current-manifest-sha256", rec["manifest_sha256"]]
+                if rec.get("release") is not None:
+                    cmd += ["--current-release", str(rec["release"])]
             if getattr(a, "allow_private", False):
                 cmd.append("--allow-private")
             unit = None
@@ -1634,6 +1469,19 @@ class Library:
         if dl.dropped:
             return
         state = msg.get("state")
+        if state == "metadata":
+            rec = self.games.get(dl.gid)
+            if rec is not None and not dl.updating:
+                self.apply_meta(rec, msg.get("meta"))
+                if msg.get("size") is not None:
+                    rec["size"] = msg["size"]
+                if msg.get("release") is not None:
+                    rec["release"] = msg["release"]
+                if msg.get("cover") is not None:
+                    rec["cover"] = msg["cover"]
+                self.write(rec)
+                self.changed(dl.gid)
+            return
         dl.got = msg.get("got", dl.got)
         dl.total = msg.get("total", dl.total)
         dl.rate = msg.get("rate", dl.rate)
@@ -1677,19 +1525,24 @@ class Library:
         inst = self.installed_info(dl.gid)
         if dl.updating:
             if state == "installed" and inst is not None:
-                b = msg.get("bundle") if isinstance(msg.get("bundle"), dict) else inst.get("bundle")
-                src = {"kind": "bundle" if b else "url"}
-                self.apply_validation(rec, msg.get("validation") or {}, bundle_info=b)
+                self.apply_validation(rec, msg.get("validation") or {})
                 rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
+                           manifest_sha256=msg.get("manifest_sha256", inst.get("manifest_sha256")),
+                           release=msg.get("release", inst.get("release")),
+                           cart_url=msg.get("cart_url", inst.get("cart_url")),
+                           cover=msg.get("cover") if "cover" in msg else inst.get("cover"),
                            etag=msg.get("etag"), weak_etag=msg.get("weak_etag"),
                            last_modified=msg.get("last_modified"),
                            final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
                            insecure=bool(msg.get("insecure")), installed_at=time.time(),
-                           source=src, bundle=b, update=None, error=None, unplayable=None, partial=None,
+                           source={"kind": "url"}, update=None, error=None, unplayable=None, partial=None,
                            failures=0, launch_pending=False)
                 self.sup.failures.pop(dl.gid, None)
                 self.drop_cache(dl.gid)
-            elif inst is not None and inst.get("sha256") != rec.get("sha256"):
+            elif inst is not None and (
+                inst.get("sha256") != rec.get("sha256")
+                or (inst.get("manifest_sha256") and inst.get("manifest_sha256") != rec.get("manifest_sha256"))
+            ):
                 self.reconcile_one(rec, [])
                 if rec["state"] == "installed":
                     state, err = "installed", None
@@ -1698,21 +1551,16 @@ class Library:
                     self.sup.failures.pop(dl.gid, None)
                     self.drop_cache(dl.gid)
             elif state == "up_to_date":
-                if isinstance(msg.get("bundle"), dict):
-                    new_b = dict(msg["bundle"])
-                    old_b = rec.get("bundle") if isinstance(rec.get("bundle"), dict) else None
-                    if old_b and old_b.get("release") is not None:
-                        new_rel = new_b.get("release")
-                        if new_rel is None or new_rel < old_b["release"]:
-                            new_b["release"] = old_b["release"]
-                    rec["bundle"] = new_b
-                if not rec.get("bundle"):
-                    if msg.get("etag"):
-                        rec["etag"] = msg["etag"]
-                    if msg.get("weak_etag"):
-                        rec["weak_etag"] = msg["weak_etag"]
-                    if msg.get("last_modified"):
-                        rec["last_modified"] = msg["last_modified"]
+                if msg.get("etag"):
+                    rec["etag"] = msg["etag"]
+                if msg.get("weak_etag"):
+                    rec["weak_etag"] = msg["weak_etag"]
+                if msg.get("last_modified"):
+                    rec["last_modified"] = msg["last_modified"]
+                new_rel = msg.get("release")
+                old_rel = rec.get("release")
+                if new_rel is not None and (old_rel is None or new_rel >= old_rel):
+                    rec["release"] = new_rel
                 rec.update(
                     state="installed",
                     update={"state": "up_to_date", "checked_at": time.time(), "error": None, "partial": None},
@@ -1740,15 +1588,17 @@ class Library:
                     "checked_at": time.time(),
                 }
         elif state == "installed" and inst is not None:
-            b = msg.get("bundle") if isinstance(msg.get("bundle"), dict) else inst.get("bundle")
-            src = {"kind": "bundle" if b else "url"}
-            self.apply_validation(rec, msg.get("validation") or {}, bundle_info=b)
+            self.apply_validation(rec, msg.get("validation") or {})
             rec.update(state="installed", size=msg.get("size"), sha256=msg.get("sha256"),
+                       manifest_sha256=msg.get("manifest_sha256", inst.get("manifest_sha256")),
+                       release=msg.get("release", inst.get("release")),
+                       cart_url=msg.get("cart_url", inst.get("cart_url")),
+                       cover=msg.get("cover") if "cover" in msg else inst.get("cover"),
                        etag=msg.get("etag"), weak_etag=msg.get("weak_etag"),
                        last_modified=msg.get("last_modified"),
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
                        insecure=bool(msg.get("insecure")), installed_at=time.time(),
-                       source=src, bundle=b, update=None, error=None, unplayable=None, partial=None)
+                       source={"kind": "url"}, update=None, error=None, unplayable=None, partial=None)
         elif inst is not None:
             # An install in place, but no "installed" from the worker: it was
             # killed between its installed.json and its last line (the
@@ -1922,15 +1772,22 @@ class Library:
             return False
 
     def cover_file(self, rec):
-        """The installed tree's cover image, as an absolute path, for the
-        launcher's tile and page: the cover its validation found, if it's a
-        regular file in the tree now. None for no cover."""
-        rel = rec.get("cover")
-        if not isinstance(rel, str) or not self.tree_file(rec["id"], rel):
+        """The game's downloaded cover image, as an absolute path in
+        library/<id>/ (cover.png or cover.jpg). None for no cover."""
+        name = rec.get("cover")
+        if name not in ("cover.png", "cover.jpg"):
             return None
-        root = self.cart(rec["id"])
-        path = os.path.join(root, *rel.split("/"))
-        if os.path.islink(root) or not os.path.realpath(path).startswith(os.path.realpath(root) + os.sep):
+        gdir = self.dir(rec["id"])
+        if os.path.islink(gdir):
+            return None
+        path = os.path.join(gdir, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        if not os.path.realpath(path).startswith(os.path.realpath(gdir) + os.sep):
             return None
         return path
 
@@ -1954,10 +1811,13 @@ class Library:
         return True
 
     def remove_tree(self, gid):
-        """An install taken out: installed.json first, so a crash part way leaves
-        half an install, which reconcile clears; then the tree, and its
-        shader cache, which no other tree can use."""
+        """An install taken out: installed.json and manifest.json first, so a
+        crash part way leaves half an install, which reconcile clears; then
+        the tree, its cover, and its shader cache, which no other tree can use."""
         had = unlink(self.installed_path(gid))
+        had = unlink(self.manifest_path(gid)) or had
+        for cname in ("cover.png", "cover.jpg"):
+            unlink(os.path.join(self.dir(gid), cname))
         self.writer.dirty(self.dir(gid))
         had = self.trash(self.cart(gid)) or had
         self.trash(self.root_part(gid))
@@ -1965,13 +1825,13 @@ class Library:
         return had
 
     def clear_half_install(self, gid):
-        """A root.part / root.part-*, installed.json.new, stale .root-old-*,
-        or a root without its installed.json: a worker that died part way. Restores .root-old-*
-        if an interrupted swap moved live data aside before renaming the new one
-        in, or completes installed.json.new if the new root had already been swapped."""
+        """A root.part / root.part-*, installed.json.new, manifest.json.new,
+        stale .root-old-*, or a root without its installed.json: a worker that
+        died part way."""
         cleared = False
         gdir = self.dir(gid)
         inst_new = self.installed_path(gid) + ".new"
+        man_new = self.manifest_path(gid) + ".new"
         backups = []
         root_parts = []
         try:
@@ -1984,10 +1844,9 @@ class Library:
             pass
         if (backups and os.path.isfile(inst_new) and os.path.lexists(self.cart(gid))
                 and not root_parts):
-            # Crash or failed commit right between renaming root_part->root and
-            # replacing installed.json: complete the receipt swap, and if that
-            # fails preserve BOTH inst_new and backups for the next retry.
             try:
+                if os.path.isfile(man_new):
+                    os.replace(man_new, self.manifest_path(gid))
                 os.replace(inst_new, self.installed_path(gid))
                 self.writer.dirty(gdir)
                 cleared = True
@@ -1995,10 +1854,14 @@ class Library:
                 return cleared
         if unlink(inst_new):
             cleared = True
+        if unlink(man_new):
+            cleared = True
+        for cname in ("cover.new.png", "cover.new.jpg"):
+            if unlink(os.path.join(gdir, cname)):
+                cleared = True
         for rp in root_parts:
             cleared = self.trash(rp) or cleared
         if backups and not os.path.lexists(self.cart(gid)) and os.path.isfile(self.installed_path(gid)):
-            # Crash happened after moving old root to .root-old-* and before renaming root.part in.
             newest = backups[-1]
             try:
                 os.rename(newest, self.cart(gid))
@@ -2006,21 +1869,25 @@ class Library:
                 self.writer.dirty(gdir)
                 cleared = True
             except OSError:
-                # Preserve backups on failure so a subsequent recovery can retry.
                 return cleared
         for b in backups:
             cleared = self.trash(b) or cleared
         if os.path.lexists(self.cart(gid)) and self.installed_info(gid) is None:
             unlink(self.installed_path(gid))
+            unlink(self.manifest_path(gid))
             cleared = self.trash(self.cart(gid)) or cleared
         return cleared
 
+    def _manifest_exists(self, gid):
+        try:
+            return stat.S_ISREG(os.lstat(self.manifest_path(gid)).st_mode)
+        except OSError:
+            return False
+
     def check_installed(self, gid):
         """Launch-time check, under the lock, and cheap: the tree is there,
-        with its manifest and its program, and installed.json says it's the
-        install the record knows. Nothing is read whole: a tree can be tens
-        of thousands of files and gigabytes. Returns None, or (reason,
-        detail) to refuse with."""
+        with its manifest beside it and its program inside it, and
+        installed.json says it's the install the record knows."""
         rec = self.games[gid]
         root = self.cart(gid)
         if os.path.islink(root) or not os.path.isdir(root):
@@ -2031,7 +1898,7 @@ class Library:
         inst = self.installed_info(gid)
         program = ((rec.get("validation") or {}).get("program") or {}).get("path")
         if (inst is None or (rec.get("sha256") and inst["sha256"] != rec["sha256"])
-                or not self.tree_file(gid, "manifest.json") or not self.tree_file(gid, program)):
+                or not self._manifest_exists(gid) or not self.tree_file(gid, program)):
             self.discard_changed_cart(rec)
             self.write(rec)
             self.changed(gid)
@@ -2114,7 +1981,9 @@ class Library:
             if not os.path.isdir(path):
                 continue
             for f in os.listdir(path):
-                if f.startswith(("game.json.tmp", "installed.json.tmp")):
+                if f.startswith(("game.json.tmp", "installed.json.tmp", "manifest.json.tmp")) or (
+                    f.startswith("cover.") and ".tmp-" in f
+                ):
                     unlink(os.path.join(path, f))
                     notes.append(("temp_removed", f"{name}/{f}"))
             try:
@@ -2125,8 +1994,7 @@ class Library:
                 url = rec.get("normalized_url")
                 if not isinstance(url, str) or urls.game_id(url) != name:
                     raise ValueError("its URL isn't this game's")
-                if not fetch.is_canonical_uri(url):
-                    urls.normalize(url)
+                urls.normalize(url)
             except (OSError, ValueError, RecursionError) as e:
                 # No record: the add was cut off before game.json landed
                 # (the directory comes first). Without the URL there's no
@@ -2196,33 +2064,6 @@ class Library:
                 shutil.rmtree(path, ignore_errors=True)
                 notes.append(("trash_emptied", "caches/" + name))
                 continue
-            if name == "lan-drop-staging":
-                with self._lan_drop_lock:
-                    srv = self._lan_drop_server
-                    active_staging = (
-                        os.path.realpath(srv.staging_dir)
-                        if srv is not None and srv.active and srv.staging_dir
-                        else None
-                    )
-                if os.path.isdir(path) and not os.path.islink(path):
-                    removed_any = False
-                    for child in sorted(os.listdir(path)):
-                        cpath = os.path.join(path, child)
-                        if active_staging and os.path.realpath(cpath) == active_staging:
-                            continue
-                        if os.path.isdir(cpath) and not os.path.islink(cpath):
-                            shutil.rmtree(cpath, ignore_errors=True)
-                        else:
-                            unlink(cpath)
-                        removed_any = True
-                        notes.append(("lan_drop_staging_removed", child))
-                    if removed_any:
-                        self.writer.dirty(path)
-                elif os.path.lexists(path):
-                    unlink(path)
-                    self.writer.dirty(self.caches_root)
-                    notes.append(("cache_removed", name))
-                continue
             if name.startswith("dev-") and name[4:] in dev:
                 continue
             if name in self.games and os.path.isdir(self.cart(name)):
@@ -2246,7 +2087,10 @@ class Library:
         u = rec.get("unplayable") or {}
         inst = self.installed_info(gid)
         if inst is not None:
-            same = inst["sha256"] == rec.get("sha256")
+            same = (
+                inst["sha256"] == rec.get("sha256")
+                and (not inst.get("manifest_sha256") or inst.get("manifest_sha256") == rec.get("manifest_sha256"))
+            )
             if rec["state"] == "installed" and same:
                 # Installed for a format or runtime this console no longer
                 # has: refused now, so its page says why before anyone
@@ -2294,7 +2138,7 @@ class Library:
                     return
                 self.remove_tree(gid)
                 self.set_unplayable(rec, *refusal, "validation")
-                rec.update(installed_at=None, bundle=None, update=None)
+                rec.update(installed_at=None, update=None)
                 notes.append(("runtime_now_refused", gid))
                 return
             if rec["state"] == "unplayable" and u.get("source") == "runner" and same:
@@ -2327,8 +2171,7 @@ class Library:
                 rec.update(installed_at=None)
                 notes.append(("invalid_cart_removed", f"{gid}: {refusal[0]}"))
                 return
-            b = inst.get("bundle") if isinstance(inst.get("bundle"), dict) else None
-            self.apply_validation(rec, res, bundle_info=b)
+            self.apply_validation(rec, res)
             installed_at = inst.get("installed_at")
             redirects = inst.get("redirects")
             if not isinstance(redirects, list) or not all(isinstance(u, str) for u in redirects):
@@ -2339,13 +2182,13 @@ class Library:
                 insecure = bool(inst["insecure"])
             else:
                 insecure = bool(rec.get("insecure"))
-            inst_src = inst.get("source") if isinstance(inst.get("source"), dict) else None
-            if not same and inst_src and inst_src.get("kind") in NON_URL_SOURCE_KINDS:
-                rec["source"] = inst_src
-            elif inst_src and inst_src.get("kind") in ("url", "bundle"):
-                rec["source"] = inst_src
+            rec["source"] = {"kind": "url"}
             old_sha = rec.get("sha256")
             rec.update(state="installed", size=inst["size"], sha256=inst["sha256"],
+                       manifest_sha256=inst.get("manifest_sha256", rec.get("manifest_sha256")),
+                       release=inst.get("release", rec.get("release")),
+                       cart_url=inst.get("cart_url", rec.get("cart_url")),
+                       cover=inst.get("cover", rec.get("cover")),
                        etag=inst.get("etag", rec.get("etag")),
                        weak_etag=inst.get("weak_etag", rec.get("weak_etag")),
                        last_modified=inst.get("last_modified", rec.get("last_modified")),
@@ -2353,7 +2196,7 @@ class Library:
                        redirects=redirects,
                        insecure=insecure,
                        installed_at=installed_at if type(installed_at) in (int, float) else time.time(),
-                       bundle=b, update=None,
+                       update=None,
                        error=None, unplayable=None, partial=None)
             if not same and old_sha:
                 rec.update(failures=0, launch_pending=False)

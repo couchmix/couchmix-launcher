@@ -1,0 +1,14 @@
+{
+  "couchmix": 1,
+  "name": "probe",
+  "version": "0.1.0",
+  "exec": [
+    "bin/probe"
+  ],
+  "description": "Measures what the player sees, hears and presses: logs every pad edge, plays a steady tone, draws a moving bar.",
+  "cart": {
+    "url": "probe.cmx",
+    "sha256": "a8eee6a66a24eb4df268ca3eeffad894640ae3caa6a95216a1a5b8c3616ac2e5",
+    "size": 6112
+  }
+}

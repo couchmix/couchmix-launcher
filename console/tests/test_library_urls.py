@@ -142,16 +142,51 @@ class Ids(unittest.TestCase):
 
     def test_file_stem(self):
         for url, stem in (("https://e.com/games/space-race.cmx", "space-race"),
+                          ("https://e.com/games/space-race.cmx.json", "space-race"),
                           ("https://e.com/games/space%20race.cmx?dl=1", "space race"),
+                          ("https://e.com/games/space%20race.cmx.json?dl=1", "space race"),
                           ("https://e.com/games/", "games"),
                           ("https://e.com/", ""),
                           ("https://e.com/v1.2.3.cmx", "v1.2.3"),
+                          ("https://e.com/v1.2.3.cmx.json", "v1.2.3"),
                           ("https://e.com/noext", "noext"),
                           # One line for the TV: no newline, NUL or escape from the URL.
                           ("https://e.com/a%0Ab%00c%1B%5B2J.cmx", "a b c [2J"),
                           ("https://e.com/" + "x" * 300 + ".cmx", "x" * 100)):
             with self.subTest(url=url):
                 self.assertEqual(urls.file_stem(url), stem)
+
+    def test_manifest_and_cart_url_derivation(self):
+        self.assertEqual(
+            urls.manifest_url("https://example.com/games/blocks.cmx"),
+            "https://example.com/games/blocks.cmx.json",
+        )
+        self.assertEqual(
+            urls.manifest_url("https://example.com/games/blocks.cmx?v=2"),
+            "https://example.com/games/blocks.cmx.json?v=2",
+        )
+        self.assertEqual(
+            urls.manifest_url("https://example.com/games/blocks.cmx.json"),
+            "https://example.com/games/blocks.cmx.json",
+        )
+        self.assertEqual(
+            urls.manifest_url("https://example.com/games/latest"),
+            "https://example.com/games/latest",
+        )
+        # Pasting .cmx or .cmx.json lands on the exact same game ID.
+        self.assertEqual(
+            urls.game_id(urls.manifest_url(urls.normalize("https://example.com/blocks.cmx"))),
+            urls.game_id(urls.manifest_url(urls.normalize("https://example.com/blocks.cmx.json"))),
+        )
+        self.assertEqual(
+            urls.cart_url_from_manifest("https://example.com/games/blocks.cmx.json"),
+            "https://example.com/games/blocks.cmx",
+        )
+        self.assertEqual(
+            urls.cart_url_from_manifest("https://example.com/games/blocks.cmx.json?v=2"),
+            "https://example.com/games/blocks.cmx?v=2",
+        )
+        self.assertIsNone(urls.cart_url_from_manifest("https://example.com/games/latest"))
 
 
 if __name__ == "__main__":

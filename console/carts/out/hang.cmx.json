@@ -1,0 +1,14 @@
+{
+  "couchmix": 1,
+  "name": "hang",
+  "version": "0.1.0",
+  "exec": [
+    "bin/hang"
+  ],
+  "description": "Plays 15 seconds, then hangs without presenting.",
+  "cart": {
+    "url": "hang.cmx",
+    "sha256": "aed811c1d29e86b331b7ad8eab5a4a5018b6e5a50315d3a43738d6597a30ba91",
+    "size": 2959
+  }
+}

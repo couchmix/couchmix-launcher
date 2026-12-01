@@ -1,22 +1,28 @@
-"""A cart's manifest.json and its program, as the packer, the validator
+"""A cart's manifest (.cmx.json) and its program, as the packer, the validator
 and the runner read them (docs/DEVELOPING.md, "The cart").
 
-A cart runs its own aarch64 Linux program, whatever engine built it:
+A cart's metadata and execution contract live in a sibling .cmx.json file
+outside the .cmx zip archive:
 
-  {"couchmix": 1, "name": ..., "version": ..., "creator": ..., "description": ...,
-   "cover": "cover.png", "players": 2,
+  {"couchmix": 1, "release": 2, "name": ..., "version": ..., "creator": ...,
+   "description": ..., "cover": "cover.png", "players": 2,
    "exec": ["bin/game", "--fullscreen"], "env": {"GAME_DATA": "/app/assets"},
    "runtime": "couchmix-1", "save": {"max_bytes": 67108864},
-   "native_scale": false}            (true: the game sees a 4K TV as it is, not as 1920x1080)
+   "native_scale": false,
+   "cart": {"url": "game.cmx", "sha256": "<64 hex chars>", "size": 12345678}}
 
-Every cart runs offline. The library's validator checks a cart against
-these at install, from the zip; the supervisor checks them again at each
-launch, from the tree, since a dev cart is copied by hand. Standard
-library only.
+Every cart runs offline. The library's validator checks a cart against its
+manifest at install; the supervisor checks them again at each launch.
+Standard library only.
 """
 
+import hashlib
 import json
+import os
+import re
+import stat
 import struct
+import urllib.parse
 
 FORMAT = 1
 # The libraries a cart's program may take for granted (docs/DEVELOPING.md,
@@ -32,6 +38,7 @@ MAX_ARGS = 32
 MAX_ENV = 32
 MAX_ARG_LEN = 4096
 MANIFEST_MAX = 64 * 1024
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 # The ELF machine carts are built for: the Pi's. (The sim is aarch64 too.)
 EM_AARCH64 = 183
@@ -73,18 +80,45 @@ def _no_dup_keys(pairs):
 
 
 def loads(data):
-    """manifest.json's bytes as a dict, or Refused."""
+    """A manifest (.cmx.json)'s bytes as a dict, or Refused."""
     if len(data) > MANIFEST_MAX:
-        raise Refused("manifest_damaged", f"manifest.json is over {MANIFEST_MAX >> 10} KiB")
+        raise Refused("manifest_damaged", f"manifest is over {MANIFEST_MAX >> 10} KiB")
     try:
-        obj = json.loads(data.decode("utf-8"), object_pairs_hook=_no_dup_keys)
+        obj = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_no_dup_keys)
     except (UnicodeDecodeError, ValueError):
-        raise Refused("manifest_damaged", "manifest.json isn't JSON") from None
+        raise Refused("manifest_damaged", "manifest isn't valid JSON") from None
     except RecursionError:
-        raise Refused("manifest_damaged", "manifest.json is nested too deeply") from None
+        raise Refused("manifest_damaged", "manifest is nested too deeply") from None
     if not isinstance(obj, dict):
-        raise Refused("manifest_damaged", "manifest.json isn't a JSON object")
+        raise Refused("manifest_damaged", "manifest isn't a JSON object")
     return obj
+
+
+def sidecar_path(cmx_path):
+    """The sibling .cmx.json manifest path for a .cmx archive."""
+    return f"{cmx_path}.json"
+
+
+def read_file(path, *, label="manifest"):
+    """Read and parse a manifest JSON file without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        raise Refused("manifest_damaged", f"can't read {label} ({e.strerror})") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("manifest_damaged", f"{label} isn't a regular file")
+        if st.st_size > MANIFEST_MAX:
+            raise Refused("manifest_damaged", f"{label} is over {MANIFEST_MAX >> 10} KiB")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            raw = f.read(MANIFEST_MAX + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return loads(raw)
 
 
 def path_inside(s):
@@ -172,6 +206,16 @@ class Manifest:
         if not isinstance(native, bool):
             raise Refused("manifest_damaged", "\"native_scale\" isn't true or false")
         self.native_scale = native
+
+        release = obj.get("release")
+        if release is not None:
+            if not _whole(release) or int(release) < 1:
+                raise Refused("manifest_damaged", '"release" must be a positive whole number')
+            release = int(release)
+        self.release = release
+
+        cover = obj.get("cover")
+        self.cover = cover if isinstance(cover, str) and cover.strip() else None
 
     @property
     def program(self):
@@ -301,4 +345,188 @@ def check_interp(info, what="the program"):
     """Refused unless the program asks for the runtime's loader."""
     if info["interp"] != INTERP:
         raise Refused("bad_elf", f"{what} asks for the loader {info['interp'][:100]}; this console's is {INTERP}")
+
+
+# ─── remote .cmx.json sidecar helpers ─────────────────────────────────────
+
+_GiB = 1 << 30
+
+
+def _mib(n):
+    if n >= _GiB:
+        return f"{n / _GiB:.1f}".removesuffix(".0") + " GiB"
+    return f"{n / MiB:.0f} MiB" if n >= MiB else f"{n} bytes"
+
+
+def looks_like_json(head, content_type=""):
+    """Heuristic sniff before reading up to MANIFEST_MAX bytes from a stream."""
+    if head[:4] in (b"PK\x03\x04", b"\x7fELF"):
+        return False
+    stripped = head.removeprefix(b"\xef\xbb\xbf").lstrip()
+    if stripped.startswith(b"<"):
+        return False
+    if stripped.startswith((b"{", b"[")):
+        return True
+    return "json" in (content_type or "").lower()
+
+
+def resolve_base_url(chain, fallback=None):
+    """Choose the base URL for resolving relative links in a .cmx.json manifest.
+
+    Returns the last URL in chain ([request_url, *redirect_hops]) that has no
+    query string, so hosts that redirect assets to signed blob URLs (such as
+    GitHub Releases) resolve relative links against the release/tag URL rather
+    than the signed blob URL.
+    """
+    urls_in_chain = [u for u in chain if isinstance(u, str) and u]
+    for u in reversed(urls_in_chain):
+        if "?" not in u.split("#", 1)[0]:
+            return u
+    if fallback is not None:
+        return fallback
+    return urls_in_chain[-1] if urls_in_chain else ""
+
+
+def _resolve_link(raw_url, base_url, field_name, *, allow_http=False):
+    from library import urls
+
+    if (
+        not isinstance(raw_url, str)
+        or not raw_url.strip()
+        or len(raw_url.encode("utf-8", errors="surrogatepass")) > 4096
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_url)
+    ):
+        raise Refused("manifest_damaged", f'manifest "{field_name}" must be a non-empty URL string')
+    try:
+        resolved = urllib.parse.urljoin(base_url, raw_url.strip())
+        norm = urls.normalize(resolved)
+    except urls.BadURL as e:
+        raise Refused("manifest_damaged", f'manifest "{field_name}" is not valid: {e.detail}') from None
+    except ValueError as e:
+        raise Refused("manifest_damaged", f'manifest "{field_name}" is not valid: {e}') from None
+    if not allow_http and norm.startswith("http://"):
+        raise Refused("manifest_damaged", f'an https manifest cannot point to an http "{field_name}"')
+    return norm
+
+
+def manifest_sha256(obj):
+    """Canonical SHA-256 hex digest of a parsed manifest JSON object."""
+    canonical = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def parse_remote(raw_or_obj, base_url, *, allow_http=False, max_cart_bytes=None):
+    """Parse and validate a remote .cmx.json manifest.
+
+    Validates all execution rules (Manifest), required cart.sha256, optional
+    cart.url (defaulting to the sibling .cmx when base_url ends in .cmx.json),
+    optional cart.size, and optional cover URL (non-fatal note if invalid).
+    """
+    from library import urls
+
+    obj = loads(raw_or_obj) if isinstance(raw_or_obj, (bytes, bytearray)) else raw_or_obj
+    if not isinstance(obj, dict):
+        raise Refused("manifest_damaged", "manifest isn't a JSON object")
+
+    m = Manifest(obj)
+
+    cart = obj.get("cart")
+    if not isinstance(cart, dict):
+        raise Refused("manifest_damaged", 'manifest has no "cart" object')
+
+    sha = cart.get("sha256")
+    if not isinstance(sha, str) or SHA256_RE.fullmatch(sha) is None:
+        raise Refused(
+            "manifest_damaged",
+            'manifest "cart.sha256" must be a 64-character hex SHA-256 digest',
+        )
+    sha = sha.lower()
+
+    raw_url = cart.get("url")
+    if raw_url is None:
+        derived = urls.cart_url_from_manifest(base_url) if base_url else None
+        if not derived:
+            raise Refused("manifest_damaged", 'manifest "cart.url" is required')
+        cart_url = derived
+        if not allow_http and cart_url.startswith("http://"):
+            raise Refused("manifest_damaged", "an https manifest cannot point to an http cartridge")
+    else:
+        cart_url = _resolve_link(raw_url, base_url, "cart.url", allow_http=allow_http)
+
+    size = cart.get("size")
+    if size is not None:
+        if not _whole(size) or int(size) <= 0:
+            raise Refused("manifest_damaged", 'manifest "cart.size" must be a positive whole number of bytes')
+        size = int(size)
+        if max_cart_bytes is not None and size > max_cart_bytes:
+            raise Refused(
+                "too_large",
+                f"the cartridge is {_mib(size)}; the limit is {_mib(max_cart_bytes)}",
+            )
+
+    cover_url = None
+    cover_note = None
+    raw_cover = obj.get("cover")
+    if raw_cover is not None:
+        if not isinstance(raw_cover, str) or not raw_cover.strip():
+            cover_note = f"the cover {str(raw_cover)[:100]!r} isn't a valid image link"
+        else:
+            try:
+                cover_url = _resolve_link(raw_cover, base_url, "cover", allow_http=allow_http)
+            except Refused as r:
+                cover_note = r.detail
+
+    return {
+        "manifest": obj,
+        "manifest_sha256": manifest_sha256(obj),
+        "base_url": base_url,
+        "release": m.release,
+        "save_max": m.save_max,
+        "cart": {
+            "url": cart_url,
+            "sha256": sha,
+            "size": size,
+        },
+        "cover_url": cover_url,
+        "cover_note": cover_note,
+    }
+
+
+def compare_update(installed_sha256, installed_release, remote_info, *, installed_manifest_sha256=None):
+    """Classify a parsed remote .cmx.json relative to what is installed.
+
+    Returns "rollback", "up_to_date", or "update_available".
+    """
+    remote_release = remote_info.get("release")
+    if installed_release is not None:
+        if remote_release is None or remote_release < installed_release:
+            return "rollback"
+    cart_sha = remote_info["cart"]["sha256"]
+    if installed_sha256 and cart_sha == installed_sha256.lower():
+        remote_man_sha = remote_info.get("manifest_sha256")
+        if installed_manifest_sha256 and remote_man_sha and remote_man_sha != installed_manifest_sha256.lower():
+            return "update_available"
+        return "up_to_date"
+    return "update_available"
+
+
+def build_sidecar(cmx_path, manifest_obj, *, cart_url=None, release=None):
+    """Build a complete .cmx.json dict for a packed .cmx archive."""
+    h = hashlib.sha256()
+    with open(cmx_path, "rb") as f:
+        while chunk := f.read(MiB):
+            h.update(chunk)
+    size = os.path.getsize(cmx_path)
+
+    out = dict(manifest_obj)
+    if release is not None:
+        if not _whole(release) or int(release) < 1:
+            raise ValueError("release must be a positive integer")
+        out["release"] = int(release)
+    out["cart"] = {
+        "url": cart_url or urllib.parse.quote(os.path.basename(cmx_path), safe="-._~"),
+        "sha256": h.hexdigest(),
+        "size": size,
+    }
+    return out
 

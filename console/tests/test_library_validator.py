@@ -24,11 +24,11 @@ import zlib
 
 from test_library_kit import (DEFAULT_MANIFEST, EM_X86_64, MiB, PNG, SDL2, CARTS, CONSOLE, big_zip,
                               bomb_cart, cart, deflate, elf, no_present_program, patch_declared_size, raw_zip,
-                              console_cart, static_program, write, x86_program)
+                              console_cart, static_program, write, write_cart, x86_program)
 
 from library import validate
 
-URL = "https://example.com/games/space-race.cmx"
+URL = "https://example.com/games/space-race.cmx.json"
 SMALLFS = os.environ.get("COUCHMIX_TEST_SMALLFS")
 
 
@@ -45,21 +45,25 @@ class Base(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def path(self, data, name="c.cmx"):
-        return write(os.path.join(self.dir, name), data)
+    def path(self, data, name="c.cmx", manifest_data=DEFAULT_MANIFEST):
+        p = os.path.join(self.dir, name)
+        mpath = p + ".json"
+        if os.path.lexists(mpath):
+            os.unlink(mpath)
+        return write_cart(p, data, manifest=manifest_data)
 
-    def check(self, data, url=URL, **kw):
-        return validate.validate(self.path(data), url=url, **kw)
+    def check(self, data, url=URL, manifest_data=DEFAULT_MANIFEST, **kw):
+        return validate.validate(self.path(data, manifest_data=manifest_data), url=url, **kw)
 
-    def refused(self, data, reason, **kw):
-        r = self.check(data, **kw)
+    def refused(self, data, reason, manifest_data=DEFAULT_MANIFEST, **kw):
+        r = self.check(data, manifest_data=manifest_data, **kw)
         self.assertFalse(r["ok"], r)
         self.assertEqual(r["reason"], reason, r["detail"])
         self.assertTrue(r["detail"])
         return r
 
-    def accepted(self, data, **kw):
-        r = self.check(data, **kw)
+    def accepted(self, data, manifest_data=DEFAULT_MANIFEST, **kw):
+        r = self.check(data, manifest_data=manifest_data, **kw)
         self.assertTrue(r["ok"], (r["reason"], r["detail"]))
         return r
 
@@ -75,7 +79,7 @@ class ZipRules(Base):
         self.assertEqual(r["program"]["needed"], [SDL2, "libc.so.6"])
         self.assertEqual((r["save_max"], r["meta"]["save_max"]), (64 * MiB, 64 * MiB))
         self.assertEqual((r["files"], r["unpacked_total"]),
-                         (2, len(elf()) + len(json.dumps(DEFAULT_MANIFEST))))
+                         (1, len(elf())))
         self.assertTrue(r["full"])
         self.assertEqual(json.loads(json.dumps(r)), r)
 
@@ -105,7 +109,6 @@ class ZipRules(Base):
 
     def test_case_colliding_names(self):
         self.refused(cart(files=[("BIN/GAME", elf())]), "zip_ambiguous")
-        self.refused(cart(files=[("Manifest.json", b"{}")]), "zip_ambiguous")
         self.refused(cart(files=[("a/B.png", b"1"), ("a/b.png", b"2")]), "zip_ambiguous")
 
     def test_compression_methods(self):
@@ -115,7 +118,7 @@ class ZipRules(Base):
         self.refused(cart(compression=zipfile.ZIP_LZMA), "zip_unsupported")
 
     def test_encrypted_entry(self):
-        data = raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
+        data = raw_zip([{"name": "assets/a.txt", "data": b"hi"},
                         {"name": "bin/game", "data": elf(), "flags": 0x1}])
         self.refused(data, "zip_unsupported")
 
@@ -148,12 +151,11 @@ class ZipRules(Base):
     def test_total_unpacked_cap(self):
         # 255 assets of 256 MiB are 63.75 GiB: in. 257 are over 64 GiB.
         def assets(n):
-            return raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
-                            {"name": "bin/game", "data": elf()}]
+            return raw_zip([{"name": "bin/game", "data": elf()}]
                            + [{"name": f"assets/{i}.bin", "data": b"x", "usize": 256 * MiB} for i in range(n)])
         r = self.accepted(assets(255), full=False)
         self.assertEqual(r["unpacked_total"] >> 20, 255 * 256)
-        self.assertEqual(r["files"], 257)
+        self.assertEqual(r["files"], 256)
         r = self.refused(assets(257), "too_large")
         self.assertIn("unpacks to 64.3 GiB; the limit is 64 GiB", r["detail"])
         self.refused(assets(255), "too_large", caps={"total_bytes": 1 << 30})
@@ -161,15 +163,15 @@ class ZipRules(Base):
     def test_entry_count_cap(self):
         self.assertEqual(validate.CAPS["entries"], 100_000)
         files = [(f"a/{i}", b"") for i in range(50)]
-        r = self.refused(cart(files=files, compression=zipfile.ZIP_STORED), "too_large", caps={"entries": 51})
+        r = self.refused(cart(files=files, compression=zipfile.ZIP_STORED), "too_large", caps={"entries": 50})
         self.assertIn("files", r["detail"])
-        self.accepted(cart(files=files[:20]), caps={"entries": 51})
+        self.accepted(cart(files=files[:20]), caps={"entries": 50})
 
     def test_entry_count_counted_before_parsing(self):
         # The end record claims 2 entries; the directory holds 60. zipfile
         # would build all 60 (or millions) before anyone could count them.
-        entries = [{"name": "manifest.json", "data": b"{}"}, {"name": "bin/game", "data": elf()}]
-        entries += [{"name": f"a/{i}", "data": b""} for i in range(58)]
+        entries = [{"name": "bin/game", "data": elf()}]
+        entries += [{"name": f"a/{i}", "data": b""} for i in range(59)]
         data = bytearray(raw_zip(entries))
         eocd = data.rfind(b"PK\x05\x06")
         data[eocd + 8:eocd + 12] = b"\x02\x00\x02\x00"
@@ -182,7 +184,7 @@ class ZipRules(Base):
         files = [(f"a/{i}", b"") for i in range(70_000)]
         data = cart(files=files, compression=zipfile.ZIP_STORED)
         self.assertIn(b"PK\x06\x06", data[-200:])
-        self.assertEqual(self.accepted(data)["files"], 70_002)
+        self.assertEqual(self.accepted(data)["files"], 70_001)
         self.refused(data, "too_large", caps={"entries": 69_999})
         self.refused(b"PK\x03\x04" + b"\0" * 60 + data, "zip_ambiguous")
 
@@ -193,7 +195,6 @@ class ZipRules(Base):
         def commented(n):
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as z:
-                z.writestr("manifest.json", json.dumps(DEFAULT_MANIFEST))
                 z.writestr("bin/game", elf())
                 for i in range(n):
                     zi = zipfile.ZipInfo(f"a/{i}")
@@ -275,8 +276,8 @@ class ZipRules(Base):
 
     def test_deflate_helper_roundtrip(self):
         # The hand-built zips use raw deflate; make sure zipfile agrees.
-        p, m = elf(), json.dumps(DEFAULT_MANIFEST).encode()
-        data = raw_zip([{"name": "manifest.json", "data": m},
+        p = elf()
+        data = raw_zip([{"name": "assets/a.txt", "data": b"hello"},
                         {"name": "bin/game", "data": deflate(p), "method": 8, "crc": zlib.crc32(p), "usize": len(p)}])
         self.accepted(data)
 
@@ -336,9 +337,13 @@ class TreeRules(Base):
             r = self.refused(cart(files=[(name, b"x")]), "bad_tree")
             self.assertIn("isn't a path inside", r["detail"], name)
         # By hand too, where zipfile writes the name as given.
-        data = raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
-                        {"name": "bin/game", "data": elf()}, {"name": "../../.bashrc", "data": b"x"}])
+        data = raw_zip([{"name": "bin/game", "data": elf()}, {"name": "../../.bashrc", "data": b"x"}])
         self.refused(data, "bad_tree")
+
+    def test_manifest_json_inside_archive_refused(self):
+        for bad_name in ("manifest.json", "MANIFEST.JSON", "manifest.json/extra"):
+            r = self.refused(cart(files=[(bad_name, b"{}")]), "bad_tree")
+            self.assertIn("beside the .cmx", r["detail"], bad_name)
 
     def test_symlinks(self):
         link = stat.S_IFLNK | 0o777
@@ -348,8 +353,7 @@ class TreeRules(Base):
         self.refused(cart(program=False, files=[("bin/game", b"/usr/bin/true", link)]), "bad_tree")
         self.refused(cart(files=[("assets/", b"/home", link)]), "bad_tree")
         # As another zip tool writes one.
-        data = raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
-                        {"name": "bin/game", "data": elf(), "mode": stat.S_IFREG | 0o755},
+        data = raw_zip([{"name": "bin/game", "data": elf(), "mode": stat.S_IFREG | 0o755},
                         {"name": "lib/libSDL2-2.0.so.0", "data": b"/usr/lib/x", "mode": link}])
         self.refused(data, "bad_tree")
 
@@ -374,14 +378,13 @@ class TreeRules(Base):
 
     def test_directories_given_or_not(self):
         r = self.accepted(cart(files=[("assets/", b""), ("assets/a.png", b"y"), ("assets/empty/", b"")]))
-        self.assertEqual(r["files"], 3)
+        self.assertEqual(r["files"], 2)
         self.accepted(cart(files=[("assets/deep/er/a.png", b"y")]))
 
     def test_no_modes_at_all(self):
         # A zip from a tool that keeps no unix modes: files and directories
         # by their names.
-        data = raw_zip([{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()},
-                        {"name": "bin/", "data": b""}, {"name": "bin/game", "data": elf()}])
+        data = raw_zip([{"name": "bin/", "data": b""}, {"name": "bin/game", "data": elf()}])
         self.accepted(data)
 
     def test_names_too_long_for_the_card(self):
@@ -392,148 +395,156 @@ class TreeRules(Base):
 
 class ManifestRules(Base):
     def test_no_manifest(self):
-        r = self.refused(cart(manifest=None), "manifest_damaged")
-        self.assertIn("no manifest.json", r["detail"])
+        r = self.refused(cart(), "manifest_damaged", manifest_data=None)
+        self.assertIn("no .cmx.json manifest", r["detail"])
         # What the page says comes from the URL, then.
         self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("space-race", "url"))
 
     def test_not_json(self):
-        self.refused(cart(manifest="{not json"), "manifest_damaged")
-        self.refused(cart(manifest=b"\xff\xfe\x00"), "manifest_damaged")
-        self.refused(cart(manifest=json.dumps(DEFAULT_MANIFEST).encode("utf-16")), "manifest_damaged")
-        self.refused(cart(manifest=b"\xef\xbb\xbf" + json.dumps(DEFAULT_MANIFEST).encode()), "manifest_damaged")
+        self.refused(cart(), "manifest_damaged", manifest_data="{not json")
+        self.refused(cart(), "manifest_damaged", manifest_data=b"\xff\xfe\x00")
+        self.refused(cart(), "manifest_damaged", manifest_data=json.dumps(DEFAULT_MANIFEST).encode("utf-16"))
+        # UTF-8 BOM is accepted for web-hosted .cmx.json files.
+        self.accepted(cart(), manifest_data=b"\xef\xbb\xbf" + json.dumps(DEFAULT_MANIFEST).encode())
         # Nested past json's own limit: not damage to the zip.
-        r = self.refused(cart(manifest="[" * 60000), "manifest_damaged")
+        r = self.refused(cart(), "manifest_damaged", manifest_data="[" * 60000)
         if sys.version_info < (3, 15):
             self.assertIn("nested too deeply", r["detail"])
         else:
-            self.assertIn("manifest.json", r["detail"])
+            self.assertIn("manifest", r["detail"])
 
     def test_not_an_object(self):
         for raw in ("[1, 2]", '"name"', "null"):
-            self.refused(cart(manifest=raw), "manifest_damaged")
+            self.refused(cart(), "manifest_damaged", manifest_data=raw)
 
     def test_manifest_size_cap(self):
         big = manifest(pad="y" * (64 * 1024))
-        r = self.refused(cart(manifest=big), "manifest_damaged")
+        r = self.refused(cart(), "manifest_damaged", manifest_data=big)
         self.assertIn("the limit is 65536 bytes", r["detail"])
 
     def test_a_key_twice(self):
         raw = json.dumps(DEFAULT_MANIFEST)[:-1] + ', "name": "Other"}'
-        r = self.refused(cart(manifest=raw), "manifest_damaged")
+        r = self.refused(cart(), "manifest_damaged", manifest_data=raw)
         self.assertIn("twice", r["detail"])
 
     def test_keys_are_read_as_written(self):
         # As the runner reads them: "Name" isn't "name".
-        r = self.accepted(cart(manifest=manifest(name=None, Name="Shouty")))
+        r = self.accepted(cart(), manifest_data=manifest(name=None, Name="Shouty"))
         self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("space-race", "url"))
 
     def test_the_format(self):
-        r = self.refused(cart(manifest=manifest(couchmix=2)), "format_unsupported")
+        r = self.refused(cart(), "format_unsupported", manifest_data=manifest(couchmix=2))
         self.assertEqual(r["detail"], "made for cart format 2; this console plays format 1")
         self.assertEqual(r["meta"]["name"], "Test Cart", "the page's name all the same")
         for bad in (None, "1", True, [1]):
-            self.refused(cart(manifest=manifest(couchmix=bad)), "manifest_damaged")
-        self.accepted(cart(manifest=manifest(couchmix=1.0)))
+            self.refused(cart(), "manifest_damaged", manifest_data=manifest(couchmix=bad))
+        self.accepted(cart(), manifest_data=manifest(couchmix=1.0))
 
     def test_the_runtime(self):
-        r = self.refused(cart(manifest=manifest(runtime="couchmix-2")), "runtime_unsupported")
+        r = self.refused(cart(), "runtime_unsupported", manifest_data=manifest(runtime="couchmix-2"))
         self.assertEqual(r["detail"], "built for runtime couchmix-2; this console has couchmix-1")
-        self.refused(cart(manifest=manifest(runtime=2)), "manifest_damaged")
+        self.refused(cart(), "manifest_damaged", manifest_data=manifest(runtime=2))
         # Left out, it's this console's.
-        self.accepted(cart(manifest=manifest(runtime=None)))
+        self.accepted(cart(), manifest_data=manifest(runtime=None))
 
     def test_exec(self):
-        r = self.accepted(cart(manifest=manifest(exec=["bin/game", "--fullscreen", ""])))
+        r = self.accepted(cart(), manifest_data=manifest(exec=["bin/game", "--fullscreen", ""]))
         self.assertEqual(r["program"]["exec"], ["bin/game", "--fullscreen", ""])
         for bad in (None, [], "bin/game", [5], ["/usr/bin/sh"], ["../bin/sh"], ["bin/../game"], ["bin//game"],
                     ["bin/game", 5], ["bin/game"] + ["x"] * 32, ["bin/game", "x" * 4097], ["bin/game\0"]):
-            self.refused(cart(manifest=manifest(exec=bad)), "bad_exec")
-        self.accepted(cart(manifest=manifest(exec=["bin/game"] + ["x"] * 31)))
+            self.refused(cart(), "bad_exec", manifest_data=manifest(exec=bad))
+        self.accepted(cart(), manifest_data=manifest(exec=["bin/game"] + ["x"] * 31))
 
     def test_the_program_is_in_the_cart(self):
-        r = self.refused(cart(program=False), "bad_exec")
+        r = self.refused(cart(program=False, files=[("assets/a.txt", b"x")]), "bad_exec")
         self.assertIn("has no bin/game", r["detail"])
-        self.refused(cart(manifest=manifest(exec=["bin/other"])), "bad_exec")
-        r = self.refused(cart(manifest=manifest(exec=["bin"])), "bad_exec")
+        self.refused(cart(), "bad_exec", manifest_data=manifest(exec=["bin/other"]))
+        r = self.refused(cart(), "bad_exec", manifest_data=manifest(exec=["bin"]))
         self.assertIn("is a directory", r["detail"])
         # Names are exact: the jail's /app is a case-sensitive filesystem.
         self.refused(cart(program_name="bin/Game"), "bad_exec")
-        r = self.accepted(cart(manifest=manifest(exec=["game.bin"]), program_name="game.bin"))
+        r = self.accepted(cart(program_name="game.bin"), manifest_data=manifest(exec=["game.bin"]))
         self.assertEqual(r["program"]["path"], "game.bin")
 
     def test_env(self):
-        self.accepted(cart(manifest=manifest(env={"GAME_DATA": "/app/assets", "SDL_RENDER_DRIVER": "opengles2",
-                                                  "_x": ""})))
+        self.accepted(cart(), manifest_data=manifest(env={"GAME_DATA": "/app/assets", "SDL_RENDER_DRIVER": "opengles2",
+                                                          "_x": ""}))
         for bad in ({"LD_PRELOAD": "/app/x.so"}, {"LD_LIBRARY_PATH": "/app"}, {"SDL_VIDEODRIVER": "x11"},
                     {"COUCHMIX_SAVE_DIR": "/tmp"}, {"HOME": "/app"}, {"XDG_RUNTIME_DIR": "/tmp"},
                     {"1BAD": "x"}, {"A-B": "x"}, {"": "x"}, {"OK": 5}, {"OK": "a\0b"},
                     {f"K{i}": "v" for i in range(33)}):
-            self.refused(cart(manifest=manifest(env=bad)), "bad_env")
-        self.refused(cart(manifest=manifest(env=["A=1"])), "bad_env")
+            self.refused(cart(), "bad_env", manifest_data=manifest(env=bad))
+        self.refused(cart(), "bad_env", manifest_data=manifest(env=["A=1"]))
 
     def test_saves(self):
         self.assertEqual(self.accepted(cart())["save_max"], 64 * MiB)
-        self.assertEqual(self.accepted(cart(manifest=manifest(save={"max_bytes": 1024})))["save_max"], 1024)
-        self.assertEqual(self.accepted(cart(manifest=manifest(save={"max_bytes": 256 * MiB})))["save_max"], 256 * MiB)
-        r = self.refused(cart(manifest=manifest(save={"max_bytes": 256 * MiB + 1})), "save_too_large")
+        self.assertEqual(self.accepted(cart(), manifest_data=manifest(save={"max_bytes": 1024}))["save_max"], 1024)
+        self.assertEqual(self.accepted(cart(), manifest_data=manifest(save={"max_bytes": 256 * MiB}))["save_max"], 256 * MiB)
+        r = self.refused(cart(), "save_too_large", manifest_data=manifest(save={"max_bytes": 256 * MiB + 1}))
         self.assertIn("256 MiB", r["detail"])
         for bad in ({"max_bytes": -1}, {"max_bytes": "1"}, {"max_bytes": 1.5}, [1]):
-            self.refused(cart(manifest=manifest(save=bad)), "manifest_damaged")
+            self.refused(cart(), "manifest_damaged", manifest_data=manifest(save=bad))
 
 
 class GamePage(Base):
     def test_name_fallbacks(self):
-        self.assertEqual(self.accepted(cart(manifest=manifest(name="  Moon   Lander ")))["meta"]["name"],
+        self.assertEqual(self.accepted(cart(), manifest_data=manifest(name="  Moon   Lander "))["meta"]["name"],
                          "Moon Lander")
         for bad in ("", "   ", 7, ["x"], "\x00\n"):
-            r = self.accepted(cart(manifest=manifest(name=bad)))
+            r = self.accepted(cart(), manifest_data=manifest(name=bad))
             self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("space-race", "url"))
-        r = self.accepted(cart(manifest=manifest(name=None)), url="https://example.com/")
+        r = self.accepted(cart(), manifest_data=manifest(name=None), url="https://example.com/")
         self.assertEqual((r["meta"]["name"], r["meta"]["name_source"]), ("Untitled game", "default"))
-        self.assertEqual(self.accepted(cart(manifest=manifest(name=None)), url=None)["meta"]["name"], "Untitled game")
-        self.assertEqual(len(self.accepted(cart(manifest=manifest(name="x" * 500)))["meta"]["name"]), 100)
+        self.assertEqual(self.accepted(cart(), manifest_data=manifest(name=None), url=None)["meta"]["name"], "Untitled game")
+        self.assertEqual(len(self.accepted(cart(), manifest_data=manifest(name="x" * 500))["meta"]["name"]), 100)
 
     def test_text_is_text_for_the_tv(self):
-        m = self.accepted(cart(manifest=manifest(name="Moon\nLander\x00\x1b[2J", version="1.0\r\n\t",
-                                                 creator="Some\tOne", description="Line one.\n\n\x07Line\ttwo.")))["meta"]
+        m = self.accepted(cart(), manifest_data=manifest(name="Moon\nLander\x00\x1b[2J", version="1.0\r\n\t",
+                                                         creator="Some\tOne", description="Line one.\n\n\x07Line\ttwo."))["meta"]
         self.assertEqual((m["name"], m["version"], m["creator"]), ("Moon Lander [2J", "1.0", "Some One"))
         self.assertEqual(m["description"], "Line one.\nLine two.")
-        m = self.accepted(cart(manifest=manifest(version="\x07", creator=5, description=["x"])))["meta"]
+        m = self.accepted(cart(), manifest_data=manifest(version="\x07", creator=5, description=["x"]))["meta"]
         self.assertEqual((m["version"], m["creator"], m["description"]), (None, None, None))
-        m = self.accepted(cart(manifest=manifest(description="d" * 5000, version="v" * 100)))["meta"]
+        m = self.accepted(cart(), manifest_data=manifest(description="d" * 5000, version="v" * 100))["meta"]
         self.assertEqual((len(m["description"]), len(m["version"])), (1000, 40))
 
     def test_players(self):
         for given, shown in ((None, 1), (1, 1), (2, 2), (4, 4), (8, 8), (2.0, 2), (0, None), (9, None),
                              ("2", None), (True, None), (2.5, None)):
-            r = self.accepted(cart(manifest=manifest(players=given)))
+            r = self.accepted(cart(), manifest_data=manifest(players=given))
             self.assertEqual(r["meta"]["players"], shown, given)
             if shown is None:
                 self.assertIn("treats it as 1", r["meta"]["notes"][0])
             else:
                 self.assertEqual(r["meta"]["notes"], [])
 
-    def test_cover(self):
-        r = self.accepted(cart(manifest=manifest(cover="cover.png"), files=[("cover.png", PNG)]))
-        self.assertEqual((r["meta"]["cover"], r["meta"]["notes"]), ("cover.png", []))
-        r = self.accepted(cart(manifest=manifest(cover="art/c.jpg"), files=[("art/c.jpg", b"\xff\xd8\xff\xe0" + bytes(20))]))
-        self.assertEqual(r["meta"]["cover"], "art/c.jpg")
-        self.assertIsNone(self.accepted(cart())["meta"]["cover"])
-        # Anything else is a note, not a refusal.
-        big = patch_declared_size(cart(manifest=manifest(cover="cover.png"), files=[("cover.png", PNG)],
-                                       compression=zipfile.ZIP_STORED), "cover.png", 9 * MiB)
-        for data, why in ((cart(manifest=manifest(cover="cover.png"), files=[("cover.png", b"GIF89a" + bytes(9))]),
-                           "isn't a PNG or JPEG"),
-                          (cart(manifest=manifest(cover="cover.png")), "isn't a file"),
-                          (cart(manifest=manifest(cover="../cover.png")), "isn't a file"),
-                          (cart(manifest=manifest(cover="assets/"), files=[("assets/", b"")]), "isn't a file"),
-                          (cart(manifest=manifest(cover=5)), "isn't a file"),
-                          (big, "the limit is 8 MiB")):
-            r = self.check(data, full=False)
-            self.assertTrue(r["ok"], r["detail"])
-            self.assertIsNone(r["meta"]["cover"])
-            self.assertIn(why, r["meta"]["notes"][0])
+    def test_remote_manifest_cart_and_cover_urls(self):
+        sha = "a" * 64
+        obj = manifest(cover="art/blocks-cover.png", cart={"url": "blocks-1.2.cmx", "sha256": sha, "size": 1234})
+        rem = validate.mf.parse_remote(obj, "https://cdn.example.com/games/blocks.cmx.json")
+        self.assertEqual(rem["cart"]["url"], "https://cdn.example.com/games/blocks-1.2.cmx")
+        self.assertEqual(rem["cart"]["sha256"], sha)
+        self.assertEqual(rem["cover_url"], "https://cdn.example.com/games/art/blocks-cover.png")
+        self.assertIsNone(rem["cover_note"])
+
+        # Absolute CDN cover URL works too; cart.url defaults to sibling .cmx when omitted
+        obj2 = manifest(cover="https://img.cdn.example.com/c.png", cart={"sha256": sha})
+        rem2 = validate.mf.parse_remote(obj2, "https://example.com/games/blocks.cmx.json")
+        self.assertEqual(rem2["cart"]["url"], "https://example.com/games/blocks.cmx")
+        self.assertEqual(rem2["cover_url"], "https://img.cdn.example.com/c.png")
+
+        # Missing or invalid cart.sha256 is refused
+        with self.assertRaises(validate.Refused) as cm:
+            validate.mf.parse_remote(manifest(cart={"url": "blocks.cmx"}), "https://example.com/blocks.cmx.json")
+        self.assertEqual(cm.exception.reason, "manifest_damaged")
+
+        # Plain http cover on an https manifest is a non-fatal note, not a refusal
+        rem3 = validate.mf.parse_remote(
+            manifest(cover="http://insecure.example.com/c.png", cart={"sha256": sha}),
+            "https://example.com/blocks.cmx.json",
+        )
+        self.assertIsNone(rem3["cover_url"])
+        self.assertIn("http", rem3["cover_note"])
 
 
 class ProgramRules(Base):
@@ -629,7 +640,7 @@ class ProgramRules(Base):
         # 4 KiB-only or foreign-architecture ELF shared libraries in lib/ are refused as bad_elf.
         r = self.accepted(cart(files=[("lib/libfoo.so.1", elf(etype=3, interp=None, needed=("libc.so.6",)), 0o100755),
                                       ("lib/libbar.so", self._with_pt_load(elf(etype=3, interp=None), 0x4000), 0o100755)]))
-        self.assertEqual(r["files"], 4)
+        self.assertEqual(r["files"], 3)
         bad_4k = self._with_pt_load(elf(etype=3, interp=None, needed=("libc.so.6",)), 0x1000)
         r = self.refused(cart(files=[("lib/libfoo.so.1", bad_4k, 0o100755)]), "bad_elf")
         self.assertIn("lib/libfoo.so.1", r["detail"])
@@ -672,7 +683,7 @@ class Extract(Base):
         out = validate.extract(self.path(data), dest)
         F, D = stat.S_IFREG, stat.S_IFDIR
         self.assertEqual(self.tree(dest), {
-            "manifest.json": (F, 0o644), "bin": (D, 0o755), "bin/game": (F, 0o755),
+            "bin": (D, 0o755), "bin/game": (F, 0o755),
             "assets": (D, 0o755), "assets/a.png": (F, 0o644), "assets/deep": (D, 0o755),
             "assets/deep/er": (D, 0o755), "assets/deep/er/b.txt": (F, 0o644),
             "lib": (D, 0o755), "lib/libfoo.so.1": (F, 0o755), "tools": (D, 0o755), "tools/run.sh": (F, 0o755),
@@ -682,15 +693,14 @@ class Extract(Base):
             self.assertEqual(f.read(), elf())
         with open(os.path.join(dest, "assets", "a.png"), "rb") as f:
             self.assertEqual(f.read(), b"A" * 5000)
-        self.assertEqual(out["files"], 7)
+        self.assertEqual(out["files"], 6)
         self.assertEqual(out["dirs"], 7)
         self.assertEqual(out["bytes"], validate.validate(self.path(data))["unpacked_total"])
 
     def test_the_program_is_executable_whatever_its_mode(self):
-        data = raw_zip([{"name": "manifest.json", "data": json.dumps(manifest(exec=["game"])).encode()},
-                        {"name": "game", "data": elf(), "mode": 0o100600}, {"name": "data.bin", "data": b"x"}])
+        data = raw_zip([{"name": "game", "data": elf(), "mode": 0o100600}, {"name": "data.bin", "data": b"x"}])
         dest = os.path.join(self.dir, "root")
-        validate.extract(self.path(data), dest)
+        validate.extract(self.path(data, manifest_data=manifest(exec=["game"])), dest)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(dest, "game")).st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(dest, "data.bin")).st_mode), 0o644)
 
@@ -707,12 +717,12 @@ class Extract(Base):
     def test_a_cart_it_shouldnt_have_been_given(self):
         # The tree's rules are checked again: nothing is made.
         dest = os.path.join(self.dir, "root")
-        for data, reason in ((cart(files=[("a/link", b"/etc", stat.S_IFLNK | 0o777)]), "bad_tree"),
-                             (cart(files=[("../x", b"")]), "bad_tree"),
-                             (cart(manifest=manifest(exec=["/bin/sh"])), "bad_exec"),
-                             (cart(manifest=None), "manifest_damaged")):
+        for data, mdata, reason in ((cart(files=[("a/link", b"/etc", stat.S_IFLNK | 0o777)]), DEFAULT_MANIFEST, "bad_tree"),
+                                    (cart(files=[("../x", b"")]), DEFAULT_MANIFEST, "bad_tree"),
+                                    (cart(), manifest(exec=["/bin/sh"]), "bad_exec"),
+                                    (cart(), None, "manifest_damaged")):
             with self.assertRaises(validate.Refused) as cm:
-                validate.extract(self.path(data), dest)
+                validate.extract(self.path(data, manifest_data=mdata), dest)
             self.assertEqual(cm.exception.reason, reason)
             self.assertFalse(os.path.lexists(dest))
 
@@ -910,7 +920,7 @@ class Extract(Base):
         p = subprocess.run([sys.executable, os.path.join(CONSOLE, "library", "validate.py"), self.path(cart()),
                             "--extract", dest], capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(p.stdout)["extracted"]["files"], 2)
+        self.assertEqual(json.loads(p.stdout)["extracted"]["files"], 1)
         self.assertTrue(os.path.isfile(os.path.join(dest, "bin", "game")))
 
 

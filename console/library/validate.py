@@ -1,23 +1,22 @@
 """Install-time cart validation, and unpacking a cart into the library.
 
-A cart (docs/DEVELOPING.md, "The cart") is a zip of a tree: a
-manifest.json, the program it names (an aarch64 ELF, dynamically linked,
-from any engine), and whatever else the game reads. It's
-validated once, when it's downloaded, then unpacked into
-library/<id>/root/ (extract) and the archive deleted; a launch only checks
-that the tree is still there. Standard library only. Every declared size
-is checked against the caps before a byte is inflated, so a zip bomb costs
-nothing.
+A cart (docs/DEVELOPING.md, "The cart") is a zip of a tree (an aarch64 ELF,
+dynamically linked, from any engine, and whatever else the game reads) paired
+with a sibling .cmx.json manifest outside the archive. It's validated once,
+when it's downloaded, then unpacked into library/<id>/root/ (extract) and the
+archive deleted; a launch only checks that the tree and manifest are still
+there. Standard library only. Every declared size is checked against the caps
+before a byte is inflated, so a zip bomb costs nothing.
 
 The zip: anything two zip readers could read differently is refused
 (prepended data, duplicate names, names that differ only in case); stored
 and deflate only, nothing encrypted, every declared size under the caps.
 The tree: every name a path inside the cart, a file or a directory, no
-symlink or special file. The manifest: read by runner/manifest.py, as the
-runner reads it at launch. The program: exec[0] is an ELF64 aarch64
-program (bad_elf) dynamically linked (static_binary) with the console's
-loader, its PT_LOAD segments aligned for 16 KiB pages, and so is every
-lib/*.so* the cart bundles.
+symlink or special file. The manifest: read from the sibling .cmx.json (or
+passed as manifest_obj) by runner/manifest.py, as the runner reads it at
+launch. The program: exec[0] is an ELF64 aarch64 program (bad_elf) dynamically
+linked (static_binary) with the console's loader, its PT_LOAD segments aligned
+for 16 KiB pages, and so is every lib/*.so* the cart bundles.
 
 validate() never raises for a bad cart: it returns a dict (ok, reason,
 detail, size, manifest, meta, program, save_max, files,
@@ -140,6 +139,7 @@ def page_meta(obj, url):
 # console that gains a runtime takes its carts.
 RUNTIME_REASONS = ("format_unsupported", "runtime_unsupported")
 
+
 def runtime_refusal(obj):
     if not isinstance(obj, dict):
         return None
@@ -214,9 +214,7 @@ def _count_entries(src, caps):
 
 
 class _File:
-    """A cart on disk. The fetch worker's precheck passes validate()
-    something else with the same three: the cart on its server, read with
-    Range requests (fetch.RangeSource)."""
+    """A cart on disk."""
 
     def __init__(self, path):
         self.path = path
@@ -319,6 +317,8 @@ def _check_tree(infos):
         path = name[:-1] if is_dir else name
         if not mf.path_inside(path):
             raise Refused("bad_tree", f"{name[:200]!r} isn't a path inside the cartridge")
+        if fold(path) == "manifest.json" or fold(path).startswith("manifest.json/"):
+            raise Refused("bad_tree", "manifest.json must sit beside the .cmx archive, not inside it")
         if len(path.encode()) > NAME_MAX or any(len(p.encode()) > NAME_PART_MAX for p in path.split("/")):
             raise Refused("bad_tree", f"{name[:200]!r} in the cartridge is a name too long for the card")
         # The unix mode, when the archive gives one (zero when it doesn't).
@@ -344,22 +344,37 @@ def _check_tree(infos):
     return files, dirs
 
 
-def _read_manifest(z, files, caps):
-    info = files.get("manifest.json")
-    if info is None:
-        raise Refused("manifest_damaged", "the cartridge has no manifest.json")
+def _load_manifest(path, caps, manifest_obj=None, manifest_path=None):
+    """Load the cart's external .cmx.json manifest from manifest_obj,
+    manifest_path, or the sibling <path>.json file."""
+    if manifest_obj is not None:
+        if not isinstance(manifest_obj, dict):
+            raise Refused("manifest_damaged", "manifest isn't a JSON object")
+        return manifest_obj
+    mpath = manifest_path or (mf.sidecar_path(path) if path else None)
+    if not mpath:
+        raise Refused("manifest_damaged", "the cartridge has no .cmx.json manifest")
     limit = min(caps["manifest_bytes"], mf.MANIFEST_MAX)
-    if info.file_size > limit:
-        raise Refused("manifest_damaged", f"manifest.json is {mib(info.file_size)}; the limit is {mib(limit)}")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        raw = z.read(info)
-    except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
-        raise Refused("zip_damaged", f"manifest.json can't be read ({e})") from None
+        fd = os.open(mpath, flags)
+    except OSError as e:
+        raise Refused("manifest_damaged", f"the cartridge has no .cmx.json manifest ({e.strerror})") from None
     try:
-        return mf.loads(raw)
-    except RecursionError:
-        # json's own limit, which 64 KiB of "[" is well past.
-        raise Refused("manifest_damaged", "manifest.json is nested too deeply") from None
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("manifest_damaged", f"{os.path.basename(mpath)} isn't a regular file")
+        if st.st_size > limit:
+            raise Refused("manifest_damaged", f"{os.path.basename(mpath)} is {mib(st.st_size)}; the limit is {mib(limit)}")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            raw = f.read(limit + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > limit:
+        raise Refused("manifest_damaged", f"{os.path.basename(mpath)} is over {mib(limit)}")
+    return mf.loads(raw)
 
 
 class _Member:
@@ -381,41 +396,14 @@ class _Member:
         self.f.close()
 
 
-def _cover(obj, files, z, notes):
-    """The cover's path in the tree, if it's a PNG or JPEG file there; a
-    note on the game page if it isn't."""
-    c = obj.get("cover")
-    if c is None:
-        return None
-    if not isinstance(c, str) or not mf.path_inside(c) or c not in files:
-        notes.append(f"the cover {str(c)[:100]!r} isn't a file in the cartridge")
-        return None
-    info = files[c]
-    if info.file_size > COVER_MAX:
-        notes.append(f"the cover {c!r} is {mib(info.file_size)}; the limit is {mib(COVER_MAX)}")
-        return None
-    try:
-        with z.open(info) as f:
-            head = f.read(8)
-    except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as e:
-        raise Refused("zip_damaged", f"the cover {c!r} can't be read ({e})") from None
-    if not head.startswith(IMAGE_MAGIC):
-        notes.append(f"the cover {c!r} isn't a PNG or JPEG image")
-        return None
-    return c
+def validate(path, url=None, caps=None, full=True, progress=None, source=None,
+             manifest_obj=None, manifest_path=None):
+    """Validate a .cmx against its external .cmx.json manifest. Never raises
+    for a bad cart: returns the dict the module's docstring describes.
 
-
-def validate(path, url=None, caps=None, full=True, progress=None, source=None):
-    """Validate a .cmx. Never raises for a bad cart: returns the dict the
-    module's docstring describes.
-
-    full=False skips inflating every entry (the CRC check), for a caller
-    holding the supervisor's lock: that's a pass over the whole file, a
-    minute and a half per 8 GiB on the Pi. Everything else is the same, and
-    costs what the entry count does. progress(done, total) follows the full
-    pass (see _inflate_all). source, in place of path: where else the cart
-    is read from (see _File); a BaseException it raises isn't a refusal,
-    and passes through."""
+    full=False skips inflating every entry (the CRC check). progress(done, total)
+    follows the full pass (see _inflate_all). manifest_obj (a parsed dict) or
+    manifest_path overrides the default sibling <path>.json file."""
     caps = {**CAPS, **(caps or {})}
     t0 = time.monotonic()
     res = {"ok": False, "reason": None, "detail": None, "size": None, "full": full, "took_s": None,
@@ -435,7 +423,7 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
         files, dirs = _check_tree(z.infolist())
         res["files"], res["unpacked_total"] = len(files), total
 
-        obj = _read_manifest(z, files, caps)
+        obj = _load_manifest(path, caps, manifest_obj=manifest_obj, manifest_path=manifest_path)
         res["manifest"] = obj
         meta = res["meta"] = page_meta(obj, url)
         m = mf.Manifest(obj)
@@ -465,7 +453,6 @@ def validate(path, url=None, caps=None, full=True, progress=None, source=None):
                     mf.check_shared_lib(lib_member.read, lib_info.file_size, lib_what)
                 finally:
                     lib_member.close()
-        meta["cover"] = _cover(obj, files, z, meta["notes"])
         if full:
             _inflate_all(z, progress)
         res["ok"] = True
@@ -550,7 +537,8 @@ def _fsync_path(path):
         os.close(fd)
 
 
-def extract(path, dest, progress=None, metrics=None):
+def extract(path, dest, progress=None, metrics=None, *,
+            exec_path=None, manifest_obj=None, manifest_path=None):
     """Unpack the cart at path, already validated, into dest, which mustn't
     exist (its parent must). Regular files and directories only, nothing
     else is made: files 0755 when their zip mode has an exec bit or they're
@@ -599,11 +587,14 @@ def extract(path, dest, progress=None, metrics=None):
 
     done, files, dirs = 0, {}, set()
     try:
+        if exec_path is not None:
+            exe = exec_path
+        else:
+            raw_man = _load_manifest(path, CAPS, manifest_obj=manifest_obj, manifest_path=manifest_path)
+            exe = mf.Manifest(raw_man).exec[0]
         with zipfile.ZipFile(path) as z:
             infos = z.infolist()
             files, dirs = _check_tree(infos)
-            raw_man = _read_manifest(z, files, CAPS)
-            exe = mf.Manifest(raw_man).exec[0]
             total = sum(i.file_size for i in files.values())
             os.mkdir(dest, 0o755)
             try:
@@ -724,7 +715,7 @@ def main(argv):
         out = validate(argv[0])
         if out["ok"]:
             try:
-                out["extracted"] = extract(argv[0], argv[2])
+                out["extracted"] = extract(argv[0], argv[2], manifest_obj=out["manifest"])
             except Refused as r:
                 out.update(ok=False, reason=r.reason, detail=r.detail)
             except OSError as e:

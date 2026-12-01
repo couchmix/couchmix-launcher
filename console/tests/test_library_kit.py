@@ -9,6 +9,7 @@ that run the real jail.
 No tests in here; the test_library_* modules import it.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -122,17 +123,14 @@ def entry(name, mode=None, compression=zipfile.ZIP_DEFLATED):
 
 def cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="bin/game",
          compression=zipfile.ZIP_DEFLATED):
-    """A .cmx as bytes. manifest: a dict, raw str or bytes, or None for
-    none. program: what's at program_name, 0755 (default elf()), or False
+    """A .cmx as bytes (pure game payload; no manifest.json inside).
+    program: what's at program_name, 0755 (default elf()), or False
     for nothing there. files: more entries, (name, bytes) or (name, bytes,
     unix mode); a name ending in / is a directory; duplicates allowed."""
     buf = io.BytesIO()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # zipfile warns about duplicate names
         with zipfile.ZipFile(buf, "w", compression) as z:
-            if manifest is not None:
-                raw = manifest if isinstance(manifest, (str, bytes)) else json.dumps(manifest)
-                z.writestr(entry("manifest.json", compression=compression), raw)
             if program is not False:
                 z.writestr(entry(program_name, stat.S_IFREG | 0o755, compression),
                            elf() if program is None else program)
@@ -140,6 +138,40 @@ def cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="bin/ga
                 n, data, mode = (*f, None) if len(f) == 2 else f
                 z.writestr(entry(n, mode, compression), data)
     return buf.getvalue()
+
+
+def cart_manifest(data, manifest=DEFAULT_MANIFEST, *, cart_url=None, release=None, sha256=None, size="auto"):
+    """Build a .cmx.json manifest dict for cart bytes `data`."""
+    obj = dict(manifest) if isinstance(manifest, dict) else {}
+    if release is not None:
+        obj["release"] = release
+    c = {"sha256": sha256 if sha256 is not None else hashlib.sha256(data).hexdigest()}
+    if cart_url is not None:
+        c["url"] = cart_url
+    if size == "auto":
+        c["size"] = len(data)
+    elif size is not None:
+        c["size"] = size
+    obj["cart"] = c
+    return obj
+
+
+def cart_manifest_bytes(data, manifest=DEFAULT_MANIFEST, **kw):
+    """Build a .cmx.json manifest as UTF-8 JSON bytes."""
+    if isinstance(manifest, bytes):
+        return manifest
+    if isinstance(manifest, str):
+        return manifest.encode("utf-8")
+    return json.dumps(cart_manifest(data, manifest, **kw)).encode("utf-8")
+
+
+def write_cart(path, data, manifest=DEFAULT_MANIFEST, **kw):
+    """Write a .cmx file and its sibling .cmx.json manifest (unless manifest is None)."""
+    path = os.fspath(path)
+    write(path, data)
+    if manifest is not None:
+        write(path + ".json", cart_manifest_bytes(data, manifest, cart_url=os.path.basename(path), **kw))
+    return path
 
 
 def native_cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="bin/game"):
@@ -205,7 +237,7 @@ def bomb_cart(unpacked, declared=None, name="bin/game", head=None):
     (default: the truth)."""
     head = elf() if head is None else head
     stream, crc = deflate_zeros(unpacked - len(head), head)
-    entries = [{"name": "manifest.json", "data": json.dumps(DEFAULT_MANIFEST).encode()}]
+    entries = []
     if name != "bin/game":
         entries.append({"name": "bin/game", "data": elf()})
     entries.append({"name": name, "data": stream, "method": 8, "crc": crc,
@@ -236,7 +268,6 @@ def big_zip(path, assets, zip64_limit=None, late=True):
     zero = bytes(64 * MiB)
     try:
         with _Holes(path, "w+b") as fo, zipfile.ZipFile(fo, "w") as z:
-            z.writestr("manifest.json", json.dumps(DEFAULT_MANIFEST))
             z.writestr(entry("bin/game", stat.S_IFREG | 0o755, zipfile.ZIP_STORED), elf())
             for nm, size in assets:
                 zi = zipfile.ZipInfo(nm, date_time=(2026, 10, 7, 0, 0, 0))
@@ -250,6 +281,7 @@ def big_zip(path, assets, zip64_limit=None, late=True):
                 z.writestr("late.txt", b"past the big ones\n" * 20)
     finally:
         zipfile.ZIP64_LIMIT = old
+    write(path + ".json", json.dumps(DEFAULT_MANIFEST).encode("utf-8"))
     return path
 
 
@@ -278,11 +310,12 @@ def console_cart(name):
         return f.read()
 
 
-def put_cart(directory, name, data=None):
+def put_cart(directory, name, data=None, manifest=DEFAULT_MANIFEST):
     """A dev cart in a --carts directory: data (default cart()) as
-    directory/name. Returns name."""
-    with open(os.path.join(directory, name), "wb") as f:
-        f.write(cart() if data is None else data)
+    directory/name plus sibling directory/<name>.json. Returns name."""
+    raw = cart() if data is None else data
+    path = os.path.join(directory, name)
+    write_cart(path, raw, manifest=manifest)
     return name
 
 

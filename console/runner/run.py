@@ -31,26 +31,22 @@ except ImportError:
     from runner import jail, manifest
 
 
-def read_manifest(root):
-    """Read and parse root/manifest.json with MANIFEST_MAX enforced before full read."""
-    mpath = os.path.join(root, "manifest.json")
-    try:
-        fd = os.open(mpath, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError as e:
-        raise manifest.Refused("manifest_damaged", f"can't read manifest.json ({e.strerror})") from None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise manifest.Refused("manifest_damaged", "manifest.json isn't a regular file")
-        if st.st_size > manifest.MANIFEST_MAX:
-            raise manifest.Refused("manifest_damaged", f"manifest.json is over {manifest.MANIFEST_MAX >> 10} KiB")
-        with os.fdopen(fd, "rb") as f:
-            fd = -1
-            raw = f.read(manifest.MANIFEST_MAX + 1)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    return manifest.Manifest(manifest.loads(raw))
+def read_manifest(root, manifest_path=None):
+    """Read and parse a cart's manifest JSON with MANIFEST_MAX enforced before full read.
+
+    Looks at manifest_path if provided; else for installed library/dev trees
+    (.../root) reads <parent>/manifest.json (never letting a manifest.json inside
+    root/ win); else reads root/manifest.json for raw dev directories.
+    """
+    if manifest_path is not None:
+        mpath = manifest_path
+    else:
+        abs_root = os.path.abspath(root)
+        if os.path.basename(abs_root) == "root":
+            mpath = os.path.join(os.path.dirname(abs_root), "manifest.json")
+        else:
+            mpath = os.path.join(abs_root, "manifest.json")
+    return manifest.Manifest(manifest.read_file(mpath, label="manifest.json"))
 
 
 def kill_jail(proc, j):
@@ -78,6 +74,7 @@ def kill_jail(proc, j):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Run a cart in the jail.")
     p.add_argument("cart", help="a cart's tree")
+    p.add_argument("--manifest", dest="manifest_path", help="manifest JSON file (default: inside tree or beside root/)")
     p.add_argument("--save-dir", help="the game's saves (default: a temporary directory)")
     p.add_argument("--cache-dir", help="the game's shader cache, kept between runs (default: none, Mesa's "
                                        "cache is in the jail's /tmp)")
@@ -91,7 +88,7 @@ def main(argv=None):
     handlers = {}
     try:
         root = a.cart
-        man = read_manifest(root)
+        man = read_manifest(root, manifest_path=a.manifest_path)
         jail.check_program(root, man)
         save = a.save_dir or os.path.join(tmp, "save")
         os.makedirs(save, exist_ok=True)

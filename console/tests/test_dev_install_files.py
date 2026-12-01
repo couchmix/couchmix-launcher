@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from test_library_kit import cart
+from test_library_kit import cart, write_cart
 from library import dev_install, validate
 
 
@@ -22,7 +22,7 @@ class RequiredFiles(unittest.TestCase):
             "payload/game.tscn": b"game package",
             "payload/music.ogg": b"sound data",
         }
-        self.source.write_bytes(cart(files=[("payload/", b""), *self.contents.items()]))
+        write_cart(self.source, cart(files=[("payload/", b""), *self.contents.items()]))
         self.trees = self.base / "dev-trees"
         self.events = []
 
@@ -34,7 +34,7 @@ class RequiredFiles(unittest.TestCase):
 
     def test_missing_world_catalog_or_game_package_repairs_the_same_digest_install(self):
         _, root = self.prepare()
-        digest = validate.sha256_file(self.source)
+        digest = dev_install.cart_digest(self.source)
         for name in ("payload/world.tres", "payload/game.tscn"):
             with self.subTest(file=name):
                 cached = dev_install.cache_files(root)
@@ -45,12 +45,12 @@ class RequiredFiles(unittest.TestCase):
                 _, repaired = self.prepare()
                 self.assertEqual(repaired, root)
                 self.assertEqual(Path(repaired, name).read_bytes(), self.contents[name])
-                self.assertEqual(validate.sha256_file(self.source), digest)
+                self.assertEqual(dev_install.cart_digest(self.source), digest)
                 self.assertFalse(self.events[-1]["reused"])
 
     def test_changed_asset_repairs_after_archive_freshness_changes(self):
         _, root = self.prepare()
-        digest = validate.sha256_file(self.source)
+        digest = dev_install.cart_digest(self.source)
         name = "payload/music.ogg"
         installed = Path(root, name)
         original = installed.stat()
@@ -60,7 +60,7 @@ class RequiredFiles(unittest.TestCase):
         self.assertFalse(dev_install.cache_valid(cached))
         self.source.touch()
         _, repaired = self.prepare()
-        self.assertEqual(validate.sha256_file(self.source), digest)
+        self.assertEqual(dev_install.cart_digest(self.source), digest)
         self.assertEqual(Path(repaired, name).read_bytes(), self.contents[name])
         self.assertFalse(self.events[-1]["reused"])
 

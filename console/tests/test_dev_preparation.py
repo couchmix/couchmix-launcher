@@ -6,8 +6,9 @@ import signal
 import time
 import unittest
 
-from test_library_kit import SUPERVISOR, cart
+from test_library_kit import DEFAULT_MANIFEST, PNG, SUPERVISOR, cart, cart_manifest_bytes, write_cart
 from test_library_supervisor import Base
+from library import dev_install
 
 
 class DevPreparation(Base):
@@ -174,6 +175,7 @@ mod.main()
         self.ended(mark)
         candidate = cart(files=[("payload/version", b"candidate")])
         self.dev_cart(data=candidate)
+        candidate_sha = dev_install.cart_digest(Path(self.root) / "carts/probe.cmx")
         gate = self.hold()
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
@@ -186,7 +188,7 @@ mod.main()
         self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="idle"))
         # Idle precedes Borrower.close, which can create retirement trash after
         # the preparation staging directory has already disappeared.
-        self.clean_staging(retired_sha=hashlib.sha256(candidate).hexdigest())
+        self.clean_staging(retired_sha=candidate_sha)
         self.assertEqual((self.tree() / "payload/version").read_bytes(), b"old")
         self.assertEqual(len(self.starts()), 1)
 
@@ -415,23 +417,28 @@ mod.main()
         shutdown.unlink()
         self.assertEqual(self.sup.proc.wait(timeout=5), 0)
 
-    def stage_cart(self, data, staged=".push-test.cmx.tmp"):
+    def stage_cart(self, data, staged=".push-test.cmx.tmp", manifest=None):
         path = Path(self.root) / "carts" / staged
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-        return path, hashlib.sha256(data).hexdigest()
+        man_name = staged[:-4] + ".json.tmp" if staged.endswith(".tmp") else staged + ".json.tmp"
+        man_path = path.parent / man_name
+        man_path.write_bytes(cart_manifest_bytes(data) if manifest is None else cart_manifest_bytes(data, manifest))
+        return path, man_path, dev_install.cart_digest(path, man_path)
 
     def test_prepare_dev_cart_staged_installs_without_launching_and_play_reuses(self):
         data = cart(files=[("payload/level.pck", b"reef world v1")])
-        staged_path, sha = self.stage_cart(data)
+        staged_path, staged_man, sha = self.stage_cart(data)
         mark = self.c.mark()
         reply = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_path.name,
-                            expected_sha256=sha, timeout=10)
+                            staged_manifest=staged_man.name, expected_sha256=sha, timeout=10)
         self.assertTrue(reply["ok"] and reply["ready"], reply)
         self.assertFalse(reply["reused"])
         self.assertEqual(reply["sha256"], sha)
         self.assertFalse(staged_path.exists())
+        self.assertFalse(staged_man.exists())
         self.assertEqual((Path(self.root) / "carts/probe.cmx").read_bytes(), data)
+        self.assertTrue((Path(self.root) / "carts/probe.cmx.json").is_file())
         self.assertEqual(self.c.call("status")["state"], "idle")
         self.assertEqual(self.starts(), [])
         self.assertIsNotNone(self.c.wait_event("carts_changed", mark, 2))
@@ -454,9 +461,9 @@ mod.main()
 
     def test_prepare_dev_cart_identical_repeat_and_changed_detection(self):
         data = cart(files=[("payload/level.pck", b"reef world v1")])
-        staged_path, sha = self.stage_cart(data)
+        staged_path, staged_man, sha = self.stage_cart(data)
         reply = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_path.name,
-                            expected_sha256=sha, timeout=10)
+                            staged_manifest=staged_man.name, expected_sha256=sha, timeout=10)
         self.assertTrue(reply["ok"] and reply["ready"] and not reply["reused"], reply)
 
         # Identical repeat check reports ready + reused with zero extraction.
@@ -475,19 +482,20 @@ mod.main()
 
     def test_prepare_dev_cart_failed_update_keeps_previous_version_playable(self):
         v1 = cart(files=[("payload/version", b"v1")])
-        staged_v1, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
+        staged_v1, staged_v1_man, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
         r1 = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_v1.name,
-                         expected_sha256=sha_v1, timeout=10)
+                         staged_manifest=staged_v1_man.name, expected_sha256=sha_v1, timeout=10)
         self.assertTrue(r1["ok"] and r1["ready"], r1)
 
         # Push a broken archive over the same cart name: must fail and leave v1 untouched.
         bad = b"not a valid zip archive"
-        staged_bad, sha_bad = self.stage_cart(bad, ".push-bad.cmx.tmp")
+        staged_bad, staged_bad_man, sha_bad = self.stage_cart(bad, ".push-bad.cmx.tmp")
         r_bad = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_bad.name,
-                            expected_sha256=sha_bad, timeout=10)
+                            staged_manifest=staged_bad_man.name, expected_sha256=sha_bad, timeout=10)
         self.assertFalse(r_bad["ok"], r_bad)
         self.assertEqual(r_bad["reason"], "malformed")
         self.assertFalse(staged_bad.exists(), "failed staged upload must be cleaned up")
+        self.assertFalse(staged_bad_man.exists(), "failed staged manifest must be cleaned up")
         self.assertEqual((Path(self.root) / "carts/probe.cmx").read_bytes(), v1)
         self.assertEqual((self.tree() / "payload/version").read_bytes(), b"v1")
 
@@ -502,9 +510,9 @@ mod.main()
 
     def test_prepare_dev_cart_while_old_version_running_keeps_session_and_retires_on_exit(self):
         v1 = cart(files=[("payload/version", b"v1")])
-        staged_v1, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
+        staged_v1, staged_v1_man, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
         self.assertTrue(self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_v1.name,
-                                    expected_sha256=sha_v1, timeout=10)["ok"])
+                                    staged_manifest=staged_v1_man.name, expected_sha256=sha_v1, timeout=10)["ok"])
         v1_tree = self.tree()
         mark = self.c.mark()
         self.c.call("launch", cart="probe.cmx", async_prepare=True)
@@ -512,9 +520,9 @@ mod.main()
 
         # Push v2 while v1 is actively running.
         v2 = cart(files=[("payload/version", b"v2")])
-        staged_v2, sha_v2 = self.stage_cart(v2, ".push-v2.cmx.tmp")
+        staged_v2, staged_v2_man, sha_v2 = self.stage_cart(v2, ".push-v2.cmx.tmp")
         r2 = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_v2.name,
-                         expected_sha256=sha_v2, timeout=10)
+                         staged_manifest=staged_v2_man.name, expected_sha256=sha_v2, timeout=10)
         self.assertTrue(r2["ok"] and r2["ready"], r2)
         self.assertEqual(self.c.call("status")["state"], "running")
         self.assertTrue(v1_tree.is_dir(), "active game's tree must stay alive while it runs")
@@ -537,17 +545,18 @@ mod.main()
 
     def test_prepare_dev_cart_disconnect_cancels_and_cleans_staged(self):
         v1 = cart(files=[("payload/version", b"v1")])
-        staged_v1, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
+        staged_v1, staged_v1_man, sha_v1 = self.stage_cart(v1, ".push-v1.cmx.tmp")
         self.assertTrue(self.c.call("prepare_dev_cart", cart="probe.cmx", staged=staged_v1.name,
-                                    expected_sha256=sha_v1, timeout=10)["ok"])
+                                    staged_manifest=staged_v1_man.name, expected_sha256=sha_v1, timeout=10)["ok"])
         v2 = cart(files=[("payload/version", b"v2")])
-        staged_v2, sha_v2 = self.stage_cart(v2, ".push-cancel.cmx.tmp")
+        staged_v2, staged_v2_man, sha_v2 = self.stage_cart(v2, ".push-cancel.cmx.tmp")
         gate = self.hold("extract", staged_v2.name)
         client2 = self.sup.client()
         client2.sock.sendall((json.dumps({
             "cmd": "prepare_dev_cart",
             "cart": "probe.cmx",
             "staged": staged_v2.name,
+            "staged_manifest": staged_v2_man.name,
             "expected_sha256": sha_v2,
         }) + "\n").encode())
         self.entered("extract", staged_v2.name)
@@ -558,6 +567,7 @@ mod.main()
         while staged_v2.exists() and time.monotonic() < deadline:
             time.sleep(.01)
         self.assertFalse(staged_v2.exists())
+        self.assertFalse(staged_v2_man.exists())
         self.clean_staging()
         self.assertEqual((Path(self.root) / "carts/probe.cmx").read_bytes(), v1)
         self.assertEqual((self.tree() / "payload/version").read_bytes(), b"v1")
@@ -625,7 +635,8 @@ mod.main()
         local_dir.mkdir()
         cart_file = local_dir / "reefraff.cmx"
         v1 = cart(files=[("payload/level.pck", b"reef v1")])
-        cart_file.write_bytes(v1)
+        write_cart(cart_file, v1)
+        v1_digest = dev_install.cart_digest(cart_file)
         lines = []
 
         with mock.patch.object(cmdev, "say", lambda msg, stream=None: lines.append(msg)):
@@ -656,12 +667,12 @@ mod.main()
 
             # 4. Push v2 while v1 is running keeps v1 alive, then next Play runs v2 via reuse.
             v2 = cart(files=[("payload/level.pck", b"reef v2")])
-            cart_file.write_bytes(v2)
+            write_cart(cart_file, v2)
             cmdev.cmd_push(argparse.Namespace(cart=str(cart_file), launch=False), LocalTarget(), None)
             self.assertEqual(self.c.call("status")["state"], "running")
             self.c.call("quit")
             self.ended(mark)
-            self.clean_staging(retired_sha=hashlib.sha256(v1).hexdigest())
+            self.clean_staging(retired_sha=v1_digest)
 
             # 5. Failed push preserves v2 and leaves it playable with reuse.
             cart_file.write_bytes(b"corrupt cartridge")
@@ -676,6 +687,30 @@ mod.main()
             self.assertFalse((Path(self.root) / "entered-extract-reefraff.cmx").exists())
             self.assertEqual((self.tree() / "payload/level.pck").read_bytes(), b"reef v2")
             gate2.unlink()
+
+            # 6. Two dev carts that both declare cover="cover.png" keep distinct covers.
+            dir_a = local_dir / "game_a"
+            dir_b = local_dir / "game_b"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            png_a = PNG + b"AAAA"
+            png_b = PNG + b"BBBB"
+            (dir_a / "cover.png").write_bytes(png_a)
+            (dir_b / "cover.png").write_bytes(png_b)
+            cart_a = dir_a / "alpha.cmx"
+            cart_b = dir_b / "beta.cmx"
+            write_cart(cart_a, cart(files=[("payload/a", b"a")]),
+                       manifest={**DEFAULT_MANIFEST, "name": "Alpha", "cover": "cover.png"})
+            write_cart(cart_b, cart(files=[("payload/b", b"b")]),
+                       manifest={**DEFAULT_MANIFEST, "name": "Beta", "cover": "cover.png"})
+            cmdev.cmd_push(argparse.Namespace(cart=str(cart_a), launch=False), LocalTarget(), None)
+            cmdev.cmd_push(argparse.Namespace(cart=str(cart_b), launch=False), LocalTarget(), None)
+            listed = self.c.call("list")
+            self.assertIn("alpha.cmx", listed["covers"])
+            self.assertIn("beta.cmx", listed["covers"])
+            self.assertNotEqual(listed["covers"]["alpha.cmx"], listed["covers"]["beta.cmx"])
+            self.assertEqual(Path(listed["covers"]["alpha.cmx"]).read_bytes(), png_a)
+            self.assertEqual(Path(listed["covers"]["beta.cmx"]).read_bytes(), png_b)
 
 
 if __name__ == "__main__":

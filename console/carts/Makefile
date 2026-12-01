@@ -22,8 +22,7 @@ all: $(CARTS:%=out/%.cmx)
 define cart
 	rm -rf build/$(basename $(@F)) && mkdir -p build/$(basename $(@F))/bin out
 	$(CC) $(CFLAGS) -o build/$(basename $(@F))/bin/$(1) $< $(2) $(LDFLAGS)
-	cp manifests/$(basename $(@F)).json build/$(basename $(@F))/manifest.json
-	$(PACK) build/$(basename $(@F)) -o $@
+	$(PACK) build/$(basename $(@F)) --manifest manifests/$(basename $(@F)).json -o $@
 	rm -rf build/$(basename $(@F)) && (rmdir build 2>/dev/null || true)
 endef
 

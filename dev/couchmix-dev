@@ -1102,9 +1102,9 @@ def is_tree(cart):
 
 
 def default_watch(cart):
-    """What a project with no build command watches: the cart, or every
-    file in the tree."""
-    return [cart.rstrip("/") + "/**/*"] if is_tree(cart) else [cart]
+    """What a project with no build command watches: the cart (+ its .cmx.json
+    sidecar), or every file in the tree."""
+    return [cart.rstrip("/") + "/**/*"] if is_tree(cart) else [cart, cart + ".json"]
 
 
 class Project:
@@ -1447,20 +1447,64 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
             shutil.rmtree(tmp, True)
 
 
-def install_cart(agent, name, src, digest=None):
-    """Ensure name is durably installed on the console from src before returning.
+def cart_digest(src):
+    """Combined SHA-256 of a .cmx archive and its sibling .cmx.json manifest."""
+    mpath = src + ".json"
+    cmx_sha = file_digest(src)
+    man_sha = file_digest(mpath)
+    return hashlib.sha256(f"{cmx_sha}:{man_sha}".encode("ascii")).hexdigest()
 
-    Checks first whether the console already has this exact SHA-256 installed
-    (skipping upload on identical repeat pushes). Otherwise uploads to a staged
-    temp file and asks the supervisor to validate, extract, and atomically
-    promote it so a failed update leaves any prior version playable and any
-    running game undisturbed.
+
+def _local_cover_for_cart(src, manifest_src):
+    """Return (ext, full_path) if manifest_src names a relative local PNG/JPEG cover beside src."""
+    try:
+        with open(manifest_src, "rb") as f:
+            obj = json.loads(f.read(64 * 1024 + 1).decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    c = obj.get("cover")
+    if not isinstance(c, str) or not c.strip():
+        return None
+    c = c.strip()
+    if c.startswith(("http://", "https://")) or c.startswith("/") or "\0" in c:
+        return None
+    parts = c.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    full = os.path.join(os.path.dirname(os.path.abspath(src)), *parts)
+    if not (os.path.isfile(full) and not os.path.islink(full)):
+        return None
+    try:
+        with open(full, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        return None
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", full
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg", full
+    return None
+
+
+def install_cart(agent, name, src, digest=None):
+    """Ensure name (and its sibling .cmx.json) is durably installed on the console.
+
+    Checks first whether the console already has this exact combined SHA-256
+    installed (skipping upload on identical repeat pushes). Otherwise uploads
+    both .cmx and .cmx.json to staged temp files and asks the supervisor to
+    validate, extract, and atomically promote them so a failed update leaves
+    any prior version playable and any running game undisturbed.
     """
+    manifest_src = src + ".json"
     try:
         size = os.path.getsize(src)
+        if not os.path.isfile(manifest_src):
+            raise Fail(f"missing sibling manifest {manifest_src}")
     except OSError as e:
         raise Fail(str(e))
-    digest = digest or file_digest(src)
+    digest = digest or cart_digest(src)
     wait = PREPARE_WAIT + 15.0
     r = agent.sup("prepare_dev_cart", timeout=wait,
                   cart=name, expected_sha256=digest, expected_size=size)
@@ -1476,15 +1520,36 @@ def install_cart(agent, name, src, digest=None):
     if not r.get("need_upload"):
         raise Fail(f"{name} couldn't be prepared: {refusal(r)}")
 
-    staged = f".push-{secrets.token_hex(8)}.cmx.tmp"
-    uploaded = False
+    tok = secrets.token_hex(8)
+    staged = f".push-{tok}.cmx.tmp"
+    staged_manifest = f".push-{tok}.cmx.json.tmp"
+    uploaded = []
     try:
-        sent = agent.put("carts/" + staged, src=src).get("sha256") or digest
-        uploaded = True
+        sent_cmx = agent.put("carts/" + staged, src=src).get("sha256") or file_digest(src)
+        uploaded.append(staged)
+        sent_man = agent.put("carts/" + staged_manifest, src=manifest_src).get("sha256") or file_digest(manifest_src)
+        uploaded.append(staged_manifest)
+        cover = _local_cover_for_cart(src, manifest_src)
+        if cover is not None:
+            cover_ext, cover_full = cover
+            other_ext = ".jpg" if cover_ext == ".png" else ".png"
+            try:
+                agent.put(f"carts/.covers/{name}{cover_ext}", src=cover_full)
+                agent.op("rm", path=f"carts/.covers/{name}{other_ext}")
+            except Fail:
+                pass
+        else:
+            for ext in (".png", ".jpg"):
+                try:
+                    agent.op("rm", path=f"carts/.covers/{name}{ext}")
+                except Fail:
+                    pass
+        sent = hashlib.sha256(f"{sent_cmx}:{sent_man}".encode("ascii")).hexdigest()
         r = agent.sup("prepare_dev_cart", timeout=wait,
-                      cart=name, staged=staged, expected_sha256=sent)
+                      cart=name, staged=staged, staged_manifest=staged_manifest,
+                      expected_sha256=sent)
         if r.get("ok") and r.get("ready"):
-            uploaded = False
+            uploaded.clear()
             return {
                 "sha256": r.get("sha256") or sent,
                 "reused": bool(r.get("reused")),
@@ -1494,17 +1559,18 @@ def install_cart(agent, name, src, digest=None):
         raise Fail(f"{name} was refused: {refusal(r)}")
     finally:
         if uploaded and not agent.closed:
-            try:
-                agent.op("rm", path="carts/" + staged)
-            except Fail:
-                pass
+            for item in uploaded:
+                try:
+                    agent.op("rm", path="carts/" + item)
+                except Fail:
+                    pass
 
 
 def send(agent, project, src, last, reset_save, built, keeps, t_change):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
     try:
-        digest = file_digest(src)
+        digest = cart_digest(src)
     except OSError as e:  # gone since the build looked (something else makes it)
         say(f"{stamp()} can't read the cart: {e}{keeps}")
         return False, last, reset_save

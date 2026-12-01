@@ -21,7 +21,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from test_library_kit import (CARTS, EM_X86_64, NATIVE_MANIFEST, elf, native_cart,  # noqa: E402
-                              static_program, write, x86_program)
+                              static_program, write, write_cart, x86_program)
 from library import validate  # noqa: E402
 from runner import jail, manifest, pack, run  # noqa: E402
 
@@ -95,9 +95,9 @@ class Validator(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def check(self, data, **kw):
+    def check(self, data, manifest_obj=NATIVE_MANIFEST, **kw):
         path = os.path.join(self.tmp.name, "game.cmx")
-        write(path, data)
+        write_cart(path, data, manifest=manifest_obj)
         return validate.validate(path, **kw)
 
     def test_a_native_cart(self):
@@ -114,7 +114,7 @@ class Validator(unittest.TestCase):
                 ("not an ELF", native_cart(program=b"#!/bin/sh\necho hi\n"), "bad_elf"),
                 ("another loader", native_cart(program=elf(interp="/lib/ld-musl-aarch64.so.1")), "bad_elf"),
                 ("4 KiB pages", native_cart(program=unaligned_program()), "bad_elf"),
-                ("no program", native_cart(program=False), "bad_exec"),
+                ("no program", native_cart(program=False, files=[("assets/a.txt", b"hi")]), "bad_exec"),
                 ("an x86 library", native_cart(files=[("lib/libfoo.so", elf(machine=EM_X86_64, interp=None))]),
                  "bad_elf"),
                 ("a symlink", native_cart(files=[("lib/link.so", b"libfoo.so", stat.S_IFLNK | 0o777)]), "bad_tree"),
@@ -135,14 +135,15 @@ class Validator(unittest.TestCase):
 
     def test_extract_keeps_the_program_executable(self):
         path = os.path.join(self.tmp.name, "game.cmx")
-        write(path, native_cart(files=[("bin/helper", elf(), stat.S_IFREG | 0o755),
-                                       ("assets/a.dat", b"a", stat.S_IFREG | 0o755 & ~0o111)]))
+        write_cart(path, native_cart(files=[("bin/helper", elf(), stat.S_IFREG | 0o755),
+                                            ("assets/a.dat", b"a", stat.S_IFREG | 0o755 & ~0o111)]))
         self.assertTrue(validate.validate(path)["ok"])
         dest = os.path.join(self.tmp.name, "root")
         validate.extract(path, dest)
         mode = lambda rel: stat.S_IMODE(os.stat(os.path.join(dest, rel)).st_mode)  # noqa: E731
-        self.assertEqual((mode("bin/game"), mode("bin/helper"), mode("assets/a.dat"), mode("manifest.json")),
-                         (0o755, 0o755, 0o644, 0o644))
+        self.assertEqual((mode("bin/game"), mode("bin/helper"), mode("assets/a.dat")),
+                         (0o755, 0o755, 0o644))
+        self.assertFalse(os.path.exists(os.path.join(dest, "manifest.json")))
 
 
 class TestCarts(unittest.TestCase):
@@ -178,12 +179,18 @@ class Tree(unittest.TestCase):
         self.assertEqual(m.exec, ["bin/game"])
         with zipfile.ZipFile(out) as z:
             modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
-        self.assertEqual(modes, {"bin/game": 0o755, "data.bin": 0o644, "lib/libengine.so": 0o644,
-                                 "manifest.json": 0o644})
+        self.assertEqual(modes, {"bin/game": 0o755, "data.bin": 0o644, "lib/libengine.so": 0o644})
+        sidecar = out + ".json"
+        self.assertTrue(os.path.isfile(sidecar))
+        with open(sidecar) as f:
+            sc = json.load(f)
+        self.assertEqual(sc["cart"]["url"], "game.cmx")
+        self.assertEqual(sc["cart"]["size"], os.path.getsize(out))
+        self.assertEqual(len(sc["cart"]["sha256"]), 64)
         self.assertTrue(validate.validate(out)["ok"])
         root = os.path.join(self.tmp.name, "root")
         validate.extract(out, root)
-        self.assertEqual(run.read_manifest(root).exec, ["bin/game"])
+        self.assertEqual(run.read_manifest(root, manifest_path=sidecar).exec, ["bin/game"])
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, "bin", "game")).st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(root, "data.bin")).st_mode), 0o644)
 

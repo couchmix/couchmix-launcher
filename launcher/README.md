@@ -17,7 +17,7 @@ image in this repository. See the [repository overview](../README.md).
 | `couchmix_launcher/devmode.py` | Developer mode: Settings > About's row, its screen, and Turn off's question, mixed into the Console. |
 | `couchmix_launcher/timezone.py` | Settings > Time zone, its regions and then its cities over Settings (LB and RB a letter at a time), mixed into the Console. |
 | `couchmix_launcher/theme.py`, `covers.py` | Light and dark graphite palettes, room themes, and deterministic procedural game covers. |
-| `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game, LAN Drop, Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
+| `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game (QR link input + on-screen keyboard fallback), Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
 | `systemd/couchmix-launcher.service` | The user unit started by `couchmix.target`. |
 | `sim/` | The Docker image (`m5-sim`) the UI tests run in. |
@@ -53,7 +53,7 @@ docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tes
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_timezone_ui
 docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest \
   tests.test_library_screens tests.test_home_shelf_navigation tests.test_profiles_ui \
-  tests.test_landrop_screen tests.test_network_ui tests.test_power tests.test_sockets \
+  tests.test_linkdrop tests.test_network_ui tests.test_power tests.test_sockets \
   tests.test_audit_fixes
 ```
 

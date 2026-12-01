@@ -1,0 +1,14 @@
+{
+  "couchmix": 1,
+  "name": "hello_sdl3",
+  "version": "0.1.0",
+  "exec": [
+    "bin/hello_sdl3"
+  ],
+  "description": "A moving bar and a quiet tone, through SDL3.",
+  "cart": {
+    "url": "hello_sdl3.cmx",
+    "sha256": "34495f1300a8a35b6c5cb85a50d4287efa163446952b9d5ac1792fe7f09c5c34",
+    "size": 3791
+  }
+}

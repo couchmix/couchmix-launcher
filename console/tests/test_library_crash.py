@@ -40,7 +40,8 @@ import time
 import unittest
 import zipfile
 
-from test_library_kit import DEFAULT_MANIFEST, CONSOLE, MiB, Supervisor, cart, countcart, countcart_count, jail_works
+from test_library_kit import (DEFAULT_MANIFEST, CONSOLE, MiB, Supervisor, cart, cart_manifest_bytes,
+                              countcart, countcart_count, jail_works)
 
 from fault_server import FaultServer
 from library import urls
@@ -160,6 +161,8 @@ class Crash(unittest.TestCase):
         cls.data = big(4 * MiB)
         cls.files = files_of(cls.data)
         cls.srv.put("/crash.cmx", cls.data)
+        cls.srv.put("/crash.cmx.json", cart_manifest_bytes(
+            cls.data, {**DEFAULT_MANIFEST, "name": "Crash Test"}, cart_url="crash.cmx"))
 
     @classmethod
     def tearDownClass(cls):
@@ -183,7 +186,7 @@ class Crash(unittest.TestCase):
         lib, dl = os.path.join(self.root, "library"), os.path.join(self.root, "downloads")
         offsets, outcomes = [], {}
         for i in range(n):
-            url = urls.normalize(self.srv.url(f"/crash.cmx?loop={i}"))
+            url = urls.manifest_url(urls.normalize(self.srv.url(f"/crash.cmx?loop={i}")))
             gid = urls.game_id(url)
             os.makedirs(os.path.join(lib, gid))
             installed = os.path.join(lib, gid, "installed.json")
@@ -253,7 +256,7 @@ class Crash(unittest.TestCase):
         try:
             c = sup.start()
             for i in range(n):
-                url = urls.normalize(self.srv.url(f"/crash.cmx?loop={i}"))
+                url = urls.manifest_url(urls.normalize(self.srv.url(f"/crash.cmx?loop={i}")))
                 gid = urls.game_id(url)
                 save = os.path.join(sup.save_path(gid), "save.bin")
                 os.makedirs(os.path.dirname(save), exist_ok=True)
@@ -317,7 +320,10 @@ class Crash(unittest.TestCase):
         straight through, and nothing of the supervisor's is in the way."""
         n = loops("CRASH_GAME_LOOPS", 5)
         rng = random.Random(os.environ.get("CRASH_SEED", "game"))
-        self.srv.put("/countcart.cmx", countcart("--save-every", "1"))
+        cc_data = countcart("--save-every", "1")
+        self.srv.put("/countcart.cmx", cc_data)
+        self.srv.put("/countcart.cmx.json", cart_manifest_bytes(
+            cc_data, {**DEFAULT_MANIFEST, "name": "Countcart"}, cart_url="countcart.cmx"))
         sup = Supervisor(self.root, runner="bwrap")
         lags = []
         try:

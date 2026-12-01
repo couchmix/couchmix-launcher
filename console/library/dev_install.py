@@ -15,6 +15,7 @@ import time
 import zipfile
 
 from library import dev_retirement, validate
+from runner import manifest as mf
 
 _publish_lock = threading.Lock()
 
@@ -68,11 +69,26 @@ def remove_preparations(paths):
                 pass
 
 
-def source_key(path):
+def source_key(path, manifest_path=None):
     st = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(st.st_mode):
         raise OSError("the developer cart must be a regular file")
-    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    mpath = manifest_path or mf.sidecar_path(path)
+    mst = os.stat(mpath, follow_symlinks=False)
+    if not stat.S_ISREG(mst.st_mode):
+        raise OSError("the developer cart manifest (.cmx.json) must be a regular file")
+    return (
+        st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+        mst.st_dev, mst.st_ino, mst.st_size, mst.st_mtime_ns, mst.st_ctime_ns,
+    )
+
+
+def cart_digest(path, manifest_path=None, progress=None):
+    """Combined SHA-256 content identity of a .cmx archive and its .cmx.json manifest."""
+    mpath = manifest_path or mf.sidecar_path(path)
+    cmx_sha = validate.sha256_file(path, progress=progress)
+    man_sha = validate.sha256_file(mpath)
+    return hashlib.sha256(f"{cmx_sha}:{man_sha}".encode("ascii")).hexdigest()
 
 
 def sync_dir(path):
@@ -152,8 +168,11 @@ def checked_directory(directory, digest, owned):
             or len(files) != receipt["validation"]["files"]):
         raise ValueError("invalid developer installation files")
     program = receipt["validation"]["program"]["path"]
-    if "manifest.json" not in files or program not in files:
+    if program not in files:
         raise ValueError("incomplete developer installation receipt")
+    manifest_fp = receipt.get("manifest_fp")
+    if not isinstance(manifest_fp, list) or fingerprint(os.path.join(directory, "manifest.json")) != manifest_fp:
+        raise ValueError("installed manifest changed; reinstall the developer cart")
     for name, expected in files.items():
         if not validate.mf.path_inside(name):
             raise ValueError("invalid developer installation path")
@@ -196,6 +215,8 @@ def cache_files(root):
         raise ValueError("invalid developer installation cache metadata")
     result = {os.path.join(root, *name.split("/")): value for name, value in required.items()}
     result[receipt] = fingerprint(receipt)
+    manifest_file = os.path.join(directory, "manifest.json")
+    result[manifest_file] = fingerprint(manifest_file)
     published = os.path.join(directory, "published.json")
     result[published] = fingerprint(published)
     parents = {directory, root}
@@ -283,7 +304,8 @@ def _target_identity(target):
 
 
 def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=None,
-            target_path=None, promote=None, rollback=None, can_replace=None, expected_sha256=None):
+            target_path=None, promote=None, rollback=None, can_replace=None, expected_sha256=None,
+            manifest_path=None):
     dev_retirement.ensure_retirement(base)
     owned = borrower is None
     borrower = borrower or Borrower(base)
@@ -296,7 +318,8 @@ def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=
         return prepare_borrowed(
             base, path, key, caps, reserve, progress, publish, report, borrower,
             target_path=target_path, promote=promote, rollback=rollback,
-            can_replace=can_replace, expected_sha256=expected_sha256)
+            can_replace=can_replace, expected_sha256=expected_sha256,
+            manifest_path=manifest_path)
     finally:
         if owned:
             borrower.close()
@@ -304,18 +327,20 @@ def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=
 
 def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, borrower,
                      target_path=None, promote=None, rollback=None, can_replace=None,
-                     expected_sha256=None):
+                     expected_sha256=None, manifest_path=None):
     """Prepare off the control loop. publish guards each visible rename.
 
     A stale worker may leave a complete, unreferenced immutable installation.
     It cannot change the source locator or launch a game after cancellation.
     When promote is given, path is a staged archive that is validated and
-    extracted before promote() atomically replaces target_path and returns its
-    post-promotion source_key. Any prior target_path is hard-linked aside and
-    restored if commit fails or is cancelled before durable locator publication.
+    extracted before promote() atomically replaces target_path (and its sibling
+    .cmx.json) and returns its post-promotion source_key. Any prior target_path
+    and sibling .cmx.json are hard-linked aside and restored if commit fails or
+    is cancelled before durable locator publication.
     """
     started = time.monotonic()
     locator_path = target_path or path
+    mpath = manifest_path or mf.sidecar_path(path)
     progress()
     if promote is None:
         cached = reuse(base, locator_path, key, borrower)
@@ -325,7 +350,7 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
                 report(phase="reuse", reused=True, sha256=cached_sha,
                        took_s=time.monotonic() - started, asset_install_bytes=0)
                 return cached
-    validation = validate.validate(path, caps=caps, full=False)
+    validation = validate.validate(path, manifest_path=mpath, caps=caps, full=False)
     progress()
     if not validation["ok"]:
         return validation, None
@@ -337,7 +362,7 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
     sync_dir(os.path.dirname(os.path.abspath(base)))
     sync_dir(home)
     hashed = time.monotonic()
-    digest = validate.sha256_file(path, progress=progress)
+    digest = cart_digest(path, manifest_path=mpath, progress=progress)
     hash_seconds = time.monotonic() - hashed
     progress()
     if expected_sha256 is not None and digest != expected_sha256:
@@ -354,7 +379,7 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
     if not existing:
         free = shutil.disk_usage(base).free
         required = (validation["unpacked_total"] + validation["files"] * 4096
-                    + reserve + receipt_storage_bound(path, validation))
+                    + reserve + receipt_storage_bound(path, validation) + mf.MANIFEST_MAX)
         report(phase="space", required_bytes=required, available_bytes=free,
                replacement_bytes=validation["unpacked_total"], archive_bytes=validation["size"])
         if free < required:
@@ -369,13 +394,17 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
             root = os.path.join(staging, "root")
             extraction = {}
             try:
-                validate.extract(path, root, progress=progress, metrics=extraction)
+                validate.extract(path, root, manifest_obj=validation["manifest"],
+                                 progress=progress, metrics=extraction)
             except BaseException:
                 report(phase="failed", extraction=extraction, hash_s=hash_seconds,
                        validation_s=validation["took_s"], took_s=time.monotonic() - started)
                 raise
             progress()
+            staging_manifest = os.path.join(staging, "manifest.json")
+            write_json(staging_manifest, validation["manifest"])
             receipt = {"version": VERSION, "sha256": digest, "validation": validation,
+                       "manifest_fp": fingerprint(staging_manifest),
                        "required": required_files(path, root, validation)}
             write_json(os.path.join(staging, "installed.json"), receipt)
             write_json(os.path.join(staging, "publication.pending"),
@@ -434,14 +463,17 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
         loc = locator(base, locator_path)
         retirement = dev_retirement.ticket(base, loc, digest)
         backup = None
+        backup_manifest = None
+        locator_manifest = mf.sidecar_path(locator_path)
         promoted_here = False
         existed_before = False
+        manifest_existed_before = False
         promoted_key = None
         target_dir = os.path.dirname(os.path.abspath(locator_path))
         try:
             if promote is not None:
                 def do_promote():
-                    nonlocal promoted_key, backup, promoted_here, existed_before
+                    nonlocal promoted_key, backup, backup_manifest, promoted_here, existed_before, manifest_existed_before
                     if os.path.lexists(locator_path):
                         existed_before = True
                         fd_b, backup = tempfile.mkstemp(
@@ -449,8 +481,15 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
                         os.close(fd_b)
                         os.unlink(backup)
                         os.link(locator_path, backup)
-                    promoted_key = promote()
+                    if os.path.lexists(locator_manifest):
+                        manifest_existed_before = True
+                        fd_m, backup_manifest = tempfile.mkstemp(
+                            prefix=STAGED_PREFIX + "prevm-", suffix=STAGED_SUFFIX, dir=target_dir)
+                        os.close(fd_m)
+                        os.unlink(backup_manifest)
+                        os.link(locator_manifest, backup_manifest)
                     promoted_here = True
+                    promoted_key = promote()
 
                 publish(do_promote)
                 sync_dir(target_dir)
@@ -474,16 +513,24 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
         except BaseException:
             if promoted_here:
                 def do_rollback():
-                    try:
-                        if source_key(locator_path) != promoted_key:
+                    if promoted_key is not None:
+                        try:
+                            if source_key(locator_path) != promoted_key:
+                                return
+                        except OSError:
                             return
-                    except OSError:
-                        return
                     if backup is not None and os.path.lexists(backup):
                         os.replace(backup, locator_path)
                     elif not existed_before:
                         try:
                             os.unlink(locator_path)
+                        except FileNotFoundError:
+                            pass
+                    if backup_manifest is not None and os.path.lexists(backup_manifest):
+                        os.replace(backup_manifest, locator_manifest)
+                    elif not manifest_existed_before:
+                        try:
+                            os.unlink(locator_manifest)
                         except FileNotFoundError:
                             pass
                 try:
@@ -499,11 +546,12 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
                     pass
             raise
         finally:
-            if backup is not None:
-                try:
-                    os.unlink(backup)
-                except OSError:
-                    pass
+            for b in (backup, backup_manifest):
+                if b is not None:
+                    try:
+                        os.unlink(b)
+                    except OSError:
+                        pass
         progress()
         report(phase="installed", reused=bool(existing), sha256=digest,
                took_s=time.monotonic() - started, validation_s=validation["took_s"],

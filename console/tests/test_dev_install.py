@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 import zipfile
 
-from test_library_kit import cart, put_tree
+from test_library_kit import cart, put_tree, write_cart
 from library import dev_install, validate
 from runner import pack
 
@@ -19,7 +19,7 @@ class Install(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
         self.source = self.base / "game.cmx"
-        self.source.write_bytes(cart(files=[("payload/level.pck", b"chunk data")]))
+        write_cart(self.source, cart(files=[("payload/level.pck", b"chunk data")]))
         self.trees = self.base / "dev-trees"
         self.events = []
 
@@ -39,14 +39,14 @@ class Install(unittest.TestCase):
         self.assertEqual(self.events[-1]["asset_install_bytes"], 0)
         self.assertEqual(Path(root, "payload/level.pck").stat().st_mtime_ns, before.st_mtime_ns)
         record = json.loads(Path(dev_install.locator(str(self.trees), str(self.source))).read_text())
-        self.assertEqual(record["sha256"], validate.sha256_file(self.source))
+        self.assertEqual(record["sha256"], dev_install.cart_digest(self.source))
         self.assertEqual(record["source"], list(key))
 
     def test_interruption_before_locator_publication_preserves_previous_install(self):
         _, previous = self.prepare()
         locator = Path(dev_install.locator(str(self.trees), str(self.source)))
         committed = locator.read_bytes()
-        self.source.write_bytes(cart(files=[("payload/level.pck", b"new chunks")]))
+        write_cart(self.source, cart(files=[("payload/level.pck", b"new chunks")]))
         calls = 0
         def interrupt(operation):
             nonlocal calls
@@ -76,7 +76,7 @@ class Install(unittest.TestCase):
         with mock.patch.object(dev_install, "sync_dir", side_effect=fail_commit):
             with self.assertRaisesRegex(OSError, "parent sync failed"):
                 self.prepare()
-        digest = validate.sha256_file(self.source)
+        digest = dev_install.cart_digest(self.source)
         candidate = home / digest
         self.assertEqual(home_syncs, 2)
         self.assertFalse(candidate.exists())
@@ -134,7 +134,7 @@ class Install(unittest.TestCase):
                     active["token"] = "new"
                 new.start()
                 self.assertTrue(new_blocked.wait(5))
-                target = home / validate.sha256_file(self.source)
+                target = home / dev_install.cart_digest(self.source)
                 self.assertTrue((target / "previous").is_dir())
                 self.assertFalse((target / "published.json").exists())
                 release_old.set()
@@ -157,7 +157,7 @@ class Install(unittest.TestCase):
         self.assertFalse((target / "previous").exists())
 
     def test_reuse_syncs_a_visible_marker_before_the_cancelled_publisher_finishes(self):
-        digest = validate.sha256_file(self.source)
+        digest = dev_install.cart_digest(self.source)
         target = self.trees / ".installed-v1" / digest
         old_blocked, new_blocked = threading.Event(), threading.Event()
         release_old, release_new = threading.Event(), threading.Event()
@@ -264,7 +264,7 @@ class Install(unittest.TestCase):
         _, previous = self.prepare()
         locator = Path(dev_install.locator(str(self.trees), str(self.source)))
         committed = locator.read_bytes()
-        self.source.write_bytes(cart(files=[("payload/level.pck", b"new chunks")]))
+        write_cart(self.source, cart(files=[("payload/level.pck", b"new chunks")]))
         usage = type("Usage", (), {"free": 0})()
         with mock.patch.object(dev_install.shutil, "disk_usage", return_value=usage):
             with self.assertRaisesRegex(OSError, "not enough storage"):
@@ -293,7 +293,7 @@ class Install(unittest.TestCase):
     def test_concurrent_uncancelled_peer_adopts_newly_published_same_digest(self):
         # Worker A extracts and publishes digest D; worker B started extracting
         # before A published and must adopt A's published tree instead of moving it.
-        digest = validate.sha256_file(self.source)
+        digest = dev_install.cart_digest(self.source)
         target = self.trees / ".installed-v1" / digest
         b_extracted, release_b = threading.Event(), threading.Event()
         real_extract = validate.extract
@@ -366,13 +366,15 @@ class Install(unittest.TestCase):
 
     def test_failed_post_promote_dir_sync_rolls_back_previous_cart_and_keeps_it_playable(self):
         v1 = self.source.read_bytes()
+        v1_man = Path(str(self.source) + ".json").read_bytes()
         _, root_v1 = self.prepare()
         stage = self.base / ".push-123.cmx.tmp"
-        v2 = cart(files=[("payload/level.pck", b"new v2 chunks")])
-        stage.write_bytes(v2)
+        stage_man = Path(str(stage) + ".json")
+        write_cart(stage, cart(files=[("payload/level.pck", b"new v2 chunks")]))
 
         def promote():
             dev_install.os.replace(stage, self.source)
+            dev_install.os.replace(stage_man, Path(str(self.source) + ".json"))
             return dev_install.source_key(self.source)
 
         real_sync = dev_install.sync_dir
@@ -385,11 +387,12 @@ class Install(unittest.TestCase):
         with mock.patch.object(dev_install, "sync_dir", side_effect=fail_after_rename):
             with self.assertRaisesRegex(OSError, "simulated carts directory sync failure"):
                 dev_install.prepare(
-                    str(self.trees), str(stage), dev_install.source_key(stage),
+                    str(self.trees), str(stage), dev_install.source_key(stage, stage_man),
                     validate.CAPS, 0, lambda *_: None, lambda op: op(), lambda **_: None,
-                    target_path=str(self.source), promote=promote)
+                    target_path=str(self.source), promote=promote, manifest_path=str(stage_man))
 
         self.assertEqual(self.source.read_bytes(), v1, "live cart must roll back to v1 on post-rename failure")
+        self.assertEqual(Path(str(self.source) + ".json").read_bytes(), v1_man)
         self.assertEqual(list(self.base.glob(".push-*.tmp")), [], "backup hard link must be cleaned up")
         # Previous version remains immediately playable without re-extracting.
         with mock.patch.object(validate, "extract", side_effect=AssertionError("unexpected extract")):
@@ -399,11 +402,14 @@ class Install(unittest.TestCase):
 
     def test_failed_post_promote_for_new_cart_removes_uncommitted_target(self):
         brand_new = self.base / "brand-new.cmx"
+        brand_new_man = Path(str(brand_new) + ".json")
         stage = self.base / ".push-new.cmx.tmp"
-        stage.write_bytes(cart(files=[("payload/level.pck", b"fresh")]))
+        stage_man = Path(str(stage) + ".json")
+        write_cart(stage, cart(files=[("payload/level.pck", b"fresh")]))
 
         def promote():
             dev_install.os.replace(stage, brand_new)
+            dev_install.os.replace(stage_man, brand_new_man)
             return dev_install.source_key(brand_new)
 
         real_sync = dev_install.sync_dir
@@ -416,12 +422,38 @@ class Install(unittest.TestCase):
         with mock.patch.object(dev_install, "sync_dir", side_effect=fail_after_rename):
             with self.assertRaisesRegex(OSError, "simulated carts directory sync failure"):
                 dev_install.prepare(
-                    str(self.trees), str(stage), dev_install.source_key(stage),
+                    str(self.trees), str(stage), dev_install.source_key(stage, stage_man),
                     validate.CAPS, 0, lambda *_: None, lambda op: op(), lambda **_: None,
-                    target_path=str(brand_new), promote=promote)
+                    target_path=str(brand_new), promote=promote, manifest_path=str(stage_man))
 
         self.assertFalse(brand_new.exists(), "uncommitted new cart must be removed on post-rename failure")
+        self.assertFalse(brand_new_man.exists(), "uncommitted new manifest must be removed on post-rename failure")
         self.assertEqual(list(self.base.glob(".push-*.tmp")), [])
+
+    def test_partial_promote_failure_rolls_back_replaced_cart(self):
+        v1 = self.source.read_bytes()
+        v1_man = Path(str(self.source) + ".json").read_bytes()
+        _, root_v1 = self.prepare()
+        stage = self.base / ".push-half.cmx.tmp"
+        stage_man = Path(str(stage) + ".json")
+        write_cart(stage, cart(files=[("payload/level.pck", b"v2 half")]))
+
+        def fail_mid_promote():
+            dev_install.os.replace(stage, self.source)
+            raise OSError("simulated manifest replace failure")
+
+        with self.assertRaisesRegex(OSError, "simulated manifest replace failure"):
+            dev_install.prepare(
+                str(self.trees), str(stage), dev_install.source_key(stage, stage_man),
+                validate.CAPS, 0, lambda *_: None, lambda op: op(), lambda **_: None,
+                target_path=str(self.source), promote=fail_mid_promote, manifest_path=str(stage_man))
+
+        self.assertEqual(self.source.read_bytes(), v1, "partially promoted .cmx must roll back to v1")
+        self.assertEqual(Path(str(self.source) + ".json").read_bytes(), v1_man)
+        self.assertEqual(list(self.base.glob(".push-prev*.tmp")), [])
+        with mock.patch.object(validate, "extract", side_effect=AssertionError("unexpected extract")):
+            _, recovered = self.prepare()
+        self.assertEqual(recovered, root_v1)
 
 
 if __name__ == "__main__":

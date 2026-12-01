@@ -84,7 +84,7 @@ import stat
 import tempfile
 import time
 
-from . import landrop
+from . import linkdrop
 from . import covers
 from . import library_ui as lib
 from . import devmode
@@ -124,10 +124,6 @@ TOAST_QUEUE = 4  # toasts waiting beyond this drop the oldest
 TOASTS_KEPT = 100  # toasts_said keeps the latest: the launcher runs for weeks
 # Home's row: this many games, then All games (a Switch shows twelve).
 HOME_MAX = 12
-ADD_SOURCES = (
-    ("file", "Send a file from phone or PC", "Scan a QR code to upload a game over Wi-Fi."),
-    ("link", "Enter a game link", "Download a .cmx cartridge or game.json bundle."),
-)
 COLS = 6  # All games' columns (qml/AllGames.qml lays out the same)
 # The top bar's monogram, shown until the profiles arrive.
 PROFILE_INITIAL = "C"
@@ -456,7 +452,7 @@ def write_boot_mark(path, text):
         os.close(fd)
 
 
-class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, landrop.LanDropScreen):
+class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens, linkdrop.LinkDropScreen):
     NO_SYSTEM = NO_SYSTEM
     safe_text = staticmethod(safe)
 
@@ -467,7 +463,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.timer = timer
         self.clock = clock
         self.started = clock()
-        self.init_landrop()
+        self.init_linkdrop()
         # The supervisor.
         self.state = "idle"
         self.state_known = False  # nothing on screen until it says what's in front
@@ -565,7 +561,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # pad's Test and Forget, with its "address" and "key").
         self.picker = None
         self.kb = None  # the on-screen keyboard, on the add screen
-        self.add_source = 0
         self.add_draft = None  # what was typed when B left the keyboard
         self.add_restored = False
         self.add_error = None
@@ -680,8 +675,8 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.picker = None
         if self.screen == "devmode" and name != "devmode":
             self.devmode_left()
-        if self.screen == "landrop" and name != "landrop":
-            self.stop_lan_drop_server()
+        if self.screen == "add" and name != "add":
+            self.stop_link_drop_server()
         if name != self.screen:
             if self.screen == "wifipass":
                 self.clear_wifipass_peek()
@@ -835,7 +830,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen == "settings":
             return self.press_settings(action)
         handler = {"pairing": self.press_pairing, "order": self.press_order, "game": self.press_game,
-                   "add": self.press_add, "all": self.press_all, "landrop": self.press_landrop,
+                   "add": self.press_add, "all": self.press_all,
                    "padtest": self.press_padtest, "whos": self.press_whos,
                    "profile": self.press_pform, "wifipass": self.press_wifipass,
                    "wifijoin": self.press_wifijoin, "setupwifi": self.press_setupwifi,
@@ -1157,8 +1152,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.confirm = None
         self.picker = None
         self.pmenu = None
-        if self.screen == "landrop":
-            self.stop_lan_drop_server()
         if self.screen == "pairing":
             self.pair_return = "home"
             self.close_pairing("home")
@@ -1488,7 +1481,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif action == "confirm":
             return self.choose(items[i][0])
         elif action == "rb" and self.has_library:
-            return self.open_lan_drop(back_to="all")
+            return self.open_add()
         elif action == "start":
             return self.open_options(items[i][0], "all")
         if j != i:
@@ -1708,15 +1701,16 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # ── add a game ──
     def open_add(self):
-        self.add_source = 0
         self.kb = None
         self.all_key = ("add",)
         self.set_screen("add")
+        self.start_link_drop_server()
 
     def open_add_link(self):
         # A URL can take a couple of hundred presses, so one press of B
         # mustn't throw it away: what was typed comes back, and Clear
         # starts over.
+        self.stop_link_drop_server()
         self.kb = osk.Keyboard(self.add_draft) if self.add_draft else osk.Keyboard()
         self.add_restored = bool(self.add_draft)
         self.add_error = None
@@ -1726,13 +1720,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.log("add_open", draft=bool(self.add_draft))
 
     def close_add(self):
-        self.leave_add_link()
+        self.stop_link_drop_server()
+        if self.kb:
+            self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
+            self.kb = None
         self.set_screen("all")
 
     def leave_add_link(self):
         if self.kb:
             self.add_draft = self.kb.text if self.kb.text != osk.PREFILL else None
             self.kb = None
+        if self.screen == "add":
+            self.start_link_drop_server()
 
     def press_add(self, action):
         kb = self.kb
@@ -1740,12 +1739,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if action == "back":
                 self.close_add()
             elif action in ("up", "down"):
+                btns = self.linkdrop_buttons()
                 step = 1 if action == "down" else -1
-                self.add_source = max(0, min(self.add_source + step, len(ADD_SOURCES) - 1))
+                self.linkdrop_btn = max(0, min(self.linkdrop_btn + step, len(btns) - 1))
+            elif action == "x":
+                if self.sup.up:
+                    self.sup.send(cmd="link_drop_status")
             elif action == "confirm":
-                source = ADD_SOURCES[self.add_source][0]
-                if source == "file":
-                    self.open_lan_drop(back_to="add")
+                btns = self.linkdrop_buttons()
+                idx = max(0, min(self.linkdrop_btn, len(btns) - 1))
+                choice = btns[idx][0]
+                if choice == "restart":
+                    self.start_link_drop_server()
                 else:
                     self.open_add_link()
             return
@@ -2872,7 +2877,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         # "downloading" would outrank the record forever.
         self.pending.clear()
         self.downloads.clear()
-        self.on_landrop_sup_down()
+        self.on_linkdrop_sup_down()
         self.launch_failed()
 
     def set_state(self, msg, event):
@@ -2925,8 +2930,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.close_order("game")
             elif self.screen == "padtest":
                 self.close_padtest("game")
-            elif self.screen == "landrop":
-                self.stop_lan_drop_server()
+            elif self.screen == "add":
+                self.stop_link_drop_server()
+                self.kb = None
                 self.set_screen("home")
             self.picker = None
         if self.cancelling and state != "launching" and (event or state != old):
@@ -2967,7 +2973,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         self.check_setup()
 
     def on_sup(self, msg):
-        if self.on_landrop_sup(msg):
+        if self.on_linkdrop_sup(msg):
             return
         ev, rt = msg.get("event"), msg.get("reply_to")
         if ev == "state":
@@ -3453,8 +3459,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if self.screen != "add":
             return {}
         if kb is None:
-            return {"sources": [{"label": label, "detail": detail} for _, label, detail in ADD_SOURCES],
-                    "sourceIndex": self.add_source}
+            return self.linkdrop_view()
         k = kb.focused()
         if self.add_pending:
             note, tone = "Adding...", "busy"

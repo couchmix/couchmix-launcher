@@ -71,8 +71,7 @@ UNPLAYABLE = {
     "zip_ambiguous": "This cartridge is packed in a way this console doesn't accept.",
     "zip_unsupported": "This cartridge is packed in a way this console doesn't accept.",
     "cart_changed": "The installed copy changed on disk, so it was taken out. Download it again.",
-    "bundle_damaged": "This game's bundle file is damaged or invalid.",
-    "hash_mismatch": "The downloaded cartridge didn't match the game's checksum.",
+    "hash_mismatch": "The downloaded cartridge didn't match the manifest's checksum.",
     "rollback": "This update is older than the version already installed.",
 }
 UNPLAYABLE_DEFAULT = "This game can't run on this console."
@@ -97,7 +96,6 @@ COMMAND_ERRORS = {
     "already_installed": "It's already installed.",
     "installed": "It's already installed.",
     "not_installed": "Download the game first.",
-    "local_only": "Re-drop this game via LAN Drop to update it.",
     "not_downloading": "It isn't downloading anymore.",
     "downloading": "It's downloading. Cancel the download first.",
     "no_such_game": "That game isn't in the library anymore.",
@@ -227,6 +225,8 @@ def url_stem(url):
     path = split_url(url).path
     stem = urllib.parse.unquote(path.rstrip("/").rsplit("/", 1)[-1])
     low = stem.lower()
+    if low.endswith(".cmx.json"):
+        return stem[:-9]
     if low.endswith(".cmx"):
         return stem[:-4]
     if low.endswith(".json"):
@@ -443,9 +443,6 @@ def update_resumable(rec):
 def is_updatable(rec):
     if not isinstance(rec, dict):
         return True
-    src = rec.get("source")
-    if isinstance(src, dict) and src.get("kind") == "lan_drop":
-        return False
     for k in ("normalized_url", "url"):
         u = rec.get(k)
         if isinstance(u, str) and u.strip():
@@ -598,9 +595,6 @@ def kept_size(rec):
 def is_downloadable(rec):
     if not isinstance(rec, dict):
         return True
-    src = rec.get("source")
-    if isinstance(src, dict) and src.get("kind") == "lan_drop":
-        return False
     return True
 
 

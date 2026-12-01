@@ -348,10 +348,9 @@ LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "updat
                     "remove",
                     "clear_save", "storage", "profiles", "add_profile", "edit_profile",
                     "set_profile", "delete_profile",
-                    "lan_drop_start", "lan_drop_stop", "lan_drop_status")
+                    "link_drop_start", "link_drop_stop", "link_drop_status")
 
 RAISE_RETRY_S = 0.1  # a raise that failed is tried once more after this
-DEV_COVERS = "couchmix-dev-covers"  # .cmx dev carts' covers, copied out under --runtime-dir
 DEV_PREPARE_SECONDS = 120.0  # unpacking a new dev cart, before the game's launch clock
 SCOPE_QUERY_SECONDS = 1.0
 
@@ -386,12 +385,25 @@ JAIL_FAILED = re.compile(r"^bwrap: (.*)$", re.M)
 DRM_CONNECTOR = re.compile(r"^card\d+-(.+)$")
 
 def tree_manifest(tree):
-    """A tree's manifest.json as a dict, read without following a symlink
-    to the tree or the file, or cartmanifest.Refused."""
+    """A cart tree's manifest.json as a dict, read without following a symlink
+    to the tree or the file, or cartmanifest.Refused.
+
+    For installed library/dev trees (.../root), manifest.json sits beside root/.
+    For raw unpacked dev directories in --carts, manifest.json sits inside tree.
+    """
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    tfd = os.open(tree, flags | getattr(os, "O_DIRECTORY", 0))
+    abs_tree = os.path.abspath(tree)
+    # Verify tree itself is a real directory (not a symlink).
+    tfd = os.open(abs_tree, flags | getattr(os, "O_DIRECTORY", 0))
     try:
-        mfd = os.open("manifest.json", flags, dir_fd=tfd)
+        if os.path.basename(abs_tree) == "root":
+            pfd = os.open(os.path.dirname(abs_tree), flags | getattr(os, "O_DIRECTORY", 0))
+            try:
+                mfd = os.open("manifest.json", flags, dir_fd=pfd)
+            finally:
+                os.close(pfd)
+        else:
+            mfd = os.open("manifest.json", flags, dir_fd=tfd)
     finally:
         os.close(tfd)
     try:
@@ -409,15 +421,12 @@ COVER_TROUBLE = (OSError, KeyError, ValueError, EOFError, RuntimeError, NotImple
                  zipfile.BadZipFile, zlib.error, cartmanifest.Refused)
 
 
-def tree_cover(tree):
-    """A dev tree cart's cover, as the validator takes one from a .cmx: its
-    manifest's cover, a regular file in the tree (no symlink on the way),
-    a PNG or JPEG of at most validate.COVER_MAX. Its absolute path, or None."""
-    c = tree_manifest(tree).get("cover")
-    if not cartmanifest.path_inside(c):
+def _local_cover_under(base_dir, cover_rel):
+    """Verify cover_rel is a regular PNG/JPEG file inside base_dir (no symlinks)."""
+    if not cartmanifest.path_inside(cover_rel):
         return None
-    path = os.path.abspath(os.path.join(tree, *c.split("/")))
-    if not os.path.realpath(path).startswith(os.path.realpath(tree) + os.sep):
+    path = os.path.abspath(os.path.join(base_dir, *cover_rel.split("/")))
+    if not os.path.realpath(path).startswith(os.path.realpath(base_dir) + os.sep):
         return None
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
@@ -430,28 +439,32 @@ def tree_cover(tree):
     return path if head.startswith(validate.IMAGE_MAGIC) else None
 
 
+def tree_cover(tree):
+    """A dev tree cart's cover: its manifest's cover, a regular PNG/JPEG in the tree."""
+    return _local_cover_under(tree, tree_manifest(tree).get("cover"))
+
+
 def cmx_cover(path):
-    """A dev .cmx's cover, as the validator takes one: its manifest's
-    cover, a file in the archive, a PNG or JPEG of at most
-    validate.COVER_MAX. (suffix, its bytes), or None. Both reads are
-    bounded, whatever the archive says of their sizes."""
-    with zipfile.ZipFile(path) as z:
-        info = z.getinfo("manifest.json")
-        if info.file_size > cartmanifest.MANIFEST_MAX:
-            return None
-        with z.open(info) as f:
-            obj = cartmanifest.loads(f.read(cartmanifest.MANIFEST_MAX + 1))
-        c = obj.get("cover")
-        if not cartmanifest.path_inside(c):
-            return None
-        info = z.getinfo(c)
-        if info.is_dir() or stat.S_ISLNK(info.external_attr >> 16) or info.file_size > validate.COVER_MAX:
-            return None
-        with z.open(info) as f:
-            data = f.read(validate.COVER_MAX + 1)
-    if len(data) > validate.COVER_MAX or not data.startswith(validate.IMAGE_MAGIC):
+    """A dev .cmx's cover: read from its sibling .cmx.json manifest.
+    Checks the per-cart cover in .covers/<cart>.{png,jpg} first (so two dev
+    carts that both name cover.png don't overwrite each other), then falls back
+    to the relative cover path beside the .cmx."""
+    abs_path = os.path.abspath(path)
+    base_dir = os.path.dirname(abs_path)
+    mpath = cartmanifest.sidecar_path(abs_path)
+    obj = cartmanifest.read_file(mpath, label=os.path.basename(mpath))
+    cover_rel = obj.get("cover")
+    if not isinstance(cover_rel, str) or not cover_rel.strip():
         return None
-    return (".png" if data.startswith(b"\x89PNG") else ".jpg"), data
+    name = os.path.basename(abs_path)
+    for ext in (".png", ".jpg"):
+        try:
+            per_cart = _local_cover_under(base_dir, f".covers/{name}{ext}")
+        except OSError:
+            per_cart = None
+        if per_cart is not None:
+            return per_cart
+    return _local_cover_under(base_dir, cover_rel)
 
 
 def has_connected_display(drm_root="/sys/class/drm"):
@@ -991,7 +1004,6 @@ class Supervisor:
             args.dev_trees = os.path.join(os.path.dirname(os.path.abspath(args.carts)), "dev-trees")
         self.library = store.Library(self)
         self.dev_checks = {}  # dev cart path -> (source stat identity, validation, unpacked tree)
-        self.dev_cover_files = {}  # a .cmx build's key (dev_covers) -> its cover's cached file, or None
         self.dev_prepares = {}  # dev cart name -> active background prepare_dev_cart state
         dev_install.set_retirement(args.dev_trees, self.retire_dev_install,
                                    lambda **fields: self.events.write("dev_install_retirement", **fields))
@@ -1183,64 +1195,17 @@ class Supervisor:
 
     def dev_covers(self, carts):
         """{cart: its cover image's absolute path} for the listed dev carts
-        that have one, for the launcher's tiles. A tree's is its own file
-        (tree_cover). A .cmx's is copied out of it once, into DEV_COVERS
-        under --runtime-dir (a tmpfs: no write to the card), named for the
-        archive's path, size and mtime, so a new build gets a new file and
-        the launcher never shows an old one; the files of builds no longer
-        listed go. What each build has, or hasn't, is remembered, so a list
-        reads an archive only when it's new."""
-        cache = os.path.abspath(os.path.join(self.args.runtime_dir, DEV_COVERS))
-        covers, seen = {}, {}
+        that have a local cover image beside their manifest."""
+        covers = {}
         for c in carts:
             path = os.path.abspath(os.path.join(self.args.carts, c))
             try:
-                if os.path.isdir(path):
-                    cover = tree_cover(path)
-                else:
-                    st = os.stat(path)
-                    key = hashlib.sha256(f"{path}\0{st.st_size}\0{st.st_mtime_ns}".encode()).hexdigest()[:32]
-                    cover = self.dev_cover_files.get(key)
-                    if key not in self.dev_cover_files or cover and not os.path.isfile(cover):
-                        cover = self.cmx_cover_file(path, cache, key)
-                    seen[key] = cover
+                cover = tree_cover(path) if os.path.isdir(path) else cmx_cover(path)
             except COVER_TROUBLE:
                 cover = None
             if cover:
                 covers[c] = cover
-        self.dev_cover_files = seen
-        keep = {os.path.basename(p) for p in seen.values() if p}
-        try:
-            names = os.listdir(cache)
-        except OSError:
-            names = []
-        for name in names:
-            if name not in keep:
-                try:
-                    os.unlink(os.path.join(cache, name))
-                except OSError:
-                    pass
         return covers
-
-    @staticmethod
-    def cmx_cover_file(path, cache, key):
-        """The cache's copy of a .cmx's cover, made if it isn't there yet
-        (the cache outlives a restart of the supervisor), or None for none."""
-        for suffix in (".png", ".jpg"):
-            out = os.path.join(cache, key + suffix)
-            if os.path.isfile(out):
-                return out
-        found = cmx_cover(path)
-        if found is None:
-            return None
-        suffix, data = found
-        os.makedirs(cache, exist_ok=True)
-        out = os.path.join(cache, key + suffix)
-        tmp = out + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, out)
-        return out
 
     def check_dev_cart(self, cart, path=None):
         """A dev cart: a .cmx in --carts, installed below --dev-trees
@@ -1276,8 +1241,8 @@ class Supervisor:
         return info, tree, None
 
     @staticmethod
-    def dev_cart_key(path):
-        return dev_install.source_key(path)
+    def dev_cart_key(path, manifest_path=None):
+        return dev_install.source_key(path, manifest_path=manifest_path)
 
     def retire_dev_install(self, target, operation):
         with self.lock:
@@ -1328,7 +1293,8 @@ class Supervisor:
         return (isinstance(value, str) and len(value) == 64
                 and all(c in "0123456789abcdef" for c in value))
 
-    def prepare_dev_cart(self, cart, conn, staged=None, expected_sha256=None, expected_size=None):
+    def prepare_dev_cart(self, cart, conn, staged=None, staged_manifest=None,
+                         expected_sha256=None, expected_size=None):
         """Prepare (and optionally promote from a staged upload) a dev cart
         without launching it or interrupting a running game."""
         if not self._valid_dev_cart_name(cart):
@@ -1337,6 +1303,7 @@ class Supervisor:
         if os.path.islink(target_path):
             return {"ok": False, "error": "bad_cart", "detail": f"{cart}: symlinked dev carts are refused"}
         staged_path = None
+        staged_manifest_path = None
         if staged is not None:
             if (not self._valid_dev_cart_name(staged)
                     or not staged.startswith(dev_install.STAGED_PREFIX)
@@ -1355,6 +1322,25 @@ class Supervisor:
             if not stat.S_ISREG(st.st_mode):
                 return {"ok": False, "error": "bad_staged",
                         "detail": f"staged cart must be a regular file: {staged!r}"}
+            if staged_manifest is not None:
+                if (not self._valid_dev_cart_name(staged_manifest)
+                        or not staged_manifest.startswith(dev_install.STAGED_PREFIX)
+                        or not staged_manifest.endswith(dev_install.STAGED_SUFFIX)):
+                    return {"ok": False, "error": "bad_staged",
+                            "detail": f"invalid staged manifest: {staged_manifest!r}"}
+                staged_manifest_path = os.path.join(self.args.carts, staged_manifest)
+            else:
+                staged_manifest_path = cartmanifest.sidecar_path(staged_path)
+            try:
+                mst = os.lstat(staged_manifest_path)
+            except FileNotFoundError:
+                return {"ok": False, "error": "no_such_staged",
+                        "detail": f"no such staged manifest: {staged_manifest or os.path.basename(staged_manifest_path)}"}
+            except OSError as e:
+                return {"ok": False, "error": "disk_error", "detail": str(e)}
+            if not stat.S_ISREG(mst.st_mode):
+                return {"ok": False, "error": "bad_staged",
+                        "detail": "staged manifest must be a regular file"}
         if expected_sha256 is not None and not self._valid_sha256(expected_sha256):
             return {"ok": False, "error": "bad_sha256", "detail": "expected_sha256 must be 64 lowercase hex chars"}
         if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
@@ -1368,12 +1354,13 @@ class Supervisor:
             self.dev_prepares[cart] = prep
             threading.Thread(
                 target=self._run_prepare_dev_cart,
-                args=(prep, target_path, staged_path, expected_sha256, expected_size),
+                args=(prep, target_path, staged_path, staged_manifest_path, expected_sha256, expected_size),
                 daemon=True,
             ).start()
             return None
 
-    def _run_prepare_dev_cart(self, prep, target_path, staged_path, expected_sha256, expected_size):
+    def _run_prepare_dev_cart(self, prep, target_path, staged_path, staged_manifest_path,
+                              expected_sha256, expected_size):
         cart, conn, cancel = prep["cart"], prep["conn"], prep["cancel"]
         started = time.monotonic()
         deadline = started + DEV_PREPARE_SECONDS
@@ -1408,14 +1395,20 @@ class Supervisor:
 
         try:
             progress()
+            target_manifest = cartmanifest.sidecar_path(target_path)
             if staged_path is None:
-                if not os.path.exists(target_path):
+                if not os.path.exists(target_path) or (
+                    not os.path.isdir(target_path) and not os.path.exists(target_manifest)
+                ):
                     if expected_sha256 is not None:
                         finish({"ok": True, "ready": False, "need_upload": True})
-                    else:
+                    elif not os.path.exists(target_path):
                         finish({"ok": False, "error": "no_such_cart", "detail": f"no such cart: {cart}"})
+                    else:
+                        finish({"ok": False, "reason": "manifest_damaged",
+                                "detail": f"{cart}: missing sibling {os.path.basename(target_manifest)}"})
                     return
-                if os.path.islink(target_path):
+                if os.path.islink(target_path) or (not os.path.isdir(target_path) and os.path.islink(target_manifest)):
                     finish({"ok": False, "error": "bad_cart",
                             "detail": f"{cart}: symlinked dev carts are refused"})
                     return
@@ -1441,7 +1434,7 @@ class Supervisor:
                             finish({"ok": True, "ready": False, "need_upload": True})
                             return
                     else:
-                        actual = validate.sha256_file(target_path, progress=progress)
+                        actual = dev_install.cart_digest(target_path, progress=progress)
                         progress()
                         if actual != expected_sha256:
                             finish({"ok": True, "ready": False, "need_upload": True})
@@ -1463,7 +1456,7 @@ class Supervisor:
                     borrower=borrower, can_replace=self._can_replace_dev_install,
                     expected_sha256=expected_sha256)
             else:
-                staged_key = self.dev_cart_key(staged_path)
+                staged_key = self.dev_cart_key(staged_path, manifest_path=staged_manifest_path)
 
                 def publish(operation):
                     with self.lock:
@@ -1473,15 +1466,17 @@ class Supervisor:
                         if promoted:
                             if self.dev_cart_key(target_path) != final_key:
                                 raise OSError("the cart changed while it was being prepared; push it again")
-                        elif self.dev_cart_key(staged_path) != staged_key:
+                        elif self.dev_cart_key(staged_path, manifest_path=staged_manifest_path) != staged_key:
                             raise OSError("the staged cart changed while it was being prepared; push it again")
                         operation()
 
                 def promote():
                     nonlocal promoted, final_key
-                    if os.path.islink(target_path) or os.path.isdir(target_path):
+                    if (os.path.islink(target_path) or os.path.isdir(target_path)
+                            or os.path.islink(target_manifest) or os.path.isdir(target_manifest)):
                         raise OSError(f"{cart}: target path is not a regular file")
                     os.replace(staged_path, target_path)
+                    os.replace(staged_manifest_path, target_manifest)
                     promoted = True
                     final_key = self.dev_cart_key(target_path)
                     return final_key
@@ -1492,7 +1487,8 @@ class Supervisor:
                     borrower=borrower, target_path=target_path, promote=promote,
                     rollback=self._rollback_dev_promote,
                     can_replace=self._can_replace_dev_install,
-                    expected_sha256=expected_sha256)
+                    expected_sha256=expected_sha256,
+                    manifest_path=staged_manifest_path)
 
             progress()
             if not res["ok"]:
@@ -1532,13 +1528,13 @@ class Supervisor:
             reason = "prepare_timeout" if isinstance(e, TimeoutError) else "zip_damaged"
             finish({"ok": False, "reason": reason, "detail": f"preparing it failed: {e}"})
         finally:
-            if staged_path is not None and not promoted:
-                try:
-                    os.unlink(staged_path)
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    pass
+            if not promoted:
+                for sp in (staged_path, staged_manifest_path):
+                    if sp is not None:
+                        try:
+                            os.unlink(sp)
+                        except OSError:
+                            pass
             borrower.close()
 
     def prepare_dev_launch(self, game, path, source_key):
@@ -1693,7 +1689,10 @@ class Supervisor:
                 cache_dir = self.library.dev_cache_dir(label)
                 self.dev_build(cart)
                 if not os.path.isdir(path):
-                    source_key = self.dev_cart_key(path)
+                    try:
+                        source_key = self.dev_cart_key(path)
+                    except OSError as e:
+                        return self.reject(key, None, "manifest_damaged", f"{cart}: {e}")
                     cached = self.dev_checks.get(path) if preparing is not None else None
                     if not cached or cached[0] != source_key:
                         if preparing is not None:
@@ -3685,6 +3684,8 @@ class Supervisor:
                 return {"ok": True, "carts": [], "covers": {}, "failures": self.failures}
             carts = []
             for c in sorted(entries):
+                if c.startswith("."):
+                    continue
                 p = self.dev_cart_path(c)
                 if not p:
                     continue
@@ -3705,6 +3706,7 @@ class Supervisor:
                 msg.get("cart", ""),
                 conn=conn,
                 staged=msg.get("staged"),
+                staged_manifest=msg.get("staged_manifest"),
                 expected_sha256=msg.get("expected_sha256"),
                 expected_size=msg.get("expected_size"),
             )

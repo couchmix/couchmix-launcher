@@ -1,13 +1,14 @@
-"""Pack a cart tree into a .cmx archive (docs/DEVELOPING.md, "The cart").
+"""Pack a cart tree into a .cmx archive + sibling .cmx.json manifest (docs/DEVELOPING.md, "The cart").
 
   python3 -m runner.pack DIR -o OUT.cmx        (from console/)
   dev/couchmix-pack DIR -o OUT.cmx             (the same, from the repo)
 
-The tree needs a manifest.json the runner accepts and the program it
-names (an aarch64 ELF, dynamically linked, and any lib/*.so* it bundles).
-The zip is deterministic (sorted names, a fixed date), deflated, with
-executables kept executable. Symlinks, special files and anything else the validator
-would refuse are refused here first. Standard library only.
+Reads manifest.json from DIR (or --manifest PATH), validates the manifest and
+program (aarch64 dynamically linked ELF and any bundled lib/*.so*), packs the
+game files into OUT.cmx (without manifest.json), and writes OUT.cmx.json
+beside it with cart.url, cart.sha256, and cart.size populated. If "cover" is a
+relative path present in DIR, it is copied beside OUT.cmx.json instead of being
+packed into the zip. Standard library only.
 """
 
 import argparse
@@ -20,19 +21,18 @@ import urllib.parse
 import zipfile
 
 try:
-    from library import bundle
     from runner import manifest
 except ImportError:  # run as a file
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from library import bundle
     from runner import manifest
 
 DATE = (2026, 1, 1, 0, 0, 0)
 
 
-def entries(src):
+def entries(src, exclude=()):
     """(relative path, full path, mode) for every file under src, sorted;
     Refused for a symlink or a special file."""
+    excluded = set(exclude)
     out = []
     for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
         for d in list(dirnames):
@@ -44,6 +44,8 @@ def entries(src):
             full = os.path.join(dirpath, f)
             st = os.lstat(full)
             rel = os.path.relpath(full, src).replace(os.sep, "/")
+            if rel in excluded:
+                continue
             if stat.S_ISLNK(st.st_mode):
                 raise manifest.Refused("bad_tree", f"{rel} is a symlink")
             if not stat.S_ISREG(st.st_mode):
@@ -54,12 +56,40 @@ def entries(src):
     return sorted(out)
 
 
-def check(src):
+def _load_manifest_obj(src, manifest_path=None):
+    mpath = manifest_path or os.path.join(src, "manifest.json")
+    if not os.path.isfile(mpath):
+        raise manifest.Refused("manifest_damaged", f"{mpath} not found")
+    return manifest.read_file(mpath, label=os.path.basename(mpath))
+
+
+def _local_cover_rel(src, obj):
+    """If obj['cover'] is a relative path pointing to a regular file inside src,
+    return that relative path so pack() can place it beside .cmx.json."""
+    c = obj.get("cover")
+    if not isinstance(c, str) or not c.strip():
+        return None
+    c = c.strip()
+    if c.startswith(("http://", "https://")) or not manifest.path_inside(c):
+        return None
+    full = os.path.join(src, *c.split("/"))
+    if os.path.islink(full):
+        raise manifest.Refused("bad_tree", f"{c} is a symlink")
+    if os.path.isfile(full):
+        return c
+    return None
+
+
+def check(src, manifest_path=None):
     """The tree's manifest and program, checked as the runner would.
-    Returns the manifest."""
-    with open(os.path.join(src, "manifest.json"), "rb") as f:
-        m = manifest.Manifest(manifest.loads(f.read(manifest.MANIFEST_MAX + 1)))
-    m.check_files((rel, os.path.getsize(full)) for rel, full, _ in entries(src))
+    Returns the Manifest."""
+    obj = _load_manifest_obj(src, manifest_path=manifest_path)
+    m = manifest.Manifest(obj)
+    exclude = set()
+    if manifest_path is None:
+        exclude.add("manifest.json")
+    file_list = entries(src, exclude=exclude)
+    m.check_files((rel, os.path.getsize(full)) for rel, full, _ in file_list)
     prog = os.path.join(src, *m.exec[0].split("/"))
     if os.path.islink(prog) or not os.path.isfile(prog):
         raise manifest.Refused("bad_exec", f"the program {m.exec[0]} isn't a file in the tree")
@@ -69,7 +99,7 @@ def check(src):
             return f.read(n)
         info = manifest.elf_info(read, os.path.getsize(prog), f"the program {m.exec[0]}")
     manifest.check_interp(info, f"the program {m.exec[0]}")
-    for rel, full, _mode in entries(src):
+    for rel, full, _mode in file_list:
         if rel != m.exec[0] and manifest.is_bundled_lib(rel):
             with open(full, "rb") as lf:
                 manifest.check_shared_lib(lambda off, n, _f=lf: (_f.seek(off), _f.read(n))[1],
@@ -77,14 +107,33 @@ def check(src):
     return m
 
 
-def pack(src, out):
-    """Writes src's tree to out as a .cmx. Returns the manifest."""
-    if not os.path.isfile(os.path.join(src, "manifest.json")):
-        raise manifest.Refused("manifest_damaged", f"{src} has no manifest.json")
-    m = check(src)
-    tmp = out + ".part"
+def _write_atomic(path, raw):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = path + ".part"
+    with open(tmp, "wb") as f:
+        f.write(raw)
+    os.replace(tmp, path)
+
+
+def pack(src, out, *, manifest_path=None, cart_url=None, release=None):
+    """Writes src's tree to out as a .cmx (without manifest.json) and writes
+    the sibling out.json (.cmx.json) beside it. Returns the Manifest."""
+    obj = _load_manifest_obj(src, manifest_path=manifest_path)
+    m = check(src, manifest_path=manifest_path)
+    exclude = set()
+    if manifest_path is None:
+        exclude.add("manifest.json")
+    local_cover = _local_cover_rel(src, obj)
+    if local_cover is not None:
+        exclude.add(local_cover)
+
+    out_abs = os.path.abspath(out)
+    out_dir = os.path.dirname(out_abs)
+    os.makedirs(out_dir, exist_ok=True)
+    tmp = out_abs + ".part"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for rel, full, mode in entries(src):
+        for rel, full, mode in entries(src, exclude=exclude):
             zi = zipfile.ZipInfo(rel, DATE)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.create_system = 3  # unix: the mode below is read back
@@ -93,49 +142,54 @@ def pack(src, out):
             zi.file_size = os.path.getsize(full)
             with open(full, "rb") as f, z.open(zi, "w", force_zip64=zi.file_size >= (1 << 31)) as entry_out:
                 shutil.copyfileobj(f, entry_out, length=1 << 20)
-    os.replace(tmp, out)
+    os.replace(tmp, out_abs)
+
+    if local_cover is not None:
+        src_cover = os.path.join(src, *local_cover.split("/"))
+        dst_cover = os.path.join(out_dir, *local_cover.split("/"))
+        if os.path.realpath(src_cover) != os.path.realpath(dst_cover):
+            os.makedirs(os.path.dirname(dst_cover), exist_ok=True)
+            tmp_cover = dst_cover + ".part"
+            shutil.copyfile(src_cover, tmp_cover)
+            os.replace(tmp_cover, dst_cover)
+
+    sidecar = manifest.build_sidecar(
+        out_abs,
+        obj,
+        cart_url=cart_url or urllib.parse.quote(os.path.basename(out_abs), safe="-._~"),
+        release=release,
+    )
+    raw_sidecar = (json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    _write_atomic(manifest.sidecar_path(out_abs), raw_sidecar)
     return m
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Pack a cart tree into a .cmx.")
-    p.add_argument("src", help="the tree: manifest.json and the program it names")
-    p.add_argument("-o", "--output", required=True, help="the .cmx to write")
-    p.add_argument("--write-bundle", metavar="PATH",
-                   help="also write a game.json bundle index pointing at the packed .cmx")
+    p = argparse.ArgumentParser(description="Pack a cart tree into a .cmx and sibling .cmx.json.")
+    p.add_argument("src", help="the tree: manifest.json (or --manifest) and the program it names")
+    p.add_argument("-o", "--output", required=True, help="the .cmx to write (also writes <output>.json)")
+    p.add_argument("--manifest", dest="manifest_path",
+                   help="manifest JSON file to read instead of <src>/manifest.json")
     p.add_argument("--cart-url",
-                   help="URL to record in bundle cart.url (default: output basename)")
+                   help="URL to record in cart.url (default: output basename)")
     p.add_argument("--release", type=int, default=None,
-                   help="positive integer release number for the bundle index")
+                   help="positive integer release number for monotonic update protection")
     a = p.parse_args(argv)
     if a.release is not None and a.release < 1:
         print("couchmix-pack: --release must be a positive integer", file=sys.stderr)
         return 1
-    if a.write_bundle and os.path.realpath(os.path.abspath(a.write_bundle)) == os.path.realpath(os.path.abspath(a.output)):
-        print("couchmix-pack: --write-bundle cannot be the same path as --output", file=sys.stderr)
-        return 1
     try:
-        m = pack(a.src, a.output)
-        if a.write_bundle:
-            cart_url = a.cart_url or urllib.parse.quote(os.path.basename(a.output), safe="-._~")
-            idx = bundle.build_index(a.output, cart_url, release=a.release)
-            raw_bundle = (json.dumps(idx, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-            bundle.parse(raw_bundle, base_url="https://example.invalid/game.json", allow_http=True)
-            parent = os.path.dirname(os.path.abspath(a.write_bundle))
-            os.makedirs(parent, exist_ok=True)
-            tmp = a.write_bundle + ".part"
-            with open(tmp, "wb") as f:
-                f.write(raw_bundle)
-            os.replace(tmp, a.write_bundle)
+        m = pack(a.src, a.output, manifest_path=a.manifest_path,
+                 cart_url=a.cart_url, release=a.release)
     except manifest.Refused as e:
         print(f"couchmix-pack: refused {e.reason}: {e.detail}", file=sys.stderr)
         return 1
-    except OSError as e:
+    except (OSError, ValueError) as e:
         print(f"couchmix-pack: {e}", file=sys.stderr)
         return 1
+    sidecar = manifest.sidecar_path(a.output)
     print(f"{a.output}: {m.name or os.path.basename(a.src)}, {os.path.getsize(a.output)} bytes")
-    if a.write_bundle:
-        print(f"{a.write_bundle}: bundle index written")
+    print(f"{sidecar}: manifest written")
     return 0
 
 

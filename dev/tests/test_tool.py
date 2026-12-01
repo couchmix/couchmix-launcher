@@ -152,7 +152,8 @@ class Offline(unittest.TestCase):
         r = self.tool("init", "--cart", "game.cmx", "--target", "console", "--console", "me@pi.local", "--force", cwd=d)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "", "cart": "game.cmx",
-                                             "watch": ["game.cmx"], "target": "console", "console": "me@pi.local"})
+                                             "watch": ["game.cmx", "game.cmx.json"],
+                                             "target": "console", "console": "me@pi.local"})
         # Built elsewhere, a tree: every file in it is watched.
         r = self.tool("init", "--cart", "cart/", "--force", cwd=d)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -230,9 +231,10 @@ class Offline(unittest.TestCase):
         out, tmp = cmdev.pack_tree(tree, "g.cmx")
         self.addCleanup(shutil.rmtree, tmp, True)
         with zipfile.ZipFile(out) as z:
-            self.assertEqual(z.namelist(), ["bin/game", "manifest.json", "payload/assets/a.txt"])
+            self.assertEqual(z.namelist(), ["bin/game", "payload/assets/a.txt"])
             self.assertEqual(stat.S_IMODE(z.getinfo("bin/game").external_attr >> 16), 0o755)
             self.assertEqual(z.read("bin/game"), elf())
+        self.assertTrue(os.path.isfile(out + ".json"))
         time.sleep(0.01)
         os.utime(os.path.join(tree, "bin", "game"))  # rebuilt, the same bytes
         again, tmp2 = cmdev.pack_tree(tree, "g.cmx")
@@ -643,32 +645,43 @@ class FakeSupervisor:
     def _prepare_dev_cart(self, msg):
         cart = msg.get("cart", "")
         staged = msg.get("staged")
+        staged_manifest = msg.get("staged_manifest")
         expected_sha = msg.get("expected_sha256")
         target = os.path.join(self.carts, cart)
+        target_manifest = target + ".json"
+
+        def combined(p, mp):
+            with open(p, "rb") as f:
+                c_sha = hashlib.sha256(f.read()).hexdigest()
+            with open(mp, "rb") as f:
+                m_sha = hashlib.sha256(f.read()).hexdigest()
+            return hashlib.sha256(f"{c_sha}:{m_sha}".encode("ascii")).hexdigest()
+
         if staged is None:
-            if not os.path.isfile(target):
+            if not os.path.isfile(target) or not os.path.isfile(target_manifest):
                 if expected_sha is not None:
                     return {"ok": True, "ready": False, "need_upload": True}, None
                 return {"ok": False, "error": "no_such_cart"}, None
-            with open(target, "rb") as f:
-                actual = hashlib.sha256(f.read()).hexdigest()
+            actual = combined(target, target_manifest)
             if expected_sha is not None and actual != expected_sha:
                 return {"ok": True, "ready": False, "need_upload": True}, None
             self.prepared.append((cart, actual, True))
             return {"ok": True, "ready": True, "reused": True, "sha256": actual, "took_s": 0.001}, None
         staged_path = os.path.join(self.carts, staged)
-        if not os.path.isfile(staged_path):
+        staged_mpath = os.path.join(self.carts, staged_manifest) if staged_manifest else staged_path + ".json"
+        if not os.path.isfile(staged_path) or not os.path.isfile(staged_mpath):
             return {"ok": False, "error": "no_such_staged"}, None
         if self.fail_prepare:
-            try:
-                os.unlink(staged_path)
-            except OSError:
-                pass
+            for sp in (staged_path, staged_mpath):
+                try:
+                    os.unlink(sp)
+                except OSError:
+                    pass
             reason, detail = self.fail_prepare
             return {"ok": False, "reason": reason, "detail": detail}, None
-        with open(staged_path, "rb") as f:
-            actual = hashlib.sha256(f.read()).hexdigest()
+        actual = combined(staged_path, staged_mpath)
         os.replace(staged_path, target)
+        os.replace(staged_mpath, target_manifest)
         self.prepared.append((cart, actual, False))
         return {"ok": True, "ready": True, "reused": False, "sha256": actual, "took_s": 0.01}, self.carts_changed
 
@@ -750,7 +763,7 @@ class Cycle(unittest.TestCase):
 
     def test_reset_save_waits_for_a_build_that_works(self):
         self.put_save(self.sup.saves, b"progress")
-        p = self.project("grep -q good src/x && cp src/x g.cmx", "bad")
+        p = self.project("grep -q good src/x && cp src/x g.cmx && printf '{}' > g.cmx.json", "bad")
         a = self.agent()
         ok, last, reset = cmdev.cycle(a, p, None, reset_save=True)
         self.assertEqual((ok, last, reset), (False, None, True))
@@ -758,7 +771,8 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.save(), b"progress")
         self.write("src/x", "good")
         ok, last, reset = cmdev.cycle(a, p, last, reset)
-        self.assertEqual((ok, last, reset), (True, hashlib.sha256(b"good").hexdigest(), False))
+        want = cmdev.cart_digest(os.path.join(self.dir, "g.cmx"))
+        self.assertEqual((ok, last, reset), (True, want, False))
         self.assertEqual(self.save(".reset"), b"progress", "set aside, as asked, once the build worked")
         self.assertEqual(self.sup.played, [b"good"])
         self.assertIsNone(self.save(), "and the game started without it")
@@ -769,7 +783,7 @@ class Cycle(unittest.TestCase):
         self.sup.profile = "p0123abcd"
         self.sup.saves = os.path.join(self.home, "couchmix", "saves", self.sup.profile)
         self.put_save(self.sup.saves, b"sam's")
-        p = self.project("cp src/x g.cmx", "good")
+        p = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json", "good")
         ok, last, reset = cmdev.cycle(self.agent(), p, None, reset_save=True)
         self.assertEqual((ok, reset), (True, False))
         self.assertEqual(self.save(".reset"), b"sam's")
@@ -778,7 +792,7 @@ class Cycle(unittest.TestCase):
             self.assertEqual(f.read(), b"player 1's", "another profile's save stays")
 
     def test_a_failed_build_leaves_the_game_alone(self):
-        p = self.project("grep -q good src/x && cp src/x g.cmx", "good 1")
+        p = self.project("grep -q good src/x && cp src/x g.cmx && printf '{}' > g.cmx.json", "good 1")
         a = self.agent()
         ok, last, _ = cmdev.cycle(a, p, None)
         self.assertTrue(ok)
@@ -788,7 +802,8 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.sup.cmds[n:], [])
         self.assertEqual(self.sup.state, "running")
         self.write("src/x", "good 2")
-        self.assertEqual(cmdev.cycle(a, p, last)[:2], (True, hashlib.sha256(b"good 2").hexdigest()))
+        ok2, last2, _ = cmdev.cycle(a, p, last)
+        self.assertEqual((ok2, last2), (True, cmdev.cart_digest(os.path.join(self.dir, "g.cmx"))))
         self.assertIn("quit", self.sup.cmds[n:])
         self.assertIn("launch", self.sup.cmds[n:])
         self.assertEqual(self.save(), b"saved by run 1", "the restart wrote the save first")
@@ -811,10 +826,10 @@ class Cycle(unittest.TestCase):
         self.assertTrue(ok, self.lines)
         self.assertEqual(self.sup.cmds[-1], "launch")
         with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
-            self.assertEqual(z.namelist(), ["bin/game", "manifest.json", "payload/assets/level.txt"])
+            self.assertEqual(z.namelist(), ["bin/game", "payload/assets/level.txt"])
             self.assertEqual(z.read("payload/assets/level.txt"), b"level 1")
-        self.assertEqual(last, hashlib.sha256(self.sup.played[0]).hexdigest())
-        self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), ["g.cmx"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.home, "couchmix", "carts"))), ["g.cmx", "g.cmx.json"])
+        self.assertEqual(last, cmdev.cart_digest(os.path.join(self.home, "couchmix", "carts", "g.cmx")))
         # Packed again, unchanged: the same bytes, so the game carries on.
         n = len(self.sup.cmds)
         self.assertEqual(cmdev.cycle(a, p, last), (True, last, False))
@@ -835,10 +850,11 @@ class Cycle(unittest.TestCase):
         tree = make_tree(os.path.join(self.dir, "My Tree"))
         args = argparse.Namespace(cart=tree, launch=True)
         cmdev.cmd_push(args, HereWithSup(self.home), None)
-        self.assertEqual(os.listdir(os.path.join(self.home, "couchmix", "carts")), ["My-Tree.cmx"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.home, "couchmix", "carts"))),
+                         ["My-Tree.cmx", "My-Tree.cmx.json"])
         self.assertIn("My-Tree.cmx launched: first frame", self.lines[-1])
         with zipfile.ZipFile(io.BytesIO(self.sup.played[0])) as z:
-            self.assertEqual(z.namelist(), ["bin/game", "manifest.json"])
+            self.assertEqual(z.namelist(), ["bin/game"])
         self.write("old.zip", "x")
         with self.assertRaisesRegex(cmdev.Fail, r"old\.zip isn't a \.cmx: push takes a cart, or a directory"):
             cmdev.cmd_push(argparse.Namespace(cart=os.path.join(self.dir, "old.zip"), launch=False),
@@ -850,6 +866,7 @@ class Cycle(unittest.TestCase):
         src, tmp = cmdev.pack_tree(tree, "reef.cmx")
         try:
             shutil.copyfile(src, cart_path)
+            shutil.copyfile(src + ".json", cart_path + ".json")
         finally:
             shutil.rmtree(tmp, True)
         cmdev.cmd_push(argparse.Namespace(cart=cart_path, launch=False), HereWithSup(self.home), None)
@@ -858,7 +875,7 @@ class Cycle(unittest.TestCase):
         self.assertEqual(len(self.sup.prepared), 1)
         self.assertFalse(self.sup.prepared[-1][2])
         self.assertIn("installed in", self.lines[-1])
-        self.assertEqual(os.listdir(self.sup.carts), ["reef.cmx"])
+        self.assertEqual(sorted(os.listdir(self.sup.carts)), ["reef.cmx", "reef.cmx.json"])
 
         # Identical repeat push must skip upload and report already installed.
         with mock.patch.object(cmdev.Agent, "put", side_effect=AssertionError("should not re-upload")):
@@ -868,7 +885,7 @@ class Cycle(unittest.TestCase):
         self.assertTrue(self.sup.prepared[-1][2])
 
     def test_failed_push_and_run_preserve_previous_cart_and_running_game(self):
-        p = self.project("cp src/x g.cmx", "good 1")
+        p = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json", "good 1")
         a = self.agent()
         ok, last, _ = cmdev.cycle(a, p, None)
         self.assertTrue(ok)
@@ -886,15 +903,15 @@ class Cycle(unittest.TestCase):
         self.assertNotIn("quit", self.sup.cmds[n:])
         with open(os.path.join(self.sup.carts, "g.cmx"), "rb") as f:
             self.assertEqual(f.read(), b"good 1")
-        self.assertEqual(os.listdir(self.sup.carts), ["g.cmx"])
+        self.assertEqual(sorted(os.listdir(self.sup.carts)), ["g.cmx", "g.cmx.json"])
 
-        # A refused push also leaves the previous cart untouched and cleans up staged file.
+        # A refused push also leaves the previous cart untouched and cleans up staged files.
         bad = os.path.join(self.dir, "g.cmx")
         with self.assertRaisesRegex(cmdev.Fail, r"g\.cmx was refused: malformed \(bad cart\)"):
             cmdev.cmd_push(argparse.Namespace(cart=bad, launch=False), HereWithSup(self.home), None)
         with open(os.path.join(self.sup.carts, "g.cmx"), "rb") as f:
             self.assertEqual(f.read(), b"good 1")
-        self.assertEqual(os.listdir(self.sup.carts), ["g.cmx"])
+        self.assertEqual(sorted(os.listdir(self.sup.carts)), ["g.cmx", "g.cmx.json"])
 
         # A successful update during run prepares BEFORE quitting the old game.
         self.sup.fail_prepare = None
@@ -940,14 +957,14 @@ class Cycle(unittest.TestCase):
     def test_an_edit_saved_during_the_first_build_is_built(self):
         # The first build sees v1, and src/x changes before it ends, as if
         # saved meanwhile; the watch must build that too.
-        p = self.project("cp src/x g.cmx && if [ ! -e .edited ]; then touch .edited; "
+        p = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json && if [ ! -e .edited ]; then touch .edited; "
                          "echo 'good, edited' > src/x; fi", "good v1")
         self.watch(p)
         self.wait_until(lambda: len(self.sup.played) == 2)
         self.assertEqual(self.sup.played, [b"good v1", b"good, edited\n"])
 
     def test_a_crash_is_said_and_the_watch_carries_on(self):
-        p = self.project("cp src/x g.cmx", "v1")
+        p = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json", "v1")
         self.watch(p)
         self.wait_until(lambda: any(line.startswith("watching") for line in self.lines))
         self.sup.crash()

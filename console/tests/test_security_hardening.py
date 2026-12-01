@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_library_kit  # noqa: F401 -- puts console/ on sys.path
-from test_library_kit import DEFAULT_MANIFEST, cart, elf
+from test_library_kit import DEFAULT_MANIFEST, cart, cart_manifest_bytes, elf
 from test_library_supervisor import load_supervisor
 
 from library import dev_install, dev_retirement, fetch, store, urls, validate
@@ -87,7 +87,7 @@ class SSRFAndURLHardeningTests(unittest.TestCase):
     def test_dns_rebinding_blocked_at_connect_time(self):
         # First lookup (resolve()) returns a public IP; second lookup (connect())
         # rebinds to 127.0.0.1 or includes a private fallback address.
-        url = "http://rebind.example.com/game.cmx"
+        url = "http://rebind.example.com/game.cmx.json"
         a = argparse.Namespace(
             url=url,
             id=urls.game_id(url),
@@ -96,7 +96,6 @@ class SSRFAndURLHardeningTests(unittest.TestCase):
             stall=2.0,
             reserve=0,
             progress_every=0.25,
-            precheck_from=fetch.PRECHECK_FROM,
             slow_rate=fetch.SLOW_RATE,
             allow_private=False,
         )
@@ -106,9 +105,9 @@ class SSRFAndURLHardeningTests(unittest.TestCase):
 
         with mock.patch("socket.getaddrinfo", side_effect=[public_info, rebound_info]), \
                 mock.patch("socket.socket") as sock_cls:
-            fx.resolve()  # passes on public IP
+            fx.resolve(url)  # passes on public IP
             with self.assertRaises(fetch.Fail) as cm:
-                fx.request(0, None)
+                fx._open(url, method="GET")
             self.assertEqual(cm.exception.kind, "access_denied")
             sock_cls.assert_not_called()
 
@@ -226,7 +225,6 @@ class ResumeAndReconcileMetadataTests(unittest.TestCase):
             caps={},
             reserve=0,
             progress_every=0.25,
-            precheck_from=fetch.PRECHECK_FROM,
             front_flag=None,
             slow_rate=fetch.SLOW_RATE,
             allow_private=False,
@@ -234,29 +232,27 @@ class ResumeAndReconcileMetadataTests(unittest.TestCase):
         return fetch.Fetch(a), gid
 
     def test_resume_206_and_416_preserve_insecure_and_redirects(self):
-        url = "https://games.example.com/game.cmx"
+        man_url = "https://games.example.com/game.cmx.json"
+        cart_url = "https://games.example.com/game.cmx"
         http_hop = "http://cdn.example.com/game.cmx"
+        man_bytes = cart_manifest_bytes(self.cart_bytes, cart_url="game.cmx")
 
-        # 1) Initial download redirects https -> http and stops halfway.
-        fx1, gid = self._make_fetch(url)
+        # 1) Initial download redirects cart https -> http and stops halfway.
+        fx1, gid = self._make_fetch(man_url)
         half = len(self.cart_bytes) // 2
 
-        def req_initial(have, sc):
-            self.assertEqual(have, 0)
+        def open_initial(target, *, method="GET", headers=None, **_kw):
+            if target == man_url:
+                return 200, {"ETag": '"m1"', "Content-Type": "application/json"}, man_url, FakeHTTPResponse(man_bytes, url=man_url)
             fx1.hops[:] = [http_hop]
-            return FakeHTTPResponse(
-                self.cart_bytes[:half],
-                status=200,
-                headers={
-                    "ETag": '"v1"',
-                    "Content-Length": str(len(self.cart_bytes)),
-                    "Content-Type": "application/octet-stream",
-                },
-                url=http_hop,
-            )
+            return 200, {
+                "ETag": '"v1"',
+                "Content-Length": str(len(self.cart_bytes)),
+                "Content-Type": "application/octet-stream",
+            }, http_hop, FakeHTTPResponse(self.cart_bytes[:half], status=200, url=http_hop)
 
-        fx1.resolve = lambda: None
-        fx1.request = req_initial
+        fx1.resolve = lambda _u=None: None
+        fx1._open = open_initial
         with self.assertRaises(fetch.Fail) as cm:
             fx1.run()
         self.assertEqual(cm.exception.kind, "interrupted")
@@ -266,24 +262,21 @@ class ResumeAndReconcileMetadataTests(unittest.TestCase):
         self.assertEqual(sc["redirects"], [http_hop])
 
         # 2) Resume via 206 over direct https (no new hops) still preserves insecure=True & redirects!
-        fx2, _ = self._make_fetch(url)
-        fx2.resolve = lambda: None
+        fx2, _ = self._make_fetch(man_url)
+        fx2.resolve = lambda _u=None: None
 
-        def req_resume_206(have, sidecar):
-            self.assertEqual(have, half)
+        def open_resume_206(target, *, method="GET", headers=None, **_kw):
+            if target == man_url:
+                return 200, {"ETag": '"m1"', "Content-Type": "application/json"}, man_url, FakeHTTPResponse(man_bytes, url=man_url)
+            self.assertEqual((headers or {}).get("Range"), f"bytes={half}-")
             fx2.hops[:] = []
-            return FakeHTTPResponse(
-                self.cart_bytes[half:],
-                status=206,
-                headers={
-                    "ETag": '"v1"',
-                    "Content-Range": f"bytes {half}-{len(self.cart_bytes) - 1}/{len(self.cart_bytes)}",
-                    "Content-Type": "application/octet-stream",
-                },
-                url=url,
-            )
+            return 206, {
+                "ETag": '"v1"',
+                "Content-Range": f"bytes {half}-{len(self.cart_bytes) - 1}/{len(self.cart_bytes)}",
+                "Content-Type": "application/octet-stream",
+            }, cart_url, FakeHTTPResponse(self.cart_bytes[half:], status=206, url=cart_url)
 
-        fx2.request = req_resume_206
+        fx2._open = open_resume_206
         outcomes = []
         with mock.patch.object(fetch, "finish", side_effect=lambda state, **msg: outcomes.append((state, msg))):
             rc = fx2.run()
@@ -291,7 +284,6 @@ class ResumeAndReconcileMetadataTests(unittest.TestCase):
         self.assertEqual(outcomes[-1][0], "installed")
         self.assertTrue(outcomes[-1][1]["insecure"])
         self.assertEqual(outcomes[-1][1]["redirects"], [http_hop])
-        self.assertEqual(outcomes[-1][1]["final_url"], http_hop)
 
         with open(os.path.join(self.lib_dir, gid, "installed.json")) as f:
             inst = json.load(f)
@@ -299,29 +291,39 @@ class ResumeAndReconcileMetadataTests(unittest.TestCase):
         self.assertEqual(inst["redirects"], [http_hop])
 
         # 3) HTTP 416 already-complete resume path also preserves sidecar insecure & redirects.
-        url416 = "https://games.example.com/already.cmx"
+        url416 = "https://games.example.com/already.cmx.json"
+        cart416 = "https://games.example.com/already.cmx"
+        man416 = cart_manifest_bytes(self.cart_bytes, cart_url="already.cmx")
         fx416, gid416 = self._make_fetch(url416)
         with open(fx416.part, "wb") as f:
             f.write(self.cart_bytes)
         fetch.write_json_atomic(fx416.side, {
             "url": url416,
-            "etag": '"v2"',
-            "last_modified": None,
+            "cart_url": cart416,
+            "expected_sha256": fetch.hashlib.sha256(self.cart_bytes).hexdigest(),
+            "cart_etag": '"v2"',
+            "cart_last_modified": None,
             "total": len(self.cart_bytes),
-            "final_url": "http://mirror.example.com/already.cmx",
+            "final_url": "http://mirror.example.com/already.cmx.json",
             "redirects": ["http://mirror.example.com/already.cmx"],
             "insecure": True,
             "started": time.time(),
         })
-        fx416.resolve = lambda: None
-        fx416.request = lambda have, sidecar: FakeHTTPResponse(b"", status=416, headers={}, url=url416)
+        fx416.resolve = lambda _u=None: None
+
+        def open_416(target, *, method="GET", headers=None, **_kw):
+            if target == url416:
+                return 200, {"ETag": '"m416"', "Content-Type": "application/json"}, "http://mirror.example.com/already.cmx.json", FakeHTTPResponse(man416, url="http://mirror.example.com/already.cmx.json")
+            return 416, {}, cart416, FakeHTTPResponse(b"", status=416, url=cart416)
+
+        fx416._open = open_416
         outcomes_416 = []
         with mock.patch.object(fetch, "finish", side_effect=lambda state, **msg: outcomes_416.append((state, msg))):
             rc = fx416.run()
         self.assertEqual(rc, 0)
         self.assertTrue(outcomes_416[-1][1]["insecure"])
-        self.assertEqual(outcomes_416[-1][1]["redirects"], ["http://mirror.example.com/already.cmx"])
-        self.assertEqual(outcomes_416[-1][1]["final_url"], "http://mirror.example.com/already.cmx")
+        self.assertIn("http://mirror.example.com/already.cmx", outcomes_416[-1][1]["redirects"])
+        self.assertEqual(outcomes_416[-1][1]["final_url"], "http://mirror.example.com/already.cmx.json")
 
         # 4) store.py reconcile_one adopts insecure & redirects from installed.json into game record.
         sup_stub = types.SimpleNamespace(
@@ -353,8 +355,8 @@ class ResumeAndReconcileMetadataTests(unittest.TestCase):
             lib.reconcile_one(rec, notes)
             self.assertEqual(rec["state"], "installed")
             self.assertTrue(rec["insecure"])
-            self.assertEqual(rec["redirects"], ["http://mirror.example.com/already.cmx"])
-            self.assertEqual(rec["final_url"], "http://mirror.example.com/already.cmx")
+            self.assertIn("http://mirror.example.com/already.cmx", rec["redirects"])
+            self.assertEqual(rec["final_url"], "http://mirror.example.com/already.cmx.json")
         finally:
             lib.writer.flush()
 
@@ -744,6 +746,18 @@ class SupervisorHardeningTests(unittest.TestCase):
             self.assertEqual(seen_mode, [0o600])
         finally:
             shutil.rmtree(sock_dir, ignore_errors=True)
+
+    def test_installed_root_never_prefers_rogue_manifest_inside_root(self):
+        from runner import run as cartrun
+        game_dir = os.path.join(self.tmp, "installed-game")
+        root = os.path.join(game_dir, "root")
+        os.makedirs(root, exist_ok=True)
+        checked = {**DEFAULT_MANIFEST, "name": "Checked", "exec": ["bin/checked"]}
+        rogue = {**DEFAULT_MANIFEST, "name": "Rogue", "exec": ["bin/evil"]}
+        Path(game_dir, "manifest.json").write_text(json.dumps(checked))
+        Path(root, "manifest.json").write_text(json.dumps(rogue))
+        self.assertEqual(sup_mod.tree_manifest(root)["exec"], ["bin/checked"])
+        self.assertEqual(cartrun.read_manifest(root).exec, ["bin/checked"])
 
 
 if __name__ == "__main__":

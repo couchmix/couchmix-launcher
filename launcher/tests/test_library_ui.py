@@ -377,15 +377,11 @@ class StoreRecords(unittest.TestCase):
         self.assertEqual(lib.fmt_ago(-1e300, NOW), "a long time ago")
 
     def test_url_stem_and_updatable_sources(self):
-        self.assertEqual(lib.url_stem("https://example.com/blocks/game.json"), "game")
+        self.assertEqual(lib.url_stem("https://example.com/blocks/game.cmx.json"), "game")
         self.assertEqual(lib.url_stem("https://example.com/blocks/BLOCKS.CMX"), "BLOCKS")
         self.assertTrue(lib.is_updatable({"state": "installed"}))
-        self.assertTrue(lib.is_updatable({"state": "installed", "source": {"kind": "bundle"}}))
-        self.assertTrue(lib.is_updatable({"state": "installed", "url": "https://example.com/game.json"}))
-        self.assertFalse(lib.is_updatable({"state": "installed", "source": {"kind": "lan_drop"}}))
-        self.assertFalse(lib.is_updatable({"state": "installed", "url": "landrop://deadbeef"}))
-        self.assertEqual([a[0] for a in lib.actions({"state": "installed", "source": {"kind": "lan_drop"}})],
-                         ["Play", "Delete"])
+        self.assertTrue(lib.is_updatable({"state": "installed", "url": "https://example.com/game.cmx.json"}))
+        self.assertFalse(lib.is_updatable({"state": "installed", "url": "ftp://example.com/game.cmx"}))
 
     def test_update_states_status_progress_and_actions(self):
         rec = {"state": "installed", "url": "https://example.com/game.json"}
@@ -442,12 +438,12 @@ class StoreRecords(unittest.TestCase):
         self.assertEqual([a[0] for a in lib.actions(dl_fail)],
                          ["Play", "Retry update", "Delete"])
 
-    def test_bundle_and_update_error_messages(self):
-        for reason in ("bundle_damaged", "hash_mismatch", "rollback"):
+    def test_update_error_messages(self):
+        for reason in ("manifest_damaged", "hash_mismatch", "rollback"):
             self.assertIn(reason, lib.UNPLAYABLE)
             rec = store_record(state="failed", error={"kind": "invalid_cart", "reason": reason, "detail": "x"})
             self.assertEqual(lib.error_sentence(rec["error"]), lib.UNPLAYABLE[reason])
-        for err in ("not_installed", "local_only"):
+        for err in ("not_installed",):
             self.assertIn(err, lib.COMMAND_ERRORS)
             self.assertTrue(lib.command_error({"error": err}))
 

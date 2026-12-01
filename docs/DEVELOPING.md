@@ -11,13 +11,15 @@ how to get it onto the TV while you work on it.
 
 1. Build your game for **aarch64 Linux**, with any engine.
 2. Put it in a directory with a `manifest.json` (below), and pack it:
-   `dev/couchmix-pack DIR -o game.cmx`.
-3. Get it onto the console, by any of:
-   - **A link.** Host the `.cmx` on any http(s) server. On the TV: **Add a
-     game > Enter a game link**.
-   - **LAN Drop.** On the TV: **Add a game > Send a file from phone or
-     PC**. Scan the QR code, or open the address it shows, and drop the
-     `.cmx` on the page.
+   `dev/couchmix-pack DIR -o dist/game.cmx`.
+   This writes both `dist/game.cmx` (the game payload) and `dist/game.cmx.json`
+   (the manifest with `cart.url`, `cart.sha256`, and `cart.size`), plus any
+   local cover image beside it.
+3. Get it onto the console, by either:
+   - **A link.** Host `game.cmx.json`, `game.cmx`, and any cover image on any
+     http(s) server. On the TV: **Add a game** — scan the QR code on your
+     phone (same Wi-Fi) to paste a link to `.cmx.json` or `.cmx`, or choose
+     **Type link on TV** to enter it with the on-screen keyboard.
    - **Developer mode**, on from the console's first boot. On your
      computer, on the same network: `couchmix-dev find`, `couchmix-dev
      pair` (choose Allow on the TV), then `couchmix-dev push game.cmx
@@ -27,21 +29,24 @@ how to get it onto the TV while you work on it.
 
 ## The cart
 
-A cart is a zip, stored or deflate, of a directory tree: your game's own
-program and whatever it reads. Every engine ships the same way: SDL,
-raylib, Bevy, LÖVE, Defold, Godot, or your own.
+A published game is a `.cmx` zip archive (stored or deflate) paired with a
+sibling `.cmx.json` manifest outside the archive, and an optional cover image
+hosted at the path or URL named in `cover`. Every engine ships the same way:
+SDL, raylib, Bevy, LÖVE, Defold, Godot, or your own.
 
 ```
-manifest.json
-cover.png          optional: shown on the game's tile and page
-bin/game           the program: an aarch64 ELF, dynamically linked
-lib/*.so*          libraries the game ships (optional)
-assets/...         anything else the game reads
+game.cmx.json      manifest, display metadata, cover URL/path, and cart checksum
+cover.png          optional: hosted beside game.cmx.json (or on a CDN URL)
+game.cmx           zip of the game's tree (no manifest.json inside):
+  bin/game         the program: an aarch64 ELF, dynamically linked
+  lib/*.so*        libraries the game ships (optional)
+  assets/...       anything else the game reads
 ```
 
 ```json
 {
   "couchmix": 1,
+  "release": 2,
   "name": "Blocks",
   "version": "1.2.0",
   "creator": "You",
@@ -50,21 +55,30 @@ assets/...         anything else the game reads
   "players": 4,
   "exec": ["bin/game", "--fullscreen"],
   "env": {"GAME_DATA": "/app/assets"},
-  "save": {"max_bytes": 67108864}
+  "save": {"max_bytes": 67108864},
+  "cart": {
+    "url": "blocks-1.2.0.cmx",
+    "sha256": "<64 lowercase hex chars>",
+    "size": 12345678
+  }
 }
 ```
 
 | Field | Meaning |
 |---|---|
 | `couchmix` | The cart format. Always `1`. |
-| `exec` | The command line. Its first item is the program, a path inside the cart; at most 32 items. |
+| `release` | Optional positive whole number for monotonic downgrade protection on updates. |
+| `exec` | The command line. Its first item is the program, a path inside the `.cmx`; at most 32 items. |
 | `env` | Up to 32 variables of the game's own (below). |
 | `runtime` | `"couchmix-1"`, the default: the libraries the game can count on (below). |
 | `name`, `version`, `creator`, `description` | The game's page. Without `name`, the link's file name is used. |
-| `cover` | A PNG or JPEG in the cart, at most 8 MiB, for the game's tile and its page (a dev cart's tile too). Without one, the tile draws its own. |
+| `cover` | Optional relative path or absolute http(s) URL to a PNG or JPEG image (at most 8 MiB), resolved against the `.cmx.json` base URL (supports CDNs). Without one, the tile draws its own. |
 | `players` | How many play at once. Over 1 puts the game on the Couch Co-op shelf. |
 | `save.max_bytes` | The most `/save` may hold: 64 MiB by default, 256 MiB at most. |
 | `native_scale` | `true` to see a 4K TV as 3840x2160 instead of 1920x1080 (below). |
+| `cart.sha256` | Required 64-character hex SHA-256 checksum verified against the downloaded `.cmx`. |
+| `cart.url` | Optional relative path or absolute URL to the `.cmx` archive (defaults to stripping `.json` from a `.cmx.json` URL). An HTTPS manifest cannot point to an HTTP cartridge. |
+| `cart.size` | Optional positive byte length checked against the server and download size. |
 
 - The program must be an **ELF64 aarch64 executable, dynamically linked**
   with `/lib/ld-linux-aarch64.so.1` as its interpreter. Static binaries
@@ -195,62 +209,29 @@ Sharing on a Mac) with the keyboard as player 1.
 [dev/README.md](../dev/README.md) has the details, and covers working on a
 hardware console.
 
-## Updating a published game (`game.json`)
+## Updating a published game (`.cmx.json`)
 
-The console identifies each downloaded game by a hash of the URL you added
-in **Enter a game link**, and keeps the game's `/save` data under that ID:
+The console identifies each downloaded game by a hash of its canonical
+`.cmx.json` URL (pasting either `.cmx.json` or `.cmx` resolves to the same
+game ID), and keeps the game's `/save` data under that ID:
 
-- **Direct `.cmx` URL:** publish a new cartridge at the same URL with a new
-  `ETag` or `Last-Modified`. Choosing **Check for updates** and **Update**
-  downloads the new cartridge, validates it, swaps it into place
-  atomically, clears the old shader cache, and leaves `/save` untouched.
-- **Bundle index (`game.json`):** give players a stable `game.json` URL so
-  `.cmx` files themselves can live at immutable versioned filenames:
-
-```json
-{
-  "couchmix_bundle": 1,
-  "release": 2,
-  "name": "Blocks",
-  "version": "1.2.0",
-  "creator": "You",
-  "description": "A falling-blocks game for up to four players.",
-  "cart": {
-    "url": "blocks-1.2.0.cmx",
-    "sha256": "<64 lowercase hex chars>",
-    "size": 12345678
-  }
-}
-```
-
-| Field | Meaning |
-|---|---|
-| `couchmix_bundle` | The bundle format. Always `1`. Unknown top-level keys are ignored for forward compatibility. |
-| `release` | Optional positive whole number used for monotonic downgrade protection (a smaller `release` than installed is refused). |
-| `name`, `version`, `creator`, `description` | Optional display metadata shown when a field is not set in `manifest.json`. |
-| `cart.url` | Required URL to the `.cmx` cartridge. A relative URL uses the last URL without a query string in the index's redirect chain, including the requested URL. If every URL has a query string, it uses the final URL. An HTTPS bundle cannot point to an HTTP cartridge. |
-| `cart.sha256` | Required 64-character hex SHA-256 checksum verified against the downloaded `.cmx`. |
-| `cart.size` | Optional positive byte length checked against the server and download size. |
-
-`dev/couchmix-pack` can generate `game.json` alongside your cartridge:
+- Give players a stable `.cmx.json` URL (such as
+  `https://github.com/OWNER/REPO/releases/latest/download/blocks.cmx.json`)
+  while `.cmx` files live at immutable versioned filenames (`blocks-1.2.0.cmx`).
+- `dev/couchmix-pack` generates both files together:
 
 ```sh
-dev/couchmix-pack DIR -o dist/blocks-1.2.0.cmx --write-bundle dist/game.json --release 2
+dev/couchmix-pack DIR -o dist/blocks-1.2.0.cmx --release 2
 ```
 
 Pass `--cart-url https://cdn.example.com/blocks-1.2.0.cmx` when hosting the
-`.cmx` on a separate URL from `game.json` (defaults to the `.cmx` basename).
-An absolute cartridge URL also works when a short link redirects to a CDN
-index such as `game.json?rev=2` and the cartridge lives on the CDN.
+`.cmx` on a separate URL from the `.cmx.json` (defaults to the `.cmx` basename).
 
-For GitHub Releases, upload both files to the same release and give players
-`https://github.com/OWNER/REPO/releases/latest/download/game.json`.
-The relative cartridge name resolves against the tagged release.
-
-Updating via `Check for updates` -> `Update` fails safely if the server
-errors, the hash fails, validation fails, or `release` is older than what is
-already installed—the previous version stays installed and playable, and `/save`
-is never modified.
+Updating via **Check for updates** -> **Update** fetches the `.cmx.json` with
+conditional HTTP headers, verifies `release` monotonicity and `cart.sha256`,
+swaps the new tree into place atomically, clears the old shader cache, and
+leaves `/save` untouched. If anything fails, the previous version stays
+installed and playable.
 
 ## Why a cart is refused
 
@@ -264,10 +245,9 @@ The game's page says why, in a sentence. The reasons:
 | `bad_env` | `env` sets something the console owns. |
 | `bad_tree` | A symlink or a special file in the cart. |
 | `runtime_unsupported` | A `runtime` other than `couchmix-1`. |
-| `manifest_damaged` | `manifest.json` isn't valid, or has a field of the wrong kind. |
-| `bundle_damaged` | `game.json` isn't valid, exceeds 64 KiB, or has an invalid `cart.url` / `cart.sha256` / `release`. |
-| `hash_mismatch` | The downloaded `.cmx` byte count or SHA-256 didn't match `game.json`. |
-| `rollback` | `game.json` specifies a `release` older than the installed copy. |
+| `manifest_damaged` | `.cmx.json` isn't valid, exceeds 64 KiB, or has an invalid `cart.url` / `cart.sha256` / `release` / field. |
+| `hash_mismatch` | The downloaded `.cmx` byte count or SHA-256 didn't match `.cmx.json`. |
+| `rollback` | `.cmx.json` specifies a `release` older than the installed copy. |
 | `missing_library` | The program needs a library neither the console nor `lib/` has. |
 | `save_too_large` | `/save` went over `save.max_bytes`. |
 | `file_too_large`, `too_large` | A file over 512 MiB (the program over 256 MiB), or a cart over 16 GiB. |

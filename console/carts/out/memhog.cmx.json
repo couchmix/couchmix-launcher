@@ -1,0 +1,14 @@
+{
+  "couchmix": 1,
+  "name": "memhog",
+  "version": "0.1.0",
+  "exec": [
+    "bin/memhog"
+  ],
+  "description": "Takes 16 MiB more every frame until something stops it.",
+  "cart": {
+    "url": "memhog.cmx",
+    "sha256": "913e5a7c6eea5209b4c360b3a7ff69daf25b58d58fe2d5b860bc0724575fd625",
+    "size": 3044
+  }
+}
