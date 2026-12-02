@@ -183,8 +183,9 @@ also includes a `debian:trixie` arm64 container for development. [console/carts]
 
 ## Working on a game
 
-Install the standalone development kit on macOS, Linux or Windows. For a
-new SDL3 game, create a project and start the live development loop.
+Install the standalone development kit on Apple Silicon macOS, Linux (x64 or
+ARM64), or Windows x64. For a new SDL3 game, create a project and start the
+live development loop.
 
 ```sh
 couchmix new my-game

@@ -20,7 +20,7 @@ launcher even when a game stops responding.
 
 ## Getting started
 
-- [Create an SDL3 game and run it on a TV or in the browser simulator](dev/README.md) from macOS, Linux or Windows.
+- Create an SDL3 game on Apple Silicon macOS, Linux (x64 or ARM64), or Windows x64 and run it on a TV or in the browser simulator. [Development kit guide](dev/README.md)
 - [Build and flash the console SD card image](image/README.md) (`pi5` or `rock5c`; other Raspberry Pi, Radxa ROCK 5 and Orange Pi 5 boards have profiles that haven't been booted yet).
 - [Set up a development Pi 5](console/README.md#on-a-pi-5) or [Radxa ROCK 5C](console/README.md#on-a-radxa-rock-5c-or-another-rk3588-board).
 - [Make a game for it](docs/DEVELOPING.md): the cart format, what a game can

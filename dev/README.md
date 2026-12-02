@@ -5,11 +5,11 @@
 The development kit builds Linux arm64 games on your computer and deploys them
 over SSH to a Raspberry Pi 5 or ROCK 5C. The first build downloads Zig and a
 Debian arm64 sysroot and verifies both against the CLI's pinned SHA-256 values.
-The hardware path uses no container or VM. The installers and standalone CLI
-are assembled locally and in the release workflow. Native C and C++ builds passed on Apple Silicon macOS, both Linux
-architectures and both Windows architectures. Public release is pending.
-The [release acceptance report](spikes/RELEASE.md) records the tested kit,
-its checksums and the remaining device checks.
+The hardware path uses no container or VM. The supported development hosts
+are Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64. The installers
+and standalone CLI are assembled locally and in the release workflow. Public
+release is pending. The acceptance report records the tested kits, checksums
+and remaining device checks. [Release acceptance report](spikes/RELEASE.md)
 
 With the CLI on PATH, create a project and start the development loop:
 
@@ -86,7 +86,7 @@ python3 dev/build-release.py --tag v0.1.0 --archive dist/couchmix-1-sysroot-0.1.
 
 Copy the contents of `dist` to the development computer. On macOS or Linux,
 set `export COUCHMIX_ARTIFACT_DIR="$PWD/dist"` and run `sh dist/install.sh`.
-In Windows PowerShell, set `$env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path`
+In PowerShell on Windows x64, set `$env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path`
 and run `. ./dist/install.ps1`. Keep the variable set for the first build
 so it can use the local sysroot. Both installers and the build command
 check local artifacts against the same SHA-256 digests as downloads.
@@ -111,7 +111,7 @@ repository. A release into the source repository uses its existing tag.
 
 A push to `verify/release-candidate` exercises the full pipeline in the
 private repository. It produces a SHA-scoped kit, builds C and C++ carts on
-all five hosts and boots the archived image for the browser and save tests.
+all four supported hosts and boots the archived image for the browser and save tests.
 A version tag promotes the exact tested index to
 `ghcr.io/couchmix/dev-console` after those checks. If the first package is
 private, make the GHCR package publicly readable and rerun that release.
@@ -145,9 +145,7 @@ Linux needs read/write access to KVM. macOS requires Apple Silicon and HVF.
 Windows x64 needs Windows Hypervisor Platform and a reboot after enabling it.
 Its persistent state lives on an 8 GiB ext4 named disk so the jail can use
 Unix file modes, hardlinks and free-space checks.
-Windows ARM64 simulation is gated pending a guest run on a WHP-capable
-machine. Native hardware builds work on all five host targets. The amd64
-simulator runs arm64 games through QEMU and is suitable for functional and UI
+The amd64 simulator runs arm64 games through QEMU and is suitable for functional and UI
 testing. Use the physical console for performance measurements.
 
 Microsandbox checks the ownership and permissions of its catalog and its
@@ -190,8 +188,8 @@ checkout supervisor because the board's installed version expects the older
 cart format. The same board installed and updated a game and its content pack
 over Wi-Fi from the installed CLI's local catalog. See the [measurements and setup](spikes/PUSH.md).
 
-The ROCK 5C has run each of the ten C and C++ carts from the five native build
-hosts. Pi 5 hardware verification is outstanding. The tag workflow verifies
+The ROCK 5C has run C and C++ carts built on each supported development
+host. Pi 5 hardware verification is outstanding. The tag workflow verifies
 the image index, native SDK and installed browser console before publishing
 the kit. [Per-host board results](spikes/NATIVE-CARTS.md)
 

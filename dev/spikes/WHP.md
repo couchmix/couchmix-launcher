@@ -1,22 +1,22 @@
-# Windows Hypervisor Platform verification
+# Windows Hypervisor Platform verification on x64
 
-Recorded on Halo, ROCK 5C and native private CI runners on 2026-12-01–02 Pacific. Microsandbox v0.8.4 is the release under test.
+Windows x64 is the supported Windows host for Couchmix. The following results were recorded with microsandbox v0.8.4 on December 1–2, 2026. The ARM64 rows document exploratory checks from the earlier development matrix.
 
 | Environment | Host virtualization | Couchmix bind and loopback on 5901 | InitHandoff / Managed shutdown receipts |
 | --- | --- | --- | --- |
 | Halo x64, QEMU with a Debian x64 guest | **Pass.** The guest booted with Secure Boot, saw AMD SVM and nested paging, and ran a second guest through KVM. | Requires Windows WHP | Requires Windows WHP |
-| ROCK 5C ARM64, vendor Linux | KVM created a VM. The kernel lacks guest EL2 for a nested Windows hypervisor. | Requires Windows WHP | Requires Windows WHP |
+| Historical ROCK 5C ARM64 nested-Windows preflight | Linux KVM created a VM. The kernel lacked guest EL2 for nested WHP. | No Windows guest ran | No Windows guest ran |
 | Halo, Windows 11 Enterprise Evaluation x64 | WHP enabled, native API created a partition, doctor ready | Passed ordinary detached creation | Passed in 3.380 s / 0.240 s |
 | Windows Server 2025 x64 hosted runner | WHP enabled, API present, pinned installer and doctor passed | Passed using a foreground sandbox owner | Passed in 3.459 s / 0.290 s |
-| Windows 11 Enterprise ARM64 hosted runner | Cobalt 100, firmware virtualization disabled. WHP API reported absent and doctor failed. | Guest unavailable | Unverified / unverified |
+| Historical Windows 11 Enterprise ARM64 hosted runner | Cobalt 100, firmware virtualization disabled. WHP API reported absent and doctor failed. | No guest ran | No guest ran |
 
 ## Native Windows CI
 
-The standard private runner matrix verified the official v0.8.4 installer checksum and the architecture-specific installed executable. Windows Server 2025 build 26100 had the optional feature enabled and the WHP API reported a hypervisor. The Windows 11 Enterprise ARM64 build 26200 Cobalt 100 host reported firmware virtualization disabled. Enabling `HypervisorPlatform` succeeded with `RestartNeeded=True`. In that boot the WHP API still reported `present=0` and `msb doctor` reported an unavailable hypervisor. Each hosted job starts a fresh VM. GitHub describes nested virtualization on these runners as experimental. An ARM64 Windows system with working WHP remains necessary for the lifecycle test. [x64 job](https://github.com/couchmix/couchmix-launcher/actions/runs/46914003038/job/143576827409) · [ARM64 job](https://github.com/couchmix/couchmix-launcher/actions/runs/46914003038/job/143576828013) · [GitHub hosted-runner limitations](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners#preinstalled-software-for-github-owned-images)
+The private runner matrix verified the official v0.8.4 installer checksum and the installed executable. Windows Server 2025 x64 build 26100 had the optional feature enabled and the WHP API reported a hypervisor. In the historical Windows 11 Enterprise ARM64 test, the build 26200 Cobalt 100 host reported firmware virtualization disabled. Enabling `HypervisorPlatform` succeeded with `RestartNeeded=True`. In that boot the WHP API still reported `present=0` and `msb doctor` reported an unavailable hypervisor. Each hosted job starts a fresh VM. GitHub describes nested virtualization on these runners as experimental. [x64 job](https://github.com/couchmix/couchmix-launcher/actions/runs/46914003038/job/143576827409) · [Historical ARM64 job](https://github.com/couchmix/couchmix-launcher/actions/runs/46914003038/job/143576828013) · [GitHub hosted-runner limitations](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners#preinstalled-software-for-github-owned-images)
 
 On x64, detached `msb create` returned Windows error 5 before guest startup in two jobs, including with the default user-profile storage. The trace showed the verified OCI image pull, database insertion and runtime path resolution. The v0.8.4 Windows detached launcher requests `CREATE_BREAKAWAY_FROM_JOB`. The foreground command keeps the VM in the CI job's process tree, and both probes passed there. The HTTP token came from the Windows bind and the Windows listener was restricted to 127.0.0.1:5901. Direct `msb stop -t 30` took 3.459 seconds and recovered both the immediate SIGTERM receipt and the save fsynced three seconds later. The managed job saved before `msb stop`, which took 0.290 seconds. Cleanup passed in both cases. [Detached create diagnostics](https://github.com/couchmix/couchmix-launcher/actions/runs/46913001825/job/143573255634) · [v0.8.4 process creation](https://github.com/superradcompany/microsandbox/blob/v0.8.4/sdk/rust/lib/runtime/spawn.rs#L673-L679)
 
-Run `./dev/tests/m0-windows.ps1 -Mode Both -Attached` from a native PowerShell 7 terminal to reproduce the passing configuration. The test starts this command in the background as an ordinary child of PowerShell and keeps that owner alive through `msb stop`. Its bind directory contains the test's `init.py`, `probe.py` and token.
+Run `./dev/tests/m0-windows.ps1 -Mode Both -Attached` from PowerShell 7 on Windows x64 to reproduce the passing configuration. The test starts this command in the background as an ordinary child of PowerShell and keeps that owner alive through `msb stop`. Its bind directory contains the test's `init.py`, `probe.py` and token.
 
 ```powershell
 $image = 'docker.io/library/python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e'
@@ -118,17 +118,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${letter}:\whp-capture.
 
 Shut down Windows. The helper checks both results and keeps `results.jsonl` and the serial log in the private evidence directory printed at startup. Exiting discards the Windows overlay, UEFI variables and TPM state. A Linux fixture booted through this same launcher, read the current probe from the CD and returned its SHA-256 through the receipt disk. The input disk hash stayed unchanged. The browser received an RFB 3.8 greeting and a cross-origin WebSocket request received HTTP 403. The fixture produced no Windows acceptance receipts.
 
-### Run on Windows hardware
+### Historical ARM64 nested-Windows preflight
+
+Microsandbox v0.8.4 supplied Windows x64 and ARM64 binaries for the original investigation. [Upstream release](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.4)
 
 On the claimed ROCK 5C running `6.1.115-vendor-rk35xx`, `/dev/kvm` returned API version 12 and `KVM_CREATE_VM` succeeded. The same device returned 0 for `KVM_CHECK_EXTENSION(KVM_CAP_ARM_EL2)` (capability 240). Ordinary ARM64 Linux guests can use first-level KVM. This kernel cannot expose EL2 to a Windows guest, which would need that privilege level to run its own hypervisor for WHP. [Linux KVM capability definitions](https://github.com/torvalds/linux/blob/master/include/uapi/linux/kvm.h) · [KVM ARM vCPU initialization](https://docs.kernel.org/virt/kvm/api.html#kvm-arm-vcpu-init)
 
-For native ARM64 evidence, use an ARM64 Windows system with hardware virtualization. The upstream release includes both Windows host binaries. [Windows 11 Arm64 media](https://www.microsoft.com/en-us/software-download/windows11arm64) · [Microsandbox v0.8.4 release](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.4)
+### Run on Windows x64 hardware
 
-On each provisioned Windows system, use the pinned installation and WHP enablement commands in the [M0 report](M0.md#windows-verification). Run the probe in Windows PowerShell.
+On Windows x64, install the pinned runtime, enable WHP and run the probe in PowerShell. [Installation and enablement commands](M0.md#windows-verification)
 
 ```powershell
 msb doctor
 .\dev\tests\m0-windows.ps1 -Mode Both
 ```
 
-Record the two `M0-WHP-RESULT` lines from each architecture. Each reports the Windows build, host architecture and whether the loopback response matched the bind-mount token. Both cases must report `receivedTerm`, `saveComplete` and `passed` as true. Managed must also report `savedBeforeStop` as true.
+Record the two `M0-WHP-RESULT` lines from the x64 host. Each reports the Windows build, host architecture and whether the loopback response matched the bind-mount token. Both cases must report `receivedTerm`, `saveComplete` and `passed` as true. Managed must also report `savedBeforeStop` as true.

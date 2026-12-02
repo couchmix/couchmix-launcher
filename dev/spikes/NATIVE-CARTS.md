@@ -1,6 +1,6 @@
 # Running native CI carts on the ROCK 5C
 
-On December 2, 2026 the installed Couchmix CLI on each native runner built the SDL3 starter as C and as C++ with iostream. The workflow packed the games and retained their manifests and SHA-256 receipts. Before sending each archive to the board, the verification host matched its digest to both the sibling manifest and the CI receipt, and independently checked the executable digest inside the ZIP. [Native build artifacts](https://github.com/couchmix/couchmix-launcher/actions/runs/46912580538)
+Couchmix supports Apple Silicon macOS, Linux x64 and ARM64, and Windows x64 as development hosts. The December 2, 2026 rehearsals below used a five-host matrix that also included Windows ARM64. Its rows and downloadable receipts are historical. The installed Couchmix CLI on each runner built the SDL3 starter as C and as C++ with iostream. The workflow packed the games and retained their manifests and SHA-256 receipts. Before sending each archive to the board, the verification host matched its digest to both the sibling manifest and the CI receipt, and independently checked the executable digest inside the ZIP. [Native build artifacts](https://github.com/couchmix/couchmix-launcher/actions/runs/46912580538)
 
 The physical ROCK 5C ran the prepacked archives over the normal hardware SSH transport. Each test held a board claim and used a temporary checkout supervisor, isolated saves, and a private 1080p labwc compositor. All games rendered, ran past the watchdog check, acknowledged Home and Resume, and saved the starter color on SIGTERM. The board claims were released after cleanup.
 
@@ -21,7 +21,7 @@ The CLI used on the board's development host matched the CI candidate digest `99
 
 ## Integrated CLI candidate
 
-The final five-host matrix also passed after the simulator and Windows standard-user fixes landed. The Windows ARM64 job explicitly requested simulator installation, observed the host gate before any runtime download, and built both hardware carts. The exact full release CLI ran all ten fresh artifacts on the claimed ROCK 5C. Each cart acknowledged Home and Resume and saved on SIGTERM. Both claims were released. [Final native CI](https://github.com/couchmix/couchmix-launcher/actions/runs/46922680611) · [Cart hashes and board measurements](integrated-native-carts.json)
+The five-host matrix used for this candidate passed after the simulator and Windows standard-user fixes landed. In that historical matrix, the Windows ARM64 job requested simulator installation, observed the then-current host check before any runtime download, and built both hardware carts. The exact full release CLI ran all ten fresh artifacts on the claimed ROCK 5C. Each cart acknowledged Home and Resume and saved on SIGTERM. Both claims were released. [Final native CI](https://github.com/couchmix/couchmix-launcher/actions/runs/46922680611) · [Cart hashes and board measurements](integrated-native-carts.json)
 
 ## Private release rehearsal
 
@@ -29,6 +29,6 @@ The rendered installer for rehearsal `f5ff6ee` installed the same CLI that compi
 
 All ten exact archives passed `couchmix check --target console` on the claimed ROCK 5C. First frames appeared in 0.299–1.910 seconds and peak RSS ranged from 127.6 to 129.1 MiB. Each game remained alive beyond three seconds, cooperatively paused and resumed, exited on SIGTERM in 0.024–0.101 seconds, and saved the expected color. Both private supervisors and displays were removed. The physical launcher reported idle after each batch and both claims were released. [Rehearsal cart hashes, artifact IDs and individual measurements](rehearsal-native-carts.json)
 
-## Corrected release acceptance
+## Corrected rehearsal at `e84bae3`
 
 The corrected run for `e84bae3` supplied the installer, CLI, and ten C and C++ cart archives built on Apple Silicon macOS, Linux x64 and ARM64, and Windows x64 and ARM64. After verifying each cart and executable against its CI receipt, the installed CLI ran all ten through `couchmix check --target console` under one ROCK 5C claim. First frames appeared in 0.279–2.033 seconds, peak RSS ranged from 127.4 to 144.3 MiB, and SIGTERM exits took 0.037–0.102 seconds. All ten remained alive beyond three seconds, cooperatively paused and resumed, and saved their expected color. The private supervisor and compositor exited, the physical launcher remained idle, and the claim was released. [Downloadable release run](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669) · [Cart hashes, artifact IDs and board measurements](release-native-carts.json)

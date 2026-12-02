@@ -1,16 +1,16 @@
 # Zero-touch development kit acceptance
 
-The final private release rehearsal passed on December 2, 2026. One run built both OCI images and the installation kit, built C and C++ games on all five native hosts, and ran the installed browser simulator on Linux x64. Public promotion runs on release tags. [Final release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669)
+Current development hosts are Apple Silicon macOS, Linux x64 and ARM64, and Windows x64. The December 2, 2026 private rehearsal passed with the earlier five-host matrix, which also included Windows ARM64. That run built both OCI images and the installation kit, compiled C and C++ games on each runner, and ran the installed browser simulator on Linux x64. Public promotion runs on release tags. [Final release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669)
 
 The kit was built from `e84bae3c6b368adff849a65f691a73e474794a5d`. This revision changes the hosted Linux runner's KVM permissions. Its source for the CLI, native SDK, starter and guest matches the preceding rehearsal. Independent verification checked the CLI, sysroot, both OCI manifests and the 47 layers in the downloaded image. [Installers, CLI and sysroot](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669/artifacts/15632687617) · [Multi-architecture OCI archive](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669/artifacts/15633062011)
 
-| Final release artifact | SHA-256 |
+| Rehearsal artifact at `e84bae3` | SHA-256 |
 | --- | --- |
 | `couchmix.pyz` | `2a756891cbe7e68dcb36fc2bbf9ea99857e72aa04f1a5050f7118e78120aef2b` |
 | `couchmix-1` sysroot | `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707` |
 | Two-platform OCI index | `2865ff5acb96cd05e44caa42ba72c7774def0d5a5e77b410a210418da1188eff` |
 
-A claimed ROCK 5C ran all ten final C and C++ cart archives downloaded from the five native jobs in this run. Every game paused, resumed and saved. First frames took 0.28–2.03 s, SIGTERM exits took 0.037–0.102 s, and observed peak memory ranged from 127.4 to 144.3 MiB. The physical console returned to idle and the claim was released. [Final cart hashes and hardware results](release-native-carts.json)
+A claimed ROCK 5C ran all ten C and C++ cart archives from this historical five-host matrix. Every game paused, resumed and saved. First frames took 0.28–2.03 s, SIGTERM exits took 0.037–0.102 s, and observed peak memory ranged from 127.4 to 144.3 MiB. The physical console returned to idle and the claim was released. [Final cart hashes and hardware results](release-native-carts.json)
 
 The final hosted Linux x64 guest rendered its first frame in 11.00 s and exited 0.23 s after SIGTERM. Chromium received stereo audio on three connections, switched between 1080p and 4K, sent a gamepad report and recovered the saved color after restart. The same release on native ARM64 rendered 216 frames and captured a 1280×720 screenshot. Direct `msb --local stop -t 30` took 2.48 s and the reopened volume held the expected 292-frame save. [Hosted Linux x64 receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669/artifacts/15631773508) · [Native ARM64 receipt](release-sim-arm64.json)
 
@@ -26,7 +26,7 @@ The December 2, 2026 private release rehearsal assembled both installers, the st
 | `couchmix-1` sysroot | `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707` |
 | Two-platform OCI index | `70ce5335737f69d51ad858da070f0a6699f08117097c4f948261e4566262df90` |
 
-### Hardware and simulator coverage
+### Historical hardware and simulator coverage
 
 The installed CLI built the SDL3 starter as C and C++ on native Apple Silicon macOS, Linux x64 and ARM64, and Windows x64 and ARM64. The original `macos-15` job was cancelled before GitHub could assign a runner. A standard `macos-26` ARM64 runner used the same kit and passed both builds. [Apple Silicon retry](https://github.com/couchmix/couchmix-launcher/actions/runs/46929138370/job/143632459302)
 
@@ -46,7 +46,7 @@ On Windows 11 x64 with WHP, the rehearsal kit generated a fresh SDL3 starter and
 
 ## Pending device checks
 
-Remaining device checks are a physical Pi 5, a physical Bluetooth gamepad in the browser, an HVF guest boot on a capable Apple Silicon Mac, and WHP on Windows ARM64. The hosted Mac built the hardware SDK but could not create an HVF guest. The browser tests injected standard Gamepad API reports and verified the response in a rendered game. Windows ARM64 simulation is gated before runtime download. [Hosted macOS preflight and gamepad test](SIM.md) · [Windows host results](WHP.md)
+Remaining device checks are a physical Pi 5, a physical Bluetooth gamepad in the browser, and an HVF guest boot on a capable Apple Silicon Mac. The hosted Mac built the hardware SDK but could not create an HVF guest. The browser tests injected standard Gamepad API reports and verified the response in a rendered game. [Hosted macOS preflight and gamepad test](SIM.md) · [Windows host results](WHP.md)
 
 ## Local regression suites
 
