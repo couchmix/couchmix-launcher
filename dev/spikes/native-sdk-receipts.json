@@ -234,5 +234,119 @@
     "job": "https://github.com/couchmix/couchmix-launcher/actions/runs/46912580538/job/143572792718",
     "conclusion": "cancelled",
     "reason": "The job was not acquired by Runner of type hosted even after multiple attempts"
+  },
+  "standard_user_pair_recheck": {
+    "run": "https://github.com/couchmix/couchmix-launcher/actions/runs/46920153423",
+    "candidate_commit": "50f61ff",
+    "native_hosts": {
+      "aarch64-windows": {
+        "runner": "windows-11-arm",
+        "artifact": {
+          "digest": "sha256:e748a47bee2339ec0a81544fd26be9d395314c07a0988706c8d447f5c9de0cca",
+          "id": 15627476677,
+          "name": "native-build-windows-11-arm"
+        },
+        "negative_control": {
+          "account": "standard user",
+          "cli_sha256": "997f69d61241cc78f8cf9df44ae01027532f3d6afe721343dd1d1067380851f9",
+          "pair": "icacls /restore returned exit code 1300"
+        },
+        "receipt": {
+          "administrator_group_enabled": false,
+          "builds": {
+            "c": {
+              "bundled": [],
+              "cart_sha256": "886aef0125ed41f5450f6ac4457a1748e061c07e25eb7be99746ff4aebf27ac2",
+              "executable_sha256": "5cfc1ca3d9cf7df96a39e1dce2fb100a2bf6cac1bbb72f636d36ac88ca94829c",
+              "interp": "/lib/ld-linux-aarch64.so.1",
+              "machine": 183,
+              "needed": [
+                "libSDL3.so.0",
+                "libc.so.6"
+              ],
+              "program": "bin/game"
+            },
+            "cpp": {
+              "bundled": [],
+              "cart_sha256": "395c039a1e0cfb1fa48113f00dd1f956c9b598d610543b8d28219ec41960aceb",
+              "executable_sha256": "0acefd5b439b63b695b5ecc63d4c59d5fec8513e14e66c7285e5a5191484eccf",
+              "interp": "/lib/ld-linux-aarch64.so.1",
+              "machine": 183,
+              "needed": [
+                "libSDL3.so.0",
+                "libc.so.6"
+              ],
+              "program": "bin/game"
+            }
+          },
+          "cli_sha256": "810ca30fa0282b0edcbb1b08f651ad04c2a520d34a26744b1bf4a0f904f996c2",
+          "machine": "arm64",
+          "managed_key_acl": "current-user read only",
+          "os_release": "11",
+          "removed_token_privileges": [
+            "SeBackupPrivilege",
+            "SeRestorePrivilege"
+          ],
+          "sdk_host": "aarch64-windows",
+          "sysroot_sha256": "8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707",
+          "system": "Windows",
+          "zig_sha256": "b926465f8872bf983422257cd9ec248bb2b270996fbe8d57872cca13b56fc370"
+        }
+      },
+      "x86_64-windows": {
+        "runner": "windows-2025",
+        "artifact": {
+          "digest": "sha256:9ee45207121e7718826cbe468273a7e1fb071c8267c14e608c59458974be4bf9",
+          "id": 15626557813,
+          "name": "native-build-windows-2025"
+        },
+        "negative_control": {
+          "account": "standard user",
+          "cli_sha256": "997f69d61241cc78f8cf9df44ae01027532f3d6afe721343dd1d1067380851f9",
+          "pair": "icacls /restore returned exit code 1300"
+        },
+        "receipt": {
+          "administrator_group_enabled": false,
+          "builds": {
+            "c": {
+              "bundled": [],
+              "cart_sha256": "70ea235bafcd651296494e63a632a28511939d134990bc039c5025a996750107",
+              "executable_sha256": "e12adc1c75947a4141ffec4be80ad6235076a9215ea3c21f673f79c5ee3490d6",
+              "interp": "/lib/ld-linux-aarch64.so.1",
+              "machine": 183,
+              "needed": [
+                "libSDL3.so.0",
+                "libc.so.6"
+              ],
+              "program": "bin/game"
+            },
+            "cpp": {
+              "bundled": [],
+              "cart_sha256": "b738808a4e3c8df5ada664e195b065ef4d4bdf860f64b782e7910d04639dd6f5",
+              "executable_sha256": "de2e784ff9214a7ef9f692802f8c7cf19c5e543f93e5a47e488e7d831d799338",
+              "interp": "/lib/ld-linux-aarch64.so.1",
+              "machine": 183,
+              "needed": [
+                "libSDL3.so.0",
+                "libc.so.6"
+              ],
+              "program": "bin/game"
+            }
+          },
+          "cli_sha256": "810ca30fa0282b0edcbb1b08f651ad04c2a520d34a26744b1bf4a0f904f996c2",
+          "machine": "amd64",
+          "managed_key_acl": "current-user read only",
+          "os_release": "2025Server",
+          "removed_token_privileges": [
+            "SeBackupPrivilege",
+            "SeRestorePrivilege"
+          ],
+          "sdk_host": "x86_64-windows",
+          "sysroot_sha256": "8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707",
+          "system": "Windows",
+          "zig_sha256": "3a0ed1e8799a2f8ce2a6e6290a9ff22e6906f8227865911fb7ddedc3cc14cb0c"
+        }
+      }
+    }
   }
 }
