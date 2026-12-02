@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   whp:
+    name: WHP on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +65,7 @@ jobs:
           MSB_INSTALL_NO_FIX: '1'
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:MSB_HOME = Join-Path $env:RUNNER_TEMP 'couchmix-msb'
+          $env:MSB_HOME = Join-Path $env:USERPROFILE '.microsandbox'
           $installer = Join-Path $env:RUNNER_TEMP 'install-msb.ps1'
           Invoke-WebRequest 'https://github.com/superradcompany/microsandbox/releases/download/v0.8.4/install.ps1' -OutFile $installer
           if ((Get-FileHash $installer).Hash -ne '6ecef2bcc3f550c8c15e4221762f686d476701907a1d0067e93338c00876db84') {
@@ -76,4 +77,4 @@ jobs:
             throw 'The installed msb.exe checksum did not match the native release.'
           }
           $env:PATH = "$bin;$env:PATH"
-          & ./dev/tests/m0-windows.ps1 -Mode Both
+          & ./dev/tests/m0-windows.ps1 -Mode Both -Diagnostics

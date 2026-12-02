@@ -5,7 +5,8 @@
 [CmdletBinding()]
 param(
     [ValidateSet('InitHandoff', 'Both', 'Direct', 'Managed', 'All')]
-    [string]$Mode = 'Both'
+    [string]$Mode = 'Both',
+    [switch]$Diagnostics
 )
 
 Set-StrictMode -Version Latest
@@ -126,15 +127,17 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
         [IO.File]::WriteAllText((Join-Path $stateDir 'probe.py'), $guest)
         [IO.File]::WriteAllText((Join-Path $stateDir 'init.py'), $guestInit)
         $attempted = $true
-        $settings = @('--name', $name, '--mount-dir', './:/probe', '-p', '127.0.0.1:5901:5901')
+        $logging = @()
+        if ($Diagnostics) { $logging += '--debug' }
+        $settings = @('--name', $name, '--mount-dir', "${stateDir}:/probe", '-p', '127.0.0.1:5901:5901')
         if ($case -eq 'InitHandoff') {
-            & msb create @settings --init /usr/local/bin/python3 --init-arg /probe/init.py $image | Out-Host
+            & msb @logging create @settings --init /usr/local/bin/python3 --init-arg /probe/init.py $image | Out-Host
             if ($LASTEXITCODE -ne 0) { throw 'Failed to launch the WHP guest with PID 1 handoff.' }
         } elseif ($case -eq 'Direct') {
-            & msb run -d @settings --entrypoint python3 $image -- /probe/probe.py | Out-Host
+            & msb @logging run -d @settings --entrypoint python3 $image -- /probe/probe.py | Out-Host
             if ($LASTEXITCODE -ne 0) { throw 'Failed to launch the WHP guest.' }
         } else {
-            & msb create @settings $image | Out-Host
+            & msb @logging create @settings $image | Out-Host
             if ($LASTEXITCODE -ne 0) { throw 'Failed to create the idle WHP guest.' }
             $job = & msb exec -d $name -- python3 /probe/probe.py
             if ($LASTEXITCODE -ne 0 -or @($job).Count -ne 1 -or [string]::IsNullOrWhiteSpace($job)) {
@@ -182,6 +185,10 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
         $result.passed = $true
     } catch {
         $result.error = $_.Exception.Message
+        if ($Diagnostics -and $env:MSB_HOME) {
+            $runtimeLog = Join-Path $env:MSB_HOME "sandboxes/$name/logs/runtime.log"
+            if (Test-Path -LiteralPath $runtimeLog) { Get-Content -LiteralPath $runtimeLog -Tail 80 | Out-Host }
+        }
     } finally {
         if ($inStateDir) { Pop-Location }
         try {
