@@ -5,15 +5,45 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      publish:
-        required: true
-        type: boolean
+      release_tag:
+        description: Reuse the initial published image when retrying this release
+        required: false
+        type: string
+    outputs:
+      digest:
+        description: SHA-256 of the selected two-architecture OCI index
+        value: ${{ jobs.index.outputs.digest }}
 
 permissions:
   contents: read
 
 jobs:
+  select:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      existing: ${{ steps.lookup.outputs.existing }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Look up the existing release version
+        id: lookup
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          found=$(python3 dev/build-release.py --tag "$RELEASE_TAG" --existing-image)
+          echo "existing=$found" >> "$GITHUB_OUTPUT"
+
   image:
+    needs: select
+    if: needs.select.outputs.existing == ''
     strategy:
       fail-fast: false
       matrix:
@@ -37,54 +67,65 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dev-console-${{ matrix.arch }}
+          overwrite: true
           path: ${{ runner.temp }}/image-${{ matrix.arch }}.tar
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
 
   index:
-    needs: image
+    needs: [select, image]
+    if: ${{ !cancelled() && needs.select.result == 'success' && (needs.image.result == 'success' || (needs.image.result == 'skipped' && needs.select.outputs.existing != '')) }}
     runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.receipt.outputs.digest }}
     permissions:
       contents: read
-      packages: write
+      packages: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: needs.select.outputs.existing == ''
         with:
-          pattern: dev-console-*
+          pattern: dev-console-*64
           merge-multiple: true
           path: images
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
-      - name: Verify both guest configs and assemble the OCI index
+      - name: Verify both native images and assemble the OCI index
+        if: needs.select.outputs.existing == ''
         run: |
           python3 dev/console/image-index.py --amd64 images/image-amd64.tar --arm64 images/image-arm64.tar \
             --revision "$GITHUB_SHA" --tag console --output "$RUNNER_TEMP/layout"
-          skopeo inspect --raw "oci:$RUNNER_TEMP/layout:console" | tee dev-console-index.json
+      - name: Recover the immutable candidate on a release retry
+        if: needs.select.outputs.existing != ''
+        env:
+          DIGEST: ${{ needs.select.outputs.existing }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          skopeo copy --all --preserve-digests "docker://ghcr.io/couchmix/dev-console@$DIGEST" "oci:$RUNNER_TEMP/layout:console"
+      - name: Record and archive the selected index and its children
+        id: receipt
+        env:
+          EXISTING: ${{ needs.select.outputs.existing }}
+        run: |
+          skopeo inspect --raw "oci:$RUNNER_TEMP/layout:console" > dev-console-index.json
+          digest="sha256:$(sha256sum dev-console-index.json | cut -d' ' -f1)"
+          if [[ -n "$EXISTING" && "$digest" != "$EXISTING" ]]; then exit 1; fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          tar -C "$RUNNER_TEMP/layout" -cf "$RUNNER_TEMP/console.oci.tar" oci-layout index.json blobs
       - uses: actions/upload-artifact@v4
         with:
           name: dev-console-index
           path: dev-console-index.json
-      - name: Publish the immutable console version
-        if: inputs.publish && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher'
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]
-          ref="docker://ghcr.io/couchmix/dev-console:$version"
-          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
-          if skopeo inspect --raw "$ref" >/dev/null 2>"$RUNNER_TEMP/lookup-error"; then
-            # Retries use the first image published for this tag and revision.
-            for arch in amd64 arm64; do
-              skopeo inspect --override-os linux --override-arch "$arch" "$ref" | jq -e \
-                --arg arch "$arch" --arg revision "$GITHUB_SHA" \
-                '.Os == "linux" and .Architecture == $arch and .Labels["org.opencontainers.image.revision"] == $revision'
-            done
-          elif grep -qiE 'manifest unknown|name unknown' "$RUNNER_TEMP/lookup-error"; then
-            skopeo copy --all --preserve-digests "oci:$RUNNER_TEMP/layout:console" "$ref"
-          else
-            cat "$RUNNER_TEMP/lookup-error" >&2; exit 1
-          fi
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-console-candidate
+          path: ${{ runner.temp }}/console.oci.tar
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error

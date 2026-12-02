@@ -115,8 +115,8 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "versioned release tag"):
             release.resolve_image("latest")
 
-    def test_local_candidate_embeds_both_verified_index_children(self):
-        layout = self.root / "layout"
+    def layout(self, name="layout", revisions=("commit", "commit")):
+        layout = self.root / name
         blobs = layout / "blobs/sha256"
         blobs.mkdir(parents=True)
 
@@ -126,18 +126,78 @@ class Release(unittest.TestCase):
             (blobs / digest).write_bytes(raw)
             return {"digest": "sha256:" + digest, "size": len(raw)}
 
-        for entry in self.index["manifests"]:
-            conf = write(entry["platform"])
+        index = copy.deepcopy(self.index)
+        for entry, revision in zip(index["manifests"], revisions):
+            labels = {"org.opencontainers.image.revision": revision}
+            conf = write({**entry["platform"], "created": name, "config": {"Labels": labels}})
             entry.update(write({"config": conf}))
-        index_ref = dict(write(self.index), mediaType=self.index["mediaType"])
+        index_ref = dict(write(index), mediaType=index["mediaType"])
         (layout / "index.json").write_text(json.dumps({"manifests": [index_ref]}))
-        pin = release.local_image(TAG, layout)
-        self.assertEqual(pin["digest"], index_ref["digest"])
+        return layout, index_ref["digest"], index, blobs / conf["digest"].split(":")[1]
+
+    def test_local_candidate_embeds_both_verified_index_children(self):
+        layout, digest, index, conf = self.layout()
+        pin = release.local_image(TAG, layout, digest, "commit")
+        self.assertEqual(pin["digest"], digest)
         self.assertEqual(pin["platforms"], {"linux/" + e["platform"]["architecture"]: e["digest"]
-                                           for e in self.index["manifests"]})
-        (blobs / conf["digest"].split(":")[1]).write_bytes(b"corrupted")
+                                           for e in index["manifests"]})
+        conf.write_bytes(b"corrupted")
         with self.assertRaisesRegex(ValueError, "differs from its descriptor"):
             release.local_image(TAG, layout)
+
+    def test_registry_detection_distinguishes_unknown_version_from_access_error(self):
+        with mock.patch.object(subprocess, "run") as run:
+            def answer(code, stdout=b"", stderr=b""):
+                run.return_value = subprocess.CompletedProcess([], code, stdout, stderr)
+                return release.existing_digest(TAG)
+            self.assertEqual(answer(1, stderr=b"manifest unknown: missing"), "")
+            self.assertEqual(answer(0, b"known"), "sha256:" + hashlib.sha256(b"known").hexdigest())
+            for failure in (b"authentication required", b"TLS handshake timeout"):
+                with self.assertRaisesRegex(ValueError, "could not check"):
+                    answer(1, stderr=failure)
+
+    def test_promote_only_tested_revision_and_retry_same_immutable_index(self):
+        layout, digest, _, _ = self.layout()
+        other, rebuilt_digest, _, _ = self.layout("rebuilt")
+        wrong_source, wrong_digest, _, _ = self.layout("stale", ("commit", "other"))
+        self.assertNotEqual(digest, rebuilt_digest)
+        with self.assertRaisesRegex(ValueError, "differs from the selected"):
+            release.local_image(TAG, other, digest, "commit")
+        with self.assertRaisesRegex(ValueError, "linux/arm64 was built from another"):
+            release.local_image(TAG, wrong_source, wrong_digest, "commit")
+        pin = release.local_image(TAG, layout, digest, "commit")
+        raw = (layout / "blobs/sha256" / digest.split(":")[1]).read_bytes()
+        release.build(TAG, self.archive, self.dist, pin)
+        self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
+        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
+        registry = self.enter_patch(mock.patch.object(release, "existing_digest", return_value=rebuilt_digest))
+        upload = self.enter_patch(mock.patch.object(subprocess, "run"))
+        read = self.enter_patch(mock.patch.object(subprocess, "check_output", return_value=raw))
+        args = (TAG, self.dist, self.repo, layout, digest, "commit")
+        with self.assertRaisesRegex(ValueError, "already points to a different"):
+            release.publish(*args)
+        self.assertEqual(self.writes, [])
+        upload.assert_not_called()
+        registry.return_value = ""
+        self.interrupt = True
+        with self.assertRaisesRegex(ValueError, "upload interrupted"):
+            release.publish(*args)
+        upload.assert_called_once_with(["skopeo", "copy", "--all", "--preserve-digests", "oci:" + str(layout),
+                                        "docker://" + pin["image"]], check=True, timeout=1200)
+        registry.return_value = digest
+        release.publish(*args)
+        release.publish(*args)
+        self.assertEqual(upload.call_count, 1)
+        self.assertFalse(self.remote["isDraft"])
+        self.assertEqual(self.writes, ["create", "upload", "upload", "edit"])
+        reads = [mock.call(["skopeo", "inspect", "--no-creds", "--raw", "docker://" + pin[key]], timeout=90)
+                 for key in ("image", "reference")]
+        self.assertEqual(read.call_args_list, reads * 3)
+        read.return_value = b"changed tag"
+        with self.assertRaisesRegex(ValueError, "differs from the tested"):
+            release.publish(*args)
+        self.assertEqual(upload.call_count, 1)
+        self.assertEqual(len(self.writes), 4)
 
     def test_release_reproducible_and_resumable(self):
         image = self.resolve()

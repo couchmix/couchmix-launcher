@@ -43,7 +43,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def image_pin(tag, raw, read_config):
+def image_pin(tag, raw, read_config, revision=None):
     tag_name = version(tag)
     image = f"{IMAGE}:{tag_name}"
     index = json.loads(raw)
@@ -64,6 +64,9 @@ def image_pin(tag, raw, read_config):
         config = json.loads(read_config(entry))
         if (config.get("os"), config.get("architecture")) != ("linux", arch):
             raise ValueError(f"{image} config disagrees with its linux/{arch} descriptor")
+        labels = (config.get("config") or {}).get("Labels") or {}
+        if revision and labels.get("org.opencontainers.image.revision") != revision:
+            raise ValueError(f"{image} linux/{arch} was built from another source revision")
         platforms[arch] = child
     if set(platforms) != {"amd64", "arm64"}:
         raise ValueError(f"{image} needs both linux/amd64 and linux/arm64 images")
@@ -84,7 +87,19 @@ def resolve_image(tag):
     return pin
 
 
-def local_image(tag, layout):
+def existing_digest(tag):
+    """Only the registry's explicit missing-manifest response means the version is free."""
+    ref = f"docker://{IMAGE}:{version(tag)}"
+    response = subprocess.run(["skopeo", "inspect", "--raw", ref], capture_output=True, timeout=90)
+    if response.returncode:
+        error = response.stderr.decode("utf-8", "replace").strip()
+        if re.search(r"\b(?:manifest unknown|name unknown)\b", error, re.IGNORECASE):
+            return ""
+        raise ValueError(f"could not check {ref}: {error}")
+    return "sha256:" + hashlib.sha256(response.stdout).hexdigest()
+
+
+def local_image(tag, layout, expected_digest=None, revision=None):
     """Pin a candidate from the same OCI layout that the tag workflow publishes."""
     def blob(descriptor):
         digest = descriptor.get("digest", "")
@@ -99,7 +114,26 @@ def local_image(tag, layout):
     entries = json.loads((layout / "index.json").read_bytes())["manifests"]
     if len(entries) != 1 or entries[0]["mediaType"] not in INDEX:
         raise ValueError("expected one multi-architecture console index in the OCI layout")
-    return image_pin(tag, blob(entries[0]), lambda entry: blob(json.loads(blob(entry))["config"]))
+    if expected_digest is not None and entries[0]["digest"] != expected_digest:
+        raise ValueError("candidate OCI index differs from the selected workflow digest")
+    return image_pin(tag, blob(entries[0]), lambda entry: blob(json.loads(blob(entry))["config"]), revision)
+
+
+def promote_image(tag, layout, pin):
+    """Publish exclusively from the tested layout; never replace a different version."""
+    existing = existing_digest(tag)
+    if existing and existing != pin["digest"]:
+        raise ValueError(f"{pin['image']} already points to a different OCI index")
+    if not existing:
+        subprocess.run(["skopeo", "copy", "--all", "--preserve-digests", f"oci:{layout}",
+                        "docker://" + pin["image"]], check=True, timeout=1200)
+    for ref in (pin["image"], pin["reference"]):
+        try:
+            raw = subprocess.check_output(["skopeo", "inspect", "--no-creds", "--raw", "docker://" + ref], timeout=90)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"{ref} must allow anonymous pulls. Check GHCR package visibility, then rerun.") from error
+        if "sha256:" + hashlib.sha256(raw).hexdigest() != pin["digest"]:
+            raise ValueError(f"{ref} differs from the tested OCI index")
 
 
 def build(tag, archive, dist, image=None, repository=REPO):
@@ -121,12 +155,12 @@ def build(tag, archive, dist, image=None, repository=REPO):
                     "--repository", repository], check=True)
 
 
-def publish(tag, dist, repository=REPO):
+def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revision=None):
     from distribution import _gh, _release, _verified_assets
     repository_name(repository)
     if _gh("api", f"repos/{repository}", "--jq", ".visibility") != "public":
         raise ValueError(f"{repository} must be public for anonymous installer and sysroot downloads")
-    image = resolve_image(tag)
+    image = local_image(tag, layout, expected_digest, revision) if layout else resolve_image(tag)
     archive = archive_name(tag)
     names = {archive, archive + ".sha256", "install.sh", "install.ps1", "couchmix.pyz"}
     if set(path.name for path in dist.iterdir()) != names:
@@ -152,16 +186,26 @@ def publish(tag, dist, repository=REPO):
     # artifacts repository gets its release tag on its own default branch.
     verify_tag = ["--verify-tag"] if repository.lower() == REPO.lower() else []
     release = _release(repository, tag)
-    if release is None:
-        flags = ["--prerelease"] if "-" in tag else []
-        _gh("release", "create", tag, "-R", repository, *verify_tag, "--draft", "--title", tag, "--notes", notes, *flags)
-        release = _release(repository, tag)
-
     def verified(record, recover=False):
         if not record or record["tagName"] != tag or record["body"].strip() != notes:
             raise ValueError(f"{tag} is absent or belongs to a different release")
         return _verified_assets(repository, record, {name: "sha256:" + digest for name, digest in hashes.items()},
                                 recover=recover)
+
+    if release and (release["tagName"] != tag or release["body"].strip() != notes):
+        raise ValueError(f"{tag} belongs to a different release")
+    if release and not release["isDraft"] and verified(release) != names:
+        raise ValueError("published release is incomplete")
+    # Once a public index exists, any failed release upload can be retried
+    # from these same bytes, even if rebuilding this commit would differ.
+    if layout:
+        promote_image(tag, layout, image)
+    if release and not release["isDraft"]:
+        return
+    if release is None:
+        flags = ["--prerelease"] if "-" in tag else []
+        _gh("release", "create", tag, "-R", repository, *verify_tag, "--draft", "--title", tag, "--notes", notes, *flags)
+        release = _release(repository, tag)
 
     missing = names - verified(release, recover=True)
     if not release["isDraft"]:
@@ -179,19 +223,27 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--existing-image", action="store_true", help="print the published index digest, or empty if absent")
     mode.add_argument("--archive", type=Path)
     mode.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--require-image", action="store_true", help="resolve and embed the published multi-arch index")
     images.add_argument("--image-layout", type=Path, help="embed the index from a local release OCI layout")
+    parser.add_argument("--expected-image-digest", help="immutable index selected and tested by this workflow")
+    parser.add_argument("--source-revision", help="required source revision label on both guest images")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument("--repository", default=REPO, help="public GitHub OWNER/REPO for the versioned release assets")
     args = parser.parse_args()
     try:
-        if args.publish:
-            publish(args.tag, args.dist_dir, args.repository)
+        if (args.expected_image_digest or args.source_revision) and not args.image_layout:
+            parser.error("--expected-image-digest and --source-revision require --image-layout")
+        if args.existing_image:
+            print(existing_digest(args.tag))
+        elif args.publish:
+            publish(args.tag, args.dist_dir, args.repository, args.image_layout, args.expected_image_digest, args.source_revision)
         else:
-            image = local_image(args.tag, args.image_layout) if args.image_layout else None
+            image = (local_image(args.tag, args.image_layout, args.expected_image_digest, args.source_revision)
+                     if args.image_layout else None)
             if args.require_image:
                 image = resolve_image(args.tag)
             build(args.tag, args.archive, args.dist_dir, image, args.repository)

@@ -2,7 +2,7 @@ name: Couchmix development kit
 
 on:
   push:
-    branches: ['verify/native-sdk']
+    branches: ['verify/native-sdk', 'verify/release-candidate']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -26,13 +26,13 @@ concurrency:
 
 jobs:
   console-image:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/verify/release-candidate')
     uses: ./.github/workflows/dev-console-image.yml
     permissions:
       contents: read
-      packages: write
+      packages: read
     with:
-      publish: true
+      release_tag: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
   assemble:
     needs: console-image
@@ -40,31 +40,41 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:trixie
     env:
-      COUCHMIX_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.1.0' }}
+      COUCHMIX_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || (github.ref == 'refs/heads/verify/release-candidate' && format('v0.1.0-dev.{0}', github.sha)) || 'v0.1.0' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install release builder prerequisites
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 debian-archive-keyring
-      - name: Install image metadata reader for tagged releases
-        if: github.event_name == 'push' && github.ref_type == 'tag'
-        run: apt-get install -y --no-install-recommends skopeo
+      - uses: actions/download-artifact@v4
+        if: needs.console-image.result == 'success'
+        with:
+          name: dev-console-candidate
+          path: image
+      - name: Extract the exact OCI candidate selected for this run
+        if: needs.console-image.result == 'success'
+        run: mkdir /tmp/console-layout && tar -xf image/console.oci.tar -C /tmp/console-layout
       - name: Build and package the pinned sysroot and CLI
+        env:
+          IMAGE_DIGEST: ${{ needs.console-image.outputs.digest }}
         run: |
           python3 dev/sdk/build-sysroot.py -o /tmp/sysroot.tar.zst
           set -- --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --archive /tmp/sysroot.tar.zst
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then set -- "$@" --require-image; fi
+          if [ -d /tmp/console-layout ]; then
+            test -n "$IMAGE_DIGEST"
+            set -- "$@" --image-layout /tmp/console-layout --expected-image-digest "$IMAGE_DIGEST" --source-revision "$GITHUB_SHA"
+          fi
           python3 dev/build-release.py "$@"
       - uses: actions/upload-artifact@v4
         with:
           name: development-kit
           path: dist/
+          overwrite: true
           compression-level: 1
           if-no-files-found: error
 
   native-build:
     needs: assemble
-    # On verification branches the upstream, tag-only image job is skipped.
-    # A successful kit assembly must still run every native job.
+    # Hardware-only candidates still run every native build.
     if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     strategy:
       fail-fast: false
@@ -108,14 +118,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: native-build-${{ matrix.os }}
+          overwrite: true
           path: |
             native-build.json
             carts/
           if-no-files-found: error
 
   sim-smoke:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: assemble
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && needs.console-image.result == 'success' }}
+    needs: [assemble, console-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -175,17 +186,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: installed-sim-linux
+          overwrite: true
           path: installed-sim-linux.json
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher'
-    needs: [native-build, sim-smoke]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher' && needs.native-build.result == 'success' && needs.sim-smoke.result == 'success' && needs.console-image.result == 'success' }}
+    needs: [native-build, sim-smoke, console-image]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      packages: write
     env:
       COUCHMIX_TAG: ${{ github.ref_name }}
+      IMAGE_DIGEST: ${{ needs.console-image.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -194,9 +208,19 @@ jobs:
         with:
           name: development-kit
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: dev-console-candidate
+          path: image
       - name: Install image metadata reader
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
       - name: Verify the registry pin and publish the tested files
         env:
           GH_TOKEN: ${{ secrets.COUCHMIX_RELEASE_TOKEN || github.token }}
-        run: python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --publish
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/layout"
+          tar -xf image/console.oci.tar -C "$RUNNER_TEMP/layout"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" \
+            --image-layout "$RUNNER_TEMP/layout" --expected-image-digest "$IMAGE_DIGEST" --source-revision "$GITHUB_SHA" --publish
