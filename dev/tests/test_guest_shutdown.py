@@ -58,15 +58,18 @@ class GuestShutdown(unittest.TestCase):
             "--mount-named", "state:/home/couch/couchmix:kind=disk,size=1G",
             "-p", f"127.0.0.1:{port}:5901", "--init", "/bin/sh", "--init-arg", "/fixture/boot")
         self.addCleanup(msb, "remove", "--force", "shutdown", check=False)
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/stats?ready=1", timeout=2):
-                    break
-            except OSError:
-                time.sleep(.25)
-        else:
-            self.fail("The simulator did not become ready")
+        def wait_ready():
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/stats?ready=1", timeout=2):
+                        break
+                except OSError:
+                    time.sleep(.25)
+            else:
+                self.fail("The simulator did not become ready")
+
+        wait_ready()
 
         def guest(script):
             return msb("exec", "shutdown", "--", "sh", "-ec", script)
@@ -89,6 +92,7 @@ exit 1""")
                 self.assertEqual((magic, state), (0xef53, 1))
                 self.assertFalse(features & 4, "ext4 journal requires recovery")
         msb("start", "shutdown")
+        wait_ready()
         self.assertEqual(guest("cat /home/couch/couchmix/held.log"), "persisted")
         # Force the ext4 checkpoint mount to fail on every retry. PID 1
         # must still power off under its own deadline after a final sync.
