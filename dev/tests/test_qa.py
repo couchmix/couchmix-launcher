@@ -77,7 +77,7 @@ class Screenshot(unittest.TestCase):
 
 
 class SmokeTest(unittest.TestCase):
-    def run_smoke(self, termination, memory=None, final=None):
+    def run_smoke(self, termination, memory=None, final=None, board=None):
         state = {"cart": "dev.cmx", "state": "running", "pid": 20,
                  "game_pid": 22, "process_start_ticks": 123, "launch_id": "tested-launch"}
         agent = mock.Mock()
@@ -117,7 +117,7 @@ class SmokeTest(unittest.TestCase):
              mock.patch.object(cmdev.time, "sleep"), mock.patch.object(cmdev.subprocess, "run") as remote:
             remote.return_value = SimpleNamespace(returncode=0, stdout=b".101\n")
             report = {}
-            cmdev.check_runtime(agent, project, report)
+            cmdev.check_runtime(agent, project, report, board)
         script, pid, ticks = agent.target.python.call_args.args
         self.assertIn("pidfd_send_signal", script)
         self.assertEqual((pid, ticks), ("22", "123"))
@@ -129,6 +129,11 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(result["pause_mode"], "cooperative")
         self.assertEqual(result["exit_reason"], "exited")
         self.assertEqual(result["fits_memory_budget"], {"2GB": False, "4GB": True, "8GB": True})
+
+    def test_selected_board_memory_budget(self):
+        with self.assertRaisesRegex(cmdev.Fail, "2GB board memory budget"):
+            self.run_smoke("exited", board="2GB")
+        self.assertTrue(self.run_smoke("exited", board="4GB")["fits_memory_budget"]["4GB"])
 
     def test_quit_peak_against_real_scope_and_representative_budgets(self):
         samples = [{"source": "scope", "peak": 1000 << 20, "max": 1240 << 20},

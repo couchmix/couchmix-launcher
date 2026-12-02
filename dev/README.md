@@ -48,7 +48,9 @@ On a scoped game, `scope_budget_bytes` reports that console's enforced
 `MemoryMax` and `fits_scope_budget` gives the comparison. A console without
 a game scope reports an RSS estimate. The check samples after launch and
 resume and includes the scope peak from the final supervisor event when available.
-Exceeding the actual scope limit or every supported board budget fails the check.
+By default, the check fails if the peak exceeds the actual scope limit or the
+largest reference budget (3,584 MiB). Use `couchmix check --board 2GB` or
+`--board 4GB` to require a fit on a smaller board as well.
 
 While the dev loop is running, press `r` to rebuild, `s` to reset the
 save and relaunch, `h` for Home, `p` for a screenshot, `t` to switch between
@@ -143,8 +145,8 @@ C and C++ builds on four hosts, embedded Python on Windows x64, the x64 WHP
 probes, and browser/game/save tests on both Linux and Windows x64. On hosted
 Windows, `COUCHMIX_SIM_ATTACHED=1` keeps the microsandbox process in the runner's
 job. The installed `couchmix up` creates the same labeled guest, PID 1, loopback
-viewer and ext4 state volume, and `couchmix down` controls shutdown. Select a
-fresh sandbox name for the first attached run.
+viewer and ext4 state volume, and `couchmix down` controls shutdown. Switching
+startup modes recreates a stopped sandbox using its existing named state volume.
 
 Only a version tag promotes the tested index. Tag builds check anonymous
 package visibility before building and again before promotion. On retry they

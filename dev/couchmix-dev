@@ -2562,7 +2562,7 @@ def record_check_memory(report, memory):
         report["fits_scope_budget"] = peak <= report["scope_budget_bytes"]
 
 
-def check_runtime(agent, project, report):
+def check_runtime(agent, project, report, board=None):
     options = delta_pack_options(agent) if project.tree else {}
     source, temp = project.packed(**options)
     try:
@@ -2641,6 +2641,8 @@ print(time.monotonic() - start)
         report["exit_reason"] = end["reason"]
         if "peak_bytes" not in report:
             raise Fail("the console did not report peak memory")
+        if board and not report["fits_memory_budget"][board]:
+            raise Fail(f"peak memory exceeds the {board} board memory budget")
         if not any(report["fits_memory_budget"].values()) or report.get("fits_scope_budget") is False:
             raise Fail("peak memory exceeds the available game memory budget")
     finally:
@@ -2667,7 +2669,7 @@ def cmd_check(args):
             agent = Agent(target)
             try:
                 report["runtime"] = {}
-                check_runtime(agent, project, report["runtime"])
+                check_runtime(agent, project, report["runtime"], args.board)
             finally:
                 agent.close()
         report["ok"] = True
@@ -4042,7 +4044,10 @@ def main(argv=None):
 
     s = sub.add_parser("check", parents=[common], help="audit the cart and smoke-test it on the console")
     s.add_argument("--json", action="store_true")
-    s.add_argument("--static", action="store_true", help="audit locally without launching the game")
+    checks = s.add_mutually_exclusive_group()
+    checks.add_argument("--static", action="store_true", help="audit locally without launching the game")
+    checks.add_argument("--board", choices=CHECK_BUDGETS, type=str.upper,
+                        help="also require the runtime peak to fit this board class")
     s.set_defaults(fn=cmd_check)
 
     s = sub.add_parser("logs", parents=[common], help="the game's log, followed")

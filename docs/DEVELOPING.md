@@ -139,7 +139,7 @@ runtime, `PKGS_RUNTIME` in
   GLFW links (`libX11`, `libXext`, `libXi`);
 - glibc 2.41 and libstdc++.
 
-Anything else goes in your cart's `lib/`. The [standalone development kit](../dev/README.md#standalone-cli-for-hardware-development)
+Anything else goes in your cart's `lib/`. The [standalone development kit](../dev/README.md#standalone-development-kit)
 cross-builds against the matching arm64 sysroot with Zig. Run `couchmix new my-game`
 to create an SDL3 project, then `couchmix build` in its directory. The
 [console carts](../console/carts/) include additional SDL2, SDL3 and GLES examples.
