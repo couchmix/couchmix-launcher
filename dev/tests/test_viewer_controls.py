@@ -181,7 +181,9 @@ sys.stdout.buffer.write(pathlib.Path(__file__).with_name("frame.png").read_bytes
             task = asyncio.create_task(self.client.get("/api/screenshot"))
             try:
                 self.assertTrue(await asyncio.to_thread(started.wait, 2))
-                self.assertEqual((await self.client.get("/api/screenshot")).status, 429)
+                busy = await self.client.get("/api/screenshot")
+                self.assertEqual(busy.status, 429)
+                self.assertEqual(await busy.json(), {"error": "Another capture is in progress."})
             finally:
                 finish.set()
             self.assertEqual((await task).status, 200)

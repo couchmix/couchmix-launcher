@@ -175,7 +175,7 @@ def register(app, cli_path):
                 if site not in (None, "none", "same-origin") or origin not in (None, "http://" + request.host):
                     raise web.HTTPForbidden()
                 if not capture_lock.acquire(blocking=False):
-                    raise web.HTTPTooManyRequests(text="Another capture is in progress.")
+                    return web.json_response({"error": "Another capture is in progress."}, status=429)
                 action = capture
             else:
                 action = getattr(controls, name.replace("-", "_"))
