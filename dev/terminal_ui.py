@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 
 def run_build(command, tick, **options):
@@ -78,6 +79,8 @@ class Terminal:
                 return ""
         else:
             import select
+            if self.escape and time.monotonic() >= self.escape_deadline:
+                self.escape = ""
             while select.select([sys.stdin], [], [], 0)[0]:
                 raw = os.read(sys.stdin.fileno(), 1)
                 if not raw:
@@ -96,6 +99,8 @@ class Terminal:
                         self.escape = ""
                 else:
                     break
+                if self.escape:
+                    self.escape_deadline = time.monotonic() + 0.15
             else:
                 return ""
         if key == "\x03":

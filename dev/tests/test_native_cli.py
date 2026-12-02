@@ -219,8 +219,12 @@ class NativeCLI(unittest.TestCase):
             for byte in b"\x1bOS\x1b[C\x1bOR\x1bOP\x1b[1;5C\x1b[[C":
                 os.write(write, bytes([byte]))
                 self.assertEqual(term.key(), "")
-            os.write(write, b"r")
-            self.assertEqual(term.key(), "r")
+            with patch.object(terminal_ui.time, "monotonic", return_value=10.0):
+                os.write(write, b"\x1b")
+                self.assertEqual(term.key(), "")
+            with patch.object(terminal_ui.time, "monotonic", return_value=11.0):
+                os.write(write, b"r")
+                self.assertEqual(term.key(), "r")
 
     def test_idle_watcher_reuses_git_result_and_invalidates_on_ignore_edit(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
