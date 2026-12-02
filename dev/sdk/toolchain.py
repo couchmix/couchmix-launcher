@@ -68,14 +68,18 @@ def _commands(zig, sysroot):
             "AR": [str(zig), "ar"], "RANLIB": [str(zig), "ranlib"]}
 
 
-def _wrappers(cache, commands, sysroot):
+def _wrappers(cache, commands, sysroot, has_pkg_config):
     # A flag-free command on PATH also works for Make, Cargo and tools that
     # assume CC is one executable. The starter invokes the argv form directly.
     windows = os.name == "nt"
     ext = ".cmd" if windows else ""
     names = {k: "couchmix-" + k.lower() + ext for k in commands}
-    rust_linker = resources.files(__package__).joinpath("rust_linker.py").read_bytes()
-    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, 5], sort_keys=True).encode() + rust_linker
+    helpers = {"couchmix-rust-cc": "rust_linker.py"}
+    if has_pkg_config:
+        helpers["pkg-config"] = "pkg_config.py"
+    scripts = {name: resources.files(__package__).joinpath(name).read_bytes() for name in helpers.values()}
+    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, helpers, 6], sort_keys=True).encode()
+    fingerprint += b"".join(scripts.values())
     dest = cache / ("tools-" + hashlib.sha256(fingerprint).hexdigest()[:20])
     if dest.is_dir():
         return dest, names
@@ -96,13 +100,15 @@ def _wrappers(cache, commands, sysroot):
             else:
                 path.write_text("#!/bin/sh\nexec " + shlex.join(argv) + ' "$@"\n', encoding="utf-8")
                 path.chmod(0o755)
-        (root / "rust_linker.py").write_bytes(rust_linker)
-        rust = root / ("couchmix-rust-cc" + ext)
-        if windows:
-            rust.write_bytes(b'@echo off\r\nsetlocal DisableDelayedExpansion\r\n"%COUCHMIX_PYTHON%" "%~dp0rust_linker.py" %*\r\n')
-        else:
-            rust.write_text('#!/bin/sh\nexec "$COUCHMIX_PYTHON" "$(dirname "$0")/rust_linker.py" "$@"\n')
-            rust.chmod(0o755)
+        for command, script in helpers.items():
+            (root / script).write_bytes(scripts[script])
+            wrapper = root / (command + ext)
+            if windows:
+                wrapper.write_bytes(('@echo off\r\nsetlocal DisableDelayedExpansion\r\n'
+                                     f'"%COUCHMIX_PYTHON%" "%~dp0{script}" %*\r\n').encode("ascii"))
+            else:
+                wrapper.write_text(f'#!/bin/sh\nexec "$COUCHMIX_PYTHON" "$(dirname "$0")/{script}" "$@"\n')
+                wrapper.chmod(0o755)
         # Bracket arguments quote spaces, backslashes, and dollar signs in paths.
         def cmake_path(p):
             s = p.as_posix()
@@ -143,7 +149,9 @@ def build_environment():
     sysroot = artifacts.install(cache, _pin("sysroot.json"))
     zig = zig_root / ("zig.exe" if os.name == "nt" else "zig")
     commands = _commands(zig, sysroot)
-    tools, names = _wrappers(cache, commands, sysroot)
+    native_pkg_config = (os.environ.get("COUCHMIX_HOST_PKG_CONFIG")
+                         or shutil.which("pkg-config") or shutil.which("pkgconf"))
+    tools, names = _wrappers(cache, commands, sysroot, bool(native_pkg_config))
     pc = [sysroot / "usr/lib/aarch64-linux-gnu/pkgconfig", sysroot / "usr/share/pkgconfig"]
     env = dict(os.environ, **names, COUCHMIX_SYSROOT=str(sysroot),
                COUCHMIX_PYTHON=sys.executable, CARGO_BUILD_TARGET=RUST_TARGET,
@@ -153,6 +161,9 @@ def build_environment():
                PKG_CONFIG_LIBDIR=os.pathsep.join(map(str, pc)),
                CMAKE_TOOLCHAIN_FILE=str(tools / "couchmix-toolchain.cmake"),
                LDFLAGS=" ".join(LINK_FLAGS), COUCHMIX_LDFLAGS_ARGV=json.dumps(LINK_FLAGS))
+    if native_pkg_config:
+        env["COUCHMIX_HOST_PKG_CONFIG"] = native_pkg_config
+        env.setdefault("PKG_CONFIG", "pkg-config.cmd" if os.name == "nt" else "pkg-config")
     for key, argv in commands.items():
         env["COUCHMIX_" + key + "_ARGV"] = json.dumps(argv)
         env[key + "_aarch64_unknown_linux_gnu"] = names[key]

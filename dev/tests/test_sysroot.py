@@ -2,8 +2,10 @@
 import importlib.util
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -35,12 +37,17 @@ class SysrootTests(unittest.TestCase):
             sdk.relocate_pc(pc, tree)
             self.assertIn("prefix=${pcfiledir}/../../..\n", pc.read_text())
             self.assertIn("libdir=${prefix}/lib/aarch64-linux-gnu", pc.read_text())
-            if shutil.which("pkg-config"):
-                args = subprocess.check_output(["pkg-config", "--cflags", "--libs", "game"], env={
+            host_tool = shutil.which("pkg-config") or shutil.which("pkgconf")
+            if host_tool:
+                args = subprocess.check_output([sys.executable, DEV / "sdk/pkg_config.py", "--cflags", "--libs", "game"], env={
                     **os.environ, "PKG_CONFIG_PATH": "", "PKG_CONFIG_LIBDIR": str(pc.parent),
+                    "COUCHMIX_HOST_PKG_CONFIG": host_tool, "COUCHMIX_SYSROOT": str(tree),
                     "PKG_CONFIG_SYSROOT_DIR": str(tree)}, text=True)
-                self.assertIn("-lgame", args)
-                self.assertIn("sysroot", args)
+                flags = shlex.split(args)
+                self.assertIn("-lgame", flags)
+                self.assertEqual([Path(f[2:]).resolve() for f in flags if f.startswith("-I")],
+                                 [(tree / "usr/include/game").resolve()])
+                self.assertEqual([Path(f[2:]).resolve() for f in flags if f.startswith("-L")], [lib.resolve()])
             outputs = []
             for build in range(2):
                 os.utime(binary, (100 + build, 100 + build))

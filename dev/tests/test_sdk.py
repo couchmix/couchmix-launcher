@@ -17,7 +17,7 @@ DEV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEV))
 sys.path.insert(0, str(DEV.parent / "console"))
 from runner import manifest, pack
-from sdk import artifacts, toolchain
+from sdk import artifacts, pkg_config, toolchain
 from test_tool import elf, make_tree
 
 
@@ -86,6 +86,29 @@ class SDK(unittest.TestCase):
                 with self.subTest(member=member), self.assertRaisesRegex(ValueError, "unsafe Windows"):
                     artifacts._destination(self.root, member, "sdk")
 
+    def test_pkg_config_subprocess_consumes_one_relocation(self):
+        root = self.root / "SDK cache"
+        pc = root / "usr/lib/aarch64-linux-gnu/pkgconfig/SDL2_image.pc"
+        pc.parent.mkdir(parents=True)
+        pc.touch()
+        env = {"COUCHMIX_HOST_PKG_CONFIG": "native-pc", "COUCHMIX_SYSROOT": str(root),
+               "PKG_CONFIG_SYSROOT_DIR": str(root), "PKG_CONFIG_LIBDIR": str(pc.parent)}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(pkg_config.subprocess, "call") as call:
+            call.return_value = 7
+            self.assertEqual(pkg_config.main(["--cflags", "SDL2_image"]), 7)
+            self.assertEqual(call.call_args.args[0], ["native-pc", "--dont-define-prefix", "--cflags", "SDL2_image"])
+            child = call.call_args.kwargs["env"]
+            self.assertNotIn("PKG_CONFIG_SYSROOT_DIR", child)
+            self.assertEqual(child["PKG_CONFIG_LIBDIR"], str(pc.parent))
+            self.assertEqual(child["PKG_CONFIG_SDL2_IMAGE_PREFIX"], (root / "usr").as_posix().replace(" ", "\\ "))
+            self.assertEqual(os.environ["PKG_CONFIG_SYSROOT_DIR"], str(root))
+            pkg_config.main(["--variable=libdir", "SDL2_image"])
+            self.assertEqual(call.call_args.kwargs["env"]["PKG_CONFIG_SDL2_IMAGE_PREFIX"], (root / "usr").as_posix())
+            os.environ["PKG_CONFIG_SYSROOT_DIR"] = str(self.root / "other")
+            pkg_config.main(["--modversion", "SDL2_image"])
+            self.assertEqual(call.call_args.args[0], ["native-pc", "--modversion", "SDL2_image"])
+            self.assertEqual(call.call_args.kwargs["env"]["PKG_CONFIG_SYSROOT_DIR"], os.environ["PKG_CONFIG_SYSROOT_DIR"])
+
     def test_transitive_dt_needed_and_lib_alignment(self):
         tree = self.root / "tree"
         make_tree(tree, program=elf(needed=("libengine.so.1",)))
@@ -114,6 +137,24 @@ class SDK(unittest.TestCase):
         sidecar.write_text(json.dumps(changed))
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             toolchain.audit_archive(cart)
+
+    @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1", "requires pinned release SDK artifacts")
+    def test_make_with_native_pkg_config(self):
+        if not shutil.which("make") or not (shutil.which("pkg-config") or shutil.which("pkgconf")):
+            self.skipTest("requires Make and a host pkg-config")
+        project = self.root / "Make project"
+        project.mkdir()
+        (project / "main.c").write_text(
+            "#include <SDL.h>\n#include <pipewire/pipewire.h>\n"
+            "int main(int argc, char **argv) { SDL_version v; SDL_GetVersion(&v); "
+            "pw_init(&argc, &argv); return v.major != 2; }\n")
+        (project / "Makefile").write_text(
+            "packages = sdl2 libpipewire-0.3\n"
+            "all:\n\t$(CC) $(shell pkg-config --cflags $(packages)) main.c "
+            "$(shell $(PKG_CONFIG) --libs $(packages)) $(LDFLAGS) -o game\n")
+        subprocess.run(["make"], cwd=project, env=toolchain.build_environment(), check=True)
+        info = toolchain._elf(project / "game", program=True)
+        self.assertTrue({"libSDL2-2.0.so.0", "libpipewire-0.3.so.0"} <= set(info["needed"]))
 
     @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1", "requires pinned release SDK artifacts")
     def test_real_sdl3_c_and_cpp(self):
