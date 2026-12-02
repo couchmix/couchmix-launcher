@@ -234,9 +234,14 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
     tree_bytes = copied + 4096 * (len(files) + len(dirs) + 1)
     if os.stat(base).st_dev == os.stat(carts_dir).st_dev:
         tree_bytes += archive_bytes
-    if (shutil.disk_usage(base).free < reserve + tree_bytes
-            or shutil.disk_usage(carts_dir).free < reserve + archive_bytes):
-        raise OSError("not enough storage to stage the developer cart")
+    def enough_space():
+        return (shutil.disk_usage(base).free >= reserve + tree_bytes
+                and shutil.disk_usage(carts_dir).free >= reserve + archive_bytes)
+
+    if not enough_space():
+        dev_archive.discard_spare(carts_dir)
+        if not enough_space():
+            raise OSError("not enough storage to stage the developer cart")
     for name in ["", *sorted(dirs)]:
         directory = os.path.join(root, name)
         os.mkdir(directory, 0o755)
@@ -266,17 +271,22 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
         if archive_hash.hexdigest() != commit["sha256"]:
             raise ValueError("reconstructed cart SHA-256 differs from its sidecar")
         os.fsync(out.fileno())
+        archive_stat = os.fstat(out.fileno())
         if not os.path.exists(target):
             dev_archive.seed_spare(out, target, reserve + tree_bytes, progress)
     with open(manifest_path, "xb") as out:
         out.write(sidecar)
         out.flush()
         os.fsync(out.fileno())
+        manifest_stat = os.fstat(out.fileno())
+    writer_key = (*dev_install.stat_key(archive_stat), *dev_install.stat_key(manifest_stat))
+    if dev_install.source_key(archive_path, manifest_path) != writer_key:
+        raise ValueError("reconstructed cart changed during staging")
     for name in sorted(dirs, reverse=True):
         dev_install.sync_dir(os.path.join(root, name))
     dev_install.sync_dir(root)
     candidate = SimpleNamespace(root=root, copied_bytes=copied, fingerprints=fingerprints,
-                                source_key=dev_install.source_key(archive_path, manifest_path),
+                                source_key=writer_key,
                                 digest=expected_sha256, crcs=crcs,
                                 archive_bytes_written=writer.bytes_written,
                                 archive_bytes_compared=writer.bytes_compared,

@@ -14,6 +14,13 @@ SPARE = ".delta-archive-spare"
 FICLONE = 0x40049409
 
 
+def discard_spare(carts):
+    try:
+        os.unlink(os.path.join(carts, SPARE))
+    except (FileNotFoundError, IsADirectoryError):
+        pass
+
+
 def _clone(dest, source):
     try:
         fcntl.ioctl(dest, FICLONE, source)
