@@ -117,6 +117,29 @@ el("home").onclick = () => control("home");
 el("reset").onclick = () => control("reset-save");
 el("resolution").onchange = e => control("display", {mode:e.target.value});
 
+const screenshot = el("screenshot");
+screenshot.onclick = async () => {
+    screenshot.disabled = true;
+    try {
+        const response = await fetch("/api/screenshot", {cache:"no-store"});
+        if (!response.ok) {
+            const problem = await response.json().catch(() => ({}));
+            throw new Error(problem.error || response.statusText);
+        }
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "couchmix.png";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        status.textContent = "";
+    } catch (err) {
+        status.textContent = err.message;
+    } finally {
+        screenshot.disabled = false;
+    }
+};
+
 const pushTV = el("push-tv");
 function showTVPush(state) {
     pushTV.hidden = state === "offline";

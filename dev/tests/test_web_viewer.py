@@ -176,6 +176,20 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await request.value).method, "POST")
                 await page.locator("#reset").click()
                 await page.wait_for_function("document.querySelector('#status').textContent === 'An active dev cart is required.'")
+                for code, message in ((429, "Another capture is in progress."), (503, "Capture failed.")):
+                    await page.route("**/api/screenshot", lambda route: route.fulfill(
+                        status=code, json={"error": message}), times=1)
+                    await page.locator("#screenshot").click()
+                    await page.wait_for_function("msg => document.querySelector('#status').textContent === msg",
+                                                 arg=message)
+                    self.assertEqual(page.url, self.origin + "/")
+                frame = b"\x89PNG\r\n\x1a\nfixture"
+                await page.route("**/api/screenshot", lambda route: route.fulfill(content_type="image/png", body=frame))
+                async with page.expect_download() as capture:
+                    await page.locator("#screenshot").click()
+                download = await capture.value
+                self.assertEqual(download.suggested_filename, "couchmix.png")
+                self.assertEqual((await download.path()).read_bytes(), frame)
                 await page.locator("#pad-toggle").click()
                 self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["op"], "disconnect")
                 await page.locator("#pad-toggle").click()

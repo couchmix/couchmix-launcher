@@ -9,7 +9,6 @@ summary, label, button { cursor: pointer; }
 details[open] > :not(summary) { display: block; margin-top: .65em; }
 #status { bottom: .75em; left: .75em; }
 details { max-width: min(25rem, 85vw); }
-button, select, .actions a { color: #fafafa; background: #34383d; border: 1px solid #676d74; border-radius: .3em; padding: .4em .6em; font: inherit; }
-.actions a { text-decoration: none; }
+button, select { color: #fafafa; background: #34383d; border: 1px solid #676d74; border-radius: .3em; padding: .4em .6em; font: inherit; }
 .actions { display: flex; gap: .35em; }
 #metrics { font-variant-numeric: tabular-nums; }
