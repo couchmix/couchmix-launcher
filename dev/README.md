@@ -107,6 +107,15 @@ with **Contents: write** on that repository. The source tag triggers the
 workflow and GitHub creates the matching release tag in the artifacts
 repository. A release into the source repository uses its existing tag.
 
+A push to `verify/release-candidate` exercises the full pipeline in the
+private repository. It produces a SHA-scoped kit, builds C and C++ carts on
+all five hosts and boots the archived image for the browser and save tests.
+A version tag promotes the exact tested index to
+`ghcr.io/couchmix/dev-console` after those checks. If the first package is
+private, make the GHCR package publicly readable and rerun that release.
+Publication verifies anonymous image access before creating the GitHub
+release. A retry uses the index already associated with that revision.
+
 To build a local candidate for that destination, pass
 `--repository OWNER/REPO` to `dev/build-release.py`. The manual workflow's
 `release_repository` input overrides the variable for a test build. Successful
