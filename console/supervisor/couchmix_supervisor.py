@@ -69,6 +69,11 @@ Commands (client -> supervisor):
                                        a plain set_pads.
   {"cmd": "home", "t": <monotonic>}    pause the game and raise the launcher
   {"cmd": "resume", "t": <monotonic>}  raise the game and continue it
+  {"cmd": "reset_dev_save", "launch_id": ...}
+                                       quit that active dev cart, keep its final
+                                       save in a numbered backup and restart it.
+                                       dev_save_reset with the original launch_id
+                                       reports the result after save sync.
   {"cmd": "quit"}                      SIGTERM the game (it saves), then SIGKILL
                                        after --quit-grace, or later for a load
                                        under way (see Hangs) -> {within_s: the
@@ -857,6 +862,7 @@ class Game:
         self.profile = profile      # the profile it was launched for: its save, playtime and plays
         self.spec = spec or {}      # launch()'s arguments, for the launch after its preparation
         self.save_path = save_path
+        self.reset_save_on_quit = False
         self.cache_path = cache_path  # its shader cache, the jail's /var/cache/mesa
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.stem = stem  # its run's files in runs/, <stem>.log and .frames
@@ -3041,6 +3047,32 @@ class Supervisor:
                 ).start()
             self.back_to_idle()
 
+            if game.reset_save_on_quit:
+                self.finish_dev_save_reset(game, normal and rc == 0)
+
+    def finish_dev_save_reset(self, game, normal):
+        """Only this launch's own save, after its exit, while newer launches
+        still wait on the supervisor lock. Keep the previous save as Clear Save does."""
+        result = {"ok": False, "error": "The game did not finish saving cleanly."}
+        if (normal and not self.stopping and not self.library.closing
+                and not any(t and t.is_alive() for t in (game.save_thread, game.sync_thread))
+                and (game.saves is None or game.saves.reported == game.saves.synced)):
+            try:
+                backup = self.library.move_save_aside(game.save_path)
+                result = {"ok": True, "had_save": backup is not None}
+            except OSError as error:
+                self.events.write("dev_save_reset_failed", cart=game.cart, detail=str(error))
+                result = {"ok": False, "error": "Could not move the game's save aside."}
+            if result["ok"] and self.library.active == game.profile:
+                try:
+                    launch = self.launch(cart=game.cart, profile=game.profile, async_prepare=True)
+                except OSError as error:
+                    self.events.write("dev_save_restart_failed", cart=game.cart, detail=str(error))
+                    launch = {"ok": False}
+                if launch is not None and not launch.get("ok"):
+                    result.update(ok=False, error="Save reset. The game could not restart.")
+        self.broadcast({"event": "dev_save_reset", "launch_id": game.launch_id, **result})
+
     def back_to_idle(self):
         """No game, and none coming: the library's again. Under the lock."""
         self.display_lost_since = None
@@ -3853,6 +3885,14 @@ class Supervisor:
             return self.home(msg.get("t"))
         if cmd == "resume":
             return self.resume(msg.get("t"))
+        if cmd == "reset_dev_save":
+            g = self.game
+            if (self.state not in ("running", "paused") or not g or g.game_id is not None
+                    or g.launch_id != msg.get("launch_id") or g.kill_reason or g.closed
+                    or g.exited.is_set() or g.reset_save_on_quit or self.library.closing):
+                return {"ok": False, "error": "An active dev cart is required."}
+            g.reset_save_on_quit = True
+            return self.quit()
         if cmd == "quit":
             return self.quit()
         if cmd == "hold_raise":

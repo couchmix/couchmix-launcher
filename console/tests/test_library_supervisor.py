@@ -804,6 +804,39 @@ class KeepsSaves(Base):
     """A game's saves are a directory, saves/<profile>/<id>/, its /save in
     the jail: never under the library, and never deleted by it."""
 
+    def test_reset_dev_save_guards_the_launch_and_keeps_its_final_save(self):
+        set_fake_mode(self.root, "save_on_quit")
+        self.dev_cart("demo.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="demo.cmx")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, state="running"))
+        deadline = time.monotonic() + 3
+        while not self.c.call("status")["game_pid"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        current = self.c.call("status")["launch_id"]
+        self.assertFalse(self.c.call("reset_dev_save", launch_id="stale")["ok"])
+        self.assertEqual(self.c.call("status")["launch_id"], current)
+        self.assertTrue(self.c.call("home")["ok"])
+        m = self.c.mark()
+        self.assertTrue(self.c.call("reset_dev_save", launch_id=current)["ok"])
+        result = self.c.wait_event("dev_save_reset", m, launch_id=current)
+        self.assertEqual((result["ok"], result["had_save"]), (True, True))
+        self.assertIsNotNone(self.c.wait_event("state", m, state="running"))
+        self.assertNotEqual(self.c.call("status")["launch_id"], current)
+        save = os.path.join(self.sup.dirs["saves"], "default", "dev-demo")
+        self.assertEqual(self.read(os.path.join(save + ".cleared-1", "save.bin")), b"quitsave")
+        self.assertEqual(os.listdir(save), [])
+
+    def test_reset_dev_save_refuses_library_game_and_idle(self):
+        self.assertFalse(self.c.call("reset_dev_save")["ok"])
+        gid = self.install("/game.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, state="running"))
+        current = self.c.call("status")["launch_id"]
+        self.assertFalse(self.c.call("reset_dev_save", launch_id=current)["ok"])
+        self.assertEqual(self.c.call("status")["launch_id"], current)
+
     def test_remove_keeps_the_save(self):
         gid = self.install("/game.cmx")
         save = self.write_save(gid)
@@ -2521,6 +2554,23 @@ class SaveSync(Base):
         self.assertLess(synced["t"], term["t"])
         self.assertIn(save, [e["path"] for e in self.synced() if e["t"] <= term["t"]])
         self.assertEqual(self.read(save), b"quitsave")
+
+    def test_failed_final_flush_preserves_dev_save_and_skips_restart(self):
+        self.dev_cart("demo.cmx")
+        m = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="demo.cmx")["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", m, state="running"))
+        save = os.path.join(self.sup.dirs["saves"], "default", "dev-demo")
+        with open(self.eio, "w") as f:
+            f.write(save)
+        self.assertIsNotNone(self.c.wait_event("saved", m, cart="demo.cmx"))
+        current = self.c.call("status")["launch_id"]
+        self.assertTrue(self.c.call("reset_dev_save", launch_id=current)["ok"])
+        result = self.c.wait_event("dev_save_reset", m, launch_id=current)
+        self.assertFalse(result["ok"])
+        self.assertTrue(os.path.isfile(os.path.join(save, "save.bin")))
+        self.assertFalse(os.path.exists(save + ".cleared-1"))
+        self.assertEqual(self.c.call("status")["state"], "idle")
 
     def test_a_stalled_sync_holds_neither_the_game_nor_the_console(self):
         gid = self.install("/game.cmx")
