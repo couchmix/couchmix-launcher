@@ -14,6 +14,40 @@ import tempfile
 import zipfile
 
 
+def drop_windows_file_privileges():
+    # Hosted runneradmin can restore arbitrary ACLs. Remove these privileges
+    # from this process's primary token and therefore from new CLI children.
+    import ctypes
+    from ctypes import wintypes
+
+    class Luid(ctypes.Structure):
+        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.LONG)]
+
+    class TokenPrivilege(ctypes.Structure):
+        _fields_ = [("count", wintypes.DWORD), ("luid", Luid), ("attributes", wintypes.DWORD)]
+
+    api = ctypes.WinDLL("advapi32", use_last_error=True)
+    token = wintypes.HANDLE()
+    # GetCurrentProcess pseudo-handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY.
+    if not api.OpenProcessToken(wintypes.HANDLE(-1), 0x0020 | 0x0008, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    names = ("SeBackupPrivilege", "SeRestorePrivilege")
+    try:
+        for name in names:
+            luid = Luid()
+            if not api.LookupPrivilegeValueW(None, ctypes.c_wchar_p(name), ctypes.byref(luid)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            privilege = TokenPrivilege(1, luid, 0x00000004)  # SE_PRIVILEGE_REMOVED
+            if not api.AdjustTokenPrivileges(token, False, ctypes.byref(privilege), 0, None, None):
+                raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        ctypes.windll.kernel32.CloseHandle(token)
+    child = subprocess.check_output(["whoami.exe", "/priv", "/fo", "csv", "/nh"])
+    if any(name.encode("ascii") in child for name in names):
+        raise RuntimeError("a new child retained backup or restore privilege")
+    return list(names)
+
+
 def verify_windows_pair_key(installed, root, env):
     config = root / "pair config"
     env = dict(env, XDG_CONFIG_HOME=str(config))
@@ -84,6 +118,7 @@ def verify(kit, arch, carts=None):
         env = dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(kit), COUCHMIX_CACHE_DIR=str(cache))
 
         if system == "Windows":
+            receipt["removed_token_privileges"] = drop_windows_file_privileges()
             verify_windows_pair_key(installed, root, env)
             receipt["managed_key_acl"] = "current-user read only"
 
