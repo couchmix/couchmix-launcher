@@ -3,6 +3,7 @@
 # then run a second guest through the first guest's /dev/kvm.
 set -eu
 umask 077
+scripts=$(cd "$(dirname "$0")" && pwd)
 cache=${COUCHMIX_WHP_CACHE:-"$HOME/.cache/couchmix-whp-preflight"}
 mkdir -p "$cache"
 work=$(mktemp -d "$cache/boot.XXXXXX")
@@ -66,22 +67,13 @@ echo 'instance-id: halo-whp-preflight' > "$work/meta-data"
 # Use a private VFS store and keep the normal Podman store and its settings intact.
 podman --root "$cache/storage" --runroot "$cache/run" --storage-driver vfs \
     --storage-opt vfs.ignore_chown_errors=true run --rm --network none --device /dev/kvm \
-    -v "$base:/mnt/base.qcow2:ro" -v "$work:/probe:rw" --entrypoint /bin/bash "$image" -c '
+    -v "$scripts/whp-machine.sh:/whp-machine.sh:ro" -v "$base:/mnt/base.qcow2:ro" -v "$work:/probe:rw" --entrypoint /bin/bash "$image" -c '
 set -eu
 cd /probe
 genisoimage -quiet -volid cidata -joliet -rock -output seed.iso user-data meta-data
 qemu-img create -q -f qcow2 -F qcow2 -b /mnt/base.qcow2 disk.qcow2
-cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd vars.fd
-mkdir tpm
-swtpm socket -t -d --tpm2 --tpmstate dir=/probe/tpm --ctrl type=unixio,path=/tmp/guest-tpm.sock
-timeout 180 qemu-system-x86_64 \
-    -machine q35,smm=on,accel=kvm -smp 2 -m 4096 \
-    -cpu host,kvm=on,l3-cache=on,+hypervisor,migratable=no,+invtsc,arch_capabilities=off,hv_passthrough,-hv-evmcs,+svm \
-    -display none -monitor none -serial stdio -no-reboot -nic user,model=virtio-net-pci,restrict=on \
-    -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
-    -drive if=pflash,format=raw,unit=1,file=vars.fd \
-    -chardev socket,id=chrtpm,path=/tmp/guest-tpm.sock -tpmdev emulator,id=tpm0,chardev=chrtpm \
-    -device tpm-tis,tpmdev=tpm0 -device virtio-scsi-pci,id=storage \
+timeout 180 /bin/sh /whp-machine.sh -display none -serial stdio -no-reboot -nic user,model=virtio-net-pci,restrict=on \
+    -device virtio-scsi-pci,id=storage \
     -drive if=none,id=osdisk,file=disk.qcow2,format=qcow2 -device scsi-hd,drive=osdisk,bootindex=1 \
     -drive if=none,id=seed,file=seed.iso,format=raw,readonly=on -device scsi-cd,drive=seed \
     > boot.log 2>&1

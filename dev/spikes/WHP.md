@@ -33,7 +33,28 @@ The first Podman pull in the normal store failed to represent GID 65534 on `/run
 
 The connected development environment identified itself as Linux x64. Inspection of the available VM disks, install media, running guests and Podman images found Debian and Couchmix Linux images. A provisioned Windows guest or registered Windows evaluation with terms already accepted by its owner was unavailable here. Microsoft's Windows developer VM download URL currently redirects to its developer tools page. Its deployment lab kit provides evaluation VMs. The Windows 11 Enterprise evaluation calls for registration and Windows Setup requires the owner’s license acceptance. The local run therefore stops at the host preflight. [Microsoft developer VM page](https://developer.microsoft.com/en-us/windows/downloads/virtual-machines/) · [Microsoft deployment lab kit](https://learn.microsoft.com/en-us/microsoft-365/enterprise/modern-desktop-deployment-and-management-lab?view=o365-worldwide) · [Microsoft Evaluation Center](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise) · [Windows Setup EULA option](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-command-line-options?view=windows-11#eula)
 
-A provisioned Windows x64 disk can use the tested Halo CPU and device configuration. For an owner-operated manual install, use a separate persistent Windows disk (the dockurr default is 64 GB) and bind any setup viewer to host loopback, e.g. `127.0.0.1:8006:8006`. Port 5901 belongs to the simulator inside Windows. Check its listener from that same Windows guest. For native ARM64 evidence, the probe needs an ARM64 Windows system with hardware virtualization. The upstream release includes both Windows host binaries. [Windows 11 Arm64 media](https://www.microsoft.com/en-us/software-download/windows11arm64) · [Microsandbox v0.8.4 release](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.4)
+### Run an owner-provided Windows x64 disk on Halo
+
+Use a powered-off, provisioned UEFI Windows x64 disk that can boot with its inbox AHCI driver and a fresh TPM. The helper accepts a standalone RAW, QCOW2 or VHDX file. It mounts the base read-only and gives QEMU a temporary writable overlay. An encrypted installation may need its owner's recovery key after the TPM changes.
+
+```sh
+dev/spikes/whp-windows.sh vhdx /path/to/windows-x64.vhdx
+```
+
+Open the noVNC console at `http://127.0.0.1:8006`. For a remote Halo, forward that loopback port through your existing SSH connection. The guest has outbound networking for microsandbox and its pinned OCI image. The simulator's `127.0.0.1:5901` stays inside Windows. Follow the pinned install and WHP enablement commands in the [M0 report](M0.md#windows-verification). A Windows restart preserves the current session's overlay.
+
+In Windows PowerShell, run the copy of the probe on its read-only CD. The wrapper locates the matching FAT receipt disk using a per-run token and flushes each JSON result there.
+
+```powershell
+$letter = (Get-Volume -FileSystemLabel CMXPROBE).DriveLetter
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${letter}:\whp-capture.ps1"
+```
+
+Shut down Windows. The helper checks both results and keeps `results.jsonl` and the serial log in the private evidence directory printed at startup. Exiting discards the Windows overlay, UEFI variables and TPM state. A Linux fixture booted through this same launcher, read the current probe from the CD and returned its SHA-256 through the receipt disk. The input disk hash stayed unchanged. The browser received an RFB 3.8 greeting and a cross-origin WebSocket request received HTTP 403. The fixture produced no Windows acceptance receipts.
+
+### Run on Windows hardware
+
+For native ARM64 evidence, use an ARM64 Windows system with hardware virtualization. The upstream release includes both Windows host binaries. [Windows 11 Arm64 media](https://www.microsoft.com/en-us/software-download/windows11arm64) · [Microsandbox v0.8.4 release](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.4)
 
 On each provisioned Windows system, use the pinned installation and WHP enablement commands in the [M0 report](M0.md#windows-verification). Run the probe in Windows PowerShell.
 
