@@ -23,6 +23,16 @@ import terminal_ui
 
 
 class NativeCLI(unittest.TestCase):
+    def test_windows_arm_host_rejected_before_scaffolding(self):
+        with tempfile.TemporaryDirectory() as root:
+            cli = load_tool()
+            project = Path(root) / "unused"
+            with patch.object(sys, "platform", "win32"), patch("sdk.host.windows_arch", return_value="aarch64"), \
+                    self.assertRaises(SystemExit) as err, patch("sys.stderr"):
+                cli.main(["new", str(project)])
+            self.assertEqual(err.exception.code, 1)
+            self.assertFalse(project.exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

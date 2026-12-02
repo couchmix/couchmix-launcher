@@ -12,12 +12,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import msb_host as host
+from sdk.host import windows_arch
 
 
 class HostChecks(unittest.TestCase):
     def test_platform_diagnostics_precede_install(self):
         cases = (("Darwin", "x86_64", "Apple Silicon"), ("Linux", "x86_64", "/dev/kvm"),
-                 ("Windows", "x86_64", "HypervisorPlatform"), ("Windows", "aarch64", "deferred"),
+                 ("Windows", "x86_64", "HypervisorPlatform"), ("Windows", "aarch64", "requires an x64"),
                  ("Linux", "riscv64", "does not support"))
         for system, arch, expected in cases:
             with self.subTest(system=system, arch=arch), \
@@ -30,6 +31,13 @@ class HostChecks(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, expected):
                     host.ensure_msb(install=True)
                 download.assert_not_called()
+
+    def test_missing_windows_arch_query_cannot_admit_emulated_python(self):
+        import ctypes
+        with patch.object(ctypes, "windll", None, create=True), \
+                patch.object(host.platform, "machine", return_value="AMD64"), \
+                patch.dict(os.environ, PROCESSOR_ARCHITECTURE="AMD64"):
+            self.assertEqual(windows_arch(), "unknown")
 
     def test_rosetta_reports_the_native_architecture(self):
         with patch.object(host.platform, "machine", return_value="x86_64"), \

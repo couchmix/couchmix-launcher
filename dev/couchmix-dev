@@ -55,7 +55,7 @@ $XDG_CONFIG_HOME/couchmix-dev (~/.config/couchmix-dev): consoles.json, the
 pins in known_hosts, and pairing.json for a pairing in flight.
 
 Standard library only, Python 3.9 or later: macOS's own python3 runs it, as
-does Python on Linux or Windows. The standalone zipapp includes the cart
+does Python on Linux or Windows x64. The standalone zipapp includes the cart
 packer. COUCHMIX_DEV_CONTAINER (couchmix-dev), COUCHMIX_DEV_VOLUME
 (couchmix-dev-state) and COUCHMIX_DEV_PORT (5901) select the local sandbox,
 persistent state volume and loopback viewer port. COUCHMIX_DEV_SSH holds extra ssh arguments for a hardware console
@@ -3908,6 +3908,10 @@ def main(argv=None):
     # A legacy script copied without the checkout can still use prepacked carts.
     if ARCHIVE or os.path.isfile(os.path.join(REPO, "console", "runner", "pack.py")):
         dev_modules()
+        if sys.platform == "win32":
+            from sdk.host import WINDOWS_REQUIREMENT, windows_arch
+            if windows_arch() != "x86_64":
+                p.exit(1, f"{COMMAND}: {WINDOWS_REQUIREMENT}\n")
         import distribution
         distribution.register(sub, common, here)
         _, pack = runner_modules()

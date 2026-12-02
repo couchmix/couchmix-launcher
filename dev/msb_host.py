@@ -10,6 +10,7 @@ import tarfile
 import zipfile
 
 from sdk import artifacts
+from sdk.host import WINDOWS_REQUIREMENT, windows_arch
 from sdk.toolchain import _cache
 
 VERSION = "0.8.4"
@@ -42,19 +43,9 @@ def windows_hypervisor_present():
 
 
 def _native_arch(system):
-    arch = platform.machine().lower()
     if system == "Windows":
-        # An x64 Python can run under emulation on Windows ARM64.
-        import ctypes
-        try:
-            query = ctypes.windll.kernel32.IsWow64Process2
-            query.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ushort), ctypes.POINTER(ctypes.c_ushort)]
-            process, native = ctypes.c_ushort(), ctypes.c_ushort()
-            if query(-1, ctypes.byref(process), ctypes.byref(native)):
-                return {0xaa64: "aarch64", 0x8664: "x86_64"}.get(native.value, "unknown")
-        except (AttributeError, OSError):
-            pass
-        arch = os.environ.get("PROCESSOR_ARCHITEW6432", arch).lower()
+        return windows_arch()
+    arch = platform.machine().lower()
     if system == "Darwin" and arch == "x86_64":
         # Rosetta reports x86_64 in the translated Python process.
         try:
@@ -69,8 +60,8 @@ def _target():
     system = platform.system()
     arch = _native_arch(system)
     target = system.lower() + "-" + arch
-    if system == "Windows" and arch == "aarch64":
-        raise RuntimeError("The Windows ARM64 simulator is deferred pending native WHP verification. " + HARDWARE)
+    if system == "Windows" and arch != "x86_64":
+        raise RuntimeError(WINDOWS_REQUIREMENT)
     if system == "Darwin" and arch != "aarch64":
         raise RuntimeError("The local simulator requires an Apple Silicon Mac. " + HARDWARE)
     if target not in BUNDLES:
