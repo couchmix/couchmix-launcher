@@ -22,3 +22,9 @@ The CLI used on the board's development host matched the CI candidate digest `99
 ## Integrated CLI candidate
 
 The final five-host matrix also passed after the simulator and Windows standard-user fixes landed. The Windows ARM64 job explicitly requested simulator installation, observed the host gate before any runtime download, and built both hardware carts. The exact full release CLI ran all ten fresh artifacts on the claimed ROCK 5C. Each cart acknowledged Home and Resume and saved on SIGTERM. Both claims were released. [Final native CI](https://github.com/couchmix/couchmix-launcher/actions/runs/46922680611) · [Cart hashes and board measurements](integrated-native-carts.json)
+
+## Private release rehearsal
+
+The rendered installer for rehearsal `f5ff6ee` installed the same CLI that compiled all ten SDK artifacts, SHA-256 `09a0b9c9a3cf7a721c6638cbbc2f5c0f8ddf2c5cf1155635bfb4afe50cc6d328`. Linux and Windows each produced C and C++ carts on x64 and ARM64. The original macOS job was cancelled before assignment. A separate Apple Silicon job on `macos-26` downloaded the same private kit and produced the C and C++ carts. [Linux and Windows build artifacts](https://github.com/couchmix/couchmix-launcher/actions/runs/46925592058) · [Apple Silicon build artifacts](https://github.com/couchmix/couchmix-launcher/actions/runs/46929138370/job/143632459302)
+
+All ten exact archives passed `couchmix check --target console` on the claimed ROCK 5C. First frames appeared in 0.299–1.910 seconds and peak RSS ranged from 127.6 to 129.1 MiB. Each game remained alive beyond three seconds, cooperatively paused and resumed, exited on SIGTERM in 0.024–0.101 seconds, and saved the expected color. Both private supervisors and displays were removed. The physical launcher reported idle after each batch and both claims were released. [Rehearsal cart hashes, artifact IDs and individual measurements](rehearsal-native-carts.json)
