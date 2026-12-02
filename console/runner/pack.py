@@ -89,10 +89,13 @@ def _local_cover_rel(src, obj):
     if not isinstance(c, str) or not c.strip():
         return None
     c = c.strip()
-    if c.startswith(("http://", "https://")) or not manifest.path_inside(c):
+    if c.lower().startswith(("http://", "https://", "/")):
         return None
     if "\\" in c or ntpath.splitdrive(c)[0]:
         raise manifest.Refused("bad_tree", "the cover path must be relative to the cart")
+    c = manifest.local_asset_path(c)
+    if c is None:
+        return None
     full = os.path.join(src, *c.split("/"))
     if os.path.islink(full):
         raise manifest.Refused("bad_tree", f"{c} is a symlink")

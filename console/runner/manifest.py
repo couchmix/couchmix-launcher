@@ -134,6 +134,24 @@ def path_inside(s):
     return all(part not in ("", ".", "..") for part in s.split("/"))
 
 
+def local_asset_path(ref):
+    """Decode a manifest asset URL into a path relative to the cart directory."""
+    if not isinstance(ref, str):
+        return None
+    try:
+        url = urllib.parse.urlsplit(ref.strip())
+    except ValueError:
+        return None
+    path = urllib.parse.unquote(url.path)
+    if url.scheme or url.netloc or path.startswith("/") or "\\" in path:
+        return None
+    parts = path.split("/")
+    if parts[-1] == "." or any(p == ".." or re.match(r"^[A-Za-z]:", p) for p in parts):
+        return None
+    relative = "/".join(p for p in parts if p != ".")
+    return relative if path_inside(relative) else None
+
+
 def env_key_allowed(k):
     if not isinstance(k, str) or not k or len(k) > 128:
         return False

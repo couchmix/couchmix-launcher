@@ -6,7 +6,7 @@ import hashlib
 import http.server
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 import secrets
 import shutil
@@ -14,7 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 import zipfile
 
 
@@ -44,8 +44,8 @@ def _asset(ref, roots):
     uri = urlsplit(ref)
     if uri.scheme in ("https", "http") and uri.netloc:
         return None
-    path = unquote(uri.path)
-    if uri.netloc or uri.scheme or not manifest.path_inside(path) or "\\" in path or PureWindowsPath(path).drive:
+    path = manifest.local_asset_path(ref)
+    if path is None:
         raise ValueError(f"expected a local asset path or a complete HTTP(S) URL: {ref!r}")
     for root in roots:
         asset = root / path

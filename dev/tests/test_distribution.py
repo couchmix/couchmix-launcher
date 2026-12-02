@@ -122,6 +122,9 @@ class Distribution(unittest.TestCase):
     def test_live_http_catalog_cart_cover_pack_and_private_address_policy(self):
         from library import catalog, fetch
         from runner import manifest
+        self.obj["cover"] = "./%63over.png?revision=2"
+        self.obj["packs"]["items"][0]["url"] = "./chapters/./two.pck#chapter"
+        (self.tree / "manifest.json").write_text(json.dumps(self.obj))
         captured = io.StringIO()
         ready = threading.Event()
         servers = []
@@ -164,6 +167,32 @@ class Distribution(unittest.TestCase):
                 server.shutdown()
                 thread.join(2)
         self.assertFalse(thread.is_alive())
+
+    def test_publish_relative_asset_urls_and_prepacked_cover(self):
+        from runner import pack
+        artwork = self.tree / "Front Cover.png"
+        (self.tree / "cover.png").rename(artwork)
+        self.obj["cover"] = "./Front%20Cover.png?revision=2"
+        self.obj["packs"]["items"][0]["url"] = "./chapters/two.pck"
+        (self.tree / "manifest.json").write_text(json.dumps(self.obj))
+        archive = self.root / "previous.cmx"
+        pack.pack(str(self.tree), str(archive))
+        self.assertEqual((self.root / artwork.name).read_bytes(), self.cover)
+        with zipfile.ZipFile(archive) as packed:
+            self.assertEqual(packed.namelist(), ["bin/game"])
+        (self.root / "couchmix-dev.json").write_text(json.dumps({"cart": archive.name, "name": "game"}))
+        remote = GitHub()
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(self.cli.find_project(self.root)), 0)
+        assets = remote.releases[remote.latest]["assets"]
+        self.assertEqual(assets["game-r2-cover.png"], self.cover)
+        self.assertEqual(assets["game-r2-pack-two.pck"], self.pack)
+
+    def test_local_asset_urls_stay_inside_the_project(self):
+        for ref in ("./%2e%2e/other.png", "./art/%5Cother.png", "./D%3A/cover.png",
+                    "art/%2F/cover.png", "/cover.png", "//host/cover.png"):
+            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "local asset path"):
+                distribution._asset(ref, [self.tree])
 
     def test_partial_upload_resumes_and_keeps_stable_identity(self):
         remote = GitHub()
