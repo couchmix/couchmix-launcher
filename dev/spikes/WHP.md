@@ -6,6 +6,7 @@ Recorded on Halo, ROCK 5C and native private CI runners on 2026-12-01–02 Pacif
 | --- | --- | --- | --- |
 | Halo x64, QEMU with a Debian x64 guest | **Pass.** The guest booted with Secure Boot, saw AMD SVM and nested paging, and ran a second guest through KVM. | Requires Windows WHP | Requires Windows WHP |
 | ROCK 5C ARM64, vendor Linux | KVM created a VM. The kernel lacks guest EL2 for a nested Windows hypervisor. | Requires Windows WHP | Requires Windows WHP |
+| Halo, Windows 11 Enterprise Evaluation x64 | WHP enabled, native API created a partition, doctor ready | Passed ordinary detached creation | Passed in 3.380 s / 0.240 s |
 | Windows Server 2025 x64 hosted runner | WHP enabled, API present, pinned installer and doctor passed | Passed using a foreground sandbox owner | Passed in 3.459 s / 0.290 s |
 | Windows 11 Enterprise ARM64 hosted runner | Cobalt 100, firmware virtualization disabled. WHP API reported absent and doctor failed. | Guest unavailable | Unverified / unverified |
 
@@ -32,7 +33,7 @@ Run from the repository root on Halo. The script uses rootless Podman, curl and 
 dev/spikes/whp-host.sh
 ```
 
-The Ryzen AI MAX+ 395 host reported KVM API 12. `KVM_CREATE_VM` succeeded. `KVM_GET_SUPPORTED_CPUID` reported SVM and nested paging, and `/sys/module/kvm_amd/parameters/nested` was `1`. Inside the OCI container, QEMU reported `11.1.1 (qemu-windows 11.2.23)`. It used a Q35 machine, host CPU with Hyper-V enlightenments, SMM, Microsoft-keyed OVMF, emulated TPM 2.0 and a virtio-SCSI disk. The guest had 4 GiB RAM and two vCPUs.
+The Ryzen AI MAX+ 395 host reported KVM API 12. `KVM_CREATE_VM` succeeded. `KVM_GET_SUPPORTED_CPUID` reported SVM and nested paging, and `/sys/module/kvm_amd/parameters/nested` was `1`. Inside the OCI container, QEMU reported `11.1.1 (qemu-windows 11.2.23)`. It used a Q35 machine, host CPU with AMD SVM, SMM, Microsoft-keyed OVMF, emulated TPM 2.0 and a virtio-SCSI disk. The Windows-tested configuration uses 8 GiB RAM and four vCPUs.
 
 The first guest opened its own `/dev/kvm`, created a VM and a vCPU, installed a page at the x86 reset vector and ran that vCPU. The nested vCPU wrote the expected byte to an I/O port. The serial console recorded the following lines.
 
@@ -47,7 +48,17 @@ The first Podman pull in the normal store failed to represent GID 65534 on `/run
 
 ## Local Windows testing on Halo
 
-The connected development environment identified itself as Linux x64. Inspection of the available VM disks, install media, running guests and Podman images found Debian and Couchmix Linux images. A provisioned Windows guest or registered Windows evaluation with terms already accepted by its owner was unavailable here. Microsoft's Windows developer VM download URL currently redirects to its developer tools page. Its deployment lab kit provides evaluation VMs. The Windows 11 Enterprise evaluation calls for registration and Windows Setup requires the owner’s license acceptance. A provisioned Windows installation is still required to repeat that probe on Halo. [Microsoft developer VM page](https://developer.microsoft.com/en-us/windows/downloads/virtual-machines/) · [Microsoft deployment lab kit](https://learn.microsoft.com/en-us/microsoft-365/enterprise/modern-desktop-deployment-and-management-lab?view=o365-worldwide) · [Microsoft Evaluation Center](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise) · [Windows Setup EULA option](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-command-line-options?view=windows-11#eula)
+The Microsoft Evaluation Center supplied the English x64 Windows 11 Enterprise Evaluation 26H2 ISO. All 8,225,329,152 bytes matched Microsoft's SHA-256, `bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38`. Windows Setup installed build 26300 on a private 128 GiB sparse disk. Windows PowerShell enabled `HypervisorPlatform` and requested a reboot. The outer browser console listened only on Halo's loopback port 8006. [Microsoft evaluation download](https://www.microsoft.com/en-us/evalcenter/download-windows-11-enterprise) · [Official ISO checksums](https://support.microsoft.com/en-us/servicing/os/windows/docs/2026/09/verify-the-authenticity-of-a-windows-11-enterprise-evaluation-iso-file)
+
+The initial `hv_passthrough` configuration stalled in Windows Boot Manager after WHP enablement. Cold-booting the installed disk with `-cpu host,kvm=off,hypervisor=off,migratable=no,+invtsc,+svm` reached the desktop. QEMU still used `accel=kvm`. Under the local user's non-elevated token, native `WHvGetCapability(WHvCapabilityCodeHypervisorPresent)` returned 1, `WHvCreatePartition` returned `S_OK` and `msb doctor` reported the host ready. The upstream Windows x64 release archive matched SHA-256 `97172418b06260fde15eb3e40fa1de20e89407af9f7d86ee7abc4ed548ecf376`. [Microsandbox release binaries](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.4)
+
+Windows PowerShell 5.1.26100.9444 ran `m0-windows.ps1 -Mode Both -Diagnostics` through the ordinary detached `msb create` path. Both sandboxes served their fresh Windows bind-mount token exclusively on `127.0.0.1:5901` and were removed successfully.
+
+| Mode | SIGTERM receipt | Three-second fsync receipt | Save before stop | Stop time |
+| --- | --- | --- | --- | --- |
+| InitHandoff | Passed | Passed | During shutdown | 3.380 s |
+| Managed | Passed | Passed | Passed | 0.240 s |
+
 
 ### Run Windows x64 on Halo from an ISO or installed disk
 
@@ -59,7 +70,7 @@ dev/spikes/whp-windows.sh iso /path/to/windows-x64.iso
 
 On December 2, the retail x64 Windows 11 26H2 ISO booted through this helper. The Microsoft download form supplied `Windows11_Client_x64_en-us_26300_9457.iso` for English (United States). All 9,047,330,816 bytes matched Microsoft’s published SHA-256, `bd4307df32bc8af33b39ccecb1174aeb345386630f89a2b86c7a4e36b55ea650`. The ISO and checksum are staged on Halo under `~/.cache/couchmix-whp-preflight/retail.E2aHiD/`. [Microsoft Windows 11 download and checksums](https://www.microsoft.com/en-us/software-download/windows11)
 
-Chromium displayed **Windows 11 Setup → Select language settings** through the loopback-only noVNC console. Both selectors showed English (United States). The test ended on that first screen. Exiting removed the disposable disk, guest and listener. The next WHP check needs a provisioned Windows system. [Screenshot of the first Windows Setup screen](whp-windows-setup.png)
+Chromium displayed **Windows 11 Setup → Select language settings** through the loopback-only noVNC console. Both selectors showed English (United States). The test ended on that first screen. Exiting removed the disposable disk, guest and listener. [Screenshot of the first Windows Setup screen](whp-windows-setup.png)
 
 To use an existing installation, supply a powered-off UEFI Windows x64 disk that can boot with its inbox AHCI driver and a fresh TPM. The helper accepts a standalone RAW, QCOW2 or VHDX file. It mounts the base read-only and gives QEMU a temporary writable overlay. An encrypted installation may need its owner's recovery key after the TPM changes.
 
