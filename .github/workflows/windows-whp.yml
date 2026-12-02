@@ -77,4 +77,4 @@ jobs:
             throw 'The installed msb.exe checksum did not match the native release.'
           }
           $env:PATH = "$bin;$env:PATH"
-          & ./dev/tests/m0-windows.ps1 -Mode Both -Diagnostics
+          & ./dev/tests/m0-windows.ps1 -Mode Both -Diagnostics -Attached

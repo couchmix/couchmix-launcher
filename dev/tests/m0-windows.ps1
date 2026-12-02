@@ -6,7 +6,8 @@
 param(
     [ValidateSet('InitHandoff', 'Both', 'Direct', 'Managed', 'All')]
     [string]$Mode = 'Both',
-    [switch]$Diagnostics
+    [switch]$Diagnostics,
+    [switch]$Attached
 )
 
 Set-StrictMode -Version Latest
@@ -110,7 +111,7 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
     $name = 'cmx-m0-' + [Guid]::NewGuid().ToString('N')
     $stateDir = Join-Path ([IO.Path]::GetTempPath()) $name
     $result = [ordered]@{
-        mode = $case; osVersion = $osVersion; architecture = $arch
+        mode = $case; attached = $Attached.IsPresent; osVersion = $osVersion; architecture = $arch
         powershell = "$($PSVersionTable.PSVersion)"; msb = $version
         bindAndLoopback = $false; savedBeforeStop = $null; stopSeconds = $null
         receivedTerm = $null; saveComplete = $null; passed = $false; error = $null; cleanupError = $null
@@ -118,6 +119,7 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
     $attempted = $false
     $created = $false
     $inStateDir = $false
+    $owner = $null
     try {
         [void](New-Item -ItemType Directory -Path $stateDir)
         $created = $true
@@ -128,9 +130,31 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
         [IO.File]::WriteAllText((Join-Path $stateDir 'init.py'), $guestInit)
         $attempted = $true
         $logging = @()
-        if ($Diagnostics) { $logging += '--debug' }
+        if ($Diagnostics) { $logging += '--info' }
         $settings = @('--name', $name, '--mount-dir', "${stateDir}:/probe", '-p', '127.0.0.1:5901:5901')
-        if ($case -eq 'InitHandoff') {
+        if ($Attached) {
+            # Keep msb and the WHP VM inside the CI job's normal process tree.
+            # A separate call to msb stop below still owns the shutdown test.
+            $start = [Diagnostics.ProcessStartInfo]::new((Get-Command msb).Source)
+            if ($null -eq $start.PSObject.Properties['ArgumentList']) { throw 'Attached mode requires PowerShell 7.' }
+            $start.UseShellExecute = $false
+            $start.RedirectStandardInput = $true
+            $arguments = @($logging) + @('run') + $settings
+            if ($case -eq 'InitHandoff') {
+                $arguments += @('--init', '/usr/local/bin/python3', '--init-arg', '/probe/init.py')
+            }
+            $guestCommand = if ($case -eq 'Direct') { 'exec python3 /probe/probe.py' } else { 'exec sleep 300' }
+            $arguments += @('--entrypoint', '/bin/sh', $image, '--', '-c', "echo ready > /probe/owner-ready; $guestCommand")
+            foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
+            $owner = [Diagnostics.Process]::Start($start)
+            $owner.StandardInput.Close()
+            $deadline = [DateTime]::UtcNow.AddSeconds(90)
+            while (-not (Test-Path -LiteralPath (Join-Path $stateDir 'owner-ready'))) {
+                if ($owner.HasExited) { throw "Attached msb run exited with code $($owner.ExitCode) before guest readiness." }
+                if ([DateTime]::UtcNow -ge $deadline) { throw 'Attached guest did not become ready in 90 seconds.' }
+                Start-Sleep -Milliseconds 200
+            }
+        } elseif ($case -eq 'InitHandoff') {
             & msb @logging create @settings --init /usr/local/bin/python3 --init-arg /probe/init.py $image | Out-Host
             if ($LASTEXITCODE -ne 0) { throw 'Failed to launch the WHP guest with PID 1 handoff.' }
         } elseif ($case -eq 'Direct') {
@@ -139,6 +163,8 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
         } else {
             & msb @logging create @settings $image | Out-Host
             if ($LASTEXITCODE -ne 0) { throw 'Failed to create the idle WHP guest.' }
+        }
+        if ($case -eq 'Managed') {
             $job = & msb exec -d $name -- python3 /probe/probe.py
             if ($LASTEXITCODE -ne 0 -or @($job).Count -ne 1 -or [string]::IsNullOrWhiteSpace($job)) {
                 throw 'Detached msb exec did not return one job ID.'
@@ -196,11 +222,13 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
                 & msb rm --force $name | Out-Host
                 if ($LASTEXITCODE -ne 0) { throw "Verify that sandbox $name was removed. Probe files: $stateDir" }
             }
+            if ($owner -and !$owner.WaitForExit(10000)) { throw 'The foreground msb owner did not exit after removal.' }
             if ($created) { Remove-Item -LiteralPath $stateDir -Recurse -Force }
         } catch {
             $result.cleanupError = $_.Exception.Message
             $result.passed = $false
         }
+        if ($owner) { $owner.Dispose() }
     }
     return [pscustomobject]$result
 }
