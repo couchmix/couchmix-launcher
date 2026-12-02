@@ -118,6 +118,8 @@ def verify(kit, arch, carts=None):
         env = dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(kit), COUCHMIX_CACHE_DIR=str(cache))
 
         if system == "Windows":
+            import ctypes
+            receipt["administrator_group_enabled"] = bool(ctypes.windll.shell32.IsUserAnAdmin())
             receipt["removed_token_privileges"] = drop_windows_file_privileges()
             verify_windows_pair_key(installed, root, env)
             receipt["managed_key_acl"] = "current-user read only"

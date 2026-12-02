@@ -66,7 +66,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: harness
-          sparse-checkout: dev/tests/release-native.py
+          sparse-checkout: |
+            dev/tests/release-native.py
+            dev/tests/windows-standard-user.ps1
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -82,14 +84,12 @@ jobs:
         run: |
           COUCHMIX_ARTIFACT_DIR="$PWD/dist" sh dist/install.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Install the verified CLI on Windows
+      - name: Install the CLI and verify pairing and builds as a standard Windows user
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path
-          . ./dist/install.ps1
-          (Join-Path $env:LOCALAPPDATA couchmix) >> $env:GITHUB_PATH
+        run: ./harness/dev/tests/windows-standard-user.ps1 -Kit dist -Arch ${{ matrix.arch }} -Output .
       - name: Build and audit C and C++ games with the installed CLI
+        if: runner.os != 'Windows'
         run: python harness/dev/tests/release-native.py --kit dist --arch ${{ matrix.arch }} --receipt native-build.json --carts carts
       - uses: actions/upload-artifact@v4
         with:
