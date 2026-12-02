@@ -55,18 +55,15 @@ class Attachment:
                 src = snapshot
             except BaseException:
                 shutil.rmtree(directory, ignore_errors=True)
-                self.sha = None
-                with self.lock:
-                    self.offer = self.pending = None
                 raise
         if self.directory:
             shutil.rmtree(self.directory, ignore_errors=True)
         self.source, self.directory, self.sha = src, directory, sha
-        # Previous requests refer to a particular successful build. Changing
-        # the offer makes any delayed response about an earlier one harmless.
+        # The button pushes the most recent successful build when serviced.
+        # A rebuild must preserve any click in flight across the host poll.
         with self.lock:
-            self.offer = secrets.token_hex(16)
-            self.pending = None
+            if not self.offer:
+                self.offer = secrets.token_hex(16)
         return owned
 
     def service(self):

@@ -46,6 +46,28 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
     async def push(self):
         return await self.client.post("/api/push-tv", headers={"Origin": self.origin})
 
+    async def test_click_during_rebuild_pushes_latest_successful_snapshot(self):
+        from viewer_push import Attachment
+        from unittest.mock import Mock
+        deploy = Mock()
+        host = Attachment(5901, deploy, lambda: True, None, None, lambda msg: None)
+        for name in ("first", "second"):
+            (self.root / name).mkdir()
+        host.remember("first.cmx", str(self.root / "first"), "one")
+        headers = {"X-Couchmix-Dev": host.token}
+        offer = host.offer
+        await self.client.post("/_dev/tv", headers=headers, json={"offer": offer, "result": None})
+        self.assertEqual((await self.push()).status, 200)
+        host.remember("second.cmx", str(self.root / "second"), "two")
+        response = await self.client.post("/_dev/tv", headers=headers,
+                                          json={"offer": host.offer, "result": host.result})
+        self.assertEqual(await response.json(), {"push": offer})
+        host.pending = offer
+        host.service()
+        deploy.assert_called_once_with("second.cmx", "two")
+        await self.client.post("/_dev/tv", headers=headers, json={"offer": host.offer, "result": host.result})
+        self.assertEqual(await (await self.client.get("/api/push-tv")).json(), {"state": "pushed"})
+
     async def test_session_ownership_origin_and_expiry(self):
         from unittest.mock import patch
         token, offer = secrets.token_hex(32), secrets.token_hex(16)
@@ -84,7 +106,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         (home / "couchmix/results/runs").mkdir(parents=True)
         sup = FakeSupervisor(str(home))
         self.addCleanup(sup.close)
-        settings = root / "config/couchmix-dev"
+        settings = root / "config %x ${HOME}/couchmix-dev"
         settings.mkdir(parents=True)
         def key(name):
             path = root / name
@@ -130,7 +152,7 @@ ForceCommand {force}
             "name": "sample", "cart": "game.cmx", "watch": ["trigger"]}))
         client_log = open(root / "cli.log", "wb")
         self.addCleanup(client_log.close)
-        env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"),
+        env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config %x ${HOME}"),
                    COUCHMIX_DEV_SSH=f"-F {os.devnull} -p {port}", VIEWER_TEST_SSH_PORT=str(port))
         viewer_port = str(self.client.make_url("/").port)
         proc = subprocess.Popen([sys.executable, __file__, "--drive", "--target", "console",

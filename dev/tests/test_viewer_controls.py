@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -41,6 +42,8 @@ class ViewerControls(unittest.IsolatedAsyncioTestCase):
                         result = self.state
                     elif cmd == "home":
                         result = {"ok": self.state["state"] == "running"}
+                    elif cmd == "resume":
+                        result = {"ok": self.state["state"] == "paused"}
                     elif cmd == "reset_dev_save":
                         writer.write(b'{"event":"dev_save_reset","launch_id":"earlier","ok":false}\n')
                         writer.write(b'{"event":"dev_save_reset","launch_id":"current","ok":true,"had_save":true}\n')
@@ -119,6 +122,8 @@ sys.stdout.buffer.write(pathlib.Path(__file__).with_name("frame.png").read_bytes
         self.assertEqual(await reply.json(), {"ok": True, "had_save": True})
         self.assertEqual(self.commands[-1], {"cmd": "reset_dev_save", "launch_id": "current"})
         self.state.update(state="paused", game="library-id")
+        self.assertEqual((await self.post("home")).status, 200)
+        self.assertEqual(self.commands[-1]["cmd"], "resume")
         self.assertEqual((await self.post("reset-save")).status, 409)
         self.assertEqual(self.commands[-1]["cmd"], "status")
         self.state.update(state="idle", game=None)
@@ -154,7 +159,37 @@ sys.stdout.buffer.write(pathlib.Path(__file__).with_name("frame.png").read_bytes
     async def test_png_capture_and_failure(self):
         image = await self.client.get("/api/screenshot")
         self.assertEqual((image.content_type, await image.read()), ("image/png", self.png))
+        self.assertEqual(image.headers["Cross-Origin-Resource-Policy"], "same-origin")
         (self.root / "frame.png").write_bytes(self.png[:-1])
         failure = await self.client.get("/api/screenshot")
         self.assertEqual(failure.status, 503)
         self.assertEqual(failure.content_type, "application/json")
+
+    async def test_capture_requires_local_origin_and_one_free_slot(self):
+        started, finish = threading.Event(), threading.Event()
+
+        def slow_capture():
+            started.set()
+            finish.wait(timeout=3)
+            return self.png
+
+        with mock.patch("viewer_controls.Controls.screenshot", side_effect=slow_capture) as capture:
+            for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"},
+                            {"Origin": "http://foreign.example"}):
+                self.assertEqual((await self.client.get("/api/screenshot", headers=headers)).status, 403)
+            capture.assert_not_called()
+            task = asyncio.create_task(self.client.get("/api/screenshot"))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                self.assertEqual((await self.client.get("/api/screenshot")).status, 429)
+            finally:
+                finish.set()
+            self.assertEqual((await task).status, 200)
+            capture.assert_called_once()
+
+    async def test_repeated_metrics_share_display_query_and_run_in_process(self):
+        with mock.patch("viewer_controls.screen", return_value={"mode": "1920x1080"}) as query, \
+                mock.patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
+            for _ in range(3):
+                self.assertEqual((await self.client.get("/api/stats")).status, 200)
+            query.assert_called_once()

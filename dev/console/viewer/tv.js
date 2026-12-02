@@ -33,13 +33,14 @@ function connectPads() {
     const ws = new WebSocket(endpoint("pads"));
     const states = new Map();
     let frame;
-    function releaseHiddenPads() {
+    function neutralizeHiddenPads() {
         if (!document.hidden || ws.readyState !== WebSocket.OPEN) return;
         for (const state of states.values()) {
-            if (state.report) ws.send(JSON.stringify({op:"disconnect", pad:state.slot}));
+            if (!state.report) continue;
+            const neutral = JSON.stringify({op:"state", pad:state.slot, buttons:[], axes:[0,0,0,0,0,0]});
+            if (state.report !== neutral) ws.send(neutral);
+            state.report = neutral;
         }
-        states.clear();
-        el("pads").textContent = "Connected gamepads: 0";
     }
     function scan() {
         if (document.hidden) {
@@ -47,8 +48,13 @@ function connectPads() {
             return;
         }
         const active = new Set();
+        let unmapped = 0;
         for (const gp of Array.from(navigator.getGamepads?.() || [])) {
-            if (!gp || gp.mapping !== "standard") continue;
+            if (!gp) continue;
+            if (gp.mapping !== "standard") {
+                unmapped++;
+                continue;
+            }
             let slot = states.get(gp.index)?.slot;
             if (!slot) {
                 const used = new Set(Array.from(states.values(), p => p.slot));
@@ -58,7 +64,7 @@ function connectPads() {
             active.add(gp.index);
             const buttons = names.filter((n,i) => n && gp.buttons[i]?.pressed);
             const axes = [0,1,2,3].map(i => Math.round(Math.max(-1, Math.min(1, gp.axes[i] || 0)) * 32767));
-            for (const i of [6,7]) axes.push(Math.round((gp.buttons[i]?.value || 0) * 32767));
+            for (const i of [6,7]) axes.push(Math.round(Math.max(0, Math.min(1, gp.buttons[i]?.value || 0)) * 32767));
             const report = JSON.stringify({op:"state",pad:slot,buttons,axes});
             if (disconnected.has(slot)) {
                 if (states.get(gp.index)?.report) ws.send(JSON.stringify({op:"disconnect",pad:slot}));
@@ -77,16 +83,17 @@ function connectPads() {
             }
         }
         el("pads").textContent = "Connected gamepads: " + Array.from(states.values()).filter(p => p.report).length;
+        if (unmapped) el("pads").textContent += " · Unsupported controller mapping (" + unmapped + ")";
         frame = requestAnimationFrame(scan);
     }
     ws.onopen = () => {
-        document.addEventListener("visibilitychange", releaseHiddenPads);
+        document.addEventListener("visibilitychange", neutralizeHiddenPads);
         frame = requestAnimationFrame(scan);
     };
     ws.onmessage = e => { status.textContent = JSON.parse(e.data).error; };
     ws.onclose = () => {
         cancelAnimationFrame(frame);
-        document.removeEventListener("visibilitychange", releaseHiddenPads);
+        document.removeEventListener("visibilitychange", neutralizeHiddenPads);
         setTimeout(connectPads,1500);
     };
 }
@@ -163,50 +170,55 @@ let audioSession;
 async function stopAudio(session) {
     if (!session || session !== audioSession) return;
     audioSession = null;
+    clearTimeout(session.retry);
     session.ws?.close();
     el("audio").setAttribute("aria-pressed", "false");
     el("audio").textContent = "Enable audio";
     await session.ctx.close();
 }
+function connectAudio(session) {
+    if (session !== audioSession) return;
+    const ws = new WebSocket(endpoint("audio"));
+    session.ws = ws;
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => {
+        if (audioSession !== session) return;
+        session.next = 0;
+        el("audio").setAttribute("aria-pressed", "true");
+        el("audio").textContent = "Mute audio";
+    };
+    ws.onmessage = ({data}) => {
+        if (audioSession !== session || !data.byteLength || data.byteLength % 4) return;
+        const ctx = session.ctx;
+        if (session.next - ctx.currentTime > .15) return;
+        const frames = data.byteLength / 4;
+        const pcm = new DataView(data);
+        const buffer = ctx.createBuffer(2, frames, 48000);
+        for (let ch = 0; ch < 2; ch++) {
+            const out = buffer.getChannelData(ch);
+            for (let i = 0; i < frames; i++) out[i] = pcm.getInt16(i * 4 + ch * 2, true) / 32768;
+        }
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        if (session.next < ctx.currentTime) session.next = ctx.currentTime + .025;
+        source.start(session.next);
+        session.next += buffer.duration;
+    };
+    ws.onclose = () => {
+        if (session !== audioSession) return;
+        el("audio").textContent = "Reconnecting audio…";
+        session.retry = setTimeout(() => connectAudio(session), 1000);
+    };
+}
+
 el("audio").onclick = async () => {
     if (audioSession) return stopAudio(audioSession);
     const session = {ctx:new AudioContext({latencyHint:"interactive"}), next:0};
     audioSession = session;
     try {
         await session.ctx.resume();
-        if (audioSession !== session) return;
-        const ws = new WebSocket(endpoint("audio"));
-        session.ws = ws;
-        ws.binaryType = "arraybuffer";
-        ws.onopen = () => {
-            if (audioSession !== session) return;
-            el("audio").setAttribute("aria-pressed", "true");
-            el("audio").textContent = "Mute audio";
-        };
-        ws.onmessage = ({data}) => {
-            if (audioSession !== session || !data.byteLength || data.byteLength % 4) return;
-            const ctx = session.ctx;
-            if (session.next - ctx.currentTime > .15) return;
-            const frames = data.byteLength / 4;
-            const pcm = new DataView(data);
-            const buffer = ctx.createBuffer(2, frames, 48000);
-            for (let ch = 0; ch < 2; ch++) {
-                const out = buffer.getChannelData(ch);
-                for (let i = 0; i < frames; i++) out[i] = pcm.getInt16(i * 4 + ch * 2, true) / 32768;
-            }
-            const source = ctx.createBufferSource();
-            source.buffer = buffer;
-            source.connect(ctx.destination);
-            if (session.next < ctx.currentTime) session.next = ctx.currentTime + .025;
-            source.start(session.next);
-            session.next += buffer.duration;
-        };
-        ws.onclose = () => {
-            if (session === audioSession) {
-                status.textContent = "Audio disconnected";
-                stopAudio(session);
-            }
-        };
+        connectAudio(session);
     } catch (err) {
         status.textContent = err.message;
         await stopAudio(session);

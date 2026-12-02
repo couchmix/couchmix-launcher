@@ -131,9 +131,13 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                     return c?.width === 16 && c.getContext('2d').getImageData(0,0,1,1).data[1] === 77;
                 }""", timeout=6000)
                 await page.evaluate("""window.fixturePads = [{index:2, mapping:'standard',
-                    buttons:[{pressed:true}], axes:[-1,0,0,0]}]""")
+                    buttons:[{pressed:true},{},{},{},{},{},{value:1.01},{value:-.01}], axes:[-1,0,0,0]}]""")
                 state = await asyncio.wait_for(self.reports.get(), 2)
                 self.assertEqual((state["pad"], state["buttons"], state["axes"][0]), (1, ["a"], -32767))
+                self.assertEqual(state["axes"][4:], [32767, 0])
+                await page.evaluate("fixturePads.push({index:8, mapping:''})")
+                await page.wait_for_function("document.querySelector('#pads').textContent.includes('Unsupported controller mapping')")
+                await page.evaluate("fixturePads.pop()")
                 # Browsers can expose sparse device indexes. Exercise all four player
                 # slots and verify that replacing one controller preserves the others.
                 await page.evaluate("""for (const [index, button] of [[4,1], [7,2], [9,3]]) {
@@ -178,7 +182,8 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["buttons"], ["a"])
                 await page.evaluate("""Object.defineProperty(document, 'hidden', {value:true, configurable:true});
                     document.dispatchEvent(new Event('visibilitychange'));""")
-                self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["op"], "disconnect")
+                hidden = await asyncio.wait_for(self.reports.get(),2)
+                self.assertEqual((hidden["op"], hidden["buttons"], hidden["axes"]), ("state", [], [0]*6))
                 await page.evaluate("""delete document.hidden;
                     document.dispatchEvent(new Event('visibilitychange'));""")
                 self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["buttons"], ["a"])
@@ -192,10 +197,11 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 from unittest.mock import patch
                 import viewer_audio
                 generator = ("import sys,time; block=bytes([0,32,0,192])*480;"
-                             "sys.stdout.buffer.write(block);sys.stdout.buffer.flush();time.sleep(4)")
+                             "sys.stdout.buffer.write(block);sys.stdout.buffer.flush();time.sleep(.15)")
                 await page.evaluate("""() => {
                     const start = AudioBufferSourceNode.prototype.start;
                     AudioBufferSourceNode.prototype.start = function (...args) {
+                        window.blocks = (window.blocks || 0) + 1;
                         window.played = [this.buffer.sampleRate, this.buffer.length,
                             this.buffer.getChannelData(0)[0], this.buffer.getChannelData(1)[0]];
                         return start.apply(this, args);
@@ -204,6 +210,7 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 with patch.object(viewer_audio, "CAPTURE", [sys.executable, "-c", generator]):
                     await page.locator("#audio").click()
                     await page.wait_for_function("window.played !== undefined", timeout=3000)
+                    await page.wait_for_function("window.blocks >= 2", timeout=5000)
                     self.assertEqual(await page.evaluate("window.played"), [48000, 480, .25, -.5])
                     await page.locator("#audio").click()
                     await page.wait_for_function("document.querySelector('#audio').getAttribute('aria-pressed') === 'false'")

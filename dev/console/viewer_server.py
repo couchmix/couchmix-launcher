@@ -148,4 +148,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     web.run_app(application(args.novnc, args.rfb_port, runtime / "couchmix-input.sock", args.cli),
-                host=args.listen, port=args.port)
+                host=args.listen, port=args.port, shutdown_timeout=1)

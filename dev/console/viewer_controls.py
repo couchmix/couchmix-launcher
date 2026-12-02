@@ -5,9 +5,12 @@ import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 from aiohttp import web
 
@@ -50,15 +53,40 @@ class Controls:
         self.cli = runpy.run_path(str(cli_path))
         self.target = LocalConsole()
 
+        # Load the bundled agent's local metrics functions once. Its stdio
+        # protocol starts only under __main__; this guest can read /proc,
+        # the Wayland output and the supervisor socket directly.
+        self.metrics = {"__name__": "viewer_metrics"}
+        exec(self.cli["AGENT"], self.metrics)
+        self.metrics["screen_now"] = self.current_screen
+        self.screen_lock = threading.Lock()
+        self.output = None
+        self.screen_until = 0
+
+    def current_screen(self):
+        with self.screen_lock:
+            if time.monotonic() >= self.screen_until:
+                try:
+                    self.output = screen()
+                except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+                    self.output = None
+                self.screen_until = time.monotonic() + (30 if self.output else 1)
+            return self.output
+
     def stats(self):
-        with closing(self.cli["Agent"](self.target)) as agent:
-            state = agent.sup("status")
-            stats = agent.op("stats", pid=state.get("pid"), window=5)
-        try:
-            output = screen()
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-            output = None
-        return {"state": state.get("state"), "screen": output, "fps": stats.get("fps"),
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(3)
+            conn.connect(self.metrics["sock_path"]())
+            conn.sendall(b'{"cmd":"status"}\n')
+            with conn.makefile("rb") as replies:
+                for line in replies:
+                    state = json.loads(line)
+                    if state.get("reply_to") == "status":
+                        break
+                else:
+                    raise OSError("The supervisor disconnected before sending status.")
+        stats = self.metrics["op_stats"]({"pid": state.get("pid"), "window": 5})
+        return {"state": state.get("state"), "screen": stats["screen"], "fps": stats.get("fps"),
                 "p99_ms": stats.get("p99_ms"), "memory": stats.get("memory")}
 
     def screenshot(self):
@@ -69,8 +97,10 @@ class Controls:
 
     def home(self):
         with closing(self.cli["Agent"](self.target)) as agent:
-            if not agent.sup("home").get("ok"):
-                raise ControlRefused("Home requires a running game.")
+            state = agent.sup("status").get("state")
+            command = {"paused": "resume", "running": "home"}.get(state)
+            if not command or not agent.sup(command).get("ok"):
+                raise ControlRefused("Home requires a running or paused game.")
         return {"ok": True}
 
     def reset_save(self):
@@ -98,11 +128,20 @@ class Controls:
                                 capture_output=True, timeout=5)
         if result.returncode:
             raise ControlRefused("The compositor refused the display mode.")
+        with self.screen_lock:
+            self.screen_until = 0
         return {"ok": True, "mode": resolution, "scale": scale}
 
 
 def register(app, cli_path):
     controls = Controls(cli_path)
+    capture_lock = threading.Lock()
+
+    def capture():
+        try:
+            return controls.screenshot()
+        finally:
+            capture_lock.release()
 
     async def handle(request):
         name = request.path.rsplit("/", 1)[1]
@@ -130,7 +169,16 @@ def register(app, cli_path):
             elif params != {}:
                 return web.json_response({"error": "This control takes no parameters."}, status=400)
         try:
-            action = getattr(controls, name.replace("-", "_"))
+            if name == "screenshot":
+                site = request.headers.get("Sec-Fetch-Site")
+                origin = request.headers.get("Origin")
+                if site not in (None, "none", "same-origin") or origin not in (None, "http://" + request.host):
+                    raise web.HTTPForbidden()
+                if not capture_lock.acquire(blocking=False):
+                    raise web.HTTPTooManyRequests(text="Another capture is in progress.")
+                action = capture
+            else:
+                action = getattr(controls, name.replace("-", "_"))
             result = await asyncio.to_thread(action, **params)
         except ControlRefused as error:
             return web.json_response({"error": str(error)}, status=409)
@@ -138,6 +186,7 @@ def register(app, cli_path):
             return web.json_response({"error": "The guest console is unavailable."}, status=503)
         headers = {"Cache-Control": "no-store"}
         if name == "screenshot":
+            headers["Cross-Origin-Resource-Policy"] = "same-origin"
             return web.Response(body=result, content_type="image/png", headers=headers)
         return web.json_response(result, headers=headers)
 
