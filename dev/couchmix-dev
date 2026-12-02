@@ -880,7 +880,7 @@ class Sim:
         import http.client
         client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
         try:
-            client.request("GET", "/api/stats")
+            client.request("GET", "/api/stats?ready=1")
             response = client.getresponse()
             if response.status == 200:
                 data = json.loads(response.read(65536))

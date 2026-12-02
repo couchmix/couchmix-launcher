@@ -24,6 +24,9 @@
          keybinds skip it, and its keys reach it. -->
     <windowRule identifier="couchmix-launcher">
       <action name="ToggleKeybinds" />
+      <!-- The runtime directory is recreated at each boot. The first mapped
+           launcher frame lets the CLI know the TV is ready to start a cart. -->
+      <action name="Execute" command="/usr/bin/touch /tmp/xdg/launcher-mapped" />
     </windowRule>
     <!-- wayvnc's virtual pointer gives the seat a cursor, which labwc draws
          into the picture over a game (the launcher hides its own). Out of

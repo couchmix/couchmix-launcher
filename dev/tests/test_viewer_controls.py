@@ -125,6 +125,16 @@ sys.stdout.buffer.write(pathlib.Path(__file__).with_name("frame.png").read_bytes
         self.assertEqual((await self.post("reset-save")).status, 409)
         self.assertEqual((await self.post("home")).status, 409)
 
+    async def test_stats_remain_available_before_the_first_launcher_frame(self):
+        self.assertEqual((await self.client.get("/api/stats?ready=1")).status, 503)
+        self.assertEqual(self.commands, [])
+        response = await self.client.get("/api/stats")
+        self.assertEqual((await response.json())["state"], "running")
+        (self.root / "launcher-mapped").touch()
+        response = await self.client.get("/api/stats?ready=1")
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["state"], "running")
+
     async def test_display_and_live_stats(self):
         runs = self.root / "couchmix/results/runs"
         runs.mkdir(parents=True)

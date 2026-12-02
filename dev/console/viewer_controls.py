@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -105,6 +106,12 @@ def register(app, cli_path):
 
     async def handle(request):
         name = request.path.rsplit("/", 1)[1]
+        # Keep metrics and video available throughout boot. Only the CLI's
+        # startup probe waits for labwc to see the first launcher frame.
+        if name == "stats" and request.query.get("ready") == "1":
+            marker = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp/xdg")) / "launcher-mapped"
+            if not marker.is_file():
+                return web.json_response({"error": "Waiting for the first launcher frame."}, status=503)
         params = {}
         if request.method == "POST":
             if request.headers.get("Origin") != "http://" + request.host:

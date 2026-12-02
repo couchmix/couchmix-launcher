@@ -36,6 +36,16 @@ class Simulator(unittest.TestCase):
         return {key: "1", key + ".image": ref, key + ".volume": self.sim.volume,
                 key + ".port": str(self.sim.port), key + ".mode": mode, key + ".storage": "ext4"}
 
+    def test_ready_after_first_launcher_frame(self):
+        with patch("http.client.HTTPConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 503
+            self.assertFalse(cli.Sim.viewer_ready(self.sim))
+            connection.return_value.request.assert_called_once_with("GET", "/api/stats?ready=1")
+            response.status = 200
+            response.read.return_value = b'{"state":"idle"}'
+            self.assertTrue(cli.Sim.viewer_ready(self.sim))
+
     def test_new_guest_and_binary_safe_transport(self):
         self.sim.up("1280x720")
         args = self.calls.call_args.args
