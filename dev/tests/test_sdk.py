@@ -152,3 +152,37 @@ class SDK(unittest.TestCase):
         subprocess.run(["cmake", "-S", str(source), "-B", str(build), "-G", generator], env=env, check=True)
         subprocess.run(["cmake", "--build", str(build)], env=env, check=True)
         self.assertIn("libSDL3.so.0", toolchain._elf(build / "game", program=True)["needed"])
+
+    @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1" and shutil.which("cargo") and shutil.which("rustc"),
+                         "requires pinned release SDK artifacts and Cargo")
+    def test_cargo_can_link_native_sdl3_code(self):
+        target = toolchain.RUST_TARGET
+        libdir = subprocess.check_output(["rustc", "--print", "target-libdir", "--target", target], text=True).strip()
+        if not list(Path(libdir).glob("libstd-*.rlib")):
+            self.skipTest("requires the Rust standard library for " + target)
+        source = self.root / "Cargo game"
+        (source / "src").mkdir(parents=True)
+        (source / "Cargo.toml").write_text('[package]\nname="demo"\nversion="0.1.0"\nedition="2021"\n')
+        (source / "game.c").write_text('#include <SDL3/SDL.h>\nint version(void) { return SDL_GetVersion(); }\n')
+        (source / "src/main.rs").write_text('extern "C" { fn version() -> i32; }\n'
+                                             'fn main() { println!("{}", unsafe { version() }); }\n')
+        (source / "build.rs").write_text("""
+use std::{env, path::PathBuf, process::Command};
+fn main() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let obj = out.join("game.o");
+    let cc = env::var_os("CC_aarch64_unknown_linux_gnu").unwrap();
+    let ar = env::var_os("AR_aarch64_unknown_linux_gnu").unwrap();
+    assert!(Command::new(cc).args(["-c", "game.c", "-o"]).arg(&obj).status().unwrap().success());
+    assert!(Command::new(ar).arg("rcs").arg(out.join("libgame.a")).arg(obj).status().unwrap().success());
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=game");
+    println!("cargo:rustc-link-lib=SDL3");
+}
+""")
+        env = toolchain.build_environment()
+        env["CARGO_TARGET_DIR"] = str(self.root / "out")
+        subprocess.run(["cargo", "build", "--offline"], check=True, env=env, cwd=source)
+        elf = toolchain._elf(self.root / "out" / target / "debug/demo", program=True)
+        self.assertIn("libSDL3.so.0", elf["needed"])
+        self.assertEqual(elf["interp"], "/lib/ld-linux-aarch64.so.1")

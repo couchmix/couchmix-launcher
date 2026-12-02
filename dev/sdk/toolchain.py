@@ -14,6 +14,7 @@ from . import artifacts
 
 
 TARGET = "aarch64-linux-gnu.2.41"
+RUST_TARGET = "aarch64-unknown-linux-gnu"
 LINK_FLAGS = ["-Wl,-z,max-page-size=16384"]
 # SONAMEs provided by couchmix-1 (console/pi/steps/packages.sh) and trixie's
 # C/C++ runtime. All other direct dependencies must be present in /app/lib.
@@ -73,7 +74,8 @@ def _wrappers(cache, commands, sysroot):
     windows = os.name == "nt"
     ext = ".cmd" if windows else ""
     names = {k: "couchmix-" + k.lower() + ext for k in commands}
-    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, 4], sort_keys=True).encode()
+    rust_linker = resources.files(__package__).joinpath("rust_linker.py").read_bytes()
+    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, 5], sort_keys=True).encode() + rust_linker
     dest = cache / ("tools-" + hashlib.sha256(fingerprint).hexdigest()[:20])
     if dest.is_dir():
         return dest, names
@@ -94,6 +96,13 @@ def _wrappers(cache, commands, sysroot):
             else:
                 path.write_text("#!/bin/sh\nexec " + shlex.join(argv) + ' "$@"\n', encoding="utf-8")
                 path.chmod(0o755)
+        (root / "rust_linker.py").write_bytes(rust_linker)
+        rust = root / ("couchmix-rust-cc" + ext)
+        if windows:
+            rust.write_bytes(b'@echo off\r\nsetlocal DisableDelayedExpansion\r\n"%COUCHMIX_PYTHON%" "%~dp0rust_linker.py" %*\r\n')
+        else:
+            rust.write_text('#!/bin/sh\nexec "$COUCHMIX_PYTHON" "$(dirname "$0")/rust_linker.py" "$@"\n')
+            rust.chmod(0o755)
         # Bracket arguments quote spaces, backslashes, and dollar signs in paths.
         def cmake_path(p):
             s = p.as_posix()
@@ -137,6 +146,8 @@ def build_environment():
     tools, names = _wrappers(cache, commands, sysroot)
     pc = [sysroot / "usr/lib/aarch64-linux-gnu/pkgconfig", sysroot / "usr/share/pkgconfig"]
     env = dict(os.environ, **names, COUCHMIX_SYSROOT=str(sysroot),
+               COUCHMIX_PYTHON=sys.executable, CARGO_BUILD_TARGET=RUST_TARGET,
+               CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="couchmix-rust-cc" + (".cmd" if os.name == "nt" else ""),
                PATH=str(tools) + os.pathsep + os.environ.get("PATH", ""),
                PKG_CONFIG_SYSROOT_DIR=str(sysroot), PKG_CONFIG_PATH="",
                PKG_CONFIG_LIBDIR=os.pathsep.join(map(str, pc)),
@@ -144,6 +155,7 @@ def build_environment():
                LDFLAGS=" ".join(LINK_FLAGS), COUCHMIX_LDFLAGS_ARGV=json.dumps(LINK_FLAGS))
     for key, argv in commands.items():
         env["COUCHMIX_" + key + "_ARGV"] = json.dumps(argv)
+        env[key + "_aarch64_unknown_linux_gnu"] = names[key]
     return env
 
 
