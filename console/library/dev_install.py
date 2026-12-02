@@ -16,7 +16,7 @@ import threading
 import time
 import zipfile
 
-from library import dev_publication, dev_retirement, validate
+from library import dev_archive, dev_publication, dev_retirement, validate
 from library.dev_publication import locator, sync_dir
 from runner import manifest as mf
 
@@ -76,6 +76,10 @@ def remove_preparations(paths):
                 pass
 
 
+def stat_key(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 def source_key(path, manifest_path=None):
     st = os.stat(path, follow_symlinks=False)
     if not stat.S_ISREG(st.st_mode):
@@ -84,10 +88,7 @@ def source_key(path, manifest_path=None):
     mst = os.stat(mpath, follow_symlinks=False)
     if not stat.S_ISREG(mst.st_mode):
         raise OSError("the developer cart manifest (.cmx.json) must be a regular file")
-    return (
-        st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
-        mst.st_dev, mst.st_ino, mst.st_size, mst.st_mtime_ns, mst.st_ctime_ns,
-    )
+    return (*stat_key(st), *stat_key(mst))
 
 
 def cart_digest(path, manifest_path=None, progress=None):
@@ -452,6 +453,9 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
         required = remaining + reserve + receipt_storage_bound(path, validation) + mf.MANIFEST_MAX
         if delta_candidate:
             required += len(json.dumps([delta_candidate.hashes, delta_candidate.crcs], ensure_ascii=False).encode())
+        if free < required:
+            dev_archive.discard_spare(os.path.dirname(os.path.abspath(locator_path)))
+            free = shutil.disk_usage(base).free
         report(phase="space", required_bytes=required, available_bytes=free,
                replacement_bytes=validation["unpacked_total"], archive_bytes=validation["size"])
         if free < required:
