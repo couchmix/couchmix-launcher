@@ -87,21 +87,10 @@ class NativeCLI(unittest.TestCase):
 
     def test_sim_host_diagnostics_are_lazy(self):
         cli = self.cli
-        with patch.object(cli.platform, "system", return_value="Linux"), patch.object(
-                cli.os, "access", return_value=False):
-            self.assertIn("/dev/kvm", cli.sim_unavailable())
-        with patch.object(cli.platform, "system", return_value="Darwin"), patch.object(
-                cli.platform, "machine", return_value="x86_64"), patch.object(cli.subprocess, "run") as run:
-            run.return_value.stdout = b"0\n"
-            self.assertIn("Apple Silicon", cli.sim_unavailable())
-            run.return_value.stdout = b"1\n"
-            self.assertIsNone(cli.sim_host_issue())
-        with patch.object(cli.platform, "system", return_value="Windows"), patch.object(
-                cli, "windows_hypervisor_present", return_value=False):
-            self.assertIn("Windows Hypervisor Platform", cli.sim_unavailable())
-            self.assertIn("msb doctor", cli.sim_unavailable())
-        with patch.object(cli, "sim_host_issue", side_effect=AssertionError("hardware path probed the sim")), \
-                patch.object(cli, "load_consoles", return_value={"default":None, "consoles":{}}):
+        cli.dev_modules()
+        import msb_host
+        with patch.object(msb_host, "ensure_msb", side_effect=AssertionError("hardware path probed the sim")), \
+                patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}):
             from argparse import Namespace
             self.assertIsInstance(cli.make_target(Namespace(target="console", console="devbox"), {}), cli.Console)
 

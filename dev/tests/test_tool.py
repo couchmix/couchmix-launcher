@@ -45,7 +45,7 @@ import zipfile
 from unittest import mock
 
 import scratch
-from devconsole import JAIL_OPTS, REPO
+from devconsole import REPO
 
 TOOL = os.path.join(REPO, "dev", "couchmix-dev")
 
@@ -132,11 +132,6 @@ class Offline(unittest.TestCase):
 
     def tool(self, *args, cwd=None):
         return subprocess.run([sys.executable, TOOL, *args], cwd=cwd or self.dir, capture_output=True, text=True)
-
-    def test_the_test_consoles_get_the_jails_options(self):
-        # devconsole's containers start games too, so they need what
-        # couchmix-dev up gives its container for bwrap's jail.
-        self.assertEqual(JAIL_OPTS, cmdev.JAIL_OPTS)
 
     def test_init_writes_the_project(self):
         d = os.path.join(self.dir, "My Game")
@@ -508,15 +503,15 @@ class Offline(unittest.TestCase):
         self.assertIsNone(game_memory(43, proc, cg))
 
     def test_the_base_images_build_from_their_contexts(self):
-        # What up builds them with: every file their Dockerfiles copy is in
+        # Every file the standalone legacy image fixtures copy belongs in
         # the context (console/sim's copies the shim's source from runner/,
         # so its context is console/).
-        for name, dockerfile, context, _ in cmdev.BASE_IMAGES:
+        for dockerfile, context in (("console/sim/Dockerfile", "console"), ("launcher/sim/Dockerfile", "launcher")):
             with open(os.path.join(REPO, dockerfile)) as f:
                 copies = re.findall(r"^COPY\s+(.+)\s+\S+$", f.read(), re.M)
             self.assertTrue(copies, dockerfile)
             for src in " ".join(copies).split():
-                self.assertTrue(os.path.exists(os.path.join(REPO, context, src)), f"{name}: no {src} in {context}")
+                self.assertTrue(os.path.exists(os.path.join(REPO, context, src)), f"{dockerfile}: no {src} in {context}")
 
     def test_stats_lines(self):
         line = cmdev.stats_line

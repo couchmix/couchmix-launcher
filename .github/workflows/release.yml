@@ -134,21 +134,9 @@ jobs:
             fi
             sudo setfacl -m "u:$(id -u):rw" /dev/kvm
           fi
-          bundle=$(mktemp -d /tmp/couchmix-msb-XXXXXXXX)
-          curl -fsSL --retry 3 --proto '=https' \
-            https://github.com/superradcompany/microsandbox/releases/download/v0.8.4/microsandbox-linux-x86_64.tar.gz \
-            -o "$bundle/msb.tgz"
-          (cd "$bundle" && echo '1061fdaff3012ce365ba9bbaf2efeb065d2f0eb9666e4e91253412f9b18533c0  msb.tgz' | sha256sum -c -)
-          tar -xzf "$bundle/msb.tgz" -C "$bundle"
-          ln -s libkrunfw.so.5.6.1 "$bundle/libkrunfw.so.5"
-          ln -s libkrunfw.so.5 "$bundle/libkrunfw.so"
-          export PATH="$bundle:$PATH"
-          export LD_LIBRARY_PATH="$bundle${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          test "$(msb --version)" = "msb 0.8.4"
           export MSB_BACKEND=local
           MSB_HOME=$(mktemp -d /tmp/couchmix-release-XXXXXXXX)
           export MSB_HOME
-          msb doctor
           if curl -sS --max-time 2 http://127.0.0.1:5901/ -o /dev/null; then
             echo 'The viewer port is already in use.' >&2
             exit 1
@@ -156,7 +144,7 @@ jobs:
           COUCHMIX_ARTIFACT_DIR="$PWD/dist" sh dist/install.sh
           cli="$HOME/.local/bin/couchmix"
           trap '"$cli" down --target sim' EXIT
-          "$cli" up --target sim --no-open
+          "$cli" up --target sim --no-open --install-msb
           curl --fail --location --retry 15 --retry-all-errors --retry-delay 1 --max-time 5 \
             http://127.0.0.1:5901/ -o "$RUNNER_TEMP/couchmix-viewer.html"
           grep -Eiq '<(!doctype html|html)([[:space:]]|>)' "$RUNNER_TEMP/couchmix-viewer.html"

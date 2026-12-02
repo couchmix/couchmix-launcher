@@ -1,4 +1,5 @@
 """Terminal controls and streaming console output for couchmix dev."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import queue
@@ -94,6 +95,14 @@ class Terminal:
             sys.stdout.write(f"\033[1;{rows - 1}r\033[{rows - 1};1H")
         sys.stdout.write(f"\0337\033[{rows};1H\033[2K" + text[:max(cols - 1, 1)] + "\0338")
         sys.stdout.flush()
+
+    @contextmanager
+    def prompt(self):
+        self.__exit__(None, None, None)
+        try:
+            yield
+        finally:
+            self.__enter__()
 
     def __exit__(self, *exc):
         if self.tty:

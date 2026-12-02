@@ -5,7 +5,7 @@
                     [--agents]          make this directory a project; --agents
                                        also tells coding agents in AGENTS.md
                                        how to find, pair with and use a console
-  couchmix-dev up [--no-open]          start the sim console (Docker), show it
+  couchmix-dev up [--no-open]          start the sim console and open the browser TV
   couchmix-dev down                    stop it (the running game saves first)
   couchmix-dev run [--watch] [--reset-save]
                                        build, copy the cart over, play it; with
@@ -41,9 +41,8 @@ tree), which is packed into one as couchmix-pack does before each copy. It
 becomes ~/couchmix/carts/<name>.cmx on the console and runs as a dev cart:
 its saves are saves/<profile>/dev-<name>/, the active profile's, kept
 between runs unless --reset-save (which moves them to dev-<name>.reset).
-The sim is a container (dev/Dockerfile: labwc, the supervisor, the
-launcher and the runner, as on the Pi) with VNC on this computer's
-loopback; up opens it in Screen Sharing on a Mac.
+The sim runs the release's pinned OCI image under local microsandbox.
+The TV viewer listens on loopback and opens in the default browser.
 
 A hardware console (Raspberry Pi 5 or ROCK 5C) is reached over ssh. Every
 console advertises itself over mDNS (_couchmix._tcp) and has developer mode
@@ -56,11 +55,10 @@ $XDG_CONFIG_HOME/couchmix-dev (~/.config/couchmix-dev): consoles.json, the
 pins in known_hosts, and pairing.json for a pairing in flight.
 
 Standard library only, Python 3.9 or later: macOS's own python3 runs it, as
-does any Linux's. A tree is packed with this checkout's
-console/runner/pack.py, which is too. Settings for the sim, from the
-environment: COUCHMIX_DEV_IMAGE (couchmix-dev), COUCHMIX_DEV_CONTAINER
-(couchmix-dev), COUCHMIX_DEV_VOLUME (couchmix-dev-state), COUCHMIX_DEV_PORT
-(5901). COUCHMIX_DEV_SSH holds extra ssh arguments for a hardware console
+does Python on Linux or Windows. The standalone zipapp includes the cart
+packer. COUCHMIX_DEV_CONTAINER (couchmix-dev), COUCHMIX_DEV_VOLUME
+(couchmix-dev-state) and COUCHMIX_DEV_PORT (5901) select the local sandbox,
+persistent state volume and loopback viewer port. COUCHMIX_DEV_SSH holds extra ssh arguments for a hardware console
 (say "-F ~/.ssh/couchmix_config").
 """
 
@@ -75,7 +73,6 @@ import ipaddress
 import importlib.resources
 import json
 import os
-import platform
 import re
 import secrets
 import shlex
@@ -95,24 +92,9 @@ COMMAND = "couchmix" if ARCHIVE else "couchmix-dev"
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PROJECT_FILE = "couchmix-dev.json"
 DEFAULT_CONSOLE = "couchmix@couchmix.local"
-IMAGE = os.environ.get("COUCHMIX_DEV_IMAGE", "couchmix-dev")
 CONTAINER = os.environ.get("COUCHMIX_DEV_CONTAINER", "couchmix-dev")
 VOLUME = os.environ.get("COUCHMIX_DEV_VOLUME", "couchmix-dev-state")
-PORT = int(os.environ.get("COUCHMIX_DEV_PORT", "5901"))
-# What the dev image is built on: (name, Dockerfile, context, the name it's
-# built FROM). COUCHMIX_SIM_IMAGE and COUCHMIX_DEV_BASE name them otherwise.
-SIM_IMAGE = os.environ.get("COUCHMIX_SIM_IMAGE", "couchmix-sim")
-DEV_BASE = os.environ.get("COUCHMIX_DEV_BASE", "couchmix-dev-base")
-BASE_IMAGES = [
-    (SIM_IMAGE, "console/sim/Dockerfile", "console", None),
-    (DEV_BASE, "launcher/sim/Dockerfile", "launcher", SIM_IMAGE),
-]
 CART_EXT = ".cmx"
-# What a container needs for bwrap's jail: user namespaces (Docker's seccomp
-# profile refuses them) and a /proc it may mount again (Docker masks paths in
-# its own).
-JAIL_OPTS = ("--security-opt", "seccomp=unconfined", "--security-opt", "systempaths=unconfined",
-             "--security-opt", "apparmor=unconfined")
 LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
 PREPARE_WAIT = 120.0  # only an acknowledged new dev archive's preparation
 RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
@@ -133,12 +115,12 @@ def stamp():
 
 # ─── On the console ───────────────────────────────────────────────────────
 #
-# Small programs run there with python3 -c, over docker exec or ssh. Both
+# Small programs run there with python3 -c, over msb exec or ssh. Both
 # targets have the Pi's layout: ~/couchmix (carts, results, saves) and the
 # supervisor's socket in $XDG_RUNTIME_DIR.
 
 # The agent: one per command, holding the supervisor's socket, so a watch
-# loop pays for docker exec or an ssh login once, not per restart. JSON
+# loop pays for msb exec or an ssh login once, not per restart. JSON
 # lines in and out; "put" is followed by its bytes and then a line,
 # {"sha256", "keep"}: the hash of what was sent, and whether the sender
 # still stands by it (the file didn't change while it was read). Every
@@ -643,7 +625,7 @@ if __name__ == "__main__":
 '''
 
 # The game's log: the newest run's, then each newer run's as it starts.
-# Ends when its stdin does: docker exec leaves a command running after the
+# Ends when its stdin does: a remote process may continue after the
 # client goes, so this end going (^C) must be noticed there.
 FOLLOW = r'''
 import os, re, sys, threading, time
@@ -712,33 +694,197 @@ while follow:
 # ─── Targets ──────────────────────────────────────────────────────────────
 
 
-class Sim:
-    """The dev console in Docker (dev/Dockerfile)."""
-    name = "sim"
+def sim_resources():
+    cpus = min(os.cpu_count() or 1, 4)
+    memory = 4096
+    if sys.platform.startswith("linux"):
+        # Leave memory for the host compositor and build tools, including on
+        # small arm64 boards. Respect a container memory limit if one is set.
+        from pathlib import Path
+        try:
+            free_kib = re.search(r"^MemAvailable:\s*(\d+) kB$", Path("/proc/meminfo").read_text(), re.M)
+            available = int(free_kib[1]) * 1024
+            cgroup = Path("/sys/fs/cgroup")
+            limit = (cgroup / "memory.max").read_text().strip() if (cgroup / "memory.max").is_file() else "max"
+            if limit != "max":
+                available = min(available, int(limit) - int((cgroup / "memory.current").read_text()))
+            memory = max(640, min(memory, (available // (2 * 64 * 1024 ** 2)) * 64))
+            cpus = min(cpus, max(1, memory // 640))
+        except (OSError, ValueError, TypeError):
+            pass
+    return str(cpus), f"{memory}M"
 
-    def __init__(self, image=IMAGE, container=CONTAINER, volume=VOLUME, port=PORT):
-        self.image, self.container, self.volume, self.port = image, container, volume, port
+
+class Sim:
+    """The pinned console image under a local microsandbox with a persistent named volume."""
+    name = "sim"
+    owner = "io.couchmix.dev-console"
+
+    def __init__(self, *, install=False, container=CONTAINER, volume=VOLUME, port=None):
+        self.container, self.volume = container, volume
+        for value in (container, volume):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value):
+                raise Fail("the simulator sandbox and volume names must be simple names")
+        try:
+            self.port = int(os.environ.get("COUCHMIX_DEV_PORT", 5901) if port is None else port)
+            if not 1 <= self.port <= 65535:
+                raise ValueError
+        except ValueError:
+            raise Fail("COUCHMIX_DEV_PORT must be a port between 1 and 65535") from None
+        self.install = install
+        self.binary = None
 
     def __str__(self):
         return f"the sim ({self.container})"
 
-    def python(self, script, *args):
-        # The console's own environment, which docker exec doesn't give.
-        return ["docker", "exec", "-i", "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
-                self.container, "python3", "-c", script, *args]
+    @contextmanager
+    def lifecycle(self):
+        # An advisory lock serializes a stopped guest's remove/create with
+        # another CLI's up/down. The OS releases it if the developer exits.
+        directory = state_dir()
+        os.makedirs(directory, exist_ok=True, mode=0o700)
+        key = hashlib.sha256(self.container.encode()).hexdigest()[:24]
+        with open(os.path.join(directory, "sim-" + key + ".lock"), "a+b") as lock:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                raise Fail(f"another operation on {self} is in progress") from error
+            yield
 
-    def running(self):
+    def command(self, *args):
+        if self.binary is None:
+            dev_modules()
+            from msb_host import ensure_msb
+            try:
+                self.binary = ensure_msb(install=self.install, interactive=sys.stdin.isatty())
+            except RuntimeError as error:
+                raise Fail(str(error)) from error
+        return [self.binary, "--local", *args]
+
+    def python(self, script, *args):
+        return self.command("exec", "--stream", "-q", "--user", "couch", "-e", "HOME=/home/couch",
+                            "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
+                            self.container, "--", "python3", "-u", "-c", script, *args)
+
+    def run(self, *args, timeout=60):
         try:
-            r = subprocess.run(["docker", "container", "inspect", "-f", "{{.State.Running}}", self.container],
-                               capture_output=True, text=True)
-        except OSError:
-            return False
-        return r.returncode == 0 and r.stdout.strip() == "true"
+            result = subprocess.run(self.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
+                                    encoding="utf-8", errors="replace", timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Fail(f"msb {args[0]} failed for {self}: {error}") from error
+        if result.returncode:
+            detail = clean_text(result.stderr or result.stdout, 1600)
+            raise Fail(f"msb {args[0]} failed for {self} (exit {result.returncode}): {detail}")
+        return result.stdout
+
+    def record(self):
+        # A missing sandbox is normal on first use. Transport/catalog errors must
+        # remain errors, and a coincidentally named foreign guest stays untouched.
+        try:
+            records = json.loads(self.run("list", "--format", "json"))
+            if not any(record["name"] == self.container for record in records):
+                return None
+            record = json.loads(self.run("inspect", "--format", "json", self.container))
+            labels = record["config"].get("labels", {})
+            if labels.get(self.owner) != "1":
+                raise Fail(f"microsandbox name {self.container} is already in use by another sandbox")
+            return record["status"].lower(), labels
+        except (ValueError, AttributeError, KeyError, TypeError) as error:
+            raise Fail(f"could not read microsandbox state for {self}") from error
+
+    def image(self):
+        dev_modules()
+        try:
+            pin = json.loads(importlib.resources.files("sdk").joinpath("dev-console.json").read_bytes())
+            reference = pin["reference"]
+        except FileNotFoundError:
+            reference = os.environ.get("COUCHMIX_DEV_IMAGE", "")
+        except (KeyError, ValueError, TypeError) as error:
+            raise Fail("invalid dev-console image pin in this CLI") from error
+        if not isinstance(reference, str) or not re.fullmatch(
+                r"[a-z0-9][a-z0-9.:_-]*(?:/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}", reference):
+            raise Fail("the local simulator needs a digest-pinned dev-console image. Install a full release "
+                       "kit, or set COUCHMIX_DEV_IMAGE to the exact OCI digest for a development build.")
+        return reference
+
+    def compatible(self, labels, mode=None):
+        return (labels.get(self.owner + ".image") == self.image()
+                and labels.get(self.owner + ".volume") == self.volume
+                and labels.get(self.owner + ".port") == str(self.port)
+                and (mode is None or labels.get(self.owner + ".mode") == mode))
 
     def ready(self):
-        if not self.running():
-            docker_ok()
-            raise Fail(f"the sim console isn't up: {COMMAND} up")
+        record = self.record()
+        if not record or record[0] != "running":
+            raise Fail(f"the sim console isn't up: {COMMAND} up --target sim")
+        if not self.compatible(record[1]):
+            raise Fail(f"the sim configuration changed: {COMMAND} down --target sim, then up --target sim")
+
+    def up(self, mode=None):
+        if mode and not re.fullmatch(r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}", mode):
+            raise Fail("--mode must be a display size such as 1920x1080")
+        record = self.record()
+        image = self.image()
+        if record and not self.compatible(record[1], mode):
+            if record[0] != "stopped":
+                raise Fail(f"stop {self} with {COMMAND} down --target sim before changing its image or settings")
+            # Only a stopped, Couchmix-owned sandbox is replaced. The persistent
+            # state is a separate named volume, never an owned or anonymous mount.
+            self.run("remove", self.container)
+            record = None
+        if record is None:
+            mode = mode or "1920x1080"
+            labels = {self.owner: "1", self.owner + ".image": image, self.owner + ".volume": self.volume,
+                      self.owner + ".port": str(self.port), self.owner + ".mode": mode}
+            flags = [flag for key, value in labels.items() for flag in ("--label", key + "=" + value)]
+            say(f"Starting {self} from {image}. The first launch downloads the image.")
+            cpus, memory = sim_resources()
+            self.run("create", image, "--name", self.container, "-c", cpus, "-m", memory,
+                     "--mount-named", self.volume + ":/home/couch/couchmix",
+                     "-p", f"127.0.0.1:{self.port}:5901", "--init", "/usr/local/bin/couchmix-init",
+                     "--init-env", "COUCHMIX_DEV_MODE=" + mode, *flags, timeout=1800)
+        elif record[0] == "stopped":
+            self.run("start", self.container, timeout=120)
+        elif record[0] != "running":
+            raise Fail(f"{self} is {record[0]}; inspect it with msb --local inspect {self.container}")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if self.viewer_ready():
+                return
+            time.sleep(.25)
+        raise Fail(f"the console did not become ready within 60 seconds. Inspect its boot log with "
+                   f"msb --local logs --source system {self.container}")
+
+    def viewer_ready(self):
+        import http.client
+        client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+        try:
+            client.request("GET", "/api/stats")
+            response = client.getresponse()
+            if response.status == 200:
+                data = json.loads(response.read(65536))
+                return isinstance(data, dict) and isinstance(data.get("state"), str)
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        finally:
+            client.close()
+        return False
+
+    def down(self):
+        record = self.record()
+        if not record or record[0] == "stopped":
+            say(f"{self} isn't up")
+            return
+        # PID 1 drains the supervisor and flushes the volume. Propagate a
+        # deadline failure to the caller so a later stop can await completion.
+        self.run("stop", "-t", "30", self.container, timeout=40)
+        say(f"Stopped {self}. Carts, saves and logs stay in the {self.volume} volume.")
 
 
 def check_console_host(host):
@@ -898,60 +1044,19 @@ def console_for(which, store):
     return Console(which)
 
 
-def windows_hypervisor_present():
-    """Query WHvCapabilityCodeHypervisorPresent through the Windows system DLL."""
-    import ctypes
-    from ctypes import wintypes
-    try:
-        whp = ctypes.WinDLL("WinHvPlatform.dll", winmode=0x0800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
-        query = whp.WHvGetCapability
-        query.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-        query.restype = ctypes.c_long
-        present, written = wintypes.BOOL(), wintypes.DWORD()
-        size = ctypes.sizeof(present)
-        return (query(0, ctypes.byref(present), size, ctypes.byref(written)) == 0
-                and written.value == size and bool(present.value))
-    except (AttributeError, OSError):
-        return False
-
-
-def sim_host_issue():
-    system = platform.system()
-    if system == "Linux" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        return "The local simulator needs read/write access to /dev/kvm on Linux."
-    if system == "Darwin" and platform.machine().lower() not in ("arm64", "aarch64"):
-        # Rosetta can run the CLI's Python on an Apple Silicon machine.
-        result = subprocess.run(["/usr/sbin/sysctl", "-in", "hw.optional.arm64"], capture_output=True)
-        if result.stdout.strip() != b"1":
-            return "The local simulator requires an Apple Silicon Mac."
-    if system == "Windows" and not windows_hypervisor_present():
-        return ("The local simulator requires Windows Hypervisor Platform. Enable it in Windows Features, "
-                "reboot, then run msb doctor.")
-    return None
-
-
-def sim_unavailable():
-    issue = sim_host_issue()
-    return ((issue + " ") if issue else "") + (
-        "The local simulator is waiting on microsandbox verification. Hardware development is available with --target console.")
-
-
 def make_target(args, cfg):
     """--target, else the project's, else the console if one is remembered
     as the default, else the sim; and which console: --console, else
     COUCHMIX_CONSOLE, else the project's, else the default one, else
     couchmix@couchmix.local over plain ssh."""
     store = load_consoles()
-    kind = args.target or cfg.get("target") or ("console" if store["default"] else "sim")
+    which = args.console or os.environ.get("COUCHMIX_CONSOLE") or cfg.get("console") or store["default"]
+    kind = args.target or ("console" if args.console else cfg.get("target")) or ("console" if which else "sim")
     if kind not in ("sim", "console"):
         raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
     if kind == "sim":
-        if ARCHIVE:
-            raise Fail(sim_unavailable())
-        return Sim()
-    which = (args.console or os.environ.get("COUCHMIX_CONSOLE") or cfg.get("console") or store["default"]
-             or DEFAULT_CONSOLE)
-    return console_for(which, store)
+        return Sim(install=getattr(args, "install_msb", False))
+    return console_for(which or DEFAULT_CONSOLE, store)
 
 
 class Agent:
@@ -1550,57 +1655,6 @@ def init_agents(d):
         "uses your console")
 
 
-def docker_ok():
-    try:
-        r = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True)
-    except OSError:
-        raise Fail("docker isn't installed: the sim needs Docker Desktop")
-    if r.returncode != 0:
-        raise Fail("docker isn't running: start Docker Desktop")
-
-
-def have_image(name):
-    return subprocess.run(["docker", "image", "inspect", name], capture_output=True).returncode == 0
-
-
-def build_images(sim):
-    """The dev image from this checkout, and what it's built on if missing.
-    A rebuild with nothing changed takes about half a second, so it's
-    every up: the console never runs code older than the checkout."""
-    if not os.path.isfile(os.path.join(REPO, "dev", "Dockerfile")):
-        if have_image(sim.image):
-            return
-        raise Fail(f"no {sim.image} image, and no Couchmix Launcher checkout at {REPO} to build one from")
-    for name, dockerfile, context, base in BASE_IMAGES:
-        r = subprocess.run(["docker", "build", "-t", name, "-f", os.path.join(REPO, dockerfile)]
-                           + (["--build-arg", f"BASE={base}"] if base else []) + [os.path.join(REPO, context)])
-        if r.returncode != 0:
-            raise Fail(f"building {name} failed")
-    try:
-        rev = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty", "--abbrev=12"],
-                             capture_output=True, text=True).stdout.strip()
-    except OSError:
-        rev = ""
-    cmd = ["docker", "build", "-t", sim.image, "-f", os.path.join(REPO, "dev", "Dockerfile"),
-           "--build-arg", f"BASE={DEV_BASE}", "--build-arg", f"COUCHMIX_REVISION={rev or 'unknown'}", REPO]
-    if not have_image(sim.image):
-        say(f"building {sim.image} (once; later ups rebuild only what changed)")
-        if subprocess.run(cmd).returncode != 0:
-            raise Fail(f"building {sim.image} failed")
-        return
-    r = subprocess.run(cmd[:2] + ["-q"] + cmd[2:], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise Fail(f"building {sim.image} failed:\n{r.stderr.strip()}")
-
-
-def vnc_answers(port):
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
-            return s.recv(12).startswith(b"RFB ")
-    except OSError:
-        return False
-
-
 def cmd_up(args, target, project):
     if isinstance(target, Console):
         target.ready()
@@ -1612,62 +1666,27 @@ def cmd_up(args, target, project):
         say(f"{target} is up: {st.get('state')}{' ' + st['cart'] if st.get('cart') else ''}"
             " (a hardware console starts at boot; console/pi/deploy.sh updates it)")
         return
-    docker_ok()
-    build_images(target)
-    url = f"vnc://:any@localhost:{target.port}"
-    if target.running():
-        image = subprocess.run(["docker", "container", "inspect", "-f", "{{.Image}}", target.container],
-                               capture_output=True, text=True).stdout.strip()
-        current = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", target.image],
-                                 capture_output=True, text=True).stdout.strip()
-        say(f"{target} is up already, at {url}")
-        if image and current and image != current:
-            say(f"it runs an older build of the console: {COMMAND} down, then up, to use this checkout's")
-    else:
-        subprocess.run(["docker", "rm", "-f", target.container], capture_output=True)
-        # Games run in bwrap's jail, which needs user namespaces (seccomp)
-        # and a fresh /proc (Docker's masked one refuses it): JAIL_OPTS.
-        cmd = ["docker", "run", "-d", "--rm", "--name", target.container, *JAIL_OPTS,
-               "-p", f"127.0.0.1:{target.port}:5900", "-v", f"{target.volume}:/home/couch/couchmix"]
-        if args.mode:
-            cmd += ["-e", f"COUCHMIX_DEV_MODE={args.mode}"]
-        r = subprocess.run(cmd + [target.image], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise Fail(f"docker run failed: {r.stderr.strip()}")
-        deadline = time.monotonic() + 60
-        while True:
-            sock = subprocess.run(["docker", "exec", target.container, "test", "-S", "/tmp/xdg/couchmix.sock"],
-                                  capture_output=True).returncode == 0
-            if sock and vnc_answers(target.port):
-                break
-            if not target.running():
-                logs = subprocess.run(["docker", "logs", target.container], capture_output=True, text=True)
-                raise Fail(f"the console stopped:\n{logs.stdout}{logs.stderr}")
-            if time.monotonic() > deadline:
-                raise Fail(f"the console didn't come up within 60 s (docker logs {target.container})")
-            time.sleep(0.2)
-        say(f"up: {url} (keyboard: arrows, Enter; F1 or Escape is Home; in a game Z is A, X is B)")
-    if sys.platform == "darwin" and not args.no_open:
-        subprocess.run(["open", url])
+    with target.lifecycle():
+        target.up(getattr(args, "mode", None))
+    url = f"http://127.0.0.1:{target.port}/"
+    say(f"Couchmix TV is ready at {url}")
+    if not getattr(args, "no_open", False):
+        import webbrowser
+        webbrowser.open(url)
 
 
 def cmd_down(args, target, project):
     if isinstance(target, Console):
         raise Fail("a hardware console isn't stopped from here")
-    docker_ok()
-    if not target.running():
-        say(f"{target} isn't up")
-        return
-    # The entrypoint quits the game first, so it saves.
-    subprocess.run(["docker", "stop", "-t", "15", target.container], capture_output=True)
-    say(f"down (a game that was running saved first; carts, saves and logs stay in the {target.volume} volume)")
+    with target.lifecycle():
+        target.down()
 
 
 def dev_target(args, project):
     store = load_consoles()
-    kind = args.target or project.cfg.get("target")
+    kind = args.target or ("console" if args.console else project.cfg.get("target"))
     if kind == "sim":
-        raise Fail(sim_unavailable())
+        return Sim(install=getattr(args, "install_msb", False))
     if kind not in (None, "console"):
         raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
     which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
@@ -1676,10 +1695,12 @@ def dev_target(args, project):
     consoles, _, report = discover(want=which, store=store)
     candidates = [c for c in consoles if c["next"] in ("pair", "ready") and (not which or c["id"] == which)]
     if not candidates:
+        if not kind and not which:
+            return Sim(install=getattr(args, "install_msb", False))
         hint = find_hint(consoles, report, send_errors(report), store)
         if which and not any(c["id"] == which for c in consoles):
             hint = f"Console {which} didn't answer on this network."
-        raise Fail(hint + (" " + sim_unavailable() if not kind else ""))
+        raise Fail(hint)
     if len(candidates) > 1:
         if not sys.stdin.isatty():
             raise Fail("select a TV with --console ID: " + ", ".join(c["id"] for c in candidates))
@@ -1769,13 +1790,25 @@ def viewer_attachment(args, project, target):
 
 def cmd_dev(args):
     dev_modules()
-    from terminal_ui import Terminal, LiveLog, visible_files
     project = find_project(".")
     if not project:
         raise Fail(f"no {PROJECT_FILE} here or above")
     target = dev_target(args, project)
-    target.ready()
+    prepare_dev_target(args, target)
     captures = set()
+    while True:
+        target = dev_session(args, project, target, captures)
+
+
+def prepare_dev_target(args, target):
+    if isinstance(target, Sim):
+        cmd_up(args, target, None)
+    else:
+        target.ready()
+
+
+def dev_session(args, project, target, captures):
+    from terminal_ui import Terminal, LiveLog, visible_files
 
     def scan():
         return visible_files(project.dir, project.scan(captures))
@@ -1841,7 +1874,14 @@ def cmd_dev(args):
                     captures.add(os.path.relpath(filename, project.dir).replace(os.sep, "/"))
                     say(filename)
                 elif key == "t":
-                    say(sim_unavailable())
+                    switch_args = argparse.Namespace(**vars(args))
+                    switch_args.target = "console" if target.name == "sim" else "sim"
+                    # Return canonical terminal input while selecting a TV,
+                    # entering its pairing code, or confirming an msb install.
+                    with terminal.prompt():
+                        peer = dev_target(switch_args, project)
+                        prepare_dev_target(switch_args, peer)
+                    return peer
                 elif key == "c":
                     checked = {}
                     cart_audit(project)
@@ -1849,7 +1889,7 @@ def cmd_dev(args):
                     say("Check passed: " + json.dumps(checked))
                     play(agent, project.console_cart)
             except (Fail, RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, runner_modules()[0].Refused) as e:
-                label = {"c": "Check", "p": "Screenshot", "h": "Home"}[key]
+                label = {"c": "Check", "p": "Screenshot", "h": "Home", "t": "Target switch"}[key]
                 say(f"{label} failed: {clean_text(e, 1024)}")
             time.sleep(POLL)
 
@@ -3817,6 +3857,8 @@ def main(argv=None):
     common.add_argument("--console", metavar="ID|NAME|USER@HOST", default=argparse.SUPPRESS,
                         help="which console: a paired one's id or name, or USER@HOST over your own ssh "
                              f"(default: $COUCHMIX_CONSOLE, the project's, the default one, else {DEFAULT_CONSOLE})")
+    common.add_argument("--install-msb", action="store_true", default=argparse.SUPPRESS,
+                        help="install the pinned microsandbox runtime when the sim is selected")
     common.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS,
                         help="run as if from DIR")
     here = argparse.ArgumentParser(add_help=False)
@@ -3859,7 +3901,7 @@ def main(argv=None):
         s.set_defaults(fn=pack.run)
 
     s = sub.add_parser("up", parents=[common], help="start the sim console")
-    s.add_argument("--no-open", action="store_true", help="don't open Screen Sharing")
+    s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--mode", help="the output, WxH (default 1920x1080, the Pi's)")
     s.set_defaults(fn=cmd_up)
 
@@ -3867,6 +3909,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_down)
 
     s = sub.add_parser("dev", parents=[common], help="pair a TV and watch the project with logs and stats")
+    s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--viewer-port", type=int, help="attach the paired TV button to a viewer on this loopback port")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_dev)

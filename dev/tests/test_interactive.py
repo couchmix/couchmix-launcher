@@ -38,6 +38,9 @@ def drive():
     cli.PinnedConsole.python = transport
     # The offline supervisor has no real game PID. Never signal a host process.
     cli.check_runtime = lambda *args: (_ for _ in ()).throw(AssertionError("invalid fixture must fail static audit"))
+    def declined(self, mode=None):
+        raise cli.Fail("local simulator installation declined")
+    cli.Sim.up = declined
     cli.POLL = .04
     return cli.main(["dev"])
 
@@ -187,8 +190,8 @@ time.sleep(30)
         cli = load_tool()
         with patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
-            with self.assertRaisesRegex(cli.Fail, "microsandbox verification"):
-                cli.dev_target(argparse.Namespace(target="sim", console=None), argparse.Namespace(cfg={}))
+            target = cli.dev_target(argparse.Namespace(target="sim", console=None), argparse.Namespace(cfg={}))
+            self.assertIsInstance(target, cli.Sim)
 
 
 if __name__ == "__main__":
