@@ -1,8 +1,16 @@
 # Zero-touch development kit acceptance
 
+## Shared libraries, file watching and distribution
+
+The physical ROCK 5C ran the same SDL3 executable twice with different builds of `libcmxprobe.so.1`. After editing the CMake library and repeating `couchmix run`, the game logged and saved 83 in place of the original 17. The executable SHA-256 stayed identical. The library on the board matched the new CMake output. Both games passed Home, resume and SIGTERM checks. This test used a locally installed CLI built from `f344b0b`. [Physical library replacement measurements](versioned-library-rock.json)
+
+An isolated Python 3.9 zipapp scaffolded and built a game, then served it over HTTP. Its source manifest referenced `./%63over.png?revision=4` and `./packs/Episode%201.pck`. The test followed the served catalog, downloaded both assets and verified that the compressed cart contained just the executable. The watcher tests also exercised an ignored directory with an escaped space outside a Git checkout, and a tracked filename beginning with `:(glob)` inside a checkout.
+
+## Launcher-readiness rehearsal
+
 The December 2, 2026 private rehearsal passed with launcher frame readiness enabled. The release CLI waits for the launcher window to map before reporting that the TV is ready. The candidate revision `74517f76b067440ec391cae1d4dc19be11d8b8e0` has the exact source tree of `e6f4d36`. Both console image builds, kit assembly, all four native SDK jobs and the installed Linux simulator smoke test passed. The workflow skipped tag-only public promotion. [Release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970)
 
-| Current downloadable artifact | SHA-256 |
+| Artifact at `74517f7` | SHA-256 |
 | --- | --- |
 | `couchmix.pyz` | `a1ef2aec53cd6b4a8eab61a7c1a097c36cbcdc09e9712146f22e73e5e9cde33c` |
 | `couchmix-1` sysroot | `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707` |
