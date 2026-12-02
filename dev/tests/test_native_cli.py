@@ -117,18 +117,16 @@ class NativeCLI(unittest.TestCase):
             self.assertEqual(original, Path(private).read_bytes())
 
     def test_windows_acl_replaces_all_explicit_and_inherited_rules(self):
-        path = self.root / "private key"
-        def restore(command, *, check, stdout):
-            self.assertEqual(command[:3], ["icacls.exe", str(self.root), "/restore"])
-            self.assertEqual(command[4:], ["/q"])
-            self.assertTrue(check)
-            acl = Path(command[3]).read_bytes().decode("utf-16")
-            self.assertEqual(acl, "private key\r\nD:P(A;;FR;;;S-1-5-21-33)\r\n")
-        with patch.object(subprocess, "check_output", return_value=b'"DOMAIN\\\xff","S-1-5-21-33"\r\n') as who, \
-                patch.object(subprocess, "run", side_effect=restore) as command:
+        path = self.root / "key with a quote ' and spaces"
+        with patch.object(subprocess, "run") as run:
             self.cli.secure_windows_key(str(path))
-        who.assert_called_once_with(["whoami.exe", "/user", "/fo", "csv", "/nh"])
-        command.assert_called_once()
+        command, = run.call_args.args
+        self.assertEqual(command[:-1], ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"])
+        self.assertIn('.SetSecurityDescriptorSddlForm("D:P(A;;FR;;;$sid)"', command[-1])
+        self.assertIn("AccessControlSections]::Access", command[-1])
+        self.assertNotIn(str(path), command[-1])
+        self.assertEqual(run.call_args.kwargs["env"]["COUCHMIX_MANAGED_KEY"], str(path))
+        self.assertTrue(run.call_args.kwargs["check"])
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
     def test_repair_secures_existing_managed_key_and_skips_custom_key(self):

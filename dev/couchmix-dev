@@ -3432,20 +3432,18 @@ def pick_console(which, port, store):
 
 
 def secure_windows_key(path):
-    # Restore one protected DACL: /grant:r alone preserves explicit ACEs for
-    # other principals. Read the SID without decoding a localized account name.
-    user = subprocess.check_output(["whoami.exe", "/user", "/fo", "csv", "/nh"])
-    match = re.search(rb',"(S-1-\d+(?:-\d+)+)"\s*$', user)
-    if not match:
-        raise Fail("could not determine the Windows account SID for the Couchmix key")
-    sid = match.group(1).decode("ascii")
-    directory, filename = os.path.split(os.path.abspath(path))
-    with tempfile.TemporaryDirectory(dir=directory) as scratch:
-        acl = os.path.join(scratch, "key.acl")
-        with open(acl, "w", encoding="utf-16", newline="\r\n") as f:
-            f.write(f"{filename}\nD:P(A;;FR;;;{sid})\n")
-        subprocess.run(["icacls.exe", directory, "/restore", acl, "/q"], check=True,
-                       stdout=subprocess.DEVNULL)
+    # Ordinary Windows users can set the DACL on a file they own. icacls
+    # /restore requests privileges absent from a normal sign-in token, and
+    # /grant:r leaves explicit entries belonging to other accounts in place.
+    script = """
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$acl = [System.Security.AccessControl.FileSecurity]::new()
+$acl.SetSecurityDescriptorSddlForm("D:P(A;;FR;;;$sid)", [System.Security.AccessControl.AccessControlSections]::Access)
+[System.IO.File]::SetAccessControl($env:COUCHMIX_MANAGED_KEY, $acl)
+"""
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                   check=True, stdout=subprocess.DEVNULL, env=dict(os.environ, COUCHMIX_MANAGED_KEY=os.path.abspath(path)))
 
 
 @contextmanager
