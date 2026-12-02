@@ -105,7 +105,11 @@ native jobs retain a `native-build-<runner>` receipt with the build host,
 verified kit and SDK digests, and the C and C++ executables' digests and
 audited dependencies. The C++ probe uses iostream and SDL3.
 
-The standalone local simulator awaits the [microsandbox verification gate](spikes/M0.md).
+The installed CLI currently supports the hardware development loop. Connecting
+`up`, `down`, automatic sim startup and the `t` target-switch hotkey to the
+published dev-console image depends on the Windows WHP runs in the
+[microsandbox verification gate](spikes/M0.md). The [Windows test launcher](spikes/WHP.md)
+can boot an x64 installation ISO on Halo.
 
 ### Verification status
 
@@ -125,7 +129,8 @@ and prepare over Wi-Fi, triggering delta sync. With delta sync, changing a
 32,787-byte asset sent only that asset and protocol metadata. The update took
 4.18 s, including 3.23 s of supervisor preparation. These tests used a disposable
 checkout supervisor because the board's installed version expects the older
-cart format. See the [measurements and setup](spikes/PUSH.md).
+cart format. The same board installed and updated a game and its content pack
+over Wi-Fi from the installed CLI's local catalog. See the [measurements and setup](spikes/PUSH.md).
 
 Native macOS and Windows builds, a Pi 5 run, and the installed simulator
 remain outstanding. Version-tag CI verifies the matching
