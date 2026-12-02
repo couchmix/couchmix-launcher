@@ -1,6 +1,23 @@
 # Zero-touch development kit acceptance
 
-Current development hosts are Apple Silicon macOS, Linux x64 and ARM64, and Windows x64. The December 2, 2026 private rehearsal passed with the earlier five-host matrix, which also included Windows ARM64. That run built both OCI images and the installation kit, compiled C and C++ games on each runner, and ran the installed browser simulator on Linux x64. Public promotion runs on release tags. [Final release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669)
+The December 2, 2026 private release rehearsal passed on the four supported development hosts. Its revision `0d7d667cfff50171b34bfedcce8a12ef3a0acc96` has the same source tree as the integrated Windows x64-only revision `a567f12`. The workflow built the AMD64 and ARM64 guests, assembled the installation kit and exercised the installed Linux x64 simulator. GitHub skipped the tag-only publication job on the rehearsal branch. [Four-host release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998)
+
+Each host used its rendered installer, then built and audited the SDL3 starter as C and C++. All eight downloaded cart archives matched the build receipts. The Windows job also verified SSH pairing-key permissions under a standard account. [Apple Silicon macOS carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998/artifacts/15636736731) · [Linux x64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998/artifacts/15636143870) · [Linux ARM64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998/artifacts/15636421825) · [Windows x64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998/artifacts/15635897246)
+
+The downloaded kit and OCI archive were checked against the CLI's embedded pins, both platform manifests, their source revision labels and all 47 unique layers. [Installers, CLI and sysroot](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998/artifacts/15634881990) · [Two-platform OCI archive](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998/artifacts/15635973454)
+
+| Rehearsal artifact at `0d7d667` | SHA-256 |
+| --- | --- |
+| `couchmix.pyz` | `7239a0a1988677e855982d1cc985707c2d626ff5a2ff3e6f71474fe08efc63e0` |
+| `couchmix-1` sysroot | `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707` |
+| Two-platform OCI index | `0317d9e9fdd855d931ec759d326c9a34bba904648bdfe9fd9ce6fa961e3be506` |
+| Extracted OCI tar file | `2003b73b23fe56e84df31c44763ce6a07f5de2e88d154b1dcd22bd2ed475eeb6` |
+
+On hosted Linux x64 the game rendered its first frame in 11.23 s, paused and resumed cooperatively, and exited 0.36 s after SIGTERM. Chromium received stereo audio on three connections, sent a gamepad button press, switched between 1080p and 4K and captured a compositor screenshot. Stopping the guest took 2.65 s and restarting it took 3.23 s. The game recovered its saved color. [Installed simulator receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998/artifacts/15635921745)
+
+## Earlier five-host rehearsal
+
+The previous December 2, 2026 rehearsal also ran a Windows ARM64 SDK job. Those historical results are recorded below. [Earlier release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669)
 
 The kit was built from `e84bae3c6b368adff849a65f691a73e474794a5d`. This revision changes the hosted Linux runner's KVM permissions. Its source for the CLI, native SDK, starter and guest matches the preceding rehearsal. Independent verification checked the CLI, sysroot, both OCI manifests and the 47 layers in the downloaded image. [Installers, CLI and sysroot](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669/artifacts/15632687617) · [Multi-architecture OCI archive](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669/artifacts/15633062011)
 
