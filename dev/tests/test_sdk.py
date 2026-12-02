@@ -173,6 +173,66 @@ class SDK(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             toolchain.audit_archive(cart)
 
+    def test_bundle_from_copies_versioned_soname_as_a_regular_file(self):
+        tree, libs = self.root / "tree", self.root / "libs"
+        soname = "libengine.so.1"
+        make_tree(tree, program=elf(needed=(soname,)))
+        libs.mkdir()
+        real = libs / (soname + ".2.3")
+        real.write_bytes(elf(interp=False, needed=("libc.so.6",)))
+        link = libs / soname
+        try:
+            link.symlink_to(real.name)
+        except OSError as error:
+            self.skipTest(f"cannot create a build-directory SONAME symlink: {error}")
+
+        outside = self.root / real.name
+        real.rename(outside)
+        real.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "outside its bundle directory"):
+            toolchain.audit_tree(tree, bundle_from=[libs])
+        self.assertFalse((tree / "lib").exists())
+
+        real.unlink()
+        outside.rename(real)
+        result = toolchain.audit_tree(tree, bundle_from=[libs])
+        self.assertEqual(result["bundled"], [soname])
+        copy = tree / "lib" / soname
+        self.assertFalse(copy.is_symlink())
+        self.assertEqual(copy.read_bytes(), real.read_bytes())
+
+    def test_rebuild_refreshes_dependencies_after_validating_the_complete_set(self):
+        tree, libs = self.root / "tree", self.root / "link output"
+        engine = "libengine.so.1"
+        codec = "libcodec.so.2"
+        make_tree(tree, program=elf(needed=(engine,)))
+        libs.mkdir()
+        original = elf(interp=False, needed=("libm.so.6",))
+        (libs / engine).write_bytes(original)
+        toolchain.audit_tree(tree, bundle_from=[libs])
+        installed = tree / "lib" / engine
+        stamp = installed.stat().st_mtime_ns
+        toolchain.audit_tree(tree, bundle_from=[libs])
+        self.assertEqual(installed.stat().st_mtime_ns, stamp)
+
+        # A manually shipped dlopen plugin stays under the project's control.
+        plugin = tree / "lib/libplugin.so"
+        plugin.write_bytes(original)
+        (libs / plugin.name).write_bytes(b"unrelated file")
+        changed = elf(interp=False, needed=(codec,))
+        (libs / engine).write_bytes(changed)
+        (libs / codec).write_bytes(elf(interp=False, align=4096))
+        with self.assertRaisesRegex(manifest.Refused, "16 KiB"):
+            toolchain.audit_tree(tree, bundle_from=[libs])
+        self.assertEqual(installed.read_bytes(), original)
+        self.assertFalse((installed.parent / codec).exists())
+        (libs / codec).write_bytes(elf(interp=False, needed=("libc.so.6",)))
+        report = toolchain.audit_tree(tree, bundle_from=[libs])
+        self.assertEqual(installed.read_bytes(), changed)
+        self.assertEqual(plugin.read_bytes(), original)
+        self.assertEqual((installed.parent / codec).read_bytes(), (libs / codec).read_bytes())
+        self.assertEqual(report, toolchain.audit_tree(tree))
+
     @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1", "requires pinned release SDK artifacts")
     def test_make_with_native_pkg_config(self):
         if not shutil.which("make") or not (shutil.which("pkg-config") or shutil.which("pkgconf")):

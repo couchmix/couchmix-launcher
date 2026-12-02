@@ -1,4 +1,5 @@
 """Pinned native cross-compilers, build-system environment, and post-link checks."""
+from contextlib import ExitStack
 import hashlib
 from importlib import resources
 import json
@@ -183,50 +184,91 @@ def _elf(path, program=False):
         return manifest.elf_info(read, os.fstat(file.fileno()).st_size, str(path), require_interp=program)
 
 
-def audit_tree(path, *, manifest_path=None, bundle_from=()):
-    """Check the program and the transitive dependencies of every shipped DSO.
+def _bundle_source(name, directories):
+    escaped = None
+    for directory in directories:
+        root = Path(directory).resolve()
+        candidate = root / name
+        if candidate.is_file():
+            # CMake and other native builds link the SONAME to a fully
+            # versioned DSO. Copy its bytes under the name the loader needs.
+            source = candidate.resolve(strict=True)
+            if source.is_relative_to(root):
+                return source
+            escaped = candidate
+    if escaped is not None:
+        raise ValueError(f"{escaped} resolves outside its bundle directory")
+    return None
 
-    bundle_from is an explicit sequence of directories containing additional
-    dependencies. Copy only the needed regular files after checking them all.
+
+def _same_contents(left, right):
+    if left.stat().st_size != right.stat().st_size:
+        return False
+    with left.open("rb") as a, right.open("rb") as b:
+        while chunk := a.read(1 << 20):
+            if chunk != b.read(len(chunk)):
+                return False
+        return not b.read(1)
+
+
+def audit_tree(path, *, manifest_path=None, bundle_from=()):
+    """Validate every shipped ELF and collect its transitive dependencies.
+
+    For DT_NEEDED entries outside couchmix-1, explicit bundle directories
+    supply the build's current version. Existing cart libraries provide the
+    fallback. Publish changed copies only after validating all selected bytes.
     """
     from runner import manifest, pack
     root = Path(path)
     entries = pack.entries(root)
     cart = pack.check(root, manifest_path=manifest_path)
     program = _elf(root / cart.program, program=True)
-    present, needed = {}, set(program["needed"])
-    for rel, full, _ in entries:
-        if manifest.is_bundled_lib(rel):
-            info = _elf(Path(full))
-            needed.update(info["needed"])
-            # The runtime sets LD_LIBRARY_PATH=/app/lib, without subdirectories.
-            if Path(rel).parent == Path("lib"):
-                present[Path(rel).name] = Path(full)
+    libraries = {rel: Path(full) for rel, full, _ in entries if manifest.is_bundled_lib(rel)}
+    present = {Path(rel).name: full for rel, full in libraries.items() if Path(rel).parent == Path("lib")}
+    needed, checked, staged = set(), set(), {}
+    with ExitStack() as cleanup:
+        staging = None
 
-    missing = needed - present.keys() - RUNTIME_LIBS
-    if missing:
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
-            staged = {}
-            while missing:
-                name = min(missing)
+        def collect(dependencies):
+            nonlocal staging
+            pending = list(dependencies)
+            while pending:
+                name = pending.pop()
+                needed.add(name)
+                if name in checked:
+                    continue
+                checked.add(name)
                 if not manifest.path_inside(name) or "/" in name or "\\" in name or ":" in name:
                     raise ValueError(f"unsafe DT_NEEDED: {name!r}")
-                source = next((Path(d) / name for d in bundle_from
-                               if (Path(d) / name).is_file() and not (Path(d) / name).is_symlink()), None)
-                if source is None:
-                    raise ValueError(f"{name} is required but missing from couchmix-1 and the cart's lib/")
-                dest = Path(tmp) / name
-                with source.open("rb") as src, dest.open("xb") as out:
-                    shutil.copyfileobj(src, out)
-                # Check the bytes that will reach the cart, even if a build is
-                # concurrently replacing the dependency at its source.
-                needed.update(_elf(dest)["needed"])
-                staged[name] = dest
-                missing = needed - present.keys() - staged.keys() - RUNTIME_LIBS
+                path = present.get(name)
+                if name not in RUNTIME_LIBS:
+                    source = _bundle_source(name, bundle_from)
+                    if source and (path is None or not _same_contents(source, path)):
+                        if staging is None:
+                            staging = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=root)))
+                        path = staging / name
+                        with source.open("rb") as incoming, path.open("xb") as out:
+                            shutil.copyfileobj(incoming, out)
+                        staged[name] = path
+                    if path is None:
+                        raise ValueError(f"{name} is required but missing from couchmix-1 and the cart's lib/")
+                if path is not None:
+                    pending.extend(_elf(path)["needed"])
+
+        collect(program["needed"])
+        for rel, full in libraries.items():
+            # Plugins may be opened with dlopen rather than named in the
+            # program. Their dependencies must also be available in the jail.
+            if Path(rel).parent == Path("lib"):
+                if full.name in checked:
+                    continue
+                checked.add(full.name)
+            collect(_elf(full)["needed"])
+        if staged:
             lib = root / "lib"
             lib.mkdir(exist_ok=True)
-            for name, dest in staged.items():
-                dest.replace(lib / name)
+            for name, copy in staged.items():
+                copy.replace(lib / name)
                 present[name] = lib / name
     return {"program": cart.program, "machine": program["machine"], "interp": program["interp"],
             "needed": sorted(needed), "bundled": sorted(present)}
