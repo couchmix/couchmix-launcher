@@ -148,6 +148,11 @@ machine. Native hardware builds work on all five host targets. The amd64
 simulator runs arm64 games through QEMU and is suitable for functional and UI
 testing. Use the physical console for performance measurements.
 
+Microsandbox checks the ownership and permissions of its catalog and its
+parent directories. If it rejects a shared or group-writable home, set
+`MSB_HOME` to a private persistent location with protected ancestors.
+The Halo test runs used disposable private catalogs for their test games.
+
 The release CLI embeds the exact multi-architecture image digest. For local
 image development only, a checkout or hardware-only candidate can use
 `COUCHMIX_DEV_IMAGE=registry/repository@sha256:<digest>`. The runtime reads
