@@ -107,8 +107,17 @@ function Get-Command($Name, $CommandType, $ErrorAction) {
         [pscustomobject]@{ Source = $env:PYTHON_FIXTURE }
     }
 }
-try { & $env:SCRIPT_FIXTURE }
-finally { [Environment]::SetEnvironmentVariable('Path', $userPathBefore, 'User') }
+try {
+    (Get-Item -LiteralPath $env:FIXTURE).IsReadOnly = $true
+    $previous = Join-Path $env:LOCALAPPDATA 'couchmix/couchmix.pyz'
+    if (Test-Path -LiteralPath $previous) { (Get-Item -LiteralPath $previous).IsReadOnly = $true }
+    & $env:SCRIPT_FIXTURE
+    if ((Get-Item -LiteralPath $previous).IsReadOnly) { throw 'Installed CLI inherited the fixture read-only attribute' }
+}
+finally {
+    (Get-Item -LiteralPath $env:FIXTURE).IsReadOnly = $false
+    [Environment]::SetEnvironmentVariable('Path', $userPathBefore, 'User')
+}
 """
                 cmd = [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", harness]
                 result = subprocess.run(cmd, env=env, text=True, capture_output=True)

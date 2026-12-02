@@ -21,7 +21,15 @@
     function Install-File($file) {
         $source = Join-Path $stage $file
         $target = Join-Path $dest $file
-        if ([IO.File]::Exists($target)) { [IO.File]::Replace($source, $target, [NullString]::Value) }
+        (Get-Item -LiteralPath $source -Force).IsReadOnly = $false
+        if ([IO.File]::Exists($target)) {
+            # An earlier offline install may have copied the CD's read-only attribute.
+            $old = Get-Item -LiteralPath $target -Force
+            $readOnly = $old.IsReadOnly
+            if ($readOnly) { $old.IsReadOnly = $false }
+            try { [IO.File]::Replace($source, $target, [NullString]::Value) }
+            catch { if ($readOnly) { $old.IsReadOnly = $true }; throw }
+        }
         else { [IO.File]::Move($source, $target) }
     }
     $null = New-Item -ItemType Directory -Force -Path $stage
