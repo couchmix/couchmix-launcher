@@ -25,7 +25,7 @@ import zipfile
 
 # The generated starter handles Home, save-on-SIGTERM and the virtual pad. Add a
 # real stereo source inside the jailed SDL game, so silent PCM cannot pass.
-TONE = r"""
+PROBE_SOURCE = r"""
 #include <SDL3/SDL.h>
 static void fill(void *userdata, SDL_AudioStream *stream, int additional, int total) {
     static unsigned frame;
@@ -46,11 +46,43 @@ void start_tone(void) {
     SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, fill, NULL);
     if (stream) SDL_ResumeAudioStreamDevice(stream);
 }
+
+/* Only retained by this test cart. SDL_Quit releases open devices on exit. */
+static SDL_Gamepad *test_pads[4];
+void observe_pad_event(const SDL_Event *event) {
+    for (int i = 0; i < 4; ++i) {
+        if (event->type == SDL_EVENT_GAMEPAD_ADDED && !test_pads[i]) {
+            test_pads[i] = SDL_OpenGamepad(event->gdevice.which);
+            return;
+        }
+        if (event->type == SDL_EVENT_GAMEPAD_REMOVED && test_pads[i] &&
+            SDL_GetGamepadID(test_pads[i]) == event->gdevice.which) {
+            SDL_CloseGamepad(test_pads[i]);
+            test_pads[i] = NULL;
+            return;
+        }
+    }
+}
+void draw_pad_marker(SDL_Renderer *renderer) {
+    unsigned faces = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (!test_pads[i]) return;
+        unsigned held = 0;
+        for (int b = 0; b < 4; ++b)
+            if (SDL_GetGamepadButton(test_pads[i], (SDL_GamepadButton)(SDL_GAMEPAD_BUTTON_SOUTH + b)))
+                held |= 1u << b;
+        if (held && !(held & (held - 1))) faces |= held;
+    }
+    SDL_FRect marker = {10, 10, 20, 20};
+    SDL_SetRenderDrawColor(renderer, 240, faces == 15 ? 24 : 240, faces == 15 ? 240 : 24, 255);
+    SDL_RenderFillRect(renderer, &marker);
+}
 """
 
 BROWSER_PROBE = """
 window.pad = {index: 0, mapping: "standard", buttons: [], axes: [0,0,0,0]};
-Object.defineProperty(navigator, "getGamepads", {value: () => [window.pad]});
+window.pads = [window.pad];
+Object.defineProperty(navigator, "getGamepads", {value: () => window.pads});
 window.audioBlocks = 0;
 window.peak = [0, 0];
 const start = AudioBufferSourceNode.prototype.start;
@@ -133,10 +165,17 @@ def verify(cli, browser_url, browser_binary, work):
     main = project / "src/main.c"
     text = main.read_text(encoding="utf-8")
     hook = "    signal(SIGTERM, on_term);"
-    if text.count(hook) != 1:
-        raise ValueError("could not locate the starter's SIGTERM setup")
-    main.write_text(text.replace(hook, "    extern void start_tone(void);\n    start_tone();\n" + hook), encoding="utf-8")
-    (project / "src/tone.c").write_text(TONE, encoding="utf-8")
+    poll = "while (SDL_PollEvent(&event)) {"
+    present = "SDL_RenderPresent(renderer);"
+    if any(text.count(anchor) != 1 for anchor in (hook, poll, present)):
+        raise ValueError("could not locate the starter's SIGTERM, event and frame hooks")
+    text = text.replace(hook, "    start_tone();\n" + hook)
+    text = text.replace(poll, poll + "\n            observe_pad_event(&event);")
+    text = text.replace(present, "draw_pad_marker(renderer);\n        " + present)
+    declarations = ("#include <SDL3/SDL.h>\nvoid start_tone(void);\n"
+                    "void observe_pad_event(const SDL_Event *);\nvoid draw_pad_marker(SDL_Renderer *);\n")
+    main.write_text(declarations + text, encoding="utf-8")
+    (project / "src/viewer_probe.c").write_text(PROBE_SOURCE, encoding="utf-8")
     run("-C", project, "build")
 
     def visit(browser):
@@ -173,7 +212,16 @@ def verify(cli, browser_url, browser_binary, work):
                 page.wait_for_function("document.querySelector('#audio').getAttribute('aria-pressed') === 'false'")
             page.evaluate("window.pad.buttons = [{pressed:true, value:1}]")
             page.wait_for_function("window.hasColor([245,148,65])")
-            page.evaluate("window.pad.buttons = []")
+            page.evaluate("""for (const index of [2,5,8])
+                window.pads.push({index, mapping:"standard", buttons:[], axes:[0,0,0,0]})""")
+            page.wait_for_function("window.hasColor([240,240,24])")
+            page.evaluate("""for (let i = 1; i < 4; ++i)
+                window.pads[i].buttons[i] = {pressed:true, value:1}""")
+            page.wait_for_function("window.hasColor([240,24,240])")
+            page.evaluate("window.pads[2].buttons = []")
+            page.wait_for_function("window.hasColor([240,240,24])")
+            receipt["independent_sdl_gamepads"] = 4
+            page.evaluate("for (const pad of window.pads) pad.buttons = []")
             page.locator("#overscan").check()
             if not page.locator("#safe").is_visible():
                 raise RuntimeError("overscan did not become visible")

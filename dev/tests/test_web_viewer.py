@@ -134,6 +134,26 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                     buttons:[{pressed:true}], axes:[-1,0,0,0]}]""")
                 state = await asyncio.wait_for(self.reports.get(), 2)
                 self.assertEqual((state["pad"], state["buttons"], state["axes"][0]), (1, ["a"], -32767))
+                # Browsers can expose sparse device indexes. Exercise all four player
+                # slots and verify that replacing one controller preserves the others.
+                await page.evaluate("""for (const [index, button] of [[4,1], [7,2], [9,3]]) {
+                    const buttons = []; buttons[button] = {pressed:true};
+                    fixturePads.push({index, mapping:'standard', buttons, axes:[0,0,0,0]});
+                }""")
+                reports = [await asyncio.wait_for(self.reports.get(), 2) for _ in range(3)]
+                self.assertEqual({r["pad"]: r["buttons"] for r in reports}, {2:["b"], 3:["x"], 4:["y"]})
+                await page.evaluate("fixturePads[2] = null")
+                self.assertEqual(await asyncio.wait_for(self.reports.get(), 2),
+                                 {"cmd":"dev_input", "pad":3, "op":"disconnect"})
+                await page.evaluate("""fixturePads.push({index:12, mapping:'standard',
+                    buttons:[], axes:[0.5,0,0,0]})""")
+                replacement = await asyncio.wait_for(self.reports.get(), 2)
+                self.assertEqual((replacement["pad"], replacement["buttons"], replacement["axes"][0]),
+                                 (3, [], 16384))
+                await page.evaluate("fixturePads.length = 1")
+                releases = [await asyncio.wait_for(self.reports.get(), 2) for _ in range(3)]
+                self.assertCountEqual([(r["pad"], r["op"]) for r in releases],
+                                      [(2,"disconnect"), (3,"disconnect"), (4,"disconnect")])
                 await page.locator("summary").click()
                 await page.wait_for_function("document.querySelector('#metrics').textContent.includes('17.1 ms p99')")
                 self.assertIn("8 MiB", await page.locator("#metrics").inner_text())
