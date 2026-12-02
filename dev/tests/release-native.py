@@ -1,15 +1,58 @@
 #!/usr/bin/env python3
 """Verify a locally installed release candidate outside the checkout and save its build receipt."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import shutil
+import socket
 import subprocess
 import tempfile
 import zipfile
+
+
+def verify_windows_pair_key(installed, root, env):
+    config = root / "pair config"
+    env = dict(env, XDG_CONFIG_HOME=str(config))
+    key = config / "couchmix-dev" / "id_ed25519"
+    pub = key.with_suffix(".pub")
+    # A bound, non-listening loopback port causes pair to stop after key setup.
+    with socket.socket() as guard:
+        guard.bind(("127.0.0.1", 0))
+        args = [installed, "pair", "--json", "--console", "127.0.0.1", "--port", str(guard.getsockname()[1])]
+
+        def pair():
+            result = subprocess.run(args, cwd=root, env=env, capture_output=True, timeout=30)
+            if result.returncode != 1 or "couldn't reach" not in json.loads(result.stdout).get("error", ""):
+                raise RuntimeError(f"pair failed before the connection check: {result.stdout!r} {result.stderr!r}")
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(lambda _: pair(), range(3)))
+        identity = key.read_bytes()
+        expected = subprocess.check_output(["ssh-keygen", "-y", "-f", key]).split()[:2]
+        for missing_public in (False, True):
+            subprocess.run(["icacls.exe", key, "/grant", "*S-1-1-0:(R)", "/q"], check=True)
+            if missing_public:
+                pub.unlink()
+            pair()
+            if pub.read_bytes().split()[:2] != expected or key.read_bytes() != identity:
+                raise RuntimeError("pair changed the managed identity while repairing its ACL")
+            # Inspect the resulting access rules independently of icacls.
+            check = """
+$ErrorActionPreference = 'Stop'
+$acl = Get-Acl -LiteralPath $env:COUCHMIX_TEST_PRIVATE_KEY
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
+    $rules[0].AccessControlType -ne 'Allow' -or [int]$rules[0].FileSystemRights -ne 0x120089) {
+    throw "Unexpected pairing key DACL: $($acl.Sddl)"
+}
+"""
+            subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check],
+                           check=True, env=dict(env, COUCHMIX_TEST_PRIVATE_KEY=str(key)))
 
 
 def verify(kit, arch):
@@ -39,6 +82,10 @@ def verify(kit, arch):
         root = Path(staging)
         cache = root / "sdk"
         env = dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(kit), COUCHMIX_CACHE_DIR=str(cache))
+
+        if system == "Windows":
+            verify_windows_pair_key(installed, root, env)
+            receipt["managed_key_acl"] = "current-user read only"
 
         def cli(*args, capture=False):
             return subprocess.run([installed, *args], cwd=root, env=env, check=True,

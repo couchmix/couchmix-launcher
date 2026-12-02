@@ -66,7 +66,7 @@ environment: COUCHMIX_DEV_IMAGE (couchmix-dev), COUCHMIX_DEV_CONTAINER
 
 import argparse
 import base64
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import errno
 import glob
 import hashlib
@@ -3393,10 +3393,35 @@ def pick_console(which, port, store):
 
 
 def secure_windows_key(path):
-    # whoami returns the domain-qualified account even under a Microsoft login.
-    account = subprocess.check_output(["whoami.exe"], text=True).strip()
-    subprocess.run(["icacls.exe", path, "/inheritance:r", "/grant:r", account + ":(R)"],
-                   check=True, stdout=subprocess.DEVNULL)
+    # Restore one protected DACL: /grant:r alone preserves explicit ACEs for
+    # other principals. Read the SID without decoding a localized account name.
+    user = subprocess.check_output(["whoami.exe", "/user", "/fo", "csv", "/nh"])
+    match = re.search(rb',"(S-1-\d+(?:-\d+)+)"\s*$', user)
+    if not match:
+        raise Fail("could not determine the Windows account SID for the Couchmix key")
+    sid = match.group(1).decode("ascii")
+    directory, filename = os.path.split(os.path.abspath(path))
+    with tempfile.TemporaryDirectory(dir=directory) as scratch:
+        acl = os.path.join(scratch, "key.acl")
+        with open(acl, "w", encoding="utf-16", newline="\r\n") as f:
+            f.write(f"{filename}\nD:P(A;;FR;;;{sid})\n")
+        subprocess.run(["icacls.exe", directory, "/restore", acl, "/q"], check=True,
+                       stdout=subprocess.DEVNULL)
+
+
+@contextmanager
+def windows_key_lock(private):
+    # A process exit releases the byte-range lock, including during ssh-keygen.
+    # Keep the lockfile in place so concurrent pairs always lock the same file.
+    import msvcrt
+    with open(private + ".lock", "a+b") as lock:
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def managed_pair_key():
@@ -3404,27 +3429,39 @@ def managed_pair_key():
     os.makedirs(directory, mode=0o700, exist_ok=True)
     private = state_path("id_ed25519")
     public = private + ".pub"
-    if os.path.isfile(private) and os.path.isfile(public):
-        return public
+    windows = sys.platform == "win32"
     try:
-        if not os.path.exists(private):
-            with tempfile.TemporaryDirectory(dir=directory) as stage:
-                key = os.path.join(stage, "id_ed25519")
-                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
-                               check=True, stdin=subprocess.DEVNULL)
-                if os.name == "nt":
-                    secure_windows_key(key)
-                try:
-                    # Publish without replacing a key another pairing just made.
-                    os.link(key, private)
-                except FileExistsError:
-                    pass
-        # Recover cleanly if the creating process stopped between the two files.
-        line = subprocess.check_output(["ssh-keygen", "-y", "-P", "", "-f", private],
-                                       stdin=subprocess.DEVNULL, text=True)
-        write_private(public, line.strip() + "\n")
+        with windows_key_lock(private) if windows else nullcontext():
+            if not os.path.lexists(private):
+                with tempfile.TemporaryDirectory(dir=directory) as stage:
+                    key = os.path.join(stage, "id_ed25519")
+                    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "Couchmix", "-f", key],
+                                   check=True, stdin=subprocess.DEVNULL)
+                    if windows:
+                        secure_windows_key(key)
+                        os.rename(key, private)  # Windows refuses an existing destination
+                    else:
+                        try:
+                            os.link(key, private)
+                        except FileExistsError:
+                            pass  # derive the public half from the winning key below
+            elif windows:
+                if os.path.islink(private) or os.stat(private).st_nlink > 1:
+                    raise Fail("dedicated Couchmix key is linked to another file; supply its public key with --key")
+                secure_windows_key(private)
+            # Treat the private key as authoritative, including after interruption
+            # or a restore that left a missing or stale public half.
+            output = subprocess.check_output(["ssh-keygen", "-y", "-P", "", "-f", private], stdin=subprocess.DEVNULL)
+            line = b" ".join(output.split()[:2]).decode("ascii")
+            try:
+                with open(public, "rb") as f:
+                    matches = f.readline(16384).split()[:2] == output.split()[:2]
+            except FileNotFoundError:
+                matches = False
+            if not matches:
+                write_private(public, line + "\n")
     except (OSError, subprocess.CalledProcessError) as e:
-        raise Fail(f"could not create the Couchmix pairing key using OpenSSH: {e}") from e
+        raise Fail(f"could not prepare the Couchmix pairing key using OpenSSH: {e}") from e
     return public
 
 

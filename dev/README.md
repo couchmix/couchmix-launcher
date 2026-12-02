@@ -315,7 +315,7 @@ mode off, or is ready to pair). From your computer, on the same network:
    --watch`, `logs` and `stats` now go to that console: the first one you
    pair is the default, so there's no `--target` to give.
 
-Pairing sends `~/.ssh/id_ed25519.pub` (or `--key some.pub`); the console
+Pairing creates or reuses a dedicated key in `~/.config/couchmix-dev/id_ed25519` and sends its public half. Pass `--key some.pub` to use your own key. The console
 adds it, with SSH for keys only and sudo without a password, when someone
 chooses Allow on the TV, and not before. The code is how you know the
 console you paired with is the one on your TV: it's worked out on both

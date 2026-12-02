@@ -1,5 +1,7 @@
 """Native project, pairing and terminal behavior that can be checked offline."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import errno
 import json
 import os
@@ -114,11 +116,51 @@ class NativeCLI(unittest.TestCase):
             self.assertEqual(line, self.cli.pair_key(None)[0])
             self.assertEqual(original, Path(private).read_bytes())
 
-    def test_windows_acl(self):
-        with patch.object(subprocess, "check_output", return_value="DOMAIN\\user\n"), patch.object(subprocess, "run") as run:
-            self.cli.secure_windows_key("path with spaces")
-        self.assertEqual(run.call_args.args[0], ["icacls.exe", "path with spaces", "/inheritance:r", "/grant:r", "DOMAIN\\user:(R)"])
-        self.assertTrue(run.call_args.kwargs["check"])
+    def test_windows_acl_replaces_all_explicit_and_inherited_rules(self):
+        path = self.root / "private key"
+        def restore(command, *, check, stdout):
+            self.assertEqual(command[:3], ["icacls.exe", str(self.root), "/restore"])
+            self.assertEqual(command[4:], ["/q"])
+            self.assertTrue(check)
+            acl = Path(command[3]).read_bytes().decode("utf-16")
+            self.assertEqual(acl, "private key\r\nD:P(A;;FR;;;S-1-5-21-33)\r\n")
+        with patch.object(subprocess, "check_output", return_value=b'"DOMAIN\\\xff","S-1-5-21-33"\r\n') as who, \
+                patch.object(subprocess, "run", side_effect=restore) as command:
+            self.cli.secure_windows_key(str(path))
+        who.assert_called_once_with(["whoami.exe", "/user", "/fo", "csv", "/nh"])
+        command.assert_called_once()
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
+    def test_repair_secures_existing_managed_key_and_skips_custom_key(self):
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)):
+            line, pub, private = self.cli.pair_key(None)
+            custom = self.root / "custom.pub"
+            custom.write_text(line)
+            original = Path(private).read_bytes()
+            with patch.object(sys, "platform", "win32"), \
+                    patch.object(self.cli, "windows_key_lock", return_value=nullcontext()), \
+                    patch.object(self.cli, "secure_windows_key") as secure:
+                for case in ("existing", "no public key", "stale public key"):
+                    if case == "no public key":
+                        Path(pub).unlink()
+                    elif case == "stale public key":
+                        Path(pub).write_text("stale public key")
+                    self.assertEqual(self.cli.pair_key(None)[0], line)
+                    secure.assert_called_once_with(private)
+                    secure.reset_mock()
+                self.assertEqual(self.cli.pair_key(str(custom))[0], line)
+                secure.assert_not_called()
+            self.assertEqual(Path(private).read_bytes(), original)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
+    def test_concurrent_first_pairs_use_same_key(self):
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                keys = list(pool.map(self.cli.pair_key, [None] * 6))
+            self.assertEqual(len(set(keys)), 1)
+            line, _, private = keys[0]
+            derived = subprocess.check_output(["ssh-keygen", "-y", "-f", private], text=True)
+            self.assertEqual(line.split()[:2], derived.split()[:2])
 
     def test_windows_nics_keep_direct_ethernet(self):
         result = subprocess.CompletedProcess(["powershell"], 0, "127.0.0.1\n169.254.19.2\n192.168.1.9\n")
