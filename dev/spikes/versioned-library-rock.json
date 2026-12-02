@@ -1,0 +1,60 @@
+{
+  "sdk_commit": "f344b0b4e69982783f2816053957b1b3556c2788",
+  "installed_zipapp_sha256": "e1587449324e9d8d436ca374b846fcdd12aac31ead3a2cd9439d85f6c9db363a",
+  "rendered_installer_sha256": "d5e6b2dad3cc336901c729b5f9439bfb8de44506cb735b45f99c337dfbf2cc8a",
+  "generated_game": "couchmix new cmx-soname-proof, SDL3 C",
+  "generator": "cmake version 3.31.6 (Unix Makefiles)",
+  "build_host": "x86_64 Linux",
+  "zig_version": "0.15.2",
+  "zig_archive_sha256": "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
+  "sysroot_sha256": "8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707",
+  "local_build": "The rendered install.sh verified and installed a locally built zipapp from the recorded SDK commit. Both couchmix run invocations built the same project in place.",
+  "console": "Radxa ROCK 5C",
+  "transport": "Pinned OpenSSH over LAN to a temporary supervisor and private HEADLESS-1 Wayland compositor at 1920x1080.",
+  "library_input": "vendor/libcmxprobe.so.1 -> libcmxprobe.so.1.2.3",
+  "bundled_library": "lib/libcmxprobe.so.1",
+  "game_exec": "bin/game",
+  "game_source_sha256": "99e685a3af6d901914bbe7ec5e24d2dda606352e4ae34e8fbebe0f572cae9eed",
+  "verification": "The SDL3 starter logs cmx_value() after opening its renderer and saves the value on SIGTERM. Between runs, only the integer returned by cmx_value() in value.c changed. Each deployment used couchmix run, followed by couchmix logs --no-follow and couchmix check --json.",
+  "runs": [
+    {
+      "source_return_value": 17,
+      "soname": "libcmxprobe.so.1",
+      "library_sha256_at_cmake_output_cart_and_board": "262eac1a937b7d2c9507b4beb7c2fe5d3a515e6d222951983c2d4c651c518fc0",
+      "game_sha256_at_build_and_board": "628b492617c48e4206657b2ceae3c05800f920aa044ca8978d56645ada340980",
+      "needed": [
+        "libSDL3.so.0",
+        "libc.so.6",
+        "libcmxprobe.so.1"
+      ],
+      "game_log": "COUCHMIX_DSO_PHYSICAL=17",
+      "saved_color_after_sigterm": 17,
+      "first_frame_s": 0.1555,
+      "sigterm_exit_s": 0.0524,
+      "three_second_survival": true,
+      "pause_mode": "cooperative"
+    },
+    {
+      "source_return_value": 83,
+      "soname": "libcmxprobe.so.1",
+      "library_sha256_at_cmake_output_cart_and_board": "3357c5dadc1255a6d9c8e9c02a2e2c616863e17cc6afdb175d1a2878e132d01b",
+      "game_sha256_at_build_and_board": "628b492617c48e4206657b2ceae3c05800f920aa044ca8978d56645ada340980",
+      "needed": [
+        "libSDL3.so.0",
+        "libc.so.6",
+        "libcmxprobe.so.1"
+      ],
+      "game_log": "COUCHMIX_DSO_PHYSICAL=83",
+      "saved_color_after_sigterm": 83,
+      "first_frame_s": 0.1713,
+      "sigterm_exit_s": 0.0529,
+      "three_second_survival": true,
+      "pause_mode": "cooperative"
+    }
+  ],
+  "cleanup": "Private supervisor and compositor exited, both temporary remote trees removed, production console idle and claim released.",
+  "project_bundle_from": [
+    "vendor"
+  ],
+  "bundled_library_is_regular_file": true
+}
