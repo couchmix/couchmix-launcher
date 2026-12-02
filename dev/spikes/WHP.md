@@ -66,6 +66,14 @@ The installed hardware-path CLI at SHA-256 `2da464c1bf56419ea660fe7f93779a5e8ec9
 
 The simulator host bootstrap also fetched the v0.8.4 Windows archive from GitHub, verified its pinned digest and passed `msb doctor` from its private cache. The clean embedded Python initially rejected the GitHub HTTPS certificate chain. Windows' inbox Schannel client validated the certificate and downloaded the matching archive. The bootstrap also fetched and checked the Linux x86_64 bundle and passed `msb doctor` on Halo.
 
+### Installed Windows simulator and browser
+
+A clean installation of the release-candidate CLI embedded OCI index `sha256:a796e21d2fc8283492fc17b0f6be7507ce08da8882f0dd566f979b7be9731c7c`. Windows loaded the complete two-platform OCI archive from read-only local media and selected its Linux amd64 child `sha256:97dac44a9a48b38dfb8d1327140c767ce31f8dc22a1910636501fe2f404e4704`. `couchmix up --target sim --install-msb --no-open` fetched the pinned runtime and started the TV at `http://127.0.0.1:5901/`.
+
+Windows' default directory-backed msb volume reported zero available bytes, so the cart installation correctly refused to use it. The production Windows mount uses `--mount-named NAME:/home/couch/couchmix:kind=disk,size=8G`. Its guest ext4 filesystem reported 8,361,705,472 available bytes, retained mode 0640 and supported hardlinks. [Upstream Windows directory-volume statfs implementation](https://github.com/superradcompany/microsandbox/blob/v0.8.4/crates/filesystem/lib/backends/passthroughfs/windows/ops.rs#L385-L403)
+
+The first cold launch of the arm64 SDL2 QA cart hit the supervisor's 15-second first-frame deadline on this nested Windows VM with four vCPUs and 8 GiB RAM. The retry reached its first frame in 2.91 seconds. Microsoft Edge rendered the live 1920×1080 noVNC canvas. `couchmix screenshot` captured the same compositor dimensions. With the game running, `couchmix down` took 3.955 seconds. The next boot recovered the 252-frame save with SHA-256 `8ca85ea9e9a688ec69e28f3cd067918a2bb31e8cba695546f8b49cdb5fd56391`, and the supervisor recorded a normal quit and completed save sync. [Edge screenshot of the running cart](whp-windows-viewer.png)
+
 ### Run Windows x64 on Halo from an ISO or installed disk
 
 With an official x64 installation ISO for your license or evaluation, start Windows Setup on a new 80 GiB sparse disk. The VM opens on the loopback browser console. Select the 80 GiB drive in Setup. The separate 32 MiB drive labelled CMXRESULT collects test results. Finish Windows Setup and run the probe in this same session.
