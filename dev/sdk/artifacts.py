@@ -1,12 +1,17 @@
 """Fetch the exact release bytes before publishing an extracted SDK into the cache."""
+from contextlib import contextmanager
 import hashlib
 from pathlib import Path
 import os
 import re
 import shutil
+import ssl
 import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -94,6 +99,31 @@ def _extract(path, root, name, strip):
                 raise ValueError(f"unsupported SDK archive entry: {item.name}")
 
 
+@contextmanager
+def _release_stream(url):
+    try:
+        source = urllib.request.urlopen(url, timeout=60)
+    except urllib.error.URLError as error:
+        if sys.platform != "win32" or not isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise
+    else:
+        with source:
+            yield source
+        return
+
+    # Fresh Windows installations fetch some trusted roots on demand through
+    # Schannel. Embedded Python's OpenSSL may not have those roots yet.
+    curl = Path(os.environ["SystemRoot"]) / "System32" / "curl.exe"
+    command = [str(curl), "-q", "--fail", "--silent", "--show-error", "--location",
+               "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "60",
+               "--speed-limit", "1", "--speed-time", "60", url]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as transfer:
+        with transfer.stdout as stream:
+            yield stream
+        if transfer.wait():
+            raise OSError(f"Windows HTTPS download failed with curl exit code {transfer.returncode}")
+
+
 def install(cache, pin, *, strip=None):
     url, digest = pin["url"], pin["sha256"]
     if urllib.parse.urlsplit(url).scheme != "https" or not re.fullmatch("[a-f0-9]{64}", digest):
@@ -111,10 +141,10 @@ def install(cache, pin, *, strip=None):
         local = Path(mirror) / name if mirror else None
         try:
             source = (local.open("rb") if local and local.is_file()
-                      else urllib.request.urlopen(url, timeout=60))
-            with source, download.open("xb") as dest:
+                      else _release_stream(url))
+            with source as stream, download.open("xb") as dest:
                 checksum = hashlib.sha256()
-                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     dest.write(chunk)
                     checksum.update(chunk)
         except OSError as error:

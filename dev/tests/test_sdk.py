@@ -66,6 +66,27 @@ class SDK(unittest.TestCase):
             archive.unlink()
             self.assertEqual(artifacts.install(cache, pin), target)
 
+    def test_windows_native_https_on_certificate_error(self):
+        url = "https://example.invalid/asset"
+        failure = artifacts.urllib.error.URLError(artifacts.ssl.SSLCertVerificationError("issuer unavailable"))
+        with mock.patch.object(artifacts.urllib.request, "urlopen", side_effect=failure), \
+                mock.patch.object(sys, "platform", "win32"), mock.patch.dict(os.environ, SystemRoot="W"), \
+                mock.patch.object(subprocess, "Popen") as spawn:
+            child = spawn.return_value.__enter__.return_value
+            child.stdout = io.BytesIO(b"pinned bytes")
+            child.wait.return_value = 0
+            with artifacts._release_stream(url) as source:
+                self.assertEqual(source.read(), b"pinned bytes")
+            cmd = spawn.call_args.args[0]
+            self.assertEqual(Path(cmd[0]), Path("W") / "System32" / "curl.exe")
+            self.assertEqual(cmd[cmd.index("--proto-redir") + 1], "=https")
+            self.assertNotIn("--insecure", cmd)
+            self.assertEqual(cmd[-1], url)
+            child.stdout = io.BytesIO()
+            child.wait.return_value = child.returncode = 60
+            with self.assertRaisesRegex(OSError, "exit code 60"), artifacts._release_stream(url) as source:
+                source.read()
+
     def test_archive_paths_and_link_types(self):
         for member in ("sdk/../escape", "/sdk/escape", "sdk/A:ads", "sdk/..\\escape"):
             with self.subTest(member=member), self.assertRaises(ValueError):
