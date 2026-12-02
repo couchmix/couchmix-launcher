@@ -115,6 +115,30 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "versioned release tag"):
             release.resolve_image("latest")
 
+    def test_local_candidate_embeds_both_verified_index_children(self):
+        layout = self.root / "layout"
+        blobs = layout / "blobs/sha256"
+        blobs.mkdir(parents=True)
+
+        def write(obj):
+            raw = json.dumps(obj).encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            (blobs / digest).write_bytes(raw)
+            return {"digest": "sha256:" + digest, "size": len(raw)}
+
+        for entry in self.index["manifests"]:
+            conf = write(entry["platform"])
+            entry.update(write({"config": conf}))
+        index_ref = dict(write(self.index), mediaType=self.index["mediaType"])
+        (layout / "index.json").write_text(json.dumps({"manifests": [index_ref]}))
+        pin = release.local_image(TAG, layout)
+        self.assertEqual(pin["digest"], index_ref["digest"])
+        self.assertEqual(pin["platforms"], {"linux/" + e["platform"]["architecture"]: e["digest"]
+                                           for e in self.index["manifests"]})
+        (blobs / conf["digest"].split(":")[1]).write_bytes(b"corrupted")
+        with self.assertRaisesRegex(ValueError, "differs from its descriptor"):
+            release.local_image(TAG, layout)
+
     def test_release_reproducible_and_resumable(self):
         image = self.resolve()
         release.build(TAG, self.archive, self.dist, image)

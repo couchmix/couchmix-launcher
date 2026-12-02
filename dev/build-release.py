@@ -43,20 +43,14 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def resolve_image(tag):
+def image_pin(tag, raw, read_config):
     tag_name = version(tag)
     image = f"{IMAGE}:{tag_name}"
-    def inspect(ref, *options):
-        return subprocess.check_output(["skopeo", "inspect", "--raw", *options, "docker://" + ref], timeout=90)
-
-    raw = inspect(image)
     index = json.loads(raw)
     if index.get("schemaVersion") != 2 or index.get("mediaType") not in INDEX:
         raise ValueError(f"{image} needs a multi-architecture image index")
     digest = "sha256:" + hashlib.sha256(raw).hexdigest()
     pinned = f"{IMAGE}@{digest}"
-    if inspect(pinned) != raw:
-        raise ValueError(f"{image} index cannot be verified by digest")
     platforms = {}
     for entry in index["manifests"]:
         platform = entry.get("platform", {})
@@ -67,7 +61,7 @@ def resolve_image(tag):
         if (entry.get("mediaType") not in MANIFEST or not re.fullmatch(r"sha256:[a-f0-9]{64}", child)
                 or arch in platforms):
             raise ValueError(f"{image} has an invalid or ambiguous linux/{arch} descriptor")
-        config = json.loads(inspect(f"{IMAGE}@{child}", "--config"))
+        config = json.loads(read_config(entry))
         if (config.get("os"), config.get("architecture")) != ("linux", arch):
             raise ValueError(f"{image} config disagrees with its linux/{arch} descriptor")
         platforms[arch] = child
@@ -75,6 +69,37 @@ def resolve_image(tag):
         raise ValueError(f"{image} needs both linux/amd64 and linux/arm64 images")
     return {"tag": tag_name, "image": image, "digest": digest, "reference": pinned,
             "platforms": {"linux/" + arch: child for arch, child in sorted(platforms.items())}}
+
+
+def resolve_image(tag):
+    image = f"{IMAGE}:{version(tag)}"
+
+    def inspect(ref, *options):
+        return subprocess.check_output(["skopeo", "inspect", "--raw", *options, "docker://" + ref], timeout=90)
+
+    raw = inspect(image)
+    pin = image_pin(tag, raw, lambda entry: inspect(f"{IMAGE}@{entry['digest']}", "--config"))
+    if inspect(pin["reference"]) != raw:
+        raise ValueError(f"{image} index cannot be verified by digest")
+    return pin
+
+
+def local_image(tag, layout):
+    """Pin a candidate from the same OCI layout that the tag workflow publishes."""
+    def blob(descriptor):
+        digest = descriptor.get("digest", "")
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+            raise ValueError("invalid OCI descriptor digest")
+        path = layout / "blobs/sha256" / digest.split(":")[1]
+        data = path.read_bytes()
+        if len(data) != descriptor["size"] or hashlib.sha256(data).hexdigest() != path.name:
+            raise ValueError(f"OCI blob differs from its descriptor: {path.name}")
+        return data
+
+    entries = json.loads((layout / "index.json").read_bytes())["manifests"]
+    if len(entries) != 1 or entries[0]["mediaType"] not in INDEX:
+        raise ValueError("expected one multi-architecture console index in the OCI layout")
+    return image_pin(tag, blob(entries[0]), lambda entry: blob(json.loads(blob(entry))["config"]))
 
 
 def build(tag, archive, dist, image=None, repository=REPO):
@@ -156,7 +181,9 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--archive", type=Path)
     mode.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
-    parser.add_argument("--require-image", action="store_true", help="resolve and embed the published multi-arch index")
+    images = parser.add_mutually_exclusive_group()
+    images.add_argument("--require-image", action="store_true", help="resolve and embed the published multi-arch index")
+    images.add_argument("--image-layout", type=Path, help="embed the index from a local release OCI layout")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
     parser.add_argument("--repository", default=REPO, help="public GitHub OWNER/REPO for the versioned release assets")
     args = parser.parse_args()
@@ -164,7 +191,9 @@ if __name__ == "__main__":
         if args.publish:
             publish(args.tag, args.dist_dir, args.repository)
         else:
-            build(args.tag, args.archive, args.dist_dir, resolve_image(args.tag) if args.require_image else None,
-                  args.repository)
+            image = local_image(args.tag, args.image_layout) if args.image_layout else None
+            if args.require_image:
+                image = resolve_image(args.tag)
+            build(args.tag, args.archive, args.dist_dir, image, args.repository)
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         sys.exit(f"development kit release: {error}")
