@@ -55,7 +55,7 @@ if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityR
                            check=True, env=dict(env, COUCHMIX_TEST_PRIVATE_KEY=str(key)))
 
 
-def verify(kit, arch):
+def verify(kit, arch, carts=None):
     machine = platform.machine().lower()
     architectures = {"arm64": "aarch64", "aarch64": "aarch64", "x64": "x86_64",
                      "x86_64": "x86_64", "amd64": "x86_64"}
@@ -96,10 +96,14 @@ def verify(kit, arch):
         for language in ("c", "cpp"):
             if language == "cpp":
                 src = project / "src/main.c"
-                src.unlink()
+                code = src.read_text(encoding="utf-8")
+                entry = "int main(void)\n{"
+                if code.count(entry) != 1:
+                    raise RuntimeError("could not instrument the starter's main function")
                 (src.parent / "main.cpp").write_text(
-                    "#include <SDL3/SDL.h>\n#include <iostream>\n"
-                    "int main() { std::cout << SDL_GetVersion() << std::endl; return 0; }\n", encoding="ascii")
+                    "#include <iostream>\n" + code.replace(entry, entry + "\n    std::cout << SDL_GetVersion() << std::endl;"),
+                    encoding="utf-8")
+                src.unlink()
             cli("-C", str(project), "build")
             report = json.loads(cli("-C", str(project), "check", "--static", "--json", capture=True).stdout)
             audit = report["static"]
@@ -110,6 +114,11 @@ def verify(kit, arch):
                 raise RuntimeError(f"{language} violates the Couchmix target contract: {report}")
             program = project / "build/cart" / audit["program"]
             receipt["builds"][language] = dict(audit, executable_sha256=hashlib.sha256(program.read_bytes()).hexdigest())
+            if carts is not None:
+                cart = carts / language / f"{host}-{language}.cmx"
+                cart.parent.mkdir(parents=True, exist_ok=True)
+                cli("pack", str(project / "build/cart"), "-o", str(cart))
+                receipt["builds"][language]["cart_sha256"] = hashlib.sha256(cart.read_bytes()).hexdigest()
         for pin in (sdk, zig):
             if not (cache / pin["sha256"]).is_dir():
                 raise RuntimeError(f"the installed CLI did not use the expected verified {host} SDK artifacts")
@@ -121,7 +130,8 @@ if __name__ == "__main__":
     parser.add_argument("--kit", type=Path, required=True)
     parser.add_argument("--arch", choices=("arm64", "x64"), required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--carts", type=Path, help="keep each packed game, cover and sidecar for board testing")
     args = parser.parse_args()
-    result = json.dumps(verify(args.kit.resolve(), args.arch), indent=2)
+    result = json.dumps(verify(args.kit.resolve(), args.arch, args.carts.resolve() if args.carts else None), indent=2)
     args.receipt.write_text(result + "\n", encoding="utf-8")
     print(result)

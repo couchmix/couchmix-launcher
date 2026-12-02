@@ -2,6 +2,7 @@ name: Couchmix development kit
 
 on:
   push:
+    branches: ['verify/native-sdk']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -28,19 +29,19 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:trixie
     env:
-      COUCHMIX_TAG: ${{ inputs.tag || github.ref_name }}
+      COUCHMIX_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.1.0' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install release builder prerequisites
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 debian-archive-keyring
       - name: Install image metadata reader for tagged releases
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: apt-get install -y --no-install-recommends skopeo
       - name: Build and package the pinned sysroot and CLI
         run: |
           python3 dev/sdk/build-sysroot.py -o /tmp/sysroot.tar.zst
           set -- --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --archive /tmp/sysroot.tar.zst
-          if [ "$GITHUB_EVENT_NAME" = push ]; then set -- "$@" --require-image; fi
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then set -- "$@" --require-image; fi
           python3 dev/build-release.py "$@"
       - uses: actions/upload-artifact@v4
         with:
@@ -89,15 +90,17 @@ jobs:
           . ./dist/install.ps1
           (Join-Path $env:LOCALAPPDATA couchmix) >> $env:GITHUB_PATH
       - name: Build and audit C and C++ games with the installed CLI
-        run: python harness/dev/tests/release-native.py --kit dist --arch ${{ matrix.arch }} --receipt native-build.json
+        run: python harness/dev/tests/release-native.py --kit dist --arch ${{ matrix.arch }} --receipt native-build.json --carts carts
       - uses: actions/upload-artifact@v4
         with:
           name: native-build-${{ matrix.os }}
-          path: native-build.json
+          path: |
+            native-build.json
+            carts/
           if-no-files-found: error
 
   sim-smoke:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: assemble
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -150,7 +153,7 @@ jobs:
           trap - EXIT
 
   publish:
-    if: github.event_name == 'push' && github.repository == 'couchmix/couchmix-launcher'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher'
     needs: [native-build, sim-smoke]
     runs-on: ubuntu-24.04
     permissions:
