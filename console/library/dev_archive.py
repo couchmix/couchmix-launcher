@@ -42,9 +42,11 @@ def private_output(path, cart, reusable):
         except FileNotFoundError:
             pass
         if os.path.lexists(path):
-            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
-            out = os.fdopen(fd, "r+b", buffering=0)
+            out = None
             try:
+                out = open(path, "r+b", buffering=0, opener=lambda name, flags:
+                           os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK))
+                fd = out.fileno()
                 st = os.fstat(fd)
                 if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid():
                     # Rename detached the old source. A previous reader may
@@ -56,7 +58,8 @@ def private_output(path, cart, reusable):
                     return out
             except OSError:
                 pass
-            out.close()
+            if out is not None:
+                out.close()
             os.unlink(path)
     out = open(path, "x+b", buffering=0)
     try:
