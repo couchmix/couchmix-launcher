@@ -1,0 +1,140 @@
+"""Serve the browser TV and bridge its binary WebSockets to the console."""
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from aiohttp import WSMsgType, web
+
+WEB = Path(__file__).with_name("viewer")
+
+
+@web.middleware
+async def loopback_origin(request, handler):
+    # A forwarded localhost port is reachable from the user's browser. Check
+    # Host on all resources and Origin on upgrades to keep other sites out.
+    try:
+        host = urlsplit("//" + request.host)
+        allowed = host.hostname in {"localhost", "127.0.0.1", "::1"} and not (
+            host.username or host.password or host.path or host.query or host.fragment)
+    except ValueError:
+        allowed = False
+    if not allowed:
+        raise web.HTTPForbidden()
+    if request.path.startswith("/ws/") and request.headers.get("Origin") != "http://" + request.host:
+        raise web.HTTPForbidden()
+    return await handler(request)
+
+
+async def finish_on_eof(*streams):
+    tasks = [asyncio.create_task(stream) for stream in streams]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def video(request):
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", request.app[RFB_PORT])
+    except OSError:
+        raise web.HTTPServiceUnavailable(text="The console display is starting.")
+    ws = web.WebSocketResponse(protocols=("binary",), max_msg_size=2 << 20)
+
+    async def from_screen():
+        while chunk := await reader.read(65536):
+            await ws.send_bytes(chunk)
+
+    async def from_browser():
+        async for msg in ws:
+            if msg.type != WSMsgType.BINARY:
+                await ws.close(code=1003)
+                return
+            writer.write(msg.data)
+            await writer.drain()
+
+    try:
+        await ws.prepare(request)
+        await finish_on_eof(from_screen(), from_browser())
+    finally:
+        writer.close()
+        await writer.wait_closed()
+    return ws
+
+
+async def pads(request):
+    try:
+        reader, writer = await asyncio.open_unix_connection(request.app[INPUT_SOCKET])
+    except OSError:
+        raise web.HTTPServiceUnavailable(text="The input service is starting.")
+    ws = web.WebSocketResponse(max_msg_size=4096)
+
+    async def replies():
+        while line := await reader.readline():
+            reply = json.loads(line)
+            if reply.get("reply_to") == "dev_input" and not reply.get("ok"):
+                await ws.send_json({"error": reply.get("error", "Gamepad input failed.")})
+
+    async def reports():
+        async for msg in ws:
+            try:
+                if msg.type != WSMsgType.TEXT:
+                    raise ValueError()
+                data = json.loads(msg.data)
+                if not isinstance(data, dict) or not set(data) <= {"op", "pad", "buttons", "axes"}:
+                    raise ValueError()
+                if data.get("op") not in ("state", "disconnect") or type(data.get("pad")) is not int:
+                    raise ValueError()
+                writer.write((json.dumps(dict(data, cmd="dev_input")) + "\n").encode())
+                await writer.drain()
+            except ValueError:
+                await ws.close(code=1007)
+                return
+
+    try:
+        await ws.prepare(request)
+        await finish_on_eof(replies(), reports())
+    finally:
+        # couchmix-input releases all slots owned by this connection at EOF.
+        writer.close()
+        await writer.wait_closed()
+    return ws
+
+
+RFB_PORT = web.AppKey("rfb_port", int)
+INPUT_SOCKET = web.AppKey("input_socket", Path)
+
+
+def application(novnc, rfb_port, input_socket):
+    app = web.Application(middlewares=[loopback_origin])
+    app[RFB_PORT] = rfb_port
+    app[INPUT_SOCKET] = input_socket
+
+    async def index(request):
+        return web.FileResponse(WEB / "index.html")
+
+    app.router.add_get("/", index)
+    app.router.add_static("/tv", WEB)
+    for part in ("core", "vendor"):
+        app.router.add_static("/novnc/" + part, novnc / part)
+    app.router.add_get("/ws/video", video)
+    app.router.add_get("/ws/pads", pads)
+    return app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--listen", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=5901)
+    parser.add_argument("--rfb-port", type=int, default=5902)
+    parser.add_argument("--novnc", type=Path, default=Path("/usr/share/novnc"))
+    args = parser.parse_args()
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    web.run_app(application(args.novnc, args.rfb_port, runtime / "couchmix-input.sock"),
+                host=args.listen, port=args.port)
