@@ -1,13 +1,11 @@
-name: Windows ARM64 embedded Python
+name: Windows x64 embedded Python
 on:
   workflow_dispatch:
     inputs:
       candidate_run:
-        description: Release workflow run containing development-kit and native-build-windows-2025
+        description: Release workflow run containing the development-kit artifact
         required: true
         type: string
-  push:
-    branches: [verify/windows-embedded]
 
 permissions:
   contents: read
@@ -15,7 +13,7 @@ permissions:
 
 jobs:
   embedded:
-    runs-on: windows-11-arm
+    runs-on: windows-2025
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -29,19 +27,13 @@ jobs:
         with:
           name: development-kit
           path: kit
-          run-id: ${{ inputs.candidate_run || '46912580538' }}
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: native-build-windows-2025
-          path: x64
-          run-id: ${{ inputs.candidate_run || '46912580538' }}
+          run-id: ${{ inputs.candidate_run }}
           github-token: ${{ github.token }}
       - name: Install and build without a system Python on PATH
         shell: pwsh
-        run: ./dev/tests/windows-embedded.ps1 -Kit kit -X64Receipt x64/native-build.json -Receipt embedded.json
+        run: ./dev/tests/windows-embedded.ps1 -Kit kit -Receipt embedded.json
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-arm64-embedded
+          name: windows-x64-embedded
           path: embedded.json
           if-no-files-found: error

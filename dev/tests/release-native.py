@@ -123,14 +123,6 @@ def verify(kit, arch, carts=None):
             receipt["removed_token_privileges"] = drop_windows_file_privileges()
             verify_windows_pair_key(installed, root, env)
             receipt["managed_key_acl"] = "current-user read only"
-            if host == "aarch64-windows":
-                result = subprocess.run([installed, "up", "--target", "sim", "--install-msb", "--no-open"],
-                                        cwd=root, env=env, capture_output=True, timeout=15)
-                if result.returncode != 1 or b"Windows ARM64 simulator is deferred" not in result.stderr:
-                    raise RuntimeError(f"expected Windows ARM64 sim gate: {result.stderr!r}")
-                if (cache / "microsandbox").exists():
-                    raise RuntimeError("the gated sim installed a runtime")
-                receipt["sim_gated"] = "Windows ARM64 WHP guest verification pending"
 
         def cli(*args, capture=False):
             return subprocess.run([installed, *args], cwd=root, env=env, check=True,

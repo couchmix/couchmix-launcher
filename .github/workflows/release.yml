@@ -84,7 +84,6 @@ jobs:
           - {os: ubuntu-24.04-arm, arch: arm64}
           - {os: macos-15, arch: arm64}
           - {os: windows-2025, arch: x64}
-          - {os: windows-11-arm, arch: arm64}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -111,7 +110,7 @@ jobs:
       - name: Install the CLI and verify pairing and builds as a standard Windows user
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./harness/dev/tests/windows-standard-user.ps1 -Kit dist -Arch ${{ matrix.arch }} -Output .
+        run: ./harness/dev/tests/windows-standard-user.ps1 -Kit dist -Output .
       - name: Build and audit C and C++ games with the installed CLI
         if: runner.os != 'Windows'
         run: python harness/dev/tests/release-native.py --kit dist --arch ${{ matrix.arch }} --receipt native-build.json --carts carts

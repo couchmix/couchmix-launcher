@@ -10,14 +10,8 @@ permissions:
 
 jobs:
   whp:
-    name: WHP on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: windows-11-arm, arch: Arm64, msb_sha: db4dc1eddad1836d9325344dd6d168e53457c6eaa38706a595746d84c0b209cc}
-          - {os: windows-2025, arch: X64, msb_sha: 63fbe0c09ca0b0594c0b01872b436cf470f547741ac4dac41cd337be5fd8f6ca}
-    runs-on: ${{ matrix.os }}
+    name: WHP on Windows x64
+    runs-on: windows-2025
     timeout-minutes: 20
     defaults:
       run:
@@ -32,7 +26,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-          if ($arch.ToString() -ne '${{ matrix.arch }}') { throw "Unexpected Windows architecture $arch." }
+          if ($arch.ToString() -ne 'X64') { throw "Unexpected Windows architecture $arch." }
           Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,BuildNumber
           Get-CimInstance Win32_Processor | Format-List Name,VMMonitorModeExtensions,VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions
           Get-CimInstance Win32_ComputerSystem | Format-List Manufacturer,Model,HypervisorPresent
@@ -73,7 +67,7 @@ jobs:
           }
           & $installer
           $bin = Join-Path $env:MSB_HOME 'bin'
-          if ((Get-FileHash "$bin/msb.exe").Hash -ne '${{ matrix.msb_sha }}') {
+          if ((Get-FileHash "$bin/msb.exe").Hash -ne '63fbe0c09ca0b0594c0b01872b436cf470f547741ac4dac41cd337be5fd8f6ca') {
             throw 'The installed msb.exe checksum did not match the native release.'
           }
           $env:PATH = "$bin;$env:PATH"

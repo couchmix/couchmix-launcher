@@ -1,6 +1,6 @@
 # Exercise the installed Windows CLI as a disposable, non-administrator user on a hosted runner.
 [CmdletBinding()]
-param([string]$Kit, [string]$Arch, [string]$Output, [string]$Baseline, [switch]$Worker)
+param([string]$Kit, [string]$Output, [string]$Baseline, [switch]$Worker)
 $ErrorActionPreference = 'Stop'
 
 if ($Worker) {
@@ -42,7 +42,7 @@ if ($Worker) {
     }
     $env:COUCHMIX_ARTIFACT_DIR = "$stage/kit"
     & "$stage/kit/install.ps1"
-    & $cfg.python "$stage/release-native.py" --kit "$stage/kit" --arch $cfg.arch --receipt "$stage/results/native-build.json" --carts "$stage/results/carts"
+    & $cfg.python "$stage/release-native.py" --kit "$stage/kit" --arch x64 --receipt "$stage/results/native-build.json" --carts "$stage/results/carts"
     exit $LASTEXITCODE
 }
 
@@ -61,7 +61,7 @@ try {
     Copy-Item $PSCommandPath,"$PSScriptRoot/release-native.py" -Destination $stage
     $python = (& python.exe -c 'import sys; print(sys.executable)').Trim()
     if (!$python -or !(Test-Path -LiteralPath $python)) { throw 'Could not locate the configured native Python.' }
-    @{sid=$account.SID.Value; arch=$Arch; python=$python} |
+    @{sid=$account.SID.Value; python=$python} |
         ConvertTo-Json | Set-Content "$stage/settings.json"
     & icacls.exe $stage /grant ("*" + $account.SID.Value + ':(OI)(CI)M') /q
     if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to the isolated test directory.' }
