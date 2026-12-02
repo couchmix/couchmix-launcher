@@ -32,7 +32,7 @@ def record(filename):
 
 def save(signum, frame):
     record("received-term")
-    time.sleep(1)
+    time.sleep(3)
     record("save-complete")
     sys.exit(0)
 
@@ -89,17 +89,11 @@ if not child_exited:
     except ProcessLookupError:
         child_exited = True
 
-deadline = time.monotonic() + 25.0
-while not child_exited and time.monotonic() < deadline:
+# The host timeout reports a stalled stop. Keep the guest alive while the
+# application finishes its final save, including a delayed filesystem flush.
+while not child_exited:
     reap()
     time.sleep(0.05)
-
-if not child_exited:
-    try:
-        os.kill(child.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-reap()
 
 libc.sync()
 libc.reboot(RB_POWER_OFF)
@@ -117,7 +111,7 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
     $result = [ordered]@{
         mode = $case; osVersion = $osVersion; architecture = $arch
         powershell = "$($PSVersionTable.PSVersion)"; msb = $version
-        bindAndLoopback = $false; savedBeforeStop = $null
+        bindAndLoopback = $false; savedBeforeStop = $null; stopSeconds = $null
         receivedTerm = $null; saveComplete = $null; passed = $false; error = $null; cleanupError = $null
     }
     $attempted = $false
@@ -164,6 +158,10 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
             throw 'Port 5901 must be listening only on 127.0.0.1.'
         }
         $result.bindAndLoopback = $true
+        if ([IO.File]::Exists((Join-Path $stateDir 'received-term')) -or
+            [IO.File]::Exists((Join-Path $stateDir 'save-complete'))) {
+            throw 'The guest started its save before the probe requested shutdown.'
+        }
 
         if ($case -eq 'Managed') {
             & msb signal --job $job --signal TERM $name | Out-Host
@@ -172,7 +170,9 @@ function Invoke-Probe([string]$case, $version, $osVersion, $arch) {
             if ($LASTEXITCODE -ne 0) { throw 'Waiting for the managed job to exit failed.' }
             $result.savedBeforeStop = Test-Receipt $stateDir 'save-complete' $name
         }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
         & msb stop -t 30 $name | Out-Host
+        $result.stopSeconds = [Math]::Round($timer.Elapsed.TotalSeconds, 3)
         if ($LASTEXITCODE -ne 0) { throw 'Graceful msb stop failed.' }
         $result.receivedTerm = Test-Receipt $stateDir 'received-term' $name
         $result.saveComplete = Test-Receipt $stateDir 'save-complete' $name
