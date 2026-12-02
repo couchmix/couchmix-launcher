@@ -89,6 +89,14 @@ and run `. ./dist/install.ps1`. Keep the variable set for the first build
 so it can use the local sysroot. Both installers and the build command
 check local artifacts against the same SHA-256 digests as downloads.
 
+Pass `--image-layout /path/to/layout` to `dev/build-release.py` to make a
+full candidate from the two native guest images assembled by
+`dev/console/image-index.py`. The build verifies the OCI index, both child
+manifests and their configs before embedding the same index digest used on
+release. For private testing, an OCI archive can be imported into the pinned
+microsandbox installation under the immutable reference printed by the image
+build. A published kit pulls that index from GHCR on first sim launch.
+
 For public distribution, set the Actions repository variable
 `COUCHMIX_RELEASE_REPOSITORY` to an existing public GitHub `OWNER/REPO`.
 The source repository is currently private. Both installers and the CLI
@@ -362,9 +370,7 @@ its code (a salted hash of it, never the code).
 - ssh by hand: `ssh -o HostKeyAlias=couchmix-ID -o
   UserKnownHostsFile=~/.config/couchmix-dev/known_hosts couchmix@ADDRESS`.
 
-`--console user@host` reaches a console as your own ssh does instead (with
-`--target console`, or `"target": "console"` in `couchmix-dev.json`, when
-nothing is paired), and with nothing paired, `--target console` means
+`--console user@host` reaches a console through your own SSH configuration, and with nothing paired, `--target console` means
 `couchmix@couchmix.local` as before. The user is the one the console runs
 as: the supervisor's socket is in that user's runtime directory.
 `COUCHMIX_DEV_SSH` passes more ssh options, such as `-F` and a config file.

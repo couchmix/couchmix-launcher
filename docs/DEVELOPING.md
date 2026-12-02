@@ -183,20 +183,24 @@ also includes a `debian:trixie` arm64 container for development. [console/carts]
 
 ## Working on a game
 
-Developer mode is the fast loop, and it's on from a console's first boot
-(Settings > About > **Developer mode** turns it off, and on again). Plug the
-console in, go through first-time setup on the TV and join it to your
-Wi-Fi, then use `couchmix-dev` from your computer (macOS or Linux, with
-`python3` 3.9 or later), on the same network:
+Install the standalone development kit on macOS, Linux or Windows. For a
+new SDL3 game, create a project and start the live development loop.
 
 ```sh
-couchmix-dev find             # the consoles on this network, and what to do next with each
-couchmix-dev pair             # the TV asks to allow this computer: type its code here, then Allow
-couchmix-dev init --build ./build.sh --cart build/cart   # once, in your project
-couchmix-dev run --watch      # build, push, play; again on every change
-couchmix-dev logs             # what the game prints, and the console's lines about it
-couchmix-dev stats            # fps, frame time, memory, size drawn at
+couchmix new my-game
+cd my-game
+couchmix dev
 ```
+
+For hardware, finish first-time setup on the TV and join the development
+computer's network. Developer mode is on from first boot and can be toggled
+in Settings > About. The CLI discovers the TV and prompts for pairing.
+With no configured TV or pairing candidate, it starts the browser simulator.
+The first simulator launch offers to install microsandbox.
+
+For an existing game, `couchmix init` records its build command, cart path
+and watch globs. `couchmix run --watch` provides the scriptable development
+loop. The checkout entrypoint `dev/couchmix-dev` accepts the same commands.
 
 Pairing is once per computer: the TV shows a 6-digit code, `pair` checks
 it against its own, and only when they match does it tell you to choose
