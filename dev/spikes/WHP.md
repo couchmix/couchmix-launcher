@@ -1,13 +1,28 @@
 # Windows Hypervisor Platform verification
 
-Recorded on Halo and ROCK 5C on 2026-12-01–02 Pacific. Microsandbox v0.8.4 is the release under test.
+Recorded on Halo, ROCK 5C and native private CI runners on 2026-12-01–02 Pacific. Microsandbox v0.8.4 is the release under test.
 
 | Environment | Host virtualization | Couchmix bind and loopback on 5901 | InitHandoff / Managed shutdown receipts |
 | --- | --- | --- | --- |
 | Halo x64, QEMU with a Debian x64 guest | **Pass.** The guest booted with Secure Boot, saw AMD SVM and nested paging, and ran a second guest through KVM. | Requires Windows WHP | Requires Windows WHP |
 | ROCK 5C ARM64, vendor Linux | KVM created a VM. The kernel lacks guest EL2 for a nested Windows hypervisor. | Requires Windows WHP | Requires Windows WHP |
-| Windows x64 | Retail Windows 11 Setup booted on Halo. WHP requires a provisioned Windows installation. | Unverified | Unverified / unverified |
-| Windows ARM64 | Requires a Windows ARM64 host exposing WHP. Halo has an AMD CPU. | Unverified | Unverified / unverified |
+| Windows Server 2025 x64 hosted runner | WHP enabled, API present, pinned installer and doctor passed | Passed using a foreground sandbox owner | Passed in 3.459 s / 0.290 s |
+| Windows 11 Enterprise ARM64 hosted runner | Cobalt 100, firmware virtualization disabled. WHP API reported absent and doctor failed. | Guest unavailable | Unverified / unverified |
+
+## Native Windows CI
+
+The standard private runner matrix verified the official v0.8.4 installer checksum and the architecture-specific installed executable. Windows Server 2025 build 26100 had the optional feature enabled and the WHP API reported a hypervisor. The Windows 11 Enterprise ARM64 build 26200 Cobalt 100 host reported firmware virtualization disabled. Enabling `HypervisorPlatform` succeeded with `RestartNeeded=True`. In that boot the WHP API still reported `present=0` and `msb doctor` reported an unavailable hypervisor. Each hosted job starts a fresh VM. GitHub describes nested virtualization on these runners as experimental. An ARM64 Windows system with working WHP remains necessary for the lifecycle test. [x64 job](https://github.com/couchmix/couchmix-launcher/actions/runs/46914003038/job/143576827409) · [ARM64 job](https://github.com/couchmix/couchmix-launcher/actions/runs/46914003038/job/143576828013) · [GitHub hosted-runner limitations](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners#preinstalled-software-for-github-owned-images)
+
+On x64, detached `msb create` returned Windows error 5 before guest startup in two jobs, including with the default user-profile storage. The trace showed the verified OCI image pull, database insertion and runtime path resolution. The v0.8.4 Windows detached launcher requests `CREATE_BREAKAWAY_FROM_JOB`. The foreground command keeps the VM in the CI job's process tree, and both probes passed there. The HTTP token came from the Windows bind and the Windows listener was restricted to 127.0.0.1:5901. Direct `msb stop -t 30` took 3.459 seconds and recovered both the immediate SIGTERM receipt and the save fsynced three seconds later. The managed job saved before `msb stop`, which took 0.290 seconds. Cleanup passed in both cases. [Detached create diagnostics](https://github.com/couchmix/couchmix-launcher/actions/runs/46913001825/job/143573255634) · [v0.8.4 process creation](https://github.com/superradcompany/microsandbox/blob/v0.8.4/sdk/rust/lib/runtime/spawn.rs#L673-L679)
+
+Run `./dev/tests/m0-windows.ps1 -Mode Both -Attached` from a native PowerShell 7 terminal to reproduce the passing configuration. The test starts this command in the background as an ordinary child of PowerShell and keeps that owner alive through `msb stop`. Its bind directory contains the test's `init.py`, `probe.py` and token.
+
+```powershell
+$image = 'docker.io/library/python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e'
+msb run --name $name --mount-dir "${stateDir}:/probe" -p '127.0.0.1:5901:5901' `
+  --init /usr/local/bin/python3 --init-arg /probe/init.py --entrypoint /bin/sh $image `
+  -- -c 'echo ready > /probe/owner-ready; exec sleep 300'
+```
 
 ## Reproduce the Halo preflight
 
@@ -30,9 +45,9 @@ WHP-PREFLIGHT-L2-PASS KVM_EXIT_IO port=0xe9 byte=42
 
 The first Podman pull in the normal store failed to represent GID 65534 on `/run/dnsmasq`. The reproduction uses a private VFS store with `vfs.ignore_chown_errors=true`. Allow about 7 GiB under `~/.cache/couchmix-whp-preflight`, including the 328 MiB Debian disk. Each run gets a separate copy-on-write guest disk, TPM state, UEFI variables and serial log. The tested run used 18 MiB beyond the shared cache. Podman runs with `--network none`. QEMU offers isolated guest DHCP with `restrict=on`. The command publishes zero host ports.
 
-## Windows verification still needed
+## Local Windows testing on Halo
 
-The connected development environment identified itself as Linux x64. Inspection of the available VM disks, install media, running guests and Podman images found Debian and Couchmix Linux images. A provisioned Windows guest or registered Windows evaluation with terms already accepted by its owner was unavailable here. Microsoft's Windows developer VM download URL currently redirects to its developer tools page. Its deployment lab kit provides evaluation VMs. The Windows 11 Enterprise evaluation calls for registration and Windows Setup requires the owner’s license acceptance. A licensed Windows installation is still required for the WHP probe. [Microsoft developer VM page](https://developer.microsoft.com/en-us/windows/downloads/virtual-machines/) · [Microsoft deployment lab kit](https://learn.microsoft.com/en-us/microsoft-365/enterprise/modern-desktop-deployment-and-management-lab?view=o365-worldwide) · [Microsoft Evaluation Center](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise) · [Windows Setup EULA option](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-command-line-options?view=windows-11#eula)
+The connected development environment identified itself as Linux x64. Inspection of the available VM disks, install media, running guests and Podman images found Debian and Couchmix Linux images. A provisioned Windows guest or registered Windows evaluation with terms already accepted by its owner was unavailable here. Microsoft's Windows developer VM download URL currently redirects to its developer tools page. Its deployment lab kit provides evaluation VMs. The Windows 11 Enterprise evaluation calls for registration and Windows Setup requires the owner’s license acceptance. A provisioned Windows installation is still required to repeat that probe on Halo. [Microsoft developer VM page](https://developer.microsoft.com/en-us/windows/downloads/virtual-machines/) · [Microsoft deployment lab kit](https://learn.microsoft.com/en-us/microsoft-365/enterprise/modern-desktop-deployment-and-management-lab?view=o365-worldwide) · [Microsoft Evaluation Center](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise) · [Windows Setup EULA option](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-command-line-options?view=windows-11#eula)
 
 ### Run Windows x64 on Halo from an ISO or installed disk
 
