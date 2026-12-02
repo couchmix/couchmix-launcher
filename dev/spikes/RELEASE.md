@@ -118,6 +118,10 @@ On Windows 11 x64 with WHP, the rehearsal kit generated a fresh SDL3 starter and
 
 Remaining device checks are a physical Pi 5, a physical Bluetooth gamepad in the browser, and an HVF guest boot on a capable Apple Silicon Mac. The hosted Mac built the hardware SDK but could not create an HVF guest. The browser tests injected standard Gamepad API reports and verified the response in a rendered game. [Hosted macOS preflight and gamepad test](SIM.md) · [Windows host results](WHP.md)
 
+- **Pi 5.** Acquire the board claim, select the paired Pi, and run `couchmix check --target console --console ID --json` from a built starter. Record the board model, cart hash, first frame, Home/resume and SIGTERM results, then release the claim. [Claim procedure](../../CLAUDE.md#claim-the-pi-before-you-use-it) · [Physical cart reference results](fed7338-rock.json)
+- **Apple Silicon simulator.** On a Mac with HVF access, run the installed-kit simulator check with the release OCI archive and index digest above. A successful run records an actual guest boot, a rendered game and save recovery at restart. [Installed-kit procedure](SIM.md#repeat)
+- **Physical Bluetooth controller.** Pair the controller to the computer running the browser. Open the viewer for a fresh SDL3 starter in that browser, press a face button to expose the controller to the Gamepad API, and check the HUD’s connected count. Move the square with the D-pad and press the south face button to change its color. Record the controller model, Bluetooth connection, browser and before/after frames. This check can use the Halo simulator through an SSH forward or run alongside the Mac check.
+
 ## Local regression suites
 
 | Suite | Passed | Environment skips |
