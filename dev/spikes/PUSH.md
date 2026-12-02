@@ -63,6 +63,20 @@ A third push disconnected 8,192 bytes into a 2,097,175-byte replacement. The CLI
 
 The same CLI pushed a small directory to a second private supervisor running the predecessor revision `bbf634a`, which does not advertise delta support. It transferred the complete 15,682-byte archive and its 230-byte sibling manifest. Both disposable supervisors and their storage were cleaned up, and the claim status returned `No claim.`
 
+### Archive writes after the delta I/O fixes
+
+On December 2, 2026, the claimed ROCK 5C repeated the Wi-Fi test at `fbf6711d`. Growing an asset from 12 KiB to 32,787 bytes left the 64 MiB asset at the same archive offset and preserved its installed inode. The cold push took 13.41 s. The edit transferred 32,787 game bytes and took 4.12 s end to end, including 3.30 s of supervisor preparation. On this workload the improvement was in bytes written. Full push time remained above three seconds. [Tested implementation](https://github.com/couchmix/couchmix-launcher/commit/fbf6711dffa76fc250d494ca2c5a0bffd22adfce)
+
+| Supervisor counter | Warm edit (bytes) |
+| --- | ---: |
+| Installed tree data written | 32,787 |
+| ZIP data and metadata written | 33,223 |
+| Spare ZIP bytes compared before writing | 67,150,492 |
+| Staged ZIP bytes reread for hashing | 33,020 |
+| Source bytes hashed | 67,183,035 |
+
+Disconnecting after 8,192 bytes of the next upload preserved the previous install and running PID. The game then paused, resumed, and relaunched from that install. A separate legacy supervisor accepted the full archive fallback. Both private services were cleaned up and the board claim was released.
+
 ## Physical LAN distribution verification
 
 On December 2, 2026, a Linux x86_64 host installed the locally built zipapp with the rendered `install.sh` and ran `couchmix serve`. The installed artifact's SHA-256 was `cfd306a1856dfea4d49b734468db20436fb5d01c8c028dda3742a88db12a4428`. The claimed ROCK 5C reached the publisher over `wlan0`. Its temporary current-checkout supervisor used the normal URL policy and a private library. The CLI used a disposable pairing record referencing the existing verified OpenSSH host key and identity.
