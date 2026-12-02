@@ -8,6 +8,8 @@ Debian arm64 sysroot and verifies both against the CLI's pinned SHA-256 values.
 The hardware path uses no container or VM. The installers and standalone CLI
 are assembled locally and in the release workflow. Native C and C++ builds passed on Apple Silicon macOS, both Linux
 architectures and both Windows architectures. Public release is pending.
+The [release acceptance report](spikes/RELEASE.md) records the tested kit,
+its checksums and the remaining device checks.
 
 With the CLI on PATH, create a project and start the development loop:
 

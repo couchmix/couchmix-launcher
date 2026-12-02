@@ -1,0 +1,31 @@
+# Zero-touch development kit acceptance
+
+The December 2, 2026 private release rehearsal assembled both installers, the standalone CLI and the arm64 sysroot together. The CLI pins the OCI index built from the same commit, `f5ff6ee133f4dc5cd4a61ee6fcf2db581da8a889`. The archive was downloaded from Actions and independently checked against the CLI pin, both platform manifests and all 47 layer descriptors. [Private release rehearsal](https://github.com/couchmix/couchmix-launcher/actions/runs/46925592058)
+
+| Release artifact | SHA-256 |
+| --- | --- |
+| `couchmix.pyz` | `09a0b9c9a3cf7a721c6638cbbc2f5c0f8ddf2c5cf1155635bfb4afe50cc6d328` |
+| `couchmix-1` sysroot | `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707` |
+| Two-platform OCI index | `70ce5335737f69d51ad858da070f0a6699f08117097c4f948261e4566262df90` |
+
+## Hardware and simulator coverage
+
+The installed CLI built the SDL3 starter as C and C++ on native Apple Silicon macOS, Linux x64 and ARM64, and Windows x64 and ARM64. A claimed physical ROCK 5C ran all ten carts from the integrated SDK matrix. Each cart rendered a frame, paused and resumed on Home, and saved on SIGTERM. The same board installed a game, its cover and a content pack from `couchmix serve`, then updated them through the console catalog. [Cart hashes and measurements](NATIVE-CARTS.md) · [LAN distribution and Wi-Fi measurements](PUSH.md)
+
+The 67 MB stored cart took a median 9.33 s to upload and durably prepare over Wi-Fi. Delta sync sent 32,787 game bytes for a one-file edit and completed in 4.18 s. Disconnecting a subsequent upload preserved the previous install and its running game. [Hardware benchmark](PUSH.md#physical-delta-sync-verification)
+
+Microsandbox 0.8.4 with `--init` hands shutdown to the console's PID 1. Direct `msb stop -t 30` allowed the supervisor to finish a SIGTERM save, and restarting the guest recovered it. The spike recorded both the failing default invocation and the passing handoff, including deliberately delayed saves. [Milestone 0 evidence](M0.md)
+
+On Windows 11 x64 with WHP, the rehearsal kit generated a fresh SDL3 starter and rendered its first frame in 7.78 s. Home paused and resumed it, and it exited 0.384 s after SIGTERM. Edge rendered the 1920×1080 noVNC canvas and received 31,680 stereo audio frames. A running probe wrote a new 417-frame save during `couchmix down`, and the next boot recovered it from the same ext4 volume. [Windows test procedure and results](WHP.md)
+
+Remaining device checks are a physical Pi 5, a physical Bluetooth gamepad in the browser, an HVF guest boot on a capable Apple Silicon Mac, and WHP on Windows ARM64. The hosted Mac built the hardware SDK but could not create an HVF guest. The browser tests injected standard Gamepad API reports and verified the response in a rendered game. Windows ARM64 simulation is gated before runtime download. [Hosted macOS preflight and gamepad test](SIM.md) · [Windows host results](WHP.md)
+
+## Local regression suites
+
+| Suite | Passed | Environment skips |
+| --- | ---: | ---: |
+| `dev/tests` | 226 | 0 |
+| `console/tests` | 772 | 38 |
+| `console/runner/tests` | 49 | 9 |
+| Console input tests | 77 | 16 |
+| **Total** | **1,124** | **63** |
