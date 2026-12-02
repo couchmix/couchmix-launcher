@@ -164,6 +164,21 @@ class DeltaFiles(unittest.TestCase):
                     other.unlink()
                 staged.unlink()
 
+    def test_unopenable_spare_falls_back_to_private_output(self):
+        spare = self.base / dev_archive.SPARE
+        spare.write_bytes(b"old data")
+        staged = self.base / "staged"
+        real_open = os.open
+        def deny_spare(path, flags, *args):
+            if Path(path) == staged and flags & os.O_NOFOLLOW:
+                raise PermissionError("unreadable spare")
+            return real_open(path, flags, *args)
+        with mock.patch.object(os, "open", side_effect=deny_spare):
+            with dev_archive.private_output(staged, self.target, True) as out:
+                out.write(b"new")
+        self.assertEqual(staged.read_bytes()[:3], b"new")
+        self.assertFalse(spare.exists())
+
     def test_legacy_receipt_requires_upload_and_keeps_original_fingerprints(self):
         legacy = self.install()
         snapshots = {path: dev_install.fingerprint(path) for path in legacy.rglob("*") if path.is_file()}
