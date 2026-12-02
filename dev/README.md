@@ -138,8 +138,11 @@ couchmix up --target sim --install-msb --no-open
 couchmix down --target sim
 ```
 
-The browser TV listens at `http://127.0.0.1:5901/`. To view another
-development computer over SSH, forward port 5901 to your own loopback
+The browser TV listens at `http://127.0.0.1:5901/`. On startup,
+`couchmix up` returns once the launcher displays its first frame and the
+supervisor responds. The viewer and its regular metrics are accessible
+while the launcher loads. To view another development computer over SSH,
+forward port 5901 to your own loopback
 interface. The named volume survives stopped sandboxes and image upgrades.
 Linux needs read/write access to KVM. macOS requires Apple Silicon and HVF.
 Windows x64 needs Windows Hypervisor Platform and a reboot after enabling it.
