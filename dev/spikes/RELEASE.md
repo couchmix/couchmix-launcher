@@ -6,6 +6,8 @@ The physical ROCK 5C ran the same SDL3 executable twice with different builds of
 
 An isolated Python 3.9 zipapp scaffolded and built a game, then served it over HTTP. Its source manifest referenced `./%63over.png?revision=4` and `./packs/Episode%201.pck`. The test followed the served catalog, downloaded both assets and verified that the compressed cart contained just the executable. The watcher tests also exercised an ignored directory with an escaped space outside a Git checkout, and a tracked filename beginning with `:(glob)` inside a checkout.
 
+On Windows 11 x64, `couchmix build --bundle-from` replaced a library from a path containing spaces and Unicode while retaining the game executable's digest and modification time. The packaged cover and content pack matched their source bytes through the Windows HTTP server. A prepacked push installed the same cover on the simulator. [Windows SDK and asset measurements](WHP.md#windows-sdk-rebuild-and-distribution-acceptance)
+
 ## Launcher-readiness rehearsal
 
 The December 2, 2026 private rehearsal passed with launcher frame readiness enabled. The release CLI waits for the launcher window to map before reporting that the TV is ready. The candidate revision `74517f76b067440ec391cae1d4dc19be11d8b8e0` has the exact source tree of `e6f4d36`. Both console image builds, kit assembly, all four native SDK jobs and the installed Linux simulator smoke test passed. The workflow skipped tag-only public promotion. [Release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970)
@@ -104,8 +106,8 @@ Remaining device checks are a physical Pi 5, a physical Bluetooth gamepad in the
 
 | Suite | Passed | Environment skips |
 | --- | ---: | ---: |
-| `dev/tests` | 232 | 0 |
-| `console/tests` | 772 | 38 |
+| `dev/tests` | 238 | 0 |
+| `console/tests` | 773 | 37 |
 | `console/runner/tests` | 49 | 9 |
 | Console input tests | 77 | 16 |
-| **Total** | **1,130** | **63** |
+| **Total** | **1,137** | **62** |
