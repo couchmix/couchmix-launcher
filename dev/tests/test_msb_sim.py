@@ -92,10 +92,55 @@ class Simulator(unittest.TestCase):
         owner.return_value.poll.return_value = 1
         with self.assertRaisesRegex(cli.Fail, "exited 1"):
             self.sim.up()
-        self.record.return_value = "stopped", self.labels()
-        with self.assertRaisesRegex(cli.Fail, "fresh"):
-            self.sim.up()
         self.calls.assert_not_called()
+
+    def test_switch_to_attached_preserves_the_stopped_guests_disk_and_display(self):
+        self.sim.disk_state = True
+        labels = self.labels(mode="1280x720")
+        started = "running", dict(labels, **{self.sim.owner + ".attached": "1"})
+        self.record.side_effect = [("stopped", labels), started]
+        with patch.dict(os.environ, COUCHMIX_SIM_ATTACHED="1"), patch.object(self.sim, "attached_run") as launch:
+            launch.return_value.poll.return_value = None
+            self.sim.up()
+            self.assertIn("COUCHMIX_DEV_MODE=1280x720", launch.call_args.args)
+            self.assertIn(self.sim.volume + ":/home/couch/couchmix:kind=disk,size=8G", launch.call_args.args)
+            self.calls.assert_called_once_with("remove", self.sim.container)
+            launch.return_value.terminate.assert_not_called()
+        self.calls.reset_mock()
+        self.record.side_effect = [("stopped", started[1])]
+        with patch.dict(os.environ, COUCHMIX_SIM_ATTACHED="0"):
+            self.sim.up()
+        self.assertEqual([call.args[0] for call in self.calls.call_args_list], ["remove", "create"])
+        self.assertIn("COUCHMIX_DEV_MODE=1280x720", self.calls.call_args.args)
+
+    def test_attached_start_reaps_owner_on_mismatched_guest_without_stopping_it(self):
+        self.sim.disk_state = True
+        self.record.side_effect = [None, ("running", self.labels(ref="other")), ("running", self.labels(ref="other"))]
+        with patch.dict(os.environ, COUCHMIX_SIM_ATTACHED="1"), patch.object(self.sim, "attached_run") as launch:
+            owner = launch.return_value
+            owner.poll.return_value = None
+            with self.assertRaisesRegex(cli.Fail, "configuration differs"):
+                self.sim.up()
+            owner.terminate.assert_called_once_with()
+            owner.wait.assert_called_once_with(timeout=10)
+            self.calls.assert_not_called()
+
+    def test_attached_deadline_reaps_owner_even_when_graceful_stop_fails(self):
+        self.sim.disk_state = True
+        labels = dict(self.labels(), **{self.sim.owner + ".attached": "1"})
+        self.record.side_effect = [None, ("running", labels), ("running", labels)]
+        self.calls.side_effect = cli.Fail("simulated stop error")
+        with patch.dict(os.environ, COUCHMIX_SIM_ATTACHED="1"), patch.object(self.sim, "attached_run") as launch, \
+                patch.object(cli.time, "monotonic", side_effect=[0, 1801]):
+            owner = launch.return_value
+            owner.poll.return_value = None
+            owner.wait.side_effect = [subprocess.TimeoutExpired("msb", 10), 0]
+            with self.assertRaisesRegex(cli.Fail, "startup deadline"):
+                self.sim.up()
+            self.calls.assert_called_once_with("stop", "-t", "30", self.sim.container, timeout=40)
+            owner.terminate.assert_called_once_with()
+            owner.kill.assert_called_once_with()
+            self.assertEqual(owner.wait.call_count, 2)
 
     def test_start_existing_guest_and_reconfigure_only_while_stopped(self):
         for status, action in (("running", []), ("stopped", ["start"])):
@@ -119,6 +164,17 @@ class Simulator(unittest.TestCase):
                     cli.Sim.run(self.sim, operation, self.sim.container)
             with self.assertRaisesRegex(cli.Fail, "msb stop failed"):
                 cli.Sim.run(self.sim, "stop", self.sim.container)
+
+    def test_win32_access_denied_explains_job_contained_start(self):
+        result = subprocess.CompletedProcess([], 1, "Access is denied. (os error 5)", "")
+        with patch.object(cli.sys, "platform", "win32"), patch.object(cli.subprocess, "run", return_value=result):
+            for operation in ("create", "start"):
+                with self.subTest(operation), self.assertRaisesRegex(cli.Fail, "os error 5.*COUCHMIX_SIM_ATTACHED"):
+                    cli.Sim.run(self.sim, operation, self.sim.container)
+            result.stdout = "(os error 50)"
+            with self.assertRaises(cli.Fail) as error:
+                cli.Sim.run(self.sim, "start", self.sim.container)
+            self.assertNotIn("COUCHMIX_SIM_ATTACHED", str(error.exception))
 
     def test_foreign_sandbox_and_stop_timeout(self):
         self.calls.side_effect = [json.dumps([{"name": self.sim.container}]),

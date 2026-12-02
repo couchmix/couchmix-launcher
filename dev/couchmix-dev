@@ -790,6 +790,10 @@ class Sim:
                            "A hosted Mac VM may lack nested virtualization even when msb doctor succeeds. "
                            "Hardware deployment is available with --target console.")
             detail = clean_text(result.stderr or result.stdout, 1600)
+            if (sys.platform == "win32" and args[0] in ("create", "start")
+                    and re.search(r"\bos error 5\b", result.stderr + result.stdout, re.I)):
+                detail += (" Windows may prevent detached startup inside a job. "
+                           "In PowerShell, set $env:COUCHMIX_SIM_ATTACHED='1' and retry in this session.")
             raise Fail(f"msb {args[0]} failed for {self} (exit {result.returncode}): {detail}")
         return result.stdout
 
@@ -838,7 +842,8 @@ class Sim:
             raise Fail(f"the sim configuration changed: {COMMAND} down --target sim, then up --target sim")
 
     def up(self, mode=None):
-        if mode and not re.fullmatch(r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}", mode):
+        mode_pattern = r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}"
+        if mode and not re.fullmatch(mode_pattern, mode):
             raise Fail("--mode must be a display size such as 1920x1080")
         record = self.record()
         image = self.image()
@@ -846,9 +851,15 @@ class Sim:
         # The opt-in owner stays in that job and shares normal lifecycle/stop semantics.
         attached = self.disk_state and os.environ.get("COUCHMIX_SIM_ATTACHED") == "1"
         owner = None
-        if record and not self.compatible(record[1], mode):
+        switch_owner = (self.disk_state and record and record[0] == "stopped"
+                        and (record[1].get(self.owner + ".attached") == "1") != attached)
+        if record and (not self.compatible(record[1], mode) or switch_owner):
             if record[0] != "stopped":
                 raise Fail(f"stop {self} with {COMMAND} down --target sim before changing its image or settings")
+            if switch_owner and mode is None:
+                previous_mode = record[1].get(self.owner + ".mode", "")
+                if re.fullmatch(mode_pattern, previous_mode):
+                    mode = previous_mode
             # Only a stopped, Couchmix-owned sandbox is replaced. The persistent
             # state is a separate named volume, never an owned or anonymous mount.
             self.run("remove", self.container)
@@ -875,13 +886,19 @@ class Sim:
                 self.run("create", image, *settings, timeout=1800)
         elif record[0] == "stopped":
             if attached:
-                if record[1].get(self.owner + ".attached") != "1":
-                    raise Fail("select a fresh COUCHMIX_DEV_CONTAINER for attached Windows startup")
                 owner = self.attached_run("--name", self.container, "--", "infinity")
             else:
                 self.run("start", self.container, timeout=120)
         elif record[0] != "running":
             raise Fail(f"{self} is {record[0]}; inspect it with msb --local inspect {self.container}")
+        try:
+            self.wait_ready(owner, mode)
+        except BaseException:
+            if owner is not None and owner.poll() is None:
+                self.abort_attached(owner, mode)
+            raise
+
+    def wait_ready(self, owner, mode):
         deadline = time.monotonic() + (1800 if owner else 60)
         while time.monotonic() < deadline:
             if owner and (status := owner.poll()) is not None:
@@ -894,20 +911,31 @@ class Sim:
                     if not current or current[0] != "running":
                         time.sleep(.25)
                         continue
-                    if not self.compatible(current[1], mode):
+                    if current[1].get(self.owner + ".attached") != "1" or not self.compatible(current[1], mode):
                         raise Fail("the attached simulator configuration differs from the requested guest")
                 return
             time.sleep(.25)
-        if owner:
-            # Allow guest PID 1 to sync the named disk before closing the owner.
-            self.down()
-            try:
-                owner.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                owner.terminate()
-                owner.wait(timeout=10)
         raise Fail(f"the console did not become ready before the startup deadline. Inspect its boot log with "
                    f"msb --local logs --source system {self.container}")
+
+    def abort_attached(self, owner, mode):
+        try:
+            current = self.record()
+            if (current and current[0] == "running" and current[1].get(self.owner + ".attached") == "1"
+                    and self.compatible(current[1], mode)):
+                # Give the guest its normal save flush before reaping its owner.
+                self.down()
+                owner.wait(timeout=10)
+        except (Fail, OSError, subprocess.TimeoutExpired) as error:
+            say(f"Could not finish attached simulator shutdown: {error}", sys.stderr)
+        finally:
+            if owner.poll() is None:
+                owner.terminate()
+                try:
+                    owner.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    owner.kill()
+                    owner.wait()
 
     def attached_run(self, *args):
         # Redirect all handles: up returns on readiness while the owner continues

@@ -108,7 +108,9 @@ function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
     } else { throw "unexpected URL $Uri" }
 }
 function Get-Command($Name, $CommandType, $ErrorAction, [switch]$All) {
-    if ($Name -eq 'python.exe' -and !$env:NO_PYTHON) {
+    if ($Name -eq 'py.exe' -and $env:STORE_LAUNCHER) {
+        [pscustomobject]@{ Source = $env:STORE_LAUNCHER }
+    } elseif ($Name -eq 'python.exe' -and !$env:NO_PYTHON) {
         [pscustomobject]@{ Source = 'C:\Users\fixture\Microsoft\WindowsApps\python.exe' }
         if ($All) { [pscustomobject]@{ Source = $env:PYTHON_FIXTURE } }
     }
@@ -139,6 +141,15 @@ finally {
         incomplete = dst / "python-3.13.17-amd64"
         incomplete.mkdir()
         (incomplete / "python.exe").write_bytes(b"partial")
+        # A system py.exe can delegate to a Store interpreter. The base path
+        # exists and passes the probe, but is unsuitable for a persistent shim.
+        store = self.root / "WindowsApps" / "PythonSoftwareFoundation.Python" / "python.exe"
+        store.parent.mkdir(parents=True)
+        store.touch()
+        launcher = self.root / "py-fixture.ps1"
+        launcher.write_text("[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:STORE_BASE))\n"
+                            "$global:LASTEXITCODE = 0\n")
+        env.update(STORE_BASE=str(store), STORE_LAUNCHER=str(launcher))
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         runtime = "python-3.13.17-amd64"

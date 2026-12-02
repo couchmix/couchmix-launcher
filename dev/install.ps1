@@ -60,14 +60,15 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
         $probe = 'import base64,sys,ssl,zipfile; assert sys.version_info >= (3,9) and sys.maxsize>2**32; print(base64.b64encode(sys._base_executable.encode()).decode())'
         :findPython foreach ($bin in 'py.exe', 'python.exe', 'python3.exe') {
             foreach ($cmd in (Get-Command $bin -All -CommandType Application -ErrorAction SilentlyContinue)) {
-                if ($cmd.Source -like '*\Microsoft\WindowsApps\*') { continue }
+                if ($cmd.Source -match '[/\\]WindowsApps[/\\]') { continue }
                 $options = @()
                 if ($bin -eq 'py.exe') { $options = @('-3') }
                 try {
                     $encoded = & $cmd.Source @options -I -c $probe 2>$null
                     if ($LASTEXITCODE -ne 0 -or !$encoded) { continue }
                     $base = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
-                    if (![IO.Path]::IsPathRooted($base) -or ![IO.File]::Exists($base)) { continue }
+                    if ($base -match '[/\\]WindowsApps[/\\]' -or
+                        ![IO.Path]::IsPathRooted($base) -or ![IO.File]::Exists($base)) { continue }
                     $launcher = '"' + $base.Replace('%', '%%') + '"'
                     break findPython
                 } catch { continue }
