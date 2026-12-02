@@ -107,9 +107,10 @@ function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
         else { Copy-Item $env:ZIP_FIXTURE $OutFile }
     } else { throw "unexpected URL $Uri" }
 }
-function Get-Command($Name, $CommandType, $ErrorAction) {
+function Get-Command($Name, $CommandType, $ErrorAction, [switch]$All) {
     if ($Name -eq 'python.exe' -and !$env:NO_PYTHON) {
-        [pscustomobject]@{ Source = $env:PYTHON_FIXTURE }
+        [pscustomobject]@{ Source = 'C:\Users\fixture\Microsoft\WindowsApps\python.exe' }
+        if ($All) { [pscustomobject]@{ Source = $env:PYTHON_FIXTURE } }
     }
 }
 try {
@@ -128,13 +129,16 @@ finally {
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         dst = Path(env["LOCALAPPDATA"]) / "couchmix"
-        self.assertIn('python.exe "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
+        self.assertIn(f'"{sys._base_executable}" "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
         env["NO_PYTHON"] = env["CORRUPT"] = "1"
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SHA-256 verification failed", result.stderr)
         self.assertEqual((dst / "couchmix.pyz").read_bytes(), self.app.read_bytes())
         del env["CORRUPT"]
+        incomplete = dst / "python-3.13.17-amd64"
+        incomplete.mkdir()
+        (incomplete / "python.exe").write_bytes(b"partial")
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         runtime = "python-3.13.17-amd64"

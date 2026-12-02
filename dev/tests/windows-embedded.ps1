@@ -20,8 +20,25 @@ function Assert-NoSystemPython {
     }
 }
 Assert-NoSystemPython
+# Verify interrupted extraction recovery and preservation of unexpanded
+# registry entries on this disposable native runner.
+$partial = Join-Path $dest 'python-3.13.17-amd64'
+[void][IO.Directory]::CreateDirectory($partial)
+[IO.File]::WriteAllText((Join-Path $partial 'python.exe'), 'incomplete')
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+try {
+    $raw = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    $key.SetValue('Path', "%LOCALAPPDATA%\fixture;$raw", 'ExpandString')
+} finally { $key.Dispose() }
 $env:COUCHMIX_ARTIFACT_DIR = $kitDir
 . (Join-Path $kitDir 'install.ps1')
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+try {
+    if ($key.GetValueKind('Path') -ne 'ExpandString' -or
+        $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') -cne "${dest};%LOCALAPPDATA%\fixture;$raw") {
+        throw 'Installer changed the type or expanded the user Path.'
+    }
+} finally { $key.Dispose() }
 Assert-NoSystemPython
 
 $shim = (Get-Command couchmix.cmd -CommandType Application).Source

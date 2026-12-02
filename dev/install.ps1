@@ -54,35 +54,80 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
     try {
         Download-Checked "https://github.com/@COUCHMIX_REPOSITORY@/releases/download/$tag/couchmix.pyz" (Join-Path $stage 'couchmix.pyz') $digest
         $launcher = $null
-        foreach ($bin in 'py.exe', 'python.exe', 'python3.exe') {
-            $cmd = Get-Command $bin -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (!$cmd -or ($bin -ne 'py.exe' -and $cmd.Source -like '*\Microsoft\WindowsApps\*')) { continue }
-            $opt = @()
-            if ($bin -eq 'py.exe') { $opt = @('-3') }
-            try { & $cmd.Source @opt -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>$null }
-            catch { continue }
-            if ($LASTEXITCODE -eq 0) { $launcher = (@($bin) + $opt) -join ' '; break }
+        # Select the base interpreter, so installing from a temporary venv or
+        # changing PATH later cannot redirect the shim. ASCII output preserves
+        # Unicode paths across Windows PowerShell's native output encoding.
+        $probe = 'import base64,sys,ssl,zipfile; assert sys.version_info >= (3,9) and sys.maxsize>2**32; print(base64.b64encode(sys._base_executable.encode()).decode())'
+        :findPython foreach ($bin in 'py.exe', 'python.exe', 'python3.exe') {
+            foreach ($cmd in (Get-Command $bin -All -CommandType Application -ErrorAction SilentlyContinue)) {
+                if ($cmd.Source -like '*\Microsoft\WindowsApps\*') { continue }
+                $options = @()
+                if ($bin -eq 'py.exe') { $options = @('-3') }
+                try {
+                    $encoded = & $cmd.Source @options -I -c $probe 2>$null
+                    if ($LASTEXITCODE -ne 0 -or !$encoded) { continue }
+                    $base = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+                    if (![IO.Path]::IsPathRooted($base) -or ![IO.File]::Exists($base)) { continue }
+                    $launcher = '"' + $base.Replace('%', '%%') + '"'
+                    break findPython
+                } catch { continue }
+            }
         }
         if (!$launcher) {
             $hash = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
             $runtime = 'python-3.13.17-amd64'
             $runtimeDir = Join-Path $dest $runtime
-            if (!(Test-Path -LiteralPath (Join-Path $runtimeDir 'python.exe'))) {
+            $complete = Join-Path $runtimeDir '.couchmix-archive-sha256'
+            if (!(Test-Path -LiteralPath (Join-Path $runtimeDir 'python.exe') -PathType Leaf) -or
+                !(Test-Path -LiteralPath $complete -PathType Leaf) -or
+                [IO.File]::ReadAllText($complete) -ne $hash) {
                 $archive = Join-Path $stage 'python.zip'
                 Download-Checked 'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip' $archive $hash
                 $extracted = Join-Path $stage 'embedded'
                 Expand-Archive -LiteralPath $archive -DestinationPath $extracted
+                [IO.File]::WriteAllText((Join-Path $extracted '.couchmix-archive-sha256'), $hash)
+                if ([IO.Directory]::Exists($runtimeDir)) {
+                    [IO.Directory]::Move($runtimeDir, (Join-Path $stage 'old-runtime'))
+                }
                 [IO.Directory]::Move($extracted, $runtimeDir)
             }
             $launcher = '"%~dp0' + $runtime + '\python.exe"'
         }
         $shim = "@echo off`r`nsetlocal DisableDelayedExpansion`r`nset NoDefaultCurrentDirectoryInExePath=1`r`n$launcher `"%~dp0couchmix.pyz`" %*`r`nexit /b %errorlevel%`r`n"
-        [IO.File]::WriteAllText((Join-Path $stage 'couchmix.cmd'), $shim, [Text.Encoding]::ASCII)
+        if ($launcher -match '[^\x00-\x7f]') {
+            # cmd parses each top-level line under the active code page. Read
+            # the UTF-8 literal, then restore the caller's code page before exec.
+            $setPython = @(
+                'for /f "tokens=2 delims=:" %%p in (''chcp'') do set "_cmx_cp=%%p"'
+                'chcp 65001 >nul'
+                ('set "_cmx_python=' + $base.Replace('%', '%%') + '"')
+                'if defined _cmx_cp chcp %_cmx_cp% >nul'
+                '"%_cmx_python%"'
+            ) -join "`r`n"
+            $shim = $shim.Replace($launcher, $setPython)
+        }
+        [IO.File]::WriteAllText((Join-Path $stage 'couchmix.cmd'), $shim, [Text.UTF8Encoding]::new($false))
         Install-File 'couchmix.pyz'
         Install-File 'couchmix.cmd'
-        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        if (($userPath -split ';') -notcontains $dest) {
-            [Environment]::SetEnvironmentVariable('Path', "${dest};$userPath", 'User')
+        if ([Environment]::OSVersion.Platform -eq 'Win32NT') {
+            # Preserve unexpanded %VAR% entries and REG_EXPAND_SZ.
+            $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+            try {
+                $raw = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+                $kind = if ($null -eq $raw) { 'ExpandString' } else { $key.GetValueKind('Path') }
+                if (([Environment]::ExpandEnvironmentVariables([string]$raw) -split ';') -notcontains $dest) {
+                    $key.SetValue('Path', "${dest};$raw", $kind)
+                    if (!('Couchmix.EnvironmentUpdate' -as [type])) {
+                        Add-Type -Namespace Couchmix -Name EnvironmentUpdate -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint msg, System.UIntPtr wp, string lp, uint flags, uint timeout, out System.UIntPtr result);
+'@
+                    }
+                    $result = [UIntPtr]::Zero
+                    [void][Couchmix.EnvironmentUpdate]::SendMessageTimeout(
+                        [IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
+                }
+            } finally { $key.Dispose() }
         }
         if (($env:Path -split ';') -notcontains $dest) { $env:Path = "${dest};$env:Path" }
         Write-Output "Installed Couchmix $tag at $dest"
