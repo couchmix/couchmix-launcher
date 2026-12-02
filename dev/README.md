@@ -40,6 +40,7 @@ couchmix screenshot --target console -o frame.png
 couchmix pack build/cart -o dist/my-game.cmx
 ```
 
+Both check modes run the project's configured build before auditing its cart.
 The runtime check reports the game's observed peak in bytes. It compares that
 peak with representative game budgets of 1,177 MiB on a 2 GB board, 3,020 MiB
 on a 4 GB board and 3,584 MiB on an 8 GB board. Firmware reservations vary.
@@ -47,6 +48,7 @@ On a scoped game, `scope_budget_bytes` reports that console's enforced
 `MemoryMax` and `fits_scope_budget` gives the comparison. A console without
 a game scope reports an RSS estimate. The check samples after launch and
 resume and includes the scope peak from the final supervisor event when available.
+Exceeding the actual scope limit or every supported board budget fails the check.
 
 While the dev loop is running, press `r` to rebuild, `s` to reset the
 save and relaunch, `h` for Home, `p` for a screenshot, `t` to switch between
