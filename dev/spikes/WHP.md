@@ -6,7 +6,7 @@ Recorded on Halo and ROCK 5C on 2026-12-01–02 Pacific. Microsandbox v0.8.4 is 
 | --- | --- | --- | --- |
 | Halo x64, QEMU with a Debian x64 guest | **Pass.** The guest booted with Secure Boot, saw AMD SVM and nested paging, and ran a second guest through KVM. | Requires Windows WHP | Requires Windows WHP |
 | ROCK 5C ARM64, vendor Linux | KVM created a VM. The kernel lacks guest EL2 for a nested Windows hypervisor. | Requires Windows WHP | Requires Windows WHP |
-| Windows x64 | An installed Windows guest with WHP is required. | Unverified | Unverified / unverified |
+| Windows x64 | Retail Windows 11 Setup booted on Halo. WHP requires a provisioned Windows installation. | Unverified | Unverified / unverified |
 | Windows ARM64 | Requires a Windows ARM64 host exposing WHP. Halo has an AMD CPU. | Unverified | Unverified / unverified |
 
 ## Reproduce the Halo preflight
@@ -32,7 +32,7 @@ The first Podman pull in the normal store failed to represent GID 65534 on `/run
 
 ## Windows verification still needed
 
-The connected development environment identified itself as Linux x64. Inspection of the available VM disks, install media, running guests and Podman images found Debian and Couchmix Linux images. A provisioned Windows guest or registered Windows evaluation with terms already accepted by its owner was unavailable here. Microsoft's Windows developer VM download URL currently redirects to its developer tools page. Its deployment lab kit provides evaluation VMs. The Windows 11 Enterprise evaluation calls for registration and Windows Setup requires the owner’s license acceptance. The local run therefore stops at the host preflight. [Microsoft developer VM page](https://developer.microsoft.com/en-us/windows/downloads/virtual-machines/) · [Microsoft deployment lab kit](https://learn.microsoft.com/en-us/microsoft-365/enterprise/modern-desktop-deployment-and-management-lab?view=o365-worldwide) · [Microsoft Evaluation Center](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise) · [Windows Setup EULA option](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-command-line-options?view=windows-11#eula)
+The connected development environment identified itself as Linux x64. Inspection of the available VM disks, install media, running guests and Podman images found Debian and Couchmix Linux images. A provisioned Windows guest or registered Windows evaluation with terms already accepted by its owner was unavailable here. Microsoft's Windows developer VM download URL currently redirects to its developer tools page. Its deployment lab kit provides evaluation VMs. The Windows 11 Enterprise evaluation calls for registration and Windows Setup requires the owner’s license acceptance. A licensed Windows installation is still required for the WHP probe. [Microsoft developer VM page](https://developer.microsoft.com/en-us/windows/downloads/virtual-machines/) · [Microsoft deployment lab kit](https://learn.microsoft.com/en-us/microsoft-365/enterprise/modern-desktop-deployment-and-management-lab?view=o365-worldwide) · [Microsoft Evaluation Center](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise) · [Windows Setup EULA option](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-command-line-options?view=windows-11#eula)
 
 ### Run Windows x64 on Halo from an ISO or installed disk
 
@@ -42,7 +42,9 @@ With an official x64 installation ISO for your license or evaluation, start Wind
 dev/spikes/whp-windows.sh iso /path/to/windows-x64.iso
 ```
 
-On Halo this path booted the Debian 13.8.0 amd64 netinst ISO to its UEFI installer menu in Chromium over noVNC. Its SHA-256 matched the official distribution before and after the session. Exiting the helper removed the guest and its listener.
+On December 2, the retail x64 Windows 11 26H2 ISO booted through this helper. The Microsoft download form supplied `Windows11_Client_x64_en-us_26300_9457.iso` for English (United States). All 9,047,330,816 bytes matched Microsoft’s published SHA-256, `bd4307df32bc8af33b39ccecb1174aeb345386630f89a2b86c7a4e36b55ea650`. The ISO and checksum are staged on Halo under `~/.cache/couchmix-whp-preflight/retail.E2aHiD/`. [Microsoft Windows 11 download and checksums](https://www.microsoft.com/en-us/software-download/windows11)
+
+Chromium displayed **Windows 11 Setup → Select language settings** through the loopback-only noVNC console. Both selectors showed English (United States). The test ended on that first screen. Exiting removed the disposable disk, guest and listener. The next WHP check needs a provisioned Windows system. [Screenshot of the first Windows Setup screen](whp-windows-setup.png)
 
 To use an existing installation, supply a powered-off UEFI Windows x64 disk that can boot with its inbox AHCI driver and a fresh TPM. The helper accepts a standalone RAW, QCOW2 or VHDX file. It mounts the base read-only and gives QEMU a temporary writable overlay. An encrypted installation may need its owner's recovery key after the TPM changes.
 
