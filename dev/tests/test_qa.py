@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from test_tool import cmdev
+from test_tool import agent_namespace, cmdev
 
 
 class Screenshot(unittest.TestCase):
@@ -65,7 +65,17 @@ class SmokeTest(unittest.TestCase):
         agent.sup.side_effect = supervisor
         agent.wait.side_effect = wait
         samples = memory if memory is not None else [{"source": "scope", "peak": 2000 << 20}] * 2
-        agent.op.side_effect = [{"ok": True, "memory": sample} for sample in samples]
+        samples = iter(samples)
+        def operation(cmd, **fields):
+            if cmd == "memory":
+                return {"ok": True, "memory": next(samples)}
+            if cmd == "qa_mark":
+                return {"ok": True}
+            if cmd == "qa_transition":
+                self.assertIn(fields["phase"], ("pause", "resume"))
+                return {"ok": True, "mode": "cooperative"}
+            self.fail(cmd)
+        agent.op.side_effect = operation
         agent.target.python.return_value = ["transport", "test-sigterm"]
         project = mock.Mock(console_cart="dev.cmx")
         project.packed.return_value = ("cart.cmx", None)
@@ -82,6 +92,7 @@ class SmokeTest(unittest.TestCase):
     def test_memory_and_sigterm(self):
         result = self.run_smoke("exited")
         self.assertEqual(result["signal"], "SIGTERM")
+        self.assertEqual(result["pause_mode"], "cooperative")
         self.assertEqual(result["exit_reason"], "exited")
         self.assertEqual(result["fits_memory_budget"], {"2GB": False, "4GB": True, "8GB": True})
 
@@ -113,3 +124,57 @@ class SmokeTest(unittest.TestCase):
     def test_signal_death_is_not_a_clean_exit(self):
         with self.assertRaisesRegex(cmdev.Fail, "did not exit cleanly"):
             self.run_smoke("crashed")
+
+
+class TransitionEvidence(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "22").mkdir()
+        self.process("S")
+        self.log = self.root / "events.jsonl"
+        self.log.touch()
+        self.stream = self.log.open("rb")
+        self.addCleanup(self.stream.close)
+        self.observe = agent_namespace()["qa_transition"]
+
+    def process(self, state):
+        (self.root / "22/stat").write_text("22 (hello) " + state + " 0" * 18 + " 123\n")
+
+    def event(self, kind, stamp=10, **fields):
+        with self.log.open("a") as log:
+            print(json.dumps(dict(fields, kind=kind, t=stamp)), file=log)
+
+    def phase(self, requested, timeout=0):
+        return self.observe({"phase": requested, "pid": 22, "ticks": 123, "cart": "dev.cmx"},
+                            self.stream, 10, self.root, timeout)
+
+    def test_public_state_and_stale_acknowledgements_do_not_pass(self):
+        self.event("runner_suspended", 9)
+        self.event("state", state="paused")
+        with self.assertRaisesRegex(ValueError, "no game acknowledgement"):
+            self.phase("pause")
+        self.event("runner_suspended")
+        self.assertEqual(self.phase("pause"), "cooperative")
+        self.event("state", state="running")
+        with self.assertRaisesRegex(ValueError, "no game acknowledgement"):
+            self.phase("resume")
+        self.log.rename(self.log.with_suffix(".old"))
+        self.event("runner_resumed")
+        self.assertEqual(self.phase("resume", timeout=1), "cooperative")
+
+    def test_fallback_verifies_a_kernel_stop_and_continue(self):
+        self.event("pause_fallback", cart="dev.cmx")
+        with self.assertRaisesRegex(ValueError, "no game acknowledgement"):
+            self.phase("pause")
+        self.process("T")
+        self.event("pause_fallback", cart="other.cmx")
+        with self.assertRaisesRegex(ValueError, "no game acknowledgement"):
+            self.phase("pause")
+        self.event("pause_fallback", cart="dev.cmx")
+        self.assertEqual(self.phase("pause"), "sigstop")
+        with self.assertRaisesRegex(ValueError, "no game acknowledgement"):
+            self.phase("continue")
+        self.process("S")
+        self.assertEqual(self.phase("continue"), "sigstop")

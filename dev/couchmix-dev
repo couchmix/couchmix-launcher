@@ -295,8 +295,8 @@ def game_memory(pid, proc="/proc", cgroot="/sys/fs/cgroup"):
     return {"source": "rss", "current": total["VmRSS"], "peak": total["VmHWM"]} if seen else None
 
 
-def frame_times(path, since):
-    """The game's frame times (CLOCK_MONOTONIC seconds) at or after since,
+def frame_times(path, since, through):
+    """The game's frame times (CLOCK_MONOTONIC seconds) in the sample window,
     from the end of a run's .frames ("frame us" a line)."""
     with open(path, "rb") as f:
         f.seek(0, 2)
@@ -309,11 +309,11 @@ def frame_times(path, since):
     out = []
     for line in lines:
         p = line.split()
-        if len(p) == 2 and p[1].isdigit():
+        if len(p) == 2 and len(p[1]) <= 20 and p[1].isdigit():
             t = int(p[1]) / 1e6
-            if t >= since:
+            if since <= t <= through:
                 out.append(t)
-    return out
+    return sorted(out)
 
 
 def screen_now(path=None, timeout=1.0):
@@ -347,17 +347,70 @@ def op_stats(m):
     if not run:
         return out
     now = time.monotonic()
-    ts = frame_times(os.path.join(CM, "results", "runs", run), now - window)
+    ts = frame_times(os.path.join(CM, "results", "runs", run), now - window, now)
     out["frames"] = len(ts)
     if ts:
         out["last_frame_age"] = now - ts[-1]
-    if len(ts) >= 2:
+    if ts and ts[-1] > ts[0]:
         dts = [b - a for a, b in zip(ts, ts[1:])]
         out["fps"] = (len(ts) - 1) / (ts[-1] - ts[0])
         out["p50_ms"] = pct(dts, 50) * 1000
         out["p99_ms"] = pct(dts, 99) * 1000
         out["max_ms"] = max(dts) * 1000
     return out
+
+
+def qa_transition(m, events, since, proc="/proc", timeout=3):
+    """Wait for the shim's actual pause/resume, or a kernel stop and continue.
+    The supervisor changes its menu state before the cart sees either command."""
+    deadline = time.monotonic() + timeout
+    wanted = m["phase"]
+    fallback = False
+    stream = events
+    try:
+        while True:
+            with open("%s/%d/stat" % (proc, m["pid"])) as stat:
+                fields = stat.read().rsplit(")", 1)[1].split()
+            if int(fields[19]) != m["ticks"] or fields[0] in ("X", "Z"):
+                raise ValueError("the tested game exited or was replaced")
+            if wanted == "continue" and fields[0] not in ("T", "t"):
+                return "sigstop"
+            lines = stream.readlines(256 * 1024)
+            for line in lines:
+                if not line.endswith(b"\n"):
+                    stream.seek(-len(line), os.SEEK_CUR)
+                    break
+                event = json.loads(line)
+                if event.get("t", 0) < since:
+                    continue
+                kind = event.get("kind")
+                if ((wanted == "pause" and kind == "runner_suspended")
+                        or (wanted == "resume" and kind == "runner_resumed")):
+                    return "cooperative"
+                if wanted == "pause" and kind == "pause_fallback" and event.get("cart") == m["cart"]:
+                    fallback = True
+            if fallback and fields[0] in ("T", "t"):
+                return "sigstop"
+            if time.monotonic() >= deadline:
+                raise ValueError("no game acknowledgement for " + wanted)
+            # The supervisor rotates the log using rename. Finish the original
+            # descriptor first, then follow its replacement from byte zero.
+            opened = os.fstat(stream.fileno())
+            if lines and lines[-1].endswith(b"\n") and stream.tell() < opened.st_size:
+                continue
+            try:
+                active = os.stat(events.name)
+            except FileNotFoundError:
+                active = None
+            if active and active.st_ino != opened.st_ino:
+                if stream is not events:
+                    stream.close()
+                stream = open(events.name, "rb")
+            else:
+                time.sleep(.05)
+    finally:
+        if stream is not events:
+            stream.close()
 
 
 TMP = ".couchmix-dev-tmp"
@@ -504,6 +557,7 @@ def op_tail(m):
 def main():
     sup = Sup()
     stages = set()
+    qa_events = None
 
     @atexit.register
     def clean_stages():
@@ -554,6 +608,21 @@ def main():
                 r = {"ok": True}
             elif op == "memory":
                 r = {"ok": True, "memory": game_memory(m.get("pid"))}
+            elif op == "qa_mark":
+                if qa_events is not None:
+                    qa_events.close()
+                qa_events = open(inside("results/events.jsonl"), "rb")
+                qa_events.seek(0, 2)
+                qa_since = time.monotonic()
+                r = {"ok": True}
+            elif op == "qa_transition":
+                if qa_events is None:
+                    raise ValueError("missing lifecycle checkpoint")
+                try:
+                    r = {"ok": True, "mode": qa_transition(m, qa_events, qa_since)}
+                finally:
+                    qa_events.close()
+                    qa_events = None
             elif op == "stats":
                 r = op_stats(m)
             elif op == "tail":
@@ -2340,28 +2409,31 @@ def check_runtime(agent, project, report):
             raise Fail("the game did not stay running for three seconds after its first frame")
         report["alive_after_3s"] = True
         record_check_memory(report, agent.op("memory", pid=state.get("pid")).get("memory"))
+        pid, ticks = state.get("game_pid"), state.get("process_start_ticks")
+        if not pid or not ticks:
+            raise Fail("the supervisor did not identify the running game process")
         for command, expected in (("home", "paused"), ("resume", "running")):
+            agent.op("qa_mark")
             if not agent.sup(command).get("ok"):
                 raise Fail(f"the supervisor refused {command}")
-            deadline = time.monotonic() + 3
-            while True:
-                status = agent.sup("status")
-                if launch_id is not None and status.get("launch_id") != launch_id:
-                    raise Fail("the tested game was replaced during the smoke test")
-                if status.get("cart") == cart and status.get("state") == expected:
-                    break
-                if time.monotonic() >= deadline:
-                    raise Fail(f"the game did not enter {expected}")
-                time.sleep(.05)
+            phase = "pause" if command == "home" else (
+                "continue" if report["pause_mode"] == "sigstop" else "resume")
+            mode = agent.op("qa_transition", phase=phase, pid=pid, ticks=ticks, cart=cart)["mode"]
+            status = agent.sup("status")
+            if (status.get("cart") != cart or status.get("game_pid") != pid
+                    or status.get("process_start_ticks") != ticks
+                    or launch_id is not None and status.get("launch_id") != launch_id):
+                raise Fail("the tested game was replaced during the smoke test")
+            if status.get("state") != expected:
+                raise Fail(f"the game did not enter {expected}")
+            if command == "home":
+                report["pause_mode"] = mode
             report[expected] = True
         record_check_memory(report, agent.op("memory", pid=status.get("pid")).get("memory"))
         # Close Game may close a Wayland window or classify a killed game as
         # a user-requested quit. Test SIGTERM itself and observe a normal exit.
         # A pidfd and the supervisor's launch-time ticks pin this process
         # even if the game dies and its numeric PID is reused.
-        pid, ticks = status.get("game_pid"), status.get("process_start_ticks")
-        if not pid or not ticks:
-            raise Fail("the supervisor did not identify the running game process")
         term_probe = """import os, select, signal, sys, time
 pid, ticks = map(int, sys.argv[1:])
 fd = os.pidfd_open(pid)

@@ -464,6 +464,19 @@ class Offline(unittest.TestCase):
         # A window is the last so many seconds of frames.
         self.assertLess(ns["op_stats"]({"window": 1})["frames"], 70)
 
+        # Concurrent presents can share a microsecond or arrive out of order.
+        # A future/corrupt timestamp cannot provide a valid frame-rate sample.
+        path = os.path.join(runs, "000010-game.frames")
+        with open(path, "w") as f:
+            f.write("1 999000000\n2 999000000\n3 9999999999\n4 " + "9" * 5000 + "\n")
+        single_time = ns["op_stats"]({})
+        self.assertEqual(single_time["frames"], 2)
+        self.assertEqual(single_time["last_frame_age"], 1)
+        self.assertNotIn("fps", single_time)
+        with open(path, "a") as f:
+            f.write("5 998500000\n")
+        self.assertEqual(ns["op_stats"]({})["fps"], 4.0)
+
     def test_memory_from_the_scope_or_the_resident_set(self):
         game_memory = agent_namespace()["game_memory"]
         proc, cg = os.path.join(self.dir, "proc"), os.path.join(self.dir, "cg")
