@@ -15,6 +15,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import urllib.request
 import uuid
 
 from playwright.sync_api import sync_playwright
@@ -114,6 +115,9 @@ def verify(cli, browser_url, browser_binary, work):
 
     run("up", "--target", "sim", "--install-msb", "--no-open")
     try:
+        with urllib.request.urlopen(browser_url, timeout=5) as response:
+            if response.status != 200 or b"<html" not in response.read(4096).lower():
+                raise RuntimeError("the simulator viewer did not serve its HTML page")
         receipt["check"] = json.loads(cart("check", "--json"))
         if not receipt["check"]["ok"]:
             raise RuntimeError(receipt["check"])
