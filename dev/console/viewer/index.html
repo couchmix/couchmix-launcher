@@ -5,9 +5,15 @@
 <title>Couchmix TV</title>
 <link rel="stylesheet" href="/tv/tv.css">
 <main><div id="display" aria-label="Console display"></div><div id="safe" hidden></div></main>
-<details><summary>Dev HUD</summary>
+<details id="hud"><summary>Dev HUD</summary>
+<output id="metrics" aria-label="Game statistics"></output>
 <label><input id="overscan" type="checkbox"> Overscan safe area</label>
-<span id="pads"></span>
+<label>Resolution <select id="resolution"><option value="1080p">1080p</option><option value="4k">4K at 2×</option></select></label>
+<div class="actions"><button id="home">Home</button><button id="reset">Reset save</button><a href="/api/screenshot" download="couchmix.png">Screenshot</a></div>
+<label>Sound <button id="audio" aria-pressed="false">Enable audio</button></label>
+<span id="pads" aria-live="polite"></span>
+<label>Gamepad <select id="pad-slot"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+<button id="pad-toggle">Disconnect</button></label>
 </details>
 <output role="status" id="status">Connecting to console…</output>
 <script type="module" src="/tv/tv.js"></script>

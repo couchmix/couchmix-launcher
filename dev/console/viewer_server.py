@@ -8,7 +8,11 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
+from viewer_audio import audio
+from viewer_controls import register as register_controls
+
 WEB = Path(__file__).with_name("viewer")
+DEFAULT_CLI = WEB.parents[1] / "couchmix-dev"
 
 
 @web.middleware
@@ -23,7 +27,8 @@ async def loopback_origin(request, handler):
         allowed = False
     if not allowed:
         raise web.HTTPForbidden()
-    if request.path.startswith("/ws/") and request.headers.get("Origin") != "http://" + request.host:
+    protected = request.path.startswith("/ws/") or request.method == "POST"
+    if protected and request.headers.get("Origin") != "http://" + request.host:
         raise web.HTTPForbidden()
     return await handler(request)
 
@@ -111,7 +116,7 @@ RFB_PORT = web.AppKey("rfb_port", int)
 INPUT_SOCKET = web.AppKey("input_socket", Path)
 
 
-def application(novnc, rfb_port, input_socket):
+def application(novnc, rfb_port, input_socket, cli_path=DEFAULT_CLI):
     app = web.Application(middlewares=[loopback_origin])
     app[RFB_PORT] = rfb_port
     app[INPUT_SOCKET] = input_socket
@@ -125,6 +130,8 @@ def application(novnc, rfb_port, input_socket):
         app.router.add_static("/novnc/" + part, novnc / part)
     app.router.add_get("/ws/video", video)
     app.router.add_get("/ws/pads", pads)
+    app.router.add_get("/ws/audio", audio)
+    register_controls(app, cli_path)
     return app
 
 
@@ -134,7 +141,9 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=5901)
     parser.add_argument("--rfb-port", type=int, default=5902)
     parser.add_argument("--novnc", type=Path, default=Path("/usr/share/novnc"))
+    parser.add_argument("--cli", type=Path, default=DEFAULT_CLI,
+                        help="path to the guest's couchmix.pyz or couchmix-dev")
     args = parser.parse_args()
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
-    web.run_app(application(args.novnc, args.rfb_port, runtime / "couchmix-input.sock"),
+    web.run_app(application(args.novnc, args.rfb_port, runtime / "couchmix-input.sock", args.cli),
                 host=args.listen, port=args.port)

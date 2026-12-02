@@ -127,14 +127,38 @@ and prepare over Wi-Fi, triggering delta sync. With delta sync, changing a
 checkout supervisor because the board's installed version expects the older
 cart format. See the [measurements and setup](spikes/PUSH.md).
 
-The browser viewer, native macOS and Windows builds, and a Pi 5 run remain
-outstanding. Version-tag CI verifies the matching
+Native macOS and Windows builds, a Pi 5 run, and the installed simulator
+remain outstanding. Version-tag CI verifies the matching
 multi-architecture console image and requires installed-CLI build and
 viewer checks before publishing the kit.
 
 Under Wine 10 the Windows x64 embedded Python and `couchmix.cmd`
 scaffolded the starter and extracted the pinned SDK. Windows Zig stopped
 at its own executable-path lookup before it could compile a game.
+
+### Browser TV in the guest
+
+The viewer uses noVNC for video, WebAudio for stereo playback, and the
+browser's standard gamepad mapping for up to four controllers. Click
+**Dev HUD** to enable audio, select a controller to disconnect, inspect frame
+timing and memory, change display mode, take a screenshot or send Home.
+**Reset save** restarts the active development cart with a fresh save.
+
+To test the viewer in a running Linux console session, start
+`dev/console/start-audio` as the console user in its private
+`XDG_RUNTIME_DIR`. Start wayvnc on `127.0.0.1:5902` and run
+`python3 dev/console/viewer_server.py --novnc /path/to/noVNC-1.6.0`
+with the same Wayland and runtime environment as the supervisor and
+`couchmix-input`. The guest needs aiohttp, PipeWire with its PulseAudio
+server, WirePlumber, the PipeWire CLI utilities, D-Bus, grim and wlr-randr.
+Open `http://127.0.0.1:5901` or forward that port over SSH.
+
+On Linux, Chromium displayed the live labwc compositor through wayvnc,
+and played distinct left and right tones sent through the game's PulseAudio
+socket. Both display modes produced screenshots at their physical resolutions
+(1920×1080 and 3840×2160). Home and reset ran against a live supervisor.
+The browser gamepad tests inject Gamepad API state. A physical Bluetooth
+controller, push to a paired TV, and a release-image boot remain to verify.
 
 ## Legacy checkout entrypoint
 

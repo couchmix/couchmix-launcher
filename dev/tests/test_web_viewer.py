@@ -119,6 +119,12 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 page = await browser.new_page()
                 await page.add_init_script("""window.fixturePads = [];
                     Object.defineProperty(navigator, 'getGamepads', {value: () => window.fixturePads});""")
+                stats = {"state":"running", "fps":60.0, "p99_ms":17.1,
+                         "memory":{"current":8 * 1048576}, "screen":{"mode":"1920x1080"}}
+                await page.route("**/api/stats", lambda route: route.fulfill(json=stats))
+                await page.route("**/api/home", lambda route: route.fulfill(json={"ok":True}))
+                await page.route("**/api/reset-save", lambda route: route.fulfill(
+                    status=409, json={"error":"An active dev cart is required."}))
                 await page.goto(self.origin)
                 await page.wait_for_function("""() => {
                     const c = document.querySelector('canvas');
@@ -128,12 +134,50 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                     buttons:[{pressed:true}], axes:[-1,0,0,0]}]""")
                 state = await asyncio.wait_for(self.reports.get(), 2)
                 self.assertEqual((state["pad"], state["buttons"], state["axes"][0]), (1, ["a"], -32767))
+                await page.locator("summary").click()
+                await page.wait_for_function("document.querySelector('#metrics').textContent.includes('17.1 ms p99')")
+                self.assertIn("8 MiB", await page.locator("#metrics").inner_text())
+                async with page.expect_request("**/api/home") as request:
+                    await page.locator("#home").click()
+                self.assertEqual((await request.value).method, "POST")
+                await page.locator("#reset").click()
+                await page.wait_for_function("document.querySelector('#status').textContent === 'An active dev cart is required.'")
+                await page.locator("#pad-toggle").click()
+                self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["op"], "disconnect")
+                await page.locator("#pad-toggle").click()
+                self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["buttons"], ["a"])
+                await page.evaluate("""Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+                    document.dispatchEvent(new Event('visibilitychange'));""")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["op"], "disconnect")
+                await page.evaluate("""delete document.hidden;
+                    document.dispatchEvent(new Event('visibilitychange'));""")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["buttons"], ["a"])
                 await page.evaluate("window.fixturePads=[]")
                 self.assertEqual(await asyncio.wait_for(self.reports.get(),2),
                                  {"cmd":"dev_input","op":"disconnect","pad":1})
-                await page.locator("summary").click()
                 await page.locator("#overscan").check()
                 self.assertTrue(await page.locator("#safe").is_visible())
+                # Observe the samples delivered to the browser audio graph.
+                # The separate PipeWire integration test exercises the real monitor.
+                from unittest.mock import patch
+                import viewer_audio
+                generator = ("import sys,time; block=bytes([0,32,0,192])*480;"
+                             "sys.stdout.buffer.write(block);sys.stdout.buffer.flush();time.sleep(4)")
+                await page.evaluate("""() => {
+                    const start = AudioBufferSourceNode.prototype.start;
+                    AudioBufferSourceNode.prototype.start = function (...args) {
+                        window.played = [this.buffer.sampleRate, this.buffer.length,
+                            this.buffer.getChannelData(0)[0], this.buffer.getChannelData(1)[0]];
+                        return start.apply(this, args);
+                    };
+                }""")
+                with patch.object(viewer_audio, "CAPTURE", [sys.executable, "-c", generator]):
+                    await page.locator("#audio").click()
+                    await page.wait_for_function("window.played !== undefined", timeout=3000)
+                    self.assertEqual(await page.evaluate("window.played"), [48000, 480, .25, -.5])
+                    await page.locator("#audio").click()
+                    await page.wait_for_function("document.querySelector('#audio').getAttribute('aria-pressed') === 'false'")
+
             finally:
                 await browser.close()
                 await asyncio.wait_for(fixture, 5)
