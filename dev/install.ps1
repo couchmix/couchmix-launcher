@@ -5,6 +5,24 @@
     $tag = '@COUCHMIX_TAG@'
     $digest = '@COUCHMIX_SHA256@'
     if ($tag.StartsWith('@')) { throw 'Download install.ps1 from a versioned Couchmix release.' }
+    # Environment variables and GetNativeSystemInfo can report x64 inside an
+    # emulated PowerShell. Ask Windows for the native machine before downloading.
+    if (!('Couchmix.NativeHost' -as [type])) {
+        Add-Type -Namespace Couchmix -Name NativeHost -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool IsWow64Process2(System.IntPtr process, out ushort processMachine, out ushort nativeMachine);
+'@
+    }
+    [uint16]$processMachine = 0
+    [uint16]$nativeMachine = 0
+    try {
+        $identified = [Couchmix.NativeHost]::IsWow64Process2([IntPtr](-1), [ref]$processMachine, [ref]$nativeMachine)
+    } catch { $identified = $false }
+    if (!$identified) { throw 'Could not verify the native Windows architecture. Couchmix requires Windows x64.' }
+    if ($nativeMachine -ne 0x8664) {
+        $machine = if ($nativeMachine -eq 0xaa64) { 'ARM64' } else { '0x{0:X4}' -f $nativeMachine }
+        throw "Couchmix on Windows requires an x64 (AMD64) host. Detected $machine."
+    }
     $dest = Join-Path $env:LOCALAPPDATA 'couchmix'
     $stage = Join-Path $dest ([guid]::NewGuid().ToString('N'))
     function Download-Checked($url, $file, $sha) {
@@ -46,18 +64,12 @@
             if ($LASTEXITCODE -eq 0) { $launcher = (@($bin) + $opt) -join ' '; break }
         }
         if (!$launcher) {
-            $arch = $env:PROCESSOR_ARCHITEW6432
-            if (!$arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
-            $hash = @{
-                AMD64 = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
-                ARM64 = '7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614'
-            }[$arch]
-            if (!$hash) { throw "No embedded Python for Windows $arch." }
-            $runtime = "python-3.13.17-$($arch.ToLowerInvariant())"
+            $hash = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
+            $runtime = 'python-3.13.17-amd64'
             $runtimeDir = Join-Path $dest $runtime
             if (!(Test-Path -LiteralPath (Join-Path $runtimeDir 'python.exe'))) {
                 $archive = Join-Path $stage 'python.zip'
-                Download-Checked "https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-$($arch.ToLowerInvariant()).zip" $archive $hash
+                Download-Checked 'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip' $archive $hash
                 $extracted = Join-Path $stage 'embedded'
                 Expand-Archive -LiteralPath $archive -DestinationPath $extracted
                 [IO.Directory]::Move($extracted, $runtimeDir)

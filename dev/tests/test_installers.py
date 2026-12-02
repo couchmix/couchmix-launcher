@@ -17,6 +17,17 @@ sys.path.insert(0, str(DEV))
 render = runpy.run_path(str(DEV / "render-installers.py"))["render"]
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
+# Stand in for the Windows API when running the installer offline, including on Unix.
+WINDOWS_API = r"""
+Add-Type -Namespace Couchmix -Name NativeHost -MemberDefinition @'
+public static bool IsWow64Process2(System.IntPtr handle, out ushort process, out ushort native) {
+    process = ushort.Parse(System.Environment.GetEnvironmentVariable("FIXTURE_PROCESS"));
+    native = ushort.Parse(System.Environment.GetEnvironmentVariable("FIXTURE_MACHINE"));
+    return true;
+}
+'@
+"""
+
 
 class Installers(unittest.TestCase):
     def setUp(self):
@@ -76,28 +87,22 @@ class Installers(unittest.TestCase):
         with zipfile.ZipFile(archive, "w") as f:
             f.writestr("python.exe", "fixture embedded runtime")
         installer = self.dist / "install.ps1"
-        # Substitute only the fixture archive's hash. Production pins also
-        # identify which archive the fallback may accept on each architecture.
-        for arch, pin in {
-            "AMD64": "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
-            "ARM64": "7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614",
-        }.items():
-            with self.subTest(arch=arch):
-                script = self.root / "pinned.ps1"
-                contents = installer.read_text()
-                self.assertIn(pin, contents)
-                script.write_text(contents.replace(pin, hashlib.sha256(archive.read_bytes()).hexdigest()))
-                env = dict(os.environ, LOCALAPPDATA=str(self.root / arch), FIXTURE=str(self.app), COUCHMIX_ARTIFACT_DIR="",
-                           PYTHON_FIXTURE=sys.executable, ZIP_FIXTURE=str(archive),
-                           PROCESSOR_ARCHITECTURE=arch, PROCESSOR_ARCHITEW6432="",
-                           SCRIPT_FIXTURE=str(script))
-                harness = r"""
+        pin = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"
+        script = self.root / "pinned.ps1"
+        contents = installer.read_text()
+        self.assertIn(pin, contents)
+        script.write_text(contents.replace(pin, hashlib.sha256(archive.read_bytes()).hexdigest()))
+        env = dict(os.environ, LOCALAPPDATA=str(self.root / "amd64"), FIXTURE=str(self.app), COUCHMIX_ARTIFACT_DIR="",
+                   PYTHON_FIXTURE=sys.executable, ZIP_FIXTURE=str(archive),
+                   FIXTURE_MACHINE=str(0x8664), FIXTURE_PROCESS="0",
+                   SCRIPT_FIXTURE=str(script))
+        harness = WINDOWS_API + r"""
 $ErrorActionPreference = 'Stop'
 $userPathBefore = [Environment]::GetEnvironmentVariable('Path', 'User')
 function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
     if ($Uri -eq 'https://github.com/couchmix/couchmix-launcher/releases/download/v1.2.3/couchmix.pyz') {
         Copy-Item $env:FIXTURE $OutFile
-    } elseif ($Uri -eq "https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-$($env:PROCESSOR_ARCHITECTURE.ToLowerInvariant()).zip") {
+    } elseif ($Uri -eq 'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip') {
         if ($env:CORRUPT) { [IO.File]::WriteAllText($OutFile, 'invalid archive') }
         else { Copy-Item $env:ZIP_FIXTURE $OutFile }
     } else { throw "unexpected URL $Uri" }
@@ -119,19 +124,39 @@ finally {
     [Environment]::SetEnvironmentVariable('Path', $userPathBefore, 'User')
 }
 """
-                cmd = [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", harness]
-                result = subprocess.run(cmd, env=env, text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                dst = Path(env["LOCALAPPDATA"]) / "couchmix"
-                self.assertIn('python.exe "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
-                env["NO_PYTHON"] = env["CORRUPT"] = "1"
-                result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        cmd = [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", harness]
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dst = Path(env["LOCALAPPDATA"]) / "couchmix"
+        self.assertIn('python.exe "%~dp0couchmix.pyz"', (dst / "couchmix.cmd").read_text())
+        env["NO_PYTHON"] = env["CORRUPT"] = "1"
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SHA-256 verification failed", result.stderr)
+        self.assertEqual((dst / "couchmix.pyz").read_bytes(), self.app.read_bytes())
+        del env["CORRUPT"]
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runtime = "python-3.13.17-amd64"
+        self.assertIn(runtime, (dst / "couchmix.cmd").read_text())
+        self.assertEqual((dst / runtime / "python.exe").read_text(), "fixture embedded runtime")
+
+    @unittest.skipUnless(POWERSHELL, "requires Windows PowerShell or pwsh")
+    def test_arm64_rejected_before_install_in_native_and_emulated_powershell(self):
+        script = self.dist / "install.ps1"
+        harness = WINDOWS_API + r"""
+function Get-Command { throw 'Unexpected Python lookup' }
+function Invoke-WebRequest { throw 'Unexpected download' }
+& $env:SCRIPT_FIXTURE
+"""
+        for shell, machine in (("ARM64", 0), ("AMD64", 0x8664)):
+            with self.subTest(shell=shell):
+                env = dict(os.environ, LOCALAPPDATA=str(self.root), SCRIPT_FIXTURE=str(script),
+                           FIXTURE_MACHINE=str(0xaa64), FIXTURE_PROCESS=str(machine),
+                           PROCESSOR_ARCHITECTURE=shell, PROCESSOR_ARCHITEW6432="")
+                result = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", harness],
+                                        env=env, text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("SHA-256 verification failed", result.stderr)
-                self.assertEqual((dst / "couchmix.pyz").read_bytes(), self.app.read_bytes())
-                del env["CORRUPT"]
-                result = subprocess.run(cmd, env=env, text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                runtime = "python-3.13.17-" + arch.lower()
-                self.assertIn(runtime, (dst / "couchmix.cmd").read_text())
-                self.assertEqual((dst / runtime / "python.exe").read_text(), "fixture embedded runtime")
+                self.assertIn("Windows requires an x64 (AMD64) host", result.stderr)
+                self.assertIn("ARM64", result.stderr)
+                self.assertFalse((self.root / "couchmix").exists())

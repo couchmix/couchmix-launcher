@@ -33,15 +33,29 @@ class SDK(unittest.TestCase):
 
     def test_release_hosts(self):
         pins = toolchain._pin("zig.json")
-        self.assertEqual(len(pins["hosts"]), 6)
+        expected = {"x86_64-windows", "x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos"}
+        self.assertEqual(set(pins["hosts"]), expected)
         seen = set()
         for system in ("Windows", "Linux", "Darwin"):
             for cpu in ("AMD64", "ARM64"):
+                if system == "Windows" and cpu == "ARM64":
+                    with self.assertRaisesRegex(RuntimeError, "Windows requires an x64"):
+                        toolchain._host(system, cpu)
+                    continue
                 pin = pins["hosts"][toolchain._host(system, cpu)]
                 self.assertRegex(pin["sha256"], "^[a-f0-9]{64}$")
                 self.assertIn("/" + pins["version"] + "/", pin["url"])
                 seen.add(pin["sha256"])
-        self.assertEqual(len(seen), 6)
+        self.assertEqual(len(seen), len(expected))
+
+    def test_emulated_windows_x64_rejected_before_sdk_download(self):
+        with mock.patch.object(toolchain.platform, "system", return_value="Windows"), \
+                mock.patch.object(toolchain.platform, "machine", return_value="AMD64"), \
+                mock.patch.object(toolchain, "windows_arch", return_value="aarch64"), \
+                mock.patch.object(artifacts, "install") as install:
+            with self.assertRaisesRegex(RuntimeError, "Windows requires an x64"):
+                toolchain.build_environment()
+        install.assert_not_called()
 
     def test_verified_raw_sysroot_cache(self):
         buf = io.BytesIO()

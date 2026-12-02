@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from . import artifacts
+from .host import WINDOWS_REQUIREMENT, windows_arch
 
 
 TARGET = "aarch64-linux-gnu.2.41"
@@ -37,6 +38,8 @@ def _pin(name):
 def _host(system, machine):
     systems = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}
     arches = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
+    if system == "Windows" and arches.get(machine.lower()) != "x86_64":
+        raise RuntimeError(f"{WINDOWS_REQUIREMENT} Detected {machine}.")
     try:
         return arches[machine.lower()] + "-" + systems[system]
     except KeyError:
@@ -141,8 +144,9 @@ def _wrappers(cache, commands, sysroot, has_pkg_config):
 
 
 def build_environment():
+    system = platform.system()
+    host = _host(system, windows_arch() if system == "Windows" else platform.machine())
     metadata = _pin("zig.json")
-    host = _host(platform.system(), platform.machine())
     stem = "zig-" + host + "-" + metadata["version"]
     cache = _cache()
     zig_root = artifacts.install(cache, metadata["hosts"][host], strip=stem)
