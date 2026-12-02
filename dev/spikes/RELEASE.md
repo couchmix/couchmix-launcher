@@ -15,6 +15,10 @@ Each native host installed the kit, built and audited the SDL3 starter as C and 
 
 On hosted Linux x64 the game rendered its first frame in 7.66 s, paused and resumed cooperatively, and exited 0.18 s after SIGTERM. The jailed SDL3 game responded independently to four controllers injected through Chromium’s Gamepad API. Chromium received stereo audio on three connections, displayed 1080p and 4K and captured a compositor screenshot. Stopping the guest took 2.87 s, restarting it took 3.39 s, and the game recovered its saved color. [Four-player browser and simulator receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970/artifacts/15634903090)
 
+On native Linux ARM64, `couchmix up` returned in 10.81 s after the launcher mapped its window. The SDL3 cart rendered 224 frames at 60.2 FPS. A direct `msb stop -t 30` took 2.54 s with the save probe running. After restarting the guest, the probe recovered its 290-frame save. [ARM64 readiness and save receipt](arm64-launcher-readiness.json)
+
+On Windows 11 x64 under WHP, three fresh simulator volumes booted to a ready launcher in 29.06–32.26 s. Launching the unmodified SDL3 starter immediately afterward took 7.25, 7.24 and 7.34 s to first frame against the 15 s game-launch limit. Each game paused, resumed and exited within 0.44 s of SIGTERM. Edge rendered the 1080p console and received 33,120 stereo audio frames. With a probe playing, `couchmix down` took 3.25 s. Restarting recovered its new 149-frame save. [Windows WHP measurements](WHP.md#cold-launch-with-the-release-kit)
+
 ## Previous four-host rehearsal
 
 The December 2, 2026 private release rehearsal passed on the four supported development hosts. Its revision `0d7d667cfff50171b34bfedcce8a12ef3a0acc96` has the same source tree as the integrated Windows x64-only revision `a567f12`. The workflow built the AMD64 and ARM64 guests, assembled the installation kit and exercised the installed Linux x64 simulator. GitHub skipped the tag-only publication job on the rehearsal branch. [Four-host release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998)
