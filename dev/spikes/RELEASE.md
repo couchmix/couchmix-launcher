@@ -1,5 +1,7 @@
 # Zero-touch development kit acceptance
 
+**Accepted for this milestone.** The private release candidate passed the four-host CI run and the ROCK 5C checks. Three physical checks across two setups were deferred for this milestone. [Deferred device checks](#deferred-device-checks)
+
 ## Shared libraries, file watching and distribution
 
 The private rehearsal at `fed7338a2b78cea93d056c08f47212faeadd62da` packages the exact source tree of `f344b0b`. Both rendered installers pin the CLI below. Verification covered the sysroot, both platform manifests and all 47 unique image layers. [Download the installers, CLI and sysroot](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15637985843) · [Download the OCI image](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15635254765)
@@ -116,9 +118,9 @@ The rehearsal's ARM64 guest ran under KVM on the physical ROCK 5C. `hello_sdl3.c
 
 On Windows 11 x64 with WHP, the rehearsal kit generated a fresh SDL3 starter and rendered its first frame in 7.78 s. Home paused and resumed it, and it exited 0.384 s after SIGTERM. Edge rendered the 1920×1080 noVNC canvas and received 31,680 stereo audio frames. A running probe wrote a new 417-frame save during `couchmix down`, and the next boot recovered it from the same ext4 volume. [Windows test procedure and results](WHP.md)
 
-## Pending device checks
+## Deferred device checks
 
-Remaining device checks are a physical Pi 5, a physical Bluetooth gamepad in the browser, and an HVF guest boot on a capable Apple Silicon Mac. The hosted Mac built the hardware SDK but could not create an HVF guest. The browser tests injected standard Gamepad API reports and verified the response in a rendered game. [Hosted macOS preflight and gamepad test](SIM.md) · [Windows host results](WHP.md)
+Milestone acceptance assumes the physical Pi 5 deployment and the Apple Silicon Mac setup with a paired Bluetooth gamepad work. Pi 5 deployment, a macOS HVF guest boot on a capable host, and physical Bluetooth input remain unverified on those devices. The ROCK 5C ran all eight release carts, the hosted Mac built both SDK carts, and the browser tests verified synthetic Gamepad API input in a rendered game. [Physical cart results](fed7338-rock.json) · [macOS preflight and browser input results](SIM.md)
 
 - **Pi 5.** Acquire the board claim, select the paired Pi, and run `couchmix check --target console --console ID --json` from a built starter. Record the board model, cart hash, first frame, Home/resume and SIGTERM results, then release the claim. [Claim procedure](../../CLAUDE.md#claim-the-pi-before-you-use-it) · [Physical cart reference results](fed7338-rock.json)
 - **Apple Silicon simulator.** On a Mac with HVF access, run the installed-kit simulator check with the release OCI archive and index digest above. A successful run records an actual guest boot, a rendered game and save recovery at restart. [Installed-kit procedure](SIM.md#repeat)

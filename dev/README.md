@@ -9,7 +9,7 @@ The hardware path uses no container or VM. The supported development hosts
 are Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64. The installers
 and standalone CLI are assembled locally and in the release workflow. Public
 release is pending. The acceptance report records the tested kits, checksums
-and remaining device checks. [Release acceptance report](spikes/RELEASE.md)
+and deferred device checks. [Release acceptance report](spikes/RELEASE.md)
 
 With the CLI on PATH, create a project and start the development loop:
 
@@ -192,7 +192,7 @@ cart format. The same board installed and updated a game and its content pack
 over Wi-Fi from the installed CLI's local catalog. See the [measurements and setup](spikes/PUSH.md).
 
 The ROCK 5C has run C and C++ carts built on each supported development
-host. Pi 5 hardware verification is outstanding. The tag workflow verifies
+host. Pi 5 hardware verification was deferred for this milestone. The tag workflow verifies
 the image index, native SDK and installed browser console before publishing
 the kit. [Per-host board results](spikes/NATIVE-CARTS.md)
 
@@ -229,7 +229,7 @@ The browser gamepad tests inject Gamepad API state. A private OpenSSH test
 console verified viewer-triggered transfer, retries and rejection of a
 changed host key. The installed release candidate subsequently passed the packaged-image
 checks on Linux x64, Linux ARM64 and Windows x64. Physical Bluetooth
-controller testing remains outstanding. [Installed Linux browser checks](spikes/SIM.md)
+controller testing was deferred for this milestone. [Installed Linux browser checks](spikes/SIM.md)
 · [Packaged image results](spikes/M0.md#packaged-console-verification)
 · [Native Windows results](spikes/WHP.md)
 
