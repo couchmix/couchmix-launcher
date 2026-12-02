@@ -44,6 +44,26 @@ class NativeCLI(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(main.read_text(), "developer edits")
 
+    def test_sim_host_diagnostics_are_lazy(self):
+        cli = self.cli
+        with patch.object(cli.platform, "system", return_value="Linux"), patch.object(
+                cli.os, "access", return_value=False):
+            self.assertIn("/dev/kvm", cli.sim_unavailable())
+        with patch.object(cli.platform, "system", return_value="Darwin"), patch.object(
+                cli.platform, "machine", return_value="x86_64"), patch.object(cli.subprocess, "run") as run:
+            run.return_value.stdout = b"0\n"
+            self.assertIn("Apple Silicon", cli.sim_unavailable())
+            run.return_value.stdout = b"1\n"
+            self.assertIsNone(cli.sim_host_issue())
+        with patch.object(cli.platform, "system", return_value="Windows"), patch.object(
+                cli, "windows_hypervisor_present", return_value=False):
+            self.assertIn("Windows Hypervisor Platform", cli.sim_unavailable())
+            self.assertIn("msb doctor", cli.sim_unavailable())
+        with patch.object(cli, "sim_host_issue", side_effect=AssertionError("hardware path probed the sim")), \
+                patch.object(cli, "load_consoles", return_value={"default":None, "consoles":{}}):
+            from argparse import Namespace
+            self.assertIsInstance(cli.make_target(Namespace(target="console", console="devbox"), {}), cli.Console)
+
     @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
     def test_first_pair_creates_its_own_key_and_recovers_missing_public_file(self):
         with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)):

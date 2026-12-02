@@ -75,6 +75,7 @@ import ipaddress
 import importlib.resources
 import json
 import os
+import platform
 import re
 import secrets
 import shlex
@@ -827,6 +828,44 @@ def console_for(which, store):
     return Console(which)
 
 
+def windows_hypervisor_present():
+    """Query WHvCapabilityCodeHypervisorPresent through the Windows system DLL."""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        whp = ctypes.WinDLL("WinHvPlatform.dll", winmode=0x0800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+        query = whp.WHvGetCapability
+        query.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        query.restype = ctypes.c_long
+        present, written = wintypes.BOOL(), wintypes.DWORD()
+        size = ctypes.sizeof(present)
+        return (query(0, ctypes.byref(present), size, ctypes.byref(written)) == 0
+                and written.value == size and bool(present.value))
+    except (AttributeError, OSError):
+        return False
+
+
+def sim_host_issue():
+    system = platform.system()
+    if system == "Linux" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        return "The local simulator needs read/write access to /dev/kvm on Linux."
+    if system == "Darwin" and platform.machine().lower() not in ("arm64", "aarch64"):
+        # Rosetta can run the CLI's Python on an Apple Silicon machine.
+        result = subprocess.run(["/usr/sbin/sysctl", "-in", "hw.optional.arm64"], capture_output=True)
+        if result.stdout.strip() != b"1":
+            return "The local simulator requires an Apple Silicon Mac."
+    if system == "Windows" and not windows_hypervisor_present():
+        return ("The local simulator requires Windows Hypervisor Platform. Enable it in Windows Features, "
+                "reboot, then run msb doctor.")
+    return None
+
+
+def sim_unavailable():
+    issue = sim_host_issue()
+    return ((issue + " ") if issue else "") + (
+        "The local simulator is waiting on microsandbox verification. Hardware development is available with --target console.")
+
+
 def make_target(args, cfg):
     """--target, else the project's, else the console if one is remembered
     as the default, else the sim; and which console: --console, else
@@ -838,7 +877,7 @@ def make_target(args, cfg):
         raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
     if kind == "sim":
         if ARCHIVE:
-            raise Fail("local simulation is pending microsandbox verification; use --target console for hardware")
+            raise Fail(sim_unavailable())
         return Sim()
     which = (args.console or os.environ.get("COUCHMIX_CONSOLE") or cfg.get("console") or store["default"]
              or DEFAULT_CONSOLE)
@@ -1558,7 +1597,7 @@ def dev_target(args, project):
     store = load_consoles()
     kind = args.target or project.cfg.get("target")
     if kind == "sim":
-        raise Fail("local simulation is waiting on microsandbox verification")
+        raise Fail(sim_unavailable())
     if kind not in (None, "console"):
         raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
     which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
@@ -1570,7 +1609,7 @@ def dev_target(args, project):
         hint = find_hint(consoles, report, send_errors(report), store)
         if which and not any(c["id"] == which for c in consoles):
             hint = f"Console {which} didn't answer on this network."
-        raise Fail(hint + (" Local simulation is waiting on microsandbox verification." if not kind else ""))
+        raise Fail(hint + (" " + sim_unavailable() if not kind else ""))
     if len(candidates) > 1:
         if not sys.stdin.isatty():
             raise Fail("select a TV with --console ID: " + ", ".join(c["id"] for c in candidates))
@@ -1685,7 +1724,7 @@ def cmd_dev(args):
                     captures.add(os.path.relpath(filename, project.dir).replace(os.sep, "/"))
                     say(filename)
                 elif key == "t":
-                    say("The local simulator is waiting on microsandbox verification.")
+                    say(sim_unavailable())
                 elif key == "c":
                     checked = {}
                     cart_audit(project)
