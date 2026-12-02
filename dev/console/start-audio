@@ -1,0 +1,51 @@
+#!/bin/bash
+# Guest audio service. The game's jail binds pulse/native. The viewer reads
+# only the playback monitor of the stereo sink created here.
+set -eu
+: "${XDG_RUNTIME_DIR:?the guest console needs a private runtime directory}"
+export PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR" PIPEWIRE_REMOTE=pipewire-0
+if [[ -e "$XDG_RUNTIME_DIR/pipewire-0" || -e "$XDG_RUNTIME_DIR/pulse/native" ]]; then
+    echo "A sound server is already using $XDG_RUNTIME_DIR." >&2
+    exit 1
+fi
+
+pids=()
+finish() {
+    for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+    wait || true
+}
+trap finish EXIT
+trap 'exit 0' TERM INT
+
+wait_for_socket() {
+    local path=$1 pid=$2
+    for ((i=0; i<100; i++)); do
+        [[ ! -S "$path" ]] || return 0
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    echo "Guest audio could not start $path." >&2
+    return 1
+}
+
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/couchmix-audio-bus"
+    dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" &
+    pids+=("$!")
+    wait_for_socket "$XDG_RUNTIME_DIR/couchmix-audio-bus" "$!"
+fi
+pipewire &
+pids+=("$!")
+wait_for_socket "$XDG_RUNTIME_DIR/pipewire-0" "$!"
+# This session manager profile links streams without discovering host devices.
+wireplumber --profile policy &
+pids+=("$!")
+pw-cli create-node adapter '{ factory.name=support.null-audio-sink
+    node.name=couchmix-viewer node.description="Couchmix TV" media.class=Audio/Sink
+    object.linger=true audio.position=[FL FR] }' >/dev/null
+pipewire-pulse &
+pids+=("$!")
+wait_for_socket "$XDG_RUNTIME_DIR/pulse/native" "$!"
+wait -n "${pids[@]}" || true
+echo "A guest audio service exited." >&2
+exit 1

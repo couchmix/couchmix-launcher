@@ -8,7 +8,8 @@ from aiohttp import WSMsgType, web
 # occupy 10 ms, independent of the quantum chosen by the PipeWire graph.
 CHUNK_BYTES = 480 * 2 * 2
 CAPTURE = (
-    "pw-cat", "--record", "--raw", "--properties", "{ stream.capture.sink=true }",
+    "pw-cat", "--record", "--raw", "--target", "couchmix-viewer",
+    "--properties", "{ stream.capture.sink=true node.dont-fallback=true }",
     "--rate", "48000", "--channels", "2", "--channel-map", "stereo",
     "--format", "s16", "--latency", "10ms", "-",
 )

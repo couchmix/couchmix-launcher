@@ -16,7 +16,8 @@ try:
 except ImportError:
     TestClient = None
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "console"))
+CONSOLE = Path(__file__).resolve().parents[1] / "console"
+sys.path.insert(0, str(CONSOLE))
 
 
 @unittest.skipUnless(TestClient, "requires the guest aiohttp package")
@@ -74,14 +75,14 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                 message = await ws.receive(timeout=3)
                 self.assertEqual((message.type, message.data), (WSMsgType.CLOSE, 1003))
 
-    @unittest.skipUnless(os.environ.get("COUCHMIX_TEST_PIPEWIRE"), "set COUCHMIX_TEST_PIPEWIRE=1")
-    async def test_private_pipewire_stereo_monitor(self):
+    async def start_private_audio(self):
         runtime = self.root
         env = {
             "XDG_RUNTIME_DIR": str(runtime), "PIPEWIRE_RUNTIME_DIR": str(runtime),
             "PIPEWIRE_REMOTE": "pipewire-0", "XDG_CONFIG_HOME": str(runtime / "config"),
             "XDG_STATE_HOME": str(runtime / "state"), "XDG_DATA_HOME": str(runtime / "data"),
-            "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(runtime / "bus"),
+            "PULSE_SERVER": "unix:" + str(runtime / "pulse/native"),
+            "PULSE_COOKIE": str(runtime / "cookie"), "DBUS_SESSION_BUS_ADDRESS": "",
         }
         env_patch = patch.dict(os.environ, env)
         env_patch.start()
@@ -109,17 +110,8 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.05)
             self.fail(f"missing private socket {name}")
 
-        bus = start("dbus-daemon", "--session", "--nofork", "--address=" + env["DBUS_SESSION_BUS_ADDRESS"])
-        await wait_for_socket("bus", bus)
-        pw = start("pipewire")
-        await wait_for_socket("pipewire-0", pw)
-        # This profile manages links but doesn't discover host audio devices.
-        start("wireplumber", "--profile", "policy")
-        subprocess.run([
-            "pw-cli", "create-node", "adapter",
-            "{ factory.name=support.null-audio-sink node.name=couchmix-viewer-test"
-            " media.class=Audio/Sink object.linger=true audio.position=[FL FR] }",
-        ], check=True, stdout=subprocess.DEVNULL, timeout=5)
+        service = start(str(CONSOLE / "start-audio"))
+        await wait_for_socket("pulse/native", service)
 
         def sine(hz, index):
             return round(12000 * math.sin(2 * math.pi * hz * index / 48000))
@@ -127,22 +119,92 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
         tone = runtime / "tone.pcm"
         tone.write_bytes(b"".join(struct.pack("<hh", sine(440, i), sine(660, i))
                                   for i in range(4800)) * 100)
-        async with self.client.ws_connect("/ws/audio") as ws:
-            with tone.open("rb") as samples:
-                start("pw-cat", "--playback", "--raw", "--rate", "48000", "--channels", "2",
-                      "--format", "s16", "--target", "couchmix-viewer-test", "-", stdin=samples)
+        # Put the tones through the same PulseAudio socket the game jail binds.
+        with tone.open("rb") as samples:
+            start("pacat", "--playback", "--raw", "--rate=48000", "--channels=2",
+                  "--format=s16le", stdin=samples)
 
+    @unittest.skipUnless(os.environ.get("COUCHMIX_TEST_PIPEWIRE"), "set COUCHMIX_TEST_PIPEWIRE=1")
+    async def test_private_pipewire_stereo_monitor(self):
+        await self.start_private_audio()
+        async with self.client.ws_connect("/ws/audio") as ws:
             async def listen():
                 heard = []
+                playing = False
                 while len(heard) < 4800:
                     pcm = await ws.receive_bytes()
                     self.assertEqual(len(pcm), 1920)
                     frames = list(struct.iter_unpack("<hh", pcm))
-                    if heard or max(left for left, _ in frames) > 2000:
+                    if playing:
                         heard.extend(frames)
+                    else:
+                        # The first non-silent chunk can begin with up to 10 ms
+                        # of silence. Measure the following full 100 ms.
+                        playing = max(left for left, _ in frames) > 2000
                 return list(zip(*heard))
 
             left, right = await asyncio.wait_for(listen(), timeout=8)
             for channel, hz in ((left, 440), (right, 660)):
                 crossings = sum(a <= 0 < b for a, b in zip(channel, channel[1:]))
-                self.assertAlmostEqual(crossings, hz / 10, delta=5)
+                self.assertAlmostEqual(crossings, hz / 10, delta=2)
+
+    @unittest.skipUnless(os.environ.get("COUCHMIX_TEST_PIPEWIRE") and os.environ.get("COUCHMIX_TEST_NOVNC"),
+                         "requires PipeWire, noVNC, and Chromium")
+    async def test_web_audio_plays_guest_stereo_after_click(self):
+        from playwright.async_api import async_playwright
+        from viewer_server import application
+        await self.start_private_audio()
+        app = application(Path(os.environ["COUCHMIX_TEST_NOVNC"]), 0, self.root / "input.sock")
+        viewer = TestClient(TestServer(app))
+        await viewer.start_server()
+        self.addAsyncCleanup(viewer.close)
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(executable_path=os.getenv("COUCHMIX_TEST_CHROMIUM"))
+            try:
+                page = await browser.new_page()
+                # Tap a channel splitter into the actual graph in parallel with
+                # the browser's speaker destination. Read FFT peaks from rendered
+                # samples, downstream of the viewer's PCM conversion/scheduling.
+                await page.add_init_script("""
+                    const connect = AudioNode.prototype.connect;
+                    AudioNode.prototype.connect = function(dest, ...args) {
+                        const result = connect.call(this, dest, ...args);
+                        if (dest instanceof AudioDestinationNode && this instanceof AudioBufferSourceNode) {
+                            const ctx = this.context;
+                            if (window.probe?.ctx !== ctx) {
+                                const splitter = ctx.createChannelSplitter(2);
+                                const channels = [0, 1].map(i => {
+                                    const analyser = ctx.createAnalyser();
+                                    analyser.fftSize = 8192;
+                                    analyser.smoothingTimeConstant = 0;
+                                    connect.call(splitter, analyser, i);
+                                    return analyser;
+                                });
+                                window.probe = {ctx, splitter, peaks: () => channels.map(a => {
+                                    const bins = new Float32Array(a.frequencyBinCount);
+                                    a.getFloatFrequencyData(bins);
+                                    const peak = Math.max(...bins);
+                                    return peak > -45 ? bins.indexOf(peak) * ctx.sampleRate / a.fftSize : 0;
+                                })};
+                            }
+                            connect.call(this, window.probe.splitter);
+                        }
+                        return result;
+                    };
+                """)
+                await page.goto(str(viewer.make_url("/")))
+                await page.locator("summary").click()
+                button = page.locator("#audio")
+                self.assertEqual(await button.text_content(), "Enable audio")
+                self.assertIsNone(await page.evaluate("window.probe?.ctx.state"))
+                await button.click()
+                await page.wait_for_function("""() => {
+                    const [left, right] = window.probe?.peaks() || [0, 0];
+                    return Math.abs(left - 440) < 10 && Math.abs(right - 660) < 10;
+                }""", timeout=5000)
+                self.assertEqual(await button.text_content(), "Mute audio")
+                await button.click()
+                await page.wait_for_function("window.probe.ctx.state === 'closed'")
+                self.assertEqual(await button.get_attribute("aria-pressed"), "false")
+            finally:
+                await browser.close()
