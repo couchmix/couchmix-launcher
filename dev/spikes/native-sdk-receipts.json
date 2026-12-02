@@ -6,11 +6,6 @@
     "id": 15624066001,
     "name": "development-kit"
   },
-  "macos_15": {
-    "job": "https://github.com/couchmix/couchmix-launcher/actions/runs/46912580538/job/143572792718",
-    "conclusion": "cancelled",
-    "reason": "The job was not acquired by Runner of type hosted even after multiple attempts"
-  },
   "native_hosts": {
     "aarch64-linux": {
       "runner": "ubuntu-24.04-arm",
@@ -189,6 +184,55 @@
         "system": "Windows",
         "zig_sha256": "3a0ed1e8799a2f8ce2a6e6290a9ff22e6906f8227865911fb7ddedc3cc14cb0c"
       }
+    },
+    "aarch64-macos": {
+      "runner": "macos-15",
+      "run": "https://github.com/couchmix/couchmix-launcher/actions/runs/46912580538/attempts/2",
+      "artifact": {
+        "digest": "sha256:e0d4c39a58b367692bb2ac4defd44df9c720721b12f2222a3d5d30c22b8a8218",
+        "id": 15625072479,
+        "name": "native-build-macos-15"
+      },
+      "receipt": {
+        "system": "Darwin",
+        "os_release": "24.6.0",
+        "machine": "arm64",
+        "sdk_host": "aarch64-macos",
+        "cli_sha256": "997f69d61241cc78f8cf9df44ae01027532f3d6afe721343dd1d1067380851f9",
+        "sysroot_sha256": "8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707",
+        "zig_sha256": "3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b",
+        "builds": {
+          "c": {
+            "program": "bin/game",
+            "machine": 183,
+            "interp": "/lib/ld-linux-aarch64.so.1",
+            "needed": [
+              "libSDL3.so.0",
+              "libc.so.6"
+            ],
+            "bundled": [],
+            "executable_sha256": "e2bf74c36a80c3450b38a552d577fefaffe32483dfa7bfad34345e14c3272430",
+            "cart_sha256": "c201e9b337f2b977c91317252a1cac30e53caf7c7809c2094eeb5cec08f89948"
+          },
+          "cpp": {
+            "program": "bin/game",
+            "machine": 183,
+            "interp": "/lib/ld-linux-aarch64.so.1",
+            "needed": [
+              "libSDL3.so.0",
+              "libc.so.6"
+            ],
+            "bundled": [],
+            "executable_sha256": "eefd7c00455d630f34e3816bee40829c24686b5eafc46b4e31e26018ffebb0c9",
+            "cart_sha256": "e496f0cfd60b1e7fde8c462fdb9e06e7841d1ac2d20345543eb93efd7c3e47ce"
+          }
+        }
+      }
     }
+  },
+  "macos_15_first_attempt": {
+    "job": "https://github.com/couchmix/couchmix-launcher/actions/runs/46912580538/job/143572792718",
+    "conclusion": "cancelled",
+    "reason": "The job was not acquired by Runner of type hosted even after multiple attempts"
   }
 }
