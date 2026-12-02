@@ -87,3 +87,20 @@ class Starter(unittest.TestCase):
             (src / "inner opts.h").write_text("restored")
             build("compile main.c", "link")
             self.assertIn(b"restored", game.read_bytes())
+
+            # The scaffold watches all of src/. Two translation units can
+            # have the same basename and must keep separate dependency state.
+            for name in ("assets/ui/helpers.cpp", "player/helpers.cpp", "physics/step.c"):
+                unit = src / name
+                unit.parent.mkdir(parents=True)
+                unit.write_text(name)
+            build("compile step.c", "compile helpers.cpp", "compile helpers.cpp", "link")
+            build()
+            self.assertIn(b"assets/ui/helpers.cpp", game.read_bytes())
+            self.assertIn(b"player/helpers.cpp", game.read_bytes())
+            (src / "player/helpers.cpp").write_text("edited nested C++")
+            build("compile helpers.cpp", "link")
+            (src / "physics/step.c").unlink()
+            build("link")
+            self.assertIn(b"edited nested C++", game.read_bytes())
+            self.assertNotIn(b"physics/step.c", game.read_bytes())

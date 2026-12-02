@@ -13,8 +13,8 @@ cart = build / "cart"
 output = cart / "bin" / "game"
 output.parent.mkdir(parents=True, exist_ok=True)
 source_dir = root / "src"
-headers = sorted(p.relative_to(source_dir).as_posix() for p in source_dir.rglob("*")
-                 if p.is_file() and p.suffix not in (".c", ".cpp"))
+files = sorted(p for p in source_dir.rglob("*") if p.is_file())
+headers = [p.relative_to(source_dir).as_posix() for p in files if p.suffix not in (".c", ".cpp")]
 
 
 def header_paths(depfile):
@@ -37,7 +37,10 @@ def signature(path, *, output=False):
 
 
 def run_if_changed(result, command, inputs, *, compile_source=False):
-    stamp = build / (result.name + ".state.json")
+    # Object state follows its source's directory. Keep link state outside
+    # the cart so it never becomes part of the published game.
+    stamp_dir = result.parent if compile_source else build
+    stamp = stamp_dir / (result.name + ".state.json")
     # The managed compiler and sysroot each have a SHA-256 in their paths.
     recipe = [command, {k: os.environ.get(k) for k in
                        ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "SOURCE_DATE_EPOCH")}]
@@ -74,14 +77,15 @@ def run_if_changed(result, command, inputs, *, compile_source=False):
             marker.replace(stamp)
 
 
-sources = sorted(source_dir.glob("*.c")) + sorted(source_dir.glob("*.cpp"))
+sources = [p for p in files if p.suffix == ".c"] + [p for p in files if p.suffix == ".cpp"]
 if not sources:
     raise SystemExit("No C or C++ game sources under src/")
 objects = []
 for source in sources:
     variable = "COUCHMIX_CXX_ARGV" if source.suffix == ".cpp" else "COUCHMIX_CC_ARGV"
     compiler = json.loads(os.environ[variable])
-    obj = build / (source.name + ".o")
+    obj = build / "obj" / source.parent.relative_to(source_dir) / (source.name + ".o")
+    obj.parent.mkdir(parents=True, exist_ok=True)
     run_if_changed(obj, [*compiler, "-O2", "-c", str(source)], [source], compile_source=True)
     objects.append(str(obj))
 linker = "COUCHMIX_CXX_ARGV" if any(s.suffix == ".cpp" for s in sources) else "COUCHMIX_CC_ARGV"
