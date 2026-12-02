@@ -124,6 +124,8 @@ development computer over SSH, forward port 5901 to your own loopback
 interface. The named volume survives stopped sandboxes and image upgrades.
 Linux needs read/write access to KVM. macOS requires Apple Silicon and HVF.
 Windows x64 needs Windows Hypervisor Platform and a reboot after enabling it.
+Its persistent state lives on an 8 GiB ext4 named disk so the jail can use
+Unix file modes, hardlinks and free-space checks.
 Windows ARM64 simulation is gated pending a guest run on a WHP-capable
 machine. Native hardware builds work on all five host targets. The amd64
 simulator runs arm64 games through QEMU and is suitable for functional and UI

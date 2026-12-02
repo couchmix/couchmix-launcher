@@ -731,6 +731,10 @@ class Sim:
                 raise ValueError
         except ValueError:
             raise Fail("COUCHMIX_DEV_PORT must be a port between 1 and 65535") from None
+        # Windows directory-backed shares report zero free bytes to statvfs.
+        # ext4 supplies the POSIX modes, hardlinks and durable renames used
+        # for validated installs inside the guest.
+        self.disk_state = sys.platform == "win32"
         self.install = install
         self.binary = None
 
@@ -817,6 +821,7 @@ class Sim:
         return (labels.get(self.owner + ".image") == self.image()
                 and labels.get(self.owner + ".volume") == self.volume
                 and labels.get(self.owner + ".port") == str(self.port)
+                and (not self.disk_state or labels.get(self.owner + ".storage") == "ext4")
                 and (mode is None or labels.get(self.owner + ".mode") == mode))
 
     def ready(self):
@@ -842,11 +847,15 @@ class Sim:
             mode = mode or "1920x1080"
             labels = {self.owner: "1", self.owner + ".image": image, self.owner + ".volume": self.volume,
                       self.owner + ".port": str(self.port), self.owner + ".mode": mode}
+            mount = self.volume + ":/home/couch/couchmix"
+            if self.disk_state:
+                labels[self.owner + ".storage"] = "ext4"
+                mount += ":kind=disk,size=8G"
             flags = [flag for key, value in labels.items() for flag in ("--label", key + "=" + value)]
             say(f"Starting {self} from {image}. The first launch downloads the image.")
             cpus, memory = sim_resources()
             self.run("create", image, "--name", self.container, "-c", cpus, "-m", memory,
-                     "--mount-named", self.volume + ":/home/couch/couchmix",
+                     "--mount-named", mount,
                      "-p", f"127.0.0.1:{self.port}:5901", "--init", "/usr/local/bin/couchmix-init",
                      "--init-env", "COUCHMIX_DEV_MODE=" + mode, *flags, timeout=1800)
         elif record[0] == "stopped":

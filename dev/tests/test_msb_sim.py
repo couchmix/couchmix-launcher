@@ -34,20 +34,30 @@ class Simulator(unittest.TestCase):
     def labels(self, ref=REFERENCE, mode="1920x1080"):
         key = self.sim.owner
         return {key: "1", key + ".image": ref, key + ".volume": self.sim.volume,
-                key + ".port": str(self.sim.port), key + ".mode": mode}
+                key + ".port": str(self.sim.port), key + ".mode": mode, key + ".storage": "ext4"}
 
     def test_new_guest_and_binary_safe_transport(self):
         self.sim.up("1280x720")
         args = self.calls.call_args.args
         self.assertEqual(args[:2], ("create", REFERENCE))
         self.assertIn("127.0.0.1:6190:5901", args)
-        self.assertIn(self.sim.volume + ":/home/couch/couchmix", args)
+        mount = self.sim.volume + ":/home/couch/couchmix"
+        self.assertIn(mount + (":kind=disk,size=8G" if self.sim.disk_state else ""), args)
         self.assertIn("/usr/local/bin/couchmix-init", args)
         self.assertIn("COUCHMIX_DEV_MODE=1280x720", args)
         self.assertEqual(self.sim.python("script", "arg"), [
             "msb", "--local", "exec", "--stream", "-q", "--user", "couch", "-e", "HOME=/home/couch",
             "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
             self.sim.container, "--", "python3", "-u", "-c", "script", "arg"])
+
+    def test_windows_uses_a_persistent_ext4_disk(self):
+        self.sim.disk_state = True
+        self.sim.up()
+        args = self.calls.call_args.args
+        self.assertIn(self.sim.volume + ":/home/couch/couchmix:kind=disk,size=8G", args)
+        self.assertIn(self.sim.owner + ".storage=ext4", args)
+        self.assertTrue(self.sim.compatible(self.labels()))
+        self.assertFalse(self.sim.compatible(dict(self.labels(), **{self.sim.owner + ".storage": "dir"})))
 
     def test_start_existing_guest_and_reconfigure_only_while_stopped(self):
         for status, action in (("running", []), ("stopped", ["start"])):
