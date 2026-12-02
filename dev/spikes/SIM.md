@@ -10,7 +10,7 @@ A separate interactive terminal run exercised the normal `dev` loop. A source ed
 
 ## Repeat
 
-Use a supported Linux host with KVM, a release CLI on PATH, Python Playwright and Chromium. Use an unused simulator name and volume so the smoke test can start and stop its own console. A published release pulls its pinned image. For an offline, unpublished candidate, load its OCI archive with the release's exact digest reference using `msb image load -i ARCHIVE --tag REFERENCE`.
+Use a supported Linux host with KVM, a release CLI on PATH, Python Playwright and Chromium. Use an unused simulator name and volume so the smoke test can start and stop its own console. A published release pulls its pinned image. For an unpublished candidate, pass `--image-archive console.oci.tar --expected-index sha256:DIGEST`. The test checks the archive's index bytes and platform descriptors against the installed CLI and the expected digest before loading the image with that release's managed microsandbox.
 
 ```sh
 export COUCHMIX_DEV_CONTAINER=couchmix-smoke-test
@@ -19,3 +19,14 @@ python3 dev/spikes/installed-sim.py --receipt sim-result.json
 ```
 
 For an existing SSH local forward, pass `--browser-url http://127.0.0.1:PORT` to exercise that tunnel. Pass `--chromium /path/to/chromium` to select a browser executable. The script stops the guest and retains the named volume for inspection.
+
+## Apple Silicon hosted hypervisor check
+
+On December 2, 2026 the standard `macos-15` Actions runner reported macOS 15.8.2 (24H232) and `hw.optional.arm64=1`. Its kernel lacked the `kern.hv_support` sysctl. The SHA-256-verified native microsandbox 0.8.4 bundle found its matching libkrunfw. `msb doctor` returned 0 and reported the host ready, but creating an ARM64 guest returned 1 from `VmSetup(VmCreate)` before any guest command ran. The hosted runner therefore did not verify a successful HVF guest boot. The same runner type built both native SDK carts that ran on the ROCK 5C. [Hosted preflight](https://github.com/couchmix/couchmix-launcher/actions/runs/46920823187/job/143613145234) · [Raw sysctl, doctor and guest results](https://github.com/couchmix/couchmix-launcher/actions/runs/46920823187/artifacts/15629003375) · [Physical cart results](NATIVE-CARTS.md)
+
+```sh
+msb doctor
+msb --local run --cpus 2 --memory 2G --name couchmix-hvf-smoke \
+  python@sha256:9cf2fdca7b3dd6082fd160ff5b8664f108c7441e200018a36554b2e8028f45df \
+  -- python3 -c 'import platform; print(platform.machine(), "couchmix-hvf-ready")'
+```
