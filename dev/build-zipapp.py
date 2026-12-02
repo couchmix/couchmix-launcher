@@ -13,7 +13,7 @@ def build(output, sysroot_pin=None, image_pin=None):
     files = {"__main__.py": DEV / "couchmix-dev",
              "couchmix_qr.py": DEV.parent / "launcher/couchmix_launcher/qr.py"}
     for package, modules in (("runner", ("__init__.py", "manifest.py", "pack.py")),
-                             ("library", ("__init__.py", "urls.py", "validate.py"))):
+                             ("library", ("__init__.py", "catalog.py", "dev_publisher.py", "urls.py", "validate.py"))):
         for name in modules:
             files[f"{package}/{name}"] = DEV.parent / "console" / package / name
     for name in ("distribution.py", "terminal_ui.py", "lan_serve.py", "viewer_push.py"):

@@ -54,7 +54,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import dev_publisher, urls, validate  # noqa: E402
+from library import Fail, dev_publisher, urls, validate  # noqa: E402
 from runner import manifest as mf  # noqa: E402
 
 MiB = 1 << 20
@@ -86,15 +86,6 @@ DISCARD_PART = {"not_a_cart", "too_large", "invalid_cart", "no_space"}
 
 SLOW_RATE = 8 * MiB
 PACE_LOOK = 0.25
-
-
-class Fail(Exception):
-    def __init__(self, kind, detail, keep_part=False, **extra):
-        super().__init__(detail)
-        self.kind = kind
-        self.detail = detail
-        self.keep_part = keep_part
-        self.extra = extra
 
 
 class Cancelled(BaseException):

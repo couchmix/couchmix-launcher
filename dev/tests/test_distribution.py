@@ -289,6 +289,25 @@ class Distribution(unittest.TestCase):
             self.assertEqual(json.loads(final["game.cmx.json"])["release"], 3)
             self.assertEqual(json.loads(final["other.cmx.json"])["release"], 2)
 
+    def test_invalid_catalog_cannot_become_the_repository_latest_release(self):
+        remote = GitHub()
+        local = self.root / "catalog.json"
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 0)
+            first = remote.latest
+            original = json.loads(local.read_bytes())
+            for kind, entry in [
+                    ("overlong URL", {"manifest": "https://games.example/" + "a" * 4096 + ".cmx.json"}),
+                    ("oversize catalog", {"manifest": "https://example.com/extra.cmx.json", "note": "x" * (4 << 20)})]:
+                with self.subTest(kind=kind):
+                    local.write_text(json.dumps(dict(original, games=[entry])), encoding="utf-8")
+                    self.assertEqual(self.publish(), 1)
+                    self.assertEqual(remote.latest, first)
+                    self.assertEqual(len(remote.refs), 1)
+            local.write_text(json.dumps(original), encoding="utf-8")
+            self.assertEqual(self.publish(), 0)
+            self.assertNotEqual(remote.latest, first)
+
     def test_retry_uses_frozen_bytes_and_finalizes_after_later_publish(self):
         remote = GitHub()
         second = self.second_project()
@@ -297,7 +316,7 @@ class Distribution(unittest.TestCase):
             self.assertEqual(self.publish(), 1)
             (self.tree / "new-generated-by-build").write_bytes(b"different file")
             with patch.object(self.project, "build", side_effect=AssertionError("rebuilt a pending publish")):
-                with patch.object(distribution, "_save_json", side_effect=OSError("interrupted before local commit")):
+                with patch.object(distribution, "_save_bytes", side_effect=OSError("interrupted before local commit")):
                     self.assertEqual(self.publish(), 1)
                 first = remote.latest
                 self.assertEqual(self.publish(second), 0)

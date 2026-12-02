@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from library import dev_publisher, fetch, urls
+from library import Fail, dev_publisher, urls
 
 CATALOG_MAX = 4 << 20
 URL_MAX = 4096
@@ -67,26 +67,26 @@ def _source_url(url):
     try:
         address = urls.normalize(url)
     except urls.BadURL as e:
-        raise fetch.Fail("access_denied", e.detail) from None
+        raise Fail("access_denied", e.detail) from None
     if len(address) > URL_MAX:
-        raise fetch.Fail("access_denied", "catalog URL is longer than 4096 bytes")
+        raise Fail("access_denied", "catalog URL is longer than 4096 bytes")
     return address
 
 
 def parse_catalog(raw, url):
     """Read UTF-8 catalog bytes. Skip unusable links and keep the first duplicate."""
     if len(raw) > CATALOG_MAX:
-        raise fetch.Fail("too_large", "catalog is over 4 MiB")
+        raise Fail("too_large", "catalog is over 4 MiB")
     source = _source_url(url)
     try:
         obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_object, parse_constant=_invalid_constant)
     except (ValueError, RecursionError):
-        raise fetch.Fail("invalid_catalog", "catalog is not valid UTF-8 JSON") from None
+        raise Fail("invalid_catalog", "catalog is not valid UTF-8 JSON") from None
     if not isinstance(obj, dict) or type(obj.get("couchmix_catalog")) is not int or obj["couchmix_catalog"] != 1:
-        raise fetch.Fail("invalid_catalog", "expected a Couchmix catalog with couchmix_catalog set to 1")
+        raise Fail("invalid_catalog", "expected a Couchmix catalog with couchmix_catalog set to 1")
     name = _text(obj.get("name"), 100)
     if not name or not isinstance(obj.get("games"), list):
-        raise fetch.Fail("invalid_catalog", "a catalog needs a name and a games array")
+        raise Fail("invalid_catalog", "a catalog needs a name and a games array")
     games = []
     seen = set()
     url_bytes = 0
@@ -98,7 +98,7 @@ def parse_catalog(raw, url):
             continue
         url_bytes += len(manifest)  # normalized URLs are ASCII
         if url_bytes > RESOLVED_URLS_MAX:
-            raise fetch.Fail("too_large", "resolved catalog links exceed 16 MiB")
+            raise Fail("too_large", "resolved catalog links exceed 16 MiB")
         seen.add(manifest)
         games.append({"manifest": manifest, "note": _text(entry.get("note"), 1000)})
     return {"couchmix_catalog": 1, "name": name, "description": _text(obj.get("description"), 1000), "games": games}
@@ -106,6 +106,7 @@ def parse_catalog(raw, url):
 
 def fetch_catalog(url, *, allow_private=False, timeout=15):
     """Return the parsed catalog and bounded source bytes for the offline cache."""
+    from library import fetch
     limit = CATALOG_MAX
     url = _source_url(url)
     headers = {"User-Agent": fetch.USER_AGENT, "Accept-Encoding": "identity"}

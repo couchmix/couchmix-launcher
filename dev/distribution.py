@@ -138,6 +138,21 @@ def _catalog(obj, stable, name):
     return obj
 
 
+def _catalog_bytes(obj, url):
+    """Generate a catalog the TV can open with every advertised game visible."""
+    from library import Fail, catalog
+    raw = _json(obj)
+    if len(raw) > catalog.CATALOG_MAX:
+        raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        listing = catalog.parse_catalog(raw, url)
+    except Fail as error:
+        raise ValueError(f"catalog.json: {error.detail}") from None
+    if len(listing["games"]) != len(obj["games"]):
+        raise ValueError("catalog.json contains a duplicate or a manifest URL the TV cannot open")
+    return raw
+
+
 def _lan_address():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         try:
@@ -179,7 +194,6 @@ def _serve(args, project, obj, root, lan_grant, lan_token):
         output.mkdir(parents=True)
     _stage(project, output, obj, int(obj.get("release") or 1))
     catalog = _catalog(None, project.name + ".cmx.json", obj.get("name") or project.name)
-    (output / "catalog.json").write_bytes(_json(catalog))
     class Handler(http.server.SimpleHTTPRequestHandler):
         def list_directory(self, path):
             self.send_error(404)
@@ -197,6 +211,7 @@ def _serve(args, project, obj, root, lan_grant, lan_token):
             host = getattr(args, "publisher_host", None) or _lan_address()
         origin = f"http://{host}:{server.server_port}"
         url = origin + "/" + (output / "catalog.json").relative_to(root).as_posix()
+        (output / "catalog.json").write_bytes(_catalog_bytes(catalog, url))
         with lan_grant(url) if lan_grant else nullcontext():
             print(_qr(url))
             if lan_grant is None:
@@ -398,8 +413,7 @@ def _sync_tree(root):
         _sync_directory(directory)
 
 
-def _save_json(path, obj):
-    raw = _json(obj)
+def _save_bytes(path, raw):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         tmp.write(raw)
         tmp.flush()
@@ -519,7 +533,8 @@ def _prepare(repo, project, pending, previous, remote, local, tmp):
     _release_assets(pending / "game", output, project.name, number,
                     f"https://github.com/{repo}/releases/download/{tag}/")
     _carry_manifests(repo, previous, catalog, stable, output)
-    (output / "catalog.json").write_bytes(_json(catalog))
+    url = f"https://github.com/{repo}/releases/latest/download/catalog.json"
+    (output / "catalog.json").write_bytes(_catalog_bytes(catalog, url))
     hashes = {f.name: "sha256:" + _sha(f) for f in sorted(output.iterdir())}
     attempt = {"tag": tag, "owner": state["owner"], "title": f"{project.name}-r{number}", "number": number,
                "parent": parent, "notes": "Couchmix distribution " + hashlib.sha256(_json(hashes)).hexdigest()}
@@ -570,7 +585,8 @@ def _publish(args, project):
             published_catalog = remote if completed and remote else _read_json(batch / "files/catalog.json")
             local = _read_json(catalog_path) if catalog_path.exists() else None
             catalog = _merge_catalogs(repo, published_catalog, local, project.name + ".cmx.json", state["name"])
-            _save_json(catalog_path, catalog)
+            url = f"https://github.com/{repo}/releases/latest/download/catalog.json"
+            _save_bytes(catalog_path, _catalog_bytes(catalog, url))
             paths = [Path(state["manifest"])]
             if state["source_copy"]:
                 paths.append(Path(project.dir) / "manifest.json")
@@ -581,7 +597,7 @@ def _publish(args, project):
                 if (manifest.Manifest(current).release or 0) < attempt["number"]:
                     original = manifest.read_file(path)
                     original["release"] = attempt["number"]
-                    _save_json(path, original)
+                    _save_bytes(path, _json(original))
             pending.rename(tmp / "finished")
             _sync_directory(root)
     print(repo)
