@@ -1,0 +1,78 @@
+{
+  "cli_sha256": "09a0b9c9a3cf7a721c6638cbbc2f5c0f8ddf2c5cf1155635bfb4afe50cc6d328",
+  "check": {
+    "ok": true,
+    "static": {
+      "program": "bin/game",
+      "machine": 183,
+      "interp": "/lib/ld-linux-aarch64.so.1",
+      "needed": [
+        "libSDL3.so.0",
+        "libc.so.6"
+      ],
+      "bundled": []
+    },
+    "runtime": {
+      "first_frame_s": 2.7255,
+      "alive_after_3s": true,
+      "memory_source": "rss",
+      "peak_bytes": 262410240,
+      "board_budget_bytes": {
+        "2GB": 1234173952,
+        "4GB": 3166699520,
+        "8GB": 3758096384
+      },
+      "fits_memory_budget": {
+        "2GB": true,
+        "4GB": true,
+        "8GB": true
+      },
+      "pause_mode": "cooperative",
+      "paused": true,
+      "running": true,
+      "quit_s": 0.1526,
+      "signal": "SIGTERM",
+      "exit_reason": "exited"
+    }
+  },
+  "video": [
+    1920,
+    1080
+  ],
+  "audio_connections": [
+    {
+      "stereo_buffers": 6,
+      "peak": [
+        0.3509521484375,
+        0.3509521484375
+      ]
+    },
+    {
+      "stereo_buffers": 6,
+      "peak": [
+        0.3509521484375,
+        0.3509521484375
+      ]
+    },
+    {
+      "stereo_buffers": 6,
+      "peak": [
+        0.3509521484375,
+        0.3509521484375
+      ]
+    }
+  ],
+  "hud": "running \u00b7 63.0 FPS \u00b7 19.7 ms p99 \u00b7 198 MiB \u00b7 1920x1080",
+  "video_4k": [
+    3840,
+    2160
+  ],
+  "screenshot_sha256": "91bc1105ed4c9335f0b021549eea014691fbcfcabb7c853483edde7d5d5193d5",
+  "stop_s": 2.377,
+  "restart_s": 1.199,
+  "recovered_saved_color": [
+    245,
+    148,
+    65
+  ]
+}
