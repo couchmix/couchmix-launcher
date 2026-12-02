@@ -1,9 +1,9 @@
 #!/bin/sh
-# Boot an explicitly supplied x64 Windows disk on Halo for the M0 WHP test.
+# Boot an owner-supplied Windows x64 installer or installed disk on Halo.
 set -eu
 umask 077
-if [ "$#" -ne 2 ]; then echo "Usage: $0 {raw|qcow2|vhdx} provisioned-windows-disk" >&2; exit 2; fi
-case "$1" in raw|qcow2|vhdx) format=$1;; *) echo "Expected raw, qcow2 or vhdx." >&2; exit 2;; esac
+if [ "$#" -ne 2 ]; then echo "Usage: $0 {iso|raw|qcow2|vhdx} windows-media" >&2; exit 2; fi
+case "$1" in iso|raw|qcow2|vhdx) format=$1;; *) echo "Expected iso, raw, qcow2 or vhdx." >&2; exit 2;; esac
 disk=$(realpath -- "$2")
 test -f "$disk" && test -r "$disk" || { echo "Expected a readable Windows disk file." >&2; exit 2; }
 scripts=$(cd "$(dirname "$0")" && pwd)
@@ -57,7 +57,14 @@ runtime create --cidfile "$work/session.cid" --device /dev/kvm \
     -v "$scripts/whp-machine.sh:/whp-machine.sh:ro" --entrypoint /bin/bash "$image" -c '
 set -eu
 cd /probe
-qemu-img create -q -f qcow2 -F "$1" -b /mnt/windows-base overlay.qcow2
+media=()
+if [ "$1" = iso ]; then
+    qemu-img create -q -f qcow2 overlay.qcow2 80G
+    media=(-drive if=none,id=install,file=/mnt/windows-base,format=raw,readonly=on
+           -device ide-cd,bus=ide.3,drive=install,bootindex=2)
+else
+    qemu-img create -q -f qcow2 -F "$1" -b /mnt/windows-base overlay.qcow2
+fi
 genisoimage -quiet -volid CMXPROBE -joliet -rock -output probe.iso REQUEST.TXT m0-windows.ps1 whp-capture.ps1
 truncate -s 32M receipts.img
 printf "label: dos\nstart=2048, type=0e\n" | sfdisk --quiet receipts.img
@@ -69,7 +76,7 @@ sh /whp-machine.sh -vga std -display vnc=unix:/tmp/whp-rfb.sock,websocket=unix:/
     -serial file:/evidence/serial.log -nic user,model=e1000e \
     -drive if=none,id=osdisk,file=overlay.qcow2,format=qcow2 -device ide-hd,bus=ide.0,drive=osdisk,bootindex=1 \
     -drive if=none,id=probe,file=probe.iso,format=raw,readonly=on -device ide-cd,bus=ide.1,drive=probe \
-    -drive if=none,id=result,file=receipts.img,format=raw -device ide-hd,bus=ide.2,drive=result
+    -drive if=none,id=result,file=receipts.img,format=raw -device ide-hd,bus=ide.2,drive=result "${media[@]}"
 if ! mcopy -i "$partition" ::RESULT.TXT /evidence/results.jsonl; then
     echo "Missing result file. Run whp-capture.ps1 in Windows before shutting down." >&2
     exit 1

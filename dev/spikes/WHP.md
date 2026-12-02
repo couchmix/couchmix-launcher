@@ -34,9 +34,17 @@ The first Podman pull in the normal store failed to represent GID 65534 on `/run
 
 The connected development environment identified itself as Linux x64. Inspection of the available VM disks, install media, running guests and Podman images found Debian and Couchmix Linux images. A provisioned Windows guest or registered Windows evaluation with terms already accepted by its owner was unavailable here. Microsoft's Windows developer VM download URL currently redirects to its developer tools page. Its deployment lab kit provides evaluation VMs. The Windows 11 Enterprise evaluation calls for registration and Windows Setup requires the owner’s license acceptance. The local run therefore stops at the host preflight. [Microsoft developer VM page](https://developer.microsoft.com/en-us/windows/downloads/virtual-machines/) · [Microsoft deployment lab kit](https://learn.microsoft.com/en-us/microsoft-365/enterprise/modern-desktop-deployment-and-management-lab?view=o365-worldwide) · [Microsoft Evaluation Center](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise) · [Windows Setup EULA option](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-command-line-options?view=windows-11#eula)
 
-### Run an owner-provided Windows x64 disk on Halo
+### Run Windows x64 on Halo from an ISO or installed disk
 
-Use a powered-off, provisioned UEFI Windows x64 disk that can boot with its inbox AHCI driver and a fresh TPM. The helper accepts a standalone RAW, QCOW2 or VHDX file. It mounts the base read-only and gives QEMU a temporary writable overlay. An encrypted installation may need its owner's recovery key after the TPM changes.
+With an official x64 installation ISO for your license or evaluation, start Windows Setup on a new 80 GiB sparse disk. The VM opens on the loopback browser console. Select the 80 GiB drive in Setup. The separate 32 MiB drive labelled CMXRESULT collects test results. Finish Windows Setup and run the probe in this same session.
+
+```sh
+dev/spikes/whp-windows.sh iso /path/to/windows-x64.iso
+```
+
+On Halo this path booted the Debian 13.8.0 amd64 netinst ISO to its UEFI installer menu in Chromium over noVNC. Its SHA-256 matched the official distribution before and after the session. Exiting the helper removed the guest and its listener.
+
+To use an existing installation, supply a powered-off UEFI Windows x64 disk that can boot with its inbox AHCI driver and a fresh TPM. The helper accepts a standalone RAW, QCOW2 or VHDX file. It mounts the base read-only and gives QEMU a temporary writable overlay. An encrypted installation may need its owner's recovery key after the TPM changes.
 
 ```sh
 dev/spikes/whp-windows.sh vhdx /path/to/windows-x64.vhdx
