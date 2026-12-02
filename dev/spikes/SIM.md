@@ -8,6 +8,12 @@ The release CLI's runtime check recorded a first frame in 2.686 s, cooperative p
 
 A separate interactive terminal run exercised the normal `dev` loop. A source edit rebuilt in 0.15 s and the live log showed the restarted game's SDL message. The terminal HUD showed FPS, p99, RSS and resolution. The `r` key rebuilt, `s` moved the previous save aside, `h` paused the cart, `p` wrote a compositor PNG and `c` passed the runtime check. Ctrl-C restored the terminal and returned status 130. A synthetic `couchmix input --pad 1 A` followed by shutdown produced a durable one-file save and normal supervisor termination. Restarting recovered the expected value.
 
+## ARM64 Linux release rehearsal on ROCK 5C
+
+On December 2, 2026 a claimed ROCK 5C installed the private rehearsal's rendered `install.sh` into a disposable home directory. The installed CLI matched the downloadable zipapp byte for byte. Its managed microsandbox 0.8.4 imported the full 750,192,640-byte OCI archive under the pinned GHCR index reference and selected the expected ARM64 child. The guest reported `aarch64`. The CLI launched `hello_sdl3.cmx`, reported 221 frames at 59.46 FPS and captured a 1280×720 compositor PNG. [Private release rehearsal](https://github.com/couchmix/couchmix-launcher/actions/runs/46925592058) · [Artifact digests and board measurements](installed-sim-arm64.json)
+
+With `probe.cmx` running, a direct `msb --local stop -t 30 rehearsal-arm` completed in 2.538 seconds. After `couchmix up --target sim --no-open` restarted the guest, the persisted save contained the expected magic value and 294 frames. The supervisor recorded one synced file and a normal quit with exit code 0. The private sandbox, volume and staging directory were removed, the loopback viewer port closed and the claim was released. The physical console reported idle before and after the test. [Shutdown and cleanup receipt](installed-sim-arm64.json)
+
 ## Repeat
 
 Use a supported Linux host with KVM, a release CLI on PATH, Python Playwright and Chromium. Use an unused simulator name and volume so the smoke test can start and stop its own console. A published release pulls its pinned image. For an unpublished candidate, pass `--image-archive console.oci.tar --expected-index sha256:DIGEST`. The test checks the archive's index bytes and platform descriptors against the installed CLI and the expected digest before loading the image with that release's managed microsandbox.
