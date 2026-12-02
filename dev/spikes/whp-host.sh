@@ -26,7 +26,6 @@ import mmap
 import os
 import struct
 import subprocess
-import sys
 import traceback
 
 with open("/dev/ttyS0", "w", buffering=1) as serial:
