@@ -10,7 +10,9 @@ The December 2, 2026 private release rehearsal assembled both installers, the st
 
 ## Hardware and simulator coverage
 
-The installed CLI built the SDL3 starter as C and C++ on native Apple Silicon macOS, Linux x64 and ARM64, and Windows x64 and ARM64. A claimed physical ROCK 5C ran all ten carts from the integrated SDK matrix. Each cart rendered a frame, paused and resumed on Home, and saved on SIGTERM. The same board installed a game, its cover and a content pack from `couchmix serve`, then updated them through the console catalog. [Cart hashes and measurements](NATIVE-CARTS.md) · [LAN distribution and Wi-Fi measurements](PUSH.md)
+The installed CLI built the SDL3 starter as C and C++ on native Apple Silicon macOS, Linux x64 and ARM64, and Windows x64 and ARM64. The original `macos-15` job was cancelled before GitHub could assign a runner. A standard `macos-26` ARM64 runner used the same kit and passed both builds. [Apple Silicon retry](https://github.com/couchmix/couchmix-launcher/actions/runs/46929138370/job/143632459302)
+
+A claimed physical ROCK 5C ran all ten cart archives produced by this kit. First frames took 0.299–1.910 s and SIGTERM exits took 0.024–0.101 s. Each cart paused, resumed and wrote its save. The same board installed a game, its cover and a content pack from `couchmix serve`, then updated them through the console catalog. [Ten archive hashes and physical measurements](rehearsal-native-carts.json) · [LAN distribution and Wi-Fi measurements](PUSH.md)
 
 The 67 MB stored cart took a median 9.33 s to upload and durably prepare over Wi-Fi. Delta sync sent 32,787 game bytes for a one-file edit and completed in 4.18 s. Disconnecting a subsequent upload preserved the previous install and its running game. [Hardware benchmark](PUSH.md#physical-delta-sync-verification)
 
