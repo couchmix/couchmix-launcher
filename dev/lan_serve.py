@@ -1,5 +1,6 @@
 """Serve one project over a live paired SSH or local simulator session."""
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -13,6 +14,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+
+
+def _closed_pipe(error):
+    # Windows also returns EINVAL when writing/flushing stdin after the child exits.
+    return isinstance(error, BrokenPipeError) or (os.name == "nt" and error.errno == errno.EINVAL)
 
 
 def project_token(directory, state):
@@ -61,11 +67,26 @@ hold(sys.argv[1])
 
 @contextmanager
 def sim_server(target, output, token, port):
-    remote = """import sys
+    remote = """import errno, sys
 sys.path.insert(0, '/home/couch/couchmix-console')
 from library.dev_publisher import serve_sim
-serve_sim(sys.argv[1], int(sys.argv[2]))
+try:
+    serve_sim(sys.argv[1], int(sys.argv[2]))
+except OSError as exc:
+    print("error " + errno.errorcode.get(exc.errno, "unknown"), flush=True)
+except (ValueError, EOFError):
+    print("error invalid-upload", flush=True)
 """
+    def reply(read_line):
+        line = read_line()
+        if line == b"error EADDRINUSE\n":
+            raise ValueError("the simulator publisher port is already in use; choose another --port")
+        if line in (b"error ENOSPC\n", b"error EDQUOT\n"):
+            raise ValueError("the simulator's state volume has insufficient space for this project")
+        if not line or line.startswith(b"error "):
+            raise ValueError("the simulator could not stage the project; check its image and state volume")
+        return line
+
     def send(stream):
         for path in sorted(output.rglob("*")):
             if path.is_file():
@@ -76,20 +97,37 @@ serve_sim(sys.argv[1], int(sys.argv[2]))
         stream.write(b"null\n")
         stream.flush()
 
-    with _session(target.python(remote, token, str(port)), send) as (line, proc):
+    def upload(stream, read_line):
+        if reply(read_line) != b"upload\n":
+            raise ValueError("the simulator image does not support project uploads with this CLI")
+        try:
+            send(stream)
+        except OSError as exc:
+            if not _closed_pipe(exc):
+                raise
+            reply(read_line)  # a guest disk failure may close stdin mid-upload
+            raise ValueError("the simulator disconnected while receiving the project") from None
+        return reply(read_line)
+
+    with _session(target.python(remote, token, str(port)), upload) as (line, proc):
         if not line.strip().isdigit() or not 0 < int(line) <= 65535:
             raise ValueError("the simulator could not start the publisher; check its image and port")
         yield f"http://127.0.0.1:{int(line)}/cmx/{token}/catalog.json", proc
 
 
 @contextmanager
-def _session(command, send=None):
+def _session(command, handshake=None):
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     done = threading.Event()
     ready = queue.Queue()
 
-    def read():
-        ready.put(proc.stdout.readline(64))
+    def read_line():
+        reader = threading.Thread(target=lambda: ready.put(proc.stdout.readline(64)), daemon=True)
+        reader.start()
+        try:
+            return ready.get(timeout=20)
+        except queue.Empty:
+            raise ValueError("timed out authorizing the local publisher on the selected target") from None
 
     def keep_alive():
         while not done.wait(5):
@@ -102,13 +140,7 @@ def _session(command, send=None):
 
     thread = threading.Thread(target=keep_alive, daemon=True)
     try:
-        if send:
-            send(proc.stdin)
-        threading.Thread(target=read, daemon=True).start()
-        try:
-            line = ready.get(timeout=20)
-        except queue.Empty:
-            raise ValueError("timed out authorizing the local publisher on the selected target") from None
+        line = handshake(proc.stdin, read_line) if handshake else read_line()
         thread.start()
         yield line, proc
     finally:
@@ -117,8 +149,9 @@ def _session(command, send=None):
             thread.join(1)
         try:
             proc.stdin.close()
-        except BrokenPipeError:
-            pass
+        except OSError as exc:
+            if not _closed_pipe(exc):
+                raise
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:

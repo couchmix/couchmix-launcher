@@ -1,12 +1,15 @@
 """Publisher URL stability and the lifetime of the SSH child process."""
 import concurrent.futures
 import os
+import socket
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+import urllib.request
 from unittest import mock
 
 from test_tool import load_tool
@@ -68,18 +71,67 @@ class LANServe(unittest.TestCase):
     def test_sim_serve_is_live_only_for_its_loopback_port_and_project(self):
         from library import catalog, fetch
         token = "a1" * 16
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
+            state = Path(tmp) / "couchmix"
+            state.mkdir()
+            root = Path(tmp) / "assets"
+            nested = root / "packs" / "volumes" / "part.bin"
+            nested.parent.mkdir(parents=True)
+            nested.write_bytes(bytes(range(256)))
             (root / "catalog.json").write_text('{"couchmix_catalog":1,"name":"sim","games":[]}')
             with lan_serve.sim_server(LocalTarget("unused"), root, token, 0) as (url, _):
                 self.assertEqual(catalog.fetch_catalog(url)[0]["name"], "sim")
+                staged, = state.glob(".publisher-*/cmx/*/packs/volumes/part.bin")
+                self.assertEqual(staged.read_bytes(), nested.read_bytes())
+                with urllib.request.urlopen(url.replace("catalog.json", "packs/volumes/part.bin"), timeout=1) as f:
+                    self.assertEqual(f.read(), nested.read_bytes())
                 for other in [url.replace(token, "b1" * 16), url.replace("/cmx/", "/else/")]:
                     with self.assertRaises(fetch.Fail) as caught:
                         catalog.fetch_catalog(other)
                     self.assertEqual(caught.exception.kind, "access_denied")
+            self.assertEqual(list(state.iterdir()), [])
             with self.assertRaises(fetch.Fail) as caught:
                 catalog.fetch_catalog(url)
             self.assertEqual(caught.exception.kind, "access_denied")
+
+    def test_sim_port_conflict_fails_before_reading_any_assets(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
+            state = Path(tmp) / "couchmix"
+            state.mkdir()
+            output = mock.Mock(spec=Path)
+            with socket.socket() as taken:
+                taken.bind(("127.0.0.1", 0))
+                taken.listen()
+                with self.assertRaisesRegex(ValueError, "port is already in use"), \
+                        lan_serve.sim_server(LocalTarget("unused"), output, "ab" * 16, taken.getsockname()[1]):
+                    self.fail("publisher should have failed")
+            output.rglob.assert_not_called()
+            self.assertEqual(list(state.iterdir()), [])
+
+    def test_sim_cleans_up_truncated_upload(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
+            state = Path(tmp) / "couchmix"
+            state.mkdir()
+            command = LocalTarget("unused").python(
+                "from library.dev_publisher import serve_sim\nserve_sim('11'*16, 0)")
+            result = subprocess.run(command, input=b'["packs/set/a.bin",10]\n123',
+                                    capture_output=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"upload\n")
+            self.assertIn(b"incomplete staged file", result.stderr)
+            self.assertEqual(list(state.iterdir()), [])
+
+    def test_sim_reports_guest_disk_failure_when_pipe_closes_during_upload(self):
+        target = mock.Mock()
+        target.python.return_value = [sys.executable, "-c",
+                                      "print('upload', flush=True); print('error ENOSPC', flush=True)"]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            with (output / "big.cmx").open("wb") as file:
+                file.truncate(2 << 20)
+            with self.assertRaisesRegex(ValueError, "insufficient space"), \
+                    lan_serve.sim_server(target, output, "ab" * 16, 0):
+                self.fail("publisher should have reported the disk error")
 
     def test_stable_url_for_concurrent_project_serves(self):
         with tempfile.TemporaryDirectory() as root:

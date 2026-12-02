@@ -116,28 +116,32 @@ def serve_sim(token, port):
         def log_message(self, *args):
             pass
 
-    with tempfile.TemporaryDirectory(prefix="couchmix-serve-") as tmp:
+    with tempfile.TemporaryDirectory(dir=Path.home() / "couchmix", prefix=".publisher-") as tmp:
         root = Path(tmp) / "cmx" / token
         root.mkdir(parents=True)
-        stream = sys.stdin.buffer
-        while True:
-            entry = json.loads(stream.readline(8192))
-            if entry is None:
-                break
-            name, size = entry
-            dest = root / name
-            if dest.resolve() != dest or root not in dest.parents or size < 0:
-                raise ValueError("invalid staged file")
-            dest.parent.mkdir(exist_ok=True)
-            with dest.open("xb") as output:
-                while size:
-                    chunk = stream.read(min(size, 1 << 20))
-                    if not chunk:
-                        raise EOFError("incomplete staged file")
-                    output.write(chunk)
-                    size -= len(chunk)
-
         handler = functools.partial(Handler, directory=tmp)
         with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as httpd:
-            threading.Thread(target=httpd.serve_forever, daemon=True).start()
-            _hold(("127.0.0.1", httpd.server_port, token), str(httpd.server_port))
+            print("upload", flush=True)
+            stream = sys.stdin.buffer
+            while True:
+                entry = json.loads(stream.readline(8192))
+                if entry is None:
+                    break
+                name, size = entry
+                dest = root / name
+                if dest.resolve() != dest or root not in dest.parents or size < 0:
+                    raise ValueError("invalid staged file")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open("xb") as output:
+                    while size:
+                        chunk = stream.read(min(size, 1 << 20))
+                        if not chunk:
+                            raise EOFError("incomplete staged file")
+                        output.write(chunk)
+                        size -= len(chunk)
+
+            threading.Thread(target=httpd.serve_forever, args=(0.1,), daemon=True).start()
+            try:
+                _hold(("127.0.0.1", httpd.server_port, token), str(httpd.server_port))
+            finally:
+                httpd.shutdown()
