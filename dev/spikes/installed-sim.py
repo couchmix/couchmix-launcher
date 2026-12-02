@@ -10,15 +10,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
+import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
 import uuid
-
-from playwright.sync_api import sync_playwright
+import zipfile
 
 
 # The generated starter handles Home, save-on-SIGTERM and the virtual pad. Add a
@@ -78,7 +80,40 @@ window.hasColor = rgb => {
 """
 
 
+def candidate_reference(cli, archive, expected):
+    """Verify that the archive and installed kit identify the same multi-arch index."""
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", expected):
+        raise ValueError("invalid expected OCI index digest")
+    with zipfile.ZipFile(cli) as kit:
+        pin = json.loads(kit.read("sdk/dev-console.json"))
+    reference = pin["reference"]
+    if pin["digest"] != expected or reference != "ghcr.io/couchmix/dev-console@" + expected:
+        raise ValueError("the installed CLI and candidate build pinned different image digests")
+    with tarfile.open(archive) as image:
+        def metadata(name):
+            member = image.getmember(name)
+            if not member.isfile() or member.size > 1024 * 1024:
+                raise ValueError(f"invalid OCI metadata in {name}")
+            with image.extractfile(member) as stream:
+                return stream.read()
+        descriptor, = json.loads(metadata("index.json"))["manifests"]
+        data = metadata("blobs/sha256/" + expected.split(":")[1])
+    index_type = "application/vnd.oci.image.index.v1+json"
+    if (descriptor["digest"] != expected or descriptor["size"] != len(data)
+            or descriptor["mediaType"] != index_type or "sha256:" + hashlib.sha256(data).hexdigest() != expected):
+        raise ValueError("candidate archive does not contain the expected OCI index")
+    index = json.loads(data)
+    if index["mediaType"] != index_type or len(index["manifests"]) != 2:
+        raise ValueError("candidate must have an OCI index for both supported guest architectures")
+    platforms = {m["platform"]["os"] + "/" + m["platform"]["architecture"]: m["digest"]
+                 for m in index["manifests"]}
+    if set(platforms) != {"linux/amd64", "linux/arm64"} or platforms != pin["platforms"]:
+        raise ValueError("candidate platform digests differ from the installed CLI")
+    return reference
+
+
 def verify(cli, browser_url, browser_binary, work):
+    from playwright.sync_api import sync_playwright
     project = work / ("viewer-" + uuid.uuid4().hex[:12])
     cli = str(Path(cli).resolve())
     receipt = {"cli_sha256": hashlib.sha256(Path(cli).read_bytes()).hexdigest()}
@@ -176,10 +211,21 @@ if __name__ == "__main__":
     parser.add_argument("--cli", default=shutil.which("couchmix"))
     parser.add_argument("--browser-url", default="http://127.0.0.1:" + os.environ.get("COUCHMIX_DEV_PORT", "5901"))
     parser.add_argument("--chromium", default=os.environ.get("COUCHMIX_TEST_CHROMIUM"))
+    parser.add_argument("--image-archive", type=Path, help="load an unpublished release OCI layout archive")
+    parser.add_argument("--expected-index", help="verified index digest from the console image build")
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if not args.cli or not all(os.environ.get(name) for name in ("COUCHMIX_DEV_CONTAINER", "COUCHMIX_DEV_VOLUME")):
         parser.error("select the installed CLI and set a disposable COUCHMIX_DEV_CONTAINER and COUCHMIX_DEV_VOLUME")
+    if bool(args.image_archive) != bool(args.expected_index):
+        parser.error("--image-archive and --expected-index must be supplied together")
+    if args.image_archive:
+        ref = candidate_reference(args.cli, args.image_archive, args.expected_index)
+        # The rendered installer has verified the CLI. Use that exact release's
+        # runtime installer and checksum, including when the host starts clean.
+        sys.path.insert(0, str(Path(args.cli).resolve()))
+        from msb_host import ensure_msb
+        subprocess.run([ensure_msb(install=True), "image", "load", "-i", args.image_archive, "--tag", ref], check=True)
     with tempfile.TemporaryDirectory() as temporary:
         result = verify(args.cli, args.browser_url, args.chromium, Path(temporary))
     args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

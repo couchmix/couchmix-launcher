@@ -132,6 +132,10 @@ jobs:
         with:
           name: development-kit
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: dev-console-candidate
+          path: image
       - name: Install the Chromium test driver
         run: |
           python -m pip install playwright==1.65.3
@@ -141,6 +145,7 @@ jobs:
         env:
           COUCHMIX_DEV_CONTAINER: couchmix-release-smoke
           COUCHMIX_DEV_VOLUME: couchmix-release-smoke-state
+          EXPECTED_INDEX: ${{ needs.console-image.outputs.digest }}
         run: |
           set -euo pipefail
           if ! test -c /dev/kvm; then
@@ -164,7 +169,8 @@ jobs:
           sh dist/install.sh
           cli="$HOME/.local/bin/couchmix"
           trap '"$cli" down --target sim || true' EXIT
-          python harness/dev/spikes/installed-sim.py --cli "$cli" --receipt installed-sim-linux.json
+          python harness/dev/spikes/installed-sim.py --cli "$cli" --receipt installed-sim-linux.json \
+            --image-archive image/console.oci.tar --expected-index "$EXPECTED_INDEX"
           trap - EXIT
       - uses: actions/upload-artifact@v4
         with:
