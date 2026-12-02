@@ -210,8 +210,11 @@ socket. Both display modes produced screenshots at their physical resolutions
 (1920×1080 and 3840×2160). Home and reset ran against a live supervisor.
 The browser gamepad tests inject Gamepad API state. A private OpenSSH test
 console verified viewer-triggered transfer, retries and rejection of a
-changed host key. A physical Bluetooth controller and a release-image boot
-remain to verify.
+changed host key. The installed release candidate subsequently passed the packaged-image
+checks on Linux x64, Linux ARM64 and Windows x64. Physical Bluetooth
+controller testing remains outstanding. [Installed Linux browser checks](spikes/SIM.md)
+· [Packaged image results](spikes/M0.md#packaged-console-verification)
+· [Native Windows results](spikes/WHP.md)
 
 ## Legacy checkout entrypoint
 
