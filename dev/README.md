@@ -120,11 +120,18 @@ alignment checks. A C++ build using iostream needed only `libSDL3.so.0` and
 `libc.so.6` at runtime. Two independent builds of the 0.1.0 sysroot
 produced SHA-256 `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707`.
 
-In the Linux verification guest the starter drew its first frame in 2.26 s
-at 1920×1080, passed Home pause/resume, and saved on SIGTERM in 0.10 s.
-On a physical ROCK 5C, both Linux-built starters drew their first frame
-within 0.23 s, paused and resumed on Home, and saved and exited within
-0.07 s of SIGTERM. A 67,176,854-byte cart took a median of 9.33 s to push
+On the ROCK 5C, the installed CLI observed the game shim acknowledge Home
+and Resume for both SDL3 starters. The C and C++ builds reached their first
+frames in 2.116 s and 0.182 s, saved their selected colors, and exited
+normally in 0.097 s and 0.029 s after SIGTERM. An x86_64 Linux KVM guest
+running the ARM64 `hello_sdl3` cart also acknowledged both transitions.
+
+With HDMI-A-1 connected and powered off, `screenshot` reported that the
+output was asleep. A separate active compositor on the same board captured
+both starters at 1920×1080. Each image contained 3,600 pixels of the
+starter's teal square. The physical output remained asleep throughout.
+
+A 67,176,854-byte cart took a median of 9.33 s to push
 and prepare over Wi-Fi, triggering delta sync. With delta sync, changing a
 32,787-byte asset sent only that asset and protocol metadata. The update took
 4.18 s, including 3.23 s of supervisor preparation. These tests used a disposable
