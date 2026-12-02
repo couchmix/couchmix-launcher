@@ -1772,8 +1772,15 @@ class MemoryMax(Base):
             self.assertEqual(f.read().strip(), str(expected))
         with open(os.path.join(cgroup, "memory.swap.max")) as f:
             self.assertEqual(f.read().strip(), "0")
+        # Give the supervisor two watchdog ticks to sample the live scope.
+        time.sleep(0.15)
         self.assertTrue(self.c.call("quit")["ok"])
-        self.assertEqual(self.ended(mark)["reason"], "quit")
+        end = self.ended(mark)
+        self.assertEqual(end["reason"], "quit")
+        self.assertEqual(end["launch_id"], reply["launch_id"])
+        self.assertGreater(end["memory_peak"], 0)
+        record = [e for e in self.sup.events() if e["kind"] == "terminated"][-1]
+        self.assertEqual(end["memory_peak"], record["memory_peak"])
 
     def test_default_is_three_and_a_half_gib(self):
         self.assert_memory_limits(load_supervisor().resolve_memory_max("auto"))
@@ -2358,9 +2365,12 @@ class Launch(Base):
         gid = self.install("/game.cmx")
         set_fake_mode(self.root, "exit_early")
         m = self.c.mark()
-        self.assertTrue(self.c.call("launch", game=gid)["ok"])
+        launch = self.c.call("launch", game=gid)
+        self.assertTrue(launch["ok"])
         term = self.ended(m)
         self.assertEqual((term["reason"], term["detail"]), ("exited", None))
+        self.assertEqual(term["launch_id"], launch["launch_id"])
+        self.assertIsNone(term["memory_peak"])  # This test runs without a game scope.
         self.assertEqual(self.game(gid)["failures"], 0)
 
     def test_saves_past_the_manifests_space_end_the_game(self):

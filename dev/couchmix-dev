@@ -81,6 +81,7 @@ import shlex
 import shutil
 import socket
 import struct
+import zlib
 import subprocess
 import sys
 import tempfile
@@ -549,6 +550,8 @@ def main():
                 remove(path)
                 stages.discard(path)
                 r = {"ok": True}
+            elif op == "memory":
+                r = {"ok": True, "memory": game_memory(m.get("pid"))}
             elif op == "stats":
                 r = op_stats(m)
             elif op == "tail":
@@ -2045,6 +2048,46 @@ def cmd_push(args, target, project):
         agent.close()
 
 
+def screenshot_dimensions(path):
+    """Validate chunk boundaries and CRCs before replacing the previous frame."""
+    def exact(stream, length):
+        data = stream.read(length)
+        if len(data) != length:
+            raise Fail("the console returned an incomplete PNG")
+        return data
+
+    with open(path, "rb") as stream:
+        if exact(stream, 8) != b"\x89PNG\r\n\x1a\n":
+            raise Fail("the console returned an invalid PNG")
+        width = height = 0
+        pixels = False
+        while True:
+            size, kind = struct.unpack(">I4s", exact(stream, 8))
+            checksum = zlib.crc32(kind)
+            if not width or kind == b"IHDR":
+                if kind != b"IHDR" or size != 13 or width:
+                    raise Fail("the console returned an invalid PNG header")
+                header = exact(stream, 13)
+                width, height = struct.unpack_from(">II", header)
+                if not (0 < width < 1 << 31 and 0 < height < 1 << 31):
+                    raise Fail("the console returned invalid PNG dimensions")
+                checksum = zlib.crc32(header, checksum)
+            else:
+                if kind == b"IDAT" and size:
+                    pixels = True
+                remaining = size
+                while remaining:
+                    block = exact(stream, min(remaining, 65536))
+                    checksum = zlib.crc32(block, checksum)
+                    remaining -= len(block)
+            if struct.unpack(">I", exact(stream, 4))[0] != checksum:
+                raise Fail("the console returned a damaged PNG chunk")
+            if kind == b"IEND":
+                if size or not pixels or stream.read(1):
+                    raise Fail("the console returned an incomplete PNG")
+                return width, height
+
+
 def capture_frame(target, path):
     target.ready()
     directory = os.path.dirname(os.path.abspath(path))
@@ -2056,18 +2099,7 @@ def capture_frame(target, path):
                                     stderr=subprocess.PIPE, timeout=20)
         if result.returncode:
             raise Fail("grim capture failed: " + clean_text(result.stderr.decode("utf-8", "replace"), 512))
-        with open(temp, "rb") as image:
-            header = image.read(24)
-            if os.fstat(image.fileno()).st_size >= 45:
-                image.seek(-12, os.SEEK_END)
-                complete = image.read() == b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
-            else:
-                complete = False
-        if len(header) != 24 or not header.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
-            raise Fail("the console returned an invalid PNG")
-        width, height = struct.unpack(">II", header[16:])
-        if not complete or not width or not height:
-            raise Fail("the console returned an incomplete PNG")
+        width, height = screenshot_dimensions(temp)
         os.replace(temp, path)
         return {"ok": True, "path": os.path.abspath(path), "width": width, "height": height}
     finally:
@@ -2162,6 +2194,32 @@ def cart_audit(project, *, bundle_from=None):
     return sdk.audit_tree(project.cart, bundle_from=libraries)
 
 
+# Reference auto limits for usable MemTotal values measured on these board
+# classes (see supervisor.resolve_memory_max and test_gpu_memory). Firmware
+# reservations vary; the running scope supplies its own exact limit.
+CHECK_BUDGETS = {board: mib << 20 for board, mib in (("2GB", 1177), ("4GB", 3020), ("8GB", 3584))}
+
+
+def record_check_memory(report, memory):
+    if not memory:
+        return
+    source, peak, limit = memory.get("source"), memory.get("peak"), memory.get("max")
+    if source == "scope" and type(limit) is int:
+        report["scope_budget_bytes"] = limit
+    if source not in ("scope", "rss") or type(peak) is not int or peak < 0:
+        return
+    # Prefer the kernel scope high-water mark over an RSS estimate. Keep
+    # the largest observation when both samples use the same accounting.
+    if source == report.get("memory_source"):
+        peak = max(peak, report["peak_bytes"])
+    elif report.get("memory_source") == "scope":
+        return
+    report.update(memory_source=source, peak_bytes=peak, board_budget_bytes=CHECK_BUDGETS,
+                  fits_memory_budget={board: peak <= budget for board, budget in CHECK_BUDGETS.items()})
+    if "scope_budget_bytes" in report:
+        report["fits_scope_budget"] = peak <= report["scope_budget_bytes"]
+
+
 def check_runtime(agent, project, report):
     stored_limit = delta_limit(agent) if project.tree else None
     source, temp = project.packed(stored_limit)
@@ -2171,36 +2229,35 @@ def check_runtime(agent, project, report):
         if temp:
             shutil.rmtree(temp, True)
     cart = project.console_cart
+    launch_id = None
     try:
         _, first_frame = play(agent, cart)
         report["first_frame_s"] = round(first_frame, 4)
         if first_frame >= 15:
             raise Fail("the first frame took 15 seconds or longer")
+        launch_id = agent.sup("status").get("launch_id")
         time.sleep(3.1)
         state = agent.sup("status")
-        if state.get("cart") != cart or state.get("state") != "running":
+        if (state.get("cart") != cart or state.get("state") != "running"
+                or launch_id is not None and state.get("launch_id") != launch_id):
             raise Fail("the game did not stay running for three seconds after its first frame")
         report["alive_after_3s"] = True
-        stats = agent.op("stats", pid=state.get("pid"), window=3)
-        peak = (stats.get("memory") or {}).get("peak")
-        if peak is None:
-            raise Fail("the console did not report peak memory")
-        report["peak_bytes"] = peak
-        report["memory_source"] = stats["memory"]["source"]
-        report["fits_memory_budget"] = {board: peak <= mib * (1 << 20)
-                                        for board, mib in (("2GB", 1280), ("4GB", 3328), ("8GB", 3584))}
+        record_check_memory(report, agent.op("memory", pid=state.get("pid")).get("memory"))
         for command, expected in (("home", "paused"), ("resume", "running")):
             if not agent.sup(command).get("ok"):
                 raise Fail(f"the supervisor refused {command}")
             deadline = time.monotonic() + 3
             while True:
                 status = agent.sup("status")
+                if launch_id is not None and status.get("launch_id") != launch_id:
+                    raise Fail("the tested game was replaced during the smoke test")
                 if status.get("cart") == cart and status.get("state") == expected:
                     break
                 if time.monotonic() >= deadline:
                     raise Fail(f"the game did not enter {expected}")
                 time.sleep(.05)
             report[expected] = True
+        record_check_memory(report, agent.op("memory", pid=status.get("pid")).get("memory"))
         # Close Game may close a Wayland window or classify a killed game as
         # a user-requested quit. Test SIGTERM itself and observe a normal exit.
         # A pidfd and the supervisor's launch-time ticks pin this process
@@ -2230,14 +2287,19 @@ print(time.monotonic() - start)
         elapsed = float(result.stdout)
         report["quit_s"] = round(elapsed, 4)
         report["signal"] = "SIGTERM"
-        end = agent.wait(lambda msg: msg.get("event") == "terminated" and msg.get("cart") == cart,
-                         mark, 15)
+        end = agent.wait(lambda msg: msg.get("event") == "terminated" and msg.get("cart") == cart
+                         and (launch_id is None or msg.get("launch_id", launch_id) == launch_id), mark, 15)
+        if end is not None:
+            record_check_memory(report, {"source": "scope", "peak": end.get("memory_peak")})
         if elapsed >= 3 or not end or end.get("reason") != "exited":
             raise Fail("the game did not exit cleanly within three seconds of SIGTERM")
         report["exit_reason"] = end["reason"]
+        if "peak_bytes" not in report:
+            raise Fail("the console did not report peak memory")
     finally:
         state = agent.sup("status")
-        if state.get("cart") == cart and state.get("state") in ("running", "paused", "launching"):
+        if (state.get("cart") == cart and state.get("state") in ("running", "paused", "launching")
+                and (launch_id is None or state.get("launch_id") == launch_id)):
             stop_game(agent)
 
 

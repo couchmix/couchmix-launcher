@@ -165,7 +165,8 @@ Library records reach the disk on the store's writer thread, not the loop
 
 Events (supervisor -> every client):
   {"event": "state", "state": "idle|launching|running|paused", "cart": ..., "game": ...}
-  {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...}
+  {"event": "terminated", "cart": ..., "game": ..., "reason": ..., "detail": ...,
+   "launch_id": ..., "memory_peak": ...}  scope high-water bytes, or null without a scope
   {"event": "rejected", "cart": ..., "game": ..., "reason": ..., "detail": ...}
   {"event": "loaded", "cart": ..., "game": ...}   the runner has loaded the cart
       (its I line); its window maps with its first frame, which can be
@@ -3030,7 +3031,8 @@ class Supervisor:
                 self.mute_rumble(False)
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
-                            "reason": reason, "detail": detail})
+                            "reason": reason, "detail": detail, "launch_id": game.launch_id,
+                            "memory_peak": game.mem_peak})
             if game.game_id is None and not self.library.closing:
                 threading.Thread(
                     target=dev_install.retire_pending,

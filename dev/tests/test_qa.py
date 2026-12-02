@@ -19,12 +19,15 @@ class Screenshot(unittest.TestCase):
         target = mock.Mock()
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "shot.png"
-            for current in (data, data[:24]):
+            idat = data.index(b"IDAT")
+            damaged = bytearray(data)
+            damaged[idat + 4] ^= 0xff
+            for current in (data, data[:24], bytes(damaged), data[:33] + data[-12:]):
+                source = Path(tmp) / "from-compositor"
+                source.write_bytes(current)
                 target.python.return_value = [
-                    sys.executable, "-c",
-                    "import sys; from pathlib import Path; "
-                    "sys.stdout.buffer.write(Path(sys.argv[1]).read_bytes()[:int(sys.argv[2])])",
-                    str(png), str(len(current))]
+                    sys.executable, "-c", "import sys; from pathlib import Path; "
+                    "sys.stdout.buffer.write(Path(sys.argv[1]).read_bytes())", str(source)]
                 reply = io.StringIO()
                 with contextlib.redirect_stdout(reply):
                     rc = cmdev.cmd_screenshot(SimpleNamespace(json=True, output=output), target, None)
@@ -36,13 +39,13 @@ class Screenshot(unittest.TestCase):
                     self.assertEqual(rc, 1)
                     self.assertFalse(message["ok"])
                 self.assertEqual(output.read_bytes(), data)
-                self.assertEqual(list(Path(tmp).iterdir()), [output])
+                self.assertEqual(set(Path(tmp).iterdir()), {output, source})
 
 
 class SmokeTest(unittest.TestCase):
-    def run_smoke(self, termination):
+    def run_smoke(self, termination, memory=None, final=None):
         state = {"cart": "dev.cmx", "state": "running", "pid": 20,
-                 "game_pid": 22, "process_start_ticks": 123}
+                 "game_pid": 22, "process_start_ticks": 123, "launch_id": "tested-launch"}
         agent = mock.Mock()
 
         def supervisor(cmd):
@@ -52,13 +55,17 @@ class SmokeTest(unittest.TestCase):
 
         def wait(predicate, mark, timeout):
             event = {"cart": "dev.cmx", "event": "terminated", "reason": termination}
+            if final is not None:
+                event.update(launch_id="tested-launch", memory_peak=final)
+                self.assertFalse(predicate({**event, "launch_id": "a-different-launch"}))
             state["state"] = "idle"
             self.assertTrue(predicate(event))
             return event
 
         agent.sup.side_effect = supervisor
         agent.wait.side_effect = wait
-        agent.op.return_value = {"memory": {"source": "scope", "peak": 2000 << 20}}
+        samples = memory if memory is not None else [{"source": "scope", "peak": 2000 << 20}] * 2
+        agent.op.side_effect = [{"ok": True, "memory": sample} for sample in samples]
         agent.target.python.return_value = ["transport", "test-sigterm"]
         project = mock.Mock(console_cart="dev.cmx")
         project.packed.return_value = ("cart.cmx", None)
@@ -77,6 +84,31 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(result["signal"], "SIGTERM")
         self.assertEqual(result["exit_reason"], "exited")
         self.assertEqual(result["fits_memory_budget"], {"2GB": False, "4GB": True, "8GB": True})
+
+    def test_quit_peak_against_real_scope_and_representative_budgets(self):
+        samples = [{"source": "scope", "peak": 1000 << 20, "max": 1240 << 20},
+                   {"source": "scope", "peak": 1100 << 20, "max": 1240 << 20}]
+        report = self.run_smoke("exited", samples, final=1220 << 20)
+        self.assertEqual(report["peak_bytes"], 1220 << 20)
+        self.assertEqual(report["scope_budget_bytes"], 1240 << 20)
+        self.assertTrue(report["fits_scope_budget"])
+        self.assertFalse(report["fits_memory_budget"]["2GB"])
+        self.assertEqual(report["board_budget_bytes"], {k: v << 20 for k, v in
+                         [("2GB", 1177), ("4GB", 3020), ("8GB", 3584)]})
+
+    def test_older_supervisor_uses_maximum_local_sample(self):
+        report = self.run_smoke("exited", [{"source": "rss", "peak": 99 << 20},
+                                           {"source": "rss", "peak": 150 << 20}])
+        self.assertEqual(report["peak_bytes"], 150 << 20)
+        self.assertEqual(report["memory_source"], "rss")
+        self.assertNotIn("scope_budget_bytes", report)
+        self.assertNotIn("fits_scope_budget", report)
+
+    def test_scope_accounting_takes_priority_over_rss_estimate(self):
+        report = self.run_smoke("exited", [{"source": "rss", "peak": 2048 << 20},
+                                           {"source": "scope", "peak": 1024 << 20, "max": 1536 << 20}])
+        self.assertEqual(report["memory_source"], "scope")
+        self.assertEqual(report["peak_bytes"], 1024 << 20)
 
     def test_signal_death_is_not_a_clean_exit(self):
         with self.assertRaisesRegex(cmdev.Fail, "did not exit cleanly"):
