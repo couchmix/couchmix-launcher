@@ -43,7 +43,7 @@ def verify_windows_pair_key(installed, root, env):
             # Inspect the resulting access rules independently of icacls.
             check = """
 $ErrorActionPreference = 'Stop'
-$acl = Get-Acl -LiteralPath $env:COUCHMIX_TEST_PRIVATE_KEY
+$acl = [System.IO.File]::GetAccessControl($env:COUCHMIX_TEST_PRIVATE_KEY)
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
 if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
