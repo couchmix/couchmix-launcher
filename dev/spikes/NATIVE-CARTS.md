@@ -1,6 +1,12 @@
 # Running native CI carts on the ROCK 5C
 
-Couchmix supports Apple Silicon macOS, Linux x64 and ARM64, and Windows x64 as development hosts. The December 2, 2026 rehearsals below used a five-host matrix that also included Windows ARM64. Its rows and downloadable receipts are historical. The installed Couchmix CLI on each runner built the SDL3 starter as C and as C++ with iostream. The workflow packed the games and retained their manifests and SHA-256 receipts. Before sending each archive to the board, the verification host matched its digest to both the sibling manifest and the CI receipt, and independently checked the executable digest inside the ZIP. [Native build artifacts](https://github.com/couchmix/couchmix-launcher/actions/runs/46912580538)
+## Four-host release acceptance
+
+On December 2, 2026, the claimed ROCK 5C ran the eight C and C++ carts from release rehearsal `0d7d667`. The development hosts were Apple Silicon macOS, Linux x64 and ARM64, and Windows x64. Each archive and executable matched its native CI receipt. The release CLI deployed each cart by pinned SSH and ran `couchmix check --target console` using a private 1080p compositor and isolated saves. All eight showed their first frame in 0.300–0.491 seconds, remained alive beyond three seconds, acknowledged Home and Resume, and saved the expected color on SIGTERM. Exits took 0.033–0.073 seconds and peak RSS ranged from 128.1 to 144.5 MiB. The private supervisor and compositor exited, both test directories were removed, the production console remained idle, and the board claim was released. [Four-host workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998) · [Artifact IDs, hashes and board timings](four-host-native-carts.json)
+
+## Historical five-host rehearsals
+
+The earlier December 2 rehearsals included Windows ARM64. The installed Couchmix CLI on each runner built the SDL3 starter as C and as C++ with iostream. The workflow packed the games and retained their manifests and SHA-256 receipts. Before sending each archive to the board, the verification host matched its digest to both the sibling manifest and the CI receipt, and independently checked the executable digest inside the ZIP. [Native build artifacts](https://github.com/couchmix/couchmix-launcher/actions/runs/46912580538)
 
 The physical ROCK 5C ran the prepacked archives over the normal hardware SSH transport. Each test held a board claim and used a temporary checkout supervisor, isolated saves, and a private 1080p labwc compositor. All games rendered, ran past the watchdog check, acknowledged Home and Resume, and saved the starter color on SIGTERM. The board claims were released after cleanup.
 
