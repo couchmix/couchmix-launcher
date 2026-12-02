@@ -4,6 +4,7 @@ param([string]$Kit, [string]$Arch, [string]$Output, [string]$Baseline, [switch]$
 $ErrorActionPreference = 'Stop'
 
 if ($Worker) {
+    trap { Write-Output $_.Exception.Message; Write-Output $_.ScriptStackTrace; exit 1 }
     $stage = $PSScriptRoot
     $env:PSModulePath = "$env:WINDIR\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules"
     $cfg = Get-Content -LiteralPath "$stage/settings.json" -Raw | ConvertFrom-Json
@@ -12,11 +13,17 @@ if ($Worker) {
     if ($identity.User.Value -ne $cfg.sid -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'The CLI smoke test requires the disposable standard account.'
     }
-    $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
-    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+    $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile', 'DoNotVerify')
+    if (!$env:USERPROFILE) { throw 'The standard user profile was not loaded.' }
+    # On a newly created profile the first GUI login may not have created
+    # AppData yet. GetFolderPath's default verification returns an empty path.
+    $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+    $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+    [void][IO.Directory]::CreateDirectory($env:LOCALAPPDATA)
+    [void][IO.Directory]::CreateDirectory($env:APPDATA)
     $env:TEMP = "$stage/temp"
     $env:TMP = $env:TEMP
+    if (!(Test-Path -LiteralPath $cfg.python)) { throw "The standard user cannot read the test Python: $($cfg.python)" }
     $env:PATH = "$(Split-Path -Parent $cfg.python);$env:WINDIR/System32/OpenSSH;$env:PATH"
     if (Test-Path "$stage/baseline") {
         $env:COUCHMIX_ARTIFACT_DIR = "$stage/baseline"
@@ -52,7 +59,9 @@ try {
         Copy-Item "$Baseline/install.ps1","$Baseline/couchmix.pyz" -Destination "$stage/baseline"
     }
     Copy-Item $PSCommandPath,"$PSScriptRoot/release-native.py" -Destination $stage
-    @{sid=$account.SID.Value; arch=$Arch; python=(Get-Command python.exe -CommandType Application | Select-Object -First 1).Source} |
+    $python = (& python.exe -c 'import sys; print(sys.executable)').Trim()
+    if (!$python -or !(Test-Path -LiteralPath $python)) { throw 'Could not locate the configured native Python.' }
+    @{sid=$account.SID.Value; arch=$Arch; python=$python} |
         ConvertTo-Json | Set-Content "$stage/settings.json"
     & icacls.exe $stage /grant ("*" + $account.SID.Value + ':(OI)(CI)M') /q
     if ($LASTEXITCODE -ne 0) { throw 'Could not grant access to the isolated test directory.' }
