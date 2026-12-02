@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from library import fetch, urls
+from library import dev_publisher, fetch, urls
 
 CATALOG_MAX = 4 << 20
 URL_MAX = 4096
@@ -57,6 +57,8 @@ def _manifest_url(reference, source):
     except ValueError:
         return None
     if len(address) > URL_MAX or (source.startswith("https://") and address.startswith("http://")):
+        return None
+    if dev_publisher.scope(address) and not dev_publisher.for_request(source, address):
         return None
     return address
 
@@ -109,7 +111,7 @@ def fetch_catalog(url, *, allow_private=False, timeout=15):
     headers = {"User-Agent": fetch.USER_AGENT, "Accept-Encoding": "identity"}
     req = urllib.request.Request(url, headers=headers)
     hops = []
-    opener = fetch.build_opener(hops, allow_private=allow_private)
+    opener = fetch.build_opener(hops, allow_private=allow_private, grant=dev_publisher.scope(url))
     in_body = False
     try:
         with opener.open(req, timeout=timeout) as response:

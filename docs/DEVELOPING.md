@@ -139,9 +139,9 @@ runtime, `PKGS_RUNTIME` in
   GLFW links (`libX11`, `libXext`, `libXi`);
 - glibc 2.41 and libstdc++.
 
-Anything else goes in your cart's `lib/`. The easiest way to build against
-exactly these is in a `debian:trixie` arm64 container, which runs natively
-on Apple silicon. [console/carts](../console/carts/) has small C examples
+Anything else goes in your cart's `lib/`. The [standalone development kit](../dev/README.md#standalone-cli-for-hardware-development)
+cross-builds against the matching arm64 sysroot with Zig. The repository
+also includes a `debian:trixie` arm64 container for development. [console/carts](../console/carts/) has small C examples
 (SDL2, SDL3, GLES) and the `Makefile` that builds them in the sim image.
 
 ## Display, input and sound

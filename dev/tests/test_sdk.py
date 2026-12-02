@@ -1,0 +1,154 @@
+"""Offline cache/audit checks. Set COUCHMIX_TEST_SDK=1 for real C and C++ cross-builds."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+DEV = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEV))
+sys.path.insert(0, str(DEV.parent / "console"))
+from runner import manifest, pack
+from sdk import artifacts, toolchain
+from test_tool import elf, make_tree
+
+
+def frame(data):
+    return bytes.fromhex("28 b5 2f fd 00 38") + (len(data) << 3 | 1).to_bytes(3, "little") + data
+
+
+class SDK(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_release_hosts(self):
+        pins = toolchain._pin("zig.json")
+        self.assertEqual(len(pins["hosts"]), 6)
+        seen = set()
+        for system in ("Windows", "Linux", "Darwin"):
+            for cpu in ("AMD64", "ARM64"):
+                pin = pins["hosts"][toolchain._host(system, cpu)]
+                self.assertRegex(pin["sha256"], "^[a-f0-9]{64}$")
+                self.assertIn("/" + pins["version"] + "/", pin["url"])
+                seen.add(pin["sha256"])
+        self.assertEqual(len(seen), 6)
+
+    def test_verified_raw_sysroot_cache(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            info = tarfile.TarInfo("usr/lib/libSDL3.so")
+            data = b"INPUT ( libSDL3.so.0 )"
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        archive = self.root / "root.tar.zst"
+        archive.write_bytes(frame(buf.getvalue()))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        pin = {"url": "https://example.invalid/" + archive.name, "sha256": digest}
+        cache = self.root / "cache"
+        with mock.patch.dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(self.root)):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                artifacts.install(cache, dict(pin, sha256="0" * 64))
+            self.assertFalse(any(cache.iterdir()))
+            target = artifacts.install(cache, pin)
+            library = target / "usr/lib/libSDL3.so"
+            self.assertEqual(library.read_bytes(), data)
+            self.assertFalse(library.is_symlink())
+            archive.unlink()
+            self.assertEqual(artifacts.install(cache, pin), target)
+
+    def test_archive_paths_and_link_types(self):
+        for member in ("sdk/../escape", "/sdk/escape", "sdk/A:ads", "sdk/..\\escape"):
+            with self.subTest(member=member), self.assertRaises(ValueError):
+                artifacts._destination(self.root, member, "sdk")
+        src = self.root / "bad.zip"
+        with zipfile.ZipFile(src, "w") as archive:
+            member = zipfile.ZipInfo("sdk/link")
+            member.external_attr = 0o120777 << 16
+            archive.writestr(member, "../escape")
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            artifacts._extract(src, self.root, src.name, "sdk")
+
+    def test_windows_archive_names(self):
+        expected = self.root / "usr/lib/auxiliary.lib"
+        with mock.patch.object(artifacts.os, "name", "nt"):
+            self.assertEqual(artifacts._destination(self.root, "sdk/usr/lib/auxiliary.lib", "sdk"), expected)
+            for member in ("sdk/con.txt", "sdk/AuX/foo", "sdk/COM1", "sdk/name.", "sdk/dir /lib"):
+                with self.subTest(member=member), self.assertRaisesRegex(ValueError, "unsafe Windows"):
+                    artifacts._destination(self.root, member, "sdk")
+
+    def test_transitive_dt_needed_and_lib_alignment(self):
+        tree = self.root / "tree"
+        make_tree(tree, program=elf(needed=("libengine.so.1",)))
+        libs = self.root / "libs"
+        libs.mkdir()
+        (libs / "libengine.so.1").write_bytes(elf(interp=False, needed=("libmathx.so.1",)))
+        libmath = libs / "libmathx.so.1"
+        libmath.write_bytes(elf(interp=False, needed=("libc.so.6",), align=4096))
+        with self.assertRaisesRegex(manifest.Refused, "16 KiB"):
+            toolchain.audit_tree(tree, bundle_from=[libs])
+        self.assertFalse((tree / "lib").exists())
+        libmath.write_bytes(elf(interp=False, needed=("libc.so.6",)))
+        audit = toolchain.audit_tree(tree, bundle_from=[libs])
+        self.assertEqual(audit["needed"], ["libc.so.6", "libengine.so.1", "libmathx.so.1"])
+        self.assertEqual(audit["bundled"], ["libengine.so.1", "libmathx.so.1"])
+        cart = self.root / "game.cmx"
+        pack.pack(str(tree), str(cart))
+        self.assertEqual(toolchain.audit_archive(cart), audit)
+        (tree / "lib/libmathx.so.1").unlink()
+        pack.pack(str(tree), str(cart))
+        with self.assertRaisesRegex(ValueError, "libmathx.so.1"):
+            toolchain.audit_archive(cart)
+        sidecar = cart.with_name(cart.name + ".json")
+        changed = json.loads(sidecar.read_text())
+        changed["cart"]["sha256"] = "f" * 64
+        sidecar.write_text(json.dumps(changed))
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            toolchain.audit_archive(cart)
+
+    @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1", "requires pinned release SDK artifacts")
+    def test_real_sdl3_c_and_cpp(self):
+        env = toolchain.build_environment()
+        tree = Path(make_tree(self.root / "tree"))
+        for ext, compiler, call in (("c", "CC", "return SDL_GetVersion();"),
+                                    ("cpp", "CXX", "std::cout << SDL_GetVersion(); return 0;")):
+            with self.subTest(ext=ext):
+                source = self.root / ("main." + ext)
+                includes = "#include <iostream>\n" if ext == "cpp" else ""
+                source.write_text(includes + "#include <SDL3/SDL.h>\nint main(void) {" + call + "}\n")
+                subprocess.run([*json.loads(env["COUCHMIX_" + compiler + "_ARGV"]),
+                                str(source), "-lSDL3", *json.loads(env["COUCHMIX_LDFLAGS_ARGV"]),
+                                "-o", str(tree / "bin/game")], env=env, check=True)
+                audited = toolchain.audit_tree(tree)
+                self.assertIn("libSDL3.so.0", audited["needed"])
+                self.assertIn("libc.so.6", audited["needed"])
+                self.assertFalse(set(audited["needed"]) &
+                                 {"libstdc++.so.6", "libc++.so.1", "libc++abi.so.1", "libunwind.so.1"})
+
+    @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1", "requires pinned release SDK artifacts")
+    def test_cmake_can_find_and_link_sdl3(self):
+        generator = "Ninja" if shutil.which("ninja") else "Unix Makefiles"
+        if not shutil.which("cmake") or (generator != "Ninja" and (os.name == "nt" or not shutil.which("make"))):
+            self.skipTest("requires CMake with Ninja or Unix Makefiles")
+        source = self.root / "project with spaces"
+        source.mkdir()
+        (source / "main.c").write_text("#include <SDL3/SDL.h>\nint f(void) { return SDL_GetVersion(); }\n")
+        (source / "main.cpp").write_text('extern "C" int f();\nint main() { return f(); }\n')
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.21)\nproject(probe C CXX)\nfind_package(SDL3 CONFIG REQUIRED)\n"
+            "add_library(core STATIC main.c)\ntarget_link_libraries(core PUBLIC SDL3::SDL3)\n"
+            "add_executable(game main.cpp)\ntarget_link_libraries(game PRIVATE core)\n")
+        build = self.root / "output"
+        env = toolchain.build_environment()
+        subprocess.run(["cmake", "-S", str(source), "-B", str(build), "-G", generator], env=env, check=True)
+        subprocess.run(["cmake", "--build", str(build)], env=env, check=True)
+        self.assertIn("libSDL3.so.0", toolchain._elf(build / "game", program=True)["needed"])

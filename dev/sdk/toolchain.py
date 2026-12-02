@@ -1,0 +1,246 @@
+"""Pinned native cross-compilers, build-system environment, and post-link checks."""
+import hashlib
+from importlib import resources
+import json
+import os
+from pathlib import Path
+import platform
+import shlex
+import shutil
+import sys
+import tempfile
+
+from . import artifacts
+
+
+TARGET = "aarch64-linux-gnu.2.41"
+LINK_FLAGS = ["-Wl,-z,max-page-size=16384"]
+# SONAMEs provided by couchmix-1 (console/pi/steps/packages.sh) and trixie's
+# C/C++ runtime. All other direct dependencies must be present in /app/lib.
+RUNTIME_LIBS = frozenset("""
+ld-linux-aarch64.so.1 libc.so.6 libm.so.6 libdl.so.2 librt.so.1 libpthread.so.0
+libutil.so.1 libresolv.so.2 libgcc_s.so.1 libstdc++.so.6 libatomic.so.1
+libSDL2-2.0.so.0 libSDL2_image-2.0.so.0 libSDL2_mixer-2.0.so.0 libSDL2_ttf-2.0.so.0 libSDL2_net-2.0.so.0
+libSDL3.so.0 libSDL3_image.so.0 libSDL3_ttf.so.0 libEGL.so.1 libEGL_mesa.so.0
+libGLESv1_CM.so.1 libGLESv2.so.2 libGL.so.1 libOpenGL.so.0 libGLU.so.1 libGLX.so.0
+libgbm.so.1 libvulkan.so.1 libopenal.so.1 libpipewire-0.3.so.0 libdecor-0.so.0
+libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libasound.so.2
+libpulse.so.0 libpulse-simple.so.0 libxkbcommon.so.0 libX11.so.6 libXext.so.6 libXi.so.6
+""".split())
+
+
+def _pin(name):
+    return json.loads(resources.files(__package__).joinpath(name).read_text(encoding="utf-8"))
+
+
+def _host(system, machine):
+    systems = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}
+    arches = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
+    try:
+        return arches[machine.lower()] + "-" + systems[system]
+    except KeyError:
+        raise RuntimeError(f"no Couchmix toolchain for {system} {machine}") from None
+
+
+def _cache():
+    if "COUCHMIX_CACHE_DIR" in os.environ:
+        return Path(os.environ["COUCHMIX_CACHE_DIR"]).expanduser().resolve()
+    if os.name == "nt":
+        base = Path(os.environ["LOCALAPPDATA"]) / "Couchmix" / "Cache"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches" / "couchmix"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "couchmix"
+    return base / "sdk"
+
+
+def _commands(zig, sysroot):
+    usr = sysroot / "usr"
+    arch = "aarch64-linux-gnu"
+    # Zig supplies libc headers, loader and CRT. Pointing --sysroot at Debian
+    # would suppress that built-in libc discovery on some compiler drivers.
+    common = ["-target", TARGET, "-isystem", str(usr / "include" / arch),
+              "-isystem", str(usr / "include"), "-L" + str(usr / "lib" / arch)]
+    # This pinned Zig c++ driver links its libc++, libc++abi and unwind
+    # libraries statically by default, even when libc is dynamic.
+    return {"CC": [str(zig), "cc", *common], "CXX": [str(zig), "c++", *common],
+            "AR": [str(zig), "ar"], "RANLIB": [str(zig), "ranlib"]}
+
+
+def _wrappers(cache, commands, sysroot):
+    # A flag-free command on PATH also works for Make, Cargo and tools that
+    # assume CC is one executable. The starter invokes the argv form directly.
+    windows = os.name == "nt"
+    ext = ".cmd" if windows else ""
+    names = {k: "couchmix-" + k.lower() + ext for k in commands}
+    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, 4], sort_keys=True).encode()
+    dest = cache / ("tools-" + hashlib.sha256(fingerprint).hexdigest()[:20])
+    if dest.is_dir():
+        return dest, names
+    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+        root = Path(tmp) / "tools"
+        root.mkdir()
+        for key, argv in commands.items():
+            path = root / names[key]
+            if windows:
+                # Keep the batch file ASCII even for a non-ASCII Windows
+                # username. %~dp0 expands to the wrapper's Unicode path.
+                prefix = str(cache) + os.sep
+                words = [word.replace("%", "%%").replace(prefix.replace("%", "%%"), "%~dp0..\\")
+                         for word in argv]
+                command = " ".join('"' + word + '"' for word in words)
+                script = "@echo off\r\nsetlocal DisableDelayedExpansion\r\n" + command + " %*\r\n"
+                path.write_bytes(script.encode("ascii"))
+            else:
+                path.write_text("#!/bin/sh\nexec " + shlex.join(argv) + ' "$@"\n', encoding="utf-8")
+                path.chmod(0o755)
+        # Bracket arguments quote spaces, backslashes, and dollar signs in paths.
+        def cmake_path(p):
+            s = p.as_posix()
+            delimiter = "="
+            while "]" + delimiter + "]" in s:
+                delimiter += "="
+            return "[" + delimiter + "[" + s + "]" + delimiter + "]"
+        content = ["set(CMAKE_SYSTEM_NAME Linux)", "set(CMAKE_SYSTEM_PROCESSOR aarch64)",
+                   # Zig 0.15 does not forward --dependency-file to lld.
+                   "set(CMAKE_LINK_DEPENDS_USE_LINKER FALSE)",
+                   "set(CMAKE_C_COMPILER " + cmake_path(dest / names["CC"]) + ")",
+                   "set(CMAKE_CXX_COMPILER " + cmake_path(dest / names["CXX"]) + ")",
+                   "set(CMAKE_AR " + cmake_path(dest / names["AR"]) + ")",
+                   "set(CMAKE_RANLIB " + cmake_path(dest / names["RANLIB"]) + ")",
+                   "set(CMAKE_FIND_ROOT_PATH " + cmake_path(sysroot) + ")",
+                   "set(CMAKE_LIBRARY_ARCHITECTURE aarch64-linux-gnu)",
+                   "list(PREPEND CMAKE_PREFIX_PATH " + cmake_path(sysroot / "usr/lib/aarch64-linux-gnu")
+                   + " " + cmake_path(sysroot / "usr") + ")",
+                   "set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)",
+                   "set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)",
+                   "set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)",
+                   "set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)"]
+        (root / "couchmix-toolchain.cmake").write_text("\n".join(content) + "\n", encoding="utf-8")
+        try:
+            root.rename(dest)
+        except OSError:
+            if not dest.is_dir():
+                raise
+    return dest, names
+
+
+def build_environment():
+    metadata = _pin("zig.json")
+    host = _host(platform.system(), platform.machine())
+    stem = "zig-" + host + "-" + metadata["version"]
+    cache = _cache()
+    zig_root = artifacts.install(cache, metadata["hosts"][host], strip=stem)
+    sysroot = artifacts.install(cache, _pin("sysroot.json"))
+    zig = zig_root / ("zig.exe" if os.name == "nt" else "zig")
+    commands = _commands(zig, sysroot)
+    tools, names = _wrappers(cache, commands, sysroot)
+    pc = [sysroot / "usr/lib/aarch64-linux-gnu/pkgconfig", sysroot / "usr/share/pkgconfig"]
+    env = dict(os.environ, **names, COUCHMIX_SYSROOT=str(sysroot),
+               PATH=str(tools) + os.pathsep + os.environ.get("PATH", ""),
+               PKG_CONFIG_SYSROOT_DIR=str(sysroot), PKG_CONFIG_PATH="",
+               PKG_CONFIG_LIBDIR=os.pathsep.join(map(str, pc)),
+               CMAKE_TOOLCHAIN_FILE=str(tools / "couchmix-toolchain.cmake"),
+               LDFLAGS=" ".join(LINK_FLAGS), COUCHMIX_LDFLAGS_ARGV=json.dumps(LINK_FLAGS))
+    for key, argv in commands.items():
+        env["COUCHMIX_" + key + "_ARGV"] = json.dumps(argv)
+    return env
+
+
+def _elf(path, program=False):
+    from runner import manifest
+    with path.open("rb") as file:
+        def read(offset, n):
+            file.seek(offset)
+            return file.read(n)
+        return manifest.elf_info(read, os.fstat(file.fileno()).st_size, str(path), require_interp=program)
+
+
+def audit_tree(path, *, manifest_path=None, bundle_from=()):
+    """Check the program and the transitive dependencies of every shipped DSO.
+
+    bundle_from is an explicit sequence of directories containing additional
+    dependencies. Copy only the needed regular files after checking them all.
+    """
+    from runner import manifest, pack
+    root = Path(path)
+    entries = pack.entries(root)
+    cart = pack.check(root, manifest_path=manifest_path)
+    program = _elf(root / cart.program, program=True)
+    present, needed = {}, set(program["needed"])
+    for rel, full, _ in entries:
+        if manifest.is_bundled_lib(rel):
+            info = _elf(Path(full))
+            needed.update(info["needed"])
+            # The runtime sets LD_LIBRARY_PATH=/app/lib, without subdirectories.
+            if Path(rel).parent == Path("lib"):
+                present[Path(rel).name] = Path(full)
+
+    missing = needed - present.keys() - RUNTIME_LIBS
+    if missing:
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            staged = {}
+            while missing:
+                name = min(missing)
+                if not manifest.path_inside(name) or "/" in name or "\\" in name or ":" in name:
+                    raise ValueError(f"unsafe DT_NEEDED: {name!r}")
+                source = next((Path(d) / name for d in bundle_from
+                               if (Path(d) / name).is_file() and not (Path(d) / name).is_symlink()), None)
+                if source is None:
+                    raise ValueError(f"{name} is required but missing from couchmix-1 and the cart's lib/")
+                dest = Path(tmp) / name
+                with source.open("rb") as src, dest.open("xb") as out:
+                    shutil.copyfileobj(src, out)
+                # Check the bytes that will reach the cart, even if a build is
+                # concurrently replacing the dependency at its source.
+                needed.update(_elf(dest)["needed"])
+                staged[name] = dest
+                missing = needed - present.keys() - staged.keys() - RUNTIME_LIBS
+            lib = root / "lib"
+            lib.mkdir(exist_ok=True)
+            for name, dest in staged.items():
+                dest.replace(lib / name)
+                present[name] = lib / name
+    return {"program": cart.program, "machine": program["machine"], "interp": program["interp"],
+            "needed": sorted(needed), "bundled": sorted(present)}
+
+
+def audit_archive(path):
+    """Check the packaged bytes as the library does, including the sibling manifest."""
+    import zipfile
+    from library import validate
+    from runner import manifest
+    result = validate.validate(os.fspath(path))
+    if not result["ok"]:
+        raise manifest.Refused(result["reason"], result["detail"])
+    descriptor = result["manifest"].get("cart")
+    if descriptor is not None:
+        expected = manifest.parse_remote(result["manifest"], "https://couchmix.invalid/cart.cmx.json",
+                                         allow_http=True)["cart"]
+        if expected["size"] is not None and expected["size"] != result["size"]:
+            raise ValueError("cart size differs from its sibling manifest")
+        digest = hashlib.sha256()
+        with open(path, "rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != expected["sha256"]:
+            raise ValueError("cart SHA-256 differs from its sibling manifest")
+    program = result["program"]
+    needed, bundled = set(program["needed"]), set()
+    with zipfile.ZipFile(path) as cart:
+        for item in cart.infolist():
+            if manifest.is_bundled_lib(item.filename) and item.filename != program["path"]:
+                member = validate._Member(cart, item, item.filename)
+                try:
+                    info = manifest.elf_info(member.read, item.file_size, item.filename,
+                                             require_interp=False)
+                finally:
+                    member.close()
+                needed.update(info["needed"])
+                if Path(item.filename).parent == Path("lib"):
+                    bundled.add(Path(item.filename).name)
+    missing = needed - bundled - RUNTIME_LIBS
+    if missing:
+        raise ValueError(f"{min(missing)} is required but missing from couchmix-1 and the cart's lib/")
+    return {"program": program["path"], "machine": program["machine"], "interp": program["interp"],
+            "needed": sorted(needed), "bundled": sorted(bundled)}

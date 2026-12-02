@@ -1,0 +1,392 @@
+"""Publish with a simulated GitHub release store; serve through the console's HTTP reader."""
+import contextlib
+import hashlib
+import http.server
+import io
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import urllib.request
+import zipfile
+
+from test_tool import TOOL, load_tool, make_tree
+
+sys.path.insert(0, str(Path(TOOL).parent))
+import distribution
+
+
+class GitHub:
+    """Emulate the gh commands used by publish; never replace an uploaded asset."""
+    def __init__(self):
+        self.releases = {}
+        self.tags = {}
+        self.refs = {}
+        self.latest = None
+        self.interrupt = False
+
+    def gh(self, command, verb, *args, missing_ok=False):
+        if (command, verb) == ("repo", "view"):
+            return "example/game"
+        if command == "api":
+            endpoint = verb.removeprefix("repos/example/game/")
+            fields = dict(field.split("=", 1) for field in args if "=" in field)
+            if endpoint == "commits/HEAD":
+                return "a" * 40
+            if endpoint == "git/tags":
+                sha = hashlib.sha1(fields["message"].encode()).hexdigest()
+                self.tags[sha] = fields["message"]
+                return sha
+            if endpoint.startswith("git/tags/"):
+                return self.tags[endpoint.rsplit("/", 1)[1]]
+            if endpoint == "git/refs":
+                ref = fields["ref"]
+                if ref in self.refs:
+                    raise ValueError("Reference already exists")
+                self.refs[ref] = fields["sha"]
+                return ""
+            if endpoint.startswith("git/ref/"):
+                ref = endpoint.removeprefix("git/ref/")
+                sha = self.refs.get("refs/" + ref)
+                return json.dumps({"object": {"type": "tag", "sha": sha}}) if sha else None
+            raise AssertionError(endpoint)
+        assert command == "release"
+        repo_idx = args.index("-R")
+        assert args[repo_idx + 1] == "example/game"
+        tag = args[0] if repo_idx else self.latest
+        if verb == "view":
+            if tag not in self.releases:
+                assert missing_ok
+                return None
+            record = self.releases[tag]
+            assets = [{"name": name, "digest": "sha256:" + hashlib.sha256(body).hexdigest()}
+                      for name, body in record["assets"].items()]
+            return json.dumps({**record, "assets": assets})
+        if verb == "create":
+            assert "--draft" in args and "--verify-tag" in args and tag not in self.releases
+            assert "refs/tags/" + tag in self.refs
+            self.releases[tag] = {"tagName": tag, "databaseId": len(self.releases) + 1, "name": args[args.index("--title") + 1], "isDraft": True, "body": args[args.index("--notes") + 1], "assets": {}}
+        elif verb == "upload":
+            record = self.releases[tag]
+            assert record["isDraft"] and "--clobber" not in args
+            for arg in args[repo_idx + 2:]:
+                path = Path(arg)
+                assert path.name not in record["assets"]
+                record["assets"][path.name] = path.read_bytes()
+                if self.interrupt:
+                    self.interrupt = False
+                    raise ValueError("upload interrupted")
+        elif verb == "edit":
+            assert self.releases[tag]["isDraft"] and "--draft=false" in args and "--latest" in args
+            self.releases[tag]["isDraft"] = False
+            self.latest = tag
+        elif verb == "download":
+            name = args[args.index("--pattern") + 1]
+            (Path(args[args.index("--dir") + 1]) / name).write_bytes(self.releases[tag]["assets"][name])
+        else:
+            raise AssertionError(verb)
+        return ""
+
+
+class Distribution(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        state = patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root / "state")})
+        state.start()
+        self.addCleanup(state.stop)
+        self.cli = load_tool()
+        self.cli.runner_modules()
+        self.tree = self.root / "build/cart"
+        self.cover = (Path(TOOL).parent / "templates/sdl3/cover.png").read_bytes()
+        self.pack = b"chapter two"
+        self.obj = {
+            "couchmix": 1, "name": "Game", "exec": ["bin/game"], "release": 1, "cover": "cover.png",
+            "packs": {"items": [{"id": "two.pck", "url": "chapters/two.pck", "delivery": "essential",
+                                 "size": len(self.pack), "sha256": hashlib.sha256(self.pack).hexdigest()}]},
+        }
+        make_tree(self.tree, manifest=self.obj, files=[("cover.png", self.cover), ("chapters/two.pck", self.pack)])
+        (self.root / "manifest.json").write_text(json.dumps(self.obj))
+        (self.root / "couchmix-dev.json").write_text(json.dumps({"cart": "build/cart", "name": "game"}))
+        self.project = self.cli.find_project(self.root)
+        self.publishing = SimpleNamespace(command="publish", repo=None)
+
+    def test_live_http_catalog_cart_cover_pack_and_private_address_policy(self):
+        from library import catalog, fetch
+        from runner import manifest
+        captured = io.StringIO()
+        ready = threading.Event()
+        servers = []
+        class Server(http.server.ThreadingHTTPServer):
+            def serve_forever(self):
+                servers.append(self)
+                ready.set()
+                super().serve_forever(poll_interval=0.02)
+
+        args = SimpleNamespace(command="serve", bind="127.0.0.1", port=0)
+        with patch.object(distribution.http.server, "ThreadingHTTPServer", Server), contextlib.redirect_stdout(captured):
+            thread = threading.Thread(target=distribution.run, args=(args, self.project), daemon=True)
+            thread.start()
+            self.assertTrue(ready.wait(10))
+            server = servers[0]
+            try:
+                base = f"http://127.0.0.1:{server.server_port}/"
+                self.assertIn(base + "catalog.json", captured.getvalue())
+                self.assertIn(distribution._qr(base + "catalog.json"), captured.getvalue())
+                with self.assertRaises(fetch.Fail):
+                    catalog.fetch_catalog(base + "catalog.json")
+                listing, _ = catalog.fetch_catalog(base + "catalog.json", allow_private=True)
+                self.assertEqual(listing["games"][0]["manifest"], base + "game.cmx.json")
+                def get(url):
+                    with urllib.request.urlopen(url, timeout=2) as response:
+                        return response.read()
+                raw = get(base + "game.cmx.json")
+                body = json.loads(raw)
+                manifest.parse_remote(raw, base + "game.cmx.json", allow_http=True)
+                self.assertEqual(get(base + body["cover"]), self.cover)
+                self.assertEqual(get(base + body["packs"]["items"][0]["url"]), self.pack)
+                payload = get(base + body["cart"]["url"])
+                self.assertEqual(hashlib.sha256(payload).hexdigest(), body["cart"]["sha256"])
+                with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                    self.assertEqual(z.namelist(), ["bin/game"])
+                    self.assertEqual(z.getinfo("bin/game").compress_type, zipfile.ZIP_DEFLATED)
+                with self.assertRaises(urllib.error.HTTPError):
+                    get(base + "couchmix-dev.json")
+            finally:
+                server.shutdown()
+                thread.join(2)
+        self.assertFalse(thread.is_alive())
+
+    def test_partial_upload_resumes_and_keeps_stable_identity(self):
+        remote = GitHub()
+        remote.interrupt = True
+        with patch.object(distribution, "_gh", remote.gh):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(distribution.run(self.publishing, self.project), 1)
+            self.assertIsNone(remote.latest)
+            self.assertEqual(json.loads((self.root / "manifest.json").read_bytes()), self.obj)
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(distribution.run(self.publishing, self.project), 0)
+            self.assertEqual(printed.getvalue().strip(), "example/game")
+            first_tag = remote.latest
+            self.assertEqual(remote.releases[first_tag]["name"], "game-r2")
+            assets = remote.releases[remote.latest]["assets"]
+            stable = "game.cmx.json"
+            old = json.loads(assets[stable])
+            self.assertEqual(old["release"], 2)
+            for url in [old["cart"]["url"], old["cover"], old["packs"]["items"][0]["url"]]:
+                self.assertTrue(url.startswith(f"https://github.com/example/game/releases/download/{first_tag}/"))
+                self.assertIn(url.rsplit("/", 1)[1], assets)
+            self.assertEqual(json.loads(assets["catalog.json"])["games"], [{"manifest": stable}])
+            snapshot = dict(assets)
+            for m in (self.root / "manifest.json", self.tree / "manifest.json"):
+                self.assertEqual(json.loads(m.read_bytes())["release"], 2)
+            self.assertEqual(distribution.run(self.publishing, self.project), 0)
+            self.assertEqual(remote.releases[remote.latest]["name"], "game-r3")
+            self.assertEqual(remote.releases[first_tag]["assets"], snapshot)
+            self.assertIn(stable, remote.releases[remote.latest]["assets"])
+
+    def second_project(self):
+        root = self.root / "other"
+        shutil.copytree(self.tree, root / "cart")
+        (root / "couchmix-dev.json").write_text(json.dumps({"cart": "cart", "name": "other"}))
+        (root / "manifest.json").write_text(json.dumps(self.obj))
+        return self.cli.find_project(root)
+
+    def publish(self, project=None):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return distribution.run(self.publishing, project or self.project)
+
+    def test_independent_checkouts_merge_remote_catalog_and_stable_manifests(self):
+        second = self.second_project()
+        remote = GitHub()
+        absolute = "https://github.com/Example/Game/releases/latest/download/game.cmx.json"
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps({"couchmix_catalog": 1, "name": "Arcade", "games": [
+            {"manifest": absolute, "note": "original"}, {"manifest": "https://external.test/a.cmx.json"}]}))
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 0)
+            self.assertEqual(self.publish(second), 0)
+            middle = remote.releases[remote.latest]["assets"]
+            prior_other = json.loads(middle["other.cmx.json"])
+            self.assertIn("game.cmx.json", middle)
+            # Game's stale catalog has a different spelling for the same entry.
+            local = json.loads(catalog.read_bytes())
+            local["games"][0] = {"manifest": "./game.cmx", "note": "stale"}
+            catalog.write_text(json.dumps(local))
+            self.assertEqual(self.publish(), 0)
+            final = remote.releases[remote.latest]["assets"]
+            current = json.loads(final["catalog.json"])
+            self.assertEqual(current["games"], [{"manifest": absolute, "note": "original"},
+                {"manifest": "https://external.test/a.cmx.json"}, {"manifest": "other.cmx.json"}])
+            self.assertEqual(json.loads(catalog.read_bytes()), current)
+            self.assertEqual(json.loads(final["other.cmx.json"]), prior_other)
+            self.assertEqual(json.loads(final["game.cmx.json"])["release"], 3)
+            self.assertEqual(json.loads(final["other.cmx.json"])["release"], 2)
+
+    def test_retry_uses_frozen_bytes_and_finalizes_after_later_publish(self):
+        remote = GitHub()
+        second = self.second_project()
+        remote.interrupt = True
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 1)
+            (self.tree / "new-generated-by-build").write_bytes(b"different file")
+            with patch.object(self.project, "build", side_effect=AssertionError("rebuilt a pending publish")):
+                with patch.object(distribution, "_save_json", side_effect=OSError("interrupted before local commit")):
+                    self.assertEqual(self.publish(), 1)
+                first = remote.latest
+                self.assertEqual(self.publish(second), 0)
+                second_tag = remote.latest
+                self.assertEqual(self.publish(), 0)
+                self.assertEqual(remote.latest, second_tag)
+                self.assertEqual(len(remote.releases), 2)
+            assets = remote.releases[first]["assets"]
+            with zipfile.ZipFile(io.BytesIO(assets["game-r2.cmx"])) as cart:
+                self.assertNotIn("new-generated-by-build", cart.namelist())
+            self.assertEqual(json.loads((self.root / "catalog.json").read_bytes()),
+                             json.loads(remote.releases[second_tag]["assets"]["catalog.json"]))
+            # Fresh stale checkouts always advance beyond the current release.
+            for path in (self.tree / "manifest.json", self.root / "manifest.json"):
+                path.write_text(json.dumps(self.obj))
+            self.assertEqual(self.publish(), 0)
+            self.assertEqual(remote.releases[remote.latest]["name"], "game-r3")
+
+    def test_competing_publishers_share_a_successor_and_rebase_frozen_game(self):
+        remote = GitHub()
+        second = self.second_project()
+        remote.interrupt = True
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 1)
+            self.assertEqual(self.publish(second), 1)
+            self.assertIsNone(remote.latest)
+            self.assertEqual(len(remote.releases), 1)
+            self.assertEqual(self.publish(), 0)
+            with patch.object(second, "build", side_effect=AssertionError("rebuilt an interrupted publish")):
+                self.assertEqual(self.publish(second), 0)
+            self.assertEqual(len(remote.releases), 2)
+            final = remote.releases[remote.latest]["assets"]
+            self.assertEqual([e["manifest"] for e in json.loads(final["catalog.json"])["games"]],
+                             ["game.cmx.json", "other.cmx.json"])
+            self.assertIn("game.cmx.json", final)
+
+    def test_tag_reservation_race_at_server_retries_against_winner(self):
+        remote = GitHub()
+        second = self.second_project()
+        competing = [True]
+        def race(command, verb, *args, **kwargs):
+            if command == "api" and verb.endswith("/git/refs") and competing:
+                competing.pop()
+                self.assertEqual(self.publish(second), 0)
+            return remote.gh(command, verb, *args, **kwargs)
+        with patch.object(distribution, "_gh", race):
+            self.assertEqual(self.publish(), 1)
+            self.assertEqual(remote.releases[remote.latest]["name"], "other-r2")
+            self.assertEqual(self.publish(), 0)
+            assets = remote.releases[remote.latest]["assets"]
+            self.assertIn("game.cmx.json", assets)
+            self.assertIn("other.cmx.json", assets)
+            self.assertEqual(len(remote.refs), 2)
+
+    def test_change_to_latest_during_upload_aborts_before_promotion(self):
+        remote = GitHub()
+        def race(command, verb, *args, **kwargs):
+            result = remote.gh(command, verb, *args, **kwargs)
+            if verb == "upload" and remote.latest is None:
+                remote.releases["external"] = {"tagName": "external", "databaseId": 37, "isDraft": False,
+                    "body": "external publish", "assets": {"catalog.json": json.dumps({
+                        "couchmix_catalog": 1, "name": "Games", "games": [
+                        {"manifest": "https://independent.test/game.cmx.json"}]}).encode()}}
+                remote.latest = "external"
+            return result
+        with patch.object(distribution, "_gh", race):
+            self.assertEqual(self.publish(), 1)
+            self.assertEqual(remote.latest, "external")
+            self.assertEqual(json.loads((self.root / "manifest.json").read_bytes()), self.obj)
+            self.assertEqual(self.publish(), 0)
+            latest = remote.releases[remote.latest]["assets"]
+            self.assertEqual(json.loads(latest["catalog.json"])["games"][0]["manifest"],
+                             "https://independent.test/game.cmx.json")
+
+    def test_windows_local_exec_cover_and_pack_paths(self):
+        obj = json.loads(json.dumps(self.obj))
+        obj["exec"][0] = r"bin\game"
+        obj["cover"] = r"art\cover.png"
+        obj["packs"]["items"][0]["url"] = r"chapters\two.pck"
+        (self.tree / "art").mkdir()
+        (self.tree / "cover.png").rename(self.tree / "art/cover.png")
+        for path in (self.root / "manifest.json", self.tree / "manifest.json"):
+            path.write_text(json.dumps(obj))
+        app = self.root / "couchmix.pyz"
+        subprocess.run([sys.executable, Path(TOOL).parent / "build-zipapp.py", "-o", app], check=True)
+        cart = self.root / "dist/game.cmx"
+        cart.parent.mkdir()
+        subprocess.run([sys.executable, "-I", app, "pack", self.tree, "-o", cart], cwd=self.root,
+                       check=True, capture_output=True)
+        packed = json.loads((cart.parent / (cart.name + ".json")).read_bytes())
+        self.assertEqual(packed["exec"], ["bin/game"])
+        self.assertEqual(packed["packs"]["items"][0]["url"], "chapters/two.pck")
+        self.assertEqual((cart.parent / "chapters/two.pck").read_bytes(), self.pack)
+        remote = GitHub()
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 0)
+        published = remote.releases[remote.latest]["assets"]
+        self.assertEqual(json.loads(published["game.cmx.json"])["exec"], ["bin/game"])
+        self.assertIn("game-r2-cover.png", published)
+        self.assertEqual(published["game-r2-pack-two.pck"], self.pack)
+        current = json.loads((self.root / "manifest.json").read_bytes())
+        self.assertEqual(current["exec"], obj["exec"])
+        self.assertEqual(current["release"], 2)
+
+    def test_paired_grant_scopes_files_and_closes_when_server_exits(self):
+        token = "abc12345" * 4
+        events = []
+
+        @contextlib.contextmanager
+        def grant(url):
+            events.append(("enter", url))
+            try:
+                yield
+            finally:
+                events.append(("exit", url))
+
+        test = self
+        class Server(http.server.ThreadingHTTPServer):
+            def serve_forever(self):
+                origin = f"http://127.0.0.1:{self.server_port}"
+                test.assertEqual(events, [("enter", origin + "/cmx/" + token + "/catalog.json")])
+                root = Path(self.RequestHandlerClass.keywords["directory"])
+                test.assertTrue((root / "cmx" / token / "catalog.json").is_file())
+                test.assertFalse((root / "catalog.json").exists())
+                raise KeyboardInterrupt()
+
+        args = SimpleNamespace(command="serve", bind="127.0.0.1", port=0)
+        with patch.object(distribution.http.server, "ThreadingHTTPServer", Server), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                distribution.run(args, self.project, lan_grant=grant, lan_token=token)
+        self.assertEqual(events[1], ("exit", events[0][1]))
+
+    def test_prepacked_and_project_root_content(self):
+        from runner import manifest as mf, pack
+        cart = str(self.root / "previous.cmx")
+        pack.pack(str(self.tree), cart, compress=False)
+        project = SimpleNamespace(name="game", dir=str(self.root), cart=cart, tree=False)
+        staged = self.root / "staged"
+        staged.mkdir()
+        manifest = json.loads(Path(cart + ".json").read_bytes())
+        distribution._stage(project, staged, manifest, 2)
+        with zipfile.ZipFile(staged / "game-r2.cmx") as archive:
+            self.assertEqual(archive.getinfo("bin/game").compress_type, zipfile.ZIP_DEFLATED)
+        self.assertEqual((staged / "packs/two.pck").read_bytes(), self.pack)
+        # A new template can host a pack beside its source manifest.
+        (self.tree / "chapters/two.pck").unlink()
+        (self.root / "chapters/two.pck").write_bytes(b"wrong content")
+        with self.assertRaisesRegex(mf.Refused, "hash_mismatch"):
+            distribution._stage(self.project, self.root, self.obj, 3)

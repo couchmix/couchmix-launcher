@@ -1,0 +1,165 @@
+name: Couchmix development kit
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release version to build
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: development-kit-${{ github.event_name }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    env:
+      COUCHMIX_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install release builder prerequisites
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 debian-archive-keyring
+      - name: Install image metadata reader for tagged releases
+        if: github.event_name == 'push'
+        run: apt-get install -y --no-install-recommends skopeo
+      - name: Build and package the pinned sysroot and CLI
+        run: |
+          python3 dev/sdk/build-sysroot.py -o /tmp/sysroot.tar.zst
+          set -- --tag "$COUCHMIX_TAG" --archive /tmp/sysroot.tar.zst
+          if [ "$GITHUB_EVENT_NAME" = push ]; then set -- "$@" --require-image; fi
+          python3 dev/build-release.py "$@"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: development-kit
+          path: dist/
+          compression-level: 1
+          if-no-files-found: error
+
+  native-build:
+    needs: assemble
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: development-kit
+          path: dist
+      - name: Install the verified CLI on macOS and Linux
+        if: runner.os != 'Windows'
+        run: |
+          COUCHMIX_ARTIFACT_DIR="$PWD/dist" sh dist/install.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install the verified CLI on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path
+          . ./dist/install.ps1
+          (Join-Path $env:LOCALAPPDATA couchmix) >> $env:GITHUB_PATH
+      - name: Build and audit C and C++ games with the installed CLI
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, pathlib, shutil, subprocess
+          dist = pathlib.Path("dist").resolve()
+          env = dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(dist))
+          def cli(*args):
+              subprocess.run([shutil.which("couchmix"), *args], check=True, env=env)
+          cli("new", "native smoke")
+          for lang in ("c", "cpp"):
+              if lang == "cpp":
+                  src = pathlib.Path("native smoke/src/main.c")
+                  src.rename(src.with_suffix(".cpp"))
+              cli("-C", "native smoke", "build")
+              cli("-C", "native smoke", "check", "--static", "--json")
+          PY
+
+  sim-smoke:
+    if: github.event_name == 'push'
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: development-kit
+          path: dist
+      - name: Start and stop the installed browser console
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! test -c /dev/kvm; then
+            echo 'This release smoke test requires a runner with /dev/kvm.' >&2
+            exit 1
+          fi
+          if ! test -r /dev/kvm || ! test -w /dev/kvm; then
+            if ! command -v setfacl >/dev/null; then
+              sudo apt-get update && sudo apt-get install -y --no-install-recommends acl
+            fi
+            sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          fi
+          bundle=$(mktemp -d /tmp/couchmix-msb-XXXXXXXX)
+          curl -fsSL --retry 3 --proto '=https' \
+            https://github.com/superradcompany/microsandbox/releases/download/v0.8.4/microsandbox-linux-x86_64.tar.gz \
+            -o "$bundle/msb.tgz"
+          (cd "$bundle" && echo '1061fdaff3012ce365ba9bbaf2efeb065d2f0eb9666e4e91253412f9b18533c0  msb.tgz' | sha256sum -c -)
+          tar -xzf "$bundle/msb.tgz" -C "$bundle"
+          ln -s libkrunfw.so.5.6.1 "$bundle/libkrunfw.so.5"
+          ln -s libkrunfw.so.5 "$bundle/libkrunfw.so"
+          export PATH="$bundle:$PATH"
+          export LD_LIBRARY_PATH="$bundle${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          test "$(msb --version)" = "msb 0.8.4"
+          export MSB_BACKEND=local
+          MSB_HOME=$(mktemp -d /tmp/couchmix-release-XXXXXXXX)
+          export MSB_HOME
+          msb doctor
+          if curl -sS --max-time 2 http://127.0.0.1:5901/ -o /dev/null; then
+            echo 'The viewer port is already in use.' >&2
+            exit 1
+          fi
+          COUCHMIX_ARTIFACT_DIR="$PWD/dist" sh dist/install.sh
+          cli="$HOME/.local/bin/couchmix"
+          trap '"$cli" down --target sim' EXIT
+          "$cli" up --target sim --no-open
+          curl --fail --location --retry 15 --retry-all-errors --retry-delay 1 --max-time 5 \
+            http://127.0.0.1:5901/ -o "$RUNNER_TEMP/couchmix-viewer.html"
+          grep -Eiq '<(!doctype html|html)([[:space:]]|>)' "$RUNNER_TEMP/couchmix-viewer.html"
+          "$cli" down --target sim
+          trap - EXIT
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'couchmix/couchmix-launcher'
+    needs: [native-build, sim-smoke]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      COUCHMIX_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: development-kit
+          path: dist
+      - name: Install image metadata reader
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - name: Verify the registry pin and publish the tested files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 dev/build-release.py --tag "$COUCHMIX_TAG" --publish

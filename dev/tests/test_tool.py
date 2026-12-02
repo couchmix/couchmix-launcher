@@ -231,6 +231,7 @@ class Offline(unittest.TestCase):
         out, tmp = cmdev.pack_tree(tree, "g.cmx")
         self.addCleanup(shutil.rmtree, tmp, True)
         with zipfile.ZipFile(out) as z:
+            self.assertTrue(all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist()))
             self.assertEqual(z.namelist(), ["bin/game", "payload/assets/a.txt"])
             self.assertEqual(stat.S_IMODE(z.getinfo("bin/game").external_attr >> 16), 0o755)
             self.assertEqual(z.read("bin/game"), elf())
@@ -240,6 +241,18 @@ class Offline(unittest.TestCase):
         again, tmp2 = cmdev.pack_tree(tree, "g.cmx")
         self.addCleanup(shutil.rmtree, tmp2, True)
         self.assertEqual(cmdev.file_digest(again), cmdev.file_digest(out))
+
+    def test_standalone_zipapp_packs_for_distribution(self):
+        app = os.path.join(self.dir, "couchmix")
+        subprocess.run([sys.executable, os.path.join(REPO, "dev", "build-zipapp.py"), "-o", app],
+                       check=True, cwd=self.dir)
+        tree = make_tree(os.path.join(self.dir, "cart"))
+        output = os.path.join(self.dir, "game.cmx")
+        subprocess.run([sys.executable, "-I", app, "pack", tree, "-o", output], check=True, cwd=self.dir)
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(archive.getinfo("bin/game").compress_type, zipfile.ZIP_DEFLATED)
+            self.assertEqual(archive.read("bin/game"), elf())
+        self.assertTrue(os.path.isfile(output + ".json"))
 
     def test_a_tree_the_console_would_refuse_isnt_packed(self):
         cases = [("empty-payload", dict(program=b""), "bad_exec"),
@@ -915,7 +928,8 @@ class Cycle(unittest.TestCase):
                 self.assertEqual(bool(requests.call_args_list[0].args[0].get("want_delta")), bool(limit))
                 self.assertIn("staged", requests.call_args_list[-1].args[0])
                 with zipfile.ZipFile(os.path.join(self.sup.carts, "reef.cmx")) as installed:
-                    self.assertEqual(installed.getinfo("world").compress_type, zipfile.ZIP_DEFLATED)
+                    self.assertEqual(installed.getinfo("world").compress_type,
+                                     zipfile.ZIP_DEFLATED if limit else zipfile.ZIP_STORED)
 
     def test_invalid_missing_blob_response_leaves_no_stage(self):
         tree = make_tree(os.path.join(self.dir, "reef"))

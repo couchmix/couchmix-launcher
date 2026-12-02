@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from library import fetch, urls
+from library import dev_publisher, fetch, urls
 from runner.manifest import PACK_ID_RE
 
 PRESSURE_GRACE = 5.0
@@ -668,7 +668,8 @@ class PackManager:
     def _open(self, job, req):
         hops = []
         opener = fetch.build_opener(hops, allow_private=getattr(self.sup.args, "allow_private", False),
-                                    on_socket=job.connection_socket)
+                                    on_socket=job.connection_socket,
+                                    grant=dev_publisher.for_request(job.rec.get("normalized_url"), req.full_url))
         try:
             return opener.open(req, timeout=self.sup.args.download_stall)
         except urllib.error.HTTPError as e:

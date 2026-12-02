@@ -1,0 +1,153 @@
+"""Exercise kit release gates and retries without accessing a registry or GitHub."""
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+DEV = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEV))
+import distribution
+
+spec = importlib.util.spec_from_file_location("build_release", DEV / "build-release.py")
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+TAG = "v1.2.3"
+
+
+class Release(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.archive = self.root / "sdk.tar.zst"
+        self.archive.write_bytes(b"test sysroot")
+        self.dist = self.root / "dist"
+        pin = release.sysroot_pin(TAG)
+        pin["sha256"] = release.sha256(self.archive)
+        self.enter_patch(mock.patch.object(release, "sysroot_pin", return_value=pin))
+        self.index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+                      "manifests": []}
+        self.configs = {}
+        for arch in ("amd64", "arm64"):
+            digest = "sha256:" + hashlib.sha256(arch.encode()).hexdigest()
+            platform = {"os": "linux", "architecture": arch}
+            self.index["manifests"].append({"mediaType": "application/vnd.oci.image.manifest.v1+json",
+                                            "platform": platform, "digest": digest})
+            self.configs[digest] = dict(platform)
+        self.remote = None
+        self.writes = []
+        self.interrupt = False
+
+    def enter_patch(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def skopeo(self, cmd, timeout):
+        raw = json.dumps(self.index).encode()
+        root = "docker://" + release.IMAGE
+        self.assertEqual(cmd[:3], ["skopeo", "inspect", "--raw"])
+        if cmd[3:] in ([root + ":1.2.3"], [root + "@sha256:" + hashlib.sha256(raw).hexdigest()]):
+            return raw
+        self.assertEqual(cmd[3], "--config")
+        self.assertTrue(cmd[4].startswith(root + "@"))
+        return json.dumps(self.configs[cmd[4].split("@")[1]]).encode()
+
+    def resolve(self):
+        with mock.patch.object(subprocess, "check_output", side_effect=self.skopeo):
+            return release.resolve_image(TAG)
+
+    def gh(self, operation, action, tag, *args):
+        if operation == "api":
+            self.assertEqual((action, tag, args), ("--method", "DELETE", (f"repos/{release.REPO}/releases/assets/12",)))
+            self.assertTrue(self.remote["isDraft"])
+            self.remote["assets"] = [item for item in self.remote["assets"] if item.get("state") != "starter"]
+            self.writes.append("remove-starter")
+            return
+        self.assertEqual((operation, tag, args[:2]), ("release", TAG, ("-R", release.REPO)))
+        self.writes.append(action)
+        if action == "create":
+            self.assertIn("--draft", args)
+            self.assertIn("--verify-tag", args)
+            self.assertIsNone(self.remote)
+            self.remote = {"tagName": tag, "isDraft": True, "body": args[args.index("--notes") + 1], "assets": []}
+        elif action == "upload":
+            self.assertTrue(self.remote["isDraft"])
+            for path in map(Path, args[2:]):
+                self.assertNotIn(path.name, {a["name"] for a in self.remote["assets"]})
+                self.remote["assets"].append({"name": path.name, "digest": "sha256:" + release.sha256(path)})
+                if self.interrupt:
+                    self.interrupt = False
+                    raise ValueError("upload interrupted")
+        elif action == "edit":
+            self.assertIn("--draft=false", args)
+            self.assertIn("--verify-tag", args)
+            self.remote["isDraft"] = False
+        else:
+            self.fail(action)
+
+    def test_image_index_and_child_configs(self):
+        image = self.resolve()
+        self.assertEqual(image["image"], "ghcr.io/couchmix/dev-console:1.2.3")
+        self.assertEqual(set(image["platforms"]), {"linux/amd64", "linux/arm64"})
+        child = self.index["manifests"][1]
+        self.configs[child["digest"]]["architecture"] = "amd64"
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            self.resolve()
+        self.index["manifests"].pop()
+        with self.assertRaisesRegex(ValueError, "needs both"):
+            self.resolve()
+        self.index["mediaType"] = "application/vnd.oci.image.manifest.v1+json"
+        with self.assertRaisesRegex(ValueError, "image index"):
+            self.resolve()
+        with self.assertRaisesRegex(ValueError, "versioned release tag"):
+            release.resolve_image("latest")
+
+    def test_release_reproducible_and_resumable(self):
+        image = self.resolve()
+        release.build(TAG, self.archive, self.dist, image)
+        copy_dir = self.root / "rebuild"
+        release.build(TAG, self.archive, copy_dir, image)
+        self.assertEqual({p.name: release.sha256(p) for p in self.dist.iterdir()},
+                         {p.name: release.sha256(p) for p in copy_dir.iterdir()})
+        with zipfile.ZipFile(self.dist / "couchmix.pyz") as app:
+            self.assertEqual(json.loads(app.read("sdk/dev-console.json")), image)
+            self.assertEqual(app.namelist(), sorted(app.namelist()))
+            self.assertEqual({f.date_time for f in app.infolist()}, {(1980, 1, 1, 0, 0, 0)})
+        self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
+        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
+        self.enter_patch(mock.patch.object(release, "resolve_image", return_value=image))
+        self.interrupt = True
+        with self.assertRaisesRegex(ValueError, "interrupted"):
+            release.publish(TAG, self.dist)
+        self.assertTrue(self.remote["isDraft"])
+        self.remote["assets"].append({"name": "install.sh", "state": "starter", "size": 0,
+                                      "apiUrl": f"https://api.github.com/repos/{release.REPO}/releases/assets/12"})
+        release.publish(TAG, copy_dir)
+        self.assertFalse(self.remote["isDraft"])
+        self.assertEqual(self.writes, ["create", "upload", "remove-starter", "upload", "edit"])
+        release.publish(TAG, self.dist)
+        self.assertEqual(len(self.writes), 5)
+        self.remote["assets"][0]["digest"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(ValueError, "differs"):
+            release.publish(TAG, self.dist)
+        self.assertEqual(len(self.writes), 5)
+
+    def test_hardware_only_and_retagged_candidates_cannot_publish(self):
+        image = self.resolve()
+        release.build(TAG, self.archive, self.dist)
+        self.enter_patch(mock.patch.object(release, "resolve_image", return_value=image))
+        remote = self.enter_patch(mock.patch.object(distribution, "_release"))
+        with self.assertRaisesRegex(ValueError, "dev-console.json"):
+            release.publish(TAG, self.dist)
+        release.build(TAG, self.archive, self.dist, dict(image, digest="sha256:" + "0" * 64))
+        with self.assertRaisesRegex(ValueError, "dev-console.json"):
+            release.publish(TAG, self.dist)
+        remote.assert_not_called()

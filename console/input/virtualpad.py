@@ -33,9 +33,9 @@ import stat
 import threading
 
 try:
-    from evdev import InputDevice, UInput
+    from evdev import AbsInfo, InputDevice, UInput
 except ImportError:  # the Mac's Python
-    InputDevice = UInput = None
+    AbsInfo = InputDevice = UInput = None
 
 PHYS = "couchmix/pad"
 PADS_DIR = "/dev/couchmix-pads"
@@ -56,6 +56,39 @@ def sdl_button_codes(keys):
     joystick driver numbers them so)."""
     keys = sorted(set(keys))
     return [k for k in keys if BTN_JOYSTICK <= k < KEY_MAX] + [k for k in keys if k < BTN_JOYSTICK]
+
+
+# Linux gamepad controls in SDL positional order. The d-pad uses ABS_HAT0;
+# Home stays with the supervisor. Xbox 360 USB IDs use SDL's standard mapping.
+DEV_KEYS = {0: 0x130, 1: 0x131, 2: 0x133, 3: 0x134, 4: 0x13a, 6: 0x13b,
+            7: 0x13d, 8: 0x13e, 9: 0x136, 10: 0x137}
+DEV_AXES = (0, 1, 3, 4, 2, 5)  # LX, LY, RX, RY, LT, RT
+
+
+def dev_pad(slot, pads_dir):
+    if UInput is None:
+        raise OSError("python3-evdev is required for synthetic pads")
+    axes = [(code, AbsInfo(0, -32768 if i < 4 else 0, 32767, 0, 0, 0))
+            for i, code in enumerate(DEV_AXES)]
+    axes += [(code, AbsInfo(0, -1, 1, 0, 0, 0)) for code in (16, 17)]
+    ui = UInput({EV_KEY: [*DEV_KEYS.values(), 0x13c], EV_ABS: axes},
+                name="Couchmix Dev Gamepad", vendor=0x045e, product=0x028e,
+                version=0x0114, bustype=3, phys=f"{PHYS}{slot}", max_effects=0)
+    vp = VirtualPad(slot, None, uinput=ui, pads_dir=pads_dir)
+    vp.abs = {code: (0, 0) for code, _ in axes}
+    return vp
+
+
+def dev_events(old, new, axes, values):
+    events = [(EV_KEY, code, int(i in new)) for i, code in DEV_KEYS.items()
+              if (i in old) != (i in new)]
+    for code, neg, pos in [(16, 13, 14), (17, 11, 12)]:
+        value = int(pos in new) - int(neg in new)
+        if value != int(pos in old) - int(neg in old):
+            events.append((EV_ABS, code, value))
+    events.extend((EV_ABS, code, value) for code, was, value in zip(DEV_AXES, axes, values)
+                  if was != value)
+    return events
 
 
 class VirtualPad:

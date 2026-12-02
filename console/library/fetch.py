@@ -25,7 +25,7 @@ Files:
   library/<id>/cover.{png,jpg}   optional cover image fetched from manifest's cover URL
 
 Every hop is http or https, at most 5 redirects, no https -> http downgrade,
-no private/loopback peer IPs unless --allow-private is passed.
+private peer IPs require a live, scoped developer grant or the test-only --allow-private flag.
 
   fetch.py --url URL --id ID --library DIR --downloads DIR [options]
 """
@@ -54,7 +54,7 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import urls, validate  # noqa: E402
+from library import dev_publisher, urls, validate  # noqa: E402
 from runner import manifest as mf  # noqa: E402
 
 MiB = 1 << 20
@@ -134,7 +134,15 @@ def check_peer_ip(addr, host, allow_private=False):
         raise Fail("access_denied", f"refused non-public address {addr} for {host}")
 
 
-def _connect_checked(host, port, timeout, source_address=None, allow_private=False, on_socket=None):
+def _check_endpoint(grant, host, port, sockaddr, allow_private):
+    if grant and not allow_private:
+        if not dev_publisher.allowed(grant, host, port, sockaddr[0], sockaddr[1]):
+            raise Fail("access_denied", "this private publisher has no matching active SSH session")
+    else:
+        check_peer_ip(sockaddr[0], host, allow_private=allow_private)
+
+
+def _connect_checked(host, port, timeout, source_address=None, allow_private=False, on_socket=None, grant=None):
     # A pack worker can be cancelled while libc resolves or connect waits.
     # None ends the previous connection on redirects and checks cancellation
     # before each blocking phase. The validated socket follows on success.
@@ -144,7 +152,7 @@ def _connect_checked(host, port, timeout, source_address=None, allow_private=Fal
     if not infos:
         raise OSError("getaddrinfo returned an empty result")
     for _, _, _, _, sockaddr in infos:
-        check_peer_ip(sockaddr[0], host, allow_private=allow_private)
+        _check_endpoint(grant, host, port, sockaddr, allow_private)
     err = None
     for af, socktype, proto, _, sockaddr in infos:
         if on_socket is not None:
@@ -173,12 +181,13 @@ def _connect_checked(host, port, timeout, source_address=None, allow_private=Fal
 
 
 class SafeHTTPConnection(http.client.HTTPConnection):
+    grant = None
     allow_private = False
     on_socket = None
 
     def connect(self):
         self.sock = _connect_checked(self.host, self.port, self.timeout,
-                                     self.source_address, self.allow_private, self.on_socket)
+                                     self.source_address, self.allow_private, self.on_socket, self.grant)
         if self._tunnel_host:
             self._tunnel()
 
@@ -204,16 +213,19 @@ class SafeHTTPSConnection(http.client.HTTPSConnection):
 
 
 class SafeHTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, allow_private=False, on_socket=None):
+    def __init__(self, allow_private=False, on_socket=None, grant=None):
         super().__init__()
+        self.grant = grant
         self.allow_private = allow_private
         self.on_socket = on_socket
 
     def http_open(self, req):
-        return self.do_open(self._conn, req)
+        grant = self.grant if dev_publisher.scope(req.full_url) == self.grant else None
+        return self.do_open(self._conn, req, grant=grant)
 
-    def _conn(self, host, **kwargs):
+    def _conn(self, host, *, grant=None, **kwargs):
         c = SafeHTTPConnection(host, **kwargs)
+        c.grant = grant
         c.allow_private = self.allow_private
         c.on_socket = self.on_socket
         return c
@@ -241,8 +253,9 @@ class SafeHTTPSHandler(urllib.request.HTTPSHandler):
 class Redirects(urllib.request.HTTPRedirectHandler):
     max_redirections = MAX_REDIRECTS
 
-    def __init__(self, log, cond_for_url=None, validators=None):
+    def __init__(self, log, cond_for_url=None, validators=None, grant=None):
         super().__init__()
+        self.grant = grant
         self.log = log
         self.validators = validators
         self.cond_for_url = None
@@ -273,6 +286,8 @@ class Redirects(urllib.request.HTTPRedirectHandler):
             raise Fail("access_denied", f"refused redirect to {newurl}: {e.detail}") from None
         if old_u.scheme.lower() == "https" and scheme == "http":
             raise Fail("secure_connection_failed", f"refused redirect from https to plain http ({newurl})")
+        if self.grant and dev_publisher.scope(norm_new) != self.grant:
+            raise Fail("access_denied", "a LAN publisher redirected outside its authorized project")
         self.log.append(newurl)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
@@ -287,12 +302,12 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         return new
 
 
-def build_opener(hops, allow_private=False, cond_for_url=None, on_socket=None, *, validators=None):
+def build_opener(hops, allow_private=False, cond_for_url=None, on_socket=None, *, validators=None, grant=None):
     """http and https only, no proxies, our own redirect limit."""
     o = urllib.request.OpenerDirector()
-    for h in (urllib.request.UnknownHandler(), SafeHTTPHandler(allow_private=allow_private, on_socket=on_socket),
+    for h in (urllib.request.UnknownHandler(), SafeHTTPHandler(allow_private=allow_private, on_socket=on_socket, grant=grant),
               SafeHTTPSHandler(context=ssl.create_default_context(), allow_private=allow_private, on_socket=on_socket),
-              Redirects(hops, cond_for_url=cond_for_url, validators=validators), urllib.request.HTTPDefaultErrorHandler(),
+              Redirects(hops, cond_for_url=cond_for_url, validators=validators, grant=grant), urllib.request.HTTPDefaultErrorHandler(),
               urllib.request.HTTPErrorProcessor()):
         o.add_handler(h)
     return o
@@ -544,13 +559,14 @@ class Fetch:
         self.phase = "resolving"
         u = urllib.parse.urlsplit(url or self.target_url)
         host = u.hostname or "?"
+        port = u.port or (443 if u.scheme == "https" else 80)
         try:
-            infos = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80),
-                                       0, socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(u.hostname, port, 0, socket.SOCK_STREAM)
         except socket.gaierror as e:
             raise classify_os(e, host, False) from None
+        grant = dev_publisher.for_request(self.url, url or self.target_url)
         for _, _, _, _, sockaddr in infos:
-            check_peer_ip(sockaddr[0], host, allow_private=self.allow_private)
+            _check_endpoint(grant, host, port, sockaddr, self.allow_private)
 
     def _open(self, url, method="GET", headers=None, cond_for_url=None):
         self.phase = "connecting"
@@ -570,6 +586,7 @@ class Fetch:
                 allow_private=self.allow_private,
                 cond_for_url=cond_for_url or url,
                 validators=validators,
+                grant=dev_publisher.for_request(self.url, url),
             ).open(req, timeout=self.a.stall)
             final_url = getattr(resp, "url", None) or resp.geturl() or url
             code = getattr(resp, "status", None) or resp.getcode()

@@ -14,6 +14,7 @@ packed into the zip. Standard library only.
 import argparse
 import hashlib
 import json
+import ntpath
 import os
 import posixpath
 import shutil
@@ -63,7 +64,22 @@ def _load_manifest_obj(src, manifest_path=None):
     mpath = manifest_path or os.path.join(src, "manifest.json")
     if not os.path.isfile(mpath):
         raise manifest.Refused("manifest_damaged", f"{mpath} not found")
-    return manifest.read_file(mpath, label=os.path.basename(mpath))
+    obj = manifest.read_file(mpath, label=os.path.basename(mpath))
+    # A local manifest may be authored with Windows separators. Carts use
+    # POSIX paths on every host. Preserve arguments and external URLs verbatim.
+    exe = obj.get("exec")
+    if isinstance(exe, list) and exe and isinstance(exe[0], str):
+        exe[0] = exe[0].replace("\\", "/")
+    cover = obj.get("cover")
+    if isinstance(cover, str) and not cover.lower().startswith(("http://", "https://")):
+        obj["cover"] = cover.replace("\\", "/")
+    packs = obj.get("packs")
+    if isinstance(packs, dict) and isinstance(packs.get("items"), list):
+        for item in packs["items"]:
+            ref = item.get("url") if isinstance(item, dict) else None
+            if isinstance(ref, str) and not ref.lower().startswith(("http://", "https://")):
+                item["url"] = ref.replace("\\", "/")
+    return obj
 
 
 def _local_cover_rel(src, obj):
@@ -75,6 +91,8 @@ def _local_cover_rel(src, obj):
     c = c.strip()
     if c.startswith(("http://", "https://")) or not manifest.path_inside(c):
         return None
+    if "\\" in c or ntpath.splitdrive(c)[0]:
+        raise manifest.Refused("bad_tree", "the cover path must be relative to the cart")
     full = os.path.join(src, *c.split("/"))
     if os.path.islink(full):
         raise manifest.Refused("bad_tree", f"{c} is a symlink")
@@ -153,11 +171,23 @@ def _publish_local_pack(src, dst, item):
         return
     parent = os.path.dirname(dst)
     os.makedirs(parent, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=parent) as tmp:
-        _verify_pack(src, item, copy_to=tmp)
-        tmp.flush()
-        os.fchmod(tmp.fileno(), 0o644)
-        os.link(tmp.name, dst)
+    tmp = tempfile.NamedTemporaryFile(dir=parent, delete=False)
+    try:
+        with tmp:
+            _verify_pack(src, item, copy_to=tmp)
+        os.chmod(tmp.name, 0o644)
+        try:
+            if os.name == "nt":
+                os.rename(tmp.name, dst)  # Windows rename refuses an existing file.
+            else:
+                os.link(tmp.name, dst)
+        except FileExistsError:
+            if os.path.islink(dst) or not os.path.isfile(dst):
+                raise manifest.Refused("bad_tree", f"{dst} isn't a regular pack file")
+            _verify_pack(dst, item)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
 
 
 def _write_atomic(path, raw):
@@ -178,7 +208,7 @@ def stored_info(name, size, mode):
     return zi
 
 
-def pack(src, out, *, manifest_path=None, cart_url=None, release=None, stored_limit=None):
+def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=True, stored_limit=None):
     """Writes src's tree to out as a .cmx (without manifest.json) and writes
     the sibling out.json (.cmx.json) beside it. Returns the Manifest."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
@@ -191,7 +221,10 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, stored_li
     tmp = out_abs + ".part"
     protected = {os.path.realpath(p) for p in (out_abs, tmp, out_abs + ".json", out_abs + ".json.part")}
     if local_cover:
-        protected.add(os.path.realpath(os.path.join(out_dir, local_cover + ".part")))
+        cover_dest = os.path.realpath(os.path.join(out_dir, local_cover))
+        if cover_dest in protected or os.path.commonpath([os.path.realpath(out_dir), cover_dest]) != os.path.realpath(out_dir):
+            raise manifest.Refused("bad_tree", "cover conflicts with the output cartridge or is outside its directory")
+        protected.add(cover_dest + ".part")
     for rel, item in local_packs.items():
         source = os.path.join(src, rel)
         dest = os.path.join(out_dir, rel)
@@ -201,19 +234,20 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, stored_li
             raise manifest.Refused("bad_tree", f"pack {rel} points outside the output directory")
         _publish_local_pack(source, dest, item)
     files = [entry for entry in files if entry[0] != local_cover]
-    compression = zipfile.ZIP_DEFLATED
     if stored_limit is not None:
-        # Upper bound including both copies of each name, headers and ZIP64
-        # extras. A tree too large to store can still fit when deflated.
+        # Allow room for local and central headers, ZIP64 extras and both names.
+        # An oversized tree may still fit the console's cart limit if deflated.
         stored_bytes = 128 + sum(os.path.getsize(full) + 2 * len(rel.encode()) + 160
                                  for rel, full, _ in files)
-        if stored_bytes <= stored_limit:
-            compression = zipfile.ZIP_STORED
-    with zipfile.ZipFile(tmp, "w", compression, compresslevel=9) as z:
+        compress = stored_bytes > stored_limit
+    method = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
+    with zipfile.ZipFile(tmp, "w", method) as z:
         for rel, full, mode in files:
             executable = mode & 0o111 or rel == m.exec[0]
             zi = stored_info(rel, os.path.getsize(full), 0o755 if executable else 0o644)
-            zi.compress_type = compression
+            zi.compress_type = method
+            # ZipFile.open uses the level on the entry when passed a ZipInfo.
+            zi._compresslevel = 9 if compress else None
             with open(full, "rb") as f, z.open(zi, "w", force_zip64=zi.file_size >= (1 << 31)) as entry_out:
                 shutil.copyfileobj(f, entry_out, length=1 << 20)
     os.replace(tmp, out_abs)
@@ -242,8 +276,7 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, stored_li
     return m
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(description="Pack a cart tree into a .cmx and sibling .cmx.json.")
+def add_arguments(p):
     p.add_argument("src", help="the tree: manifest.json (or --manifest) and the program it names")
     p.add_argument("-o", "--output", required=True, help="the .cmx to write (also writes <output>.json)")
     p.add_argument("--manifest", dest="manifest_path",
@@ -252,7 +285,9 @@ def main(argv=None):
                    help="URL to record in cart.url (default: output basename)")
     p.add_argument("--release", type=int, default=None,
                    help="positive integer release number for monotonic update protection")
-    a = p.parse_args(argv)
+
+
+def run(a):
     if a.release is not None and a.release < 1:
         print("couchmix-pack: --release must be a positive integer", file=sys.stderr)
         return 1
@@ -269,6 +304,12 @@ def main(argv=None):
     print(f"{a.output}: {m.name or os.path.basename(a.src)}, {os.path.getsize(a.output)} bytes")
     print(f"{sidecar}: manifest written")
     return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Pack a cart tree into a .cmx and sibling .cmx.json.")
+    add_arguments(p)
+    return run(p.parse_args(argv))
 
 
 if __name__ == "__main__":

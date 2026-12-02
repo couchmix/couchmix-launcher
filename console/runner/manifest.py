@@ -104,7 +104,9 @@ def read_file(path, *, label="manifest"):
     """Read and parse a manifest JSON file without following symlinks."""
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
+        if not hasattr(os, "O_NOFOLLOW") and os.path.islink(path):
+            raise Refused("manifest_damaged", f"{label} is a symlink")
+        fd = os.open(path, flags | getattr(os, "O_BINARY", 0))
     except OSError as e:
         raise Refused("manifest_damaged", f"can't read {label} ({e.strerror})") from None
     try:
@@ -126,6 +128,8 @@ def path_inside(s):
     """A relative path inside the tree: no leading /, no empty, . or ..
     component."""
     if not isinstance(s, str) or not s or s.startswith("/") or "\0" in s:
+        return False
+    if os.name == "nt" and ("\\" in s or ":" in s):
         return False
     return all(part not in ("", ".", "..") for part in s.split("/"))
 

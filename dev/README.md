@@ -1,5 +1,118 @@
 # Developing games with Couchmix Launcher
 
+## Standalone CLI for hardware development
+
+The development kit builds Linux arm64 games on your computer and deploys them
+over SSH to a Raspberry Pi 5 or ROCK 5C. The first build downloads Zig and a
+Debian arm64 sysroot and verifies both against the CLI's pinned SHA-256 values.
+The hardware path uses no container or VM. The installers and standalone CLI
+are assembled locally and in the release workflow. Public release and native
+Windows and macOS verification are pending.
+
+With the CLI on PATH, create a project and start the development loop:
+
+```sh
+couchmix new my-game
+cd my-game
+couchmix dev
+```
+
+On the TV, enable Developer mode. With one discoverable console, `dev`
+prompts for the six-digit code shown on that TV. Confirm **Allow** there.
+The CLI keeps its dedicated SSH identity and the pinned host key under
+`~/.config/couchmix-dev/`. Use `--console ID` if several TVs are available.
+
+The SDL3 starter supports a gamepad or keyboard, Home pause and resume,
+and saving on quit. Edit its files under `src/`. Its Python build script
+compiles C and C++ sources into `build/cart`. Editing a source or header
+rebuilds the affected objects. Editing only the manifest or cover skips the
+compiler and linker. The development loop rebuilds
+on watched edits, streams game logs, and shows frame times, memory and
+resolution in an interactive terminal.
+
+```sh
+couchmix build
+couchmix check --static --json
+couchmix check --target console --json
+couchmix screenshot --target console -o frame.png
+couchmix pack build/cart -o dist/my-game.cmx
+```
+
+While the dev loop is running, press `r` to rebuild, `s` to reset the
+save and relaunch, `h` for Home, `p` for a screenshot or `c` for the
+runtime checks. From another terminal, `couchmix input --pad 1 A right:500ms`
+exercises the input service on the selected console.
+
+Run `couchmix serve` in the project to try **Add a game**, updates and
+content packs on a paired TV. Open the printed catalog URL on the TV
+while the command is running. The paired SSH connection authorizes that
+project's HTTP address and path for the session. Reusing the project and
+port keeps its catalog URL stable.
+
+`couchmix publish --repo OWNER/REPO` uses an authenticated GitHub CLI to
+upload the game, its cover and its local content packs. It advances the
+game's numeric release and merges the current published catalog, so players
+can enter `OWNER/REPO` on the TV to follow every game. If publication is
+interrupted, rerun the command from the same checkout to resume with the
+saved build. When two projects publish concurrently, the second can retry
+as soon as the first finishes.
+
+For another build system, set `build` in `couchmix-dev.json`. Set
+`"toolchain": "couchmix-1"` to use the managed tools during `run` and
+`dev`. `couchmix build` supplies `CC`, `CXX`, `AR`, `LDFLAGS`,
+`PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`, `COUCHMIX_SYSROOT` and
+`CMAKE_TOOLCHAIN_FILE`. Use `--bundle-from DIR` for additional shared
+libraries that your cart must ship. The audit checks their dependencies
+and 16 KiB segment alignment before copying them.
+
+To try an unpublished kit, build the sysroot on a Debian release machine,
+then assemble the zipapp and render the two installers:
+
+```sh
+python3 dev/sdk/build-sysroot.py -o dist/couchmix-1-sysroot-0.1.0.tar.zst
+python3 dev/build-release.py --tag v0.1.0 --archive dist/couchmix-1-sysroot-0.1.0.tar.zst
+```
+
+Copy the contents of `dist` to the development computer. On macOS or Linux,
+set `export COUCHMIX_ARTIFACT_DIR="$PWD/dist"` and run `sh dist/install.sh`.
+In Windows PowerShell, set `$env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path`
+and run `. ./dist/install.ps1`. Keep the variable set for the first build
+so it can use the local sysroot. Both installers and the build command
+check local artifacts against the same SHA-256 digests as downloads.
+
+The standalone local simulator awaits the [microsandbox verification gate](spikes/M0.md).
+
+### Verification status
+
+On Linux x86_64 and arm64 the installed CLI built the SDL3 starter as both C
+and C++ with Zig 0.15.2. The arm64 developer host was the physical ROCK 5C.
+Both architectures produced executables that passed the arm64 ELF and 16 KiB
+alignment checks. A C++ build using iostream needed only `libSDL3.so.0` and
+`libc.so.6` at runtime. Two independent builds of the 0.1.0 sysroot
+produced SHA-256 `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707`.
+
+In the Linux verification guest the starter drew its first frame in 2.26 s
+at 1920×1080, passed Home pause/resume, and saved on SIGTERM in 0.10 s.
+On a physical ROCK 5C, both Linux-built starters drew their first frame
+within 0.23 s, paused and resumed on Home, and saved and exited within
+0.07 s of SIGTERM. A 67,176,854-byte cart took a median of 9.33 s to push
+and prepare over Wi-Fi, triggering delta sync. With delta sync, changing a
+32,787-byte asset sent only that asset and protocol metadata. The update took
+4.18 s, including 3.23 s of supervisor preparation. These tests used a disposable
+checkout supervisor because the board's installed version expects the older
+cart format. See the [measurements and setup](spikes/PUSH.md).
+
+The browser viewer, native macOS and Windows builds, and a Pi 5 run remain
+outstanding. Version-tag CI verifies the matching
+multi-architecture console image and requires installed-CLI build and
+viewer checks before publishing the kit.
+
+Under Wine 10 the Windows x64 embedded Python and `couchmix.cmd`
+scaffolded the starter and extracted the pinned SDK. Windows Zig stopped
+at its own executable-path lookup before it could compile a game.
+
+## Legacy checkout entrypoint
+
 `couchmix-dev` runs your game with Couchmix Launcher while you work on it:
 on a Raspberry Pi 5 or Radxa ROCK 5C on your network, or on the dev console
 in Docker, which you see and play over VNC. It needs `python3` (3.9 or

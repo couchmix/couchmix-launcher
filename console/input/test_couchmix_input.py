@@ -705,6 +705,53 @@ class ServiceTest(unittest.TestCase):
         self.assertAlmostEqual(press["t"], time.monotonic(), delta=1.0)
         self.assertEqual((release["action"], release["slot"]), ("confirm", 1))
 
+    def test_synthetic_slots_edges_and_client_ownership(self):
+        self.start()
+        self.add_pad(12, "real")
+        other = UI(self.args.listen)
+        self.addCleanup(other.sock.close)
+        self.assertFalse(self.ask(cmd="dev_input", op="connect", pad=1)["ok"])
+        self.assertFalse(self.ask(cmd="dev_input", op="state", pad=True)["ok"])
+        self.assertFalse(self.ask(cmd="dev_input", op="state", pad=2, buttons=[{}])["ok"])
+        for slot in (2, 3, 4):
+            self.assertTrue(self.ask(cmd="dev_input", op="connect", pad=slot)["ok"])
+            self.assertEqual(self.svc.slot_of(f"dev-pad-{slot}"), slot-1)
+        self.assertFalse(self.ask(other, cmd="dev_input", op="disconnect", pad=3)["ok"])
+        for _ in range(2):
+            self.assertTrue(self.ask(cmd="dev_input", op="state", pad=3, buttons=["a", "right"])["ok"])
+        self.assertEqual(self.ui.presses(), ["confirm", "right"])
+        self.ask(cmd="dev_input", op="release", pad=3)
+        self.assertEqual([m["action"] for m in self.ui.events("release")], ["confirm", "right"])
+        self.ask(other, cmd="dev_input", op="state", pad=3, buttons=["guide"])
+        self.assertEqual(self.ui.presses()[-1], "home")
+        other.sock.close()
+        self.until(lambda: self.svc.slot_of("dev-pad-3") is None)
+        self.assertNotIn(-3, self.svc.pads)
+        self.assertFalse(any(iid == -3 for iid, _ in self.svc.actions.held))
+        self.assertEqual(self.svc.slot_of("real"), 0)
+
+    def test_synthetic_game_report_reaches_real_evdev(self):
+        if not (sys.platform.startswith("linux") and can_uinput() and os.geteuid() == 0):
+            self.skipTest("requires a Linux test guest with uinput and root to publish the node")
+        from evdev import InputDevice
+        self.args.pads_dir = os.path.join(self.tmp, "pads")
+        self.start(state="running")
+        self.assertTrue(self.ask(cmd="dev_input", op="connect", pad=4)["ok"])
+        device = InputDevice(os.path.join(self.args.pads_dir, "event3"))
+        self.addCleanup(device.close)
+        self.ask(cmd="dev_input", op="state", pad=4, buttons=["a", "right"], axes=[23000, 0, 0, 0, 0, 0])
+        events = [(e.type, e.code, e.value) for e in device.read()]
+        self.assertIn((1, 0x130, 1), events)
+        self.assertIn((3, 16, 1), events)
+        self.assertIn((3, 0, 23000), events)
+        self.ask(cmd="dev_input", op="disconnect", pad=4)
+        events = [(e.type, e.code, e.value) for e in device.read()]
+        self.assertIn((1, 0x130, 0), events)
+        self.assertIn((3, 16, 0), events)
+        self.assertIn((3, 0, 0), events)
+        self.until(lambda: self.sup.sent("pad_lost"))
+        self.assertEqual(self.sup.sent("pad_lost")[0]["slot"], 3)
+
     def test_home_goes_to_the_supervisor_and_toggles(self):
         self.start(state="running")
         self.add_pad(10, "pad-a")

@@ -1,0 +1,130 @@
+"""Native project, pairing and terminal behavior that can be checked offline."""
+import argparse
+import errno
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import zipfile
+
+from test_tool import TOOL, elf, load_tool, make_tree
+
+DEV = Path(TOOL).parent
+sys.path.insert(0, str(DEV))
+import terminal_ui
+
+
+class NativeCLI(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.cli = load_tool()
+
+    def test_installed_zipapp_scaffolds_outside_checkout(self):
+        app = self.root / "couchmix.pyz"
+        subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", app], check=True)
+        project = self.root / "sample game"
+        command = [sys.executable, "-I", app, "new", str(project), "--template", "sdl3"]
+        subprocess.run(command, cwd=self.root, check=True, capture_output=True)
+        cfg = json.loads((project / "couchmix-dev.json").read_text())
+        self.assertEqual(cfg["build"], "python3 build.py")
+        self.assertEqual(cfg["toolchain"], "couchmix-1")
+        self.assertEqual(json.loads((project / "manifest.json").read_text())["name"], project.name)
+        self.assertTrue((project / "cover.png").read_bytes().startswith(b"\x89PNG"))
+        self.assertIn("couchmix pair", (project / "AGENTS.md").read_text())
+        main = project / "src/main.c"
+        main.write_text("developer edits")
+        r = subprocess.run(command, cwd=self.root, capture_output=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(main.read_text(), "developer edits")
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "requires OpenSSH")
+    def test_first_pair_creates_its_own_key_and_recovers_missing_public_file(self):
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)):
+            line, pub, private = self.cli.pair_key(None)
+            self.assertTrue(line.startswith("ssh-ed25519 "))
+            self.assertEqual(Path(private), self.root / "couchmix-dev/id_ed25519")
+            original = Path(private).read_bytes()
+            Path(pub).unlink()
+            self.assertEqual(line, self.cli.pair_key(None)[0])
+            self.assertEqual(original, Path(private).read_bytes())
+
+    def test_windows_acl(self):
+        with patch.object(subprocess, "check_output", return_value="DOMAIN\\user\n"), patch.object(subprocess, "run") as run:
+            self.cli.secure_windows_key("path with spaces")
+        self.assertEqual(run.call_args.args[0], ["icacls.exe", "path with spaces", "/inheritance:r", "/grant:r", "DOMAIN\\user:(R)"])
+        self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_windows_nics_keep_direct_ethernet(self):
+        result = subprocess.CompletedProcess(["powershell"], 0, "127.0.0.1\n169.254.19.2\n192.168.1.9\n")
+        with patch.object(sys, "platform", "win32"), patch.object(subprocess, "run", return_value=result) as run:
+            self.assertEqual(self.cli.local_ipv4s(), ["169.254.19.2", "192.168.1.9"])
+        self.assertIn("Get-NetIPAddress", run.call_args.args[0][-1])
+
+    def test_macos_direct_pair_shows_privacy_pane_when_network_access_fails(self):
+        args = argparse.Namespace(key=None, name=None, console="192.168.1.18", port=7979)
+        target = {"id": None, "name": args.console, "addrs": [args.console], "port": args.port}
+        with patch.object(sys, "platform", "darwin"), patch.object(self.cli, "load_consoles"), \
+                patch.object(self.cli, "pair_key", return_value=("key", "pub", "private")), \
+                patch.object(self.cli, "pick_console", return_value=target), \
+                patch.object(self.cli, "pair_exchange", side_effect=OSError(errno.EHOSTUNREACH, "No route")):
+            with self.assertRaisesRegex(self.cli.Fail, "Privacy_LocalNetwork"):
+                self.cli.pair_begin(args)
+
+    def test_windows_authored_project_paths_are_canonical_in_cart(self):
+        tree = self.root / "cart"
+        make_tree(str(tree), manifest={"couchmix": 1, "exec": [r"bin\game"]})
+        (self.root / "couchmix-dev.json").write_text(json.dumps({
+            "cart": "cart", "watch": [r"cart\**\*"], "build": "example"}))
+        project = self.cli.find_project(self.root)
+        self.assertEqual(project.built(), "cart/bin/game")
+        self.assertIn("cart/manifest.json", project.scan())
+        packed, temp = project.packed()
+        self.addCleanup(shutil.rmtree, temp)
+        self.assertEqual(json.loads(Path(packed + ".json").read_text())["exec"], ["bin/game"])
+        with zipfile.ZipFile(packed) as archive:
+            self.assertIn("bin/game", archive.namelist())
+        ns = {}
+        exec(self.cli.AGENT, ns)
+        self.assertTrue(ns["inside"](r"carts\test.cmx").endswith("/carts/test.cmx"))
+        with self.assertRaises(ValueError):
+            ns["inside"](r"..\outside")
+
+    def test_build_can_bundle_dependencies_for_an_existing_cart(self):
+        tree = self.root / "cart"
+        make_tree(tree, program=elf(needed=("libexample.so.1",)))
+        vendor = self.root / "vendor"
+        vendor.mkdir()
+        (vendor / "libexample.so.1").write_bytes(elf(interp=False))
+        (self.root / "couchmix-dev.json").write_text(json.dumps({
+            "cart": "cart", "bundle_from": ["vendor"]}))
+        command = [sys.executable, TOOL, "-C", str(self.root)]
+        report = subprocess.run(command + ["check", "--static", "--json"], capture_output=True)
+        self.assertNotEqual(report.returncode, 0)
+        self.assertFalse((tree / "lib").exists())
+        subprocess.run(command + ["build"], check=True, capture_output=True)
+        self.assertEqual((tree / "lib/libexample.so.1").read_bytes(), (vendor / "libexample.so.1").read_bytes())
+
+    def test_windows_terminal_hotkey(self):
+        term = terminal_ui.Terminal()
+        term.tty = True
+        keyboard = Mock()
+        keyboard.getwch.return_value = "R"
+        with patch.object(os, "name", "nt"), patch.dict(sys.modules, msvcrt=keyboard):
+            self.assertEqual(term.key(), "r")
+            keyboard.getwch.return_value = "\x03"
+            with self.assertRaises(KeyboardInterrupt):
+                term.key()
+
+    def test_watch_ignores_build_and_nested_patterns(self):
+        (self.root / "src").mkdir()
+        (self.root / ".gitignore").write_text("/build/\n*.o\n")
+        (self.root / "src/.gitignore").write_text("generated.c\n")
+        paths = dict.fromkeys(["build/cart/bin/game", "src/a.o", "src/generated.c", "src/main.c"])
+        self.assertEqual(list(terminal_ui.visible_files(self.root, paths)), ["src/main.c"])

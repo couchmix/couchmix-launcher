@@ -93,6 +93,13 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "status"}                      -> "state", "supervisor", "slots", "pads", "game_slots"
                                          (during a game: {slot: {key, connected}}, its pads'
                                          slots, a dropped pad's kept)
+  {"cmd": "dev_input", "pad": 1, "op": "state", "buttons": ["a"], "axes": [0,0,0,0,0,0]}
+      On the private input socket, pad 1..4 follows the one-based CLI numbering.
+      A full state report lists held positional buttons (guide for Home) and SDL-scaled
+      lx, ly, rx, ry, lt, rt. Omitted controls are neutral. "connect" claims a free slot
+      before launch. "release" neutralizes it for the next CLI call. "disconnect" or
+      a lost connection releases its holds and reports the pad gone. One client owns
+      a slot at a time. Physical controllers retain their slots.
   {"cmd": "set_slots", "slots": {"0": key, ...}}
                                          renumber the library's players (the
                                          launcher's Change player order);
@@ -1053,6 +1060,34 @@ class Pad:
 
 # ── the service ──
 
+class DevPad(Pad):
+    """Input from a development client. A negative instance ID is local to this service."""
+
+    def __init__(self, slot):
+        super().__init__(-slot - 1, None, f"dev-pad-{slot + 1}", None,
+                         f"Couchmix Dev Pad {slot + 1}", None, True, "xbox")
+        self.owner = None
+
+    def update(self, service, buttons, axes):
+        changes = virtualpad.dev_events(self.down, buttons, self.axes, axes)
+        if service.state in GAME_OWNS_INPUT and changes:
+            vp = service.virtual.get(service.game_slot(self.key))
+            if vp is None:
+                raise OSError("game pad unavailable: check /dev/uinput access")
+            vp.forward(changes)
+        now = time.monotonic()
+        for i in sorted(self.down ^ buttons):
+            down = i in buttons
+            service.pad_moved(self, button=i, down=down)
+            action = "home" if i == GUIDE else BUTTONS.get(i)
+            if action:
+                service.emit(service.actions.button(self.iid, action, down, now))
+        for i, value in enumerate(axes):
+            if value != self.axes[i]:
+                service.pad_moved(self, axis=i, value=value)
+                service.emit(service.actions.axis(self.iid, i, value, now))
+
+
 class JsonLog:
     """JSON lines appended to path, kept bounded: once it passes max_bytes
     it becomes path.1 (replacing the last one) and a new file starts, so it
@@ -1426,15 +1461,19 @@ class Service:
         """slot's clone of the real pad p, made if it isn't there yet."""
         if slot in self.virtual:
             return self.virtual[slot]
-        if p is None or not p.node:
+        if p is None or not (p.node or isinstance(p, DevPad)):
             return None
+        pads_dir = getattr(self.args, "pads_dir", virtualpad.PADS_DIR)
         try:
-            vp = virtualpad.VirtualPad(slot, p.node, home_button=p.guide,
-                                       pads_dir=getattr(self.args, "pads_dir", virtualpad.PADS_DIR))
+            vp = (virtualpad.dev_pad(slot, pads_dir) if isinstance(p, DevPad)
+                  else virtualpad.VirtualPad(slot, p.node, home_button=p.guide, pads_dir=pads_dir))
         except (OSError, TypeError, AttributeError) as e:  # no /dev/uinput, no access, no evdev
             self.log("virtual_pad", slot=slot, error=str(e))
             return None
         self.virtual[slot] = vp
+        if isinstance(p, DevPad):  # no motors on a synthetic pad
+            vp.publish()
+            return vp
         if self.ff is None:
             self.ff = virtualpad.ForceFeedback()
             self.sel.register(self.ff.fd, selectors.EVENT_READ, ("ff", None))
@@ -1908,6 +1947,10 @@ class Service:
         c.send({"event": "pads", "t": time.monotonic(), "pads": self.pad_list()})
 
     def drop_client(self, c):
+        for p in list(self.pads.values()):
+            if isinstance(p, DevPad) and p.owner is c:
+                p.owner = None
+                self.pad_removed(p.iid)
         if (was := self.testing.pop(c, None)) is not None:
             self.log("pad_test", key=None, why="client gone")
             self.test_ended(was)
@@ -1926,8 +1969,64 @@ class Service:
                 pass
             c.close()
 
+    def dev_input(self, msg, client):
+        """Full gamepad reports on the 0600 input socket, with connection-owned holds."""
+        number = msg.get("pad")
+        op = msg.get("op")
+        if type(number) is not int or not 1 <= number <= MAX_SLOTS or op not in (
+                "connect", "state", "release", "disconnect"):
+            return {"ok": False, "error": "expected pad 1..4 and connect/state/release/disconnect"}
+        names = msg.get("buttons", [])
+        axes = msg.get("axes", [0] * 6)
+        if (not isinstance(names, list) or len(names) > 15
+                or any(b not in PAD_BUTTONS[:15] for b in names)
+                or not isinstance(axes, list) or len(axes) != 6
+                or any(type(v) is not int or not (-32768 if i < 4 else 0) <= v <= 32767
+                       for i, v in enumerate(axes))):
+            return {"ok": False, "error": "invalid dev gamepad buttons or axes"}
+        slot = number - 1
+        in_game = self.state in GAME_OWNS_SLOTS
+        key = (self.game_slots.get(slot, {}).get("key") if in_game else self.slots.by_slot.get(slot))
+        p = self.pad_of(key) if key else None
+        if (p is not None and (not isinstance(p, DevPad) or p.owner not in (None, client))
+                or p is None and key not in (None, f"dev-pad-{number}")):
+            return {"ok": False, "error": "pad slot is occupied"}
+        if op == "disconnect":
+            if p:
+                p.owner = None
+                self.pad_removed(p.iid)
+            return {"ok": True}
+        created = p is None
+        if created:
+            if op == "release":
+                return {"ok": True}
+            p = DevPad(slot)
+            if p.iid in self.pads:
+                return {"ok": False, "error": "synthetic pad was assigned to another slot"}
+            if in_game:
+                self.game_slots[slot] = {"key": p.key, "connected": True}
+            else:
+                self.slots.by_slot[slot] = p.key
+            self.pad_added(p)
+            if not in_game:
+                self.push_slots()
+        p.owner = client
+        try:
+            if op == "release":
+                p.update(self, set(), [0] * 6)
+                p.owner = None
+            elif op == "state":
+                p.update(self, {PAD_BUTTONS.index(b) for b in names}, axes)
+            elif in_game and self.make_virtual(slot, p) is None:
+                raise OSError("game pad unavailable: check /dev/uinput access")
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "created": created}
+
     def command(self, msg, c=None):
         cmd = msg.get("cmd")
+        if cmd == "dev_input":
+            return self.dev_input(msg, c)
         if cmd == "test_pad":
             return self.test_pad(c, msg.get("key"))
         if cmd == "screen":
@@ -1992,7 +2091,7 @@ class Service:
 
     # ── the loop ──
     def pump_every(self):
-        if any(p.fd is None for p in self.pads.values()):
+        if any(p.fd is None and not isinstance(p, DevPad) for p in self.pads.values()):
             return 1 / 60  # a pad with no node to wake on (not Linux): poll
         return BACKSTOP_S
 
