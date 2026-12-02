@@ -60,6 +60,12 @@ Windows PowerShell 5.1.26100.9444 ran `m0-windows.ps1 -Mode Both -Diagnostics` t
 | Managed | Passed | Passed | Passed | 0.240 s |
 
 
+This same Windows installation had only the Microsoft Store Python aliases. The release installer fetched the official embedded AMD64 Python 3.13.17. With the local user's normal token, the CLI created a dedicated key across three concurrent first pairs, repaired an extra explicit access rule and recovered a missing public key. The protected DACL had exactly one rule giving the current user read access. `icacls /restore` had failed with Windows error 1300 under this token. The replacement uses Windows PowerShell's file-owner DACL operation. [Windows DACL access requirements](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setnamedsecurityinfow)
+
+The installed hardware-path CLI at SHA-256 `2da464c1bf56419ea660fe7f93779a5e8ec9a9e313a3743cfd6972eb046986a9` cross-built the SDL3 C and C++ starters with Windows x64 Zig 0.15.2. Both passed the arm64 ELF interpreter and alignment audit and needed only `libSDL3.so.0` and `libc.so.6`. The executable digests were `5bb74b9c4d636dc154e74807dddf5e2b048f53da0c144e66589d6ac882aae175` (C) and `0b88ad3b9c9af87a61440b73c6d6440224f9f655380446d9e488fd0bb1c52737` (C++).
+
+The simulator host bootstrap also fetched the v0.8.4 Windows archive from GitHub, verified its pinned digest and passed `msb doctor` from its private cache. The clean embedded Python initially rejected the GitHub HTTPS certificate chain. Windows' inbox Schannel client validated the certificate and downloaded the matching archive. The bootstrap also fetched and checked the Linux x86_64 bundle and passed `msb doctor` on Halo.
+
 ### Run Windows x64 on Halo from an ISO or installed disk
 
 With an official x64 installation ISO for your license or evaluation, start Windows Setup on a new 80 GiB sparse disk. The VM opens on the loopback browser console. Select the 80 GiB drive in Setup. The separate 32 MiB drive labelled CMXRESULT collects test results. Finish Windows Setup and run the probe in this same session.
