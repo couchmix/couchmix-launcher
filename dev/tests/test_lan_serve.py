@@ -94,6 +94,7 @@ class LANServe(unittest.TestCase):
                 catalog.fetch_catalog(url)
             self.assertEqual(caught.exception.kind, "access_denied")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the Linux guest publisher in a subprocess")
     def test_sim_port_conflict_fails_before_reading_any_assets(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
             state = Path(tmp) / "couchmix"
@@ -108,6 +109,7 @@ class LANServe(unittest.TestCase):
             output.rglob.assert_not_called()
             self.assertEqual(list(state.iterdir()), [])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "runs the Linux guest publisher in a subprocess")
     def test_sim_cleans_up_truncated_upload(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, HOME=tmp):
             state = Path(tmp) / "couchmix"
@@ -124,7 +126,7 @@ class LANServe(unittest.TestCase):
     def test_sim_reports_guest_disk_failure_when_pipe_closes_during_upload(self):
         target = mock.Mock()
         target.python.return_value = [sys.executable, "-c",
-                                      "print('upload', flush=True); print('error ENOSPC', flush=True)"]
+                                      "import sys; sys.stdout.buffer.write(b'upload\\nerror ENOSPC\\n')"]
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             with (output / "big.cmx").open("wb") as file:
