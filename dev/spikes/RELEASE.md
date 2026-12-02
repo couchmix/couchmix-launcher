@@ -13,6 +13,8 @@ The rendered installers point to the same CLI. Independent verification matched 
 
 Each native host installed the kit, built and audited the SDL3 starter as C and C++, and produced two cart archives. All eight archives matched the SHA-256 values in their receipts. The Windows x64 job verified SSH pairing-key permissions as a standard user. [Apple Silicon macOS carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970/artifacts/15637330800) · [Linux x64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970/artifacts/15637260920) · [Linux ARM64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970/artifacts/15637415598) · [Windows x64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970/artifacts/15635843478)
 
+The physical ROCK 5C ran all eight archives from this release. First frames arrived in 0.32–1.95 s, and games exited 0.028–0.133 s after SIGTERM. Every cart paused, resumed and saved its expected color. The console returned to idle and the board claim was released. [Eight carts verified on ROCK 5C](readiness-native-carts.json)
+
 On hosted Linux x64 the game rendered its first frame in 7.66 s, paused and resumed cooperatively, and exited 0.18 s after SIGTERM. The jailed SDL3 game responded independently to four controllers injected through Chromium’s Gamepad API. Chromium received stereo audio on three connections, displayed 1080p and 4K and captured a compositor screenshot. Stopping the guest took 2.87 s, restarting it took 3.39 s, and the game recovered its saved color. [Four-player browser and simulator receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970/artifacts/15634903090)
 
 On native Linux ARM64, `couchmix up` returned in 10.81 s after the launcher mapped its window. The SDL3 cart rendered 224 frames at 60.2 FPS. A direct `msb stop -t 30` took 2.54 s with the save probe running. After restarting the guest, the probe recovered its 290-frame save. [ARM64 readiness and save receipt](arm64-launcher-readiness.json)
@@ -37,6 +39,8 @@ The downloaded kit and OCI archive were checked against the CLI's embedded pins,
 On hosted Linux x64 the game rendered its first frame in 11.23 s, paused and resumed cooperatively, and exited 0.36 s after SIGTERM. Chromium received stereo audio on three connections, sent a gamepad button press, switched between 1080p and 4K and captured a compositor screenshot. Stopping the guest took 2.65 s and restarting it took 3.23 s. The game recovered its saved color. [Installed simulator receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998/artifacts/15635921745)
 
 A physical ROCK 5C ran the eight cart archives from `0d7d667`. Every cart saved after its pause and resume check. First frames took 0.30–0.49 s and SIGTERM exits took 0.033–0.073 s. [Physical cart hashes and measurements](four-host-native-carts.json)
+
+Chromium’s **Push to Paired TV** button deployed the current build to the ROCK 5C in 1.62 s. The executable on the board matched the local build, and the previously running game kept its PID. [Browser and board measurements](paired-tv-hud.json)
 
 ## Earlier five-host rehearsal
 
