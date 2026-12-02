@@ -56,7 +56,8 @@ source /repo/console/pi/steps/packages.sh
 mapfile -t qt < <(grep -E '^[a-z0-9]' /repo/launcher/packages.txt)
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
   "${PKGS_RUNTIME[@]/%/:arm64}" "${qt[@]}" "libsdl2-2.0-0:$arch" labwc wlr-randr \
-  wlrctl wtype wayvnc grim tini python3-seccomp python3-dbus-fast bubblewrap \
+  wlrctl wtype wayvnc grim tini python3-seccomp python3-dbus-fast bubblewrap dbus-daemon \
+  pipewire pipewire-bin pipewire-pulse wireplumber \
   "${tools[@]}" procps
 dpkg-query -W bubblewrap labwc libsdl3-0:arm64
 unshare -Urmpf --mount-proc true
@@ -246,7 +247,7 @@ SETUP
 
 if [[ $viewer == 1 ]]; then
   msb --local exec -d --user couch -e XDG_RUNTIME_DIR=/tmp/xdg "$name" -- \
-      python3 /repo/dev/console/viewer_server.py --listen 0.0.0.0 --port 15901 --rfb-port 5901
+      python3 /repo/dev/console/viewer_server.py --listen 0.0.0.0 --port 15901 --rfb-port 5902
   python3 "$repo/dev/spikes/viewer-gamepad.py" "$name" "$port"
 fi
 

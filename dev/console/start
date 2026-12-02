@@ -1,27 +1,6 @@
 #!/bin/sh
-# The dev console's entrypoint (dev/Dockerfile): the console as the Pi runs
-# it, on headless labwc with software GL, and wayvnc so Screen Sharing can
-# show it and type into it.
-#
-# The Pi's labwc autostart starts couchmix.target; there's no systemd here,
-# so this starts the same services the same way (the supervisor, couchmix-
-# input, couchmix-system and the launcher, each restarted when it exits, as
-# Restart= does) and stops them in order on docker stop. couchmix-bt isn't
-# started: there's no Bluetooth, so Controllers says so.
-#
-# Differences from the Pi, each because there's no systemd, hardware or pad:
-#   - games run without a scope (--no-scope): no MemoryMax per game; the
-#     heartbeat watchdog, prechecks and launch deadline are the same;
-#   - no pads: a game gets the keyboard, as on a desktop, and F1 or Escape
-#     is Home (rc.xml);
-#   - restart and shut down are dry runs; PipeWire is couchmix-system's
-#     stand-in (no sound leaves the container), and so is wlopm (the
-#     screen going off leaves HEADLESS-1 on, for VNC);
-#   - the output is HEADLESS-1 at COUCHMIX_DEV_MODE, WxH at 60 Hz (default 1920x1080).
-#
-# Everything that should outlive the container is in ~/couchmix, the named
-# volume: carts, library, downloads, saves, results (logs) and the
-# launcher's and couchmix-system's settings.
+# Run the same long-lived services as the hardware with headless Wayland,
+# software GL and a browser TV. guest-init forwards TERM and waits for us.
 set -u
 STATE=$HOME/couchmix
 RESULTS=$STATE/results
@@ -31,8 +10,8 @@ export XDG_RUNTIME_DIR=/tmp/xdg
 rm -rf "$XDG_RUNTIME_DIR" && mkdir -m 700 -p "$XDG_RUNTIME_DIR"
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 export LIBGL_ALWAYS_SOFTWARE=1
-# No sound server, no pads, no udev in the container.
-export SDL_AUDIODRIVER=dummy SDL_JOYSTICK_DISABLE_UDEV=1
+export SDL_JOYSTICK_DISABLE_UDEV=1
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/couchmix-audio-bus"
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$STATE/carts" "$RESULTS"
 
@@ -83,18 +62,15 @@ done
 export WAYLAND_DISPLAY=wayland-0
 wlr-randr --output HEADLESS-1 --custom-mode "$MODE@60Hz" || echo "couchmix-dev: couldn't set $MODE"
 
-# VNC: wayvnc on the container's loopback, and vnc-proxy in front of it on
-# port 5900, which docker run publishes on the Mac's 127.0.0.1 only. The
-# proxy is what lets Screen Sharing in (see it). No password: nothing
-# outside the Mac can reach it (other containers on Docker's network
-# could). 30 frames a second at most, wayvnc's default. First, so its
-# virtual keyboard is on the seat before any window maps.
-service wayvnc wayvnc 127.0.0.1 5901
-for _ in $(seq 30); do
-  [ -S "$XDG_RUNTIME_DIR/wayvncctl" ] && break
-  sleep 0.1
+# wayvnc accepts only in-guest connections. msb publishes the HTTP viewer.
+service wayvnc wayvnc 127.0.0.1 5902
+service audio env -u DBUS_SESSION_BUS_ADDRESS "$HOME/couchmix-dev/start-audio"
+for _ in $(seq 100); do
+  [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && break
+  sleep 0.05
 done
-service vnc-proxy python3 "$HOME/couchmix-dev/vnc-proxy" --listen 0.0.0.0:5900 --server 127.0.0.1:5901
+service viewer python3 "$HOME/couchmix-dev/viewer_server.py" --listen 0.0.0.0 --port 5901 \
+  --rfb-port 5902 --novnc /usr/local/share/novnc --cli /usr/local/bin/couchmix.pyz
 service supervisor python3 "$HOME/couchmix-console/supervisor/couchmix_supervisor.py" \
   --no-scope --drain-on-stop --runner-arg=--fullscreen
 supervisor_service=$!
@@ -104,7 +80,7 @@ service system env PATH="$HOME/couchmix-system/sim/bin:$PATH" PYTHONPATH="$HOME/
 service launcher env PYTHONPATH="$HOME/couchmix-launcher" QT_QPA_PLATFORM=wayland \
   QT_WAYLAND_DISABLE_WINDOWDECORATION=1 python3 -m couchmix_launcher
 
-echo "couchmix-dev: up at $MODE; VNC on port 5900"
+echo "couchmix-dev: up at $MODE; browser TV on port 5901"
 # labwc gone means no console: stop the rest and let the container end.
 wait "$labwc"
 stop

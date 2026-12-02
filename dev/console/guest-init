@@ -1,0 +1,80 @@
+#!/usr/bin/python3
+"""msb --init handoff. Drain the console before unmounting persistent state."""
+import ctypes
+import os
+from pathlib import Path
+import pwd
+import signal
+import subprocess
+import time
+
+if os.getpid() != 1:
+    raise SystemExit("Start this guest with msb --init /usr/local/bin/couchmix-init.")
+stopping = False
+
+
+def stop(signum, frame):
+    global stopping
+    stopping = True
+
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+account = pwd.getpwnam("couch")
+state = Path(account.pw_dir, "couchmix")
+state.mkdir(exist_ok=True)
+os.chown(state, account.pw_uid, account.pw_gid)
+subprocess.run(["install", "-d", "-g", "input", "-m", "2755", "/dev/couchmix-pads"], check=True)
+subprocess.run(["/usr/lib/systemd/systemd-udevd", "--daemon", "--resolve-names=early"], check=True)
+subprocess.run(["udevadm", "trigger", "--action=add", "--subsystem-match=misc", "--sysname-match=uinput"], check=True)
+subprocess.run(["udevadm", "settle", "--timeout=5"], check=True)
+
+if os.uname().machine == "x86_64":
+    binfmt = Path("/proc/sys/fs/binfmt_misc")
+    if not binfmt.is_mount():
+        subprocess.run(["mount", "-t", "binfmt_misc", "binfmt_misc", str(binfmt)], check=True)
+    # Match ELF64 LE AArch64 ET_EXEC/ET_DYN. F opens the static interpreter
+    # before entering bwrap's mount namespace. P preserves the cart's argv[0].
+    magic = b"\x7fELF\x02\x01\x01\x00" + bytes(8) + b"\x02\x00\xb7\x00"
+    mask = b"\xff" * 7 + b"\x00" + b"\xff" * 8 + b"\xfe\xff\xff\xff"
+    if not (binfmt / "qemu-aarch64").exists():
+        def escaped(value):
+            return "".join(f"\\x{x:02x}" for x in value)
+        (binfmt / "register").write_text(
+            f":qemu-aarch64:M::{escaped(magic)}:{escaped(mask)}:/usr/local/libexec/couchmix-qemu/aarch64-binfmt-P:PF\n")
+
+env = dict(PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+           HOME=account.pw_dir, USER=account.pw_name, LOGNAME=account.pw_name)
+if "COUCHMIX_DEV_MODE" in os.environ:
+    env["COUCHMIX_DEV_MODE"] = os.environ["COUCHMIX_DEV_MODE"]
+child = subprocess.Popen(["/home/couch/couchmix-dev/start"], cwd=account.pw_dir, env=env,
+                         user=account.pw_uid, group=account.pw_gid,
+                         extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
+                         start_new_session=True)
+sent = False
+while True:
+    if stopping and not sent:
+        try:
+            os.kill(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        sent = True
+    try:
+        pid, status = os.waitpid(-1, os.WNOHANG)
+    except ChildProcessError:
+        break
+    if pid == child.pid:
+        child.returncode = os.waitstatus_to_exitcode(status)
+        break
+    if not pid:
+        time.sleep(0.05)
+# The supervisor has drained deferred game saves. Sync the named volume and
+# root, including when a host's stop deadline elapsed and it retries later.
+os.sync()
+libc = ctypes.CDLL(None, use_errno=True)
+for mount in (state, Path("/")):
+    if mount.is_mount():
+        libc.mount(None, os.fsencode(mount), None, 32 | 1, None)  # MS_REMOUNT | MS_RDONLY
+os.sync()
+if libc.reboot(0x4321fedc) != 0:  # RB_POWER_OFF
+    raise OSError(ctypes.get_errno(), "could not power off the console")

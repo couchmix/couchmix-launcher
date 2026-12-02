@@ -25,7 +25,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  console-image:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    uses: ./.github/workflows/dev-console-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      publish: true
+
   assemble:
+    needs: console-image
+    if: ${{ !cancelled() && (needs.console-image.result == 'success' || needs.console-image.result == 'skipped') }}
     runs-on: ubuntu-24.04
     container: debian:trixie
     env:

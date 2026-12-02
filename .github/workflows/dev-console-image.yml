@@ -1,0 +1,90 @@
+name: Native development console image
+on:
+  push:
+    branches: [verify/dev-console-image]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      publish:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: amd64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the native guest with its ARM64 cart runtime
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker buildx build --platform "linux/$ARCH" --file dev/console/Containerfile \
+            --build-arg COUCHMIX_REVISION="$GITHUB_SHA" --provenance=false \
+            --output "type=oci,dest=$RUNNER_TEMP/image-$ARCH.tar" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-console-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-${{ matrix.arch }}.tar
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  index:
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dev-console-*
+          merge-multiple: true
+          path: images
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - name: Verify both guest configs and assemble the OCI index
+        run: |
+          python3 dev/console/image-index.py --amd64 images/image-amd64.tar --arm64 images/image-arm64.tar \
+            --revision "$GITHUB_SHA" --tag console --output "$RUNNER_TEMP/layout"
+          skopeo inspect --raw "oci:$RUNNER_TEMP/layout:console" | tee dev-console-index.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-console-index
+          path: dev-console-index.json
+      - name: Publish the immutable console version
+        if: inputs.publish && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]
+          ref="docker://ghcr.io/couchmix/dev-console:$version"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          if skopeo inspect --raw "$ref" >/dev/null 2>"$RUNNER_TEMP/lookup-error"; then
+            # Retries use the first image published for this tag and revision.
+            for arch in amd64 arm64; do
+              skopeo inspect --override-os linux --override-arch "$arch" "$ref" | jq -e \
+                --arg arch "$arch" --arg revision "$GITHUB_SHA" \
+                '.Os == "linux" and .Architecture == $arch and .Labels["org.opencontainers.image.revision"] == $revision'
+            done
+          elif grep -qiE 'manifest unknown|name unknown' "$RUNNER_TEMP/lookup-error"; then
+            skopeo copy --all --preserve-digests "oci:$RUNNER_TEMP/layout:console" "$ref"
+          else
+            cat "$RUNNER_TEMP/lookup-error" >&2; exit 1
+          fi
