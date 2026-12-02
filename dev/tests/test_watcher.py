@@ -1,0 +1,168 @@
+"""Tests for the stdlib-only native OS file watcher and polling fallback."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+import zipfile
+
+DEV_DIR = Path(__file__).resolve().parents[1]
+if str(DEV_DIR) not in sys.path:
+    sys.path.insert(0, str(DEV_DIR))
+
+import watcher  # noqa: E402
+from test_tool import load_tool  # noqa: E402
+
+
+class FileWatcherTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "inotify backend is Linux-only")
+    def test_inotify_detects_edits_deletes_renames_and_new_subdirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            target = src / "main.c"
+            target.write_text("int a = 1;\n")
+
+            with watcher.FileWatcher(root) as w:
+                self.assertEqual(w.backend, "inotify")
+                w.clear()
+                self.assertFalse(w.changed())
+                self.assertFalse(w.wait(0.04))
+
+                # Modify existing file.
+                def edit():
+                    time.sleep(0.02)
+                    target.write_text("int a = 2;\n")
+
+                t = threading.Thread(target=edit)
+                t.start()
+                started = time.monotonic()
+                self.assertTrue(w.wait(2.0))
+                self.assertLess(time.monotonic() - started, 1.0)
+                t.join(timeout=2.0)
+                self.assertTrue(w.changed())
+                w.clear()
+                self.assertFalse(w.changed())
+
+                # Create a brand new nested directory, then later write a file inside it.
+                nested = root / "assets" / "levels"
+                nested.mkdir(parents=True)
+                self.assertTrue(w.wait(2.0))
+                # Let inotify finish adding the watch for the new subdir.
+                time.sleep(0.05)
+                w.clear()
+                self.assertFalse(w.changed())
+
+                level_file = nested / "stage1.dat"
+                level_file.write_bytes(b"hello")
+                self.assertTrue(w.wait(2.0))
+                w.clear()
+
+                # Rename and delete.
+                renamed = nested / "stage2.dat"
+                level_file.rename(renamed)
+                self.assertTrue(w.wait(2.0))
+                w.clear()
+
+                renamed.unlink()
+                self.assertTrue(w.wait(2.0))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "inotify backend is Linux-only")
+    def test_extra_paths_detects_parent_gitignore_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            project = parent / "game"
+            project.mkdir()
+            parent_ignore = parent / ".gitignore"
+            parent_ignore.write_text("*.tmp\n")
+
+            with watcher.FileWatcher(project, extra_paths=[parent_ignore], extra_interval=0.02) as w:
+                self.assertEqual(w.backend, "inotify")
+                w.clear()
+                self.assertFalse(w.wait(0.05))
+                parent_ignore.write_text("*.tmp\nbuild/\n")
+                self.assertTrue(w.wait(1.0))
+                self.assertTrue(w.changed())
+
+    def test_env_forces_poll_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"COUCHMIX_WATCHER": "poll"}):
+                with watcher.FileWatcher(tmp) as w:
+                    self.assertEqual(w.backend, "poll")
+                    w.clear()
+                    self.assertTrue(w.changed())
+                    self.assertTrue(w.wait(0.01))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "inotify backend is Linux-only")
+    def test_init_enospc_falls_back_to_poll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(watcher, "_InotifyBackend", side_effect=OSError(28, "No space left on device")):
+                with watcher.FileWatcher(tmp) as w:
+                    self.assertEqual(w.backend, "poll")
+                    self.assertTrue(w.changed())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "inotify backend is Linux-only")
+    def test_dynamic_subdir_overflow_falls_back_to_poll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with watcher.FileWatcher(root) as w:
+                self.assertEqual(w.backend, "inotify")
+                w.clear()
+                # Force _add_tree to raise ENOSPC when a new subdir is created.
+                with mock.patch.object(w._backend_obj, "_add_tree", side_effect=OSError(28, "No space")):
+                    (root / "newdir").mkdir()
+                    deadline = time.monotonic() + 2.0
+                    while w.backend != "poll" and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                self.assertEqual(w.backend, "poll")
+                self.assertTrue(w.changed())
+
+    def test_project_watcher_configures_native_extra_paths_and_external_fallback(self):
+        cli = load_tool()
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            (parent / ".gitignore").write_text("ignored/\n")
+            proj_dir = parent / "mygame"
+            proj_dir.mkdir()
+            (proj_dir / "couchmix-dev.json").write_text(json.dumps({
+                "name": "mygame",
+                "cart": "dist",
+                "build": "true",
+                "watch": ["src/**/*"],
+            }))
+            proj = cli.Project(str(proj_dir / "couchmix-dev.json"))
+            with cli.project_watcher(proj) as w:
+                if sys.platform.startswith("linux"):
+                    self.assertEqual(w.backend, "inotify")
+                self.assertIn(str((parent / ".gitignore").resolve()), w._extra_paths)
+
+            # External watch pattern falls back to poll.
+            (proj_dir / "couchmix-dev.json").write_text(json.dumps({
+                "name": "mygame",
+                "cart": "dist",
+                "build": "true",
+                "watch": ["../shared/**/*"],
+            }))
+            ext_proj = cli.Project(str(proj_dir / "couchmix-dev.json"))
+            with cli.project_watcher(ext_proj) as w:
+                self.assertEqual(w.backend, "poll")
+
+    def test_zipapp_bundles_watcher(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("build_zipapp", DEV_DIR / "build-zipapp.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "couchmix.pyz"
+            mod.build(out)
+            with zipfile.ZipFile(out) as z:
+                self.assertIn("watcher.py", z.namelist())
+
+
+if __name__ == "__main__":
+    unittest.main()

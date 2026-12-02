@@ -50,7 +50,11 @@ class NativeCLI(unittest.TestCase):
         self.assertEqual(cfg["toolchain"], "couchmix-1")
         self.assertEqual(json.loads((project / "manifest.json").read_text())["name"], project.name)
         self.assertTrue((project / "cover.png").read_bytes().startswith(b"\x89PNG"))
-        self.assertIn("couchmix pair", (project / "AGENTS.md").read_text())
+        agents_text = (project / "AGENTS.md").read_text()
+        for snippet in ("couchmix pair", "couchmix build", "couchmix check --json",
+                        "couchmix screenshot -o frame.png --json", "couchmix input --pad 1",
+                        "couchmix serve", "couchmix publish --repo OWNER/REPO"):
+            self.assertIn(snippet, agents_text)
         main = project / "src/main.c"
         main.write_text("developer edits")
         r = subprocess.run(command, cwd=self.root, capture_output=True)

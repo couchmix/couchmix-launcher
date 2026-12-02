@@ -1320,7 +1320,10 @@ class Consoles(unittest.TestCase):
         self.assertTrue(first.endswith(cmdev.AGENTS_END + "\n"))
         for words in ("couchmix-dev find --json", "next", "turn_on_developer_mode", "pair --console <id> --json",
                       "Never guess, invent or reuse", "--no-wait", "pair --finish", "Don't allow", "push",
-                      "--launch", "logs", "stats", "untrusted"):
+                      "--launch", "logs", "stats", "untrusted",
+                      "couchmix-dev build", "check --static --json", "check --json",
+                      "screenshot -o frame.png --json", "input --pad 1", "pack <cart dir>",
+                      "couchmix-dev serve", "publish --repo OWNER/REPO", "up --target sim --no-open"):
             self.assertIn(words, first)
         # Again: the same file, project file or not.
         rc, said = self.run_tool("init", "--agents", cwd=d)
