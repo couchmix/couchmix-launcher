@@ -78,17 +78,9 @@ if not child_exited:
     except ProcessLookupError:
         child_exited = True
 
-deadline = time.monotonic() + 25.0
-while not child_exited and time.monotonic() < deadline:
+while not child_exited:
     reap()
     time.sleep(0.05)
-
-if not child_exited:
-    try:
-        os.kill(child.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-reap()
 
 libc.sync()
 libc.umount2(b"/mnt/state", 0)

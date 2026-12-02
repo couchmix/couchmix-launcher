@@ -95,6 +95,7 @@ env = {
     "HOME": pw.pw_dir,
     "USER": pw.pw_name,
     "LOGNAME": pw.pw_name,
+    "COUCHMIX_TEST_FSYNC_GATE": "/tmp/xdg/probe-sync-held",
 }
 child = subprocess.Popen(
     ["/home/couch/couchmix-dev/start"],
@@ -149,10 +150,22 @@ if not child_exited:
     except ProcessLookupError:
         child_exited = True
 
-deadline = time.monotonic() + 25.0
+# Exercise a genuine deferred save: the supervisor's usual five-second
+# wait elapses before the simulated slow disk releases its fsyncs.
+gate = env["COUCHMIX_TEST_FSYNC_GATE"]
+release_at = time.monotonic() + 7.5
+while not child_exited:
+    reap()
+    if os.path.exists(gate) and time.monotonic() >= release_at:
+        os.unlink(gate)
+    time.sleep(0.05)
+
+# The console entrypoint has confirmed the supervisor finished. Only now
+# bound the teardown of unrelated or leftover processes.
+deadline = time.monotonic() + 2.0
 while time.monotonic() < deadline:
     reap()
-    if child_exited and not live_user_pids(pw.pw_uid):
+    if not live_user_pids(pw.pw_uid):
         break
     time.sleep(0.05)
 
@@ -239,6 +252,7 @@ with socket.socket(socket.AF_UNIX) as conn:
         time.sleep(1.0)
         probe_status = call("status")
         assert probe_status["state"] == "running", probe_status
+        Path("/tmp/xdg/probe-sync-held").touch()
         print("probe live before direct msb stop:", probe_status["state"], "drawn", probe_status.get("drawn"))
 
 log = next((state / "runs").glob("*-hello_sdl3.log")).read_text()
@@ -250,6 +264,15 @@ print("first", lines[0], "last", lines[-1], "FPS", (last_frame-first_frame)*1_00
 PY
 
 # Direct `msb stop` while probe.cmx is live (no explicit supervisor quit, no msb signal/wait).
+if [[ ${COUCHMIX_SPIKE_SHORT_TIMEOUT:-0} == 1 ]]; then
+  # A client can give up waiting while the guest continues its save.
+  if output=$(msb --local stop -t 1 "$name" 2>&1); then
+    echo "stop -t 1 unexpectedly reported success during the held fsync" >&2
+    exit 1
+  fi
+  echo "$output"
+  grep -qi "no kill was requested" <<<"$output"
+fi
 msb --local stop -t 30 "$name"
 msb --local start "$name"
 
@@ -274,9 +297,12 @@ print("Recovered probe.sav after direct msb stop: count=", count, "sha256=", dig
 records = [json.loads(line) for line in (state / "events.jsonl").read_text().splitlines()]
 probe_term = [r for r in records if r.get("kind") == "terminated" and r.get("cart") == "probe.cmx"]
 probe_sync = [r for r in records if r.get("kind") == "save_synced" and r.get("cart") == "probe.cmx"]
+probe_late = [r for r in records if r.get("kind") == "save_sync_late" and r.get("cart") == "probe.cmx"]
 assert probe_term and probe_term[-1].get("reason") == "quit", probe_term
 assert probe_sync, "missing save_synced event for probe.cmx"
-print("Probe events:", probe_term[-1], probe_sync[-1])
+assert probe_late and probe_late[-1]["t"] <= probe_term[-1]["t"] < probe_sync[-1]["t"], (
+    probe_late, probe_term, probe_sync)
+print("Probe events:", probe_late[-1], probe_term[-1], probe_sync[-1])
 
 # Confirm the console stack auto-booted cleanly under --init after msb start.
 sock = Path("/tmp/xdg/couchmix.sock")

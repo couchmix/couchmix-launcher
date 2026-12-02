@@ -366,6 +366,7 @@ import sys
 import threading
 import time
 import traceback
+import weakref
 import zipfile
 import zlib
 
@@ -1003,6 +1004,8 @@ class Supervisor:
         )
         self.lock = threading.RLock()
         self.clients = []
+        self.shutdown_marker = os.path.join(args.runtime_dir, "stopping") if args.drain_on_stop else None
+        self.deferred_saves = weakref.WeakSet()
         self.pack_listener = None
         self.retired_pack_listeners = []
         # Player slots: {"0": {"key": ..., "connected": bool}}, the library's
@@ -2906,7 +2909,11 @@ class Supervisor:
         for t in (game.save_thread, game.sync_thread):
             if t is not None:
                 t.join(max(0.0, self.args.save_sync_wait - (time.monotonic() - t0)))
-        if any(t is not None and t.is_alive() for t in (game.save_thread, game.sync_thread)):
+        pending = [t for t in (game.save_thread, game.sync_thread) if t is not None and t.is_alive()]
+        if pending:
+            if self.shutdown_marker:
+                with self.lock:
+                    self.deferred_saves.update(pending)
             self.events.write("save_sync_late", cart=game.cart, game=game.game_id,
                               waited=round(time.monotonic() - t0, 3),
                               progress=game.saves.sync_progress() if game.saves else None)
@@ -2914,6 +2921,22 @@ class Supervisor:
         self.read_mem_peak(game)
         self.read_tasks(game, ended=True)
         self.finish_game_scope(game, rc)
+
+    def drain_game_on_stop(self):
+        """The dev guest owns the whole session. Let the normal quit finish
+        while the compositor and input service are still alive, then join any
+        save workers which outlived their game's terminated event."""
+        with self.lock:
+            if self.game and not self.game.kill_reason:
+                self.quit()
+        while True:
+            with self.lock:
+                if self.game is None:
+                    workers = list(self.deferred_saves)
+                    break
+            time.sleep(0.05)
+        for worker in workers:
+            worker.join()
 
     def finish_game_scope(self, game, rc):
         with self.lock:
@@ -4007,6 +4030,9 @@ class Supervisor:
                     self.sync_pack_listener(sel)
                     if time.monotonic() >= next_maintenance:
                         next_maintenance = time.monotonic() + 0.5
+                        if self.shutdown_marker and os.path.exists(self.shutdown_marker):
+                            self.stopping = True
+                            break
                         try:
                             self.library.maintenance()
                         except OSError as e:
@@ -4137,6 +4163,8 @@ def arg_parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     p.add_argument("--runtime-dir", default=rt)
+    p.add_argument("--drain-on-stop", action="store_true",
+                   help="dev guest: stop when runtime-dir/stopping exists, quitting the game and flushing saves")
     p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"),
                    help="dev carts, launched by file name")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
@@ -4244,6 +4272,9 @@ def main():
         except KeyboardInterrupt:
             pass
     finally:
+        if sup.shutdown_marker:
+            sup.stopping = True
+            sup.drain_game_on_stop()
         # Stopped (SIGTERM from systemd, or ^C): what the writer has queued
         # reaches the disk before we go, and no download starts meanwhile.
         with sup.lock:
