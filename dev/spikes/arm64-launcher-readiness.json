@@ -1,0 +1,138 @@
+{
+  "date_utc": "2026-12-02",
+  "workflow_run": "https://github.com/couchmix/couchmix-launcher/actions/runs/46934638970",
+  "artifact_head": "74517f76b067440ec391cae1d4dc19be11d8b8e0",
+  "installer_sha256": "b34025af60d9cfe553f9cd55fc41ddef6724a9118211ad76ea8a6612e4ff8652",
+  "installed_cli_sha256": "a1ef2aec53cd6b4a8eab61a7c1a097c36cbcdc09e9712146f22e73e5e9cde33c",
+  "oci_archive_bytes": 750192640,
+  "oci_archive_sha256": "a57ed658b2334b6caf93de9bf286f4916fd9b38097ea6553c736f8875ec3b1af",
+  "oci_index": "sha256:9050f0330315bc3debb0f75ae72137e41f9a39075f241420799174766e8acbc8",
+  "linux_arm64_child": "sha256:11bda91523e9c846f910b3f34668a85eca05ecc4ac6f562c1f9054f0afee9366",
+  "image_inspect_child_digest": "sha256:11bda91523e9c846f910b3f34668a85eca05ecc4ac6f562c1f9054f0afee9366",
+  "host_model": "Radxa ROCK 5C",
+  "host_architecture": "aarch64",
+  "host_kernel": "6.1.115-vendor-rk35xx",
+  "msb_version": "msb 0.8.4",
+  "msb_doctor_exit": 0,
+  "guest_architecture": "aarch64",
+  "physical_supervisor_before": "idle",
+  "physical_supervisor_after": "idle",
+  "sdl3": {
+    "fixture": "hello_sdl3.cmx",
+    "fixture_sha256": "34495f1300a8a35b6c5cb85a50d4287efa163446952b9d5ac1792fe7f09c5c34",
+    "frames": 224,
+    "fps": 60.20206296001937,
+    "p99_ms": 22.438999999998543,
+    "screen": {
+      "mode": "1280x720",
+      "scale": 1.0
+    },
+    "screenshot_size": [
+      1280,
+      720
+    ],
+    "screenshot_sha256": "0bec802dee2df05d778f53e8f348c85ebd4436a800c078cc49dcc0df0df7fdcc"
+  },
+  "save_recovery": {
+    "fixture": "probe.cmx",
+    "fixture_sha256": "a8eee6a66a24eb4df268ca3eeffad894640ae3caa6a95216a1a5b8c3616ac2e5",
+    "stop_command": [
+      "msb",
+      "--local",
+      "stop",
+      "-t",
+      "30",
+      "rehearsal-arm"
+    ],
+    "stop_seconds": 2.542,
+    "restart_command": [
+      "couchmix",
+      "up",
+      "--target",
+      "sim",
+      "--no-open"
+    ],
+    "after_restart_state": "idle",
+    "save_after_restart": {
+      "frames": 290,
+      "magic": "0x5a5eda7a"
+    },
+    "synced_files": 1,
+    "game_exit": {
+      "rc": 0,
+      "reason": "quit"
+    }
+  },
+  "cleanup": {
+    "guest_count": 0,
+    "volume_removed": true,
+    "scratch_removed": true,
+    "viewer_port_closed": true,
+    "claim_status": "No claim."
+  },
+  "launcher_readiness": {
+    "fresh_up": {
+      "cli_return_seconds": 10.811,
+      "live_probe_transitions": [
+        {
+          "message": "Waiting for the first launcher frame.",
+          "seconds": 5.374,
+          "status": 503
+        },
+        {
+          "message": "idle",
+          "seconds": 10.752,
+          "status": 200
+        }
+      ],
+      "ready_on_return": {
+        "state": "idle",
+        "status": 200
+      }
+    },
+    "fresh_marker": {
+      "boot_id": "bacecfbe-b21f-4a78-b70a-d349be340d6c",
+      "mtime_ns": 1796234373354747326,
+      "path": "/tmp/xdg/launcher-mapped",
+      "size": 0,
+      "type": "regular",
+      "uid": 1000
+    },
+    "negative_control": {
+      "after_restore_http_status": 200,
+      "hud_metrics_while_withheld": "idle",
+      "up_exit_after_restore": 0,
+      "up_still_waiting_seconds": 4.001,
+      "up_with_existing_marker_seconds": 0.738,
+      "withheld_http_status": 503,
+      "withheld_message": "Waiting for the first launcher frame."
+    },
+    "restart_up": {
+      "cli_return_seconds": 5.974,
+      "live_probe_transitions": [
+        {
+          "message": "Waiting for the first launcher frame.",
+          "seconds": 4.528,
+          "status": 503
+        },
+        {
+          "message": "idle",
+          "seconds": 5.924,
+          "status": 200
+        }
+      ],
+      "ready_on_return": {
+        "state": "idle",
+        "status": 200
+      }
+    },
+    "restart_marker": {
+      "boot_id": "889619fd-a788-4884-8fad-6df36887bc69",
+      "mtime_ns": 1796234400842512785,
+      "path": "/tmp/xdg/launcher-mapped",
+      "size": 0,
+      "type": "regular",
+      "uid": 1000
+    }
+  }
+}
