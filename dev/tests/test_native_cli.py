@@ -237,3 +237,23 @@ class NativeCLI(unittest.TestCase):
         with patch.object(terminal_ui.shutil, "which", return_value=None):
             visible = terminal_ui.visible_files(self.root, paths)
         self.assertEqual(set(visible), {"generated/menu/main.c", "src/main.c", "assets/cover.png"})
+
+    def test_watch_quoted_globs_and_trailing_spaces_without_git(self):
+        (self.root / ".gitignore").write_text(
+            "cache\\ build/\nliteral\\?.txt\nliteral\\*.txt\ndigit[12].dat\n"
+            "tile\\[v1].png\ntrimmed.txt   \nkept-space.txt\\  \n")
+        paths = dict.fromkeys(["cache build/a", "literal?.txt", "literal*.txt",
+                               "literalA.txt", "tile[v1].png", "tile1.png", "trimmed.txt", "digit2.dat",
+                               "kept-space.txt ", "kept-space.txt"])
+        with patch.object(terminal_ui.shutil, "which", return_value=None):
+            watched = terminal_ui.visible_files(self.root, paths)
+        self.assertEqual(set(watched), {"literalA.txt", "tile1.png", "kept-space.txt"})
+
+    @unittest.skipUnless(shutil.which("git"), "needs Git to identify tracked files")
+    def test_watch_treats_git_pathspec_syntax_as_a_filename(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        (self.root / ".gitignore").write_text("*.o\n")
+        (self.root / "keep.o").touch()
+        subprocess.run(["git", "-C", self.root, "add", "-f", "keep.o"], check=True)
+        paths = dict.fromkeys([":(glob)draft", "keep.o", "ignore.o"])
+        self.assertEqual(set(terminal_ui.visible_files(self.root, paths)), {":(glob)draft", "keep.o"})

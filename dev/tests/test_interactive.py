@@ -65,6 +65,7 @@ class Interactive(unittest.TestCase):
             (runs / "1-demo.log").write_text("from TV\x1b]2;BAD\x07\n")
             (project / "src").mkdir()
             (project / "src/input").write_text("first version")
+            (project / ".gitignore").write_text("cache\\ build/\n")
             (project / "build.py").write_text("""
 from pathlib import Path
 import os, time
@@ -135,6 +136,9 @@ while not (state / "finish").exists():
             self.assertNotEqual(termios.tcgetattr(slave), before)
             self.assertEqual(len(tv.added), 1)
             self.assertIn(ID, (root / "settings/couchmix-dev/known_hosts").read_text())
+            # New projects also honor their ignore file before git init.
+            (project / "cache build").mkdir()
+            (project / "cache build/output").write_text("generated")
             time.sleep(.4)
             builds = root / "builds"
             self.assertEqual(builds.read_text().splitlines(), ["first version", "second version"])

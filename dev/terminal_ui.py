@@ -166,14 +166,17 @@ def visible_files(root, snapshot):
         return snapshot
     git = shutil.which("git")
     if git:
-        data = b"\0".join(os.fsencode(key) for key in snapshot) + b"\0"
+        # Even on stdin Git interprets a leading colon as pathspec syntax.
+        data = b"\0".join(b"./" + os.fsencode(key) for key in snapshot) + b"\0"
         result = subprocess.run([git, "-C", root, "check-ignore", "-z", "--stdin"],
                                 input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         if result.returncode in (0, 1):
-            excluded = {os.fsdecode(key) for key in result.stdout.split(b"\0")}
+            excluded = {os.fsdecode(key[2:]) for key in result.stdout.split(b"\0") if key}
             return {k: v for k, v in snapshot.items() if k not in excluded}
     # A freshly scaffolded directory need not have a Git repository or binary.
     import fnmatch
+    import glob
+    import re
     from functools import lru_cache
 
     def match_path(pattern, parts):
@@ -202,8 +205,12 @@ def visible_files(root, snapshot):
                 continue
             negate = pattern.startswith("!")
             pattern = pattern[1:] if negate else pattern
-            if pattern.startswith((r"\!", r"\#")):
-                pattern = pattern[1:]
+            # Wildcards inside a bracket expression are already literal. Outside
+            # it a backslash quotes one character, including a trailing space.
+            pattern = re.sub(r"\\(.)|(\[!?]?[^]]+])| +$",
+                             lambda m: m[2] or glob.escape(m[1] or ""), pattern)
+            if not pattern:
+                continue
             dirs = pattern.endswith("/")
             anchored = "/" in pattern.rstrip("/")
             result.append((pattern.strip("/").split("/"), anchored, dirs, negate))
