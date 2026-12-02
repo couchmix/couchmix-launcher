@@ -1985,16 +1985,14 @@ def _local_cover_for_cart(src, manifest_src):
     c = obj.get("cover")
     if not isinstance(c, str) or not c.strip():
         return None
-    c = c.strip().replace("\\", "/")
-    if re.match(r"^[A-Za-z]:", c) or c.startswith(("http://", "https://")) or c.startswith("/") or "\0" in c:
-        return None
-    parts = c.split("/")
-    if any(p in ("", ".", "..") or re.match(r"^[A-Za-z]:", p) for p in parts):
+    manifest, _ = runner_modules()
+    relative = manifest.local_asset_path(c.replace("\\", "/"))
+    if relative is None:
         return None
     # Resolve the selected cart's directory once, then compare every component
     # of the cover with that root. realpath also resolves Windows junctions.
     root = os.path.realpath(os.path.dirname(os.path.abspath(src)))
-    full = os.path.join(root, *parts)
+    full = os.path.join(root, *relative.split("/"))
     if os.path.normcase(os.path.realpath(full)) != os.path.normcase(full) or not os.path.isfile(full):
         return None
     try:

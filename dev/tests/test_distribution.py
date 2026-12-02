@@ -178,6 +178,9 @@ class Distribution(unittest.TestCase):
         archive = self.root / "previous.cmx"
         pack.pack(str(self.tree), str(archive))
         self.assertEqual((self.root / artwork.name).read_bytes(), self.cover)
+        ext, upload = self.cli._local_cover_for_cart(str(archive), str(archive) + ".json")
+        self.assertEqual(ext, ".png")
+        self.assertTrue(Path(upload).samefile(self.root / artwork.name))
         with zipfile.ZipFile(archive) as packed:
             self.assertEqual(packed.namelist(), ["bin/game"])
         (self.root / "couchmix-dev.json").write_text(json.dumps({"cart": archive.name, "name": "game"}))
