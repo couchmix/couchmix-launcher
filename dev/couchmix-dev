@@ -1204,12 +1204,12 @@ class Project:
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return None
 
-    def packed(self, stored_limit=None):
+    def packed(self, stored_limit=None, large_first=False):
         """The cart to send, and a temp directory to remove after, or None:
         the .cmx, or the tree packed into one."""
         if not self.tree:
             return self.cart, None
-        return pack_tree(self.cart, self.console_cart, os.path.relpath(self.cart, self.dir), stored_limit)
+        return pack_tree(self.cart, self.console_cart, os.path.relpath(self.cart, self.dir), stored_limit, large_first)
 
     def scan(self, skip=()):
         """{relative path: (mtime, size)} of the watched files."""
@@ -1234,7 +1234,7 @@ def clean_name(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "game"
 
 
-def pack_tree(tree, name, label=None, stored_limit=None):
+def pack_tree(tree, name, label=None, stored_limit=None, large_first=False):
     """A tree packed into name, a .cmx in a new temp directory: (its path,
     the directory). What pack.py refuses (no manifest, a symlink, a program
     built for another machine or statically linked) the console would too,
@@ -1250,7 +1250,7 @@ def pack_tree(tree, name, label=None, stored_limit=None):
     d = tempfile.mkdtemp(prefix="couchmix-dev-")
     out = os.path.join(d, name)
     try:
-        pack.pack(tree, out, stored_limit=stored_limit)
+        pack.pack(tree, out, stored_limit=stored_limit, large_first=large_first)
     except BaseException as e:  # ^C mid-pack too: the temp directory goes
         shutil.rmtree(d, True)
         if isinstance(e, manifest.Refused):
@@ -1474,13 +1474,13 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         say(out.rstrip())
     built = f"built in {took:.2f} s, " if project.build_cmd else ""
     try:
-        stored_limit = delta_limit(agent) if project.tree else None
-        src, tmp = project.packed(stored_limit)
+        options = delta_pack_options(agent) if project.tree else {}
+        src, tmp = project.packed(**options)
     except Fail as e:
         say(f"{stamp()} {e}{keeps}")
         return False, last, reset_save
     try:
-        return send(agent, project, src, last, reset_save, built, keeps, t_change, stored_limit is not None)
+        return send(agent, project, src, last, reset_save, built, keeps, t_change, bool(options))
     finally:
         if tmp:
             shutil.rmtree(tmp, True)
@@ -1527,15 +1527,15 @@ def _local_cover_for_cart(src, manifest_src):
     return None
 
 
-def delta_limit(agent):
-    """The largest canonical stored archive this hardware supervisor accepts."""
+def delta_pack_options(agent):
+    """Select a stored ZIP layout the paired supervisor can reconstruct."""
     if isinstance(agent.target, Console):
         agent.ensure()
         status = agent.sup("status")
         limit = status.get("dev_delta_max_bytes")
         if status.get("dev_delta_v1") is True and type(limit) is int and limit > 0:
-            return limit
-    return None
+            return {"stored_limit": limit, "large_first": status.get("dev_delta_large_first") is True}
+    return {}
 
 
 def sync_cover(agent, name, src, delta):
@@ -1758,16 +1758,16 @@ def cmd_push(args, target, project):
         raise Fail(f"{src} isn't a {CART_EXT}: push takes a cart, or a directory with a manifest.json to pack")
     agent = Agent(target)
     try:
-        stored_limit = delta_limit(agent) if tree else None
+        options = delta_pack_options(agent) if tree else {}
         if tree:
             name = clean_name(os.path.basename(os.path.abspath(src))) + CART_EXT
-            src, tmp = pack_tree(src, name, stored_limit=stored_limit)
+            src, tmp = pack_tree(src, name, **options)
         name = os.path.basename(src)
         try:
             size = os.path.getsize(src)
         except OSError as e:
             raise Fail(str(e))
-        installed = install_cart(agent, name, src, delta=stored_limit is not None)
+        installed = install_cart(agent, name, src, delta=bool(options))
         agent.sup("carts_changed")
         if not installed["uploaded"] and installed["reused"]:
             note = " (already installed)"

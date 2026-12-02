@@ -1,6 +1,7 @@
 """Assemble a deterministic developer cart from staged blobs and a committed install."""
 
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import zipfile
 from types import SimpleNamespace
 
-from library import dev_install, validate
+from library import dev_archive, dev_install, validate
 from runner import manifest, pack
 
 
@@ -84,7 +85,8 @@ def _reusable(base, target, borrower, stack):
         names = {}
         for name, sha in receipt.get("content_sha256", {}).items():
             size, mode, _, _ = receipt["required"][name]
-            names[(sha, size, stat.S_IMODE(mode))] = name
+            names[(sha, size, stat.S_IMODE(mode))] = (
+                name, receipt["required"][name], receipt.get("content_crc32", {}).get(name))
         return root, names
     except (OSError, ValueError, KeyError, TypeError):
         return None, {}
@@ -94,24 +96,57 @@ def _identity(item):
     return item["sha256"], item["size"], item["mode"]
 
 
-def _write_entry(stage, prior, prior_name, prior_mode, path, info, item, archive, progress):
-    """Stream exactly the bytes used by the ZIP, while holding the source fd."""
+def _hash_range(stream, start, end, digest, progress):
+    stream.seek(start)
+    while stream.tell() < end:
+        progress()
+        chunk = stream.read(min(validate.MiB, end - stream.tell()))
+        if not chunk:
+            raise ValueError("truncated reconstructed archive")
+        digest.update(chunk)
+
+
+def _write_entry(stage, prior, prior_name, prior_mode, prior_fp, prior_crc, path, info, item,
+                 archive, out, archive_hash, progress):
     target = os.path.join(path, info.filename)
     sha, size, mode = _identity(item)
     source_dir, source_name = (prior, prior_name) if prior_name else (stage, sha)
     with dev_install.regular_at(source_dir, source_name) as (parent, leaf, source):
         before = os.fstat(source.fileno())
-        if before.st_size != size:
-            raise ValueError(f"{info.filename}: wrong size")
-        if prior_name and stat.S_IMODE(before.st_mode) != prior_mode:
-            raise ValueError(f"{info.filename}: installed file mode changed")
+        if before.st_size != size or (prior_name and stat.S_IMODE(before.st_mode) != prior_mode):
+            raise ValueError(f"{info.filename}: source size or mode changed")
         link = prior_mode == mode
         with contextlib.ExitStack() as stack:
-            copy = None
-            if not link:
-                copy = stack.enter_context(open(target, "xb"))
+            copy_file = None
+            if link:
+                # Check the held committed file before creating a link, and
+                # hash through the held fd after link() changes its ctime.
+                if [before.st_size, before.st_mode, before.st_mtime_ns, before.st_ctime_ns] != prior_fp:
+                    h = hashlib.sha256()
+                    while chunk := source.read(validate.MiB):
+                        progress()
+                        h.update(chunk)
+                    if h.hexdigest() != sha:
+                        raise ValueError(f"{info.filename}: installed source digest changed")
+                    source.seek(0)
+                os.link(leaf, target, src_dir_fd=parent, follow_symlinks=False)
+                before = os.fstat(source.fileno())
+                if not os.path.samestat(before, os.stat(target, follow_symlinks=False)):
+                    raise ValueError(f"{info.filename}: installed source was replaced")
+            else:
+                copy_file = stack.enter_context(open(target, "xb"))
+
             h = hashlib.sha256()
             with archive.open(info, "w", force_zip64=size >= (1 << 31)) as member:
+                # zipfile patches CRC/size in the local header on close. For
+                # borrowed content its previously validated CRC lets us hash the
+                # final header and data in order while reading the source once.
+                if prior_crc is not None:
+                    header = copy.copy(info)
+                    header.CRC = prior_crc
+                    header.compress_size = size
+                    zip64 = len(header.FileHeader(False)) != out.tell() - info.header_offset
+                    archive_hash.update(header.FileHeader(zip64))
                 left = size
                 while left:
                     progress()
@@ -120,27 +155,24 @@ def _write_entry(stage, prior, prior_name, prior_mode, path, info, item, archive
                         raise ValueError(f"{info.filename}: truncated blob")
                     h.update(chunk)
                     member.write(chunk)
-                    if copy is not None:
-                        copy.write(chunk)
+                    if prior_crc is not None:
+                        archive_hash.update(chunk)
+                    if copy_file is not None:
+                        copy_file.write(chunk)
                     left -= len(chunk)
+            if prior_crc is None:
+                _hash_range(out, info.header_offset, out.tell(), archive_hash, progress)
+            elif info.CRC != prior_crc:
+                raise ValueError(f"{info.filename}: installed CRC changed")
             after = os.fstat(source.fileno())
             if (before.st_ctime_ns != after.st_ctime_ns or h.hexdigest() != sha
                     or after.st_size != size or (prior_name and stat.S_IMODE(after.st_mode) != prior_mode)):
                 raise ValueError(f"{info.filename}: blob changed or SHA-256 mismatch")
-            if link:
-                # Check the content through the open descriptor *before*
-                # linking. Compare the new dentry to that descriptor to catch
-                # a pathname replacement between open and link. The receipt
-                # check uses the pre-link fingerprint, so it also verifies the
-                # shared bytes after link() updates their ctime.
-                os.link(leaf, target, src_dir_fd=parent, follow_symlinks=False)
-                if not os.path.samestat(after, os.stat(target, follow_symlinks=False)):
-                    raise ValueError(f"{info.filename}: installed file was replaced")
-            else:
-                copy.flush()
-                os.fchmod(copy.fileno(), mode)
-                os.fsync(copy.fileno())
-                after = os.fstat(copy.fileno())
+            if copy_file is not None:
+                copy_file.flush()
+                os.fchmod(copy_file.fileno(), mode)
+                os.fsync(copy_file.fileno())
+                after = os.fstat(copy_file.fileno())
             return [after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns]
 
 
@@ -175,7 +207,7 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
     prior, reusable = _reusable(base, target, borrower, stack)
     # A metadata-only edit can copy the held file locally, with the new
     # mode applied to a private inode. Prefer a hardlink when modes match.
-    by_content = {(sha, size): (name, mode) for (sha, size, mode), name in reusable.items()}
+    by_content = {(sha, size): (record, mode) for (sha, size, mode), record in reusable.items()}
     sources = {}
     missing = set()
     copied = 0
@@ -183,7 +215,7 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
         sha, size, mode = _identity(item)
         match = reusable.get((sha, size, mode))
         source, prior_mode = (match, mode) if match else by_content.get((sha, size), (None, None))
-        sources[name] = source, prior_mode
+        sources[name] = (source[0], prior_mode, source[1], source[2]) if source else (None,) * 4
         if source is None:
             missing.add(sha)
         if prior_mode != mode:
@@ -210,17 +242,32 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
         os.mkdir(directory, 0o755)
         os.chmod(directory, 0o755)
     fingerprints = {}
-    with open(archive_path, "xb") as out:
-        with zipfile.ZipFile(out, "w") as archive:
-            for name, item in sorted(files.items()):
+    archive_hash = hashlib.sha256()
+    crcs = {}
+    read_for_hash = 0
+    with dev_archive.private_output(archive_path, target, bool(reusable)) as out:
+        writer = dev_archive.PatchWriter(out)
+        with zipfile.ZipFile(writer, "w") as archive:
+            for name, item in files.items():
                 progress()
                 info = pack.stored_info(name, item["size"], item["mode"])
                 fingerprints[name] = _write_entry(
-                    stage, prior, *sources[name], root, info, item, archive, progress)
+                    stage, prior, *sources[name], root, info, item, archive, out, archive_hash, progress)
+                crcs[name] = info.CRC
+                if sources[name][3] is None:
+                    read_for_hash += out.tell() - info.header_offset
+            directory_offset = out.tell()
         out.flush()
         if out.tell() != commit["size"]:
             raise ValueError("reconstructed cart size differs from its sidecar")
+        out.truncate()
+        read_for_hash += out.tell() - directory_offset
+        _hash_range(out, directory_offset, out.tell(), archive_hash, progress)
+        if archive_hash.hexdigest() != commit["sha256"]:
+            raise ValueError("reconstructed cart SHA-256 differs from its sidecar")
         os.fsync(out.fileno())
+        if not os.path.exists(target):
+            dev_archive.seed_spare(out, target, reserve + tree_bytes, progress)
     with open(manifest_path, "xb") as out:
         out.write(sidecar)
         out.flush()
@@ -229,5 +276,11 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
         dev_install.sync_dir(os.path.join(root, name))
     dev_install.sync_dir(root)
     candidate = SimpleNamespace(root=root, copied_bytes=copied, fingerprints=fingerprints,
+                                source_key=dev_install.source_key(archive_path, manifest_path),
+                                digest=expected_sha256, crcs=crcs,
+                                archive_bytes_written=writer.bytes_written,
+                                archive_bytes_compared=writer.bytes_compared,
+                                archive_bytes_read_for_hash=read_for_hash,
+                                source_bytes_hashed=total,
                                 hashes={name: item["sha256"] for name, item in files.items()})
     return archive_path, manifest_path, candidate

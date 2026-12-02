@@ -73,6 +73,28 @@ class HardwareDelta(unittest.TestCase):
                     payloads.append(body)
         self.assertCountEqual(payloads, expected)
 
+    def test_growing_small_member_retains_large_archive_extents(self):
+        # The resized file sorts first by name, as in the Wi-Fi benchmark.
+        # Reusing unchanged bytes must also work on ext4 without reflinks.
+        (self.source / "a-edited").write_bytes(b"a" * (12 * 1024 + 17))
+        self.cli("push", "probe")
+        previous_inode = (self.install() / "assets/level").stat().st_ino
+        with zipfile.ZipFile(self.cart) as archive:
+            self.assertEqual(archive.infolist()[0].filename, "assets/level")
+        for byte in (b"b", b"c"):
+            new = byte * (32 * 1024 + 19)
+            (self.source / "a-edited").write_bytes(new)
+            self.assert_delta_payloads(self.cli("push", "probe"), new)
+            with zipfile.ZipFile(self.cart) as archive:
+                self.assertEqual(archive.read("a-edited"), new)
+                self.assertEqual(archive.read("assets/level"), self.asset)
+            self.assertEqual((self.install() / "assets/level").stat().st_ino, previous_inode)
+            metrics = [e["extraction"] for e in self.sup.events()
+                       if e.get("phase") == "installed" and e.get("extraction")][-1]
+            self.assertLess(metrics["archive_bytes_written"], 64 * 1024)
+            self.assertLess(metrics["archive_bytes_read_for_hash"], 64 * 1024)
+            self.assertGreaterEqual(metrics["archive_bytes_compared"], len(self.asset))
+
     @unittest.skipIf(jail.seccomp is None, "launch with the test runner needs python3-seccomp")
     def test_push_then_edit_then_run(self):
         cold = self.cli("push", "probe", "--launch")

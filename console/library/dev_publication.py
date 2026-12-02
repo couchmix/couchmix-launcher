@@ -13,6 +13,7 @@ import re
 import stat
 import uuid
 
+from library import dev_archive
 from runner import manifest as mf
 
 
@@ -125,7 +126,7 @@ class Promotion:
                 os.link(backup, temporary, follow_symlinks=False)
                 os.replace(temporary, path)
 
-    def commit(self, publish):
+    def commit(self, publish, recycle=False):
         # Make the cancellation check and the commit rename one guarded step.
         publish(lambda: os.replace(self.intent, self.pending))
         try:
@@ -134,6 +135,14 @@ class Promotion:
             os.replace(self.pending, self.intent)
             sync_dir(self.sources)
             raise
+        if recycle:
+            # The old inode is no longer a live source or needed for undo.
+            # A later worker takes this spare by rename and rejects any file
+            # that still has another link before writing a single byte.
+            try:
+                os.replace(self.entries[0][1], os.path.join(self.carts, dev_archive.SPARE))
+            except OSError:
+                pass
         self.clean()
 
     def clean(self):

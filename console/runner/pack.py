@@ -178,7 +178,7 @@ def stored_info(name, size, mode):
     return zi
 
 
-def pack(src, out, *, manifest_path=None, cart_url=None, release=None, stored_limit=None):
+def pack(src, out, *, manifest_path=None, cart_url=None, release=None, stored_limit=None, large_first=False):
     """Writes src's tree to out as a .cmx (without manifest.json) and writes
     the sibling out.json (.cmx.json) beside it. Returns the Manifest."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
@@ -209,6 +209,9 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, stored_li
                                  for rel, full, _ in files)
         if stored_bytes <= stored_limit:
             compression = zipfile.ZIP_STORED
+            if large_first:
+                # Keep large assets at stable offsets when smaller files grow or shrink.
+                files.sort(key=lambda entry: (-os.path.getsize(entry[1]), entry[0]))
     with zipfile.ZipFile(tmp, "w", compression, compresslevel=9) as z:
         for rel, full, mode in files:
             executable = mode & 0o111 or rel == m.exec[0]

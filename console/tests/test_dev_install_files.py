@@ -12,7 +12,7 @@ import zipfile
 from unittest import mock
 
 from test_library_kit import cart, put_tree, write_cart
-from library import dev_delta, dev_install, validate
+from library import dev_archive, dev_delta, dev_install, validate
 from runner import pack
 
 
@@ -145,6 +145,25 @@ class DeltaFiles(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         return Path(root)
 
+    def test_spare_never_overwrites_live_links_or_open_readers(self):
+        spare = self.base / dev_archive.SPARE
+        staged = self.base / "staged"
+        for held_open in (False, True):
+            with self.subTest(held_open=held_open):
+                other = self.base / "old"
+                other.write_bytes(b"old cart")
+                os.link(other, spare)
+                with other.open("rb") as reader:
+                    if held_open:
+                        other.unlink()
+                    with dev_archive.private_output(staged, self.target, True) as out:
+                        out.write(b"new")
+                    self.assertEqual(reader.read(), b"old cart")
+                if other.exists():
+                    self.assertEqual(other.read_bytes(), b"old cart")
+                    other.unlink()
+                staged.unlink()
+
     def test_legacy_receipt_requires_upload_and_keeps_original_fingerprints(self):
         legacy = self.install()
         snapshots = {path: dev_install.fingerprint(path) for path in legacy.rglob("*") if path.is_file()}
@@ -178,6 +197,10 @@ class DeltaFiles(unittest.TestCase):
         hold.close()
         self.assertFalse(old.exists())
         self.assertEqual(Path(dev_install.checked_install(self.trees, new.parent.name)[1]), new)
+        misses = dev_install._matches_relinked.cache_info().misses
+        dev_install.checked_install(self.trees, new.parent.name)
+        self.assertTrue(dev_install.cache_valid(dev_install.cache_files(new)))
+        self.assertEqual(dev_install._matches_relinked.cache_info().misses, misses)
         asset = new / "copy"
         original = asset.stat()
         asset.write_bytes(b"other")
