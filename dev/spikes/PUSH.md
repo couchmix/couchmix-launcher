@@ -62,3 +62,16 @@ These single-sample CLI timings include local packing, hashing and SSH setup. Th
 A third push disconnected 8,192 bytes into a 2,097,175-byte replacement. The CLI failed with a short-transfer error. The published receipt, file digests and inodes stayed unchanged. The game retained its original PID, process start time and launch ID, paused and resumed on Home, then relaunched successfully from the prior install.
 
 The same CLI pushed a small directory to a second private supervisor running the predecessor revision `bbf634a`, which does not advertise delta support. It transferred the complete 15,682-byte archive and its 230-byte sibling manifest. Both disposable supervisors and their storage were cleaned up, and the claim status returned `No claim.`
+
+## Physical LAN distribution verification
+
+On December 2, 2026, a Linux x86_64 host installed the locally built zipapp with the rendered `install.sh` and ran `couchmix serve`. The installed artifact's SHA-256 was `cfd306a1856dfea4d49b734468db20436fb5d01c8c028dda3742a88db12a4428`. The claimed ROCK 5C reached the publisher over `wlan0`. Its temporary current-checkout supervisor used the normal URL policy and a private library. The CLI used a disposable pairing record referencing the existing verified OpenSSH host key and identity.
+
+The probe sent the launcher's `add` command for the printed catalog URL, read its game listing, and sent `add` for the listed manifest. The board installed the cart, cover and essential content pack. The host then stopped the publisher, changed the cart and pack, bumped the release, and started `serve` again on the same port. The catalog and game manifest URLs stayed identical. `check_update` advertised version 1.0.2 and `update` replaced the cart and pack under the same game ID.
+
+| Operation | Time through durable sync and remote file checks | Installed pack bytes | Installed pack SHA-256 |
+| --- | ---: | ---: | --- |
+| Add catalog and install release 1 | 1.057 s | 50,000 | `de1d48dd5452cc01d388f7e569ff61a805562d5769ed00cdf08096c9424fe890` |
+| Check and apply release 2 | 1.336 s | 50,000 | `3ee46a3ee597a167a0c1fbe86259f1f494f25d3651f74f45769a49e5690c0b87` |
+
+The HTTP log recorded successful GETs for both carts, both covers and both revisions of the pack. After each sync the board's installed executable, release marker and pack matched the source bytes by SHA-256. Exiting each publisher closed its TCP listener and revoked its SSH-backed grant. The production supervisor stayed idle. The temporary supervisor and library were removed and the board claim was released.
