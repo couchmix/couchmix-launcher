@@ -38,11 +38,15 @@ def drive():
     cli.PinnedConsole.python = transport
     # The offline supervisor has no real game PID. Never signal a host process.
     cli.check_runtime = lambda *args: (_ for _ in ()).throw(AssertionError("invalid fixture must fail static audit"))
-    def declined(self, mode=None):
-        raise cli.Fail("local simulator installation declined")
-    cli.Sim.up = declined
+    local = HereWithSup(str(Path(home).parent / "sim"))
+    def boot(self, mode=None):
+        if not (Path(home).parent / "allow-sim").exists():
+            raise cli.Fail("local simulator installation declined")
+    cli.Sim.up = boot
+    cli.Sim.python = lambda self, *args: local.python(*args)
+    cli.viewer_attachment = lambda *args: contextlib.nullcontext()
     cli.POLL = .04
-    return cli.main(["dev"])
+    return cli.main(["dev", "--no-open"])
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("ssh-keygen"), "needs a POSIX PTY and OpenSSH")
@@ -80,6 +84,13 @@ while not (state / "finish").exists():
             resources.callback(tv.close)
             supervisor = FakeSupervisor(str(home))
             resources.callback(supervisor.close)
+            sim_home = root / "sim"
+            (sim_home / "couchmix/carts").mkdir(parents=True)
+            sim_log = sim_home / "couchmix/results/runs/1-demo.log"
+            sim_log.parent.mkdir(parents=True)
+            sim_log.write_text("log from the simulator\n")
+            simulated = FakeSupervisor(str(sim_home))
+            resources.callback(simulated.close)
             master, slave = pty.openpty()
             resources.callback(os.close, slave)
             resources.callback(os.close, master)
@@ -149,6 +160,16 @@ while not (state / "finish").exists():
                 print("last remote log", file=stream)
             wait(lambda: b"last remote log" in data)
             self.assertEqual(count, len(builds.read_text().splitlines()))
+            (root / "allow-sim").touch()
+            key(b"t")
+            wait(lambda: simulated.played == [b"second version"] and b"log from the simulator" in data)
+            before_return = len(supervisor.played)
+            key(b"t")
+            wait(lambda: len(supervisor.played) > before_return)
+            with (runs / "1-demo.log").open("a") as stream:
+                print("returned to TV", file=stream)
+            wait(lambda: b"returned to TV" in data)
+            self.assertEqual(len(tv.added), 1, "return to the same pinned TV without pairing it again")
             proc.send_signal(signal.SIGINT)
             self.assertEqual(proc.wait(timeout=8), 130)
             self.assertEqual(termios.tcgetattr(slave), before)
