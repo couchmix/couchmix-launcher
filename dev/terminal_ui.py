@@ -165,29 +165,53 @@ def visible_files(root, snapshot):
             return {k: v for k, v in snapshot.items() if k not in excluded}
     # A freshly scaffolded directory need not have a Git repository or binary.
     import fnmatch
-    rules = {}
-    def ignored(name):
-        path = Path(name)
+    from functools import lru_cache
+
+    def match_path(pattern, parts):
+        # A whole ** component spans directories, while ordinary globs match
+        # one component. A trailing /** matches descendants of its directory.
+        @lru_cache(None)
+        def visit(i, j):
+            if i == len(pattern):
+                return j == len(parts)
+            if pattern[i] == "**":
+                if i + 1 == len(pattern):
+                    return j < len(parts)
+                return visit(i + 1, j) or (j < len(parts) and visit(i, j + 1))
+            return j < len(parts) and fnmatch.fnmatchcase(parts[j], pattern[i]) and visit(i + 1, j + 1)
+        return visit(0, 0)
+
+    @lru_cache(None)
+    def rules(directory):
+        try:
+            lines = (Path(root) / directory / ".gitignore").read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            return []
+        result = []
+        for pattern in lines:
+            if not pattern or pattern.startswith("#"):
+                continue
+            negate = pattern.startswith("!")
+            pattern = pattern[1:] if negate else pattern
+            if pattern.startswith((r"\!", r"\#")):
+                pattern = pattern[1:]
+            dirs = pattern.endswith("/")
+            anchored = "/" in pattern.rstrip("/")
+            result.append((pattern.strip("/").split("/"), anchored, dirs, negate))
+        return result
+
+    @lru_cache(None)
+    def ignored(path, is_dir):
+        if not path.parts:
+            return False
+        if ignored(path.parent, True):
+            return True  # Git skips the subtree, including any negations inside it.
         excluded = False
         for parent in reversed(path.parents):
-            key = Path(root) / parent / ".gitignore"
-            if key not in rules:
-                try:
-                    rules[key] = key.read_text(encoding="utf-8").splitlines()
-                except (OSError, UnicodeError):
-                    rules[key] = []
-            relative = path.relative_to(parent)
-            for pattern in rules[key]:
-                if not pattern or pattern.startswith("#"):
-                    continue
-                negate = pattern.startswith("!")
-                pattern = pattern[1:] if negate else pattern
-                anchored = "/" in pattern.rstrip("/")
-                dirs = pattern.endswith("/")
-                pattern = pattern.strip("/")
-                parts = relative.parts[:-1] if dirs else relative.parts
-                names = ["/".join(parts[:i + 1]) for i in range(len(parts))] if anchored else parts
-                if any(fnmatch.fnmatchcase(part, pattern) for part in names):
+            for pattern, anchored, dirs, negate in rules(parent):
+                parts = path.relative_to(parent).parts if anchored else (path.name,)
+                if (is_dir or not dirs) and match_path(pattern, parts):
                     excluded = not negate
         return excluded
-    return {k: v for k, v in snapshot.items() if not ignored(k)}
+
+    return {k: v for k, v in snapshot.items() if not ignored(Path(k), False)}

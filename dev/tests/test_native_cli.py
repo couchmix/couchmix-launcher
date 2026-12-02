@@ -128,3 +128,14 @@ class NativeCLI(unittest.TestCase):
         (self.root / "src/.gitignore").write_text("generated.c\n")
         paths = dict.fromkeys(["build/cart/bin/game", "src/a.o", "src/generated.c", "src/main.c"])
         self.assertEqual(list(terminal_ui.visible_files(self.root, paths)), ["src/main.c"])
+
+    def test_watch_patterns_without_git_respect_directory_boundaries(self):
+        (self.root / ".gitignore").write_text(
+            "/generated/*.c\ncache/\n!cache/keep\nsrc/**/draft.*\n"
+            "assets/*\n!assets/cover.png\n" + r"\#scratch" + "\n")
+        paths = dict.fromkeys(["generated/main.c", "generated/menu/main.c", "cache/keep",
+                               "src/draft.c", "src/menu/draft.h", "src/main.c",
+                               "assets/demo.png", "assets/cover.png", "#scratch"])
+        with patch.object(terminal_ui.shutil, "which", return_value=None):
+            visible = terminal_ui.visible_files(self.root, paths)
+        self.assertEqual(set(visible), {"generated/menu/main.c", "src/main.c", "assets/cover.png"})
