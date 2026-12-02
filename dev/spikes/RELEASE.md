@@ -2,9 +2,21 @@
 
 ## Shared libraries, file watching and distribution
 
+The private rehearsal at `fed7338a2b78cea93d056c08f47212faeadd62da` packages the exact source tree of `f344b0b`. Both rendered installers pin the CLI below. Verification covered the sysroot, both platform manifests and all 47 unique image layers. [Download the installers, CLI and sysroot](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15637985843) · [Download the OCI image](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15635254765)
+
+| Artifact at `fed7338a` | SHA-256 |
+| --- | --- |
+| `couchmix.pyz` | `911942b7f8b0f8184cc79cec567e421529e1b73f0e26f44a04a93d0b3344e6cf` |
+| `couchmix-1` sysroot | `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707` |
+| Two-platform OCI index | `6855bd7e69c567445a88c0062e51dad3820afe304e6f31b33a22341ab1f03f2f` |
+
+All four native development hosts installed the kit, cross-built C and C++ starters, and checked each cart's runtime contract. The Windows x64 job also checked the private SSH key permissions under a standard account. CI passed, and the workflow skipped public promotion on the verification branch. [Release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235) · [Apple Silicon macOS carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15637479969) · [Linux x64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15638331733) · [Linux ARM64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15638662226) · [Windows x64 carts](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15639686443)
+
+The installed Linux x64 simulator rendered the first game frame in 14.36 s, paused and resumed cooperatively, and exited in 0.29 s after SIGTERM. Chromium displayed 1080p and 4K, received stereo audio on three connections, and delivered input from four independent browser gamepads to the SDL game. The next boot recovered its saved color. [Hosted browser and simulator measurements](https://github.com/couchmix/couchmix-launcher/actions/runs/46936243235/artifacts/15639266502)
+
 The physical ROCK 5C ran the same SDL3 executable twice with different builds of `libcmxprobe.so.1`. After editing the CMake library and repeating `couchmix run`, the game logged and saved 83 in place of the original 17. The executable SHA-256 stayed identical. The library on the board matched the new CMake output. Both games passed Home, resume and SIGTERM checks. This test used a locally installed CLI built from `f344b0b`. [Physical library replacement measurements](versioned-library-rock.json)
 
-An isolated Python 3.9 zipapp scaffolded and built a game, then served it over HTTP. Its source manifest referenced `./%63over.png?revision=4` and `./packs/Episode%201.pck`. The test followed the served catalog, downloaded both assets and verified that the compressed cart contained just the executable. The watcher tests also exercised an ignored directory with an escaped space outside a Git checkout, and a tracked filename beginning with `:(glob)` inside a checkout.
+The downloaded shell installer installed the release CLI in a clean home directory on Linux with Python 3.9.25. The CLI scaffolded and built a game, then served it over HTTP. Its source manifest referenced `./%63over.png?revision=4` and `./packs/Episode%201.pck`. The test followed the served catalog, downloaded both assets and verified that the compressed cart contained just the executable. The watcher tests also exercised an ignored directory with an escaped space outside a Git checkout, and a tracked filename beginning with `:(glob)` inside a checkout.
 
 On Windows 11 x64, `couchmix build --bundle-from` replaced a library from a path containing spaces and Unicode while retaining the game executable's digest and modification time. The packaged cover and content pack matched their source bytes through the Windows HTTP server. A prepacked push installed the same cover on the simulator. [Windows SDK and asset measurements](WHP.md#windows-sdk-rebuild-and-distribution-acceptance)
 
