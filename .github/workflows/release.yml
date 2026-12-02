@@ -26,17 +26,18 @@ concurrency:
 
 jobs:
   console-image:
-    if: github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/verify/release-candidate')
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.ref == 'refs/heads/verify/release-candidate'
     uses: ./.github/workflows/dev-console-image.yml
     permissions:
       contents: read
       packages: read
     with:
-      release_tag: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      release_repository: ${{ inputs.release_repository || vars.COUCHMIX_RELEASE_REPOSITORY || github.repository }}
+      release_tag: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
 
   assemble:
     needs: console-image
-    if: ${{ !cancelled() && (needs.console-image.result == 'success' || needs.console-image.result == 'skipped') }}
+    if: ${{ !cancelled() && (needs.console-image.result == 'success' || (github.event_name == 'push' && github.ref == 'refs/heads/verify/native-sdk' && needs.console-image.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     container: debian:trixie
     env:
@@ -44,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install release builder prerequisites
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 debian-archive-keyring
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 debian-archive-keyring zstd
       - uses: actions/download-artifact@v4
         if: needs.console-image.result == 'success'
         with:
@@ -132,7 +133,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: harness
-          sparse-checkout: dev/spikes/installed-sim.py
+          sparse-checkout: |
+            dev/spikes/installed-sim.py
+            dev/kit_source.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -183,7 +186,7 @@ jobs:
           cli="$HOME/.local/bin/couchmix"
           trap 'stat -c "KVM on exit: %n owner=%u group=%g mode=%a" /dev/kvm; "$cli" down --target sim || true' EXIT
           python harness/dev/spikes/installed-sim.py --cli "$cli" --receipt installed-sim-linux.json \
-            --image-archive image/console.oci.tar --expected-index "$EXPECTED_INDEX"
+            --image-archive image/console.oci.tar --expected-index "$EXPECTED_INDEX" --repository "$COUCHMIX_RELEASE_REPOSITORY"
           trap - EXIT
       - uses: actions/upload-artifact@v4
         with:
@@ -192,9 +195,25 @@ jobs:
           path: installed-sim-linux.json
           if-no-files-found: error
 
+  windows-embedded:
+    needs: assemble
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    uses: ./.github/workflows/windows-embedded.yml
+    permissions:
+      contents: read
+      actions: read
+
+  windows-whp:
+    needs: [assemble, console-image]
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && needs.console-image.result == 'success' }}
+    uses: ./.github/workflows/windows-whp.yml
+    with:
+      expected_index: ${{ needs.console-image.outputs.digest }}
+      release_repository: ${{ inputs.release_repository || vars.COUCHMIX_RELEASE_REPOSITORY || github.repository }}
+
   publish:
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher' && needs.native-build.result == 'success' && needs.sim-smoke.result == 'success' && needs.console-image.result == 'success' }}
-    needs: [native-build, sim-smoke, console-image]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher' && needs.windows-embedded.result == 'success' && needs.windows-whp.result == 'success' && needs.native-build.result == 'success' && needs.sim-smoke.result == 'success' && needs.console-image.result == 'success' }}
+    needs: [native-build, sim-smoke, console-image, windows-embedded, windows-whp]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -219,10 +238,11 @@ jobs:
       - name: Verify the registry pin and publish the tested files
         env:
           GH_TOKEN: ${{ secrets.COUCHMIX_RELEASE_TOKEN || github.token }}
-          GHCR_TOKEN: ${{ github.token }}
+          GHCR_TOKEN: ${{ secrets.COUCHMIX_PACKAGE_TOKEN || github.token }}
+          GHCR_USER: ${{ vars.COUCHMIX_PACKAGE_USER || github.actor }}
         run: |
           mkdir "$RUNNER_TEMP/layout"
           tar -xf image/console.oci.tar -C "$RUNNER_TEMP/layout"
-          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GHCR_USER" --password-stdin ghcr.io
           python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" \
             --image-layout "$RUNNER_TEMP/layout" --expected-image-digest "$IMAGE_DIGEST" --source-revision "$GITHUB_SHA" --publish

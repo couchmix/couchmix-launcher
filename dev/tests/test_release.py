@@ -2,10 +2,12 @@
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -47,6 +49,14 @@ class Release(unittest.TestCase):
         self.interrupt = False
         self.repo = release.REPO
         self.visibility = "public"
+        self.public_get = self.enter_patch(mock.patch.object(release.urllib.request, "urlopen",
+                                             side_effect=self.anonymous_get))
+
+    def anonymous_get(self, url, timeout):
+        self.assertFalse(self.remote["isDraft"])
+        base = f"https://github.com/{self.repo}/releases/download/{TAG}/"
+        self.assertTrue(url.startswith(base))
+        return io.BytesIO((self.dist / url[len(base):]).read_bytes())
 
     def enter_patch(self, patcher):
         self.addCleanup(patcher.stop)
@@ -54,17 +64,17 @@ class Release(unittest.TestCase):
 
     def skopeo(self, cmd, timeout):
         raw = json.dumps(self.index).encode()
-        root = "docker://" + release.IMAGE
-        self.assertEqual(cmd[:3], ["skopeo", "inspect", "--raw"])
-        if cmd[3:] in ([root + ":1.2.3"], [root + "@sha256:" + hashlib.sha256(raw).hexdigest()]):
+        root = "docker://" + release.image_repository(self.repo)
+        self.assertEqual(cmd[:4], ["skopeo", "inspect", "--no-creds", "--raw"])
+        if cmd[4:] in ([root + ":1.2.3"], [root + "@sha256:" + hashlib.sha256(raw).hexdigest()]):
             return raw
-        self.assertEqual(cmd[3], "--config")
-        self.assertTrue(cmd[4].startswith(root + "@"))
-        return json.dumps(self.configs[cmd[4].split("@")[1]]).encode()
+        self.assertEqual(cmd[4], "--config")
+        self.assertTrue(cmd[5].startswith(root + "@"))
+        return json.dumps(self.configs[cmd[5].split("@")[1]]).encode()
 
     def resolve(self):
         with mock.patch.object(subprocess, "check_output", side_effect=self.skopeo):
-            return release.resolve_image(TAG)
+            return release.resolve_image(TAG, self.repo)
 
     def gh(self, operation, action, tag, *args):
         if operation == "api":
@@ -145,18 +155,43 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from its descriptor"):
             release.local_image(TAG, layout)
 
+    def test_smoke_requires_the_selected_release_owner_and_archive(self):
+        smoke_spec = importlib.util.spec_from_file_location("installed_sim", DEV / "spikes/installed-sim.py")
+        smoke = importlib.util.module_from_spec(smoke_spec)
+        smoke_spec.loader.exec_module(smoke)
+        layout, digest, _, _ = self.layout()
+        repository = "Another-Owner/public-kit"
+        pin = release.local_image(TAG, layout, digest, "commit", repository)
+        release.build(TAG, self.archive, self.dist, pin, repository)
+        archive = self.root / "candidate.tar"
+        with tarfile.open(archive, "w") as tar:
+            for entry in layout.iterdir():
+                tar.add(entry, arcname=entry.name)
+        app = smoke.installed_app(self.dist / "couchmix.cmd")
+        self.assertEqual(smoke.candidate_reference(app, archive, digest, repository), pin["reference"])
+        with self.assertRaisesRegex(ValueError, "different image"):
+            smoke.candidate_reference(app, archive, digest, release.REPO)
+
     def test_registry_detection_distinguishes_unknown_version_from_access_error(self):
         with mock.patch.object(subprocess, "run") as run:
             def answer(code, stdout=b"", stderr=b""):
-                run.return_value = subprocess.CompletedProcess([], code, stdout, stderr)
+                run.side_effect = [subprocess.CompletedProcess([], 0, b"{}", b""),
+                                   subprocess.CompletedProcess([], code, stdout, stderr)]
                 return release.existing_digest(TAG)
             self.assertEqual(answer(1, stderr=b"manifest unknown: missing"), "")
             self.assertEqual(answer(0, b"known"), "sha256:" + hashlib.sha256(b"known").hexdigest())
-            for failure in (b"authentication required", b"TLS handshake timeout"):
+            for failure in (b"authentication required", b"TLS handshake timeout", b"name unknown"):
                 with self.assertRaisesRegex(ValueError, "could not check"):
                     answer(1, stderr=failure)
 
+    def test_private_or_missing_package_stops_before_a_version_is_reserved(self):
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", b"denied")) as run:
+            with self.assertRaisesRegex(ValueError, "Bootstrap.*Public"):
+                release.existing_digest(TAG, "Studio/public-kits")
+        self.assertEqual(run.call_args.args[0], ["skopeo", "list-tags", "--no-creds", "docker://ghcr.io/studio/dev-console"])
+
     def test_promote_only_tested_revision_and_retry_same_immutable_index(self):
+        self.repo = "Second-Studio/releases"
         layout, digest, _, _ = self.layout()
         other, rebuilt_digest, _, _ = self.layout("rebuilt")
         wrong_source, wrong_digest, _, _ = self.layout("stale", ("commit", "other"))
@@ -165,9 +200,9 @@ class Release(unittest.TestCase):
             release.local_image(TAG, other, digest, "commit")
         with self.assertRaisesRegex(ValueError, "linux/arm64 was built from another"):
             release.local_image(TAG, wrong_source, wrong_digest, "commit")
-        pin = release.local_image(TAG, layout, digest, "commit")
+        pin = release.local_image(TAG, layout, digest, "commit", self.repo)
         raw = (layout / "blobs/sha256" / digest.split(":")[1]).read_bytes()
-        release.build(TAG, self.archive, self.dist, pin)
+        release.build(TAG, self.archive, self.dist, pin, self.repo)
         self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
         self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
         registry = self.enter_patch(mock.patch.object(release, "existing_digest", return_value=rebuilt_digest))
@@ -176,6 +211,7 @@ class Release(unittest.TestCase):
         args = (TAG, self.dist, self.repo, layout, digest, "commit")
         with self.assertRaisesRegex(ValueError, "already points to a different"):
             release.publish(*args)
+        registry.assert_called_once_with(TAG, self.repo)
         self.assertEqual(self.writes, [])
         upload.assert_not_called()
         registry.return_value = ""
@@ -230,9 +266,13 @@ class Release(unittest.TestCase):
         self.assertEqual(len(self.writes), 5)
 
     def test_dedicated_public_release_repository(self):
-        self.repo = "studio/public-kits"
+        self.repo = "Studio/public-kits"
         image = self.resolve()
         release.build(TAG, self.archive, self.dist, image, self.repo)
+        self.assertEqual(image["image"], "ghcr.io/studio/dev-console:1.2.3")
+        layout, digest, _, _ = self.layout()
+        local = release.local_image(TAG, layout, digest, "commit", self.repo)
+        self.assertEqual(local["reference"], "ghcr.io/studio/dev-console@" + digest)
         prefix = f"https://github.com/{self.repo}/releases/download/"
         with zipfile.ZipFile(self.dist / "couchmix.pyz") as app:
             self.assertEqual(json.loads(app.read("sdk/sysroot.json"))["url"], prefix + TAG + "/" + release.archive_name(TAG))
@@ -250,6 +290,11 @@ class Release(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.visibility = "public"
         release.publish(TAG, self.dist, self.repo)
+        self.assertEqual(self.writes, ["create", "upload", "edit"])
+        self.assertEqual(self.public_get.call_count, len(list(self.dist.iterdir())))
+        self.public_get.side_effect = lambda *a, **kw: io.BytesIO(b"wrong public asset")
+        with self.assertRaisesRegex(ValueError, "anonymous download differs"):
+            release.publish(TAG, self.dist, self.repo)
         self.assertEqual(self.writes, ["create", "upload", "edit"])
 
     def test_hardware_only_and_retagged_candidates_cannot_publish(self):

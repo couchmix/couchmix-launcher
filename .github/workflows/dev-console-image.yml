@@ -5,6 +5,10 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      release_repository:
+        description: GitHub OWNER/REPO for the development kit
+        required: true
+        type: string
       release_tag:
         description: Reuse the initial published image when retrying this release
         required: false
@@ -25,6 +29,7 @@ jobs:
       packages: read
     outputs:
       existing: ${{ steps.lookup.outputs.existing }}
+      reference: ${{ steps.lookup.outputs.reference }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,11 +39,12 @@ jobs:
         if: inputs.release_tag != ''
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-          GHCR_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY: ${{ inputs.release_repository }}
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
-          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
-          found=$(python3 dev/build-release.py --tag "$RELEASE_TAG" --existing-image)
+          found=$(python3 dev/build-release.py --repository "$RELEASE_REPOSITORY" --tag "$RELEASE_TAG" --existing-image)
+          image=$(PYTHONPATH=dev python3 -c 'import sys; from kit_source import image_repository; print(image_repository(sys.argv[1]))' "$RELEASE_REPOSITORY")
+          echo "reference=$image@$found" >> "$GITHUB_OUTPUT"
           echo "existing=$found" >> "$GITHUB_OUTPUT"
 
   image:
@@ -101,11 +107,9 @@ jobs:
       - name: Recover the immutable candidate on a release retry
         if: needs.select.outputs.existing != ''
         env:
-          DIGEST: ${{ needs.select.outputs.existing }}
-          GHCR_TOKEN: ${{ github.token }}
+          REFERENCE: ${{ needs.select.outputs.reference }}
         run: |
-          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
-          skopeo copy --all --preserve-digests "docker://ghcr.io/couchmix/dev-console@$DIGEST" "oci:$RUNNER_TEMP/layout:console"
+          skopeo copy --all --src-no-creds --preserve-digests "docker://$REFERENCE" "oci:$RUNNER_TEMP/layout:console"
       - name: Record and archive the selected index and its children
         id: receipt
         env:

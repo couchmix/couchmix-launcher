@@ -112,14 +112,20 @@ window.hasColor = rgb => {
 """
 
 
-def candidate_reference(cli, archive, expected):
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from kit_source import DEFAULT_REPOSITORY, image_repository
+
+
+def candidate_reference(cli, archive, expected, repository):
     """Verify that the archive and installed kit identify the same multi-arch index."""
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", expected):
         raise ValueError("invalid expected OCI index digest")
     with zipfile.ZipFile(cli) as kit:
         pin = json.loads(kit.read("sdk/dev-console.json"))
     reference = pin["reference"]
-    if pin["digest"] != expected or reference != "ghcr.io/couchmix/dev-console@" + expected:
+    image = image_repository(repository)
+    if (pin["digest"] != expected or reference != image + "@" + expected
+            or pin["image"] != image + ":" + pin["tag"]):
         raise ValueError("the installed CLI and candidate build pinned different image digests")
     with tarfile.open(archive) as image:
         def metadata(name):
@@ -144,11 +150,16 @@ def candidate_reference(cli, archive, expected):
     return reference
 
 
+def installed_app(cli):
+    path = Path(cli).resolve()
+    return path.with_suffix(".pyz") if path.suffix.lower() == ".cmd" else path
+
+
 def verify(cli, browser_url, browser_binary, work):
     from playwright.sync_api import sync_playwright
     project = work / ("viewer-" + uuid.uuid4().hex[:12])
     cli = str(Path(cli).resolve())
-    receipt = {"cli_sha256": hashlib.sha256(Path(cli).read_bytes()).hexdigest()}
+    receipt = {"cli_sha256": hashlib.sha256(installed_app(cli).read_bytes()).hexdigest()}
 
     def run(*args):
         cmd = [cli, *map(str, args)]
@@ -260,6 +271,7 @@ if __name__ == "__main__":
     parser.add_argument("--browser-url", default="http://127.0.0.1:" + os.environ.get("COUCHMIX_DEV_PORT", "5901"))
     parser.add_argument("--chromium", default=os.environ.get("COUCHMIX_TEST_CHROMIUM"))
     parser.add_argument("--image-archive", type=Path, help="load an unpublished release OCI layout archive")
+    parser.add_argument("--repository", default=DEFAULT_REPOSITORY, help="GitHub OWNER/REPO selected for release")
     parser.add_argument("--expected-index", help="verified index digest from the console image build")
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
@@ -268,10 +280,10 @@ if __name__ == "__main__":
     if bool(args.image_archive) != bool(args.expected_index):
         parser.error("--image-archive and --expected-index must be supplied together")
     if args.image_archive:
-        ref = candidate_reference(args.cli, args.image_archive, args.expected_index)
+        ref = candidate_reference(installed_app(args.cli), args.image_archive, args.expected_index, args.repository)
         # The rendered installer has verified the CLI. Use that exact release's
         # runtime installer and checksum, including when the host starts clean.
-        sys.path.insert(0, str(Path(args.cli).resolve()))
+        sys.path.insert(0, str(installed_app(args.cli)))
         from msb_host import ensure_msb
         subprocess.run([ensure_msb(install=True), "image", "load", "-i", args.image_archive, "--tag", ref], check=True)
     with tempfile.TemporaryDirectory() as temporary:

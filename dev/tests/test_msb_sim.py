@@ -69,6 +69,34 @@ class Simulator(unittest.TestCase):
         self.assertTrue(self.sim.compatible(self.labels()))
         self.assertFalse(self.sim.compatible(dict(self.labels(), **{self.sim.owner + ".storage": "dir"})))
 
+    def test_hosted_windows_up_uses_the_same_guest_and_restarts_its_attached_owner(self):
+        self.sim.disk_state = True
+        self.sim.up("1280x720")
+        _, image, *settings = self.calls.call_args.args
+        self.calls.reset_mock()
+        self.enter(patch.dict(os.environ, COUCHMIX_SIM_ATTACHED="1"))
+        owner = self.enter(patch.object(self.sim, "attached_run"))
+        owner.return_value.poll.return_value = None
+        label = self.sim.owner + ".attached"
+        started = "running", dict(self.labels(mode="1280x720"), **{label: "1"})
+        self.record.side_effect = [None, started]
+        self.sim.up("1280x720")
+        owner.assert_called_once_with(*settings, "--label", label + "=1",
+                                      "--entrypoint", "/bin/sleep", image, "--", "infinity")
+        stopped = "stopped", started[1]
+        self.record.side_effect = [stopped, started]
+        self.sim.up()
+        self.record.side_effect = None
+        self.record.return_value = stopped
+        self.assertEqual(owner.call_args.args, ("--name", self.sim.container, "--", "infinity"))
+        owner.return_value.poll.return_value = 1
+        with self.assertRaisesRegex(cli.Fail, "exited 1"):
+            self.sim.up()
+        self.record.return_value = "stopped", self.labels()
+        with self.assertRaisesRegex(cli.Fail, "fresh"):
+            self.sim.up()
+        self.calls.assert_not_called()
+
     def test_start_existing_guest_and_reconfigure_only_while_stopped(self):
         for status, action in (("running", []), ("stopped", ["start"])):
             self.record.return_value = status, self.labels(mode="1280x720")

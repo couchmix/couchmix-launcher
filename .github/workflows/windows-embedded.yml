@@ -1,5 +1,6 @@
 name: Windows x64 embedded Python
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       candidate_run:
@@ -27,7 +28,7 @@ jobs:
         with:
           name: development-kit
           path: kit
-          run-id: ${{ inputs.candidate_run }}
+          run-id: ${{ inputs.candidate_run || github.run_id }}
           github-token: ${{ github.token }}
       - name: Install and build without a system Python on PATH
         shell: pwsh
@@ -35,5 +36,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64-embedded
+          overwrite: true
           path: embedded.json
           if-no-files-found: error

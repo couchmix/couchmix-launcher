@@ -842,6 +842,10 @@ class Sim:
             raise Fail("--mode must be a display size such as 1920x1080")
         record = self.record()
         image = self.image()
+        # Hosted Windows jobs prohibit msb's detached CREATE_BREAKAWAY_FROM_JOB.
+        # The opt-in owner stays in that job and shares normal lifecycle/stop semantics.
+        attached = self.disk_state and os.environ.get("COUCHMIX_SIM_ATTACHED") == "1"
+        owner = None
         if record and not self.compatible(record[1], mode):
             if record[0] != "stopped":
                 raise Fail(f"stop {self} with {COMMAND} down --target sim before changing its image or settings")
@@ -857,24 +861,62 @@ class Sim:
             if self.disk_state:
                 labels[self.owner + ".storage"] = "ext4"
                 mount += ":kind=disk,size=8G"
+            if attached:
+                labels[self.owner + ".attached"] = "1"
             flags = [flag for key, value in labels.items() for flag in ("--label", key + "=" + value)]
             say(f"Starting {self} from {image}. The first launch downloads the image.")
             cpus, memory = sim_resources()
-            self.run("create", image, "--name", self.container, "-c", cpus, "-m", memory,
-                     "--mount-named", mount,
-                     "-p", f"127.0.0.1:{self.port}:5901", "--init", "/usr/local/bin/couchmix-init",
-                     "--init-env", "COUCHMIX_DEV_MODE=" + mode, *flags, timeout=1800)
+            settings = ["--name", self.container, "-c", cpus, "-m", memory, "--mount-named", mount,
+                        "-p", f"127.0.0.1:{self.port}:5901", "--init", "/usr/local/bin/couchmix-init",
+                        "--init-env", "COUCHMIX_DEV_MODE=" + mode, *flags]
+            if attached:
+                owner = self.attached_run(*settings, "--entrypoint", "/bin/sleep", image, "--", "infinity")
+            else:
+                self.run("create", image, *settings, timeout=1800)
         elif record[0] == "stopped":
-            self.run("start", self.container, timeout=120)
+            if attached:
+                if record[1].get(self.owner + ".attached") != "1":
+                    raise Fail("select a fresh COUCHMIX_DEV_CONTAINER for attached Windows startup")
+                owner = self.attached_run("--name", self.container, "--", "infinity")
+            else:
+                self.run("start", self.container, timeout=120)
         elif record[0] != "running":
             raise Fail(f"{self} is {record[0]}; inspect it with msb --local inspect {self.container}")
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + (1800 if owner else 60)
         while time.monotonic() < deadline:
+            if owner and (status := owner.poll()) is not None:
+                raise Fail(f"attached msb run exited {status} before the console was ready")
             if self.viewer_ready():
+                if owner:
+                    # The attached launch returns a process handle before the VM
+                    # exists. An unrelated listener cannot establish guest ownership.
+                    current = self.record()
+                    if not current or current[0] != "running":
+                        time.sleep(.25)
+                        continue
+                    if not self.compatible(current[1], mode):
+                        raise Fail("the attached simulator configuration differs from the requested guest")
                 return
             time.sleep(.25)
-        raise Fail(f"the console did not become ready within 60 seconds. Inspect its boot log with "
+        if owner:
+            # Allow guest PID 1 to sync the named disk before closing the owner.
+            self.down()
+            try:
+                owner.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                owner.terminate()
+                owner.wait(timeout=10)
+        raise Fail(f"the console did not become ready before the startup deadline. Inspect its boot log with "
                    f"msb --local logs --source system {self.container}")
+
+    def attached_run(self, *args):
+        # Redirect all handles: up returns on readiness while the owner continues
+        # until a separate down stops PID 1. Inherited pipes would keep callers blocked.
+        log = os.path.join(state_dir(), "msb-" + self.container + ".log")
+        say(f"Attached microsandbox owner log: {log}")
+        with open(log, "wb") as stream:
+            return subprocess.Popen(self.command("run", "--no-stdin", *args), stdin=subprocess.DEVNULL,
+                                    stdout=stream, stderr=subprocess.STDOUT)
 
     def viewer_ready(self):
         import http.client

@@ -1,6 +1,14 @@
 name: Windows WHP verification
 
 on:
+  workflow_call:
+    inputs:
+      expected_index:
+        required: true
+        type: string
+      release_repository:
+        required: true
+        type: string
   workflow_dispatch:
   push:
     branches: [verify/windows-whp]
@@ -12,7 +20,7 @@ jobs:
   whp:
     name: WHP on Windows x64
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -20,7 +28,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: dev/tests/m0-windows.ps1
+          sparse-checkout: |
+            dev/tests/m0-windows.ps1
+            dev/spikes/installed-sim.py
+            dev/kit_source.py
           sparse-checkout-cone-mode: false
       - name: Inspect Windows and enable WHP on the disposable runner
         run: |
@@ -72,3 +83,48 @@ jobs:
           }
           $env:PATH = "$bin;$env:PATH"
           & ./dev/tests/m0-windows.ps1 -Mode Both -Diagnostics -Attached
+      - uses: actions/setup-python@v5
+        if: inputs.expected_index != ''
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        if: inputs.expected_index != ''
+        with:
+          name: development-kit
+          path: dist
+      - uses: actions/download-artifact@v4
+        if: inputs.expected_index != ''
+        with:
+          name: dev-console-candidate
+          path: image
+      - name: Boot the installed kit on WHP and verify the browser, gameplay and save across restart
+        if: inputs.expected_index != ''
+        env:
+          COUCHMIX_SIM_ATTACHED: '1'
+          COUCHMIX_DEV_CONTAINER: couchmix-release-whp
+          COUCHMIX_DEV_VOLUME: couchmix-release-whp-state
+          MSB_BACKEND: local
+          EXPECTED_INDEX: ${{ inputs.expected_index }}
+          RELEASE_REPOSITORY: ${{ inputs.release_repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install playwright==1.65.3
+          python -m playwright install --only-shell chromium
+          $env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path
+          . ./dist/install.ps1
+          $cli = (Get-Command couchmix.cmd).Source
+          try {
+            python dev/spikes/installed-sim.py --cli $cli --receipt installed-sim-windows.json `
+              --image-archive image/console.oci.tar --expected-index $env:EXPECTED_INDEX --repository $env:RELEASE_REPOSITORY
+          } finally {
+            & $cli down --target sim
+          }
+      - uses: actions/upload-artifact@v4
+        if: inputs.expected_index != ''
+        with:
+          name: installed-sim-windows
+          path: installed-sim-windows.json
+          overwrite: true
+          if-no-files-found: error

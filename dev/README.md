@@ -113,14 +113,42 @@ with **Contents: write** on that repository. The source tag triggers the
 workflow and GitHub creates the matching release tag in the artifacts
 repository. A release into the source repository uses its existing tag.
 
-A push to `verify/release-candidate` exercises the full pipeline in the
-private repository. It produces a SHA-scoped kit, builds C and C++ carts on
-all four supported hosts and boots the archived image for the browser and save tests.
-A version tag promotes the exact tested index to
-`ghcr.io/couchmix/dev-console` after those checks. If the first package is
-private, make the GHCR package publicly readable and rerun that release.
-Publication verifies anonymous image access before creating the GitHub
-release. A retry uses the index already associated with that revision.
+The console image lives at `ghcr.io/<lowercase-release-owner>/dev-console`.
+Before the first tag push, a package admin must prepare that public package.
+If the package already exists, verify its contents and visibility in GitHub
+Packages. For a new package, sign into GHCR with permission to create packages
+in the destination account and push a scratch image under a non-release tag:
+
+```sh
+image=ghcr.io/example-studio/dev-console  # substitute the release repository's owner
+printf 'FROM scratch\nLABEL org.opencontainers.image.description="Couchmix package bootstrap"\n' |
+  docker build --tag "$image:visibility-bootstrap" -
+docker push "$image:visibility-bootstrap"
+```
+
+In the package settings, choose **Change visibility → Public**. Run
+`skopeo list-tags --no-creds "docker://$image"` to verify anonymous access.
+Grant the workflow's source repository write access under **Manage Actions access**
+when using its GitHub token. For a different owner, set the Actions secret
+`COUCHMIX_PACKAGE_TOKEN` to a classic PAT with `write:packages` and package
+write access, and the variable `COUCHMIX_PACKAGE_USER` to its GitHub username.
+These credentials apply only to image promotion. [GitHub package visibility and access](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+
+Manual release builds and pushes to `verify/release-candidate` build both native
+guest images, assemble the full kit, and test the installed CLI. The gates cover
+C and C++ builds on four hosts, embedded Python on Windows x64, the x64 WHP
+probes, and browser/game/save tests on both Linux and Windows x64. On hosted
+Windows, `COUCHMIX_SIM_ATTACHED=1` keeps the microsandbox process in the runner's
+job. The installed `couchmix up` creates the same labeled guest, PID 1, loopback
+viewer and ext4 state volume, and `couchmix down` controls shutdown. Select a
+fresh sandbox name for the first attached run.
+
+Only a version tag promotes the tested index. Tag builds check anonymous
+package visibility before building and again before promotion. On retry they
+recover a previously promoted index by digest and verify its source revision.
+Publication verifies anonymous access to the version and digest, uploads and
+checks every asset on a draft, and verifies the public downloads after publishing.
+Rerun the failed job after correcting package access or a transient upload error.
 
 To build a local candidate for that destination, pass
 `--repository OWNER/REPO` to `dev/build-release.py`. The manual workflow's

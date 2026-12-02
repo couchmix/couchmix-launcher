@@ -12,6 +12,11 @@ def repository_name(value):
     return value
 
 
+def image_repository(repository):
+    owner = repository_name(repository).split("/", 1)[0].lower()
+    return f"ghcr.io/{owner}/dev-console"
+
+
 def installer_bytes(name, tag, digest, repository):
     template = Path(__file__).with_name(name).read_text(encoding="utf-8")
     return (template.replace("@COUCHMIX_TAG@", tag)
