@@ -1313,9 +1313,15 @@ def remote(target, script, *args):
     p = subprocess.Popen(target.python(script, *args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)
     try:
-        for line in iter(lambda: p.stdout.readline(8192), b""):
-            sys.stdout.write("".join(c for c in line.decode("utf-8", "replace") if c.isprintable() or c in "\n\t"))
+        import codecs
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        while True:
+            chunk = p.stdout.read1(8192)
+            text = decoder.decode(chunk, final=not chunk)
+            sys.stdout.write("".join(c for c in text if c.isprintable() or c in "\n\t"))
             sys.stdout.flush()
+            if not chunk:
+                break
         return p.wait()
     except (KeyboardInterrupt, BrokenPipeError):
         p.stdin.close()
