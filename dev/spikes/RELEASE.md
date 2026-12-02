@@ -2,11 +2,19 @@
 
 The original private release candidate passed the four-host CI run and the ROCK 5C checks. Three physical checks across two setups were deferred for this milestone. The audit fixes have a separate verification record below. [Deferred device checks](#deferred-device-checks)
 
+## Follow-up review
+
+Two builds from the 305 verified Debian packages produced the same 175,238,203-byte sysroot, SHA-256 `7d970f6af447680401f015d02a76516cbaf4f15d9e251c34aae00de5dc1e37bc`. The SDK test builds and audits a game that links SDL2, SDL2_image, SDL2_mixer, SDL2_net and SDL2_ttf with an SDK cache path containing spaces. The installed kits on macOS 15 ARM64, Linux x64 and ARM64, and Windows x64 reported all five shared libraries in the resulting aarch64 ELF. [Four-host native verification](https://github.com/couchmix/couchmix-launcher/actions/runs/46972291699)
+
+A Linux KVM guest served a nested 16 MiB asset from its state disk and rejected an occupied port before the CLI read the payload. On a normal direct stop, the shutdown test verified both ext4 journals and recovered the saved file after restart. With the checkpoint mount deliberately failing, the guest made five attempts, synced and powered off in 6.6 seconds. This fallback can require journal recovery on the next boot.
+
+Chromium downloaded a successful screenshot and displayed capture failures in the live session. A separate test confirmed that the guest audio service reaped daemons that ignored SIGTERM. [Local regression suites](#local-regression-suites)
+
 ## Audit fixes at `fbf6711d`
 
 The private manual release run built the Linux AMD64 and ARM64 images and assembled the installation kit. Two independent builds produced the same 175,236,674-byte sysroot, SHA-256 `64b4b456bdff0b29dabc63cfcc2afc5428e8bf4da9daaddade19287a96c29760`. Both Linux architectures and Windows x64 installed the kit and built the C and C++ carts. Windows also passed the installer test with embedded Python. [Private release run](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700) · [Kit](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/artifacts/15646155015)
 
-Native macOS SDK verification for this kit remains open. GitHub cancelled two macOS 15 jobs and a macOS 26 job before checkout because it could not allocate a hosted Apple Silicon runner. [First macOS 15 attempt](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/job/143720257823) · [macOS 15 retry](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/job/143731419440) · [macOS 26 attempt](https://github.com/couchmix/couchmix-launcher/actions/runs/46955249949/job/143727616787)
+This older kit did not receive a native macOS SDK result. GitHub cancelled two macOS 15 jobs and a macOS 26 job before checkout because it could not allocate a hosted Apple Silicon runner. [First macOS 15 attempt](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/job/143720257823) · [macOS 15 retry](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/job/143731419440) · [macOS 26 attempt](https://github.com/couchmix/couchmix-launcher/actions/runs/46955249949/job/143727616787)
 
 The installed Linux and Windows x64 simulators reached the first frame in 12.33 s and 11.34 s respectively. Both browsers received stereo audio, delivered independent input from four simulated controllers, switched to 4K, and recovered the saved game color after a restart. The Windows job booted the production CLI inside the hosted runner's job object. [Linux receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/artifacts/15644934073) · [Windows WHP receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/artifacts/15644913934)
 
@@ -138,10 +146,12 @@ Milestone acceptance assumes the physical Pi 5 deployment and the Apple Silicon 
 
 ## Local regression suites
 
+The counts below cover the follow-up review at `8f943b88`. The console suite used an isolated filesystem for disk-space assertions. The developer suite exercised the managed SDK, Chromium, PipeWire, PowerShell and KVM. The C shim tests also passed.
+
 | Suite | Passed | Environment skips |
 | --- | ---: | ---: |
-| `dev/tests` | 238 | 0 |
-| `console/tests` | 773 | 37 |
+| `dev/tests` | 254 | 2 |
+| `console/tests` | 779 | 34 |
 | `console/runner/tests` | 49 | 9 |
 | Console input tests | 77 | 16 |
-| **Total** | **1,137** | **62** |
+| **Total** | **1,159** | **61** |
