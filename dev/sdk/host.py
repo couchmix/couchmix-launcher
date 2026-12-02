@@ -1,6 +1,20 @@
-"""Identify the native Windows host, including when Python runs under emulation."""
+"""Host detection for native SDK helpers."""
+import platform
+import sys
 
 WINDOWS_REQUIREMENT = "Couchmix on Windows requires an x64 (AMD64) host."
+
+
+def macos_helper_target():
+    if sys.platform != "darwin":
+        return []
+    # Zig 0.15 selects Apple's active SDK for an implicit native target. Its
+    # Mach-O linker cannot use newer SDK stubs. An explicit Darwin target uses
+    # Zig's bundled headers and libSystem.tbd, even on a Mac without Xcode.
+    arch = platform.machine().lower()
+    if arch == "arm64":
+        arch = "aarch64"
+    return ["-target", arch + "-macos.11.0"]
 
 
 def windows_arch():

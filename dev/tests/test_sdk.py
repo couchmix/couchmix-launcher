@@ -19,7 +19,7 @@ DEV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEV))
 sys.path.insert(0, str(DEV.parent / "console"))
 from runner import manifest, pack
-from sdk import artifacts, pkg_config, toolchain
+from sdk import artifacts, host, pkg_config, toolchain
 from test_tool import elf, make_tree
 
 
@@ -45,6 +45,14 @@ class SDK(unittest.TestCase):
                 self.assertIn("/" + pins["version"] + "/", pin["url"])
                 seen.add(pin["sha256"])
         self.assertEqual(len(seen), len(expected))
+
+    def test_macos_helpers_select_zigs_bundled_darwin_sdk(self):
+        with mock.patch.object(sys, "platform", "darwin"):
+            for machine, zig_arch in (("arm64", "aarch64"), ("x86_64", "x86_64")):
+                with mock.patch.object(host.platform, "machine", return_value=machine):
+                    self.assertEqual(host.macos_helper_target(), ["-target", zig_arch + "-macos.11.0"])
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertEqual(host.macos_helper_target(), [])
 
     def test_emulated_windows_x64_rejected_before_sdk_download(self):
         with mock.patch.object(toolchain.platform, "system", return_value="Windows"), \

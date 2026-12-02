@@ -17,6 +17,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+from .host import macos_helper_target
+
 try:
     from ntpath import isreserved as _windows_reserved
 except ImportError:  # Python 3.9–3.12
@@ -68,7 +70,7 @@ def _tar_stream(path, name, zig):
         # already-installed Zig SDK contains the decoder for every host.
         helper = path.parent / ("unzstd.exe" if os.name == "nt" else "unzstd")
         with resources.as_file(resources.files(__package__).joinpath("unzstd.zig")) as source:
-            subprocess.run([zig, "build-exe", "-O", "ReleaseSafe", "-fstrip",
+            subprocess.run([zig, "build-exe", *macos_helper_target(), "-O", "ReleaseSafe", "-fstrip",
                             "-femit-bin=" + str(helper), source], cwd=path.parent, check=True)
         decoder = [helper]
     with path.open("rb") as compressed, subprocess.Popen(

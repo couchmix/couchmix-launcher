@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from . import artifacts
-from .host import WINDOWS_REQUIREMENT, windows_arch
+from .host import WINDOWS_REQUIREMENT, macos_helper_target, windows_arch
 
 
 TARGET = "aarch64-linux-gnu.2.41"
@@ -82,7 +82,7 @@ def _wrappers(cache, commands, sysroot, has_pkg_config):
     helpers = {"couchmix-rust-cc": "rust_linker.py"}
     helpers["pkg-config"] = "pkg_config.py"
     scripts = {name: resources.files(__package__).joinpath(name).read_bytes() for name in helpers.values()}
-    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, helpers, has_pkg_config, 7], sort_keys=True).encode()
+    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, helpers, has_pkg_config, 8], sort_keys=True).encode()
     fingerprint += b"".join(scripts.values())
     dest = cache / ("tools-" + hashlib.sha256(fingerprint).hexdigest()[:20])
     if dest.is_dir():
@@ -107,7 +107,7 @@ def _wrappers(cache, commands, sysroot, has_pkg_config):
         if not has_pkg_config:
             source = sysroot / "usr/share/couchmix/u-config"
             flags = (["-target", "x86_64-windows-gnu", "-fno-builtin", "-nostdlib",
-                      "-Wl,--entry,mainCRTStartup", "-lkernel32"] if windows else [])
+                      "-Wl,--entry,mainCRTStartup", "-lkernel32"] if windows else macos_helper_target())
             entry = source / ("main_windows.c" if windows else "main_posix.c")
             binary = root / ("u-config.exe" if windows else "u-config")
             subprocess.run([commands["CC"][0], "cc", "-Os", entry, *flags, "-o", binary],
