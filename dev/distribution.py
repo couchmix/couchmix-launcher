@@ -321,6 +321,35 @@ def _reserve_tag(repo, attempt):
     raise ValueError(f"another publication owns tag {tag}; retry after that publication finishes")
 
 
+def _verified_assets(repo, release, hashes, *, recover=False):
+    """Check the assets on an owned release. A failed draft upload can leave a placeholder."""
+    names = set()
+    for asset in release["assets"]:
+        name = asset["name"]
+        if name not in hashes or name in names:
+            raise ValueError(f"unexpected release asset {name!r}")
+        if asset.get("state") == "starter":
+            if not (recover and release["isDraft"] and asset.get("size") == 0):
+                raise ValueError(f"incomplete release asset {name!r}")
+            # GitHub reserves the filename on a 502. Delete only that specific
+            # empty placeholder by ID, so a retry never clobbers uploaded bytes.
+            endpoint = f"repos/{repo}/releases/assets/"
+            match = re.fullmatch(re.escape("https://api.github.com/" + endpoint) + r"([0-9]+)",
+                                 asset.get("apiUrl", ""), re.IGNORECASE | re.ASCII)
+            if not match:
+                raise ValueError(f"cannot identify incomplete asset {name!r}")
+            _gh("api", "--method", "DELETE", endpoint + match[1])
+            continue
+        digest = asset.get("digest")
+        if not digest:  # Older gh versions omit the API's digest field.
+            with tempfile.TemporaryDirectory() as tmp:
+                digest = "sha256:" + _sha(_download(repo, release, name, Path(tmp)))
+        if digest != hashes[name]:
+            raise ValueError(f"existing {name} differs from the release candidate")
+        names.add(name)
+    return names
+
+
 def _publish_files(repo, attempt, output):
     tag = attempt["tag"]
     files = sorted(output.iterdir())
@@ -336,30 +365,14 @@ def _publish_files(repo, attempt, output):
         release = _release(repo, tag)
     if not release or release["body"].strip() != notes:
         raise ValueError(f"another publication owns release {tag}; retry after that publication finishes")
-    def checked_assets(record):
-        names = set()
-        with tempfile.TemporaryDirectory() as tmp:
-            for asset in record["assets"]:
-                name = asset["name"]
-                if name not in hashes:
-                    raise ValueError(f"unexpected asset in release {tag}: {name!r}")
-                digest = asset.get("digest")
-                if not digest:  # Older gh versions omit the API's digest field.
-                    downloaded = _download(repo, record, name, Path(tmp))
-                    digest = "sha256:" + _sha(downloaded)
-                    downloaded.unlink()
-                if digest != hashes[name]:
-                    raise ValueError(f"asset digest mismatch in release {tag}: {name!r}")
-                names.add(name)
-        return names
-
-    remote = checked_assets(release)
+    remote = _verified_assets(repo, release, hashes, recover=True)
     missing = [str(f) for f in files if f.name not in remote]
     if release["isDraft"]:
         if missing:
             _gh("release", "upload", tag, "-R", repo, *missing)
         verified = _release(repo, tag)
-        if not verified or verified["body"].strip() != notes or checked_assets(verified) != set(hashes):
+        if (not verified or verified["body"].strip() != notes
+                or _verified_assets(repo, verified, hashes) != set(hashes)):
             raise ValueError(f"GitHub has not verified all assets for {tag}; rerun publish to resume")
         if _snapshot(_release(repo)) != attempt["parent"]:
             raise ValueError("latest release changed during upload; rerun publish to merge the new catalog")

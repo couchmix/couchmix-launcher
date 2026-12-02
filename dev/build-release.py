@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import zipfile
 from kit_source import DEFAULT_REPOSITORY as REPO, installer_bytes, repository_name
 
@@ -98,7 +97,7 @@ def build(tag, archive, dist, image=None, repository=REPO):
 
 
 def publish(tag, dist, repository=REPO):
-    from distribution import _download, _gh, _release
+    from distribution import _gh, _release, _verified_assets
     repository_name(repository)
     if _gh("api", f"repos/{repository}", "--jq", ".visibility") != "public":
         raise ValueError(f"{repository} must be public for anonymous installer and sysroot downloads")
@@ -136,29 +135,8 @@ def publish(tag, dist, repository=REPO):
     def verified(record, recover=False):
         if not record or record["tagName"] != tag or record["body"].strip() != notes:
             raise ValueError(f"{tag} is absent or belongs to a different release")
-        assets = set()
-        for asset in record["assets"]:
-            name = asset["name"]
-            if name not in hashes or name in assets:
-                raise ValueError(f"unexpected release asset {name!r}")
-            # GitHub can leave a zero-byte starter after a failed upload.
-            # Address that placeholder by its immutable ID, never by filename.
-            if record["isDraft"] and recover and asset.get("state") == "starter" and asset.get("size") == 0:
-                api_url = asset.get("apiUrl", "")
-                endpoint = f"repos/{repository}/releases/assets/"
-                match = re.fullmatch(re.escape("https://api.github.com/" + endpoint) + r"([0-9]+)", api_url)
-                if not match:
-                    raise ValueError(f"cannot identify incomplete asset {name!r}")
-                _gh("api", "--method", "DELETE", endpoint + match[1])
-                continue
-            digest = asset.get("digest")
-            if not digest:
-                with tempfile.TemporaryDirectory() as tmp:
-                    digest = "sha256:" + sha256(_download(repository, record, name, Path(tmp)))
-            if digest != "sha256:" + hashes[name]:
-                raise ValueError(f"existing {name} differs from the release candidate")
-            assets.add(name)
-        return assets
+        return _verified_assets(repository, record, {name: "sha256:" + digest for name, digest in hashes.items()},
+                                recover=recover)
 
     missing = names - verified(release, recover=True)
     if not release["isDraft"]:

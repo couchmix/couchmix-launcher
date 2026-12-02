@@ -194,6 +194,63 @@ class Distribution(unittest.TestCase):
             self.assertEqual(remote.releases[first_tag]["assets"], snapshot)
             self.assertIn(stable, remote.releases[remote.latest]["assets"])
 
+    def test_retry_after_github_reserves_an_empty_asset_on_upload_failure(self):
+        remote = GitHub()
+        failed = False
+        deleted = []
+        api = "repos/example/game/releases/assets/79"
+        name = "game-r2.cmx"
+
+        def interrupted(command, verb, *args, **kwargs):
+            nonlocal failed
+            if command == "release" and verb == "upload" and not failed:
+                failed = True
+                files = remote.releases[args[0]]["assets"]
+                files["catalog.json"] = Path(args[args.index("-R") + 2]).read_bytes()
+                files[name] = b""
+                raise ValueError("HTTP 502: upload failed")
+            if command == "api" and verb == "--method":
+                self.assertEqual(args, ("DELETE", api))
+                draft, = remote.releases.values()
+                self.assertTrue(draft["isDraft"])
+                self.assertEqual(draft["assets"].pop(name), b"")
+                deleted.append(name)
+                return ""
+            result = remote.gh(command, verb, *args, **kwargs)
+            if command == "release" and verb == "view" and result:
+                record = json.loads(result)
+                for item in record["assets"]:
+                    if item["name"] == name and not deleted:
+                        item.update(state="starter", size=0, apiUrl="https://api.github.com/" + api,
+                                    digest=None)
+                return json.dumps(record)
+            return result
+
+        with patch.object(distribution, "_gh", interrupted):
+            self.assertEqual(self.publish(), 1)
+            self.assertIsNone(remote.latest)
+            self.assertEqual(self.publish(), 0)
+        self.assertEqual(deleted, [name])
+        files = remote.releases[remote.latest]["assets"]
+        sidecar = json.loads(files["game.cmx.json"])
+        self.assertEqual(hashlib.sha256(files[name]).hexdigest(), sidecar["cart"]["sha256"])
+
+    def test_placeholder_recovery_requires_the_owned_draft_and_exact_asset(self):
+        name = "game.cmx"
+        hashes = {name: "sha256:" + "a" * 64}
+        asset = {"name": name, "state": "starter", "size": 0,
+                 "apiUrl": "https://api.github.com/repos/example/game/releases/assets/42"}
+        for draft, recovery, changes in [
+                (False, True, {}), (True, False, {}), (True, True, {"size": 42}),
+                (True, True, {"name": "unexpected.cmx"}),
+                (True, True, {"apiUrl": asset["apiUrl"].replace("/game/", "/elsewhere/")}),
+                (True, True, {"state": "uploaded", "digest": "sha256:" + "b" * 64})]:
+            with self.subTest(changes=changes, draft=draft, recovery=recovery), patch.object(distribution, "_gh") as gh:
+                with self.assertRaises(ValueError):
+                    distribution._verified_assets("example/game", {"isDraft": draft, "assets": [dict(asset, **changes)]},
+                                                  hashes, recover=recovery)
+                gh.assert_not_called()
+
     def second_project(self):
         root = self.root / "other"
         shutil.copytree(self.tree, root / "cart")
