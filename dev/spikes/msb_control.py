@@ -154,6 +154,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="python:3.13-alpine")
     parser.add_argument("--agent-sandbox")
+    parser.add_argument("--small-guest", action="store_true",
+                        help="use one vCPU and 256 MiB for each new guest")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--init-handoff", action="store_true",
                       help="hand off PID 1 to a guest init that waits for the workload on direct msb stop")
@@ -172,21 +174,22 @@ def main():
         msb("volume", "create", volume)
         cleanup.callback(msb, "volume", "rm", volume)
         cleanup.callback(msb, "rm", "--force", name)
-        sandbox_args = ["--name", name, "-v", volume + ":/mnt/state", args.image]
+        size = ["-c", "1", "-m", "256M"] if args.small_guest else []
+        sandbox_args = [*size, "--name", name, "-v", volume + ":/mnt/state"]
         service_args = ["--", "python3", "-c", service]
         if args.init_handoff:
             init_script = INIT_HANDOFF_TEMPLATE.format(service=service)
-            msb("create", "--name", name, "-v", volume + ":/mnt/state",
+            msb("create", *sandbox_args,
                 "--init", "/usr/local/bin/python3",
                 "--init-arg", "-c", "--init-arg", init_script,
                 args.image)
             log_args = ["logs", "--source", "system", name]
         elif args.signal_first:
-            msb("create", *sandbox_args)
+            msb("create", *sandbox_args, args.image)
             job = msb("exec", "-d", name, *service_args).decode().strip()
             log_args = ["logs", "--job", job, name]
         else:
-            msb("run", "-d", *sandbox_args, *service_args)
+            msb("run", "-d", *sandbox_args, args.image, *service_args)
             log_args = ["logs", name]
         if not args.agent_sandbox:
             probe_agent(name)
@@ -204,7 +207,7 @@ def main():
         stop_elapsed = time.monotonic() - t0
         print(f"msb stop -t 30 finished in {stop_elapsed:.3f}s", flush=True)
         # Use a fresh VM to distinguish volume persistence from root-disk persistence.
-        markers = msb("run", "-v", volume + ":/mnt/state:ro", args.image,
+        markers = msb("run", *size, "-v", volume + ":/mnt/state:ro", args.image,
                       "--", "ls", "-1", "/mnt/state").splitlines()
         print("Files recovered from named volume:", markers, flush=True)
         verify(b"service-ready" in markers, "volume persists across guest stop")

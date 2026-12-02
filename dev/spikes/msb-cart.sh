@@ -1,33 +1,42 @@
 #!/usr/bin/env bash
-# Linux amd64 Milestone 0 spike. Run from a checkout with msb 0.8.4 on PATH.
+# Linux amd64/arm64 Milestone 0 spike. Run from a checkout with msb 0.8.4 on PATH.
 # The guest downloads Debian packages. No services or ports are exposed on the host.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 name="cmx-cart-spike-$(cat /proc/sys/kernel/random/uuid)"
-image=debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
-msb --local create "$image" --name "$name" -c 4 -m 4G -v "$repo:/repo:ro" \
+case $(uname -m) in
+  x86_64) digest=1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9; cpus=4; memory=4G ;;
+  aarch64) digest=65d15c0ac2dd6639a130a05ffaf36b9d60697ef8d07125d79aecaaa9871bc97b; cpus=1; memory=640M ;;
+  *) echo "This spike requires Linux amd64 or arm64." >&2; exit 2 ;;
+esac
+msb --local create "debian@sha256:$digest" --name "$name" -c "$cpus" -m "$memory" -v "$repo:/repo:ro" \
   --init /bin/sh --init-arg -c --init-arg \
   'while [ ! -x /usr/local/bin/couchmix-init ]; do sleep 0.1; done; exec /usr/local/bin/couchmix-init'
 trap 'msb --local remove --force "$name"' EXIT
 
 msb --local exec --stream "$name" -- bash -se <<'SETUP'
 uname -a
-dpkg --add-architecture arm64
+arch=$(dpkg --print-architecture)
+case "$arch" in
+  amd64)
+    dpkg --add-architecture arm64
+    tools=(qemu-user-static qemu-user-binfmt gcc-aarch64-linux-gnu libc6-dev-arm64-cross)
+    compiler=aarch64-linux-gnu-gcc
+    readelf=aarch64-linux-gnu-readelf ;;
+  arm64)
+    tools=(gcc libc6-dev)
+    compiler=gcc
+    readelf=readelf ;;
+  *) exit 2 ;;
+esac
 apt-get update -qq
 source /repo/console/pi/steps/packages.sh
 mapfile -t qt < <(grep -E '^[a-z0-9]' /repo/launcher/packages.txt)
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
-  "${PKGS_RUNTIME[@]/%/:arm64}" "${qt[@]}" libsdl2-2.0-0:amd64 labwc wlr-randr \
+  "${PKGS_RUNTIME[@]/%/:arm64}" "${qt[@]}" "libsdl2-2.0-0:$arch" labwc wlr-randr \
   wlrctl wtype wayvnc grim tini python3-seccomp python3-dbus-fast bubblewrap \
-  qemu-user-static qemu-user-binfmt gcc-aarch64-linux-gnu libc6-dev-arm64-cross procps
-dpkg-query -W bubblewrap labwc libsdl3-0:arm64 qemu-user-static
-if ! mountpoint -q /proc/sys/fs/binfmt_misc; then
-  mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
-fi
-if ! test -f /proc/sys/fs/binfmt_misc/qemu-aarch64; then
-  cat /usr/lib/binfmt.d/qemu-aarch64.conf > /proc/sys/fs/binfmt_misc/register
-fi
-cat /proc/sys/fs/binfmt_misc/qemu-aarch64
+  "${tools[@]}" procps
+dpkg-query -W bubblewrap labwc libsdl3-0:arm64
 unshare -Urmpf --mount-proc true
 ls -l /dev/uinput
 python3 - <<'PY'
@@ -57,9 +66,9 @@ cp /repo/console/carts/out/{hello_sdl3,probe}.cmx{,.json} couchmix/carts/
 sha256sum couchmix/carts/hello_sdl3.cmx
 cd /repo/console/runner
 install -d /usr/local/lib/couchmix
-aarch64-linux-gnu-gcc -O2 -fPIC -fvisibility=hidden -shared shim.c shim_pulse.c \
+"$compiler" -O2 -fPIC -fvisibility=hidden -shared shim.c shim_pulse.c \
   -ldl -lpthread -o /usr/local/lib/couchmix/couchmix-shim.so
-aarch64-linux-gnu-readelf -h /usr/local/lib/couchmix/couchmix-shim.so | grep Machine
+"$readelf" -h /usr/local/lib/couchmix/couchmix-shim.so | grep Machine
 cat shim.c shim_pulse.c shim_pulse.h Makefile | sha256sum | cut -d' ' -f1 > /home/couch/couchmix-runner.stamp
 cat > /usr/local/bin/couchmix-init.tmp <<'INIT'
 #!/usr/bin/python3
@@ -82,12 +91,13 @@ def on_term(signum, frame):
 
 signal.signal(signal.SIGTERM, on_term)
 
-if not os.path.ismount("/proc/sys/fs/binfmt_misc"):
-    subprocess.run(["mount", "-t", "binfmt_misc", "binfmt_misc", "/proc/sys/fs/binfmt_misc"], check=True)
-if not os.path.exists("/proc/sys/fs/binfmt_misc/qemu-aarch64"):
-    with open("/usr/lib/binfmt.d/qemu-aarch64.conf", "rb") as src, \
-         open("/proc/sys/fs/binfmt_misc/register", "wb") as dst:
-        dst.write(src.read())
+if os.uname().machine == "x86_64":
+    if not os.path.ismount("/proc/sys/fs/binfmt_misc"):
+        subprocess.run(["mount", "-t", "binfmt_misc", "binfmt_misc", "/proc/sys/fs/binfmt_misc"], check=True)
+    if not os.path.exists("/proc/sys/fs/binfmt_misc/qemu-aarch64"):
+        with open("/usr/lib/binfmt.d/qemu-aarch64.conf", "rb") as src, \
+             open("/proc/sys/fs/binfmt_misc/register", "wb") as dst:
+            dst.write(src.read())
 
 pw = pwd.getpwnam("couch")
 env = {
@@ -189,8 +199,10 @@ SETUP
 msb --local exec --stream --user couch "$name" -- python3 - <<'PY'
 import json
 from pathlib import Path
+from platform import machine
 import socket
 import time
+from zipfile import ZipFile
 
 state = Path("/home/couch/couchmix/results")
 sock = Path("/tmp/xdg/couchmix.sock")
@@ -237,8 +249,14 @@ with socket.socket(socket.AF_UNIX) as conn:
         process = Path("/proc") / str(game)
         fields = dict(line.split(":", 1) for line in (process / "status").read_text().splitlines())
         print("NSpid", fields["NSpid"], "Seccomp", fields["Seccomp"])
-        assert fields["Seccomp"].strip() == "2"
-        assert "qemu" in (process / "cmdline").read_bytes().split(b"\0")[0].decode()
+        assert len(fields["NSpid"].split()) >= 2 and fields["Seccomp"].strip() == "2"
+        if machine() == "x86_64":
+            assert "qemu" in (process / "cmdline").read_bytes().split(b"\0")[0].decode()
+        else:
+            executable = process / "exe"
+            with ZipFile(state.parent / "carts/hello_sdl3.cmx") as cart:
+                assert executable.read_bytes() == cart.read("bin/hello_sdl3")
+            print("Native game executable matches cart:", executable.readlink())
         maps = (process / "maps").read_text()
         assert "/run/couchmix/couchmix-shim.so" in maps
         call("quit")
