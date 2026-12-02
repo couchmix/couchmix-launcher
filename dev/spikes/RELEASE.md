@@ -1,5 +1,23 @@
 # Zero-touch development kit acceptance
 
+The final private release rehearsal passed on December 2, 2026. One run built both OCI images and the installation kit, built C and C++ games on all five native hosts, and ran the installed browser simulator on Linux x64. Public promotion runs on release tags. [Final release workflow](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669)
+
+The kit was built from `e84bae3c6b368adff849a65f691a73e474794a5d`. This revision changes the hosted Linux runner's KVM permissions. Its source for the CLI, native SDK, starter and guest matches the preceding rehearsal. Independent verification checked the CLI, sysroot, both OCI manifests and the 47 layers in the downloaded image. [Installers, CLI and sysroot](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669/artifacts/15632687617) · [Multi-architecture OCI archive](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669/artifacts/15633062011)
+
+| Final release artifact | SHA-256 |
+| --- | --- |
+| `couchmix.pyz` | `2a756891cbe7e68dcb36fc2bbf9ea99857e72aa04f1a5050f7118e78120aef2b` |
+| `couchmix-1` sysroot | `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707` |
+| Two-platform OCI index | `2865ff5acb96cd05e44caa42ba72c7774def0d5a5e77b410a210418da1188eff` |
+
+A claimed ROCK 5C ran all ten final C and C++ cart archives downloaded from the five native jobs in this run. Every game paused, resumed and saved. First frames took 0.28–2.03 s, SIGTERM exits took 0.037–0.102 s, and observed peak memory ranged from 127.4 to 144.3 MiB. The physical console returned to idle and the claim was released. [Final cart hashes and hardware results](release-native-carts.json)
+
+The final hosted Linux x64 guest rendered its first frame in 11.00 s and exited 0.23 s after SIGTERM. Chromium received stereo audio on three connections, switched between 1080p and 4K, sent a gamepad report and recovered the saved color after restart. The same release on native ARM64 rendered 216 frames and captured a 1280×720 screenshot. Direct `msb --local stop -t 30` took 2.48 s and the reopened volume held the expected 292-frame save. [Hosted Linux x64 receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669/artifacts/15631773508) · [Native ARM64 receipt](release-sim-arm64.json)
+
+On Windows 11 x64 under nested WHP, Edge rendered the final kit at 1080p and received stereo audio. A shutdown during play preserved the new 635-frame save across restart. Client-observed first-frame times on two cold starts were **16.45 s and 14.77 s** against the 15 s requirement. The warm retry took 1.22 s. The supervisor measured 11.54 s and 12.49 s from jail spawn to first frame on the cold runs. Windows x64 simulation and save recovery work, with an intermittent cold-start timing failure in this nested setup. [Windows measurements](WHP.md)
+
+## First rehearsal and physical cart verification
+
 The December 2, 2026 private release rehearsal assembled both installers, the standalone CLI and the arm64 sysroot together. The CLI pins the OCI index built from the same commit, `f5ff6ee133f4dc5cd4a61ee6fcf2db581da8a889`. The archive was downloaded from Actions and independently checked against the CLI pin, both platform manifests and all 47 layer descriptors. [Private release rehearsal](https://github.com/couchmix/couchmix-launcher/actions/runs/46925592058)
 
 | Release artifact | SHA-256 |
@@ -8,7 +26,7 @@ The December 2, 2026 private release rehearsal assembled both installers, the st
 | `couchmix-1` sysroot | `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707` |
 | Two-platform OCI index | `70ce5335737f69d51ad858da070f0a6699f08117097c4f948261e4566262df90` |
 
-## Hardware and simulator coverage
+### Hardware and simulator coverage
 
 The installed CLI built the SDL3 starter as C and C++ on native Apple Silicon macOS, Linux x64 and ARM64, and Windows x64 and ARM64. The original `macos-15` job was cancelled before GitHub could assign a runner. A standard `macos-26` ARM64 runner used the same kit and passed both builds. [Apple Silicon retry](https://github.com/couchmix/couchmix-launcher/actions/runs/46929138370/job/143632459302)
 
@@ -25,6 +43,8 @@ On hosted Ubuntu, the first run booted the viewer and subsequently lost read/wri
 The rehearsal's ARM64 guest ran under KVM on the physical ROCK 5C. `hello_sdl3.cmx` rendered 221 frames at 59.46 FPS on the private 1280×720 display. A direct `msb --local stop -t 30` with `probe.cmx` running took 2.538 s. After restart, the CLI recovered the expected save magic and a frame count of 294. The board claim was released after cleanup. [ARM64 simulator results](SIM.md)
 
 On Windows 11 x64 with WHP, the rehearsal kit generated a fresh SDL3 starter and rendered its first frame in 7.78 s. Home paused and resumed it, and it exited 0.384 s after SIGTERM. Edge rendered the 1920×1080 noVNC canvas and received 31,680 stereo audio frames. A running probe wrote a new 417-frame save during `couchmix down`, and the next boot recovered it from the same ext4 volume. [Windows test procedure and results](WHP.md)
+
+## Pending device checks
 
 Remaining device checks are a physical Pi 5, a physical Bluetooth gamepad in the browser, an HVF guest boot on a capable Apple Silicon Mac, and WHP on Windows ARM64. The hosted Mac built the hardware SDK but could not create an HVF guest. The browser tests injected standard Gamepad API reports and verified the response in a rendered game. Windows ARM64 simulation is gated before runtime download. [Hosted macOS preflight and gamepad test](SIM.md) · [Windows host results](WHP.md)
 
