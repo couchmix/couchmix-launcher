@@ -106,6 +106,18 @@ class Bootstrap(unittest.TestCase):
             self.assertNotEqual(host.ensure_msb(install=True), str(self.source))
         self.assertIn("0.8.4-rc.1", self.source.read_text())
 
+    def test_version_warnings_and_broken_external_runtime(self):
+        with patch.object(host.shutil, "which", return_value=str(self.source)):
+            self.source.write_text('#!/bin/sh\necho warning >&2\nif test "$1" = --version; then echo "msb 0.8.4"; fi\n')
+            self.assertEqual(host.ensure_msb(), str(self.source))
+            self.source.write_text('broken executable')
+            self.assertNotEqual(host.ensure_msb(install=True), str(self.source))
+
+    def test_explicit_install_recovers_from_failed_external_doctor(self):
+        self.source.write_text('#!/bin/sh\nif test "$1" = --version; then echo "msb 0.8.4"; else exit 1; fi\n')
+        with patch.object(host.shutil, "which", return_value=str(self.source)):
+            self.assertNotEqual(host.ensure_msb(install=True), str(self.source))
+
     def test_existing_runtime_doctor_failure_is_actionable(self):
         self.source.write_text('#!/bin/sh\nif test "$1" = --version; then echo "msb 0.8.4"; '
                                'else printf "\\033[31mHVF unavailable\\033[0m\\n"; exit 1; fi\n')

@@ -965,7 +965,9 @@ def port_open(addr, port=22, timeout=3.0):
     try:
         with socket.create_connection((addr, port), timeout=timeout):
             return True
-    except OSError:
+    except OSError as error:
+        if sys.platform == "darwin" and error.errno == errno.EHOSTUNREACH:
+            raise Fail(SEND_HINTS["EHOSTUNREACH"]) from error
         return False
 
 
@@ -1001,16 +1003,28 @@ class PinnedConsole(Console):
 
     def ssh_opts(self):
         # OpenSSH parses an -o value again as an ssh_config directive.
-        known = state_path("known_hosts").replace(os.sep, "/")
+        known = os.path.abspath(state_path("known_hosts")).replace(os.sep, "/")
+        identity = os.path.abspath(os.path.expanduser(self.key))
+        # OpenSSH expands percent tokens and environment variables in these
+        # directives. An environment substitution inserts its value literally.
+        def literal(path):
+            name = "COUCHMIX_SSH_PATH_" + hashlib.sha256(os.fsencode(path)).hexdigest()
+            os.environ[name] = path
+            return "${" + name + "}"
+        identity_opts = ["-i", identity]
+        if "%" in identity or "$" in identity:
+            identity_opts = ["-o", "IdentityFile=" + literal(identity)]
+        if "%" in known or "$" in known:
+            known = literal(known)
         if re.search(r'[\s"\\]', known):
             known = '"' + known.replace("\\", "\\\\").replace('"', '\\"') + '"'
-        opts = ["-o", f"HostKeyAlias=couchmix-{self.id}",
+        opts = ["-F", "none", "-o", f"HostKeyAlias=couchmix-{self.id}",
                 "-o", f"UserKnownHostsFile={known}",
-                "-o", f"GlobalKnownHostsFile={os.devnull}",
+                "-o", "GlobalKnownHostsFile=none",
                 "-o", "StrictHostKeyChecking=yes",
                 "-o", "UpdateHostKeys=no",  # known_hosts is pair's alone
                 "-o", "HostKeyAlgorithms=ssh-ed25519",
-                "-o", "IdentitiesOnly=yes", "-i", os.path.expanduser(self.key),
+                "-o", "IdentitiesOnly=yes", *identity_opts,
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                 "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
                 "-o", "ConnectTimeout=5"]
@@ -1024,14 +1038,22 @@ class PinnedConsole(Console):
         so a failure here is the network's, not a key's."""
         if self.reached and time.monotonic() - self.reached < 10:
             return
-        if not port_open(self.addr):
-            self.refind()
+        try:
+            reachable = port_open(self.addr)
+        except Fail as network_error:
+            try:
+                self.refind()
+            except Fail as error:
+                raise Fail(f"{error}. {network_error}") from error
+        else:
+            if not reachable:
+                self.refind()
         self.reached = time.monotonic()
 
     def refind(self):
         say(f"{COMMAND}: {self} doesn't answer; looking for it on this network", sys.stderr)
         store = load_consoles()
-        consoles, _, _ = discover(seconds=1.5, want=self.id, store=store)
+        consoles, _, diagnostics = discover(seconds=1.5, want=self.id, store=store)
         c = next((c for c in consoles if c["id"] == self.id), None)
         if c and c["state"] != "dev":
             raise Fail(f"{self.label}: {NEXT_SAY[c['next']].format(id=self.id, console='')}")
@@ -1044,8 +1066,11 @@ class PinnedConsole(Console):
                     e["addrs"] = clean_addrs([a] + (e.get("addrs") or []))
                     save_consoles(store)
                 return
+        hint = ""
+        if diagnostics:
+            hint = " ".join(dict.fromkeys(e["hint"] for e in send_errors(diagnostics) if e["hint"]))
         raise Fail(f"can't reach {self}, and it didn't answer on this network: is it on, and on the same network "
-                   f"as this computer? ({COMMAND} find)")
+                   f"as this computer? ({COMMAND} find)" + (f" {hint}" if hint else ""))
 
 
 def console_for(which, store):
@@ -1285,10 +1310,14 @@ def remote(target, script, *args):
     ^C. Its stdin stays open meanwhile: closing it is how it learns we've
     gone (see FOLLOW)."""
     getattr(target, "reach", lambda: None)()
-    p = subprocess.Popen(target.python(script, *args), stdin=subprocess.PIPE)
+    p = subprocess.Popen(target.python(script, *args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT)
     try:
+        for line in iter(lambda: p.stdout.readline(8192), b""):
+            sys.stdout.write("".join(c for c in line.decode("utf-8", "replace") if c.isprintable() or c in "\n\t"))
+            sys.stdout.flush()
         return p.wait()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, BrokenPipeError):
         p.stdin.close()
         try:
             p.wait(timeout=5)
@@ -1296,8 +1325,10 @@ def remote(target, script, *args):
             p.kill()
         raise
     finally:
-        if p.stdin and not p.stdin.closed:
+        p.stdout.close()
+        if not p.stdin.closed:
             p.stdin.close()
+        p.wait()
 
 
 # ─── Playing a cart ───────────────────────────────────────────────────────
@@ -1389,6 +1420,7 @@ def default_watch(cart):
 class Project:
     def __init__(self, path):
         self.path = path
+        self.watch_filter = None
         self.dir = os.path.dirname(path)
         try:
             with open(path) as f:
@@ -1419,6 +1451,11 @@ class Project:
         if not self.build_cmd:
             if not self.there():
                 return False, f"there's no {rel} (no build command: something else makes it)", 0.0
+            if managed or bundle_from or self.cfg.get("bundle_from"):
+                try:
+                    cart_audit(self, bundle_from=bundle_from)
+                except (ValueError, RuntimeError, OSError, runner_modules()[0].Refused) as e:
+                    return False, str(e), 0.0
             return True, "", 0.0
         t = time.monotonic()
         env = dict(os.environ)
@@ -1447,7 +1484,7 @@ class Project:
             return False, out + f"\n(exit {r.returncode})", took
         if not self.there():
             return False, out + f"\nthe build made no {rel}", took
-        if managed:
+        if managed or bundle_from or self.cfg.get("bundle_from"):
             try:
                 cart_audit(self, bundle_from=bundle_from)
             except (ValueError, RuntimeError, OSError, runner_modules()[0].Refused) as e:
@@ -1492,7 +1529,11 @@ class Project:
                 except OSError:
                     continue
                 out[rel] = (st.st_mtime_ns, st.st_size)
-        return out
+        if self.watch_filter is None:
+            dev_modules()
+            from terminal_ui import WatchFilter
+            self.watch_filter = WatchFilter(self.dir)
+        return self.watch_filter.apply(out)
 
 
 def clean_name(name):
@@ -1575,11 +1616,6 @@ def cmd_build(args):
         raise Fail(output.strip())
     if output.strip():
         say(output.rstrip())
-    if not project.build_cmd:
-        try:
-            cart_audit(project, bundle_from=args.bundle_from)
-        except (ValueError, RuntimeError, OSError, runner_modules()[0].Refused) as e:
-            raise Fail(str(e)) from e
     say(f"Built {project.cart}" if project.build_cmd else f"Checked {project.cart}")
 
 
@@ -1823,10 +1859,10 @@ def prepare_dev_target(args, target):
 
 
 def dev_session(args, project, target, captures):
-    from terminal_ui import Terminal, LiveLog, visible_files
+    from terminal_ui import Terminal, LiveLog
 
     def scan():
-        return visible_files(project.dir, project.scan(captures))
+        return project.scan(captures)
 
     with closing(Agent(target)) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
             Terminal() as terminal, viewer_attachment(args, project, target) as viewer:
@@ -2557,6 +2593,8 @@ print(time.monotonic() - start)
         report["exit_reason"] = end["reason"]
         if "peak_bytes" not in report:
             raise Fail("the console did not report peak memory")
+        if not any(report["fits_memory_budget"].values()) or report.get("fits_scope_budget") is False:
+            raise Fail("peak memory exceeds the available game memory budget")
     finally:
         state = agent.sup("status")
         if (state.get("cart") == cart and state.get("state") in ("running", "paused", "launching")
@@ -2570,6 +2608,10 @@ def cmd_check(args):
         project = find_project(".")
         if not project:
             raise Fail(f"no {PROJECT_FILE} here or above")
+        if project.build_cmd:
+            ok, output, _ = project.build()
+            if not ok:
+                raise Fail(output.strip())
         report["static"] = cart_audit(project)
         if not args.static:
             target = make_target(args, project.cfg)
@@ -3897,6 +3939,7 @@ def main(argv=None):
     s.add_argument("--build", help="the build command, run here in a shell")
     s.add_argument("--cart", help="the cart the build makes, relative to here: a .cmx, or a directory with a "
                                   "manifest.json, packed before each copy")
+    s.add_argument("--toolchain", choices=["couchmix-1"], help="prepare the pinned cross-toolchain for builds")
     s.add_argument("--watch", action="append", help="files to watch, as a glob (** for any depth); repeat")
     s.add_argument("--force", action="store_true", help="write it again")
     s.add_argument("--agents", action="store_true",
@@ -3927,6 +3970,7 @@ def main(argv=None):
 
     s = sub.add_parser("dev", parents=[common], help="pair a TV and watch the project with logs and stats")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
+    s.add_argument("--mode", help="simulator output size, WxH (default 1920x1080)")
     s.add_argument("--viewer-port", type=int, help="attach the paired TV button to a viewer on this loopback port")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_dev)

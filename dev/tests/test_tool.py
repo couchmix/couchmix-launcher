@@ -133,6 +133,23 @@ class Offline(unittest.TestCase):
     def tool(self, *args, cwd=None):
         return subprocess.run([sys.executable, TOOL, *args], cwd=cwd or self.dir, capture_output=True, text=True)
 
+    def test_remote_log_strips_controls_and_preserves_text_layout(self):
+        target = mock.Mock()
+        target.python.return_value = [sys.executable, "-c",
+                                      "import sys; sys.stdout.buffer.write(" +
+                                      repr("  game: café\tready\x1b[2J\r\u202e!\n".encode()) + ")"]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cmdev.remote(target, cmdev.FOLLOW, "1", "0"), 0)
+        self.assertEqual(output.getvalue(), "  game: café\tready[2J!\n")
+
+    def test_init_managed_toolchain_and_dev_mode(self):
+        result = self.tool("init", "--toolchain", "couchmix-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(scratch.config(self.dir)["toolchain"], "couchmix-1")
+        with mock.patch.object(cmdev, "cmd_dev") as run:
+            cmdev.main(["dev", "--mode", "1280x720"])
+        self.assertEqual(run.call_args.args[0].mode, "1280x720")
+
     def test_init_writes_the_project(self):
         d = os.path.join(self.dir, "My Game")
         os.makedirs(os.path.join(d, "src"))
@@ -1191,8 +1208,8 @@ class Consoles(unittest.TestCase):
         known = os.path.join(self.state, "known_hosts")
         self.assertEqual(cmd[:cmd.index("--")], [
             "ssh", "-T", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
-            "-o", f"HostKeyAlias=couchmix-{ID_A}", "-o", f"UserKnownHostsFile={known}",
-            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+            "-F", "none", "-o", f"HostKeyAlias=couchmix-{ID_A}", "-o", f"UserKnownHostsFile={known}",
+            "-o", "GlobalKnownHostsFile=none", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
             "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "IdentitiesOnly=yes", "-i", self.key,
             "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "PasswordAuthentication=no",
             "-o", "KbdInteractiveAuthentication=no", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "-v"])
@@ -1204,6 +1221,14 @@ class Consoles(unittest.TestCase):
         tty.isatty = lambda: True
         with mock.patch.object(cmdev.sys, "stdin", tty):
             self.assertNotIn("BatchMode=yes", t.ssh())
+
+    def test_local_network_hint_survives_rediscovery(self):
+        self.remember(ID_A, "TV", ["192.168.1.10"], default=True)
+        with mock.patch.object(cmdev.sys, "platform", "darwin"), \
+                mock.patch.object(cmdev.socket, "create_connection", side_effect=OSError(cmdev.errno.EHOSTUNREACH, "unreachable")), \
+                mock.patch.object(cmdev, "discover", return_value=([], [], cmdev.new_report())), \
+                mock.patch.object(cmdev, "say"), self.assertRaisesRegex(cmdev.Fail, "Privacy_LocalNetwork"):
+            self.target().ready()
 
     def test_no_pin_no_ssh(self):
         self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)

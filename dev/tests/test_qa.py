@@ -155,6 +155,12 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(report["memory_source"], "scope")
         self.assertEqual(report["peak_bytes"], 1024 << 20)
 
+    def test_over_budget_is_a_failed_check(self):
+        for sample in ({"source": "rss", "peak": 4096 << 20},
+                       {"source": "scope", "peak": 1200 << 20, "max": 1100 << 20}):
+            with self.subTest(sample=sample), self.assertRaisesRegex(cmdev.Fail, "memory budget"):
+                self.run_smoke("exited", [sample, sample])
+
     def test_signal_death_is_not_a_clean_exit(self):
         with self.assertRaisesRegex(cmdev.Fail, "did not exit cleanly"):
             self.run_smoke("crashed")

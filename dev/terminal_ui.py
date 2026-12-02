@@ -46,6 +46,7 @@ class Terminal:
         self.tty = sys.stdout.isatty() and sys.stdin.isatty()
         self.handles = []
         self.rows = 0
+        self.escape = ""
         if self.tty and os.name == "nt":
             import ctypes
             from ctypes import wintypes
@@ -77,9 +78,26 @@ class Terminal:
                 return ""
         else:
             import select
-            if not select.select([sys.stdin], [], [], 0)[0]:
+            while select.select([sys.stdin], [], [], 0)[0]:
+                raw = os.read(sys.stdin.fileno(), 1)
+                if not raw:
+                    return ""
+                key = chr(raw[0])
+                if key == "\x1b":
+                    self.escape = "prefix"
+                elif self.escape == "prefix":
+                    self.escape = "csi" if key == "[" else "sequence" if key == "O" else ""
+                elif self.escape == "csi" and key == "[":
+                    # Linux virtual consoles encode F1-F5 as ESC [[ A-E.
+                    self.escape = "sequence"
+                elif self.escape in ("sequence", "csi"):
+                    self.escape = "sequence"
+                    if "@" <= key <= "~":
+                        self.escape = ""
+                else:
+                    break
+            else:
                 return ""
-            key = os.read(sys.stdin.fileno(), 1).decode("ascii", "ignore")
         if key == "\x03":
             raise KeyboardInterrupt
         return key.lower()
@@ -158,6 +176,58 @@ class LiveLog:
             self.proc.wait()
         self.reader.join()
         self.proc.stdout.close()
+
+
+class WatchFilter:
+    """Re-evaluate ignore rules when candidate paths or ignore metadata change."""
+    def __init__(self, root):
+        self.root = Path(root)
+        self.names = None
+        self.signature = None
+        self.visible = ()
+        self.dependencies = ()
+        self.git_metadata = set()
+        for directory in (self.root, *self.root.parents):
+            self.git_metadata.add(directory / ".gitignore")
+            marker = directory / ".git"
+            if not marker.exists():
+                continue
+            gitdir = marker
+            if marker.is_file():
+                line = marker.read_text(errors="replace").strip()
+                if line.startswith("gitdir: "):
+                    gitdir = directory / line[8:]
+            common = gitdir
+            if (gitdir / "commondir").is_file():
+                common = gitdir / (gitdir / "commondir").read_text().strip()
+            self.git_metadata.update((gitdir / "index", common / "info/exclude", common / "config"))
+            break
+        self.git_metadata.add(Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git/ignore")
+        git = shutil.which("git")
+        if git:
+            configured = subprocess.run([git, "-C", str(root), "config", "--path", "--get", "core.excludesFile"],
+                                        capture_output=True)
+            if configured.returncode == 0:
+                self.git_metadata.add(self.root / os.fsdecode(configured.stdout.rstrip(b"\r\n")))
+
+    def apply(self, snapshot):
+        names = snapshot.keys()
+        changed = self.names != names
+        if changed:
+            directories = {p for name in names for p in Path(name).parents}
+            self.dependencies = self.git_metadata | {self.root / p / ".gitignore" for p in directories}
+        stamps = []
+        for path in self.dependencies:
+            try:
+                st = path.stat()
+                stamps.append((st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino))
+            except OSError:
+                stamps.append(None)
+        if changed or stamps != self.signature:
+            self.visible = tuple(visible_files(self.root, snapshot))
+            self.names = set(names)
+            self.signature = stamps
+        return {name: snapshot[name] for name in self.visible}
 
 
 def visible_files(root, snapshot):

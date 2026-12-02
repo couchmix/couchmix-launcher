@@ -209,6 +209,41 @@ class NativeCLI(unittest.TestCase):
         subprocess.run(command + ["build"], check=True, capture_output=True)
         self.assertEqual((tree / "lib/libexample.so.1").read_bytes(), (vendor / "libexample.so.1").read_bytes())
 
+    @unittest.skipIf(os.name == "nt", "POSIX terminal byte sequences")
+    def test_terminal_ignores_split_function_and_cursor_keys(self):
+        term = terminal_ui.Terminal()
+        term.tty, term.escape = True, ""
+        read, write = os.pipe()
+        self.addCleanup(os.close, write)
+        with os.fdopen(read, "rb") as stream, patch.object(sys, "stdin", stream):
+            for byte in b"\x1bOS\x1b[C\x1bOR\x1bOP\x1b[1;5C\x1b[[C":
+                os.write(write, bytes([byte]))
+                self.assertEqual(term.key(), "")
+            os.write(write, b"r")
+            self.assertEqual(term.key(), "r")
+
+    def test_idle_watcher_reuses_git_result_and_invalidates_on_ignore_edit(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        rules = self.root / ".gitignore"
+        rules.write_text("cache\n")
+        filt = terminal_ui.WatchFilter(self.root)
+        snapshot = {"cache": 1, "src": 1}
+        with patch.object(terminal_ui, "visible_files", wraps=terminal_ui.visible_files) as filter_files:
+            self.assertEqual(filt.apply(snapshot), {"src": 1})
+            self.assertEqual(filt.apply(dict(snapshot, src=2)), {"src": 2})
+            filter_files.assert_called_once()
+            rules.write_text("src\n")
+            self.assertEqual(filt.apply(snapshot), {"cache": 1})
+
+    def test_static_check_builds_project_and_reports_failure(self):
+        (self.root / "couchmix-dev.json").write_text(json.dumps({
+            "cart": "game.cmx", "build": "python3 build.py"}))
+        (self.root / "build.py").write_text('raise SystemExit("intentional build failure")')
+        cmd = subprocess.run([sys.executable, TOOL, "-C", self.root, "check", "--static", "--json"],
+                             capture_output=True)
+        self.assertNotEqual(cmd.returncode, 0)
+        self.assertIn("intentional build failure", json.loads(cmd.stdout)["error"])
+
     def test_windows_terminal_hotkey(self):
         term = terminal_ui.Terminal()
         term.tty = True

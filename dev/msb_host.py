@@ -85,9 +85,12 @@ def sim_host_issue():
 
 def _diagnose(program, command):
     result = subprocess.run([str(program), command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=30,
+                            stderr=subprocess.PIPE, encoding="utf-8", errors="replace", timeout=30,
                             env=dict(os.environ, MSB_BACKEND="local", NO_COLOR="1"))
-    return result.returncode, result.stdout.strip()
+    output = result.stdout
+    if command == "doctor" or result.returncode:
+        output += "\n" + result.stderr
+    return result.returncode, output.strip()
 
 
 def ensure_msb(install=False, interactive=False):
@@ -105,8 +108,19 @@ def ensure_msb(install=False, interactive=False):
         candidates.append(Path(path))
     try:
         for program in candidates:
-            if program.is_file() and _diagnose(program, "--version") == (0, "msb " + VERSION):
-                break
+            if not program.is_file():
+                continue
+            try:
+                if _diagnose(program, "--version") != (0, "msb " + VERSION):
+                    continue
+                status, output = _diagnose(program, "doctor")
+            except (OSError, subprocess.TimeoutExpired):
+                if program == managed:
+                    raise
+                continue
+            if status and install and program != managed:
+                continue
+            break
         else:
             if interactive and not install:
                 print(f"Install microsandbox {VERSION} for the local simulator? [y/N] ", end="", file=sys.stderr,
@@ -124,7 +138,7 @@ def ensure_msb(install=False, interactive=False):
             program = root / binary
             if _diagnose(program, "--version") != (0, "msb " + VERSION):
                 raise RuntimeError(f"Installed {name} did not report microsandbox {VERSION}.")
-        status, output = _diagnose(program, "doctor")
+            status, output = _diagnose(program, "doctor")
         if status:
             printable = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
             lines = ["".join(c for c in line if c.isprintable())[:320] for line in printable.splitlines()[-12:]]
