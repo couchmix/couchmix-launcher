@@ -205,9 +205,12 @@ def relocate_cmake(path, tree):
     # prefix detection written for a native /usr install.
     updated = re.sub(r'(?<=")/usr(?=/|")', "${_COUCHMIX_PACKAGE_USR}", original)
     if original != updated:
-        path.write_text(f'get_filename_component(_COUCHMIX_PACKAGE_USR '
-                        f'"${{CMAKE_CURRENT_LIST_DIR}}/{prefix}" ABSOLUTE)\n' + updated,
-                        encoding="utf-8")
+        updated = (f'get_filename_component(_COUCHMIX_PACKAGE_USR '
+                   f'"${{CMAKE_CURRENT_LIST_DIR}}/{prefix}" ABSOLUTE)\n' + updated)
+    updated = updated.replace("CMAKE_CURRENT_LIST_DIR ${CMAKE_CURRENT_LIST_DIR} REALPATH",
+                              'CMAKE_CURRENT_LIST_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH')
+    if updated != original:
+        path.write_text(updated, encoding="utf-8")
 
 
 def add_pkg_config(tree, cache):
@@ -238,13 +241,18 @@ def pack_tar(tree, output):
     with tarfile.open(output, "w", format=tarfile.GNU_FORMAT) as archive:
         names = set()
         for path in sorted(tree.rglob("*")):
-            if path.is_dir():
+            if path.is_dir() and any(path.iterdir()):
                 continue
             name = path.relative_to(tree).as_posix()
             if name.casefold() in names:
                 raise ValueError(f"case-insensitive filename collision: {name}")
             names.add(name.casefold())
             info = tarfile.TarInfo(name)
+            if path.is_dir():
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                archive.addfile(info)
+                continue
             info.size = path.stat().st_size
             info.mode = 0o644
             with path.open("rb") as f:
@@ -267,6 +275,8 @@ def build(output, cache):
         print(f"Verified {len(debs)} Debian packages", flush=True)
         tree = temp / "tree"
         unpack(debs, tree)
+        # SDL2's CMake package validates its bindir even for library-only users.
+        (tree / "usr/bin").mkdir(exist_ok=True)
         for path in tree.rglob("*.pc"):
             relocate_pc(path, tree)
         for path in tree.rglob("*.cmake"):

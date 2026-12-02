@@ -272,6 +272,33 @@ class SDK(unittest.TestCase):
                                  {"libstdc++.so.6", "libc++.so.1", "libc++abi.so.1", "libunwind.so.1"})
 
     @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1", "requires pinned release SDK artifacts")
+    def test_cmake_can_find_and_link_sdl2_family(self):
+        generator = "Ninja" if shutil.which("ninja") else "Unix Makefiles"
+        if not shutil.which("cmake") or (generator != "Ninja" and (os.name == "nt" or not shutil.which("make"))):
+            self.skipTest("requires CMake with Ninja or Unix Makefiles")
+        env = toolchain.build_environment()
+        source = self.root / "SDL2 game"
+        source.mkdir()
+        (source / "main.c").write_text(
+            "#include <SDL.h>\n#include <SDL_image.h>\n#include <SDL_mixer.h>\n"
+            "#include <SDL_net.h>\n#include <SDL_ttf.h>\n"
+            "int main(void) { SDL_version v; SDL_GetVersion(&v); return v.major + "
+            "IMG_Linked_Version()->major + Mix_Linked_Version()->major + "
+            "SDLNet_Linked_Version()->major + TTF_Linked_Version()->major; }\n")
+        (source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.21)\nproject(probe C)\nadd_executable(game main.c)\n"
+            "foreach(pkg IN ITEMS SDL2 SDL2_image SDL2_mixer SDL2_ttf SDL2_net)\n"
+            "  find_package(${pkg} CONFIG REQUIRED)\n"
+            "  target_link_libraries(game PRIVATE ${pkg}::${pkg})\n"
+            "endforeach()\n")
+        build = self.root / "output"
+        subprocess.run(["cmake", "-S", str(source), "-B", str(build), "-G", generator], env=env, check=True)
+        subprocess.run(["cmake", "--build", str(build)], env=env, check=True)
+        needed = toolchain._elf(build / "game", program=True)["needed"]
+        for lib in ("SDL2", "SDL2_image", "SDL2_mixer", "SDL2_net", "SDL2_ttf"):
+            self.assertIn(f"lib{lib}-2.0.so.0", needed)
+
+    @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1", "requires pinned release SDK artifacts")
     def test_cmake_can_find_and_link_sdl3(self):
         generator = "Ninja" if shutil.which("ninja") else "Unix Makefiles"
         if not shutil.which("cmake") or (generator != "Ninja" and (os.name == "nt" or not shutil.which("make"))):

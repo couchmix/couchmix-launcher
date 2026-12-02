@@ -29,6 +29,7 @@ class SysrootTests(unittest.TestCase):
                           "Version: 1\nLibs: -L${libdir} -lgame\nCflags: -I${includedir}/game\n")
             binary = lib / "libgame.so.1.2"
             binary.write_bytes(b"abc" * 90_000)
+            (tree / "usr/bin").mkdir()
             links = {sdk.LIBDIR + "/libgame.so": sdk.LIBDIR + "/libgame.so.1",
                      sdk.LIBDIR + "/libgame.so.1": sdk.LIBDIR + "/libgame.so.1.2"}
             sdk.materialize_links(tree, links)
@@ -55,7 +56,8 @@ class SysrootTests(unittest.TestCase):
                 archive = base / f"{build}.tar.zst"
                 sdk.pack_tar(tree, tar)
                 with tarfile.open(tar) as stream:
-                    self.assertTrue(all(m.isfile() and m.mtime == 0 for m in stream))
+                    self.assertTrue(stream.getmember("usr/bin").isdir())
+                    self.assertTrue(all((m.isfile() or m.isdir()) and m.mtime == 0 for m in stream))
                 if shutil.which("zstd"):
                     sdk.write_zstd(tar, archive)
                     self.assertLess(archive.stat().st_size, tar.stat().st_size // 8)

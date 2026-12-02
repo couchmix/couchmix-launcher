@@ -207,8 +207,10 @@ and C++ with Zig 0.15.2. The arm64 developer host was the physical ROCK 5C.
 Both architectures produced executables that passed the arm64 ELF and 16 KiB
 alignment checks. A C++ build using iostream needed only `libSDL3.so.0` and
 `libc.so.6` at runtime. Two local builds with Zstandard 1.5.7 produced the same
-175,236,674-byte sysroot archive, SHA-256
-`64b4b456bdff0b29dabc63cfcc2afc5428e8bf4da9daaddade19287a96c29760`.
+175,238,203-byte sysroot archive, SHA-256
+`7d970f6af447680401f015d02a76516cbaf4f15d9e251c34aae00de5dc1e37bc`.
+A CMake build using an SDK cache path with spaces loaded SDL2, SDL2_image,
+SDL2_mixer, SDL2_ttf and SDL2_net and linked all five shared libraries.
 The CLI streams the verified archive into the SDK cache. Python 3.9–3.13
 uses the decoder supplied by the pinned Zig standard library.
 
