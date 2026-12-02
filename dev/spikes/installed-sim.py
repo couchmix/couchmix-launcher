@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Verify an installed CLI and its real browser console in a disposable sim and volume.
+
+Requires Python Playwright and Chromium on the verification host. Set COUCHMIX_DEV_CONTAINER
+and COUCHMIX_DEV_VOLUME to unused names and select a free loopback COUCHMIX_DEV_PORT.
+An existing SSH local forward can be exercised by passing its loopback --browser-url.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+import time
+import uuid
+
+from playwright.sync_api import sync_playwright
+
+
+# The generated starter handles Home, save-on-SIGTERM and the virtual pad. Add a
+# real stereo source inside the jailed SDL game, so silent PCM cannot pass.
+TONE = r"""
+#include <SDL3/SDL.h>
+static void fill(void *userdata, SDL_AudioStream *stream, int additional, int total) {
+    static unsigned frame;
+    Sint16 out[480 * 2];
+    while (additional > 0) {
+        for (unsigned i = 0; i < 480; ++i, ++frame) {
+            out[i * 2] = (frame * 440u % 48000u < 24000u) ? 11500 : -11500;
+            out[i * 2 + 1] = (frame * 660u % 48000u < 24000u) ? 11500 : -11500;
+        }
+        if (!SDL_PutAudioStreamData(stream, out, sizeof(out))) break;
+        additional -= sizeof(out);
+    }
+}
+void start_tone(void) {
+    SDL_AudioSpec spec = {.format = SDL_AUDIO_S16, .channels = 2, .freq = 48000};
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "pulseaudio");
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
+    SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, fill, NULL);
+    if (stream) SDL_ResumeAudioStreamDevice(stream);
+}
+"""
+
+BROWSER_PROBE = """
+window.pad = {index: 0, mapping: "standard", buttons: [], axes: [0,0,0,0]};
+Object.defineProperty(navigator, "getGamepads", {value: () => [window.pad]});
+window.audioBlocks = 0;
+window.peak = [0, 0];
+const start = AudioBufferSourceNode.prototype.start;
+AudioBufferSourceNode.prototype.start = function(...args) {
+    if (this.buffer?.numberOfChannels === 2) {
+        ++window.audioBlocks;
+        for (let ch = 0; ch < 2; ++ch) {
+            for (const value of this.buffer.getChannelData(ch))
+                window.peak[ch] = Math.max(window.peak[ch], Math.abs(value));
+        }
+    }
+    return start.apply(this, args);
+};
+window.hasColor = rgb => {
+    const source = document.querySelector("#display canvas");
+    if (!source || source.width < 100) return false;
+    const canvas = document.createElement("canvas");
+    canvas.width = 160; canvas.height = 90;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(source, 0, 0, 160, 90);
+    const data = ctx.getImageData(0, 0, 160, 90).data;
+    let matching = 0;
+    for (let i = 0; i < data.length; i += 4)
+        if (rgb.every((value, channel) => Math.abs(value - data[i + channel]) < 18)) ++matching;
+    return matching >= 4;
+};
+"""
+
+
+def verify(cli, browser_url, browser_binary, work):
+    project = work / ("viewer-" + uuid.uuid4().hex[:12])
+    cli = str(Path(cli).resolve())
+    receipt = {"cli_sha256": hashlib.sha256(Path(cli).read_bytes()).hexdigest()}
+
+    def run(*args):
+        cmd = [cli, *map(str, args)]
+        result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, timeout=600)
+        output = result.stdout.decode("utf-8", errors="replace")
+        if result.returncode:
+            raise RuntimeError(f"{' '.join(cmd)} exited {result.returncode}: {output}")
+        return output
+
+    def cart(*args):
+        return run("-C", project, *args, "--target", "sim")
+
+    run("new", project)
+    main = project / "src/main.c"
+    text = main.read_text(encoding="utf-8")
+    hook = "    signal(SIGTERM, on_term);"
+    if text.count(hook) != 1:
+        raise ValueError("could not locate the starter's SIGTERM setup")
+    main.write_text(text.replace(hook, "    extern void start_tone(void);\n    start_tone();\n" + hook), encoding="utf-8")
+    (project / "src/tone.c").write_text(TONE, encoding="utf-8")
+    run("-C", project, "build")
+
+    def visit(browser):
+        page = browser.new_page()
+        page.add_init_script(BROWSER_PROBE)
+        page.goto(browser_url)
+        page.locator("summary").click()
+        page.wait_for_function("document.querySelector('#pads').textContent.endsWith('1')")
+        page.wait_for_function("document.querySelector('#status').textContent === ''")
+        return page
+
+    run("up", "--target", "sim", "--install-msb", "--no-open")
+    try:
+        receipt["check"] = json.loads(cart("check", "--json"))
+        if not receipt["check"]["ok"]:
+            raise RuntimeError(receipt["check"])
+        cart("run")
+        with sync_playwright() as playwright, playwright.chromium.launch(executable_path=browser_binary) as browser:
+            page = visit(browser)
+            page.wait_for_function("window.hasColor([79,227,207])")
+            receipt["video"] = page.locator("#display canvas").evaluate("c => [c.width, c.height]")
+            receipt["audio_connections"] = []
+            for _ in range(3):
+                before = page.evaluate("() => { window.peak = [0,0]; return audioBlocks; }")
+                page.locator("#audio").click()
+                page.wait_for_function("previous => audioBlocks >= previous + 5 && Math.min(...peak) > .02",
+                                       arg=before)
+                receipt["audio_connections"].append(page.evaluate(
+                    "previous => ({stereo_buffers:audioBlocks - previous, peak})", before))
+                page.locator("#audio").click()
+                page.wait_for_function("document.querySelector('#audio').getAttribute('aria-pressed') === 'false'")
+            page.evaluate("window.pad.buttons = [{pressed:true, value:1}]")
+            page.wait_for_function("window.hasColor([245,148,65])")
+            page.evaluate("window.pad.buttons = []")
+            page.locator("#overscan").check()
+            if not page.locator("#safe").is_visible():
+                raise RuntimeError("overscan did not become visible")
+            page.wait_for_function("document.querySelector('#metrics').textContent.includes('FPS')")
+            receipt["hud"] = page.locator("#metrics").inner_text()
+            page.locator("#resolution").select_option("4k")
+            page.wait_for_function("document.querySelector('#display canvas')?.width === 3840")
+            receipt["video_4k"] = page.locator("#display canvas").evaluate("c => [c.width, c.height]")
+            page.locator("#resolution").select_option("1080p")
+            page.wait_for_function("document.querySelector('#display canvas')?.width === 1920")
+            png = page.request.get(browser_url.rstrip("/") + "/api/screenshot").body()
+            if png[:8] != bytes.fromhex("89504e470d0a1a0a") or struct.unpack_from(">II", png, 16) != (1920, 1080):
+                raise RuntimeError("invalid 1080p compositor capture")
+            receipt["screenshot_sha256"] = hashlib.sha256(png).hexdigest()
+            page.locator("#home").click()
+            page.wait_for_function("document.querySelector('#metrics').textContent.includes('paused')")
+            start = time.monotonic()
+            run("down", "--target", "sim")
+            receipt["stop_s"] = round(time.monotonic() - start, 3)
+            page.close()
+            start = time.monotonic()
+            run("up", "--target", "sim", "--no-open")
+            receipt["restart_s"] = round(time.monotonic() - start, 3)
+            cart("run")
+            page = visit(browser)
+            page.wait_for_function("window.hasColor([245,148,65])")
+            receipt["recovered_saved_color"] = [245, 148, 65]
+        return receipt
+    finally:
+        run("down", "--target", "sim")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", default=shutil.which("couchmix"))
+    parser.add_argument("--browser-url", default="http://127.0.0.1:" + os.environ.get("COUCHMIX_DEV_PORT", "5901"))
+    parser.add_argument("--chromium", default=os.environ.get("COUCHMIX_TEST_CHROMIUM"))
+    parser.add_argument("--receipt", type=Path, required=True)
+    args = parser.parse_args()
+    if not args.cli or not all(os.environ.get(name) for name in ("COUCHMIX_DEV_CONTAINER", "COUCHMIX_DEV_VOLUME")):
+        parser.error("select the installed CLI and set a disposable COUCHMIX_DEV_CONTAINER and COUCHMIX_DEV_VOLUME")
+    with tempfile.TemporaryDirectory() as temporary:
+        result = verify(args.cli, args.browser_url, args.chromium, Path(temporary))
+    args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(result, indent=2))
