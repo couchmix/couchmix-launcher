@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 import unittest
 
-from devconsole import Console
+from devconsole import Console, Frame
 
 IMAGE = os.environ.get("COUCHMIX_TEST_SIM_IMAGE")
 SHOTS = os.environ.get("COUCHMIX_DEV_SHOTS")
@@ -19,6 +19,15 @@ TEXT = ((25, 25, 21), (245, 245, 244))
 
 def is_text(pixel):
     return any(all(abs(a - b) <= 8 for a, b in zip(pixel, ink)) for ink in TEXT)
+
+
+class FrameTests(unittest.TestCase):
+    def test_capture_crop_and_png(self):
+        red, blue = (255, 0, 0), (0, 0, 255)
+        frame = Frame(2, 2, bytes(red + blue + blue + red))
+        self.assertEqual(frame.share(lambda pixel: pixel == red, 1), .5)
+        self.assertEqual(frame.crop(1, 1, 1, 1).rgb, bytes(red))
+        self.assertTrue(frame.png().startswith(b"\x89PNG\r\n\x1a\n"))
 
 
 @unittest.skipUnless(IMAGE, "set COUCHMIX_TEST_SIM_IMAGE to a pinned development console")

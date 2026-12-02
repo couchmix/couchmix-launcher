@@ -140,9 +140,9 @@ runtime, `PKGS_RUNTIME` in
 - glibc 2.41 and libstdc++.
 
 Anything else goes in your cart's `lib/`. The [standalone development kit](../dev/README.md#standalone-cli-for-hardware-development)
-cross-builds against the matching arm64 sysroot with Zig. The repository
-also includes a `debian:trixie` arm64 container for development. [console/carts](../console/carts/) has small C examples
-(SDL2, SDL3, GLES) and the `Makefile` that builds them in the sim image.
+cross-builds against the matching arm64 sysroot with Zig. Run `couchmix new my-game`
+to create an SDL3 project, then `couchmix build` in its directory. The
+[console carts](../console/carts/) include additional SDL2, SDL3 and GLES examples.
 
 ## Display, input and sound
 
