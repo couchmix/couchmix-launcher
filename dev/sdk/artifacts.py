@@ -1,5 +1,6 @@
 """Fetch the exact release bytes before publishing an extracted SDK into the cache."""
 from contextlib import contextmanager
+from importlib import resources
 import hashlib
 from pathlib import Path
 import os
@@ -45,30 +46,44 @@ def _file(path, source, executable):
         path.chmod(0o755)
 
 
-def _unframe(src, dst):
-    # build-sysroot emits one Zstandard frame of raw 128 KiB blocks. Reading
-    # this restricted, interoperable profile needs no zstd binary on Windows.
-    if src.read(6) != bytes.fromhex("28 b5 2f fd 00 38"):
-        raise ValueError("unsupported couchmix sysroot Zstandard frame")
-    while True:
-        header = src.read(3)
-        if len(header) != 3:
-            raise ValueError("truncated sysroot block header")
-        value = int.from_bytes(header, "little")
-        size = value >> 3
-        if value & 6 or size > 128 * 1024:
-            raise ValueError("invalid sysroot raw block")
-        block = src.read(size)
-        if len(block) != size:
-            raise ValueError("truncated sysroot raw block")
-        dst.write(block)
-        if value & 1:
-            if src.read(1):
-                raise ValueError("trailing data after sysroot frame")
-            return
+@contextmanager
+def _tar_stream(path, name, zig):
+    if not name.endswith(".tar.zst"):
+        with path.open("rb") as stream:
+            yield stream
+        return
+    try:
+        from compression import zstd  # Python 3.14+
+    except ImportError:
+        pass
+    else:
+        with zstd.open(path, "rb") as stream:
+            yield stream
+        return
+
+    if zig is None:
+        decoder = ["zstd", "-qd", "-c"]
+    else:
+        # Python 3.9+ including the Windows embeddable distribution. The
+        # already-installed Zig SDK contains the decoder for every host.
+        helper = path.parent / ("unzstd.exe" if os.name == "nt" else "unzstd")
+        with resources.as_file(resources.files(__package__).joinpath("unzstd.zig")) as source:
+            subprocess.run([zig, "build-exe", "-O", "ReleaseSafe", "-fstrip",
+                            "-femit-bin=" + str(helper), source], cwd=path.parent, check=True)
+        decoder = [helper]
+    with path.open("rb") as compressed, subprocess.Popen(
+            decoder, stdin=compressed, stdout=subprocess.PIPE) as proc:
+        with proc.stdout as stream:
+            yield stream
+            # tarfile stops at the first end marker. Consume the frame trailer
+            # before checking the decoder's exit status and publishing the tree.
+            while stream.read(65536):
+                pass
+        if proc.wait() != 0:
+            raise ValueError("could not decompress Couchmix sysroot")
 
 
-def _extract(path, root, name, strip):
+def _extract(path, root, name, strip, zig=None):
     if name.endswith(".zip"):
         with zipfile.ZipFile(path) as archive:
             for item in archive.infolist():
@@ -82,12 +97,7 @@ def _extract(path, root, name, strip):
                     with archive.open(item) as source:
                         _file(dest, source, mode & 0o111)
         return
-    if name.endswith(".tar.zst"):
-        tar = path.with_suffix(".tar")
-        with path.open("rb") as source, tar.open("xb") as dest:
-            _unframe(source, dest)
-        path = tar
-    with tarfile.open(path, "r|*") as archive:
+    with _tar_stream(path, name, zig) as stream, tarfile.open(fileobj=stream, mode="r|*") as archive:
         for item in archive:
             dest = _destination(root, item.name, strip)
             if item.isdir():
@@ -124,7 +134,7 @@ def _release_stream(url):
             raise OSError(f"Windows HTTPS download failed with curl exit code {transfer.returncode}")
 
 
-def install(cache, pin, *, strip=None):
+def install(cache, pin, *, strip=None, zig=None):
     url, digest = pin["url"], pin["sha256"]
     if urllib.parse.urlsplit(url).scheme != "https" or not re.fullmatch("[a-f0-9]{64}", digest):
         raise ValueError("invalid release URL or SHA-256 in Couchmix SDK metadata")
@@ -151,7 +161,7 @@ def install(cache, pin, *, strip=None):
             raise RuntimeError(f"could not fetch {url}: {error}") from error
         if checksum.hexdigest() != digest:
             raise ValueError(f"SHA-256 mismatch for {name}")
-        _extract(download, root, name, strip)
+        _extract(download, root, name, strip, zig)
         try:
             root.rename(target)
         except OSError:

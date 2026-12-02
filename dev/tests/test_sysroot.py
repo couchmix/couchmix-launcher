@@ -56,11 +56,12 @@ class SysrootTests(unittest.TestCase):
                 sdk.pack_tar(tree, tar)
                 with tarfile.open(tar) as stream:
                     self.assertTrue(all(m.isfile() and m.mtime == 0 for m in stream))
-                sdk.write_zstd(tar, archive)
                 if shutil.which("zstd"):
+                    sdk.write_zstd(tar, archive)
+                    self.assertLess(archive.stat().st_size, tar.stat().st_size // 8)
                     decoded = subprocess.check_output(["zstd", "-qd", "-c", archive])
                     self.assertEqual(decoded, tar.read_bytes())
-                outputs.append(sdk.sha256(archive))
+                outputs.append(sdk.sha256(archive if archive.exists() else tar))
             self.assertEqual(outputs[0], outputs[1])
 
     def test_debian_libc_is_excluded(self):

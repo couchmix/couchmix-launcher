@@ -76,7 +76,9 @@ For another build system, set `build` in `couchmix-dev.json`. Set
 `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`, `COUCHMIX_SYSROOT` and
 `CMAKE_TOOLCHAIN_FILE`. Use `--bundle-from DIR` for additional shared
 libraries that your cart must ship. The audit checks their dependencies
-and 16 KiB segment alignment before copying them.
+and 16 KiB segment alignment before copying them. The SDK relocates both
+pkg-config and CMake package metadata. If the host has no pkg-config, Zig
+builds the pinned u-config source included in the sysroot.
 
 To try an unpublished kit, build the sysroot on a Debian release machine,
 then assemble the zipapp and render the two installers:
@@ -171,8 +173,11 @@ On Linux x86_64 and arm64 the installed CLI built the SDL3 starter as both C
 and C++ with Zig 0.15.2. The arm64 developer host was the physical ROCK 5C.
 Both architectures produced executables that passed the arm64 ELF and 16 KiB
 alignment checks. A C++ build using iostream needed only `libSDL3.so.0` and
-`libc.so.6` at runtime. Two independent builds of the 0.1.0 sysroot
-produced SHA-256 `8834d8e6aab10babb9189f65542dbf63eb15ed8e8117a268a89f4de11010b707`.
+`libc.so.6` at runtime. Two local builds with Zstandard 1.5.7 produced the same
+175,236,674-byte sysroot archive, SHA-256
+`64b4b456bdff0b29dabc63cfcc2afc5428e8bf4da9daaddade19287a96c29760`.
+The CLI streams the verified archive into the SDK cache. Python 3.9–3.13
+uses the decoder supplied by the pinned Zig standard library.
 
 On the ROCK 5C, the installed CLI observed the game shim acknowledge Home
 and Resume for both SDL3 starters. The C and C++ builds reached their first

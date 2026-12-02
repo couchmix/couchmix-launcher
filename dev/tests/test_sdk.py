@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import lzma
 import os
 from pathlib import Path
 import shutil
@@ -19,10 +20,6 @@ sys.path.insert(0, str(DEV.parent / "console"))
 from runner import manifest, pack
 from sdk import artifacts, pkg_config, toolchain
 from test_tool import elf, make_tree
-
-
-def frame(data):
-    return bytes.fromhex("28 b5 2f fd 00 38") + (len(data) << 3 | 1).to_bytes(3, "little") + data
 
 
 class SDK(unittest.TestCase):
@@ -57,15 +54,15 @@ class SDK(unittest.TestCase):
                 toolchain.build_environment()
         install.assert_not_called()
 
-    def test_verified_raw_sysroot_cache(self):
+    def test_verified_archive_cache(self):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as tar:
             info = tarfile.TarInfo("usr/lib/libSDL3.so")
             data = b"INPUT ( libSDL3.so.0 )"
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
-        archive = self.root / "root.tar.zst"
-        archive.write_bytes(frame(buf.getvalue()))
+        archive = self.root / "root.tar.xz"
+        archive.write_bytes(lzma.compress(buf.getvalue()))
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         pin = {"url": "https://example.invalid/" + archive.name, "sha256": digest}
         cache = self.root / "cache"
@@ -234,9 +231,9 @@ class SDK(unittest.TestCase):
         self.assertEqual(report, toolchain.audit_tree(tree))
 
     @unittest.skipUnless(os.getenv("COUCHMIX_TEST_SDK") == "1", "requires pinned release SDK artifacts")
-    def test_make_with_native_pkg_config(self):
-        if not shutil.which("make") or not (shutil.which("pkg-config") or shutil.which("pkgconf")):
-            self.skipTest("requires Make and a host pkg-config")
+    def test_make_with_managed_pkg_config(self):
+        if not shutil.which("make"):
+            self.skipTest("requires Make")
         project = self.root / "Make project"
         project.mkdir()
         (project / "main.c").write_text(
@@ -247,7 +244,11 @@ class SDK(unittest.TestCase):
             "packages = sdl2 libpipewire-0.3\n"
             "all:\n\t$(CC) $(shell pkg-config --cflags $(packages)) main.c "
             "$(shell $(PKG_CONFIG) --libs $(packages)) $(LDFLAGS) -o game\n")
-        subprocess.run(["make"], cwd=project, env=toolchain.build_environment(), check=True)
+        with mock.patch.object(toolchain.shutil, "which", return_value=None), \
+                mock.patch.dict(os.environ, COUCHMIX_HOST_PKG_CONFIG=""):
+            env = toolchain.build_environment()
+        self.assertTrue(Path(env["COUCHMIX_HOST_PKG_CONFIG"]).name.startswith("u-config"))
+        subprocess.run(["make"], cwd=project, env=env, check=True)
         info = toolchain._elf(project / "game", program=True)
         self.assertTrue({"libSDL2-2.0.so.0", "libpipewire-0.3.so.0"} <= set(info["needed"]))
 
@@ -281,6 +282,15 @@ class SDK(unittest.TestCase):
         (source / "main.cpp").write_text('extern "C" int f();\nint main() { return f(); }\n')
         (source / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.21)\nproject(probe C CXX)\nfind_package(SDL3 CONFIG REQUIRED)\n"
+            "find_package(VulkanLoader CONFIG REQUIRED)\nfind_package(libdeflate CONFIG REQUIRED)\n"
+            "find_package(PulseAudio CONFIG REQUIRED)\n"
+            'get_target_property(vulkan Vulkan::Loader IMPORTED_LOCATION_RELEASE)\n'
+            'get_target_property(includes libdeflate::libdeflate_shared INTERFACE_INCLUDE_DIRECTORIES)\n'
+            'foreach(p IN ITEMS "${vulkan}" "${includes}" "${PULSEAUDIO_INCLUDE_DIR}")\n'
+            '  file(RELATIVE_PATH relative "$ENV{COUCHMIX_SYSROOT}" "${p}")\n'
+            '  if(NOT relative MATCHES "^usr/" OR NOT EXISTS "${p}")\n'
+            '    message(FATAL_ERROR "SDK package pointed outside its sysroot: ${p}")\n'
+            '  endif()\nendforeach()\n'
             "add_library(core STATIC main.c)\ntarget_link_libraries(core PUBLIC SDL3::SDL3)\n"
             "add_executable(game main.cpp)\ntarget_link_libraries(game PRIVATE core)\n")
         build = self.root / "output"

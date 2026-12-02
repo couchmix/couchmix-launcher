@@ -22,7 +22,7 @@ def build(output, sysroot_pin=None, image_pin=None):
         if source.is_file() and "__pycache__" not in source.parts:
             files[source.relative_to(DEV).as_posix()] = source
     for source in (DEV / "sdk").iterdir():
-        if source.suffix in (".py", ".json") and source.name != "build-sysroot.py":
+        if source.suffix in (".py", ".json", ".zig") and source.name != "build-sysroot.py":
             files["sdk/" + source.name] = source
 
     contents = {name: path.read_bytes() for name, path in files.items()}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the Linux arm64 couchmix-1 SDK on a Debian/Ubuntu release machine.
 
-Requires apt, dpkg-deb and debian-archive-keyring. No root or foreign arch
+Requires apt, dpkg-deb, zstd and debian-archive-keyring. No root or foreign arch
 registration is needed. Client machines only download the resulting archive.
 """
 import argparse
@@ -32,8 +32,9 @@ libx11-dev libxext-dev libxi-dev
 """.split()
 # Zig supplies the target glibc headers, kernel UAPI, CRT and libc stubs.
 SKIP = {"libc6", "libc6-dev", "libc-dev-bin", "linux-libc-dev"}
-BLOCK_SIZE = 128 * 1024
-ZSTD_HEADER = bytes.fromhex("28 b5 2f fd 00 38")
+# u-config v0.35.0, for native hosts without a pkg-config executable.
+UCONFIG_REV = "7af1973d0ab81c50e5588002fcb99a9b3e8d047d"
+UCONFIG_SHA = "ea2adcef73cd61577566f519305206f0c23cfef2095056535701edc9aa7a99d2"
 
 
 def sha256(path):
@@ -197,6 +198,42 @@ def relocate_pc(path, tree):
     path.write_text(f"prefix=${{pcfiledir}}/{prefix}\n" + text, encoding="utf-8")
 
 
+def relocate_cmake(path, tree):
+    prefix = posixpath.relpath("usr", path.parent.relative_to(tree).as_posix())
+    original = path.read_text(encoding="utf-8")
+    # Debian's generated exports include both imported target paths and
+    # prefix detection written for a native /usr install.
+    updated = re.sub(r'(?<=")/usr(?=/|")', "${_COUCHMIX_PACKAGE_USR}", original)
+    if original != updated:
+        path.write_text(f'get_filename_component(_COUCHMIX_PACKAGE_USR '
+                        f'"${{CMAKE_CURRENT_LIST_DIR}}/{prefix}" ABSOLUTE)\n' + updated,
+                        encoding="utf-8")
+
+
+def add_pkg_config(tree, cache):
+    name = f"u-config-{UCONFIG_REV}"
+    archive = cache / (name + ".tar.gz")
+    if not archive.is_file() or sha256(archive) != UCONFIG_SHA:
+        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as tmp:
+            part = Path(tmp.name)
+        try:
+            url = f"https://codeload.github.com/skeeto/u-config/tar.gz/{UCONFIG_REV}"
+            with urllib.request.urlopen(url, timeout=60) as source, part.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            if sha256(part) != UCONFIG_SHA:
+                raise ValueError("u-config source digest mismatch")
+            part.replace(archive)
+        finally:
+            part.unlink(missing_ok=True)
+    dest = tree / "usr/share/couchmix/u-config"
+    (dest / "src").mkdir(parents=True)
+    with tarfile.open(archive) as src:
+        for file in ("UNLICENSE", "main_windows.c", "main_posix.c", "src/u-config.c",
+                     "src/miniwin32.h", "src/cmdline.c"):
+            with src.extractfile(f"{name}/{file}") as data:
+                (dest / file).write_bytes(data.read())
+
+
 def pack_tar(tree, output):
     with tarfile.open(output, "w", format=tarfile.GNU_FORMAT) as archive:
         names = set()
@@ -215,19 +252,8 @@ def pack_tar(tree, output):
 
 
 def write_zstd(source, output):
-    # RFC 8878, 128 KiB window, raw blocks. The zipapp can decode this exact
-    # format with just Python 3.9, including on stock Windows.
-    with source.open("rb") as src, output.open("wb") as dest:
-        dest.write(ZSTD_HEADER)
-        block = src.read(BLOCK_SIZE)
-        while True:
-            following = src.read(BLOCK_SIZE)
-            header = (len(block) << 3) | int(not following)
-            dest.write(header.to_bytes(3, "little"))
-            dest.write(block)
-            if not following:
-                break
-            block = following
+    with output.open("wb") as dest:
+        subprocess.run(["zstd", "-q", "--single-thread", "-3", "-c", source], stdout=dest, check=True)
 
 
 def build(output, cache):
@@ -243,6 +269,9 @@ def build(output, cache):
         unpack(debs, tree)
         for path in tree.rglob("*.pc"):
             relocate_pc(path, tree)
+        for path in tree.rglob("*.cmake"):
+            relocate_cmake(path, tree)
+        add_pkg_config(tree, cache)
         archive = temp / "sysroot.tar"
         pack_tar(tree, archive)
         write_zstd(archive, output)

@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -79,10 +80,9 @@ def _wrappers(cache, commands, sysroot, has_pkg_config):
     ext = ".cmd" if windows else ""
     names = {k: "couchmix-" + k.lower() + ext for k in commands}
     helpers = {"couchmix-rust-cc": "rust_linker.py"}
-    if has_pkg_config:
-        helpers["pkg-config"] = "pkg_config.py"
+    helpers["pkg-config"] = "pkg_config.py"
     scripts = {name: resources.files(__package__).joinpath(name).read_bytes() for name in helpers.values()}
-    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, helpers, 6], sort_keys=True).encode()
+    fingerprint = json.dumps([commands, str(sysroot), LINK_FLAGS, helpers, has_pkg_config, 7], sort_keys=True).encode()
     fingerprint += b"".join(scripts.values())
     dest = cache / ("tools-" + hashlib.sha256(fingerprint).hexdigest()[:20])
     if dest.is_dir():
@@ -104,6 +104,15 @@ def _wrappers(cache, commands, sysroot, has_pkg_config):
             else:
                 path.write_text("#!/bin/sh\nexec " + shlex.join(argv) + ' "$@"\n', encoding="utf-8")
                 path.chmod(0o755)
+        if not has_pkg_config:
+            source = sysroot / "usr/share/couchmix/u-config"
+            flags = (["-target", "x86_64-windows-gnu", "-fno-builtin", "-nostdlib",
+                      "-Wl,--entry,mainCRTStartup", "-lkernel32"] if windows else [])
+            entry = source / ("main_windows.c" if windows else "main_posix.c")
+            binary = root / ("u-config.exe" if windows else "u-config")
+            subprocess.run([commands["CC"][0], "cc", "-Os", entry, *flags, "-o", binary],
+                           cwd=root, check=True)
+
         for command, script in helpers.items():
             (root / script).write_bytes(scripts[script])
             wrapper = root / (command + ext)
@@ -151,8 +160,8 @@ def build_environment():
     stem = "zig-" + host + "-" + metadata["version"]
     cache = _cache()
     zig_root = artifacts.install(cache, metadata["hosts"][host], strip=stem)
-    sysroot = artifacts.install(cache, _pin("sysroot.json"))
     zig = zig_root / ("zig.exe" if os.name == "nt" else "zig")
+    sysroot = artifacts.install(cache, _pin("sysroot.json"), zig=zig)
     commands = _commands(zig, sysroot)
     native_pkg_config = (os.environ.get("COUCHMIX_HOST_PKG_CONFIG")
                          or shutil.which("pkg-config") or shutil.which("pkgconf"))
@@ -166,9 +175,9 @@ def build_environment():
                PKG_CONFIG_LIBDIR=os.pathsep.join(map(str, pc)),
                CMAKE_TOOLCHAIN_FILE=str(tools / "couchmix-toolchain.cmake"),
                LDFLAGS=" ".join(LINK_FLAGS), COUCHMIX_LDFLAGS_ARGV=json.dumps(LINK_FLAGS))
-    if native_pkg_config:
-        env["COUCHMIX_HOST_PKG_CONFIG"] = native_pkg_config
-        env.setdefault("PKG_CONFIG", "pkg-config.cmd" if os.name == "nt" else "pkg-config")
+    managed_pkg_config = tools / ("u-config.exe" if os.name == "nt" else "u-config")
+    env["COUCHMIX_HOST_PKG_CONFIG"] = native_pkg_config or str(managed_pkg_config)
+    env.setdefault("PKG_CONFIG", "pkg-config.cmd" if os.name == "nt" else "pkg-config")
     for key, argv in commands.items():
         env["COUCHMIX_" + key + "_ARGV"] = json.dumps(argv)
         env[key + "_aarch64_unknown_linux_gnu"] = names[key]
