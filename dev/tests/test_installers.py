@@ -13,6 +13,7 @@ import zipfile
 
 
 DEV = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DEV))
 render = runpy.run_path(str(DEV / "render-installers.py"))["render"]
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
@@ -41,6 +42,8 @@ class Installers(unittest.TestCase):
             self.assertNotIn("@COUCHMIX_", installer)
         with self.assertRaises(ValueError):
             render("latest", self.dist)
+        with self.assertRaisesRegex(ValueError, "OWNER/REPO"):
+            render("v1.2.3", self.dist, "company/../private")
 
     @unittest.skipUnless(os.name == "posix", "requires sh")
     def test_unix_install_update_and_checksums(self):

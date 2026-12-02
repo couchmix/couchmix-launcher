@@ -30,9 +30,9 @@ class Release(unittest.TestCase):
         self.archive = self.root / "sdk.tar.zst"
         self.archive.write_bytes(b"test sysroot")
         self.dist = self.root / "dist"
-        pin = release.sysroot_pin(TAG)
-        pin["sha256"] = release.sha256(self.archive)
-        self.enter_patch(mock.patch.object(release, "sysroot_pin", return_value=pin))
+        actual_pin = release.sysroot_pin
+        self.enter_patch(mock.patch.object(release, "sysroot_pin",
+            side_effect=lambda *args: dict(actual_pin(*args), sha256=release.sha256(self.archive))))
         self.index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
                       "manifests": []}
         self.configs = {}
@@ -45,6 +45,8 @@ class Release(unittest.TestCase):
         self.remote = None
         self.writes = []
         self.interrupt = False
+        self.repo = release.REPO
+        self.visibility = "public"
 
     def enter_patch(self, patcher):
         self.addCleanup(patcher.stop)
@@ -66,16 +68,19 @@ class Release(unittest.TestCase):
 
     def gh(self, operation, action, tag, *args):
         if operation == "api":
-            self.assertEqual((action, tag, args), ("--method", "DELETE", (f"repos/{release.REPO}/releases/assets/12",)))
+            if action == f"repos/{self.repo}":
+                self.assertEqual((tag, args), ("--jq", (".visibility",)))
+                return self.visibility
+            self.assertEqual((action, tag, args), ("--method", "DELETE", (f"repos/{self.repo}/releases/assets/12",)))
             self.assertTrue(self.remote["isDraft"])
             self.remote["assets"] = [item for item in self.remote["assets"] if item.get("state") != "starter"]
             self.writes.append("remove-starter")
             return
-        self.assertEqual((operation, tag, args[:2]), ("release", TAG, ("-R", release.REPO)))
+        self.assertEqual((operation, tag, args[:2]), ("release", TAG, ("-R", self.repo)))
         self.writes.append(action)
         if action == "create":
             self.assertIn("--draft", args)
-            self.assertIn("--verify-tag", args)
+            self.assertEqual("--verify-tag" in args, self.repo == release.REPO)
             self.assertIsNone(self.remote)
             self.remote = {"tagName": tag, "isDraft": True, "body": args[args.index("--notes") + 1], "assets": []}
         elif action == "upload":
@@ -88,7 +93,7 @@ class Release(unittest.TestCase):
                     raise ValueError("upload interrupted")
         elif action == "edit":
             self.assertIn("--draft=false", args)
-            self.assertIn("--verify-tag", args)
+            self.assertEqual("--verify-tag" in args, self.repo == release.REPO)
             self.remote["isDraft"] = False
         else:
             self.fail(action)
@@ -140,10 +145,34 @@ class Release(unittest.TestCase):
             release.publish(TAG, self.dist)
         self.assertEqual(len(self.writes), 5)
 
+    def test_dedicated_public_release_repository(self):
+        self.repo = "studio/public-kits"
+        image = self.resolve()
+        release.build(TAG, self.archive, self.dist, image, self.repo)
+        prefix = f"https://github.com/{self.repo}/releases/download/"
+        with zipfile.ZipFile(self.dist / "couchmix.pyz") as app:
+            self.assertEqual(json.loads(app.read("sdk/sysroot.json"))["url"], prefix + TAG + "/" + release.archive_name(TAG))
+        for name in ("install.sh", "install.ps1"):
+            self.assertIn(prefix, (self.dist / name).read_text())
+        def view(repo, tag):
+            self.assertEqual((repo, tag), (self.repo, TAG))
+            return copy.deepcopy(self.remote)
+        self.enter_patch(mock.patch.object(distribution, "_release", side_effect=view))
+        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
+        self.enter_patch(mock.patch.object(release, "resolve_image", return_value=image))
+        self.visibility = "private"
+        with self.assertRaisesRegex(ValueError, "must be public"):
+            release.publish(TAG, self.dist, self.repo)
+        self.assertEqual(self.writes, [])
+        self.visibility = "public"
+        release.publish(TAG, self.dist, self.repo)
+        self.assertEqual(self.writes, ["create", "upload", "edit"])
+
     def test_hardware_only_and_retagged_candidates_cannot_publish(self):
         image = self.resolve()
         release.build(TAG, self.archive, self.dist)
         self.enter_patch(mock.patch.object(release, "resolve_image", return_value=image))
+        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
         remote = self.enter_patch(mock.patch.object(distribution, "_release"))
         with self.assertRaisesRegex(ValueError, "dev-console.json"):
             release.publish(TAG, self.dist)

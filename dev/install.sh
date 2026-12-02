@@ -13,7 +13,7 @@ install_couchmix() {
     if [ -n "${COUCHMIX_ARTIFACT_DIR:-}" ] && [ -f "$COUCHMIX_ARTIFACT_DIR/couchmix.pyz" ]; then
         cp "$COUCHMIX_ARTIFACT_DIR/couchmix.pyz" "$tmp"
     else
-        curl -fsSL --proto '=https' "https://github.com/couchmix/couchmix-launcher/releases/download/$tag/couchmix.pyz" -o "$tmp"
+        curl -fsSL --proto '=https' "https://github.com/@COUCHMIX_REPOSITORY@/releases/download/$tag/couchmix.pyz" -o "$tmp"
     fi
     python3 -c 'import hashlib, pathlib, sys
 if hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest() != sys.argv[2]:

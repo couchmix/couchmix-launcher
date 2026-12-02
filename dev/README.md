@@ -88,6 +88,23 @@ and run `. ./dist/install.ps1`. Keep the variable set for the first build
 so it can use the local sysroot. Both installers and the build command
 check local artifacts against the same SHA-256 digests as downloads.
 
+For public distribution, set the Actions repository variable
+`COUCHMIX_RELEASE_REPOSITORY` to an existing public GitHub `OWNER/REPO`.
+The source repository is currently private. Both installers and the CLI
+embed the selected repository's versioned release URLs. Publishing checks
+that the destination is public before creating a draft. For a separate
+destination, set the Actions secret `COUCHMIX_RELEASE_TOKEN` to a token
+with **Contents: write** on that repository. The source tag triggers the
+workflow and GitHub creates the matching release tag in the artifacts
+repository. A release into the source repository uses its existing tag.
+
+To build a local candidate for that destination, pass
+`--repository OWNER/REPO` to `dev/build-release.py`. The manual workflow's
+`release_repository` input overrides the variable for a test build. Successful
+native jobs retain a `native-build-<runner>` receipt with the build host,
+verified kit and SDK digests, and the C and C++ executables' digests and
+audited dependencies. The C++ probe uses iostream and SDL3.
+
 The standalone local simulator awaits the [microsandbox verification gate](spikes/M0.md).
 
 ### Verification status

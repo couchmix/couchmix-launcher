@@ -9,6 +9,12 @@ on:
         description: Release version to build
         required: true
         default: v0.1.0
+      release_repository:
+        description: GitHub OWNER/REPO whose release URLs to pin in this candidate
+        required: false
+
+env:
+  COUCHMIX_RELEASE_REPOSITORY: ${{ inputs.release_repository || vars.COUCHMIX_RELEASE_REPOSITORY || github.repository }}
 
 permissions:
   contents: read
@@ -33,7 +39,7 @@ jobs:
       - name: Build and package the pinned sysroot and CLI
         run: |
           python3 dev/sdk/build-sysroot.py -o /tmp/sysroot.tar.zst
-          set -- --tag "$COUCHMIX_TAG" --archive /tmp/sysroot.tar.zst
+          set -- --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --archive /tmp/sysroot.tar.zst
           if [ "$GITHUB_EVENT_NAME" = push ]; then set -- "$@" --require-image; fi
           python3 dev/build-release.py "$@"
       - uses: actions/upload-artifact@v4
@@ -48,12 +54,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025, windows-11-arm]
+        include:
+          - {os: ubuntu-24.04, arch: x64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+          - {os: macos-15, arch: arm64}
+          - {os: windows-2025, arch: x64}
+          - {os: windows-11-arm, arch: arm64}
     runs-on: ${{ matrix.os }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          sparse-checkout: dev/tests/release-native.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+          architecture: ${{ matrix.arch }}
       - uses: actions/download-artifact@v4
         with:
           name: development-kit
@@ -71,22 +89,12 @@ jobs:
           . ./dist/install.ps1
           (Join-Path $env:LOCALAPPDATA couchmix) >> $env:GITHUB_PATH
       - name: Build and audit C and C++ games with the installed CLI
-        shell: bash
-        run: |
-          python - <<'PY'
-          import os, pathlib, shutil, subprocess
-          dist = pathlib.Path("dist").resolve()
-          env = dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(dist))
-          def cli(*args):
-              subprocess.run([shutil.which("couchmix"), *args], check=True, env=env)
-          cli("new", "native smoke")
-          for lang in ("c", "cpp"):
-              if lang == "cpp":
-                  src = pathlib.Path("native smoke/src/main.c")
-                  src.rename(src.with_suffix(".cpp"))
-              cli("-C", "native smoke", "build")
-              cli("-C", "native smoke", "check", "--static", "--json")
-          PY
+        run: python harness/dev/tests/release-native.py --kit dist --arch ${{ matrix.arch }} --receipt native-build.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-build-${{ matrix.os }}
+          path: native-build.json
+          if-no-files-found: error
 
   sim-smoke:
     if: github.event_name == 'push'
@@ -161,5 +169,5 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
       - name: Verify the registry pin and publish the tested files
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 dev/build-release.py --tag "$COUCHMIX_TAG" --publish
+          GH_TOKEN: ${{ secrets.COUCHMIX_RELEASE_TOKEN || github.token }}
+        run: python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --publish

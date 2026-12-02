@@ -10,9 +10,9 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from kit_source import DEFAULT_REPOSITORY as REPO, installer_bytes, repository_name
 
 DEV = Path(__file__).resolve().parent
-REPO = "couchmix/couchmix-launcher"
 IMAGE = "ghcr.io/couchmix/dev-console"
 INDEX = {"application/vnd.oci.image.index.v1+json",
          "application/vnd.docker.distribution.manifest.list.v2+json"}
@@ -30,9 +30,9 @@ def archive_name(tag):
     return f"couchmix-1-sysroot-{version(tag)}.tar.zst"
 
 
-def sysroot_pin(tag):
+def sysroot_pin(tag, repository=REPO):
     pin = json.loads((DEV / "sdk/sysroot.json").read_bytes())
-    pin.update(version=version(tag), url=f"https://github.com/{REPO}/releases/download/{tag}/{archive_name(tag)}")
+    pin.update(version=version(tag), url=f"https://github.com/{repository_name(repository)}/releases/download/{tag}/{archive_name(tag)}")
     return pin
 
 
@@ -78,8 +78,8 @@ def resolve_image(tag):
             "platforms": {"linux/" + arch: child for arch, child in sorted(platforms.items())}}
 
 
-def build(tag, archive, dist, image=None):
-    pin = sysroot_pin(tag)
+def build(tag, archive, dist, image=None, repository=REPO):
+    pin = sysroot_pin(tag, repository)
     digest = sha256(archive)
     if digest != pin["sha256"]:
         raise ValueError("generated sysroot differs from the verified SDK pin")
@@ -93,18 +93,22 @@ def build(tag, archive, dist, image=None):
     if image:
         cmd.extend(["--image-pin", json.dumps(image, sort_keys=True)])
     subprocess.run([*cmd, "-o", dist / "couchmix.pyz"], check=True)
-    subprocess.run([sys.executable, DEV / "render-installers.py", "--tag", tag, "--dist-dir", dist], check=True)
+    subprocess.run([sys.executable, DEV / "render-installers.py", "--tag", tag, "--dist-dir", dist,
+                    "--repository", repository], check=True)
 
 
-def publish(tag, dist):
+def publish(tag, dist, repository=REPO):
     from distribution import _download, _gh, _release
+    repository_name(repository)
+    if _gh("api", f"repos/{repository}", "--jq", ".visibility") != "public":
+        raise ValueError(f"{repository} must be public for anonymous installer and sysroot downloads")
     image = resolve_image(tag)
     archive = archive_name(tag)
     names = {archive, archive + ".sha256", "install.sh", "install.ps1", "couchmix.pyz"}
     if set(path.name for path in dist.iterdir()) != names:
         raise ValueError("release artifact set is incomplete or contains unexpected files")
     hashes = {name: sha256(dist / name) for name in sorted(names)}
-    pin = sysroot_pin(tag)
+    pin = sysroot_pin(tag, repository)
     if (hashes[archive] != pin["sha256"]
             or (dist / (archive + ".sha256")).read_bytes() != f"{pin['sha256']}  {archive}\n".encode("ascii")):
         raise ValueError("release sysroot differs from its pin")
@@ -116,17 +120,18 @@ def publish(tag, dist):
             if resource not in app.namelist() or json.loads(app.read(resource)) != metadata:
                 raise ValueError(f"CLI is missing the matching {name} pin")
     for name in ("install.sh", "install.ps1"):
-        script = (DEV / name).read_text(encoding="utf-8")
-        script = script.replace("@COUCHMIX_TAG@", tag).replace("@COUCHMIX_SHA256@", hashes["couchmix.pyz"])
-        if (dist / name).read_bytes() != script.encode("utf-8"):
+        if (dist / name).read_bytes() != installer_bytes(name, tag, hashes["couchmix.pyz"], repository):
             raise ValueError(f"{name} does not install the verified CLI")
     identity = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
     notes = f"Couchmix development kit {tag}\n\nConsole image: {image['reference']}\n\nKit SHA-256: {identity}"
-    release = _release(REPO, tag)
+    # The source repository already has the triggering git tag. A dedicated
+    # artifacts repository gets its release tag on its own default branch.
+    verify_tag = ["--verify-tag"] if repository.lower() == REPO.lower() else []
+    release = _release(repository, tag)
     if release is None:
         flags = ["--prerelease"] if "-" in tag else []
-        _gh("release", "create", tag, "-R", REPO, "--verify-tag", "--draft", "--title", tag, "--notes", notes, *flags)
-        release = _release(REPO, tag)
+        _gh("release", "create", tag, "-R", repository, *verify_tag, "--draft", "--title", tag, "--notes", notes, *flags)
+        release = _release(repository, tag)
 
     def verified(record, recover=False):
         if not record or record["tagName"] != tag or record["body"].strip() != notes:
@@ -140,7 +145,7 @@ def publish(tag, dist):
             # Address that placeholder by its immutable ID, never by filename.
             if record["isDraft"] and recover and asset.get("state") == "starter" and asset.get("size") == 0:
                 api_url = asset.get("apiUrl", "")
-                endpoint = f"repos/{REPO}/releases/assets/"
+                endpoint = f"repos/{repository}/releases/assets/"
                 match = re.fullmatch(re.escape("https://api.github.com/" + endpoint) + r"([0-9]+)", api_url)
                 if not match:
                     raise ValueError(f"cannot identify incomplete asset {name!r}")
@@ -149,7 +154,7 @@ def publish(tag, dist):
             digest = asset.get("digest")
             if not digest:
                 with tempfile.TemporaryDirectory() as tmp:
-                    digest = "sha256:" + sha256(_download(REPO, record, name, Path(tmp)))
+                    digest = "sha256:" + sha256(_download(repository, record, name, Path(tmp)))
             if digest != "sha256:" + hashes[name]:
                 raise ValueError(f"existing {name} differs from the release candidate")
             assets.add(name)
@@ -161,10 +166,10 @@ def publish(tag, dist):
             raise ValueError("published release is incomplete")
         return
     if missing:
-        _gh("release", "upload", tag, "-R", REPO, *(str(dist / name) for name in sorted(missing)))
-    if verified(_release(REPO, tag)) != names:
+        _gh("release", "upload", tag, "-R", repository, *(str(dist / name) for name in sorted(missing)))
+    if verified(_release(repository, tag)) != names:
         raise ValueError("not all release assets have verified SHA-256 digests")
-    _gh("release", "edit", tag, "-R", REPO, "--verify-tag", "--draft=false")
+    _gh("release", "edit", tag, "-R", repository, *verify_tag, "--draft=false")
 
 
 if __name__ == "__main__":
@@ -175,11 +180,13 @@ if __name__ == "__main__":
     mode.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
     parser.add_argument("--require-image", action="store_true", help="resolve and embed the published multi-arch index")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
+    parser.add_argument("--repository", default=REPO, help="public GitHub OWNER/REPO for the versioned release assets")
     args = parser.parse_args()
     try:
         if args.publish:
-            publish(args.tag, args.dist_dir)
+            publish(args.tag, args.dist_dir, args.repository)
         else:
-            build(args.tag, args.archive, args.dist_dir, resolve_image(args.tag) if args.require_image else None)
+            build(args.tag, args.archive, args.dist_dir, resolve_image(args.tag) if args.require_image else None,
+                  args.repository)
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         sys.exit(f"development kit release: {error}")

@@ -26,7 +26,7 @@
     }
     $null = New-Item -ItemType Directory -Force -Path $stage
     try {
-        Download-Checked "https://github.com/couchmix/couchmix-launcher/releases/download/$tag/couchmix.pyz" (Join-Path $stage 'couchmix.pyz') $digest
+        Download-Checked "https://github.com/@COUCHMIX_REPOSITORY@/releases/download/$tag/couchmix.pyz" (Join-Path $stage 'couchmix.pyz') $digest
         $launcher = $null
         foreach ($bin in 'py.exe', 'python.exe', 'python3.exe') {
             $cmd = Get-Command $bin -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
