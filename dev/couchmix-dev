@@ -2254,17 +2254,56 @@ def screenshot_dimensions(path):
                 return width, height
 
 
+CAPTURE = r"""
+import json, subprocess, sys
+
+def query(*args):
+    try:
+        p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=2)
+        if p.returncode == 0:
+            return p.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+# wlr-randr's enabled flag describes configuration. Only wlopm knows
+# whether the compositor has powered off an otherwise configured output.
+power = {}
+for line in query("wlopm").splitlines():
+    fields = line.split()
+    if len(fields) == 2 and fields[1] in ("on", "off"):
+        power[fields[0]] = fields[1]
+awake = [name for name, state in power.items() if state == "on"]
+if power and not awake:
+    sys.exit("The compositor has powered off " + ", ".join(power) +
+             ". Wake the console display before taking a screenshot.")
+args = ["grim", "-t", "png"]
+if awake and len(awake) != len(power):
+    # A sleeping second output would make grim fail the whole screenshot.
+    args.extend(["-o", awake[0]])
+p = subprocess.run([*args, "-"], stderr=subprocess.PIPE)
+if p.returncode:
+    try:
+        outputs = json.loads(query("wlr-randr", "--json"))
+        if isinstance(outputs, list) and all(o.get("enabled") is False for o in outputs):
+            sys.exit("The compositor has no enabled output. Connect or enable a display before taking a screenshot.")
+    except (ValueError, AttributeError):
+        pass
+    sys.exit(p.stderr.decode("utf-8", "replace").strip() or "grim failed")
+"""
+
+
 def capture_frame(target, path):
     target.ready()
     directory = os.path.dirname(os.path.abspath(path))
     fd, temp = tempfile.mkstemp(dir=directory, suffix=".png.part")
     try:
         with os.fdopen(fd, "wb") as image:
-            command = target.python('import os; os.execlp("grim", "grim", "-t", "png", "-")')
+            command = target.python(CAPTURE)
             result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=image,
                                     stderr=subprocess.PIPE, timeout=20)
         if result.returncode:
-            raise Fail("grim capture failed: " + clean_text(result.stderr.decode("utf-8", "replace"), 512))
+            raise Fail(clean_text(result.stderr.decode("utf-8", "replace"), 512) or "Screen capture failed.")
         width, height = screenshot_dimensions(temp)
         os.replace(temp, path)
         return {"ok": True, "path": os.path.abspath(path), "width": width, "height": height}

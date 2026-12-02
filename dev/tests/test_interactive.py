@@ -31,7 +31,7 @@ def drive():
     cli.port_open = lambda addr: addr == "127.0.0.1"
     target = HereWithSup(home)
     def transport(self, script, *args):
-        if 'os.execlp("grim"' in script:
+        if script == cli.CAPTURE:
             return [sys.executable, "-c", "import sys; sys.stdout.buffer.write(open(sys.argv[1],'rb').read())",
                     str(Path(home) / "capture.png")]
         return target.python(script, *args)

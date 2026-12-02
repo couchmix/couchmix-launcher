@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -13,6 +14,39 @@ from test_tool import agent_namespace, cmdev
 
 
 class Screenshot(unittest.TestCase):
+    def capture_client(self, power, fail=False, outputs=""):
+        calls = []
+        def run(argv, **kwargs):
+            calls.append(list(argv))
+            if argv[0] == "wlopm":
+                return subprocess.CompletedProcess(argv, 0, power.encode())
+            if argv[0] == "wlr-randr":
+                return subprocess.CompletedProcess(argv, 0, outputs.encode())
+            return subprocess.CompletedProcess(argv, int(fail), stderr=b"failed to copy output HDMI-A-1")
+        with mock.patch.object(subprocess, "run", side_effect=run):
+            try:
+                exec(cmdev.CAPTURE, {})
+            except SystemExit as e:
+                return calls, str(e)
+        return calls, None
+
+    def test_sleeping_display_is_reported_without_waking_it(self):
+        calls, err = self.capture_client("HDMI-A-1 off\n")
+        self.assertIn("powered off HDMI-A-1", err)
+        self.assertEqual(calls, [["wlopm"]])
+        calls, err = self.capture_client("HDMI-A-1 off\nHDMI-A-2 on\n")
+        self.assertIsNone(err)
+        self.assertEqual(calls, [["wlopm"], ["grim", "-t", "png", "-o", "HDMI-A-2", "-"]])
+
+    def test_disconnected_and_unknown_outputs_keep_distinct_diagnostics(self):
+        _, err = self.capture_client("", fail=True, outputs="[]")
+        self.assertIn("no enabled output", err)
+        _, err = self.capture_client("", fail=True)
+        self.assertEqual(err, "failed to copy output HDMI-A-1")
+        calls, err = self.capture_client("")
+        self.assertIsNone(err)
+        self.assertEqual(calls, [["wlopm"], ["grim", "-t", "png", "-"]])
+
     def test_frame_and_truncation(self):
         png = Path(__file__).resolve().parents[1] / "templates/sdl3/cover.png"
         data = png.read_bytes()
