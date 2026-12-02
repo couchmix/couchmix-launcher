@@ -5,6 +5,7 @@ fields are freshness hints; the archive digest and format own its identity.
 """
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -160,19 +161,32 @@ def verified_fingerprint(path, expected, digest=None):
     # whose mtime was restored. Old stat-only receipts keep their strict check.
     if digest is None or current[:3] != expected[:3]:
         return None
+    # Cache only an identity whose bytes we have actually rehashed. Unlinking
+    # the retired generation changes ctime once. Future launches can reuse
+    # that exact inode version without weakening the original on-disk receipt.
+    st = os.stat(path, follow_symlinks=False)
+    identity = (st.st_dev, st.st_ino, st.st_size, st.st_mode, st.st_mtime_ns, st.st_ctime_ns)
+    if list(identity[2:5]) != expected[:3]:
+        return None
+    if _matches_relinked(path, identity, digest):
+        return list(identity[2:])
+    return None
+
+
+@functools.lru_cache(maxsize=FILE_LIMIT)
+def _matches_relinked(path, identity, digest):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         before = os.fstat(fd)
-        if [before.st_size, before.st_mode, before.st_mtime_ns] != expected[:3]:
-            return None
+        if ((before.st_dev, before.st_ino, before.st_size, before.st_mode,
+             before.st_mtime_ns, before.st_ctime_ns) != identity or not stat.S_ISREG(before.st_mode)):
+            return False
         h = hashlib.sha256()
         while chunk := source.read(validate.MiB):
             h.update(chunk)
         after = os.stat(path, follow_symlinks=False)
-        if (os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns
-                and h.hexdigest() == digest):
-            return [after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns]
-        return None
+        return (os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns
+                and h.hexdigest() == digest)
 
 
 def checked_install(base, digest):
@@ -226,8 +240,10 @@ def checked_receipt(directory, digest, owned):
             parent = os.path.join(parent, component)
             if not stat.S_ISDIR(os.stat(parent, follow_symlinks=False).st_mode):
                 raise ValueError("invalid installed content parent")
-        if not verified_fingerprint(os.path.join(root, *name.split("/")), expected, hashes.get(name)):
+        verified = verified_fingerprint(os.path.join(root, *name.split("/")), expected, hashes.get(name))
+        if not verified:
             raise ValueError("installed content changed; reinstall the developer cart")
+        files[name] = verified  # Snapshot only; the published receipt remains immutable.
     # Known repair leftovers belong to this validated directory, never its
     # current SHA pathname after replacement.
     dev_retirement.clean_previous_fd(owned)
@@ -413,7 +429,10 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
     sync_dir(os.path.dirname(os.path.abspath(base)))
     sync_dir(home)
     hashed = time.monotonic()
-    digest = cart_digest(path, manifest_path=mpath, progress=progress)
+    if delta_candidate and delta_candidate.source_key == key:
+        digest = delta_candidate.digest
+    else:
+        digest = cart_digest(path, manifest_path=mpath, progress=progress)
     hash_seconds = time.monotonic() - hashed
     progress()
     if expected_sha256 is not None and digest != expected_sha256:
@@ -432,7 +451,7 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
         remaining = 0 if delta_candidate else validation["unpacked_total"] + validation["files"] * 4096
         required = remaining + reserve + receipt_storage_bound(path, validation) + mf.MANIFEST_MAX
         if delta_candidate:
-            required += len(json.dumps(delta_candidate.hashes, ensure_ascii=False).encode())
+            required += len(json.dumps([delta_candidate.hashes, delta_candidate.crcs], ensure_ascii=False).encode())
         report(phase="space", required_bytes=required, available_bytes=free,
                replacement_bytes=validation["unpacked_total"], archive_bytes=validation["size"])
         if free < required:
@@ -453,6 +472,10 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
                 else:
                     os.rename(delta_candidate.root, root)
                     extraction["bytes_written"] = delta_candidate.copied_bytes
+                    extraction.update(archive_bytes_written=delta_candidate.archive_bytes_written,
+                                      archive_bytes_compared=delta_candidate.archive_bytes_compared,
+                                      archive_bytes_read_for_hash=delta_candidate.archive_bytes_read_for_hash,
+                                      source_bytes_hashed=delta_candidate.source_bytes_hashed)
             except BaseException:
                 report(phase="failed", extraction=extraction, hash_s=hash_seconds,
                        validation_s=validation["took_s"], took_s=time.monotonic() - started)
@@ -466,6 +489,7 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
                                     else required_files(path, root, validation))}
             if delta_candidate:
                 receipt["content_sha256"] = delta_candidate.hashes
+                receipt["content_crc32"] = delta_candidate.crcs
                 for name, fp in delta_candidate.fingerprints.items():
                     verified = verified_fingerprint(os.path.join(root, name), fp, delta_candidate.hashes[name])
                     if verified is None:
@@ -531,7 +555,7 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
         progress()
         with _source_commit_lock:
             _publish_source(base, locator_path, key, digest, borrower, promote,
-                           publish, rollback, progress)
+                           publish, rollback, progress, recycle=delta_candidate is not None)
         report(phase="installed", reused=bool(existing), sha256=digest,
                took_s=time.monotonic() - started, validation_s=validation["took_s"],
                hash_s=hash_seconds, extraction=extraction,
@@ -544,7 +568,7 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def _publish_source(base, path, key, digest, borrower, promote, publish, rollback, progress):
+def _publish_source(base, path, key, digest, borrower, promote, publish, rollback, progress, recycle=False):
     loc = locator(base, path)
     sources = os.path.dirname(loc)
     prior = locator_record(base, path)
@@ -576,7 +600,7 @@ def _publish_source(base, path, key, digest, borrower, promote, publish, rollbac
             progress()
             dev_retirement.ready(retirement)
             if promotion is not None:
-                promotion.commit(publish)
+                promotion.commit(publish, recycle=recycle)
         finally:
             dev_publication.unlink(pending)
     except BaseException:

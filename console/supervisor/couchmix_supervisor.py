@@ -3934,6 +3934,7 @@ class Supervisor:
                 "ok": True,
                 "state": self.state,
                 "dev_delta_v1": True,
+                "dev_delta_large_first": True,
                 "dev_delta_max_bytes": self.max_cart,
                 "cart": g.cart if g else None,
                 "game": g.game_id if g else None,
