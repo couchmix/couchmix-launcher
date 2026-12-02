@@ -1,10 +1,11 @@
 # Windows Hypervisor Platform verification
 
-Recorded on Halo on 2026-12-01 Pacific. Microsandbox v0.8.4 is the release under test.
+Recorded on Halo and ROCK 5C on 2026-12-01–02 Pacific. Microsandbox v0.8.4 is the release under test.
 
 | Environment | Host virtualization | Couchmix bind and loopback on 5901 | InitHandoff / Managed shutdown receipts |
 | --- | --- | --- | --- |
 | Halo x64, QEMU with a Debian x64 guest | **Pass.** The guest booted with Secure Boot, saw AMD SVM and nested paging, and ran a second guest through KVM. | Requires Windows WHP | Requires Windows WHP |
+| ROCK 5C ARM64, vendor Linux | KVM created a VM. The kernel lacks guest EL2 for a nested Windows hypervisor. | Requires Windows WHP | Requires Windows WHP |
 | Windows x64 | An installed Windows guest with WHP is required. | Unverified | Unverified / unverified |
 | Windows ARM64 | Requires a Windows ARM64 host exposing WHP. Halo has an AMD CPU. | Unverified | Unverified / unverified |
 
@@ -53,6 +54,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${letter}:\whp-capture.
 Shut down Windows. The helper checks both results and keeps `results.jsonl` and the serial log in the private evidence directory printed at startup. Exiting discards the Windows overlay, UEFI variables and TPM state. A Linux fixture booted through this same launcher, read the current probe from the CD and returned its SHA-256 through the receipt disk. The input disk hash stayed unchanged. The browser received an RFB 3.8 greeting and a cross-origin WebSocket request received HTTP 403. The fixture produced no Windows acceptance receipts.
 
 ### Run on Windows hardware
+
+On the claimed ROCK 5C running `6.1.115-vendor-rk35xx`, `/dev/kvm` returned API version 12 and `KVM_CREATE_VM` succeeded. The same device returned 0 for `KVM_CHECK_EXTENSION(KVM_CAP_ARM_EL2)` (capability 240). Ordinary ARM64 Linux guests can use first-level KVM. This kernel cannot expose EL2 to a Windows guest, which would need that privilege level to run its own hypervisor for WHP. [Linux KVM capability definitions](https://github.com/torvalds/linux/blob/master/include/uapi/linux/kvm.h) · [KVM ARM vCPU initialization](https://docs.kernel.org/virt/kvm/api.html#kvm-arm-vcpu-init)
 
 For native ARM64 evidence, use an ARM64 Windows system with hardware virtualization. The upstream release includes both Windows host binaries. [Windows 11 Arm64 media](https://www.microsoft.com/en-us/software-download/windows11arm64) · [Microsandbox v0.8.4 release](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.4)
 
