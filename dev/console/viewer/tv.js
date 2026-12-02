@@ -110,10 +110,32 @@ el("home").onclick = () => control("home");
 el("reset").onclick = () => control("reset-save");
 el("resolution").onchange = e => control("display", {mode:e.target.value});
 
+const pushTV = el("push-tv");
+function showTVPush(state) {
+    pushTV.hidden = state === "offline";
+    pushTV.disabled = state === "pushing";
+    el("push-result").textContent = {pushing:"Pushing…", pushed:"Pushed", failed:"Push failed. Check the dev terminal."}[state] || "";
+}
+pushTV.onclick = async () => {
+    showTVPush("pushing");
+    try {
+        const r = await fetch("/api/push-tv", {method:"POST"});
+        showTVPush(r.ok ? (await r.json()).state : "failed");
+    } catch {
+        showTVPush("offline");
+    }
+};
+
 let fetchingStats = false;
 async function refreshStats() {
     if (fetchingStats || document.hidden || !el("hud").open) return;
     fetchingStats = true;
+    try {
+        const tv = await fetch("/api/push-tv", {cache:"no-store"});
+        showTVPush(tv.ok ? (await tv.json()).state : "offline");
+    } catch {
+        showTVPush("offline");
+    }
     try {
         const response = await fetch("/api/stats", {cache:"no-store"});
         if (!response.ok) throw new Error();

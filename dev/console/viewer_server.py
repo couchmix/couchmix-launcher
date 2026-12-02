@@ -10,6 +10,7 @@ from aiohttp import WSMsgType, web
 
 from viewer_audio import audio
 from viewer_controls import register as register_controls
+from viewer_paired_tv import register as register_paired_tv
 
 WEB = Path(__file__).with_name("viewer")
 DEFAULT_CLI = WEB.parents[1] / "couchmix-dev"
@@ -27,7 +28,7 @@ async def loopback_origin(request, handler):
         allowed = False
     if not allowed:
         raise web.HTTPForbidden()
-    protected = request.path.startswith("/ws/") or request.method == "POST"
+    protected = request.path.startswith("/ws/") or (request.method == "POST" and request.path != "/_dev/tv")
     if protected and request.headers.get("Origin") != "http://" + request.host:
         raise web.HTTPForbidden()
     return await handler(request)
@@ -132,6 +133,7 @@ def application(novnc, rfb_port, input_socket, cli_path=DEFAULT_CLI):
     app.router.add_get("/ws/pads", pads)
     app.router.add_get("/ws/audio", audio)
     register_controls(app, cli_path)
+    register_paired_tv(app)
     return app
 
 

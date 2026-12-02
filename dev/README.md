@@ -153,12 +153,22 @@ with the same Wayland and runtime environment as the supervisor and
 server, WirePlumber, the PipeWire CLI utilities, D-Bus, grim and wlr-randr.
 Open `http://127.0.0.1:5901` or forward that port over SSH.
 
+To attach a viewer that is already running, start the dev session in the game
+project with `couchmix dev --console ID --viewer-port 5901`. Use the local
+port of your SSH forward if it differs. After the first successful build and
+launch, **Push to paired TV** installs that build and leaves the TV's running
+game alone. The CLI keeps the cart, SSH identity and pinned host key on the
+developer’s computer. A failed transfer can be retried from the HUD. Closing
+the dev session or forgetting its pairing removes the button.
+
 On Linux, Chromium displayed the live labwc compositor through wayvnc,
 and played distinct left and right tones sent through the game's PulseAudio
 socket. Both display modes produced screenshots at their physical resolutions
 (1920×1080 and 3840×2160). Home and reset ran against a live supervisor.
-The browser gamepad tests inject Gamepad API state. A physical Bluetooth
-controller, push to a paired TV, and a release-image boot remain to verify.
+The browser gamepad tests inject Gamepad API state. A private OpenSSH test
+console verified viewer-triggered transfer, retries and rejection of a
+changed host key. A physical Bluetooth controller and a release-image boot
+remain to verify.
 
 ## Legacy checkout entrypoint
 

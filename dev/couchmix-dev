@@ -66,7 +66,7 @@ environment: COUCHMIX_DEV_IMAGE (couchmix-dev), COUCHMIX_DEV_CONTAINER
 
 import argparse
 import base64
-from contextlib import closing
+from contextlib import closing, nullcontext
 import errno
 import glob
 import hashlib
@@ -1654,6 +1654,50 @@ def dev_hud(status, stats):
     return clean_text(" | ".join(fields), 512)
 
 
+def viewer_attachment(args, project, target):
+    port = args.viewer_port
+    if port is None and target.name == "sim":
+        port = getattr(target, "port", 5901)
+    if port is None:
+        return nullcontext()
+    if not 1 <= port <= 65535:
+        raise Fail("--viewer-port must be between 1 and 65535")
+    from viewer_push import Attachment
+    store = load_consoles()
+    which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
+    cid = None
+    if isinstance(target, PinnedConsole):
+        cid = target.id
+    elif target.name == "sim":
+        cid = remembered(which, store)
+    pin = read_pins().get(cid)
+    if not cid or not pin:
+        say("Push to paired TV requires a TV selected by its paired ID or name.")
+        return nullcontext()
+
+    def paired():
+        try:
+            return cid in load_consoles()["consoles"] and read_pins().get(cid) == pin
+        except (Fail, OSError):
+            return False
+
+    def deploy(src, digest):
+        # Reload the same pairing before each click. Forgetting or replacing
+        # it during the session revokes the original destination.
+        try:
+            entry = load_consoles()["consoles"].get(cid)
+            if not entry or read_pins().get(cid) != pin:
+                raise Fail("The selected TV pairing changed. Restart couchmix dev.")
+            with closing(Agent(PinnedConsole(cid, entry))) as tv:
+                delta = project.tree and delta_limit(tv) is not None
+                install_cart(tv, project.console_cart, src, digest=digest, delta=delta)
+                tv.sup("carts_changed")
+        except Fail as error:
+            raise RuntimeError(str(error)) from error
+
+    return Attachment(port, deploy, paired, cart_digest, _local_cover_for_cart, lambda text: say(clean_text(text, 1024)))
+
+
 def cmd_dev(args):
     dev_modules()
     from terminal_ui import Terminal, LiveLog, visible_files
@@ -1667,7 +1711,8 @@ def cmd_dev(args):
     def scan():
         return visible_files(project.dir, project.scan(captures))
 
-    with closing(Agent(target)) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, Terminal() as terminal:
+    with closing(Agent(target)) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
+            Terminal() as terminal, viewer_attachment(args, project, target) as viewer:
         say("r rebuild   s reset save   h Home   p screenshot   t switch target   c check   Ctrl-C stop")
         last, reset, base, mark = None, False, None, agent.mark()
         previous_writes = set()
@@ -1695,6 +1740,8 @@ def cmd_dev(args):
         while True:
             key = terminal.key()
             refresh()
+            if viewer:
+                viewer.service()
             current = scan()
             if key in ("r", "s") or current != base:
                 reset = reset or key == "s"
@@ -1713,7 +1760,7 @@ def cmd_dev(args):
                     else:
                         base.pop(path, None)
                 previous_writes = writes
-                _, last, reset = cycle(agent, project, last, reset, args.verbose, build=build)
+                _, last, reset = cycle(agent, project, last, reset, args.verbose, build=build, viewer=viewer)
             try:
                 if key == "h":
                     reply = agent.sup("home")
@@ -1756,7 +1803,7 @@ def cmd_run(args, target, project):
         agent.close()
 
 
-def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None):
+def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None, viewer=None):
     """Builds (or takes build, a build's result), and if that works copies
     the cart over and puts it in front (a restart if it's running: the
     save is written first). A failed build leaves the game alone. Says
@@ -1781,7 +1828,14 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         say(f"{stamp()} {e}{keeps}")
         return False, last, reset_save
     try:
-        return send(agent, project, src, last, reset_save, built, keeps, t_change, stored_limit is not None)
+        result = send(agent, project, src, last, reset_save, built, keeps, t_change, stored_limit is not None)
+        if viewer and result[0]:
+            try:
+                if viewer.remember(src, tmp, result[1]):
+                    tmp = None
+            except OSError as error:
+                say(f"Could not retain the cart for the viewer: {clean_text(error, 512)}")
+        return result
     finally:
         if tmp:
             shutil.rmtree(tmp, True)
@@ -1813,8 +1867,11 @@ def _local_cover_for_cart(src, manifest_src):
     parts = c.split("/")
     if any(p in ("", ".", "..") or re.match(r"^[A-Za-z]:", p) for p in parts):
         return None
-    full = os.path.join(os.path.dirname(os.path.abspath(src)), *parts)
-    if not (os.path.isfile(full) and not os.path.islink(full)):
+    # Resolve the selected cart's directory once, then compare every component
+    # of the cover with that root. realpath also resolves Windows junctions.
+    root = os.path.realpath(os.path.dirname(os.path.abspath(src)))
+    full = os.path.join(root, *parts)
+    if os.path.normcase(os.path.realpath(full)) != os.path.normcase(full) or not os.path.isfile(full):
         return None
     try:
         with open(full, "rb") as f:
@@ -3664,6 +3721,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_down)
 
     s = sub.add_parser("dev", parents=[common], help="pair a TV and watch the project with logs and stats")
+    s.add_argument("--viewer-port", type=int, help="attach the paired TV button to a viewer on this loopback port")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_dev)
 

@@ -957,6 +957,28 @@ class Cycle(unittest.TestCase):
             cmdev.sync_cover(agent, "reef.cmx", src, True)
             self.assertEqual(put.call_count, 2)
 
+    def test_prepacked_cover_must_stay_beside_its_cart(self):
+        directory = os.path.join(self.dir, "packaged")
+        os.mkdir(directory)
+        art = os.path.join(self.dir, "art")
+        os.mkdir(art)
+        with open(os.path.join(art, "cover.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\nlocal art")
+        try:
+            os.symlink(art, os.path.join(directory, "covers"), target_is_directory=True)
+        except OSError:
+            self.skipTest("requires directory symlinks")
+        src = os.path.join(directory, "demo.cmx")
+        with open(src + ".json", "w") as f:
+            json.dump({"cover": "covers/cover.png"}, f)
+        agent = self.agent()
+        with mock.patch.object(agent, "put") as upload:
+            cmdev.sync_cover(agent, "demo.cmx", src, False)
+            upload.assert_not_called()
+        os.unlink(os.path.join(directory, "covers"))
+        os.rename(art, os.path.join(directory, "covers"))
+        self.assertEqual(cmdev._local_cover_for_cart(src, src + ".json")[0], ".png")
+
     def test_failed_push_and_run_preserve_previous_cart_and_running_game(self):
         p = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json", "good 1")
         a = self.agent()

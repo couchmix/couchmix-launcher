@@ -137,6 +137,16 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await page.locator("summary").click()
                 await page.wait_for_function("document.querySelector('#metrics').textContent.includes('17.1 ms p99')")
                 self.assertIn("8 MiB", await page.locator("#metrics").inner_text())
+                self.assertTrue(await page.locator("#push-tv").is_hidden())
+                host = {"X-Couchmix-Dev": "c" * 64}
+                offer = {"offer": "d" * 32, "result": None}
+                await self.client.post("/_dev/tv", json=offer, headers=host)
+                await page.locator("#push-tv").click(timeout=3500)
+                polled = await self.client.post("/_dev/tv", json=offer, headers=host)
+                self.assertEqual(await polled.json(), {"push": offer["offer"]})
+                await self.client.post("/_dev/tv", headers=host, json={
+                    "offer": "e" * 32, "result": {"id": offer["offer"], "ok": True}})
+                await page.wait_for_function("document.querySelector('#push-result').textContent === 'Pushed'")
                 async with page.expect_request("**/api/home") as request:
                     await page.locator("#home").click()
                 self.assertEqual((await request.value).method, "POST")
