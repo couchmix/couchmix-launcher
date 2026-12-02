@@ -4,6 +4,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -43,6 +44,44 @@ class NativeCLI(unittest.TestCase):
         r = subprocess.run(command, cwd=self.root, capture_output=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(main.read_text(), "developer edits")
+
+    def test_pairing_and_discovery_show_the_installed_command(self):
+        from test_pair import CLIENT_KEY, FakeConsole, ID
+        app = self.root / "couchmix.pyz"
+        subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", app], check=True)
+        pub = self.root / "example.pub"
+        pub.write_text(CLIENT_KEY)
+        console = FakeConsole()
+        self.addCleanup(console.close)
+        label = "Living room couchmix-dev pair"
+        for tool, name in ((app, "couchmix"), (TOOL, "couchmix-dev")):
+            with self.subTest(name):
+                config = self.root / name
+                def cli(*args):
+                    return subprocess.run(
+                        [sys.executable, "-I", tool, *args], cwd=self.root,
+                        capture_output=True, text=True, timeout=10,
+                        env={**os.environ, "XDG_CONFIG_HOME": str(config)},
+                    )
+                failure = cli("use", label)
+                self.assertEqual(failure.returncode, 1)
+                self.assertEqual(failure.stderr.strip(),
+                                 f"{name}: no paired console {label!r}: {name} find, then {name} pair")
+                missing = json.loads(cli("pair", "--finish", "--json").stdout)
+                self.assertEqual(missing, {"status": "failed", "error": f"no pairing is waiting: run {name} pair first"})
+                reply = cli("pair", "--json", "--key", str(pub), "--console", "127.0.0.1",
+                            "--port", str(console.port))
+                self.assertEqual(reply.returncode, 0, reply.stderr)
+                self.assertIn(f"run {name} pair --code <code>", json.loads(reply.stdout)["instruction"])
+                self.assertTrue((config / "couchmix-dev/pairing.json").is_file())
+                matched = cli("pair", "--code", console.code, "--no-wait", "--json")
+                self.assertIn(f"{name} pair --finish", json.loads(matched.stdout)["instruction"])
+                paired = cli("pair", "--finish")
+                self.assertEqual(paired.returncode, 0, paired.stderr)
+                self.assertIn(f"{name} push game.cmx", paired.stdout)
+                hint = runpy.run_path(str(tool))["find_hint"]
+                found = {"name": label, "id": ID, "next": "pair", "default": False}
+                self.assertEqual(hint([found], {}, [], {}), f"{label}: pair with it: {name} pair --console {ID}")
 
     def test_sim_host_diagnostics_are_lazy(self):
         cli = self.cli

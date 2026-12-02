@@ -91,6 +91,7 @@ import time
 import zipfile
 
 ARCHIVE = getattr(globals().get("__loader__"), "archive", None)
+COMMAND = "couchmix" if ARCHIVE else "couchmix-dev"
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PROJECT_FILE = "couchmix-dev.json"
 DEFAULT_CONSOLE = "couchmix@couchmix.local"
@@ -668,7 +669,7 @@ class Sim:
     def ready(self):
         if not self.running():
             docker_ok()
-            raise Fail("the sim console isn't up: couchmix-dev up")
+            raise Fail(f"the sim console isn't up: {COMMAND} up")
 
 
 def check_console_host(host):
@@ -751,14 +752,14 @@ class PinnedConsole(Console):
         self.label = clean_text(entry.get("name") or "") or f"Couchmix {cid[:4]}"
         user, key = entry.get("user"), entry.get("key")
         if not isinstance(user, str) or not USER_RE.fullmatch(user) or not isinstance(key, str) or not key:
-            raise Fail(f"{state_path('consoles.json')}: {cid} is damaged: couchmix-dev forget {cid}, then pair")
+            raise Fail(f"{state_path('consoles.json')}: {cid} is damaged: {COMMAND} forget {cid}, then pair")
         self.user, self.key = user, key
         self.addrs = clean_addrs(entry.get("addrs") or [])
         if not self.addrs:
-            raise Fail(f"no address for {self.label} ({cid}): couchmix-dev find")
+            raise Fail(f"no address for {self.label} ({cid}): {COMMAND} find")
         if cid not in read_pins():
             raise Fail(f"{self.label} ({cid}) has no pinned host key in {state_path('known_hosts')}: "
-                       f"couchmix-dev pair --console {cid}")
+                       f"{COMMAND} pair --console {cid}")
         self.at(self.addrs[0])
         self.reached = None
 
@@ -798,7 +799,7 @@ class PinnedConsole(Console):
         self.reached = time.monotonic()
 
     def refind(self):
-        say(f"couchmix-dev: {self} doesn't answer; looking for it on this network", sys.stderr)
+        say(f"{COMMAND}: {self} doesn't answer; looking for it on this network", sys.stderr)
         store = load_consoles()
         consoles, _, _ = discover(seconds=1.5, want=self.id, store=store)
         c = next((c for c in consoles if c["id"] == self.id), None)
@@ -806,7 +807,7 @@ class PinnedConsole(Console):
             raise Fail(f"{self.label}: {NEXT_SAY[c['next']].format(id=self.id, console='')}")
         for a in (c["addrs"] if c else []):
             if a != self.addr and port_open(a):
-                say(f"couchmix-dev: {self.label} is at {a} now", sys.stderr)
+                say(f"{COMMAND}: {self.label} is at {a} now", sys.stderr)
                 self.at(a)
                 e = store["consoles"].get(self.id)
                 if e is not None:
@@ -814,7 +815,7 @@ class PinnedConsole(Console):
                     save_consoles(store)
                 return
         raise Fail(f"can't reach {self}, and it didn't answer on this network: is it on, and on the same network "
-                   "as this computer? (couchmix-dev find)")
+                   f"as this computer? ({COMMAND} find)")
 
 
 def console_for(which, store):
@@ -824,7 +825,7 @@ def console_for(which, store):
     if cid:
         return PinnedConsole(cid, store["consoles"][cid])
     if ID_RE.fullmatch(which):
-        raise Fail(f"console {which} isn't paired: couchmix-dev pair --console {which}")
+        raise Fail(f"console {which} isn't paired: {COMMAND} pair --console {which}")
     return Console(which)
 
 
@@ -1470,8 +1471,8 @@ def cmd_init(args, project=None, quiet=False):
     if ARCHIVE:
         say("next: couchmix dev")
     else:
-        say("next: couchmix-dev up, then couchmix-dev run --watch (or for a console on your network: "
-            "couchmix-dev find, then couchmix-dev pair)")
+        say(f"next: {COMMAND} up, then {COMMAND} run --watch (or for a console on your network: "
+            f"{COMMAND} find, then {COMMAND} pair)")
 
 
 def init_agents(d):
@@ -1552,7 +1553,7 @@ def cmd_up(args, target, project):
                                  capture_output=True, text=True).stdout.strip()
         say(f"{target} is up already, at {url}")
         if image and current and image != current:
-            say("it runs an older build of the console: couchmix-dev down, then up, to use this checkout's")
+            say(f"it runs an older build of the console: {COMMAND} down, then up, to use this checkout's")
     else:
         subprocess.run(["docker", "rm", "-f", target.container], capture_output=True)
         # Games run in bwrap's jail, which needs user namespaces (seccomp)
@@ -1739,7 +1740,7 @@ def cmd_dev(args):
 
 def cmd_run(args, target, project):
     if not project:
-        raise Fail(f"no {PROJECT_FILE} here or above: couchmix-dev init")
+        raise Fail(f"no {PROJECT_FILE} here or above: {COMMAND} init")
     target.ready()
     agent = Agent(target)
     try:
@@ -2476,10 +2477,10 @@ PAIR_ERRORS = {
     "not_nearby": "The console only pairs with a computer on its own network",
     "no_host_key": "The console has no SSH host key yet: restart it, or turn developer mode off and on",
     "write_failed": "The console couldn't write the key",
-    "declined": "Not allowed on the TV (Don't allow was chosen). Run couchmix-dev pair for another try",
-    "expired": "Nobody answered on the TV in time. Run couchmix-dev pair for another try",
+    "declined": f"Not allowed on the TV (Don't allow was chosen). Run {COMMAND} pair for another try",
+    "expired": f"Nobody answered on the TV in time. Run {COMMAND} pair for another try",
     "unknown_session": "The console doesn't know this pairing any more (it restarted, or it's too old). Run "
-                       "couchmix-dev pair for another try",
+                       f"{COMMAND} pair for another try",
 }
 SEND_HINTS = {
     "EHOSTUNREACH": "on macOS, allow Local Network access for the app this runs in (your terminal, or the "
@@ -2494,12 +2495,12 @@ SEND_HINTS = {
     "EADDRNOTAVAIL": "no network interface here has an address to send from",
 }
 NEXT_SAY = {
-    "ready": "ready: couchmix-dev push game.cmx --launch{console}",
-    "pair": "pair with it: couchmix-dev pair --console {id}",
+    "ready": f"ready: {COMMAND} push game.cmx --launch{{console}}",
+    "pair": f"pair with it: {COMMAND} pair --console {{id}}",
     "turn_on_developer_mode": "developer mode is off: on the TV, Settings > About > Developer mode > Turn on",
     "finish_setup": "it's in first-time setup: finish that on the TV first",
     "verify": "more than one machine answered as this console: read its address on the TV (Settings > About), "
-              "then couchmix-dev pair --console ADDRESS",
+              f"then {COMMAND} pair --console ADDRESS",
 }
 
 
@@ -2629,7 +2630,7 @@ def load_pairing():
         raise Fail(f"{state_path('pairing.json')}: {e}")
     need = ("id", "addr", "port", "host_key", "user", "session", "salt", "code_sha256", "key", "expires")
     if not isinstance(p, dict) or any(k not in p for k in need):
-        raise Fail(f"{state_path('pairing.json')} isn't a pairing: run couchmix-dev pair again")
+        raise Fail(f"{state_path('pairing.json')} isn't a pairing: run {COMMAND} pair again")
     return p
 
 
@@ -3096,7 +3097,7 @@ def find_hint(consoles, report, errors, store):
     default = store["consoles"].get(store["default"] or "", {})
     gone = f" (nor did your default console, {default.get('name')})" if default else ""
     return ("Nobody answered" + gone + ". Is the console on, and on the same network as this computer? On "
-            "the TV, Settings > About shows its address: couchmix-dev find --host ADDRESS"
+            f"the TV, Settings > About shows its address: {COMMAND} find --host ADDRESS"
             + (f". Some sends failed: {hints[0]}" if hints else ""))
 
 
@@ -3243,7 +3244,7 @@ def pick_console(which, port, store):
             if e and clean_addrs(e.get("addrs") or []):
                 return {"id": cid, "name": clean_text(e.get("name") or cid), "port": port,
                         "addrs": clean_addrs(e["addrs"])}
-            raise Fail(f"console {cid} didn't answer on this network (couchmix-dev find)")
+            raise Fail(f"console {cid} didn't answer on this network ({COMMAND} find)")
         if c["next"] in ("verify", "finish_setup", "turn_on_developer_mode"):
             raise Fail(f"{c['name']}: {NEXT_SAY[c['next']].format(id=cid, console='')}")
         return {"id": cid, "name": c["name"], "addrs": c["addrs"], "port": c["port"]}
@@ -3327,7 +3328,7 @@ def cmd_pair(args):
 
 
 def pair_none():
-    raise PairFail("failed", "no pairing is waiting: run couchmix-dev pair first")
+    raise PairFail("failed", f"no pairing is waiting: run {COMMAND} pair first")
 
 
 def pair_begin(args):
@@ -3369,7 +3370,7 @@ def pair_begin(args):
             typed = ""
         return pair_check(args, typed)
     msg = ("The TV is asking whether to allow this computer. Ask the user for the 6-digit code on the TV, "
-           "then run couchmix-dev pair --code <code>")
+           f"then run {COMMAND} pair --code <code>")
     if args.json:
         say(json.dumps({"status": "waiting_for_code", "id": p["id"], "name": p["name"], "addr": addr,
                         "expires_in": st["for_s"], "instruction": msg}))
@@ -3387,25 +3388,25 @@ def pair_check(args, typed):
     p = load_pairing() or pair_none()
     if time.time() > float(p["expires"]):
         drop_pairing()
-        raise PairFail("expired", "the TV's prompt has gone (it waits 5 minutes): run couchmix-dev pair again")
+        raise PairFail("expired", f"the TV's prompt has gone (it waits 5 minutes): run {COMMAND} pair again")
     try:
         salt = bytes.fromhex(p["salt"])
     except (TypeError, ValueError):
         drop_pairing()
-        raise Fail(f"{state_path('pairing.json')} is damaged: run couchmix-dev pair again") from None
+        raise Fail(f"{state_path('pairing.json')} is damaged: run {COMMAND} pair again") from None
     if not hmac.compare_digest(code_hash(salt, code), str(p["code_sha256"])):
         drop_pairing()
         raise PairFail("code_mismatch", "That isn't the code this computer worked out. Choose Don't allow on "
                                         "the TV: something else on your network answered for the console. "
-                                        "(A mistyped code: choose Don't allow, and run couchmix-dev pair again.)")
+                                        f"(A mistyped code: choose Don't allow, and run {COMMAND} pair again.)")
     if not ID_RE.fullmatch(str(p["id"])):
-        raise Fail(f"{state_path('pairing.json')} is damaged: run couchmix-dev pair again")
+        raise Fail(f"{state_path('pairing.json')} is damaged: run {COMMAND} pair again")
     pin(p["id"], check_host_key(p["host_key"]))
     p["matched"] = True
     write_private(state_path("pairing.json"), json.dumps(p, indent=2) + "\n")
     if args.no_wait:
         msg = ("Codes match. Tell the user to choose Allow on the TV now, then run "
-               "couchmix-dev pair --finish to wait for it")
+               f"{COMMAND} pair --finish to wait for it")
         say(json.dumps({"status": "codes_match", "id": p["id"], "instruction": msg}) if args.json else msg)
         return 0
     say("Codes match. Choose Allow on the TV.", sys.stderr if args.json else None)
@@ -3415,13 +3416,13 @@ def pair_check(args, typed):
 def pair_allow(args, p):
     """Waits for Allow on the TV, and remembers the console when it comes."""
     if not p.get("matched"):
-        raise PairFail("failed", "give the code on the TV first: couchmix-dev pair --code <code>")
+        raise PairFail("failed", f"give the code on the TV first: {COMMAND} pair --code <code>")
     wait_s = max(30.0, float(p["expires"]) - time.time() + 15.0)
     try:
         r = pair_wait(p["addr"], int(p["port"]), p["session"], wait_s)
     except (OSError, Fail) as e:
         raise PairFail("failed", f"lost touch with the console while waiting for Allow ({e}): run "
-                                 "couchmix-dev pair --finish to keep waiting") from None
+                                 f"{COMMAND} pair --finish to keep waiting") from None
     if r.get("ok") is not True:
         if r.get("error") in ("declined", "expired", "unknown_session"):
             unpin(p["id"])
@@ -3450,9 +3451,9 @@ def pair_allow(args, p):
     say(f"Paired with {p['name']} ({p['id']}): {user} at {p['addr']}"
         + (", and it's your default console." if default else "."))
     console = "" if default else f" --console {p['id']}"
-    say(f"  couchmix-dev push game.cmx --launch{console}\n  couchmix-dev run --watch{console}    (in a project)")
+    say(f"  {COMMAND} push game.cmx --launch{console}\n  {COMMAND} run --watch{console}    (in a project)")
     if not default:
-        say(f"  couchmix-dev use {p['id']}    makes it the default")
+        say(f"  {COMMAND} use {p['id']}    makes it the default")
     return 0
 
 
@@ -3463,7 +3464,7 @@ def cmd_use(args):
     store = load_consoles()
     cid = remembered(args.which, store)
     if not cid:
-        raise Fail(f"no paired console {args.which!r}: couchmix-dev find, then couchmix-dev pair")
+        raise Fail(f"no paired console {args.which!r}: {COMMAND} find, then {COMMAND} pair")
     store["default"] = cid
     save_consoles(store)
     say(f"{store['consoles'][cid].get('name') or cid} ({cid}) is the default console now")
@@ -3493,7 +3494,7 @@ def cmd_forget(args):
 
 
 def cmd_enroll(args):
-    raise Fail("enroll is gone: consoles pair now. Run couchmix-dev pair, and the TV asks whether to allow "
+    raise Fail(f"enroll is gone: consoles pair now. Run {COMMAND} pair, and the TV asks whether to allow "
                "this computer")
 
 
@@ -3510,7 +3511,7 @@ def agents_block():
     tool = os.path.realpath(ARCHIVE or __file__)
     if tool.startswith(home + os.sep):
         tool = "~" + tool[len(home):]
-    command = "couchmix" if ARCHIVE else "couchmix-dev"
+    command = COMMAND
     return f"""{AGENTS_BEGIN}
 ## Couchmix console ({command})
 
@@ -3617,7 +3618,7 @@ def main(argv=None):
                         help="run as if from DIR")
     here = argparse.ArgumentParser(add_help=False)
     here.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS, help="run as if from DIR")
-    p = argparse.ArgumentParser(prog="couchmix" if ARCHIVE else "couchmix-dev", parents=[common],
+    p = argparse.ArgumentParser(prog=COMMAND, parents=[common],
                                 description="Develop games for Couchmix Launcher." if ARCHIVE else __doc__.split("\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
                                 epilog=None if ARCHIVE else __doc__.split("\n\n")[1])
@@ -3779,7 +3780,7 @@ def main(argv=None):
         args.target = target.name
         return args.fn(args, target, project)
     except Fail as e:
-        say(f"couchmix-dev: {e}", sys.stderr)
+        say(f"{COMMAND}: {e}", sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         if args.command == "run":
