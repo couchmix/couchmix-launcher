@@ -940,11 +940,18 @@ class Sim:
     def attached_run(self, *args):
         # Redirect all handles: up returns on readiness while the owner continues
         # until a separate down stops PID 1. Inherited pipes would keep callers blocked.
-        log = os.path.join(state_dir(), "msb-" + self.container + ".log")
+        directory = os.path.abspath(state_dir())
+        log = os.path.join(directory, "msb-" + self.container + ".log")
         say(f"Attached microsandbox owner log: {log}")
+        # Windows holds an open handle to every process's working directory.
+        # The owner outlives up, so keep it in our state directory and preserve
+        # the location of a catalog supplied relative to the caller's cwd.
+        env = os.environ.copy()
+        if env.get("MSB_HOME"):
+            env["MSB_HOME"] = os.path.abspath(env["MSB_HOME"])
         with open(log, "wb") as stream:
             return subprocess.Popen(self.command("run", "--no-stdin", *args), stdin=subprocess.DEVNULL,
-                                    stdout=stream, stderr=subprocess.STDOUT)
+                                    stdout=stream, stderr=subprocess.STDOUT, cwd=directory, env=env)
 
     def viewer_ready(self):
         import http.client

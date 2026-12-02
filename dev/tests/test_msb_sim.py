@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -141,6 +142,35 @@ class Simulator(unittest.TestCase):
             owner.terminate.assert_called_once_with()
             owner.kill.assert_called_once_with()
             self.assertEqual(owner.wait.call_count, 2)
+
+    def test_attached_owner_releases_the_callers_working_directory(self):
+        state = Path(cli.state_dir())
+        state.mkdir(parents=True)
+        caller = Path(self.tmp.name) / "disposable"
+        caller.mkdir()
+        before = os.getcwd()
+        probe = ("import json, os, time; print(json.dumps([os.getcwd(), os.environ['MSB_HOME']]), "
+                 "flush=True); time.sleep(30)")
+        with patch.dict(os.environ, MSB_HOME="../catalog"), \
+                patch.object(self.sim, "command", return_value=[sys.executable, "-c", probe]):
+            try:
+                os.chdir(caller)
+                owner = self.sim.attached_run()
+            finally:
+                os.chdir(before)
+        try:
+            log = state / ("msb-" + self.sim.container + ".log")
+            deadline = time.monotonic() + 10
+            while not log.stat().st_size and time.monotonic() < deadline:
+                time.sleep(.02)
+            cwd, catalog = json.loads(log.read_text(encoding="utf-8"))
+            self.assertEqual(Path(cwd).resolve(), state.resolve())
+            self.assertEqual(Path(catalog).resolve(), (caller.parent / "catalog").resolve())
+            caller.rmdir()
+            self.assertIsNone(owner.poll())
+        finally:
+            owner.terminate()
+            owner.wait(timeout=10)
 
     def test_start_existing_guest_and_reconfigure_only_while_stopped(self):
         for status, action in (("running", []), ("stopped", ["start"])):

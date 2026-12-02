@@ -163,7 +163,9 @@ def verify(cli, browser_url, browser_binary, work):
 
     def run(*args):
         cmd = [cli, *map(str, args)]
-        result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, timeout=600)
+        # Project commands receive absolute paths. Start host tools from the
+        # install directory so a runtime helper cannot lock the test workspace.
+        result = subprocess.run(cmd, cwd=Path(cli).parent, stdout=subprocess.PIPE, timeout=600)
         output = result.stdout.decode("utf-8", errors="replace")
         if result.returncode:
             raise RuntimeError(f"{' '.join(cmd)} exited {result.returncode}: {output}")
@@ -198,8 +200,8 @@ def verify(cli, browser_url, browser_binary, work):
         page.wait_for_function("document.querySelector('#status').textContent === ''")
         return page
 
-    run("up", "--target", "sim", "--install-msb", "--no-open")
     try:
+        run("up", "--target", "sim", "--install-msb", "--no-open")
         with urllib.request.urlopen(browser_url, timeout=5) as response:
             if response.status != 200 or b"<html" not in response.read(4096).lower():
                 raise RuntimeError("the simulator viewer did not serve its HTML page")
@@ -260,9 +262,15 @@ def verify(cli, browser_url, browser_binary, work):
             page = visit(browser)
             page.wait_for_function("window.hasColor([245,148,65])")
             receipt["recovered_saved_color"] = [245, 148, 65]
-        return receipt
-    finally:
+    except BaseException:
+        try:
+            run("down", "--target", "sim")
+        except Exception as cleanup:
+            print(f"Simulator cleanup also failed: {cleanup}", file=sys.stderr)
+        raise
+    else:
         run("down", "--target", "sim")
+        return receipt
 
 
 if __name__ == "__main__":

@@ -20,6 +20,9 @@ import distribution
 spec = importlib.util.spec_from_file_location("build_release", DEV / "build-release.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
+smoke_spec = importlib.util.spec_from_file_location("installed_sim", DEV / "spikes/installed-sim.py")
+smoke = importlib.util.module_from_spec(smoke_spec)
+smoke_spec.loader.exec_module(smoke)
 
 TAG = "v1.2.3"
 
@@ -156,9 +159,6 @@ class Release(unittest.TestCase):
             release.local_image(TAG, layout)
 
     def test_smoke_requires_the_selected_release_owner_and_archive(self):
-        smoke_spec = importlib.util.spec_from_file_location("installed_sim", DEV / "spikes/installed-sim.py")
-        smoke = importlib.util.module_from_spec(smoke_spec)
-        smoke_spec.loader.exec_module(smoke)
         layout, digest, _, _ = self.layout()
         repository = "Another-Owner/public-kit"
         pin = release.local_image(TAG, layout, digest, "commit", repository)
@@ -171,6 +171,37 @@ class Release(unittest.TestCase):
         self.assertEqual(smoke.candidate_reference(app, archive, digest, repository), pin["reference"])
         with self.assertRaisesRegex(ValueError, "different image"):
             smoke.candidate_reference(app, archive, digest, release.REPO)
+
+    def test_smoke_preserves_game_launch_failure_when_shutdown_also_fails(self):
+        cli = self.root / "couchmix.pyz"
+        cli.touch()
+        calls = []
+
+        def run(cmd, cwd, **kwargs):
+            self.assertEqual(cwd, cli.parent)
+            calls.append(cmd)
+            if cmd[1] == "new":
+                src = Path(cmd[2]) / "src"
+                src.mkdir(parents=True)
+                (src / "main.c").write_bytes((DEV / "templates/sdl3/src/main.c").read_bytes())
+            if "check" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, b"launch_timeout")
+            if "down" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, b"cannot stop")
+            return subprocess.CompletedProcess(cmd, 0, b"")
+
+        page = io.BytesIO(b"<html></html>")
+        page.status = 200
+        stderr = io.StringIO()
+        with mock.patch.object(subprocess, "run", side_effect=run), mock.patch.object(sys, "stderr", stderr), \
+                mock.patch.dict(sys.modules, {"playwright.sync_api": mock.Mock()}), \
+                mock.patch.object(smoke.urllib.request, "urlopen", return_value=page), \
+                tempfile.TemporaryDirectory() as work:
+            with self.assertRaisesRegex(RuntimeError, "launch_timeout"):
+                smoke.verify(cli, "http://localhost", None, Path(work))
+        self.assertIn("cannot stop", stderr.getvalue())
+        self.assertEqual(calls[-1][1:], ["down", "--target", "sim"])
+        self.assertFalse(Path(work).exists())
 
     def test_registry_detection_distinguishes_unknown_version_from_access_error(self):
         with mock.patch.object(subprocess, "run") as run:
