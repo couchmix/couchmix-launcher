@@ -15,7 +15,7 @@ import zipfile
 
 from test_library_kit import (CONSOLE, DEFAULT_MANIFEST, Supervisor, cart, cart_manifest,
                               elf, fake_runner, put_tree, write_cart)
-from runner import pack
+from runner import jail, pack
 from library import dev_install
 
 
@@ -73,6 +73,7 @@ class HardwareDelta(unittest.TestCase):
                     payloads.append(body)
         self.assertCountEqual(payloads, expected)
 
+    @unittest.skipIf(jail.seccomp is None, "launch with the test runner needs python3-seccomp")
     def test_push_then_edit_then_run(self):
         cold = self.cli("push", "probe", "--launch")
         self.assert_delta_payloads(cold, self.asset, elf(), b"one")
@@ -97,6 +98,7 @@ class HardwareDelta(unittest.TestCase):
         self.assertNotEqual(self.client.call("status")["pid"], pid)
         self.assertEqual((self.install() / "code").read_bytes(), b"third version")
 
+    @unittest.skipIf(jail.seccomp is None, "launch with the test runner needs python3-seccomp")
     def test_killing_cli_during_blob_upload_keeps_game_playing(self):
         self.cli("push", "probe", "--launch")
         pid = self.client.call("status")["pid"]
@@ -165,6 +167,7 @@ while data := os.read(0, 8192):
         request = dict(cart=self.cart.name, expected_sha256=identity, expected_size=len(data))
         return stage, request, table
 
+    @unittest.skipIf(jail.seccomp is None, "launch with the test runner needs python3-seccomp")
     def test_rejects_bad_candidates_before_touching_running_install(self):
         self.cli("push", "probe", "--launch")
         old = self.install()
@@ -193,6 +196,7 @@ while data := os.read(0, 8192):
                 self.assertEqual(self.client.call("status")["pid"], pid)
                 self.assertEqual((old / "code").read_bytes(), b"one")
 
+    @unittest.skipIf(jail.seccomp is None, "launch with the test runner needs python3-seccomp")
     def test_interleaved_push_and_mode_change(self):
         self.cli("push", "probe", "--launch")
         old = self.install()
