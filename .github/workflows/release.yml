@@ -163,12 +163,15 @@ jobs:
             echo 'This release smoke test requires a runner with /dev/kvm.' >&2
             exit 1
           fi
-          if ! test -r /dev/kvm || ! test -w /dev/kvm; then
-            if ! command -v setfacl >/dev/null; then
-              sudo apt-get update && sudo apt-get install -y --no-install-recommends acl
-            fi
-            sudo setfacl -m "u:$(id -u):rw" /dev/kvm
-          fi
+          # Hosted udev can reapply the device's permissions after the first
+          # VM opens it. Keep access for this runner across both guest boots.
+          rule=/etc/udev/rules.d/99-couchmix-release-kvm.rules
+          printf 'SUBSYSTEM=="misc", KERNEL=="kvm", OWNER:="%s", MODE:="0660"\n' "$(id -u)" | sudo tee "$rule"
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --action=change --sysname-match=kvm
+          sudo udevadm settle --timeout=15
+          stat -c 'KVM before smoke: %n owner=%u group=%g mode=%a' /dev/kvm
+          python -c 'import os; os.close(os.open("/dev/kvm", os.O_RDWR))'
           export MSB_BACKEND=local
           MSB_HOME=$(mktemp -d /tmp/couchmix-release-XXXXXXXX)
           export MSB_HOME
@@ -179,7 +182,7 @@ jobs:
           export COUCHMIX_ARTIFACT_DIR="$PWD/dist"
           sh dist/install.sh
           cli="$HOME/.local/bin/couchmix"
-          trap '"$cli" down --target sim || true' EXIT
+          trap 'stat -c "KVM on exit: %n owner=%u group=%g mode=%a" /dev/kvm; "$cli" down --target sim || true' EXIT
           python harness/dev/spikes/installed-sim.py --cli "$cli" --receipt installed-sim-linux.json \
             --image-archive image/console.oci.tar --expected-index "$EXPECTED_INDEX"
           trap - EXIT
