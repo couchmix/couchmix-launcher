@@ -30,7 +30,14 @@ class GuestShutdown(unittest.TestCase):
             shutil.copy2(CONSOLE / name, fixture / name)
         (fixture / "boot").write_text(
             "set -eu\ncp /fixture/start /fixture/start-audio /home/couch/couchmix-dev/\n"
-            "exec /usr/bin/python3 /fixture/guest-init\n")
+            "export PATH=/fixture:$PATH\nexec /usr/bin/python3 /fixture/guest-init\n")
+        mount = fixture / "mount"
+        mount.write_text(
+            '#!/bin/sh\nif test -e /dev/shm/fail-checkpoint && test "$1" = -o; then\n'
+            '    echo retry >> /fixture/attempts; exit 1\nfi\n'
+            'if test -e /dev/shm/fail-checkpoint && test "$2" = ext4; then exit 1; fi\n'
+            'exec /usr/bin/mount "$@"\n')
+        mount.chmod(0o755)
         (fixture / "writer.py").write_text(
             "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
             "with open('/home/couch/couchmix/held.log', 'w') as log:\n"
@@ -47,7 +54,7 @@ class GuestShutdown(unittest.TestCase):
             pick.bind(("127.0.0.1", 0))
             port = pick.getsockname()[1]
         msb("create", ref, "--name", "shutdown", "-m", "2048", "-c", "4",
-            "--mount-dir", f"{fixture}:/fixture:ro",
+            "--mount-dir", f"{fixture}:/fixture",
             "--mount-named", "state:/home/couch/couchmix:kind=disk,size=1G",
             "-p", f"127.0.0.1:{port}:5901", "--init", "/bin/sh", "--init-arg", "/fixture/boot")
         self.addCleanup(msb, "remove", "--force", "shutdown", check=False)
@@ -83,4 +90,10 @@ exit 1""")
                 self.assertFalse(features & 4, "ext4 journal requires recovery")
         msb("start", "shutdown")
         self.assertEqual(guest("cat /home/couch/couchmix/held.log"), "persisted")
+        # Force the ext4 checkpoint mount to fail on every retry. PID 1
+        # must still power off under its own deadline after a final sync.
+        guest("touch /dev/shm/fail-checkpoint")
+        start = time.monotonic()
         msb("stop", "-t", "30", "shutdown")
+        self.assertLess(time.monotonic() - start, 25)
+        self.assertEqual((fixture / "attempts").read_text().splitlines(), ["retry"] * 5)

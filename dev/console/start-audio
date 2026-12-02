@@ -37,6 +37,11 @@ PYTHON
 pids=()
 finish() {
     for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+    for ((i=0; i<20; i++)); do
+        [[ -n "$(jobs -p)" ]] || break
+        sleep 0.05
+    done
+    for pid in $(jobs -p); do kill -KILL "$pid" 2>/dev/null || true; done
     wait || true
 }
 trap finish EXIT
@@ -55,20 +60,20 @@ wait_for_socket() {
 
 if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/couchmix-audio-bus"
-    dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" &
+    dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" 9>&- &
     pids+=("$!")
     wait_for_socket "$XDG_RUNTIME_DIR/couchmix-audio-bus" "$!"
 fi
-pipewire &
+pipewire 9>&- &
 pids+=("$!")
 wait_for_socket "$XDG_RUNTIME_DIR/pipewire-0" "$!"
 # This session manager profile links streams without discovering host devices.
-wireplumber --profile policy &
+wireplumber --profile policy 9>&- &
 pids+=("$!")
 pw-cli create-node adapter '{ factory.name=support.null-audio-sink
     node.name=couchmix-viewer node.description="Couchmix TV" media.class=Audio/Sink
-    object.linger=true audio.position=[FL FR] }' >/dev/null
-pipewire-pulse &
+    object.linger=true audio.position=[FL FR] }' 9>&- >/dev/null
+pipewire-pulse 9>&- &
 pids+=("$!")
 wait_for_socket "$XDG_RUNTIME_DIR/pulse/native" "$!"
 wait -n "${pids[@]}" || true

@@ -132,12 +132,16 @@ def close_disks():
     os.sync()
 
 
-while True:
+for attempt in range(5):
     try:
         close_disks()
         break
     except (OSError, subprocess.CalledProcessError) as error:
-        print(f"couchmix-init: retrying disk shutdown: {error}", file=sys.stderr, flush=True)
-        time.sleep(1)
+        print(f"couchmix-init: disk shutdown attempt {attempt + 1} failed: {error}", file=sys.stderr, flush=True)
+        if attempt < 4:
+            time.sleep(1)
+else:
+    print("couchmix-init: syncing before poweroff; disks may require journal recovery", file=sys.stderr, flush=True)
+    os.sync()
 if libc.reboot(0x4321fedc) != 0:  # RB_POWER_OFF
     raise OSError(ctypes.get_errno(), "could not power off the console")

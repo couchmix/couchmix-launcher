@@ -21,6 +21,55 @@ CONSOLE = Path(__file__).resolve().parents[1] / "console"
 sys.path.insert(0, str(CONSOLE))
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "guest audio uses Linux flock")
+class AudioShutdown(unittest.TestCase):
+    def test_reaps_term_resistant_daemon_without_leaking_lock(self):
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            daemon = root / "pipewire"
+            daemon.write_text("""#!/usr/bin/env python3
+import os, signal, socket, sys
+from pathlib import Path
+root = Path(os.environ['XDG_RUNTIME_DIR'])
+name = Path(sys.argv[0]).name
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+(root / (name + '.pid')).write_text(str(os.getpid()))
+(root / (name + '.fd')).write_text(str(Path('/proc/self/fd/9').exists()))
+if name != 'wireplumber':
+    path = root / ('pulse/native' if name == 'pipewire-pulse' else 'pipewire-0')
+    path.parent.mkdir(exist_ok=True)
+    sock = socket.socket(socket.AF_UNIX)
+    sock.bind(str(path))
+while True:
+    signal.pause()
+""")
+            daemon.chmod(0o755)
+            (root / "wireplumber").symlink_to(daemon)
+            (root / "pipewire-pulse").symlink_to(daemon)
+            (root / "pw-cli").symlink_to("/bin/true")
+            env = dict(os.environ, XDG_RUNTIME_DIR=tmp, PATH=tmp + os.pathsep + os.environ["PATH"],
+                       DBUS_SESSION_BUS_ADDRESS="unused")
+            service = subprocess.Popen([str(CONSOLE / "start-audio")], env=env, start_new_session=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not (root / "pulse/native").is_socket():
+                    self.assertIsNone(service.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.05)
+                service.terminate()
+                self.assertEqual(service.wait(timeout=4), 0)
+                for name in ("pipewire", "wireplumber", "pipewire-pulse"):
+                    self.assertEqual((root / (name + ".fd")).read_text(), "False")
+                    self.assertFalse((Path("/proc") / (root / (name + ".pid")).read_text()).exists())
+            finally:
+                try:
+                    os.killpg(service.pid, 9)
+                except ProcessLookupError:
+                    pass
+                service.wait()
+
+
 @unittest.skipUnless(TestClient, "requires the guest aiohttp package")
 class MonitorAudio(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
