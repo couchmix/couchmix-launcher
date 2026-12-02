@@ -7,6 +7,8 @@ import stat
 import tempfile
 import threading
 
+from library import dev_archive
+
 VERSION = 1
 RECORD_LIMIT = 8192
 _lock = threading.RLock()
@@ -248,6 +250,72 @@ def _keep_candidate(base, path, digest, epoch, guard, report):
             _condition.notify_all()
 
 
+def _unlink_shared_verified(trash):
+    """Unlink shared verified hardlinks under F_RDLCK so surviving trees skip rehashing."""
+    try:
+        receipt_fd = os.open(os.path.join(trash, "installed.json"),
+                             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return
+    try:
+        with os.fdopen(receipt_fd, "rb") as source:
+            st = os.fstat(source.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 16 * 1024 * 1024:
+                return
+            receipt = json.loads(source.read(16 * 1024 * 1024 + 1))
+        hashes = receipt.get("content_sha256")
+        required = receipt.get("required")
+        if not isinstance(hashes, dict) or not isinstance(required, dict):
+            return
+        root_fd = os.open(os.path.join(trash, "root"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (OSError, ValueError, TypeError):
+        return
+    try:
+        for name, digest in hashes.items():
+            if not isinstance(name, str) or not _digest(digest):
+                continue
+            expected = required.get(name)
+            if not isinstance(expected, list) or len(expected) != 4:
+                continue
+            parts = name.split("/")
+            if any(not p or p in (".", "..") for p in parts):
+                continue
+            parent = os.dup(root_fd)
+            try:
+                for part in parts[:-1]:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                    os.close(parent)
+                    parent = child
+                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                try:
+                    before = os.fstat(fd)
+                    if not stat.S_ISREG(before.st_mode) or before.st_nlink <= 1:
+                        continue
+                    fp = [before.st_size, before.st_mode, before.st_mtime_ns, before.st_ctime_ns]
+                    if fp != expected and not dev_archive.is_verified_inode(
+                            dev_archive.inode_identity(before), digest):
+                        continue
+                    with dev_archive.hold_read_lease(fd) as intact:
+                        if not intact() or dev_archive.inode_identity(os.fstat(fd)) != dev_archive.inode_identity(before):
+                            continue
+                        os.unlink(parts[-1], dir_fd=parent)
+                        if not intact():
+                            continue
+                        after = os.fstat(fd)
+                        if (after.st_nlink == before.st_nlink - 1
+                                and (after.st_size, after.st_mode, after.st_mtime_ns) == (
+                                    before.st_size, before.st_mode, before.st_mtime_ns)):
+                            dev_archive.record_verified_inode(after, digest)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+            finally:
+                os.close(parent)
+    finally:
+        os.close(root_fd)
+
+
 def _retire(base, path, record, guard, report):
     is_candidate = record.get("kind") == "candidate"
     digest = record["candidate"] if is_candidate else record["prior"]
@@ -282,6 +350,7 @@ def _retire(base, path, record, guard, report):
     if result == "moved":
         _sync(home)
         _sync(base)
+        _unlink_shared_verified(trash)
         shutil.rmtree(trash)
     os.unlink(path)
     _sync(home)

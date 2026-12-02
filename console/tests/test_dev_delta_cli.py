@@ -93,7 +93,9 @@ class HardwareDelta(unittest.TestCase):
                        if e.get("phase") == "installed" and e.get("extraction")][-1]
             self.assertLess(metrics["archive_bytes_written"], 64 * 1024)
             self.assertLess(metrics["archive_bytes_read_for_hash"], 64 * 1024)
-            self.assertGreaterEqual(metrics["archive_bytes_compared"], len(self.asset))
+            self.assertGreaterEqual(metrics["archive_bytes_reused"], len(self.asset))
+            self.assertLess(metrics["archive_bytes_compared"], 64 * 1024)
+            self.assertLess(metrics["source_bytes_hashed"], 64 * 1024)
 
     @unittest.skipIf(jail.seccomp is None, "launch with the test runner needs python3-seccomp")
     def test_push_then_edit_then_run(self):

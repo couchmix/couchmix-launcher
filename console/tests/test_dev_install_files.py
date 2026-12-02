@@ -247,6 +247,188 @@ class DeltaFiles(unittest.TestCase):
                 elsewhere.rename(node)
                 self.assertEqual((old / "data/level").read_bytes(), b"level")
 
+    def _install_staged_delta(self, arch, man, candidate):
+        target_manifest = Path(str(self.target) + ".json")
+        staged_key = dev_install.source_key(arch, man)
+
+        def promote():
+            dev_archive.propagate_plan(
+                (arch, str(self.target)),
+                lambda: os.replace(arch, self.target),
+            )
+            os.replace(man, target_manifest)
+            return dev_install.source_key(self.target)
+
+        result, root = dev_install.prepare(
+            self.trees, arch, staged_key, validate.CAPS, 0,
+            lambda *_: None, lambda operation: operation(), lambda **_: None,
+            target_path=self.target, promote=promote,
+            expected_sha256=candidate.digest, manifest_path=man,
+            delta_candidate=candidate,
+        )
+        self.assertTrue(result["ok"], result)
+        return Path(root)
+
+    def test_prefix_reuse_skips_hashing_across_pushes_and_retirement(self):
+        big = os.urandom(256 * 1024)
+        (self.src / "data/big.bin").write_bytes(big)
+        (self.src / "a-code").write_bytes(b"v1")
+        # Force the non-CoW (ext4) spare-file path so seed_spare + Promotion recycling are exercised.
+        with mock.patch.object(dev_archive, "_clone", return_value=False):
+            expected_v1_path = self.base / "expected-v1.cmx"
+            pack.pack(self.src, expected_v1_path, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+            expected_v1 = expected_v1_path.read_bytes()
+            self._stage_from_archive(expected_v1_path)
+            self.target.unlink()
+            Path(str(self.target) + ".json").unlink()
+            with contextlib.ExitStack() as stack:
+                arch, man, cold = self._candidate_for(stack, self.expected_digest)
+                old = self._install_staged_delta(arch, man, cold)
+            old_inode = (old / "data/big.bin").stat().st_ino
+            self.assertEqual(self.target.read_bytes(), expected_v1)
+            self.assertTrue((self.base / dev_archive.SPARE).is_file())
+
+            # Push #2: edit small file; large prefix should reuse with ~0 hashed/compared.
+            (self.src / "a-code").write_bytes(b"v2-longer-payload" * 100)
+            expected_cart = self.base / "expected-v2.cmx"
+            pack.pack(self.src, expected_cart, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+            expected_v2 = expected_cart.read_bytes()
+            self._stage_from_archive(expected_cart)
+            with contextlib.ExitStack() as stack:
+                arch2, man2, warm2 = self._candidate_for(stack, self.expected_digest)
+                self.assertGreaterEqual(warm2.archive_bytes_reused, len(big))
+                self.assertLess(warm2.archive_bytes_written, 64 * 1024)
+                self.assertLess(warm2.archive_bytes_compared, 64 * 1024)
+                self.assertLess(warm2.source_bytes_hashed, 64 * 1024)
+                new2 = self._install_staged_delta(arch2, man2, warm2)
+            self.assertEqual(self.target.read_bytes(), expected_v2)
+            self.assertEqual((new2 / "data/big.bin").stat().st_ino, old_inode)
+
+            # Push #1 tree was retired; verify Push #3 doesn't rehash surviving hardlink.
+            self.assertFalse(old.exists())
+            misses_before = dev_install._matches_relinked.cache_info().misses
+
+            (self.src / "a-code").write_bytes(b"v3-another-edit" * 150)
+            expected_cart3 = self.base / "expected-v3.cmx"
+            pack.pack(self.src, expected_cart3, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+            expected_v3 = expected_cart3.read_bytes()
+            self._stage_from_archive(expected_cart3)
+            with contextlib.ExitStack() as stack:
+                arch3, man3, warm3 = self._candidate_for(stack, self.expected_digest)
+                self.assertGreaterEqual(warm3.archive_bytes_reused, len(big))
+                self.assertLess(warm3.archive_bytes_written, 64 * 1024)
+                self.assertLess(warm3.archive_bytes_compared, 64 * 1024)
+                self.assertLess(warm3.source_bytes_hashed, 64 * 1024)
+                new3 = self._install_staged_delta(arch3, man3, warm3)
+            self.assertEqual((new3 / "data/big.bin").stat().st_ino, old_inode)
+            self.assertEqual(dev_install._matches_relinked.cache_info().misses, misses_before)
+            self.assertEqual(self.target.read_bytes(), expected_v3)
+
+    def _stage_from_archive(self, archive_path):
+        for child in self.stage.iterdir():
+            child.unlink()
+        (self.stage / "manifest.json").write_bytes(Path(str(archive_path) + ".json").read_bytes())
+        table = {}
+        with zipfile.ZipFile(archive_path) as archive:
+            for info in archive.infolist():
+                data = archive.read(info)
+                sha = hashlib.sha256(data).hexdigest()
+                table[info.filename] = {"sha256": sha, "size": len(data),
+                                        "mode": stat.S_IMODE(info.external_attr >> 16)}
+                (self.stage / sha).write_bytes(data)
+        (self.stage / "files.json").write_text(json.dumps(table))
+        self.expected_digest = dev_install.cart_digest(archive_path)
+
+    def _candidate_for(self, stack, expected_digest):
+        borrower = dev_install.Borrower(self.trees)
+        stack.callback(borrower.close)
+        return dev_delta.prepare(stack, self.trees, self.target, self.stage,
+                                 expected_digest, validate.CAPS,
+                                 0, borrower, lambda: None, False)
+
+    def test_tampered_spare_invalidates_plan_and_produces_byte_exact_cart(self):
+        big = os.urandom(256 * 1024)
+        (self.src / "data/big.bin").write_bytes(big)
+        with mock.patch.object(dev_archive, "_clone", return_value=False):
+            expected_v1 = self.base / "expected-v1.cmx"
+            pack.pack(self.src, expected_v1, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+            self._stage_from_archive(expected_v1)
+            self.target.unlink()
+            Path(str(self.target) + ".json").unlink()
+            with contextlib.ExitStack() as stack:
+                arch, man, cold = self._candidate_for(stack, self.expected_digest)
+                self._install_staged_delta(arch, man, cold)
+            spare = self.base / dev_archive.SPARE
+            st = spare.stat()
+            with spare.open("r+b") as handle:
+                handle.seek(100)
+                handle.write(bytes([handle.read(1)[0] ^ 0xFF]))
+            os.utime(spare, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+            (self.src / "data/level").write_bytes(b"level-v2")
+            expected_cart = self.base / "expected-tamper.cmx"
+            pack.pack(self.src, expected_cart, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+            self._stage_from_archive(expected_cart)
+            with contextlib.ExitStack() as stack:
+                arch2, man2, warm2 = self._candidate_for(stack, self.expected_digest)
+                # Tampered big.bin must NOT be reused from spare; its bytes are re-hashed & repaired.
+                self.assertLess(warm2.archive_bytes_reused, len(big))
+                self.assertGreaterEqual(warm2.source_bytes_hashed, len(big))
+                self.assertEqual(Path(arch2).read_bytes(), expected_cart.read_bytes())
+
+    def test_post_restart_fallback_verifies_spare_in_single_pass(self):
+        big = os.urandom(256 * 1024)
+        (self.src / "data/big.bin").write_bytes(big)
+        expected_v1 = self.base / "expected-v1.cmx"
+        pack.pack(self.src, expected_v1, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+        self._stage_from_archive(expected_v1)
+        self.target.unlink()
+        Path(str(self.target) + ".json").unlink()
+        with contextlib.ExitStack() as stack:
+            arch, man, cold = self._candidate_for(stack, self.expected_digest)
+            self._install_staged_delta(arch, man, cold)
+        # Simulate supervisor restart: drop in-memory ArchivePlans.
+        dev_archive.clear_plans()
+
+        (self.src / "data/level").write_bytes(b"level-after-restart")
+        expected_cart = self.base / "expected-restart.cmx"
+        pack.pack(self.src, expected_cart, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+        self._stage_from_archive(expected_cart)
+        with contextlib.ExitStack() as stack:
+            arch2, man2, warm2 = self._candidate_for(stack, self.expected_digest)
+            self.assertGreaterEqual(warm2.archive_bytes_reused, len(big))
+            self.assertLess(warm2.archive_bytes_written, 64 * 1024)
+            self.assertLess(warm2.archive_bytes_compared, 64 * 1024)
+            self.assertGreaterEqual(warm2.source_bytes_hashed, len(big))
+            self.assertEqual(Path(arch2).read_bytes(), expected_cart.read_bytes())
+
+    def test_shifted_prefix_falls_back_cleanly_to_patch_writer(self):
+        a = os.urandom(128 * 1024)
+        b = os.urandom(128 * 1024)
+        (self.src / "data/a.bin").write_bytes(a)
+        (self.src / "data/b.bin").write_bytes(b)
+        expected_v1 = self.base / "expected-v1.cmx"
+        pack.pack(self.src, expected_v1, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+        self._stage_from_archive(expected_v1)
+        self.target.unlink()
+        Path(str(self.target) + ".json").unlink()
+        with contextlib.ExitStack() as stack:
+            arch, man, cold = self._candidate_for(stack, self.expected_digest)
+            old = self._install_staged_delta(arch, man, cold)
+        old_b_inode = (old / "data/b.bin").stat().st_ino
+
+        # Resize first large file (at offset 0 under large_first) so second shifts offset.
+        (self.src / "data/a.bin").write_bytes(os.urandom(140 * 1024))
+        expected_cart = self.base / "expected-shifted.cmx"
+        pack.pack(self.src, expected_cart, stored_limit=validate.CAPS["cart_bytes"], large_first=True)
+        self._stage_from_archive(expected_cart)
+        with contextlib.ExitStack() as stack:
+            arch2, man2, warm2 = self._candidate_for(stack, self.expected_digest)
+            self.assertEqual(warm2.archive_bytes_reused, 0)
+            self.assertEqual(Path(arch2).read_bytes(), expected_cart.read_bytes())
+            new = self._install_staged_delta(arch2, man2, warm2)
+        self.assertEqual((new / "data/b.bin").stat().st_ino, old_b_inode)
+
 
 if __name__ == "__main__":
     unittest.main()

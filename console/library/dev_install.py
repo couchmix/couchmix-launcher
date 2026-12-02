@@ -169,7 +169,7 @@ def verified_fingerprint(path, expected, digest=None):
     identity = (st.st_dev, st.st_ino, st.st_size, st.st_mode, st.st_mtime_ns, st.st_ctime_ns)
     if list(identity[2:5]) != expected[:3]:
         return None
-    if _matches_relinked(path, identity, digest):
+    if dev_archive.is_verified_inode(identity, digest) or _matches_relinked(path, identity, digest):
         return list(identity[2:])
     return None
 
@@ -478,6 +478,7 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
                     extraction["bytes_written"] = delta_candidate.copied_bytes
                     extraction.update(archive_bytes_written=delta_candidate.archive_bytes_written,
                                       archive_bytes_compared=delta_candidate.archive_bytes_compared,
+                                      archive_bytes_reused=delta_candidate.archive_bytes_reused,
                                       archive_bytes_read_for_hash=delta_candidate.archive_bytes_read_for_hash,
                                       source_bytes_hashed=delta_candidate.source_bytes_hashed)
             except BaseException:

@@ -371,7 +371,7 @@ import zipfile
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import dev_delta, dev_install, store, validate  # noqa: E402
+from library import dev_archive, dev_delta, dev_install, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  # noqa: E402
@@ -1594,7 +1594,10 @@ class Supervisor:
                     if (os.path.islink(target_path) or os.path.isdir(target_path)
                             or os.path.islink(target_manifest) or os.path.isdir(target_manifest)):
                         raise OSError(f"{cart}: target path is not a regular file")
-                    os.replace(staged_path, target_path)
+                    dev_archive.propagate_plan(
+                        (staged_path, target_path),
+                        lambda: os.replace(staged_path, target_path),
+                    )
                     os.replace(staged_manifest_path, target_manifest)
                     promoted = True
                     final_key = self.dev_cart_key(target_path)

@@ -1,5 +1,6 @@
 """Assemble a deterministic developer cart from staged blobs and a committed install."""
 
+import collections
 import contextlib
 import copy
 import hashlib
@@ -19,6 +20,12 @@ from runner import manifest, pack
 STAGE = re.compile(r"\.push-[0-9a-f]{16}\.delta\.tmp")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+MAX_HASH_CHECKPOINTS = 512
+
+EntryRecord = collections.namedtuple(
+    "EntryRecord",
+    ("offset", "end_offset", "filename", "sha256", "size", "mode", "crc32", "zip64"),
+)
 
 
 def _read(stage, name, limit):
@@ -106,8 +113,39 @@ def _hash_range(stream, start, end, digest, progress):
         digest.update(chunk)
 
 
+def _register_existing_entry(archive, out, info, offset, end_offset, size, crc32, zip64):
+    """Register an unmodified stored member already present at offset in out."""
+    info.header_offset = offset
+    info.CRC = crc32
+    info.compress_size = size
+    info.file_size = size
+    info.flag_bits = 0
+    info.compress_type = zipfile.ZIP_STORED
+    info.FileHeader(zip64)
+    archive.filelist.append(info)
+    archive.NameToInfo[info.filename] = info
+    archive.start_dir = end_offset
+    archive._didModify = True
+    out.seek(end_offset)
+
+
+def _link_from_prior(parent, leaf, source, target, before, sha, mode, size):
+    """Hardlink a verified prior file under F_RDLCK so ctime changes stay cached."""
+    with dev_archive.hold_read_lease(source.fileno()) as intact:
+        leased = intact() and dev_archive.inode_identity(os.fstat(source.fileno())) == dev_archive.inode_identity(before)
+        os.link(leaf, target, src_dir_fd=parent, follow_symlinks=False)
+        after = os.fstat(source.fileno())
+        if not os.path.samestat(after, os.stat(target, follow_symlinks=False)):
+            raise ValueError(f"{leaf}: installed source was replaced")
+        if leased and intact() and after.st_size == size and after.st_mtime_ns == before.st_mtime_ns and stat.S_IMODE(after.st_mode) == mode:
+            dev_archive.record_verified_inode(after, sha)
+            return after, True
+        return after, False
+
+
 def _write_entry(stage, prior, prior_name, prior_mode, prior_fp, prior_crc, path, info, item,
-                 archive, out, archive_hash, progress):
+                 archive, out, archive_hash, progress,
+                 prefix_entry=None, prefix_hash=None, previous_size=0):
     target = os.path.join(path, info.filename)
     sha, size, mode = _identity(item)
     source_dir, source_name = (prior, prior_name) if prior_name else (stage, sha)
@@ -116,6 +154,75 @@ def _write_entry(stage, prior, prior_name, prior_mode, prior_fp, prior_crc, path
         if before.st_size != size or (prior_name and stat.S_IMODE(before.st_mode) != prior_mode):
             raise ValueError(f"{info.filename}: source size or mode changed")
         link = prior_mode == mode
+        fp_matches = (
+            prior_name is not None
+            and [before.st_size, before.st_mode, before.st_mtime_ns, before.st_ctime_ns] == prior_fp
+        )
+
+        # Fast path A: verified unmodified spare prefix + saved SHA-256 state.
+        # Reads 0 bytes from prior, 0 bytes from spare, and hashes 0 bytes.
+        if prefix_entry is not None and prefix_hash is not None and link and fp_matches:
+            after, leased = _link_from_prior(parent, leaf, source, target, before, sha, mode, size)
+            if leased:
+                _register_existing_entry(
+                    archive, out, info, prefix_entry.offset, prefix_entry.end_offset,
+                    size, prefix_entry.crc32, prefix_entry.zip64,
+                )
+                return (
+                    [after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns],
+                    prefix_hash.copy(),
+                    prefix_entry,
+                    prefix_entry.end_offset - prefix_entry.offset,
+                    0,
+                )
+            # Without a kernel read lease (e.g. a non-lease filesystem or
+            # concurrent writer), unlink and fall through to content hashing.
+            os.unlink(target)
+            before = os.fstat(source.fileno())
+
+        # Fast path B: single-pass spare verification (works even after a
+        # supervisor restart when no in-memory hash checkpoint exists).
+        if link and fp_matches and prior_crc is not None and previous_size > 0:
+            zip64 = (size >= (1 << 31)) or (size * 1.05 > zipfile.ZIP64_LIMIT)
+            header = copy.copy(info)
+            header.CRC = prior_crc
+            header.compress_size = size
+            header.file_size = size
+            header.flag_bits = 0
+            hdr = header.FileHeader(zip64)
+            offset = out.tell()
+            data_start = offset + len(hdr)
+            end_offset = data_start + size
+            if end_offset <= previous_size and os.pread(out.fileno(), len(hdr), offset) == hdr:
+                cand_hash = archive_hash.copy()
+                cand_hash.update(hdr)
+                h = hashlib.sha256()
+                pos = data_start
+                while pos < end_offset:
+                    progress()
+                    chunk = os.pread(out.fileno(), min(validate.MiB, end_offset - pos), pos)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    cand_hash.update(chunk)
+                    pos += len(chunk)
+                if pos == end_offset and h.hexdigest() == sha:
+                    after, leased = _link_from_prior(parent, leaf, source, target, before, sha, mode, size)
+                    if leased:
+                        _register_existing_entry(
+                            archive, out, info, offset, end_offset, size, prior_crc, zip64,
+                        )
+                        rec = EntryRecord(offset, end_offset, info.filename, sha, size, mode, prior_crc, zip64)
+                        return (
+                            [after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns],
+                            cand_hash,
+                            rec,
+                            end_offset - offset,
+                            size,
+                        )
+                    os.unlink(target)
+                    before = os.fstat(source.fileno())
+
         with contextlib.ExitStack() as stack:
             copy_file = None
             if link:
@@ -129,23 +236,21 @@ def _write_entry(stage, prior, prior_name, prior_mode, prior_fp, prior_crc, path
                     if h.hexdigest() != sha:
                         raise ValueError(f"{info.filename}: installed source digest changed")
                     source.seek(0)
-                os.link(leaf, target, src_dir_fd=parent, follow_symlinks=False)
-                before = os.fstat(source.fileno())
-                if not os.path.samestat(before, os.stat(target, follow_symlinks=False)):
-                    raise ValueError(f"{info.filename}: installed source was replaced")
+                before, _ = _link_from_prior(parent, leaf, source, target, before, sha, mode, size)
             else:
                 copy_file = stack.enter_context(open(target, "xb"))
 
             h = hashlib.sha256()
+            zip64 = False
             with archive.open(info, "w", force_zip64=size >= (1 << 31)) as member:
                 # zipfile patches CRC/size in the local header on close. For
                 # borrowed content its previously validated CRC lets us hash the
                 # final header and data in order while reading the source once.
+                zip64 = len(info.FileHeader(False)) != out.tell() - info.header_offset
                 if prior_crc is not None:
                     header = copy.copy(info)
                     header.CRC = prior_crc
                     header.compress_size = size
-                    zip64 = len(header.FileHeader(False)) != out.tell() - info.header_offset
                     archive_hash.update(header.FileHeader(zip64))
                 left = size
                 while left:
@@ -160,8 +265,9 @@ def _write_entry(stage, prior, prior_name, prior_mode, prior_fp, prior_crc, path
                     if copy_file is not None:
                         copy_file.write(chunk)
                     left -= len(chunk)
+            end_offset = out.tell()
             if prior_crc is None:
-                _hash_range(out, info.header_offset, out.tell(), archive_hash, progress)
+                _hash_range(out, info.header_offset, end_offset, archive_hash, progress)
             elif info.CRC != prior_crc:
                 raise ValueError(f"{info.filename}: installed CRC changed")
             after = os.fstat(source.fileno())
@@ -173,7 +279,9 @@ def _write_entry(stage, prior, prior_name, prior_mode, prior_fp, prior_crc, path
                 os.fchmod(copy_file.fileno(), mode)
                 os.fsync(copy_file.fileno())
                 after = os.fstat(copy_file.fileno())
-            return [after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns]
+            rec = EntryRecord(info.header_offset, end_offset, info.filename, sha, size, mode, info.CRC, zip64)
+            return ([after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns],
+                    archive_hash, rec, 0, size)
 
 
 def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, borrower,
@@ -250,17 +358,49 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
     archive_hash = hashlib.sha256()
     crcs = {}
     read_for_hash = 0
+    reused_bytes = 0
+    hashed_bytes = 0
+    new_entries = []
+    new_hash_states = {}
     with dev_archive.private_output(archive_path, target, bool(reusable)) as out:
+        spare_plan = dev_archive.take_plan(out)
+        prefix_intact = spare_plan is not None
         writer = dev_archive.PatchWriter(out)
         with zipfile.ZipFile(writer, "w") as archive:
-            for name, item in files.items():
+            for idx, (name, item) in enumerate(files.items()):
                 progress()
                 info = pack.stored_info(name, item["size"], item["mode"])
-                fingerprints[name] = _write_entry(
-                    stage, prior, *sources[name], root, info, item, archive, out, archive_hash, progress)
+                prefix_entry = None
+                prefix_hash = None
+                if prefix_intact and idx < len(spare_plan.entries):
+                    cand = spare_plan.entries[idx]
+                    prior_name, _, _, prior_crc = sources[name]
+                    if (prior_name is not None and prior_crc is not None
+                            and cand.offset == out.tell()
+                            and cand.filename == name
+                            and cand.sha256 == item["sha256"]
+                            and cand.size == item["size"]
+                            and cand.mode == item["mode"]
+                            and cand.crc32 == prior_crc
+                            and cand.end_offset in spare_plan.hash_states):
+                        prefix_entry = cand
+                        prefix_hash = spare_plan.hash_states[cand.end_offset]
+                    else:
+                        prefix_intact = False
+                else:
+                    prefix_intact = False
+                fp, archive_hash, rec, reused, hashed = _write_entry(
+                    stage, prior, *sources[name], root, info, item, archive, out, archive_hash, progress,
+                    prefix_entry, prefix_hash, writer.previous_size)
+                fingerprints[name] = fp
                 crcs[name] = info.CRC
-                if sources[name][3] is None:
+                reused_bytes += reused
+                hashed_bytes += hashed
+                if reused == 0 and sources[name][3] is None:
                     read_for_hash += out.tell() - info.header_offset
+                if len(new_entries) < MAX_HASH_CHECKPOINTS:
+                    new_entries.append(rec)
+                    new_hash_states[rec.end_offset] = archive_hash.copy()
             directory_offset = out.tell()
         out.flush()
         if out.tell() != commit["size"]:
@@ -272,8 +412,10 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
             raise ValueError("reconstructed cart SHA-256 differs from its sidecar")
         os.fsync(out.fileno())
         archive_stat = os.fstat(out.fileno())
+        plan = dev_archive.ArchivePlan(new_entries, new_hash_states)
+        dev_archive.record_plan(archive_stat, plan)
         if not os.path.exists(target):
-            dev_archive.seed_spare(out, target, reserve + tree_bytes, progress)
+            dev_archive.seed_spare(out, target, reserve + tree_bytes, progress, plan=plan)
     with open(manifest_path, "xb") as out:
         out.write(sidecar)
         out.flush()
@@ -290,7 +432,8 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
                                 digest=expected_sha256, crcs=crcs,
                                 archive_bytes_written=writer.bytes_written,
                                 archive_bytes_compared=writer.bytes_compared,
+                                archive_bytes_reused=reused_bytes,
                                 archive_bytes_read_for_hash=read_for_hash,
-                                source_bytes_hashed=total,
+                                source_bytes_hashed=hashed_bytes,
                                 hashes={name: item["sha256"] for name, item in files.items()})
     return archive_path, manifest_path, candidate

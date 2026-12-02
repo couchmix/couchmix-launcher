@@ -73,9 +73,12 @@ class Promotion:
             raise OSError("an interrupted developer cart publication needs recovery")
         os.mkdir(self.backups, 0o700)
         try:
-            for path, backup in self.entries:
+            for idx, (path, backup) in enumerate(self.entries):
                 try:
-                    os.link(path, backup, follow_symlinks=False)
+                    if idx == 0:
+                        dev_archive.propagate_plan(path, lambda p=path, b=backup: os.link(p, b, follow_symlinks=False))
+                    else:
+                        os.link(path, backup, follow_symlinks=False)
                 except FileNotFoundError:
                     self.prior.append(None)
                     continue
@@ -140,7 +143,8 @@ class Promotion:
             # A later worker takes this spare by rename and rejects any file
             # that still has another link before writing a single byte.
             try:
-                os.replace(self.entries[0][1], os.path.join(self.carts, dev_archive.SPARE))
+                spare = os.path.join(self.carts, dev_archive.SPARE)
+                dev_archive.propagate_plan(self.entries[0][1], lambda: os.replace(self.entries[0][1], spare))
             except OSError:
                 pass
         self.clean()
