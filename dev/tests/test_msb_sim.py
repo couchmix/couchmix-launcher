@@ -73,6 +73,15 @@ class Simulator(unittest.TestCase):
         self.sim.up()
         self.assertEqual([call.args[0] for call in self.calls.call_args_list], ["remove", "create"])
 
+    def test_mac_guest_creation_failure_reports_hvf_after_doctor_succeeded(self):
+        result = subprocess.CompletedProcess([], 1, "", "build_microvm: Internal(Vm(VmSetup(VmCreate)))")
+        with patch.object(cli.sys, "platform", "darwin"), patch.object(cli.subprocess, "run", return_value=result):
+            for operation in ("create", "start"):
+                with self.subTest(operation), self.assertRaisesRegex(cli.Fail, "HVF.*nested virtualization"):
+                    cli.Sim.run(self.sim, operation, self.sim.container)
+            with self.assertRaisesRegex(cli.Fail, "msb stop failed"):
+                cli.Sim.run(self.sim, "stop", self.sim.container)
+
     def test_foreign_sandbox_and_stop_timeout(self):
         self.calls.side_effect = [json.dumps([{"name": self.sim.container}]),
                                   json.dumps({"config": {"labels": {}}, "status": "Running"})]

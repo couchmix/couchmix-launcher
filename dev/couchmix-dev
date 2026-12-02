@@ -783,6 +783,12 @@ class Sim:
         except (OSError, subprocess.TimeoutExpired) as error:
             raise Fail(f"msb {args[0]} failed for {self}: {error}") from error
         if result.returncode:
+            if (sys.platform == "darwin" and args[0] in ("create", "start")
+                    and "VmSetup(VmCreate)" in (result.stderr + result.stdout)):
+                raise Fail("macOS Hypervisor.framework (HVF) could not create the local simulator VM. "
+                           "Use an Apple Silicon host with hardware virtualization available to this process. "
+                           "A hosted Mac VM may lack nested virtualization even when msb doctor succeeds. "
+                           "Hardware deployment is available with --target console.")
             detail = clean_text(result.stderr or result.stdout, 1600)
             raise Fail(f"msb {args[0]} failed for {self} (exit {result.returncode}): {detail}")
         return result.stdout
