@@ -114,7 +114,7 @@ jobs:
         run: ./harness/dev/tests/windows-standard-user.ps1 -Kit dist -Output .
       - name: Build and audit C and C++ games with the installed CLI
         if: runner.os != 'Windows'
-        run: python harness/dev/tests/release-native.py --kit dist --arch ${{ matrix.arch }} --receipt native-build.json --carts carts
+        run: python harness/dev/tests/release-native.py --kit dist --arch ${{ matrix.arch }} --receipt native-build.json --carts carts --sdl2-cmake
       - uses: actions/upload-artifact@v4
         with:
           name: native-build-${{ matrix.os }}

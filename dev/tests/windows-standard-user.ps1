@@ -42,7 +42,7 @@ if ($Worker) {
     }
     $env:COUCHMIX_ARTIFACT_DIR = "$stage/kit"
     & "$stage/kit/install.ps1"
-    & $cfg.python "$stage/release-native.py" --kit "$stage/kit" --arch x64 --receipt "$stage/results/native-build.json" --carts "$stage/results/carts"
+    & $cfg.python "$stage/release-native.py" --kit "$stage/kit" --arch x64 --receipt "$stage/results/native-build.json" --carts "$stage/results/carts" --sdl2-cmake
     exit $LASTEXITCODE
 }
 
