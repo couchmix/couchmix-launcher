@@ -18,3 +18,7 @@ The physical ROCK 5C ran the prepacked archives over the normal hardware SSH tra
 | Windows Server 2025 x64 | C++ | 0.335 | 0.029 | 129.1 |
 
 The CLI used on the board's development host matched the CI candidate digest `997f69d61241cc78f8cf9df44ae01027532f3d6afe721343dd1d1067380851f9`. Each executable used the AArch64 glibc loader, met the 16 KiB alignment requirement, and needed only `libSDL3.so.0` and `libc.so.6`. The [native SDK receipts](native-sdk-receipts.json) identify the run, artifact, cart and executable used for each host.
+
+## Integrated CLI candidate
+
+The final five-host matrix also passed after the simulator and Windows standard-user fixes landed. The Windows ARM64 job explicitly requested simulator installation, observed the host gate before any runtime download, and built both hardware carts. The exact full release CLI ran all ten fresh artifacts on the claimed ROCK 5C. Each cart acknowledged Home and Resume and saved on SIGTERM. Both claims were released. [Final native CI](https://github.com/couchmix/couchmix-launcher/actions/runs/46922680611) · [Cart hashes and board measurements](integrated-native-carts.json)
