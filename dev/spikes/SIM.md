@@ -18,6 +18,12 @@ With `probe.cmx` running, a direct `msb --local stop -t 30 rehearsal-arm` comple
 
 The corrected release rehearsal, `e84bae3`, repeated the same physical test with its own downloaded installer, CLI and full OCI archive. The ARM64 child from index `sha256:2865ff5acb96cd05e44caa42ba72c7774def0d5a5e77b410a210418da1188eff` rendered 216 SDL3 frames at 59.54 FPS, and the CLI captured a 1280×720 PNG. A direct stop took 2.479 seconds. Restarting recovered the expected save with 292 frames. The private resources were removed and the claim was released. [Corrected release artifacts](https://github.com/couchmix/couchmix-launcher/actions/runs/46927931669) · [ARM64 image, screenshot and save receipt](release-sim-arm64.json)
 
+## Browser push to a physical ROCK 5C
+
+The four-host release rehearsal at `0d7d667` installed its Linux x64 CLI and booted its pinned simulator image. The CLI built and launched a new SDL3 starter with `couchmix dev --target sim --console ID`. Chromium opened the Dev HUD and clicked **Push to paired TV**. The request returned HTTP 200 and the HUD displayed **Pushed** after 1.623 seconds. The board’s committed install contained the same SHA-256 for `bin/game` as the host build. A separate cart running in the board’s isolated supervisor retained its PID throughout the push. The button was hidden before the dev session and after Ctrl-C. [Release rehearsal](https://github.com/couchmix/couchmix-launcher/actions/runs/46933723998) · [Browser and board receipt](paired-tv-hud.json) · [Observed HUD](paired-tv-hud.png)
+
+The test began at the post-pairing stage. A disposable client profile associated the ROCK’s actual console ID with its previously verified SSH host key and existing client identity. The claimed board used a private supervisor and compositor, and the production launcher reported idle before and after the test. Cleanup removed the guest, named volume and test directories and released the board claim. [Verification details](paired-tv-hud.json)
+
 ## Repeat
 
 Use a supported Linux host with KVM, a release CLI on PATH, Python Playwright and Chromium. Use an unused simulator name and volume so the smoke test can start and stop its own console. A published release pulls its pinned image. For an unpublished candidate, pass `--image-archive console.oci.tar --expected-index sha256:DIGEST`. The test checks the archive's index bytes and platform descriptors against the installed CLI and the expected digest before loading the image with that release's managed microsandbox.
