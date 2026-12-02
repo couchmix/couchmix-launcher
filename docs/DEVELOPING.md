@@ -205,8 +205,8 @@ the network puts it. `couchmix-dev init --agents` tells a coding agent in
 your project how to do all of this (`find --json`, then pair with the code
 you read it from the TV, then push).
 
-`couchmix-dev up` runs the same console in Docker, played over VNC (Screen
-Sharing on a Mac) with the keyboard as player 1.
+`couchmix up --target sim` starts the pinned local console under microsandbox
+and opens the browser TV at `http://127.0.0.1:5901/`.
 [dev/README.md](../dev/README.md) has the details, and covers working on a
 hardware console.
 

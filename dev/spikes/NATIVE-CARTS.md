@@ -10,6 +10,8 @@ The physical ROCK 5C ran the prepacked archives over the normal hardware SSH tra
 | Linux ARM64 | C++ | 0.327 | 0.043 | 128.9 |
 | Linux x64 | C | 0.337 | 0.026 | 128.3 |
 | Linux x64 | C++ | 0.301 | 0.035 | 128.8 |
+| macOS Apple Silicon | C | 0.308 | 0.040 | 128.3 |
+| macOS Apple Silicon | C++ | 0.462 | 0.048 | 128.9 |
 | Windows 11 ARM64 | C | 0.305 | 0.056 | 144.6 |
 | Windows 11 ARM64 | C++ | 0.331 | 0.045 | 128.6 |
 | Windows Server 2025 x64 | C | 0.311 | 0.036 | 128.5 |

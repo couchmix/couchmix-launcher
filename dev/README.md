@@ -1,13 +1,13 @@
 # Developing games with Couchmix Launcher
 
-## Standalone CLI for hardware development
+## Standalone development kit
 
 The development kit builds Linux arm64 games on your computer and deploys them
 over SSH to a Raspberry Pi 5 or ROCK 5C. The first build downloads Zig and a
 Debian arm64 sysroot and verifies both against the CLI's pinned SHA-256 values.
 The hardware path uses no container or VM. The installers and standalone CLI
-are assembled locally and in the release workflow. Public release and native
-Windows and macOS verification are pending.
+are assembled locally and in the release workflow. Native C and C++ builds passed on Apple Silicon macOS, both Linux
+architectures and both Windows architectures. Public release is pending.
 
 With the CLI on PATH, create a project and start the development loop:
 
@@ -47,7 +47,8 @@ a game scope reports an RSS estimate. The check samples after launch and
 resume and includes the scope peak from the final supervisor event when available.
 
 While the dev loop is running, press `r` to rebuild, `s` to reset the
-save and relaunch, `h` for Home, `p` for a screenshot or `c` for the
+save and relaunch, `h` for Home, `p` for a screenshot, `t` to switch between
+the TV and the simulator, or `c` for the
 runtime checks. From another terminal, `couchmix input --pad 1 A right:500ms`
 exercises the input service on the selected console.
 
@@ -105,11 +106,35 @@ native jobs retain a `native-build-<runner>` receipt with the build host,
 verified kit and SDK digests, and the C and C++ executables' digests and
 audited dependencies. The C++ probe uses iostream and SDL3.
 
-The installed CLI currently supports the hardware development loop. Connecting
-`up`, `down`, automatic sim startup and the `t` target-switch hotkey to the
-published dev-console image depends on the Windows WHP runs in the
-[microsandbox verification gate](spikes/M0.md). The [Windows test launcher](spikes/WHP.md)
-can boot an x64 installation ISO on Halo.
+### Local simulator
+
+With a full release kit, `couchmix dev` starts the simulator when no TV is
+configured or available for pairing. Select it explicitly with
+`couchmix dev --target sim`. The first interactive launch offers to install
+the pinned microsandbox runtime. Use the following commands for an
+unattended start and a save-preserving shutdown.
+
+```sh
+couchmix up --target sim --install-msb --no-open
+couchmix down --target sim
+```
+
+The browser TV listens at `http://127.0.0.1:5901/`. To view another
+development computer over SSH, forward port 5901 to your own loopback
+interface. The named volume survives stopped sandboxes and image upgrades.
+Linux needs read/write access to KVM. macOS requires Apple Silicon and HVF.
+Windows x64 needs Windows Hypervisor Platform and a reboot after enabling it.
+Windows ARM64 simulation is gated pending a guest run on a WHP-capable
+machine. Native hardware builds work on all five host targets. The amd64
+simulator runs arm64 games through QEMU and is suitable for functional and UI
+testing. Use the physical console for performance measurements.
+
+The release CLI embeds the exact multi-architecture image digest. For local
+image development only, a checkout or hardware-only candidate can use
+`COUCHMIX_DEV_IMAGE=registry/repository@sha256:<digest>`. The runtime reads
+its local image cache and pulls missing images. `COUCHMIX_DEV_CONTAINER`,
+`COUCHMIX_DEV_VOLUME` and `COUCHMIX_DEV_PORT` select an isolated sandbox,
+named volume and loopback port. [Runtime verification](spikes/M0.md)
 
 ### Verification status
 
@@ -139,14 +164,10 @@ checkout supervisor because the board's installed version expects the older
 cart format. The same board installed and updated a game and its content pack
 over Wi-Fi from the installed CLI's local catalog. See the [measurements and setup](spikes/PUSH.md).
 
-Native macOS and Windows builds, a Pi 5 run, and the installed simulator
-remain outstanding. Version-tag CI verifies the matching
-multi-architecture console image and requires installed-CLI build and
-viewer checks before publishing the kit.
-
-Under Wine 10 the Windows x64 embedded Python and `couchmix.cmd`
-scaffolded the starter and extracted the pinned SDK. Windows Zig stopped
-at its own executable-path lookup before it could compile a game.
+The ROCK 5C has run each of the ten C and C++ carts from the five native build
+hosts. Pi 5 hardware verification is outstanding. The tag workflow verifies
+the image index, native SDK and installed browser console before publishing
+the kit. [Per-host board results](spikes/NATIVE-CARTS.md)
 
 ### Browser TV in the guest
 
@@ -184,37 +205,10 @@ remain to verify.
 
 ## Legacy checkout entrypoint
 
-`couchmix-dev` runs your game with Couchmix Launcher while you work on it:
-on a Raspberry Pi 5 or Radxa ROCK 5C on your network, or on the dev console
-in Docker, which you see and play over VNC. It needs `python3` (3.9 or
-later: macOS's own, or any Linux's) and nothing else gets installed; the
-dev console needs Docker too.
-
-```
-alias couchmix-dev="python3 ~/couchmix-launcher/dev/couchmix-dev"    # wherever your checkout is
-couchmix-dev up
-```
-
-`up` starts the dev console and, on a Mac, opens it in Screen Sharing
-(elsewhere, point a VNC viewer at `localhost:5901`). The first time it
-builds the images, which takes a few minutes. After that, `up` takes a
-couple of seconds, and it rebuilds the console from your checkout each
-time. The images are arm64, as the Pi is: an Apple silicon Mac, or an
-arm64 Linux machine. Click into the VNC window to type:
-
-| Key | Launcher | Game |
-|---|---|---|
-| Arrows | move | d-pad (WASD too) |
-| Enter | choose | Start |
-| Escape | back | Home |
-| F1 | Home | Home |
-| Z / Space, X / Shift, C, V | | A, B, X, Y |
-| Q, E | | L, R |
-| Backspace | X | Select |
-
-`couchmix-dev down` stops it. Your carts, saves and logs are kept for the
-next `up`. There's no sound, and pads on your computer don't reach it:
-the keyboard is player 1.
+The checkout entrypoint `dev/couchmix-dev` and the installed `couchmix`
+accept the same project configuration, targets, commands and JSON schemas.
+For example, run `dev/couchmix-dev up --target sim --no-open` with a
+digest-pinned image to start the browser TV from a checkout.
 
 ## Your game
 
@@ -230,8 +224,7 @@ See [console/carts](../console/carts/) for small examples in C.
   console's own lines about it. It moves on to each new run.
 - `couchmix-dev stats` shows frames per second, frame time (p50 and p99),
   memory and the size the game draws at (`drawn at 1920x1080 on a
-  3840x2160 screen at scale 2`) every second. In the dev console expect
-  52-57 fps where the Pi gives 60: Docker Desktop's timers oversleep.
+  3840x2160 screen at scale 2`) every second. The dev console measures functional behavior under software rendering.
   Memory there is the game's resident set; on hardware it's the game's
   systemd scope, whose `MemoryMax` scales automatically from system RAM
   (`~1.2 GiB` on 2 GB boards, `~3 GiB` on 4 GB boards, and capped
