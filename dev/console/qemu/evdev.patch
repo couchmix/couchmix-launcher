@@ -1,0 +1,80 @@
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -102,2 +102,4 @@
+ #include <linux/kd.h>
++#include <linux/input.h>
++#include <linux/major.h>
+ #include <linux/mtio.h>
+@@ -5700,2 +5702,64 @@
+ /* ??? Implement proper locking for ioctls.  */
++
++#if defined(TARGET_AARCH64) && defined(__x86_64__) && !TARGET_BIG_ENDIAN
++/* Both Linux ABIs use the same ioctl encoding, little-endian 64-bit
++ * capability bitmaps and fixed-width input_id and input_absinfo fields.
++ * Translate only evdev discovery and state queries on an input device.
++ * The caller still needs a readable file descriptor in its own jail. */
++static abi_long couchmix_read_evdev(int fd, unsigned int cmd, abi_ulong arg,
++                                    uint8_t buf[MAX_STRUCT_SIZE])
++{
++    static const char prefix[] = "couchmix/pad";
++    char phys[sizeof(prefix) + 2];
++    const unsigned int nr = _IOC_NR(cmd);
++    const size_t size = _IOC_SIZE(cmd);
++    unsigned long request;
++    bool variable = false;
++    struct stat st;
++    int ret;
++
++    if (_IOC_DIR(cmd) != _IOC_READ || size == 0 || size > MAX_STRUCT_SIZE) {
++        return -TARGET_ENOTTY;
++    }
++    switch (nr) {
++    case _IOC_NR(EVIOCGVERSION): request = EVIOCGVERSION; break;
++    case _IOC_NR(EVIOCGID):      request = EVIOCGID; break;
++    case _IOC_NR(EVIOCGNAME(0)): request = EVIOCGNAME(size); variable = true; break;
++    case _IOC_NR(EVIOCGPHYS(0)): request = EVIOCGPHYS(size); variable = true; break;
++    case _IOC_NR(EVIOCGUNIQ(0)): request = EVIOCGUNIQ(size); variable = true; break;
++    case _IOC_NR(EVIOCGPROP(0)): request = EVIOCGPROP(size); variable = true; break;
++    case _IOC_NR(EVIOCGKEY(0)):  request = EVIOCGKEY(size); variable = true; break;
++    default:
++        if (nr >= _IOC_NR(EVIOCGBIT(0, 0)) && nr <= _IOC_NR(EVIOCGBIT(EV_MAX, 0))) {
++            request = EVIOCGBIT(nr - _IOC_NR(EVIOCGBIT(0, 0)), size);
++            variable = true;
++        } else if (nr >= _IOC_NR(EVIOCGABS(0)) && nr <= _IOC_NR(EVIOCGABS(ABS_MAX))) {
++            request = EVIOCGABS(nr - _IOC_NR(EVIOCGABS(0)));
++        } else {
++            return -TARGET_ENOTTY;
++        }
++        break;
++    }
++    if (cmd != request || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
++        major(st.st_rdev) != INPUT_MAJOR) {
++        return -TARGET_ENOTTY;
++    }
++    ret = ioctl(fd, EVIOCGPHYS(sizeof(phys)), phys);
++    if (ret != sizeof(prefix) + 1 || memcmp(phys, prefix, sizeof(prefix) - 1) ||
++        phys[sizeof(prefix) - 1] < '0' || phys[sizeof(prefix) - 1] > '3' ||
++        phys[sizeof(prefix)] != 0) {
++        return -TARGET_ENOTTY;
++    }
++    memset(buf, 0, size);
++    ret = ioctl(fd, request, buf);
++    if (ret < 0) {
++        return -host_to_target_errno(errno);
++    }
++    if (copy_to_user(arg, buf, variable ? MIN((size_t)ret, size) : size)) {
++        return -TARGET_EFAULT;
++    }
++    return ret;
++}
++#endif
++
+ /* do_ioctl() Must return target values and target errnos. */
+@@ -5713,2 +5777,7 @@
+         if (ie->target_cmd == 0) {
++#if defined(TARGET_AARCH64) && defined(__x86_64__) && !TARGET_BIG_ENDIAN
++            if (_IOC_TYPE(cmd) == 'E') {
++                return couchmix_read_evdev(fd, (unsigned int)cmd, arg, buf_temp);
++            }
++#endif
+             qemu_log_mask(

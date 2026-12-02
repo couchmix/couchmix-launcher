@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Linux amd64/arm64 Milestone 0 spike. Run from a checkout with msb 0.8.4 on PATH.
-# The guest downloads Debian packages. No services or ports are exposed on the host.
+# The guest downloads Debian packages. The optional browser gamepad check
+# forwards a guest viewer on one ephemeral host loopback port.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 name="cmx-cart-spike-$(cat /proc/sys/kernel/random/uuid)"
@@ -9,12 +10,32 @@ case $(uname -m) in
   aarch64) digest=65d15c0ac2dd6639a130a05ffaf36b9d60697ef8d07125d79aecaaa9871bc97b; cpus=1; memory=640M ;;
   *) echo "This spike requires Linux amd64 or arm64." >&2; exit 2 ;;
 esac
-msb --local create "debian@sha256:$digest" --name "$name" -c "$cpus" -m "$memory" -v "$repo:/repo:ro" \
+viewer=${COUCHMIX_SPIKE_VIEWER_PADS:-0}
+ports=()
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+if [[ $viewer == 1 ]]; then
+  port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  ports=(-p "127.0.0.1:$port:15901")
+  if [[ $(uname -m) == x86_64 ]]; then
+    emulator=${COUCHMIX_SPIKE_QEMU:-$fixture/qemu-aarch64}
+    if [[ -z ${COUCHMIX_SPIKE_QEMU:-} ]]; then
+      "$repo/dev/console/qemu/build-game-emulator" "$emulator"
+    fi
+  fi
+fi
+msb --local create "debian@sha256:$digest" --name "$name" -c "$cpus" -m "$memory" -v "$repo:/repo:ro" "${ports[@]}" \
   --init /bin/sh --init-arg -c --init-arg \
   'while [ ! -x /usr/local/bin/couchmix-init ]; do sleep 0.1; done; exec /usr/local/bin/couchmix-init'
-trap 'msb --local remove --force "$name"' EXIT
+trap 'msb --local remove --force "$name"; rm -rf -- "$fixture"' EXIT
 
-msb --local exec --stream "$name" -- bash -se <<'SETUP'
+if [[ $viewer == 1 && $(uname -m) == x86_64 ]]; then
+  msb --local exec --stream "$name" -- sh -ec 'mkdir -p /usr/local/libexec/couchmix-qemu
+    cat > /usr/local/libexec/couchmix-qemu/aarch64-binfmt-P
+    chmod 755 /usr/local/libexec/couchmix-qemu/aarch64-binfmt-P' < "$emulator"
+fi
+
+msb --local exec --stream -e VIEWER_PADS="$viewer" "$name" -- bash -se <<'SETUP'
 uname -a
 arch=$(dpkg --print-architecture)
 case "$arch" in
@@ -29,6 +50,7 @@ case "$arch" in
     readelf=readelf ;;
   *) exit 2 ;;
 esac
+if [[ $VIEWER_PADS == 1 ]]; then tools+=(udev novnc python3-aiohttp); fi
 apt-get update -qq
 source /repo/console/pi/steps/packages.sh
 mapfile -t qt < <(grep -E '^[a-z0-9]' /repo/launcher/packages.txt)
@@ -55,6 +77,29 @@ with UInput({e.EV_KEY: [e.BTN_SOUTH]}, name="couchmix-m0-pad") as pad:
 PY
 
 useradd -m couch
+if [[ $VIEWER_PADS == 1 ]]; then
+  usermod -aG input couch
+  install -D -m 755 /repo/console/pi/udev/couchmix-pad-node /usr/local/libexec/couchmix-pad-node
+  install -m 644 /repo/console/pi/udev/71-couchmix-pads.rules /etc/udev/rules.d/
+  echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' > /etc/udev/rules.d/60-couchmix-uinput.rules
+  cat > /usr/local/bin/couchmix-init-input <<'INPUT'
+#!/bin/sh
+set -eu
+install -d -g input -m 2755 /dev/couchmix-pads
+/usr/lib/systemd/systemd-udevd --daemon --resolve-names=early
+udevadm trigger --action=add --subsystem-match=misc --sysname-match=uinput
+udevadm settle --timeout=5
+INPUT
+  chmod 755 /usr/local/bin/couchmix-init-input
+  if [[ $arch == amd64 ]]; then
+    sed -i 's@/usr/libexec/qemu-binfmt/aarch64-binfmt-P@/usr/local/libexec/couchmix-qemu/aarch64-binfmt-P@' \
+        /usr/lib/binfmt.d/qemu-aarch64.conf
+    if [[ -f /proc/sys/fs/binfmt_misc/qemu-aarch64 ]]; then
+      echo -1 > /proc/sys/fs/binfmt_misc/qemu-aarch64
+    fi
+    "$compiler" -O2 -Wall -Werror /repo/dev/spikes/check-evdev.c -o /usr/local/bin/check-evdev
+  fi
+fi
 cd /home/couch
 ln -s /repo/console couchmix-console
 ln -s /repo/system couchmix-system
@@ -91,6 +136,9 @@ def on_term(signum, frame):
 
 signal.signal(signal.SIGTERM, on_term)
 
+if os.path.exists("/usr/local/bin/couchmix-init-input"):
+    subprocess.run(["/usr/local/bin/couchmix-init-input"], check=True)
+
 if os.uname().machine == "x86_64":
     if not os.path.ismount("/proc/sys/fs/binfmt_misc"):
         subprocess.run(["mount", "-t", "binfmt_misc", "binfmt_misc", "/proc/sys/fs/binfmt_misc"], check=True)
@@ -113,7 +161,7 @@ child = subprocess.Popen(
     env=env,
     user=pw.pw_uid,
     group=pw.pw_gid,
-    extra_groups=[],
+    extra_groups=os.getgrouplist(pw.pw_name, pw.pw_gid),
     start_new_session=True,
 )
 child_exited = False
@@ -195,6 +243,12 @@ INIT
 chmod 0755 /usr/local/bin/couchmix-init.tmp
 mv /usr/local/bin/couchmix-init.tmp /usr/local/bin/couchmix-init
 SETUP
+
+if [[ $viewer == 1 ]]; then
+  msb --local exec -d --user couch -e XDG_RUNTIME_DIR=/tmp/xdg "$name" -- \
+      python3 /repo/dev/console/viewer_server.py --listen 0.0.0.0 --port 15901 --rfb-port 5901
+  python3 "$repo/dev/spikes/viewer-gamepad.py" "$name" "$port"
+fi
 
 msb --local exec --stream --user couch "$name" -- python3 - <<'PY'
 import json
@@ -325,12 +379,18 @@ print("Probe events:", probe_late[-1], probe_term[-1], probe_sync[-1])
 # Confirm the console stack auto-booted cleanly under --init after msb start.
 sock = Path("/tmp/xdg/couchmix.sock")
 deadline = time.monotonic() + 30
-while not sock.exists() and time.monotonic() < deadline:
-    time.sleep(.1)
-assert sock.exists(), "supervisor socket did not come back after msb start"
 with socket.socket(socket.AF_UNIX) as conn:
     conn.settimeout(10)
-    conn.connect(str(sock))
+    # The previous guest's socket inode can survive a reboot. Wait for the
+    # fresh supervisor to accept a connection before checking its state.
+    while True:
+        try:
+            conn.connect(str(sock))
+            break
+        except (ConnectionRefusedError, FileNotFoundError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.1)
     with conn.makefile("rw") as stream:
         stream.write(json.dumps({"cmd": "status"}) + "\n")
         stream.flush()
