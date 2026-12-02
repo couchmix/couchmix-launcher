@@ -116,7 +116,8 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
                 $raw = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
                 $kind = if ($null -eq $raw) { 'ExpandString' } else { $key.GetValueKind('Path') }
                 if (([Environment]::ExpandEnvironmentVariables([string]$raw) -split ';') -notcontains $dest) {
-                    $key.SetValue('Path', "${dest};$raw", $kind)
+                    $updated = if ([string]::IsNullOrEmpty($raw)) { $dest } else { "${dest};$raw" }
+                    $key.SetValue('Path', $updated, $kind)
                     if (!('Couchmix.EnvironmentUpdate' -as [type])) {
                         Add-Type -Namespace Couchmix -Name EnvironmentUpdate -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
