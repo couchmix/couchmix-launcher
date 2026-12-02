@@ -16,7 +16,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 if [[ $viewer == 1 ]]; then
   port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-  ports=(-p "127.0.0.1:$port:15901")
+  ports=(-p "127.0.0.1:$port:5901")
   if [[ $(uname -m) == x86_64 ]]; then
     emulator=${COUCHMIX_SPIKE_QEMU:-$fixture/qemu-aarch64}
     if [[ -z ${COUCHMIX_SPIKE_QEMU:-} ]]; then
@@ -50,15 +50,17 @@ case "$arch" in
     readelf=readelf ;;
   *) exit 2 ;;
 esac
-if [[ $VIEWER_PADS == 1 ]]; then tools+=(udev novnc python3-aiohttp); fi
+if [[ $VIEWER_PADS == 1 ]]; then tools+=(udev); fi
 apt-get update -qq
 source /repo/console/pi/steps/packages.sh
 mapfile -t qt < <(grep -E '^[a-z0-9]' /repo/launcher/packages.txt)
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends \
   "${PKGS_RUNTIME[@]/%/:arm64}" "${qt[@]}" "libsdl2-2.0-0:$arch" labwc wlr-randr \
   wlrctl wtype wayvnc grim tini python3-seccomp python3-dbus-fast bubblewrap dbus-daemon \
-  pipewire pipewire-bin pipewire-pulse wireplumber \
+  pipewire pipewire-bin pipewire-pulse wireplumber novnc python3-aiohttp \
   "${tools[@]}" procps
+python3 /repo/dev/build-zipapp.py -o /usr/local/bin/couchmix.pyz
+ln -s /usr/share/novnc /usr/local/share/novnc
 dpkg-query -W bubblewrap labwc libsdl3-0:arm64
 unshare -Urmpf --mount-proc true
 ls -l /dev/uinput
@@ -246,8 +248,6 @@ mv /usr/local/bin/couchmix-init.tmp /usr/local/bin/couchmix-init
 SETUP
 
 if [[ $viewer == 1 ]]; then
-  msb --local exec -d --user couch -e XDG_RUNTIME_DIR=/tmp/xdg "$name" -- \
-      python3 /repo/dev/console/viewer_server.py --listen 0.0.0.0 --port 15901 --rfb-port 5902
   python3 "$repo/dev/spikes/viewer-gamepad.py" "$name" "$port"
 fi
 

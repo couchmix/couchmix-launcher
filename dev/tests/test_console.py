@@ -1,116 +1,69 @@
-#!/usr/bin/env python3
-"""The dev console, seen and driven only
-through VNC from the Mac, the way Screen Sharing does: dev/rfb.py reads
-frames and types.
+"""Opt-in production guest checks. Set COUCHMIX_TEST_SIM_IMAGE to its digest reference.
 
-  - The launcher's library is on screen after up, to dev/rfb.py and to a
-    client that opens the way Screen Sharing does.
-
-Needs Docker and the couchmix-dev image (dev/Dockerfile says how to build
-it); skips without them. From the repo root, with the Mac's own python3:
-
-  python3 -m unittest discover -s dev/tests -v
-
-Each class runs its own container and volume (couchmix-dev-test*), on a
-free port, and removes both after. COUCHMIX_DEV_SHOTS=<dir> saves the
-frames it checks as PNGs.
+Uses msb on PATH. Install Playwright and Chromium for the separate browser
+check. COUCHMIX_DEV_SHOTS saves the compositor and browser captures.
 """
-
+import importlib.util
 import os
+from pathlib import Path
+import time
 import unittest
 
-from devconsole import Console, have_image, rfb
-from test_vnc_proxy import ScreenSharingLike
+from devconsole import Console
 
+IMAGE = os.environ.get("COUCHMIX_TEST_SIM_IMAGE")
 SHOTS = os.environ.get("COUCHMIX_DEV_SHOTS")
-
-# The launcher's text inks across day and night scenes
-# (couchmix_launcher/theme.py).
-TEXT_LIGHT = (25, 25, 21)
-TEXT_DARK = (245, 245, 244)
+# Both the compositor and the browser should show the library heading.
+TEXT = ((25, 25, 21), (245, 245, 244))
 
 
-def near(ref, tol=3):
-    return lambda c: all(abs(a - b) <= tol for a, b in zip(c, ref))
+def is_text(pixel):
+    return any(all(abs(a - b) <= 8 for a, b in zip(pixel, ink)) for ink in TEXT)
 
 
-def is_text(c):
-    return near(TEXT_LIGHT, 8)(c) or near(TEXT_DARK, 12)(c)
-
-
-def is_library(f):
-    """The library as a fresh console has it: home, nothing suspended."""
-    u = min(f.height / 1080, f.width / 1920)
-    heading = f.crop(int(120 * u), int(45 * u), int(115 * u), int(42 * u))
-    return heading.share(is_text, 1) > 0.05
-
-
-def need_image(cls):
-    return unittest.skipUnless(have_image(), "needs Docker and the couchmix-dev image (see dev/Dockerfile)")(cls)
-
-
-class Base(unittest.TestCase):
-    name = "couchmix-dev-test"
-
+@unittest.skipUnless(IMAGE, "set COUCHMIX_TEST_SIM_IMAGE to a pinned development console")
+class Keyboard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.con = Console(cls.name, cls.name + "-state")
-        cls.con.kill()
-        cls.con.drop_volume()
+        cls.console = Console(IMAGE)
+        cls.addClassCleanup(cls.console.close)
+        cls.console.cli("up", "--no-open")
+        if SHOTS:
+            Path(SHOTS).mkdir(parents=True, exist_ok=True)
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.con.kill()
-        cls.con.drop_volume()
+    def test_the_library_is_on_screen(self):
+        deadline = time.monotonic() + 30
+        while True:
+            frame = self.console.screen()
+            self.assertEqual((frame.width, frame.height), (1920, 1080))
+            if frame.crop(120, 45, 115, 42).share(is_text, 1) > .05:
+                break
+            if time.monotonic() >= deadline:
+                self.fail("the compositor never showed the library heading")
+            time.sleep(.25)
+        if SHOTS:
+            frame.save(Path(SHOTS) / "library.png")
 
-    def shot(self, f, name):
-        if SHOTS and f is not None:
-            os.makedirs(SHOTS, exist_ok=True)
-            f.save(os.path.join(SHOTS, f"{self.name}-{name}.png"))
-
-    def see(self, pred, name, timeout=10.0):
-        """Wait for a frame pred accepts; fail with the last one saved."""
-        f = self.vnc.wait(pred, timeout=timeout, every=0.05)
-        self.shot(f or self.vnc.last, name)
-        self.assertIsNotNone(f, f"{name}: not on screen after {timeout}s"
-                                f"{' (last frame in ' + SHOTS + ')' if SHOTS else ''}")
-        return f
-
-
-@need_image
-class Keyboard(Base):
-    """One console for the whole flow, in order."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.con.up()
-        cls.vnc = cls.con.vnc()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.vnc.close()
-        super().tearDownClass()
-
-    def test_1_the_library_is_on_screen(self):
-        f = self.see(is_library, "library", timeout=30)
-        self.assertEqual((f.width, f.height), (1920, 1080))
-
-    def test_1_screen_sharing_gets_in(self):
-        """Opened the way Screen Sharing opens (RFB 3.3, VNC authentication,
-        ZRLE wanted): through vnc-proxy, a whole frame in raw."""
-        self.see(is_library, "library", timeout=30)
-        c = ScreenSharingLike(self.con.port)
-        try:
-            c.handshake()
-            self.assertEqual(c.first_update(), [(0, 0, 1920, 1080, 0)])
-        finally:
-            c.close()
-        rgb = bytearray(1920 * 1080 * 3)
-        rgb[0::3], rgb[1::3], rgb[2::3] = c.pixels[2::4], c.pixels[1::4], c.pixels[0::4]
-        f = rfb.Frame(1920, 1080, bytes(rgb))
-        self.shot(f, "screen-sharing")
-        self.assertTrue(is_library(f))
-
-if __name__ == "__main__":
-    unittest.main()
+    @unittest.skipUnless(importlib.util.find_spec("playwright"), "requires Playwright and Chromium")
+    def test_browser_receives_the_library_frame(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as browser_tools:
+            browser = browser_tools.chromium.launch(executable_path=os.getenv("COUCHMIX_TEST_CHROMIUM"))
+            try:
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{self.console.port}")
+                page.wait_for_function("""() => {
+                    const canvas = document.querySelector('#display canvas');
+                    if (canvas?.width !== 1920 || canvas.height !== 1080) return false;
+                    const rgba = canvas.getContext('2d').getImageData(120,45,115,42).data;
+                    let matches = 0;
+                    for (let i=0; i<rgba.length; i+=4) {
+                        if ([[25,25,21],[245,245,244]].some(ink =>
+                            ink.every((c,j) => Math.abs(rgba[i+j]-c)<=8))) matches++;
+                    }
+                    return matches/(115*42)>.05;
+                }""", timeout=30000)
+                if SHOTS:
+                    page.screenshot(path=str(Path(SHOTS) / "browser-library.png"))
+            finally:
+                browser.close()

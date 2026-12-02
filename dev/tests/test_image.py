@@ -5,8 +5,7 @@ in launcher/ or system/couchmix_system's sibling files is left out of the
 dev console unless both say so. No Docker needed.
 """
 
-import importlib.machinery
-import importlib.util
+import glob
 import os
 import re
 import unittest
@@ -32,8 +31,12 @@ def copies():
     out = []
     for line in text.splitlines():
         words = line.split()
-        if words[:1] == ["COPY"]:
-            out += [w.rstrip("/") for w in words[1:-1] if not w.startswith("--")]
+        if words[:1] == ["COPY"] and not any(w.startswith("--from=") for w in words):
+            for pattern in words[1:-1]:
+                paths = glob.glob(os.path.join(REPO, pattern))
+                if not paths:
+                    raise AssertionError(f"no source matches {pattern}")
+                out.extend(os.path.relpath(path, REPO) for path in paths)
     return out
 
 
@@ -90,22 +93,15 @@ class Image(unittest.TestCase):
                                         f"{os.path.relpath(path, REPO)} imports {mod}; dev/Dockerfile "
                                         f"doesn't copy console/{mod}")
 
-    def test_images_built_on_a_base_take_it_as_a_build_arg(self):
-        # couchmix-dev passes --build-arg BASE=<the image it just built>; a
-        # literal FROM ignores it and starts from a stale or missing image
-        # whenever COUCHMIX_SIM_IMAGE or COUCHMIX_DEV_BASE names another.
-        tool = os.path.join(REPO, "dev", "couchmix-dev")
-        loader = importlib.machinery.SourceFileLoader("couchmix_dev_image_test", tool)
-        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(mod)
-        built = [dockerfile for _, dockerfile, _, base in mod.BASE_IMAGES if base] + ["dev/Dockerfile"]
-        for dockerfile in built:
-            with open(os.path.join(REPO, dockerfile)) as f:
-                lines = [l.strip() for l in f if l.strip() and not l.startswith("#")]
-            froms = [l for l in lines if l.split()[0] == "FROM"]
-            with self.subTest(dockerfile=dockerfile):
-                self.assertEqual(froms, ["FROM ${BASE}"])
-                self.assertTrue(any(re.match(r"ARG BASE(=|$)", l) for l in lines[:lines.index(froms[0])]))
+    def test_build_stages_share_a_digest_pinned_debian_base(self):
+        with open(DOCKERFILE) as f:
+            lines = f.read().splitlines()
+        self.assertTrue(any(re.fullmatch(r"ARG DEBIAN=.+:trixie-slim@sha256:[a-f0-9]{64}", line)
+                            for line in lines))
+        bases = [line.split()[1] for line in lines if line.startswith("FROM ")]
+        self.assertTrue(bases)
+        self.assertEqual(set(bases), {"${DEBIAN}"})
+        self.assertIn('ENTRYPOINT ["/usr/local/bin/couchmix-init"]', lines)
 
     def test_the_stand_ins_have_what_they_import(self):
         copied = copies()

@@ -31,7 +31,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          docker buildx build --platform "linux/$ARCH" --file dev/console/Containerfile \
+          docker buildx build --platform "linux/$ARCH" --file dev/Dockerfile \
             --build-arg COUCHMIX_REVISION="$GITHUB_SHA" --provenance=false \
             --output "type=oci,dest=$RUNNER_TEMP/image-$ARCH.tar" .
       - uses: actions/upload-artifact@v4

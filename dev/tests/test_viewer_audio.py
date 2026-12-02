@@ -148,6 +148,23 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                 crossings = sum(a <= 0 < b for a, b in zip(channel, channel[1:]))
                 self.assertAlmostEqual(crossings, hz / 10, delta=2)
 
+    @unittest.skipUnless(os.environ.get("COUCHMIX_TEST_PIPEWIRE"), "set COUCHMIX_TEST_PIPEWIRE=1")
+    async def test_one_connection_waits_for_the_named_monitor(self):
+        await self.start_private_audio()
+        name = "couchmix-delayed-sink"
+        capture = tuple(name if item == "couchmix-viewer" else item for item in self.audio.CAPTURE)
+        with patch.object(self.audio, "CAPTURE", capture):
+            async with self.client.ws_connect("/ws/audio") as ws:
+                # The usual sink already exists and has a tone playing. Neither
+                # close this stream nor silently capture the other sink.
+                with self.assertRaises(asyncio.TimeoutError):
+                    await ws.receive(timeout=.4)
+                subprocess.run(["pw-cli", "create-node", "adapter",
+                                "{ factory.name=support.null-audio-sink node.name=" + name +
+                                " media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"],
+                               check=True, stdout=subprocess.DEVNULL)
+                self.assertEqual(await ws.receive_bytes(timeout=5), bytes(self.audio.CHUNK_BYTES))
+
     @unittest.skipUnless(os.environ.get("COUCHMIX_TEST_PIPEWIRE") and os.environ.get("COUCHMIX_TEST_NOVNC"),
                          "requires PipeWire, noVNC, and Chromium")
     async def test_web_audio_plays_guest_stereo_after_click(self):

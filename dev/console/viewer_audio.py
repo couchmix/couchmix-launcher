@@ -7,9 +7,11 @@ from aiohttp import WSMsgType, web
 # The supported guest architectures are little-endian. 480 stereo s16 frames
 # occupy 10 ms, independent of the quantum chosen by the PipeWire graph.
 CHUNK_BYTES = 480 * 2 * 2
+# WirePlumber waits for the named monitor when it first appears or restarts.
+# Without node.linger it can destroy a new pw-cat stream during discovery.
 CAPTURE = (
     "pw-cat", "--record", "--raw", "--target", "couchmix-viewer",
-    "--properties", "{ stream.capture.sink=true node.dont-fallback=true }",
+    "--properties", "{ stream.capture.sink=true node.dont-fallback=true node.linger=true }",
     "--rate", "48000", "--channels", "2", "--channel-map", "stereo",
     "--format", "s16", "--latency", "10ms", "-",
 )
