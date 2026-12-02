@@ -19,8 +19,8 @@ import zipfile
 
 
 def register(sub, common, here):
-    serve = sub.add_parser("serve", parents=[common], help="serve the game catalog and content packs on the LAN")
-    serve.add_argument("--bind", metavar="IP", help="IPv4 address to listen on (default: this machine's LAN address)")
+    serve = sub.add_parser("serve", parents=[common], help="serve the game catalog and content packs on a sim or paired TV")
+    serve.add_argument("--bind", metavar="IP", help="publisher IPv4 address (default: guest loopback for sim, routed LAN address for TV)")
     serve.add_argument("--port", type=int, default=8940, help="HTTP port (default: 8940)")
     publish = sub.add_parser("publish", parents=[here], help="publish a game release and its stable catalog to GitHub")
     publish.add_argument("--repo", metavar="OWNER/REPO", help="GitHub repository (default: this checkout's repository)")
@@ -180,11 +180,10 @@ def _qr(url):
     return "\n".join(rows)
 
 
-def _serve(args, project, obj, root, lan_grant, lan_token):
-    address = args.bind or _lan_address()
+def _serve(args, project, obj, root, lan_grant, lan_token, sim=None):
     if not 0 <= args.port <= 65535:
         raise ValueError("--port must be in the range 0 to 65535")
-    if (lan_grant is None) != (lan_token is None):
+    if (lan_grant is None and sim is None) != (lan_token is None):
         raise ValueError("a console LAN grant needs its project token")
     output = root
     if lan_token is not None:
@@ -194,6 +193,16 @@ def _serve(args, project, obj, root, lan_grant, lan_token):
         output.mkdir(parents=True)
     _stage(project, output, obj, int(obj.get("release") or 1))
     catalog = _catalog(None, project.name + ".cmx.json", obj.get("name") or project.name)
+    if sim is not None:
+        import lan_serve
+        (output / "catalog.json").write_bytes(_catalog_bytes(catalog, "http://127.0.0.1/catalog.json"))
+        with lan_serve.sim_server(sim, output, lan_token, args.port) as (url, proc):
+            print(_qr(url))
+            print(url, flush=True)
+            proc.wait()
+            raise ValueError("simulator publisher session disconnected")
+
+    address = args.bind or _lan_address()
     class Handler(http.server.SimpleHTTPRequestHandler):
         def list_directory(self, path):
             self.send_error(404)
@@ -313,29 +322,6 @@ def _snapshot(release):
         for item in release["assets"])]
 
 
-def _reserve_tag(repo, attempt):
-    """Create the release's own annotated tag once. Never force-update a ref."""
-    tag = attempt["tag"]
-    note = f"{attempt['notes']}\nPublication {attempt['owner']}"
-    endpoint = f"repos/{repo}/git"
-    ref_url = f"{endpoint}/ref/tags/{tag}"
-    raw = _gh("api", ref_url, missing_ok=True)
-    if raw is None:
-        head = _gh("api", f"repos/{repo}/commits/HEAD", "--jq", ".sha")
-        oid = _gh("api", endpoint + "/tags", "-f", f"tag={tag}", "-f", f"message={note}",
-                  "-f", "type=commit", "-f", f"object={head}", "--jq", ".sha")
-        # POST fails if a competitor created this tag after the GET. A retry
-        # reads the winner, including when the POST succeeded but its reply was lost.
-        _gh("api", endpoint + "/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={oid}")
-        return
-    obj = json.loads(raw)["object"]
-    if obj["type"] == "tag":
-        message = _gh("api", f"{endpoint}/tags/{obj['sha']}", "--jq", ".message")
-        if message == note:
-            return
-    raise ValueError(f"another publication owns tag {tag}; retry after that publication finishes")
-
-
 def _verified_assets(repo, release, hashes, *, recover=False):
     """Check the assets on an owned release. A failed draft upload can leave a placeholder."""
     names = set()
@@ -365,6 +351,20 @@ def _verified_assets(repo, release, hashes, *, recover=False):
     return names
 
 
+def _check_generation_ref(repo, tag):
+    """Older publishers created an annotated reservation before uploading."""
+    endpoint = f"repos/{repo}/git"
+    raw = _gh("api", f"{endpoint}/ref/tags/{tag}", missing_ok=True)
+    if raw is None:
+        return
+    obj = json.loads(raw)["object"]
+    if obj["type"] == "tag":
+        note = _gh("api", f"{endpoint}/tags/{obj['sha']}", "--jq", ".message")
+        if re.fullmatch(r"Couchmix distribution [0-9a-f]{64}\nPublication [0-9a-f]{32}", note):
+            return
+    raise ValueError(f"generation tag {tag} exists outside Couchmix publication")
+
+
 def _publish_files(repo, attempt, output):
     tag = attempt["tag"]
     files = sorted(output.iterdir())
@@ -373,27 +373,35 @@ def _publish_files(repo, attempt, output):
     if notes != attempt["notes"]:
         raise ValueError("saved publication files failed their integrity check")
     release = _release(repo, tag)
-    if release is None or release["isDraft"]:
-        _reserve_tag(repo, attempt)
-    if release is None:
-        _gh("release", "create", tag, "-R", repo, "--draft", "--verify-tag", "--title", attempt["title"], "--notes", notes)
-        release = _release(repo, tag)
-    if not release or release["body"].strip() != notes:
-        raise ValueError(f"another publication owns release {tag}; retry after that publication finishes")
-    remote = _verified_assets(repo, release, hashes, recover=True)
+    if release and not release["isDraft"]:
+        if release["body"].strip() != notes or _verified_assets(repo, release, hashes) != set(hashes):
+            raise ValueError(f"another publication won {tag}; rerun publish to merge its catalog")
+        return
+
+    # Upload privately under a candidate-specific name. An interrupted upload
+    # (even one whose checkout was lost) cannot reserve the generation.
+    draft_tag = attempt["draft"]
+    draft = _release(repo, draft_tag)
+    if draft is None:
+        _gh("release", "create", draft_tag, "-R", repo, "--draft", "--title", attempt["title"], "--notes", notes)
+        draft = _release(repo, draft_tag)
+    if not draft or not draft["isDraft"] or draft["body"].strip() != notes:
+        raise ValueError(f"unexpected release at staging tag {draft_tag}")
+    remote = _verified_assets(repo, draft, hashes, recover=True)
     missing = [str(f) for f in files if f.name not in remote]
-    if release["isDraft"]:
-        if missing:
-            _gh("release", "upload", tag, "-R", repo, *missing)
-        verified = _release(repo, tag)
-        if (not verified or verified["body"].strip() != notes
-                or _verified_assets(repo, verified, hashes) != set(hashes)):
-            raise ValueError(f"GitHub has not verified all assets for {tag}; rerun publish to resume")
-        if _snapshot(_release(repo)) != attempt["parent"]:
-            raise ValueError("latest release changed during upload; rerun publish to merge the new catalog")
-        _gh("release", "edit", tag, "-R", repo, "--draft=false", "--latest")
-    elif missing:
-        raise ValueError(f"published release {tag} is missing assets")
+    if missing:
+        _gh("release", "upload", draft_tag, "-R", repo, *missing)
+    verified = _release(repo, draft_tag)
+    if (not verified or verified["databaseId"] != draft["databaseId"] or not verified["isDraft"]
+            or verified["body"].strip() != notes or _verified_assets(repo, verified, hashes) != set(hashes)):
+        raise ValueError(f"GitHub has not verified all assets for {draft_tag}; rerun publish to resume")
+    _check_generation_ref(repo, tag)
+    if _snapshot(_release(repo)) != attempt["parent"]:
+        raise ValueError("latest release changed during upload; rerun publish to merge the new catalog")
+    # GitHub admits one published release per tag. Change the candidate's tag,
+    # publish and select latest in the same PATCH to the verified release ID.
+    _gh("api", "--method", "PATCH", f"repos/{repo}/releases/{verified['databaseId']}",
+        "-f", f"tag_name={tag}", "-F", "draft=false", "-f", "make_latest=true")
 
 
 def _sync_directory(path):
@@ -461,26 +469,6 @@ def _build(project):
     return path, pack._load_manifest_obj(str(path.parent), manifest_path=path)
 
 
-def _freeze(project, root, manifest_path, obj):
-    """Save the immutable game bytes before any write to GitHub."""
-    from runner import manifest, pack
-    source = Path(project.dir) / "manifest.json"
-    source_copy = (project.tree and source != manifest_path and source.is_file()
-                   and pack._load_manifest_obj(str(source.parent), source) == obj)
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        work = Path(tmp) / "pending"
-        seed = work / "game"
-        seed.mkdir(parents=True)
-        release = manifest.Manifest(obj).release or 0
-        _stage(project, seed, obj, release or 1)
-        state = {"name": obj.get("name") or project.name, "local_release": release, "owner": secrets.token_hex(16),
-                 "manifest": str(manifest_path.resolve()), "source_copy": source_copy}
-        (work / "state.json").write_bytes(_json(state))
-        _sync_tree(work)
-        work.rename(root / "pending")
-        _sync_directory(root)
-
-
 def _release_assets(seed, output, project_name, number, base):
     """Attach the frozen game to its new immutable release URLs without rebuilding."""
     stable = project_name + ".cmx.json"
@@ -510,12 +498,17 @@ def _published_catalog(repo, previous, tmp):
     return None
 
 
-def _prepare(repo, project, pending, previous, remote, local, tmp):
-    from runner import manifest
-    state = _read_json(pending / "state.json")
+def _prepare(repo, project, owner, previous, remote, local, tmp):
+    from runner import manifest, pack
+    path, obj = _build(project)
+    source = Path(project.dir) / "manifest.json"
+    source_copy = (project.tree and source != path and source.is_file()
+                   and pack._load_manifest_obj(str(source.parent), source) == obj)
+    state = {"name": obj.get("name") or project.name, "manifest": str(path.resolve()), "source_copy": source_copy}
     stable = project.name + ".cmx.json"
     catalog = _merge_catalogs(repo, remote, local, stable, state["name"])
-    last = state["local_release"]
+    local_release = manifest.Manifest(obj).release or 0
+    last = local_release
     if previous and any(asset["name"] == stable for asset in previous["assets"]):
         old = manifest.read_file(_download(repo, previous, stable, tmp))
         last = max(last, manifest.Manifest(old).release or 0)
@@ -527,26 +520,26 @@ def _prepare(repo, project, pending, previous, remote, local, tmp):
     # gh version's release-asset representation.
     generation = f"{previous['databaseId']}-{hashlib.sha256(_json(remote)).hexdigest()[:16]}" if previous else "initial"
     tag = f"couchmix-catalog-{generation}"
-    work = tmp / "batch"
+    pending = tmp / "pending"
+    work = pending / "batch"
     output = work / "files"
     output.mkdir(parents=True)
-    _release_assets(pending / "game", output, project.name, number,
+    seed = tmp / "game"
+    seed.mkdir()
+    _stage(project, seed, obj, local_release or 1)
+    _release_assets(seed, output, project.name, number,
                     f"https://github.com/{repo}/releases/download/{tag}/")
     _carry_manifests(repo, previous, catalog, stable, output)
     url = f"https://github.com/{repo}/releases/latest/download/catalog.json"
     (output / "catalog.json").write_bytes(_catalog_bytes(catalog, url))
     hashes = {f.name: "sha256:" + _sha(f) for f in sorted(output.iterdir())}
-    attempt = {"tag": tag, "owner": state["owner"], "title": f"{project.name}-r{number}", "number": number,
-               "parent": parent, "notes": "Couchmix distribution " + hashlib.sha256(_json(hashes)).hexdigest()}
+    digest = hashlib.sha256(_json(hashes)).hexdigest()
+    attempt = {"tag": tag, "owner": owner, "draft": f"couchmix-stage-{owner}-{digest}",
+               "title": f"{project.name}-r{number}", "number": number, "parent": parent,
+               "notes": "Couchmix distribution " + digest}
     (work / "receipt.json").write_bytes(_json(attempt))
-    batch = pending / "batch"
-    if batch.exists():
-        # A rebase may be interrupted between renames. The original game in
-        # pending/game remains available to regenerate either snapshot.
-        batch.rename(tmp / "superseded")
-    _sync_tree(work)
-    work.rename(batch)
-    _sync_directory(pending)
+    (pending / "state.json").write_bytes(_json(state))
+    _sync_tree(pending)
     return attempt
 
 
@@ -558,10 +551,6 @@ def _publish(args, project):
     catalog_path = Path(project.dir) / "catalog.json"
     with _publish_lock(repo, project) as root:
         pending = root / "pending"
-        if not pending.exists():
-            path, obj = _build(project)
-            _freeze(project, root, path, obj)
-        state = _read_json(pending / "state.json")
         batch = pending / "batch"
         attempt = _read_json(batch / "receipt.json") if batch.exists() else None
         previous = _release(repo)
@@ -570,15 +559,18 @@ def _publish(args, project):
             tmp = Path(tmp_dir)
             remote = _published_catalog(repo, previous, tmp)
             completed = False
-            if attempt and attempt["parent"] != _snapshot(previous):
-                # A prior edit may have succeeded even if its response or local
-                # finalization was interrupted. Never promote that release again.
+            if attempt:
                 published = _release(repo, attempt["tag"])
                 completed = bool(published and not published["isDraft"] and published["body"].strip() == attempt["notes"])
-                if not completed:
-                    attempt = None
-            if not attempt:
-                attempt = _prepare(repo, project, pending, previous, remote, local, tmp)
+            if not completed:
+                owner = attempt["owner"] if attempt else secrets.token_hex(16)
+                fresh = tmp / "pending"
+                attempt = _prepare(repo, project, owner, previous, remote, local, tmp)
+                if pending.exists():
+                    pending.rename(tmp / "obsolete")
+                fresh.rename(pending)
+                _sync_directory(root)
+            state = _read_json(pending / "state.json")
             _publish_files(repo, attempt, batch / "files")
             # On recovery, latest may already include other games added since
             # this batch completed. Retain those entries in the local catalog.
@@ -603,7 +595,7 @@ def _publish(args, project):
     print(repo)
 
 
-def run(args, project, lan_grant=None, lan_token=None):
+def run(args, project, lan_grant=None, lan_token=None, sim=None):
     from runner import manifest
     try:
         if not project:
@@ -613,7 +605,7 @@ def run(args, project, lan_grant=None, lan_token=None):
         else:
             _, obj = _build(project)
             with tempfile.TemporaryDirectory(prefix="couchmix-dist-") as tmp:
-                _serve(args, project, obj, Path(tmp), lan_grant, lan_token)
+                _serve(args, project, obj, Path(tmp), lan_grant, lan_token, sim)
         return 0
     except (OSError, ValueError, manifest.Refused, zipfile.BadZipFile) as e:
         message = "".join(c if c.isprintable() or c == "\n" else "?" for c in str(e))

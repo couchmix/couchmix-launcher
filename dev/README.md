@@ -57,8 +57,10 @@ runtime checks. From another terminal, `couchmix input --pad 1 A right:500ms`
 exercises the input service on the selected console.
 
 Run `couchmix serve` in the project to try **Add a game**, updates and
-content packs on a paired TV. Open the printed catalog URL on the TV
-while the command is running. The paired SSH connection authorizes that
+content packs on a running sim or a paired TV. Open the printed catalog
+URL in **Add a game** while the command is running. On a sim the CLI
+copies the staged files into the selected guest over msb and serves them
+on guest loopback. On hardware the paired SSH connection authorizes the
 project's HTTP address and path for the session. Reusing the project and
 port keeps its catalog URL stable.
 
@@ -66,9 +68,10 @@ port keeps its catalog URL stable.
 upload the game, its cover and its local content packs. It advances the
 game's numeric release and merges the current published catalog, so players
 can enter `OWNER/REPO` on the TV to follow every game. If publication is
-interrupted, rerun the command from the same checkout to resume with the
-saved build. When two projects publish concurrently, the second can retry
-as soon as the first finishes.
+interrupted, rerun from the same checkout. The CLI rebuilds the game and
+resumes an identical upload or starts a draft for the changed assets.
+Abandoned drafts stay private. If another publisher wins the same catalog
+generation, rerun to merge that release before publishing.
 
 For another build system, set `build` in `couchmix-dev.json`. Set
 `"toolchain": "couchmix-1"` to use the managed tools during `run` and

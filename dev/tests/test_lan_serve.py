@@ -38,13 +38,14 @@ class LANServe(unittest.TestCase):
         store = {"default": "first", "consoles": {"first": {}, "second": {}}}
         with mock.patch.object(cli, "find_project", return_value=project), \
                 mock.patch.object(cli, "load_consoles", return_value=store) as consoles, \
+                mock.patch.object(cli, "Sim") as sim, \
                 mock.patch.object(cli, "PinnedConsole") as pinned, \
                 mock.patch.object(lan_serve, "routed_address", return_value="192.168.2.2"), \
                 mock.patch.object(lan_serve, "project_token", return_value="test-token"), \
                 mock.patch.object(distribution, "run", return_value=0) as run:
             self.assertEqual(cli.main(["serve"]), 0)
             consoles.assert_not_called()
-            self.assertEqual(len(run.call_args.args), 2)
+            self.assertEqual(run.call_args.kwargs, {"lan_token": "test-token", "sim": sim.return_value})
 
             self.assertEqual(cli.main(["serve", "--target", "console", "--console", "second"]), 0)
             pinned.assert_called_once_with("second", {})
@@ -55,8 +56,30 @@ class LANServe(unittest.TestCase):
 
             project.cfg["target"] = "console"
             self.assertEqual(cli.main(["--target", "sim", "serve"]), 0)
-            self.assertEqual(len(run.call_args.args), 2)
+            self.assertEqual(run.call_args.kwargs, {"lan_token": "test-token", "sim": sim.return_value})
             pinned.assert_called_once()
+
+            project.cfg.clear()
+            store["default"] = None
+            self.assertEqual(cli.main(["serve"]), 0)
+            self.assertEqual(run.call_args.kwargs["sim"], sim.return_value)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux abstract Unix sockets")
+    def test_sim_serve_is_live_only_for_its_loopback_port_and_project(self):
+        from library import catalog, fetch
+        token = "a1" * 16
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "catalog.json").write_text('{"couchmix_catalog":1,"name":"sim","games":[]}')
+            with lan_serve.sim_server(LocalTarget("unused"), root, token, 0) as (url, _):
+                self.assertEqual(catalog.fetch_catalog(url)[0]["name"], "sim")
+                for other in [url.replace(token, "b1" * 16), url.replace("/cmx/", "/else/")]:
+                    with self.assertRaises(fetch.Fail) as caught:
+                        catalog.fetch_catalog(other)
+                    self.assertEqual(caught.exception.kind, "access_denied")
+            with self.assertRaises(fetch.Fail) as caught:
+                catalog.fetch_catalog(url)
+            self.assertEqual(caught.exception.kind, "access_denied")
 
     def test_stable_url_for_concurrent_project_serves(self):
         with tempfile.TemporaryDirectory() as root:

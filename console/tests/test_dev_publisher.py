@@ -35,7 +35,7 @@ class Publisher(unittest.TestCase):
             self.assertIsNone(dev_publisher.scope(base.replace(HOST + ":8940", authority) + "cart"))
         for ending in ("", "../file", "%2e%2e/file", "packs%2fescape", "%5cwindows", "file?q=x"):
             self.assertIsNone(dev_publisher.scope(base + ending))
-        for host in ("127.0.0.1", "publisher.local", "93.184.216.34", "0.0.0.0"):
+        for host in ("127.0.0.2", "publisher.local", "93.184.216.34", "0.0.0.0"):
             self.assertIsNone(dev_publisher.scope(base.replace(HOST, host) + "cart"))
         self.assertIsNone(dev_publisher.for_request("https://public.example/game", base + "cart"))
         self.assertIsNone(catalog._manifest_url(base + "game.cmx.json", "http://public.example/catalog"))

@@ -1,11 +1,13 @@
-"""Keep a single development publisher authorized on its paired TV while serving."""
+"""Serve one project over a live paired SSH or local simulator session."""
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import queue
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -50,8 +52,39 @@ sys.path.insert(0, os.path.expanduser('~/couchmix-console'))
 from library.dev_publisher import hold
 hold(sys.argv[1])
 """
-    proc = subprocess.Popen(target.python(remote, url), stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with _session(target.python(remote, url)) as (line, _):
+        if line != b"ready\n":
+            raise ValueError("the console could not authorize this publisher; check its software version "
+                             "and that --bind matches this SSH connection's LAN address")
+        yield
+
+
+@contextmanager
+def sim_server(target, output, token, port):
+    remote = """import sys
+sys.path.insert(0, '/home/couch/couchmix-console')
+from library.dev_publisher import serve_sim
+serve_sim(sys.argv[1], int(sys.argv[2]))
+"""
+    def send(stream):
+        for path in sorted(output.rglob("*")):
+            if path.is_file():
+                entry = [path.relative_to(output).as_posix(), path.stat().st_size]
+                stream.write(json.dumps(entry).encode() + b"\n")
+                with path.open("rb") as source:
+                    shutil.copyfileobj(source, stream, 1 << 20)
+        stream.write(b"null\n")
+        stream.flush()
+
+    with _session(target.python(remote, token, str(port)), send) as (line, proc):
+        if not line.strip().isdigit() or not 0 < int(line) <= 65535:
+            raise ValueError("the simulator could not start the publisher; check its image and port")
+        yield f"http://127.0.0.1:{int(line)}/cmx/{token}/catalog.json", proc
+
+
+@contextmanager
+def _session(command, send=None):
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     done = threading.Event()
     ready = queue.Queue()
 
@@ -69,25 +102,26 @@ hold(sys.argv[1])
 
     thread = threading.Thread(target=keep_alive, daemon=True)
     try:
+        if send:
+            send(proc.stdin)
         threading.Thread(target=read, daemon=True).start()
         try:
             line = ready.get(timeout=20)
         except queue.Empty:
-            raise ValueError("timed out authorizing the local publisher on the paired console") from None
-        if line != b"ready\n":
-            raise ValueError("the console could not authorize this publisher; check its software version "
-                             "and that --bind matches this SSH connection's LAN address")
+            raise ValueError("timed out authorizing the local publisher on the selected target") from None
         thread.start()
-        yield
+        yield line, proc
     finally:
         done.set()
         if thread.is_alive():
             thread.join(1)
-        proc.stdin.close()
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
         proc.stdout.close()
-        proc.stderr.close()

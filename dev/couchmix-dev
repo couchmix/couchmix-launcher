@@ -4103,31 +4103,36 @@ def main(argv=None):
         if args.command in ("serve", "publish"):
             project = find_project(".")
             if args.command == "serve" and project:
-                kind = args.target or project.cfg.get("target")
-                if kind == "sim":
-                    return distribution.run(args, project)
-                if kind not in (None, "console"):
+                kind = args.target or ("console" if args.console else project.cfg.get("target"))
+                if kind not in (None, "console", "sim"):
                     raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
-                store = load_consoles()
-                which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
-                if which or kind == "console":
+                import lan_serve
+                which = None
+                if kind != "sim":
+                    store = load_consoles()
+                    which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
+                try:
+                    token = lan_serve.project_token(project.dir, state_dir())
+                    if kind == "sim" or (kind is None and not which):
+                        if args.bind not in (None, "127.0.0.1"):
+                            raise Fail("--target sim serves on the guest's loopback address (127.0.0.1)")
+                        sim = Sim(install=getattr(args, "install_msb", False))
+                        sim.ready()
+                        return distribution.run(args, project, lan_token=token, sim=sim)
                     cid = remembered(which, store)
                     if not cid:
                         raise Fail("LAN publisher access requires a paired console; run couchmix pair first")
-                    import lan_serve
                     tv = PinnedConsole(cid, store["consoles"][cid])
-                    try:
-                        route = lan_serve.routed_address(tv)
-                        token = lan_serve.project_token(project.dir, state_dir())
-                    except (OSError, ValueError) as e:
-                        raise Fail(f"could not set up this LAN publisher: {e}") from e
-                    if not args.bind:
-                        args.bind = route
-                    elif args.bind == "0.0.0.0":
-                        args.publisher_host = route
-                    elif args.bind != route:
-                        raise Fail(f"--bind must be the address on the route to the paired console ({route})")
-                    return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
+                    route = lan_serve.routed_address(tv)
+                except (OSError, ValueError) as e:
+                    raise Fail(f"could not set up this publisher: {e}") from e
+                if not args.bind:
+                    args.bind = route
+                elif args.bind == "0.0.0.0":
+                    args.publisher_host = route
+                elif args.bind != route:
+                    raise Fail(f"--bind must be the address on the route to the paired console ({route})")
+                return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
         if args.command == "pack" or args.fn in (cmd_new, cmd_build, cmd_dev, cmd_check, cmd_init, cmd_find, cmd_pair, cmd_use, cmd_forget, cmd_enroll):
             return args.fn(args)

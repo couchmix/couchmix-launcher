@@ -27,8 +27,8 @@ class GitHub:
     """Emulate the gh commands used by publish; never replace an uploaded asset."""
     def __init__(self):
         self.releases = {}
-        self.tags = {}
         self.refs = {}
+        self.tag_notes = {}
         self.latest = None
         self.interrupt = False
 
@@ -36,27 +36,27 @@ class GitHub:
         if (command, verb) == ("repo", "view"):
             return "example/game"
         if command == "api":
-            endpoint = verb.removeprefix("repos/example/game/")
-            fields = dict(field.split("=", 1) for field in args if "=" in field)
-            if endpoint == "commits/HEAD":
-                return "a" * 40
-            if endpoint == "git/tags":
-                sha = hashlib.sha1(fields["message"].encode()).hexdigest()
-                self.tags[sha] = fields["message"]
-                return sha
-            if endpoint.startswith("git/tags/"):
-                return self.tags[endpoint.rsplit("/", 1)[1]]
-            if endpoint == "git/refs":
-                ref = fields["ref"]
-                if ref in self.refs:
-                    raise ValueError("Reference already exists")
-                self.refs[ref] = fields["sha"]
-                return ""
-            if endpoint.startswith("git/ref/"):
-                ref = endpoint.removeprefix("git/ref/")
-                sha = self.refs.get("refs/" + ref)
+            if "/git/ref/" in verb:
+                ref = "refs/" + verb.split("/git/ref/")[1]
+                sha = self.refs.get(ref)
                 return json.dumps({"object": {"type": "tag", "sha": sha}}) if sha else None
-            raise AssertionError(endpoint)
+            if "/git/tags/" in verb:
+                return self.tag_notes[verb.rsplit("/", 1)[1]]
+            if verb == "--method" and args[0] == "PATCH":
+                release_id = int(args[1].rsplit("/", 1)[1])
+                new_tag = args[3].split("=", 1)[1]
+                assert args[4:] == ("-F", "draft=false", "-f", "make_latest=true")
+                if new_tag in self.releases and not self.releases[new_tag]["isDraft"]:
+                    raise ValueError("release tag already exists")
+                record = next(r for r in self.releases.values() if r["databaseId"] == release_id)
+                assert record["isDraft"]
+                del self.releases[record["tagName"]]
+                self.releases[new_tag] = record
+                record.update(tagName=new_tag, isDraft=False)
+                self.refs.setdefault("refs/tags/" + new_tag, "commit")
+                self.latest = new_tag
+                return ""
+            raise AssertionError((verb, args))
         assert command == "release"
         repo_idx = args.index("-R")
         assert args[repo_idx + 1] == "example/game"
@@ -70,8 +70,7 @@ class GitHub:
                       for name, body in record["assets"].items()]
             return json.dumps({**record, "assets": assets})
         if verb == "create":
-            assert "--draft" in args and "--verify-tag" in args and tag not in self.releases
-            assert "refs/tags/" + tag in self.refs
+            assert "--draft" in args and tag not in self.releases
             self.releases[tag] = {"tagName": tag, "databaseId": len(self.releases) + 1, "name": args[args.index("--title") + 1], "isDraft": True, "body": args[args.index("--notes") + 1], "assets": {}}
         elif verb == "upload":
             record = self.releases[tag]
@@ -83,10 +82,6 @@ class GitHub:
                 if self.interrupt:
                     self.interrupt = False
                     raise ValueError("upload interrupted")
-        elif verb == "edit":
-            assert self.releases[tag]["isDraft"] and "--draft=false" in args and "--latest" in args
-            self.releases[tag]["isDraft"] = False
-            self.latest = tag
         elif verb == "download":
             name = args[args.index("--pattern") + 1]
             (Path(args[args.index("--dir") + 1]) / name).write_bytes(self.releases[tag]["assets"][name])
@@ -241,7 +236,7 @@ class Distribution(unittest.TestCase):
                 files["catalog.json"] = Path(args[args.index("-R") + 2]).read_bytes()
                 files[name] = b""
                 raise ValueError("HTTP 502: upload failed")
-            if command == "api" and verb == "--method":
+            if command == "api" and verb == "--method" and args[0] == "DELETE":
                 self.assertEqual(args, ("DELETE", api))
                 draft, = remote.releases.values()
                 self.assertTrue(draft["isDraft"])
@@ -337,28 +332,32 @@ class Distribution(unittest.TestCase):
                     self.assertEqual(remote.latest, first)
                     self.assertEqual(len(remote.refs), 1)
             local.write_text(json.dumps(original), encoding="utf-8")
+            (self.tree / "new-level").write_bytes(b"updated after failed catalog validation")
             self.assertEqual(self.publish(), 0)
             self.assertNotEqual(remote.latest, first)
+            assets = remote.releases[remote.latest]["assets"]
+            with zipfile.ZipFile(io.BytesIO(assets["game-r3.cmx"])) as cart:
+                self.assertEqual(cart.read("new-level"), b"updated after failed catalog validation")
 
-    def test_retry_uses_frozen_bytes_and_finalizes_after_later_publish(self):
+    def test_retry_rebuilds_changed_sources_and_finalizes_after_later_publish(self):
         remote = GitHub()
         second = self.second_project()
         remote.interrupt = True
         with patch.object(distribution, "_gh", remote.gh):
             self.assertEqual(self.publish(), 1)
             (self.tree / "new-generated-by-build").write_bytes(b"different file")
-            with patch.object(self.project, "build", side_effect=AssertionError("rebuilt a pending publish")):
-                with patch.object(distribution, "_save_bytes", side_effect=OSError("interrupted before local commit")):
-                    self.assertEqual(self.publish(), 1)
-                first = remote.latest
-                self.assertEqual(self.publish(second), 0)
-                second_tag = remote.latest
+            with patch.object(distribution, "_save_bytes", side_effect=OSError("interrupted before local commit")):
+                self.assertEqual(self.publish(), 1)
+            first = remote.latest
+            self.assertEqual(self.publish(second), 0)
+            second_tag = remote.latest
+            with patch.object(self.project, "build", side_effect=AssertionError("rebuilt a completed publish")):
                 self.assertEqual(self.publish(), 0)
-                self.assertEqual(remote.latest, second_tag)
-                self.assertEqual(len(remote.releases), 2)
+            self.assertEqual(remote.latest, second_tag)
+            self.assertEqual(sum(not r["isDraft"] for r in remote.releases.values()), 2)
             assets = remote.releases[first]["assets"]
             with zipfile.ZipFile(io.BytesIO(assets["game-r2.cmx"])) as cart:
-                self.assertNotIn("new-generated-by-build", cart.namelist())
+                self.assertIn("new-generated-by-build", cart.namelist())
             self.assertEqual(json.loads((self.root / "catalog.json").read_bytes()),
                              json.loads(remote.releases[second_tag]["assets"]["catalog.json"]))
             # Fresh stale checkouts always advance beyond the current release.
@@ -367,30 +366,42 @@ class Distribution(unittest.TestCase):
             self.assertEqual(self.publish(), 0)
             self.assertEqual(remote.releases[remote.latest]["name"], "game-r3")
 
-    def test_competing_publishers_share_a_successor_and_rebase_frozen_game(self):
+    def test_abandoned_partial_draft_does_not_block_other_checkouts(self):
         remote = GitHub()
         second = self.second_project()
         remote.interrupt = True
         with patch.object(distribution, "_gh", remote.gh):
             self.assertEqual(self.publish(), 1)
-            self.assertEqual(self.publish(second), 1)
-            self.assertIsNone(remote.latest)
-            self.assertEqual(len(remote.releases), 1)
+            abandoned, = remote.releases
+            partial = dict(remote.releases[abandoned]["assets"])
+            self.assertEqual(self.publish(second), 0)
+            self.assertEqual(remote.releases[abandoned]["assets"], partial)
+            self.assertTrue(remote.releases[abandoned]["isDraft"])
             self.assertEqual(self.publish(), 0)
-            with patch.object(second, "build", side_effect=AssertionError("rebuilt an interrupted publish")):
-                self.assertEqual(self.publish(second), 0)
-            self.assertEqual(len(remote.releases), 2)
             final = remote.releases[remote.latest]["assets"]
             self.assertEqual([e["manifest"] for e in json.loads(final["catalog.json"])["games"]],
-                             ["game.cmx.json", "other.cmx.json"])
-            self.assertIn("game.cmx.json", final)
+                             ["other.cmx.json", "game.cmx.json"])
+            self.assertIn("other.cmx.json", final)
 
-    def test_tag_reservation_race_at_server_retries_against_winner(self):
+    def test_abandoned_annotated_generation_ref_can_be_used(self):
+        remote = GitHub()
+        remote.refs["refs/tags/couchmix-catalog-initial"] = "legacy tag"
+        remote.tag_notes["legacy tag"] = "independent release tag"
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 1)
+            self.assertIsNone(remote.latest)
+        remote.tag_notes["legacy tag"] = "Couchmix distribution " + "a" * 64 + "\nPublication " + "b" * 32
+        with patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 0)
+        self.assertEqual(remote.refs["refs/tags/couchmix-catalog-initial"], "legacy tag")
+        self.assertEqual(remote.latest, "couchmix-catalog-initial")
+
+    def test_atomic_release_race_retries_against_winner(self):
         remote = GitHub()
         second = self.second_project()
         competing = [True]
         def race(command, verb, *args, **kwargs):
-            if command == "api" and verb.endswith("/git/refs") and competing:
+            if command == "api" and verb == "--method" and args[0] == "PATCH" and competing:
                 competing.pop()
                 self.assertEqual(self.publish(second), 0)
             return remote.gh(command, verb, *args, **kwargs)

@@ -128,7 +128,7 @@ def check_peer_ip(addr, host, allow_private=False):
 def _check_endpoint(grant, host, port, sockaddr, allow_private):
     if grant and not allow_private:
         if not dev_publisher.allowed(grant, host, port, sockaddr[0], sockaddr[1]):
-            raise Fail("access_denied", "this private publisher has no matching active SSH session")
+            raise Fail("access_denied", "this private publisher has no matching active development session")
     else:
         check_peer_ip(sockaddr[0], host, allow_private=allow_private)
 

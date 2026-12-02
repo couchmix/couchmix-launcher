@@ -1,6 +1,6 @@
-"""An authenticated SSH session may serve one project from its own LAN endpoint.
+"""A paired SSH peer or a local simulator session may serve one project.
 
-The SSH child owns an abstract Unix listener until EOF or a missed heartbeat.
+The session owns an abstract Unix listener until EOF or a missed heartbeat.
 Fetch workers verify its uid and a live response without sharing mutable files.
 """
 import hashlib
@@ -35,7 +35,7 @@ def scope(url):
                 return None
         ip = ipaddress.IPv4Address(parsed.hostname)
         authority = str(ip) if parsed.port is None else f"{ip}:{parsed.port}"
-        if parsed.netloc != authority or not any(ip in net for net in NETWORKS):
+        if parsed.netloc != authority or not (str(ip) == "127.0.0.1" or any(ip in net for net in NETWORKS)):
             return None
         return str(ip), parsed.port or 80, match[1]
     except (TypeError, ValueError):
@@ -70,12 +70,16 @@ def allowed(grant, host, port, peer, peer_port):
 def hold(url):
     grant = scope(url)
     peer = os.environ.get("SSH_CONNECTION", "").split()
-    if not grant or len(peer) != 4 or peer[0] != grant[0]:
+    if not grant or grant[0] == "127.0.0.1" or len(peer) != 4 or peer[0] != grant[0]:
         sys.exit("local publisher must be the private IPv4 peer of this SSH connection")
+    _hold(grant, "ready")
+
+
+def _hold(grant, ready_message):
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(_address(grant))
         server.listen(16)
-        print("ready", flush=True)
+        print(ready_message, flush=True)
         deadline = time.monotonic() + HEARTBEAT_TIMEOUT
         while time.monotonic() < deadline:
             ready, _, _ = select.select([server, sys.stdin], [], [], max(0, deadline - time.monotonic()))
@@ -91,3 +95,49 @@ def hold(url):
                         conn.sendall(b"Y")
                     except OSError:
                         pass
+
+
+def serve_sim(token, port):
+    """Serve files received over the selected guest's local msb exec channel."""
+    import functools
+    import http.server
+    import json
+    from pathlib import Path
+    import tempfile
+    import threading
+
+    if not re.fullmatch("[a-f0-9]{32}", token):
+        raise ValueError("invalid project token")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def list_directory(self, path):
+            self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+
+    with tempfile.TemporaryDirectory(prefix="couchmix-serve-") as tmp:
+        root = Path(tmp) / "cmx" / token
+        root.mkdir(parents=True)
+        stream = sys.stdin.buffer
+        while True:
+            entry = json.loads(stream.readline(8192))
+            if entry is None:
+                break
+            name, size = entry
+            dest = root / name
+            if dest.resolve() != dest or root not in dest.parents or size < 0:
+                raise ValueError("invalid staged file")
+            dest.parent.mkdir(exist_ok=True)
+            with dest.open("xb") as output:
+                while size:
+                    chunk = stream.read(min(size, 1 << 20))
+                    if not chunk:
+                        raise EOFError("incomplete staged file")
+                    output.write(chunk)
+                    size -= len(chunk)
+
+        handler = functools.partial(Handler, directory=tmp)
+        with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as httpd:
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            _hold(("127.0.0.1", httpd.server_port, token), str(httpd.server_port))
