@@ -27,8 +27,7 @@ stop() {
   if [ -n "$supervisor_service" ]; then
     wait "$supervisor_service" || true
   fi
-  kill -TERM -1 2> /dev/null
-  sleep 0.5
+  # PID 1 stops and reaps the remaining services after this shell exits.
   echo "couchmix-dev: stopped"
   exit 0
 }

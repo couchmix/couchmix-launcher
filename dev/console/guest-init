@@ -6,6 +6,7 @@ from pathlib import Path
 import pwd
 import signal
 import subprocess
+import sys
 import time
 
 if os.getpid() != 1:
@@ -68,13 +69,75 @@ while True:
         break
     if not pid:
         time.sleep(0.05)
-# The supervisor has drained deferred game saves. Sync the named volume and
-# root, including when a host's stop deadline elapsed and it retries later.
-os.sync()
+
+# The supervisor has drained its saves. All guest services (including
+# agentd with its open rootfs log) must now release their writers. PID 1
+# adopts orphans across sessions; ECHILD means they have all been reaped.
+def signal_remaining(sig):
+    try:
+        os.kill(-1, sig)  # Linux excludes the calling PID 1
+    except ProcessLookupError:
+        pass
+
+
+signal_remaining(signal.SIGTERM)
+grace = time.monotonic() + 2
+while True:
+    try:
+        if os.waitpid(-1, os.WNOHANG)[0]:
+            continue
+    except ChildProcessError:
+        break
+    if time.monotonic() >= grace:
+        signal_remaining(signal.SIGKILL)
+    time.sleep(0.05)
+
 libc = ctypes.CDLL(None, use_errno=True)
-for mount in (state, Path("/")):
-    if mount.is_mount():
-        libc.mount(None, os.fsencode(mount), None, 32 | 1, None)  # MS_REMOUNT | MS_RDONLY
-os.sync()
+libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
+libc.mount.restype = ctypes.c_int
+libc.reboot.argtypes = [ctypes.c_int]
+libc.reboot.restype = ctypes.c_int
+
+
+def remount_readonly(path):
+    # util-linux may replay overlay lowerdir/upperdir options during a
+    # remount. overlayfs accepts only the read-only flag for reconfiguration.
+    if libc.mount(None, os.fsencode(path), None, 32 | 1, None):  # MS_REMOUNT | MS_RDONLY
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), path)
+
+
+def close_disks():
+    os.sync()
+    # mountinfo also detects a bind mount backed by the guest root's device.
+    if any(line.split()[4] == str(state) for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+        if subprocess.run(["umount", "--", str(state)]).returncode:
+            remount_readonly(state)
+    remount_readonly("/")
+    # msb's root pivot hides the overlay's ext4 upper. After quiescing the
+    # overlay, reach that mounted superblock through its guest block device.
+    upper = Path("/dev/shm/couchmix-shutdown")
+    upper.mkdir(exist_ok=True)
+    for fs in Path("/sys/fs/ext4").glob("*"):
+        device = Path("/dev") / fs.name
+        if device.is_block_device():
+            mount = ["mount", "-t", "ext4", str(device), str(upper)]
+            if subprocess.run(mount).returncode:
+                # A retry can encounter an already checkpointed superblock.
+                subprocess.run([*mount[:1], "-o", "ro", *mount[1:]], check=True)
+            try:
+                remount_readonly(upper)
+            finally:
+                subprocess.run(["umount", str(upper)], check=True)
+    os.sync()
+
+
+while True:
+    try:
+        close_disks()
+        break
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"couchmix-init: retrying disk shutdown: {error}", file=sys.stderr, flush=True)
+        time.sleep(1)
 if libc.reboot(0x4321fedc) != 0:  # RB_POWER_OFF
     raise OSError(ctypes.get_errno(), "could not power off the console")

@@ -2,6 +2,7 @@
 import asyncio
 import math
 import os
+import socket
 from pathlib import Path
 import struct
 import subprocess
@@ -75,7 +76,7 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                 message = await ws.receive(timeout=3)
                 self.assertEqual((message.type, message.data), (WSMsgType.CLOSE, 1003))
 
-    async def start_private_audio(self):
+    async def start_private_audio(self, stale_sockets=False):
         runtime = self.root
         env = {
             "XDG_RUNTIME_DIR": str(runtime), "PIPEWIRE_RUNTIME_DIR": str(runtime),
@@ -110,8 +111,22 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.05)
             self.fail(f"missing private socket {name}")
 
+        if stale_sockets:
+            (runtime / "pulse").mkdir()
+            for name in ("couchmix-audio-bus", "pipewire-0", "pulse/native"):
+                with socket.socket(socket.AF_UNIX) as stale:
+                    stale.bind(str(runtime / name))
         service = start(str(CONSOLE / "start-audio"))
         await wait_for_socket("pulse/native", service)
+        if stale_sockets:
+            for _ in range(80):
+                self.assertIsNone(service.poll(), "Could not recover the audio service")
+                if not subprocess.run(["pactl", "info"], stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL).returncode:
+                    break
+                await asyncio.sleep(.05)
+            else:
+                self.fail("PulseAudio kept a stale socket")
 
         def sine(hz, index):
             return round(12000 * math.sin(2 * math.pi * hz * index / 48000))
@@ -126,7 +141,7 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(os.environ.get("COUCHMIX_TEST_PIPEWIRE"), "set COUCHMIX_TEST_PIPEWIRE=1")
     async def test_private_pipewire_stereo_monitor(self):
-        await self.start_private_audio()
+        await self.start_private_audio(stale_sockets=True)
         async with self.client.ws_connect("/ws/audio") as ws:
             async def listen():
                 heard = []

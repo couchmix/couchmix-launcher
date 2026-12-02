@@ -4,10 +4,35 @@
 set -eu
 : "${XDG_RUNTIME_DIR:?the guest console needs a private runtime directory}"
 export PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR" PIPEWIRE_REMOTE=pipewire-0
-if [[ -e "$XDG_RUNTIME_DIR/pipewire-0" || -e "$XDG_RUNTIME_DIR/pulse/native" ]]; then
-    echo "A sound server is already using $XDG_RUNTIME_DIR." >&2
-    exit 1
-fi
+# A crashing server can leave a Unix socket inode in the private runtime
+# directory. Remove only sockets which refuse connections. Keep live servers
+# and unexpected files intact, including when two starts overlap.
+exec 9>"$XDG_RUNTIME_DIR/couchmix-audio.lock"
+flock -n 9 || { echo "Guest audio is already starting." >&2; exit 1; }
+python3 - "$XDG_RUNTIME_DIR" "${DBUS_SESSION_BUS_ADDRESS:-}" <<'PYTHON'
+import errno
+from pathlib import Path
+import socket
+import sys
+
+root = Path(sys.argv[1])
+names = ["pipewire-0", "pulse/native"]
+if not sys.argv[2]:
+    names.append("couchmix-audio-bus")
+for name in names:
+    path = root / name
+    if path.is_symlink():
+        sys.exit(f"Unexpected audio socket symlink: {path}")
+    if not path.exists():
+        continue
+    if path.is_socket():
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(str(path)) == errno.ECONNREFUSED:
+                path.unlink()
+                continue
+    sys.exit(f"Audio path is already in use: {path}")
+PYTHON
 
 pids=()
 finish() {
