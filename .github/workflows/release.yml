@@ -63,6 +63,9 @@ jobs:
 
   native-build:
     needs: assemble
+    # On verification branches the upstream, tag-only image job is skipped.
+    # A successful kit assembly must still run every native job.
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
