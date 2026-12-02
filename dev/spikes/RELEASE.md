@@ -1,6 +1,16 @@
 # Zero-touch development kit acceptance
 
-**Accepted for this milestone.** The private release candidate passed the four-host CI run and the ROCK 5C checks. Three physical checks across two setups were deferred for this milestone. [Deferred device checks](#deferred-device-checks)
+The original private release candidate passed the four-host CI run and the ROCK 5C checks. Three physical checks across two setups were deferred for this milestone. The audit fixes have a separate verification record below. [Deferred device checks](#deferred-device-checks)
+
+## Audit fixes at `fbf6711d`
+
+The private manual release run built the Linux AMD64 and ARM64 images and assembled the installation kit. Two independent builds produced the same 175,236,674-byte sysroot, SHA-256 `64b4b456bdff0b29dabc63cfcc2afc5428e8bf4da9daaddade19287a96c29760`. Both Linux architectures and Windows x64 installed the kit and built the C and C++ carts. Windows also passed the installer test with embedded Python. [Private release run](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700) · [Kit](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/artifacts/15646155015)
+
+Native macOS SDK verification for this kit remains open. GitHub cancelled two macOS 15 jobs and a macOS 26 job before checkout because it could not allocate a hosted Apple Silicon runner. [First macOS 15 attempt](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/job/143720257823) · [macOS 15 retry](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/job/143731419440) · [macOS 26 attempt](https://github.com/couchmix/couchmix-launcher/actions/runs/46955249949/job/143727616787)
+
+The installed Linux and Windows x64 simulators reached the first frame in 12.33 s and 11.34 s respectively. Both browsers received stereo audio, delivered independent input from four simulated controllers, switched to 4K, and recovered the saved game color after a restart. The Windows job booted the production CLI inside the hosted runner's job object. [Linux receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/artifacts/15644934073) · [Windows WHP receipt](https://github.com/couchmix/couchmix-launcher/actions/runs/46951780700/artifacts/15644913934)
+
+Local suites completed 1,206 tests with 72 environment skips and zero failures. A separate real KVM shutdown check verified clean ext4 journals while a process held a log open. The ROCK 5C wrote 33,223 archive bytes for a 32,787-byte edit and kept the game running through a cancelled update. [Wi-Fi results](PUSH.md#archive-writes-after-the-delta-io-fixes)
 
 ## Shared libraries, file watching and distribution
 
