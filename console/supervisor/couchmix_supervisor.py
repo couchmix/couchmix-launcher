@@ -17,7 +17,22 @@ Commands (client -> supervisor):
                                        the control loop without launching it; with
                                        staged, atomically promotes the staged file
                                        only after durable publication so a failed
-                                       update leaves any prior version playable
+                                       update leaves any prior version playable.
+                                       On consoles advertising dev_delta_v1 in
+                                       status, a want_delta probe can return
+                                       need_upload + delta_v1. Send files.json
+                                       and manifest.json in a unique staging
+                                       directory, then pass its name as
+                                       delta_plan to obtain missing blob hashes.
+                                       After uploading those hashes, staged_delta
+                                       prepares and commits the same source pair.
+  A status reply with dev_delta_v1 advertises delta sync for stored developer
+  carts. A prepare_dev_cart probe with want_delta can return need_upload and
+  delta_v1. Upload files.json (path -> {sha256, size, mode}) and manifest.json
+  (the exact .cmx.json bytes) to a unique .push-<16 hex>.delta.tmp directory.
+  Pass its basename as delta_plan for the missing SHA-256s, put each blob there
+  under its SHA-256, then pass the basename as staged_delta. Both prepares
+  require the expected combined archive and manifest SHA-256.
   {"cmd": "launch", "game": id}        start a game from the library
   {"cmd": "launch", "cart": "x.cmx"}   start a dev cart from --carts (a .cmx, or a
                                        directory with a cart's tree in it)
@@ -329,6 +344,7 @@ a download must leave free (--download-reserve).
 """
 
 import argparse
+import contextlib
 import errno
 import hashlib
 import json
@@ -348,7 +364,7 @@ import zipfile
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from library import dev_install, store, validate  # noqa: E402
+from library import dev_delta, dev_install, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
 from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  # noqa: E402
@@ -1362,7 +1378,8 @@ class Supervisor:
                 and all(c in "0123456789abcdef" for c in value))
 
     def prepare_dev_cart(self, cart, conn, staged=None, staged_manifest=None,
-                         expected_sha256=None, expected_size=None):
+                         expected_sha256=None, expected_size=None, want_delta=False,
+                         delta_plan=None, staged_delta=None):
         """Prepare (and optionally promote from a staged upload) a dev cart
         without launching it or interrupting a running game."""
         if not self._valid_dev_cart_name(cart):
@@ -1370,6 +1387,14 @@ class Supervisor:
         target_path = os.path.join(self.args.carts, cart)
         if os.path.islink(target_path):
             return {"ok": False, "error": "bad_cart", "detail": f"{cart}: symlinked dev carts are refused"}
+        delta_stage = delta_plan if delta_plan is not None else staged_delta
+        if delta_stage is not None:
+            if (not isinstance(delta_stage, str) or not dev_delta.STAGE.fullmatch(delta_stage)
+                    or not self._valid_sha256(expected_sha256) or not cart.endswith(".cmx")
+                    or delta_plan is not None and staged_delta is not None
+                    or staged is not None or staged_manifest is not None
+                    or os.path.isdir(target_path)):
+                return {"ok": False, "error": "bad_staged", "detail": "invalid delta preparation"}
         staged_path = None
         staged_manifest_path = None
         if staged is not None:
@@ -1418,7 +1443,8 @@ class Supervisor:
                 return {"ok": False, "error": "closing", "detail": "the supervisor is shutting down"}
             if cart in self.dev_prepares:
                 return {"ok": False, "error": "busy", "detail": f"{cart} is already being prepared"}
-            prep = {"cart": cart, "conn": conn, "cancel": threading.Event()}
+            prep = {"cart": cart, "conn": conn, "cancel": threading.Event(),
+                    "want_delta": want_delta is True, "delta": delta_stage, "plan_only": delta_plan is not None}
             self.dev_prepares[cart] = prep
             threading.Thread(
                 target=self._run_prepare_dev_cart,
@@ -1436,6 +1462,8 @@ class Supervisor:
         promoted = False
         final_key = None
         last_report = {}
+        stack = contextlib.ExitStack()
+        delta_candidate = None
 
         def progress(*_):
             if cancel.is_set() or self.library.closing:
@@ -1444,6 +1472,8 @@ class Supervisor:
                 raise TimeoutError(f"preparing the dev cart exceeded {DEV_PREPARE_SECONDS:g}s")
 
         def finish(result):
+            if result.get("need_upload") and prep.get("want_delta"):
+                result["delta_v1"] = True
             with self.lock:
                 if self.dev_prepares.get(cart) is prep:
                     del self.dev_prepares[cart]
@@ -1464,6 +1494,17 @@ class Supervisor:
         try:
             progress()
             target_manifest = cartmanifest.sidecar_path(target_path)
+            if prep.get("delta"):
+                stage = os.path.join(self.args.carts, prep["delta"])
+                if not prep["plan_only"]:
+                    stack.callback(dev_install.remove_preparations, [stage])
+                delta = dev_delta.prepare(
+                    stack, self.args.dev_trees, target_path, stage, expected_sha256, self.caps,
+                    self.args.download_reserve, borrower, progress, prep["plan_only"])
+                if prep["plan_only"]:
+                    finish({"ok": True, "missing": delta})
+                    return
+                staged_path, staged_manifest_path, delta_candidate = delta
             if staged_path is None:
                 if not os.path.exists(target_path) or (
                     not os.path.isdir(target_path) and not os.path.exists(target_manifest)
@@ -1556,15 +1597,15 @@ class Supervisor:
                     rollback=self._rollback_dev_promote,
                     can_replace=self._can_replace_dev_install,
                     expected_sha256=expected_sha256,
-                    manifest_path=staged_manifest_path)
+                    manifest_path=staged_manifest_path, delta_candidate=delta_candidate)
 
-            progress()
+            if not promoted:
+                progress()
             if not res["ok"]:
                 reason = self._dev_refusal_reason(res["reason"])
                 finish({"ok": False, "reason": reason, "detail": res["detail"]})
                 return
-            files = dev_install.cache_files(tree) if tree else {}
-            if files and not dev_install.cache_valid(files):
+            if not promoted and tree and not dev_install.cache_valid(dev_install.cache_files(tree)):
                 raise OSError("installed content changed during preparation; reinstall the developer cart")
             digest = last_report.get("sha256") or os.path.basename(os.path.dirname(tree))
             reused = bool(last_report.get("reused"))
@@ -1603,7 +1644,10 @@ class Supervisor:
                             os.unlink(sp)
                         except OSError:
                             pass
-            borrower.close()
+            try:
+                stack.close()
+            finally:
+                borrower.close()
 
     def prepare_dev_launch(self, game, path, source_key):
         """Validate and unpack off the loop and lock; publish only this request.
@@ -3786,6 +3830,9 @@ class Supervisor:
                 staged_manifest=msg.get("staged_manifest"),
                 expected_sha256=msg.get("expected_sha256"),
                 expected_size=msg.get("expected_size"),
+                want_delta=msg.get("want_delta"),
+                delta_plan=msg.get("delta_plan"),
+                staged_delta=msg.get("staged_delta"),
             )
         if cmd == "launch":
             return self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
@@ -3821,6 +3868,8 @@ class Supervisor:
             return {
                 "ok": True,
                 "state": self.state,
+                "dev_delta_v1": True,
+                "dev_delta_max_bytes": self.max_cart,
                 "cart": g.cart if g else None,
                 "game": g.game_id if g else None,
                 "pid": g.pid if g else None,
@@ -3888,6 +3937,9 @@ class Supervisor:
         sel.register(self.wake_r, selectors.EVENT_READ, "wake")
         try:
             self.reap_stale()
+            # Restore all three source names before recovery tickets can retire
+            # the prior install or a client can play a partially promoted cart.
+            dev_install.recover_publications(self.args.dev_trees, self.args.carts)
             # Snapshot before accepting commands, so no current preparation can
             # enter this list. Cleaning a crashed worker's large tree stays off
             # the loop just like cleaning a retired tree after a successful swap.

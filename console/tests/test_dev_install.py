@@ -364,6 +364,19 @@ class Install(unittest.TestCase):
                          "peer-b must not replace peer-a's published root inode")
         self.assertEqual(list(self.trees.glob(".prepare-*")), [])
 
+    def test_failed_final_content_check_precedes_staged_publication(self):
+        _, old = self.prepare()
+        stage = self.base / ".push-check.tmp"
+        write_cart(stage, cart(files=[("payload/version", b"next")]))
+        promote = mock.Mock(side_effect=AssertionError("candidate should never be promoted"))
+        with mock.patch.object(dev_install, "cache_valid", return_value=False):
+            with self.assertRaisesRegex(OSError, "installed content changed"):
+                dev_install.prepare(str(self.trees), str(stage), dev_install.source_key(stage),
+                                    validate.CAPS, 0, lambda *_: None, lambda op: op(), lambda **_: None,
+                                    target_path=str(self.source), promote=promote)
+        promote.assert_not_called()
+        self.assertEqual(self.prepare()[1], old)
+
     def test_failed_post_promote_dir_sync_rolls_back_previous_cart_and_keeps_it_playable(self):
         v1 = self.source.read_bytes()
         v1_man = Path(str(self.source) + ".json").read_bytes()
@@ -429,6 +442,63 @@ class Install(unittest.TestCase):
         self.assertFalse(brand_new.exists(), "uncommitted new cart must be removed on post-rename failure")
         self.assertFalse(brand_new_man.exists(), "uncommitted new manifest must be removed on post-rename failure")
         self.assertEqual(list(self.base.glob(".push-*.tmp")), [])
+
+    def test_cancel_after_locator_rename_restores_previous_source_and_locator(self):
+        v1 = self.source.read_bytes()
+        _, old_root = self.prepare()
+        loc = Path(dev_install.locator(str(self.trees), str(self.source)))
+        old_locator = loc.read_bytes()
+        stage = self.base / ".push-cancel.tmp"
+        sidecar = Path(str(stage) + ".json")
+        write_cart(stage, cart(files=[("payload/level.pck", b"new data")]))
+        digest = dev_install.cart_digest(stage, sidecar)
+
+        def promote():
+            stage.replace(self.source)
+            sidecar.replace(str(self.source) + ".json")
+            return dev_install.source_key(self.source)
+
+        def progress(*_):
+            if json.loads(loc.read_text())["sha256"] == digest:
+                raise InterruptedError("cancelled before commit")
+
+        with self.assertRaisesRegex(InterruptedError, "cancelled before commit"):
+            dev_install.prepare(str(self.trees), str(stage), dev_install.source_key(stage, sidecar),
+                                validate.CAPS, 0, progress, lambda op: op(), lambda **_: None,
+                                target_path=str(self.source), promote=promote, manifest_path=str(sidecar))
+        self.assertEqual(self.source.read_bytes(), v1)
+        self.assertEqual(loc.read_bytes(), old_locator)
+        self.assertEqual(self.prepare()[1], old_root)
+
+    def test_rollback_does_not_clobber_independent_source_replacement(self):
+        self.prepare()
+        stage = self.base / ".push-superseded.tmp"
+        write_cart(stage, cart(files=[("payload/version", b"staged")]))
+        independent = self.base / "manual.cmx"
+        write_cart(independent, cart(files=[("payload/version", b"independent")]))
+        later = dev_install.cart_digest(independent)
+        sidecar = Path(str(self.source) + ".json")
+
+        def promote():
+            stage.replace(self.source)
+            Path(str(stage) + ".json").replace(sidecar)
+            key = dev_install.source_key(self.source)
+            independent.replace(self.source)
+            Path(str(independent) + ".json").replace(sidecar)
+            return key
+
+        def publish(operation):
+            if not stage.exists():
+                raise OSError("the promoted cart changed")
+            operation()
+
+        with self.assertRaisesRegex(OSError, "the promoted cart changed"):
+            dev_install.prepare(str(self.trees), str(stage), dev_install.source_key(stage),
+                                validate.CAPS, 0, lambda *_: None, publish, lambda **_: None,
+                                target_path=str(self.source), promote=promote)
+        self.assertEqual(dev_install.cart_digest(self.source), later)
+        _, root = self.prepare()
+        self.assertEqual((Path(root) / "payload/version").read_bytes(), b"independent")
 
     def test_partial_promote_failure_rolls_back_replaced_cart(self):
         v1 = self.source.read_bytes()

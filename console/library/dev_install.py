@@ -4,6 +4,7 @@ Only supervisor-owned metadata identifies a reusable installation. Source stat
 fields are freshness hints; the archive digest and format own its identity.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -14,22 +15,27 @@ import threading
 import time
 import zipfile
 
-from library import dev_retirement, validate
+from library import dev_publication, dev_retirement, validate
+from library.dev_publication import locator, sync_dir
 from runner import manifest as mf
 
 _publish_lock = threading.Lock()
+# Only the final source publication is serialized. Validation, extraction and
+# install-tree publication can proceed concurrently on worker threads.
+_source_commit_lock = threading.Lock()
 
 Borrower = dev_retirement.Borrower
 set_retirement = dev_retirement.set_retirement
 retire_pending = dev_retirement.retire_pending
 retirement_snapshot = dev_retirement.retirement_snapshot
+recover_publications = dev_publication.recover
 
 VERSION = 1
 RECEIPT_LIMIT = 8 * validate.MiB
 FILE_LIMIT = validate.CAPS["entries"]
 # JSON can expand each ZIP pathname byte into a six-byte escape. Stat fields
 # need at most 128 bytes per regular file under the existing integer bounds.
-INSTALL_RECEIPT_LIMIT = (RECEIPT_LIMIT + 6 * validate.CAPS["directory_bytes"]
+INSTALL_RECEIPT_LIMIT = (2 * RECEIPT_LIMIT + 6 * validate.CAPS["directory_bytes"]
                          + FILE_LIMIT * 128)
 
 
@@ -91,14 +97,6 @@ def cart_digest(path, manifest_path=None, progress=None):
     return hashlib.sha256(f"{cmx_sha}:{man_sha}".encode("ascii")).hexdigest()
 
 
-def sync_dir(path):
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def write_json(path, value):
     raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     if len(raw) > receipt_limit(path):
@@ -111,7 +109,7 @@ def write_json(path, value):
 
 def read_json(path, dir_fd=None):
     limit = receipt_limit(path)
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as source:
         before = os.fstat(source.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
@@ -134,9 +132,47 @@ def fingerprint(path):
     return [st.st_size, st.st_mode, st.st_mtime_ns, st.st_ctime_ns]
 
 
-def locator(base, path):
-    name = hashlib.sha256(os.fsencode(os.path.abspath(path))).hexdigest()
-    return os.path.join(base, ".installed-v1", "sources", name + ".json")
+@contextlib.contextmanager
+def regular_at(root_fd, name):
+    """Pin each directory and the leaf. Never follow symlinks or block on a FIFO."""
+    parts = name.split("/")
+    parent = os.dup(root_fd)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(leaf, "rb") as source:
+            if not stat.S_ISREG(os.fstat(leaf).st_mode):
+                raise ValueError("installed content is not a regular file")
+            yield parent, parts[-1], source
+    finally:
+        os.close(parent)
+
+
+def verified_fingerprint(path, expected, digest=None):
+    current = fingerprint(path)
+    if current == expected:
+        return current
+    # Link creation and retirement change ctime on *both* installs. Only
+    # content-aware receipts can distinguish that from a same-size edit
+    # whose mtime was restored. Old stat-only receipts keep their strict check.
+    if digest is None or current[:3] != expected[:3]:
+        return None
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        before = os.fstat(fd)
+        if [before.st_size, before.st_mode, before.st_mtime_ns] != expected[:3]:
+            return None
+        h = hashlib.sha256()
+        while chunk := source.read(validate.MiB):
+            h.update(chunk)
+        after = os.stat(path, follow_symlinks=False)
+        if (os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns
+                and h.hexdigest() == digest):
+            return [after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns]
+        return None
 
 
 def checked_install(base, digest):
@@ -152,6 +188,11 @@ def checked_install(base, digest):
 
 
 def checked_directory(directory, digest, owned):
+    receipt, root = checked_receipt(directory, digest, owned)
+    return receipt["validation"], root
+
+
+def checked_receipt(directory, digest, owned):
     before = os.fstat(owned)
     root = os.path.join(directory, "root")
     root_before = os.stat("root", dir_fd=owned, follow_symlinks=False)
@@ -173,6 +214,9 @@ def checked_directory(directory, digest, owned):
     manifest_fp = receipt.get("manifest_fp")
     if not isinstance(manifest_fp, list) or fingerprint(os.path.join(directory, "manifest.json")) != manifest_fp:
         raise ValueError("installed manifest changed; reinstall the developer cart")
+    hashes = receipt.get("content_sha256", {})
+    if (not isinstance(hashes, dict) or (hashes and hashes.keys() != files.keys())):
+        raise ValueError("invalid developer content hash receipt")
     for name, expected in files.items():
         if not validate.mf.path_inside(name):
             raise ValueError("invalid developer installation path")
@@ -182,7 +226,7 @@ def checked_directory(directory, digest, owned):
             parent = os.path.join(parent, component)
             if not stat.S_ISDIR(os.stat(parent, follow_symlinks=False).st_mode):
                 raise ValueError("invalid installed content parent")
-        if fingerprint(os.path.join(root, *name.split("/"))) != expected:
+        if not verified_fingerprint(os.path.join(root, *name.split("/")), expected, hashes.get(name)):
             raise ValueError("installed content changed; reinstall the developer cart")
     # Known repair leftovers belong to this validated directory, never its
     # current SHA pathname after replacement.
@@ -195,7 +239,7 @@ def checked_directory(directory, digest, owned):
     if ((before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
             or (root_before.st_dev, root_before.st_ino) != (root_after.st_dev, root_after.st_ino)):
         raise ValueError("developer installation was replaced during validation")
-    return receipt["validation"], root
+    return receipt, root
 
 
 def directory_fingerprint(path):
@@ -209,11 +253,14 @@ def cache_files(root):
     """Keep required file and parent metadata for same-process reuse checks."""
     directory = os.path.dirname(root)
     receipt = os.path.join(directory, "installed.json")
-    required = read_json(receipt)["required"]
+    metadata = read_json(receipt)
+    required = metadata["required"]
+    hashes = metadata.get("content_sha256", {})
     if (not isinstance(required, dict) or len(required) > FILE_LIMIT
             or any(not validate.mf.path_inside(name) for name in required)):
         raise ValueError("invalid developer installation cache metadata")
-    result = {os.path.join(root, *name.split("/")): value for name, value in required.items()}
+    result = {os.path.join(root, *name.split("/")): value + [hashes[name]] if name in hashes else value
+              for name, value in required.items()}
     result[receipt] = fingerprint(receipt)
     manifest_file = os.path.join(directory, "manifest.json")
     result[manifest_file] = fingerprint(manifest_file)
@@ -232,7 +279,8 @@ def cache_files(root):
 
 def cache_valid(files):
     try:
-        return all((directory_fingerprint(path) if stat.S_ISDIR(value[1]) else fingerprint(path)) == value
+        return all(directory_fingerprint(path) == value if stat.S_ISDIR(value[1])
+                   else verified_fingerprint(path, value[:4], value[4] if len(value) == 5 else None)
                    for path, value in files.items())
     except (OSError, ValueError):
         return False
@@ -255,7 +303,10 @@ def locator_record(base, path):
 
 def reuse(base, path, key, borrower=None):
     try:
-        record = read_json(locator(base, path))
+        # A staged source is tentative until the cart, sidecar, and locator
+        # commit together. Do not hand a tentative locator to a Play worker.
+        with _source_commit_lock:
+            record = read_json(locator(base, path))
         if record["version"] != VERSION or record["source"] != list(key):
             return None
         if borrower is not None:
@@ -305,7 +356,7 @@ def _target_identity(target):
 
 def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=None,
             target_path=None, promote=None, rollback=None, can_replace=None, expected_sha256=None,
-            manifest_path=None):
+            manifest_path=None, delta_candidate=None):
     dev_retirement.ensure_retirement(base)
     owned = borrower is None
     borrower = borrower or Borrower(base)
@@ -319,7 +370,7 @@ def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=
             base, path, key, caps, reserve, progress, publish, report, borrower,
             target_path=target_path, promote=promote, rollback=rollback,
             can_replace=can_replace, expected_sha256=expected_sha256,
-            manifest_path=manifest_path)
+            manifest_path=manifest_path, delta_candidate=delta_candidate)
     finally:
         if owned:
             borrower.close()
@@ -327,7 +378,7 @@ def prepare(base, path, key, caps, reserve, progress, publish, report, borrower=
 
 def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, borrower,
                      target_path=None, promote=None, rollback=None, can_replace=None,
-                     expected_sha256=None, manifest_path=None):
+                     expected_sha256=None, manifest_path=None, delta_candidate=None):
     """Prepare off the control loop. publish guards each visible rename.
 
     A stale worker may leave a complete, unreferenced immutable installation.
@@ -378,8 +429,10 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
         existing = None
     if not existing:
         free = shutil.disk_usage(base).free
-        required = (validation["unpacked_total"] + validation["files"] * 4096
-                    + reserve + receipt_storage_bound(path, validation) + mf.MANIFEST_MAX)
+        remaining = 0 if delta_candidate else validation["unpacked_total"] + validation["files"] * 4096
+        required = remaining + reserve + receipt_storage_bound(path, validation) + mf.MANIFEST_MAX
+        if delta_candidate:
+            required += len(json.dumps(delta_candidate.hashes, ensure_ascii=False).encode())
         report(phase="space", required_bytes=required, available_bytes=free,
                replacement_bytes=validation["unpacked_total"], archive_bytes=validation["size"])
         if free < required:
@@ -394,8 +447,12 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
             root = os.path.join(staging, "root")
             extraction = {}
             try:
-                validate.extract(path, root, manifest_obj=validation["manifest"],
-                                 progress=progress, metrics=extraction)
+                if delta_candidate is None:
+                    validate.extract(path, root, manifest_obj=validation["manifest"],
+                                     progress=progress, metrics=extraction)
+                else:
+                    os.rename(delta_candidate.root, root)
+                    extraction["bytes_written"] = delta_candidate.copied_bytes
             except BaseException:
                 report(phase="failed", extraction=extraction, hash_s=hash_seconds,
                        validation_s=validation["took_s"], took_s=time.monotonic() - started)
@@ -405,7 +462,15 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
             write_json(staging_manifest, validation["manifest"])
             receipt = {"version": VERSION, "sha256": digest, "validation": validation,
                        "manifest_fp": fingerprint(staging_manifest),
-                       "required": required_files(path, root, validation)}
+                       "required": (delta_candidate.fingerprints if delta_candidate
+                                    else required_files(path, root, validation))}
+            if delta_candidate:
+                receipt["content_sha256"] = delta_candidate.hashes
+                for name, fp in delta_candidate.fingerprints.items():
+                    verified = verified_fingerprint(os.path.join(root, name), fp, delta_candidate.hashes[name])
+                    if verified is None:
+                        raise ValueError("installed content changed while building the delta candidate")
+                    receipt["required"][name] = verified
             write_json(os.path.join(staging, "installed.json"), receipt)
             write_json(os.path.join(staging, "publication.pending"),
                        {"version": VERSION, "sha256": digest})
@@ -459,107 +524,69 @@ def prepare_borrowed(base, path, key, caps, reserve, progress, publish, report, 
                 os.fsync(owned_directory)
                 root = os.path.join(target, "root")
                 dev_retirement.clean_previous_fd(owned_directory)
+        # A staged upload can still fail validation or time out here while the
+        # prior source pair is playable. Finish these checks before committing.
+        if promote is not None and not cache_valid(cache_files(root)):
+            raise OSError("installed content changed during preparation; reinstall the developer cart")
         progress()
-        loc = locator(base, locator_path)
-        retirement = dev_retirement.ticket(base, loc, digest)
-        backup = None
-        backup_manifest = None
-        locator_manifest = mf.sidecar_path(locator_path)
-        promoted_here = False
-        existed_before = False
-        manifest_existed_before = False
-        promoted_key = None
-        target_dir = os.path.dirname(os.path.abspath(locator_path))
-        try:
-            if promote is not None:
-                def do_promote():
-                    nonlocal promoted_key, backup, backup_manifest, promoted_here, existed_before, manifest_existed_before
-                    if os.path.lexists(locator_path):
-                        existed_before = True
-                        fd_b, backup = tempfile.mkstemp(
-                            prefix=STAGED_PREFIX + "prev-", suffix=STAGED_SUFFIX, dir=target_dir)
-                        os.close(fd_b)
-                        os.unlink(backup)
-                        os.link(locator_path, backup)
-                    if os.path.lexists(locator_manifest):
-                        manifest_existed_before = True
-                        fd_m, backup_manifest = tempfile.mkstemp(
-                            prefix=STAGED_PREFIX + "prevm-", suffix=STAGED_SUFFIX, dir=target_dir)
-                        os.close(fd_m)
-                        os.unlink(backup_manifest)
-                        os.link(locator_manifest, backup_manifest)
-                    promoted_here = True
-                    promoted_key = promote()
-
-                publish(do_promote)
-                sync_dir(target_dir)
-                source_record_key = promoted_key
-            else:
-                source_record_key = key
-            # A unique temporary receipt belongs only to this preparation.
-            fd, pending = tempfile.mkstemp(prefix=".receipt-", dir=sources)
-            os.close(fd)
-            os.unlink(pending)
-            try:
-                write_json(pending, {"version": VERSION, "source": list(source_record_key), "sha256": digest})
-                publish(lambda: dev_retirement.note_locator(
-                    base, lambda: os.replace(pending, loc)))
-                sync_dir(sources)
-                progress()
-                dev_retirement.ready(retirement)
-            finally:
-                if os.path.exists(pending):
-                    os.unlink(pending)
-        except BaseException:
-            if promoted_here:
-                def do_rollback():
-                    if promoted_key is not None:
-                        try:
-                            if source_key(locator_path) != promoted_key:
-                                return
-                        except OSError:
-                            return
-                    if backup is not None and os.path.lexists(backup):
-                        os.replace(backup, locator_path)
-                    elif not existed_before:
-                        try:
-                            os.unlink(locator_path)
-                        except FileNotFoundError:
-                            pass
-                    if backup_manifest is not None and os.path.lexists(backup_manifest):
-                        os.replace(backup_manifest, locator_manifest)
-                    elif not manifest_existed_before:
-                        try:
-                            os.unlink(locator_manifest)
-                        except FileNotFoundError:
-                            pass
-                try:
-                    if rollback is not None:
-                        rollback(do_rollback)
-                    else:
-                        do_rollback()
-                except BaseException:
-                    pass
-                try:
-                    sync_dir(target_dir)
-                except OSError:
-                    pass
-            raise
-        finally:
-            for b in (backup, backup_manifest):
-                if b is not None:
-                    try:
-                        os.unlink(b)
-                    except OSError:
-                        pass
-        progress()
+        with _source_commit_lock:
+            _publish_source(base, locator_path, key, digest, borrower, promote,
+                           publish, rollback, progress)
         report(phase="installed", reused=bool(existing), sha256=digest,
                took_s=time.monotonic() - started, validation_s=validation["took_s"],
                hash_s=hash_seconds, extraction=extraction,
-               asset_install_bytes=0 if existing else validation["unpacked_total"])
+               asset_install_bytes=0 if existing else extraction.get("bytes_written", validation["unpacked_total"]))
         return validation, root
     finally:
         if owned_directory is not None:
             os.close(owned_directory)
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
+
+
+def _publish_source(base, path, key, digest, borrower, promote, publish, rollback, progress):
+    loc = locator(base, path)
+    sources = os.path.dirname(loc)
+    prior = locator_record(base, path)
+    if prior and promote is not None:
+        # A concurrent retirement pass can see the tentative locator. Keep
+        # the prior install alive until undo or commit is durable.
+        borrower.hold(prior["sha256"])
+    if os.path.lexists(loc.removesuffix(".json") + ".undo"):
+        raise OSError("an interrupted developer cart publication needs recovery")
+    retirement = dev_retirement.ticket(base, loc, digest)
+    promotion = None
+    try:
+        if promote is not None:
+            promotion = dev_publication.begin(path, loc, key)
+
+            def do_promote():
+                nonlocal key
+                promotion.check_targets()
+                key = promote()
+            publish(do_promote)
+            sync_dir(os.path.dirname(os.path.abspath(path)))
+        fd, pending = tempfile.mkstemp(prefix=".receipt-", dir=sources)
+        os.close(fd)
+        os.unlink(pending)
+        try:
+            write_json(pending, {"version": VERSION, "source": list(key), "sha256": digest})
+            publish(lambda: dev_retirement.note_locator(base, lambda: os.replace(pending, loc)))
+            sync_dir(sources)
+            progress()
+            dev_retirement.ready(retirement)
+            if promotion is not None:
+                promotion.commit(publish)
+        finally:
+            dev_publication.unlink(pending)
+    except BaseException:
+        if promotion is not None:
+            def restore(operation):
+                def apply():
+                    dev_retirement.note_locator(base, operation)
+                if rollback is None:
+                    apply()
+                else:
+                    rollback(apply)
+            promotion.undo(restore)
+        raise

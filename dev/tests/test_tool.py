@@ -712,6 +712,10 @@ class HereWithSup(Here):
         pass
 
 
+class LocalConsole(HereWithSup, cmdev.Console):
+    """Select the hardware CLI path while running the SSH agent locally."""
+
+
 class Cycle(unittest.TestCase):
     """run and run --watch against a FakeSupervisor, with a project whose
     build is a shell command: what reaches the console, and when."""
@@ -883,6 +887,61 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.sup.state, "idle")
         self.assertIn("(already installed)", self.lines[-1])
         self.assertTrue(self.sup.prepared[-1][2])
+
+    def test_hardware_trees_keep_archive_upload_without_delta_or_when_too_large_to_store(self):
+        tree = make_tree(os.path.join(self.dir, "reef"), files=[("world", b"0" * 100000)])
+        args = argparse.Namespace(cart=tree, launch=False)
+        hw = LocalConsole(self.home)
+        sends = self.sup.send
+        accepts = self.sup._prepare_dev_cart
+        for limit in (None, 4096):
+            with self.subTest(limit=limit):
+                self.write("reef/level", str(limit))
+
+                def reply(c, msg):
+                    if limit and msg.get("reply_to") == "status":
+                        msg.update(dev_delta_v1=True, dev_delta_max_bytes=limit)
+                    sends(c, msg)
+
+                def prepare(msg):
+                    if msg.get("want_delta"):
+                        self.assertIsNotNone(limit)
+                        return {"ok": True, "need_upload": True, "delta_v1": True}, None
+                    return accepts(msg)
+
+                with mock.patch.object(self.sup, "send", reply), \
+                     mock.patch.object(self.sup, "_prepare_dev_cart", side_effect=prepare) as requests:
+                    cmdev.cmd_push(args, hw, None)
+                self.assertEqual(bool(requests.call_args_list[0].args[0].get("want_delta")), bool(limit))
+                self.assertIn("staged", requests.call_args_list[-1].args[0])
+                with zipfile.ZipFile(os.path.join(self.sup.carts, "reef.cmx")) as installed:
+                    self.assertEqual(installed.getinfo("world").compress_type, zipfile.ZIP_DEFLATED)
+
+    def test_invalid_missing_blob_response_leaves_no_stage(self):
+        tree = make_tree(os.path.join(self.dir, "reef"))
+        src, tmp = cmdev.pack_tree(tree, "reef.cmx", stored_limit=1 << 20)
+        self.addCleanup(shutil.rmtree, tmp)
+        agent = self.agent()
+        with mock.patch.object(agent, "sup", return_value={"ok": True, "missing": ["../outside"]}):
+            with self.assertRaisesRegex(cmdev.Fail, "invalid list of missing"):
+                cmdev.upload_delta(agent, "reef.cmx", src, cmdev.cart_digest(src), 10)
+        self.assertEqual(os.listdir(self.sup.carts), [])
+
+    def test_delta_sends_external_cover_once_and_updates_it_after_an_edit(self):
+        tree = make_tree(os.path.join(self.dir, "reef"),
+                         manifest={"couchmix": 1, "exec": ["bin/game"], "cover": "art.png"},
+                         files=[("art.png", b"\x89PNG\r\n\x1a\nart")])
+        src, tmp = cmdev.pack_tree(tree, "reef.cmx", stored_limit=1 << 20)
+        self.addCleanup(shutil.rmtree, tmp)
+        agent = self.agent()
+        with mock.patch.object(agent, "put", wraps=agent.put) as put:
+            cmdev.sync_cover(agent, "reef.cmx", src, True)
+            cmdev.sync_cover(agent, "reef.cmx", src, True)
+            self.assertEqual(put.call_count, 1)
+            with open(os.path.join(tmp, "art.png"), "ab") as f:
+                f.write(b"2")
+            cmdev.sync_cover(agent, "reef.cmx", src, True)
+            self.assertEqual(put.call_count, 2)
 
     def test_failed_push_and_run_preserve_previous_cart_and_running_game(self):
         p = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json", "good 1")

@@ -169,7 +169,16 @@ def _write_atomic(path, raw):
     os.replace(tmp, path)
 
 
-def pack(src, out, *, manifest_path=None, cart_url=None, release=None):
+def stored_info(name, size, mode):
+    """Header shared by the developer's packer and the console's delta installer."""
+    zi = zipfile.ZipInfo(name, DATE)
+    zi.create_system = 3
+    zi.external_attr = (stat.S_IFREG | mode) << 16
+    zi.file_size = size
+    return zi
+
+
+def pack(src, out, *, manifest_path=None, cart_url=None, release=None, stored_limit=None):
     """Writes src's tree to out as a .cmx (without manifest.json) and writes
     the sibling out.json (.cmx.json) beside it. Returns the Manifest."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
@@ -191,16 +200,20 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None):
         if os.path.commonpath([os.path.realpath(dest), os.path.realpath(out_dir)]) != os.path.realpath(out_dir):
             raise manifest.Refused("bad_tree", f"pack {rel} points outside the output directory")
         _publish_local_pack(source, dest, item)
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    files = [entry for entry in files if entry[0] != local_cover]
+    compression = zipfile.ZIP_DEFLATED
+    if stored_limit is not None:
+        # Upper bound including both copies of each name, headers and ZIP64
+        # extras. A tree too large to store can still fit when deflated.
+        stored_bytes = 128 + sum(os.path.getsize(full) + 2 * len(rel.encode()) + 160
+                                 for rel, full, _ in files)
+        if stored_bytes <= stored_limit:
+            compression = zipfile.ZIP_STORED
+    with zipfile.ZipFile(tmp, "w", compression, compresslevel=9) as z:
         for rel, full, mode in files:
-            if rel == local_cover:
-                continue
-            zi = zipfile.ZipInfo(rel, DATE)
-            zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.create_system = 3  # unix: the mode below is read back
             executable = mode & 0o111 or rel == m.exec[0]
-            zi.external_attr = (stat.S_IFREG | (0o755 if executable else 0o644)) << 16
-            zi.file_size = os.path.getsize(full)
+            zi = stored_info(rel, os.path.getsize(full), 0o755 if executable else 0o644)
+            zi.compress_type = compression
             with open(full, "rb") as f, z.open(zi, "w", force_zip64=zi.file_size >= (1 << 31)) as entry_out:
                 shutil.copyfileobj(f, entry_out, length=1 << 20)
     os.replace(tmp, out_abs)

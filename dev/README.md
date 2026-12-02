@@ -59,6 +59,12 @@ See [console/carts](../console/carts/) for small examples in C.
   installs it durably on the console before reporting success, and with
   `--launch` starts it afterwards. Give it a tree and it packs it first. An
   identical repeat push skips re-uploading and confirms the existing install.
+  On hardware that advertises file-based updates, a tree push sends a file
+  index, the sibling manifest, and the payloads the console needs. Editing one
+  file sends just that file's bytes plus metadata. The console rebuilds the
+  stored archive and hardlinks verified, mode-matching files into a fresh
+  installation. Prepacked carts keep their exact archive bytes. Older consoles
+  and trees that exceed the stored archive limit use the full archive transfer.
   A failed update leaves any previous version playable, and pushing while the
   old version is running lets that session finish on its existing tree while
   making the update ready for the next launch. `couchmix-dev run` prepares
@@ -68,12 +74,15 @@ Manually copied dev archives that were not prepared during push still validate
 and install in the background on first launch, with up to 120 seconds for
 preparation. Status and Cancel stay responsive. Cancellation prevents the
 pending request from starting a game.
-The installation uses the archive SHA-256 and installation format as its
-identity. Validated installations survive supervisor restarts and Pi reboots.
+The installation identity includes the SHA-256 of both the archive and its
+sibling manifest, along with the installation format. Validated installations survive supervisor restarts and Pi reboots.
 An unchanged archive reuses its installed tree without extracting or hashing
 its complete payload again. Packed developer launches verify file and parent
 metadata on the preparation worker. Status and Cancel remain available during
-that verification. Changed metadata for any installed file requires reinstallation. The game receives a read-only installed tree through
+that verification. Creating or retiring a hardlink changes inode change time.
+File-based installations can verify that change against the recorded content
+digest. Earlier stat-only installations retain their strict metadata checks.
+The game receives a read-only installed tree through
 the normal jail. Its launch deadline starts when its process does.
 
 Developer installations reside below `dev-trees/.installed-v1/`. Each archive
@@ -84,6 +93,11 @@ Startup snapshots abandoned staging trees and temporary source receipts before
 accepting requests. A background worker removes only that snapshot. Source
 locators retain the archive digest and freshness fields, including change time.
 A cancelled or interrupted request cannot publish an incomplete installation.
+An undo record covers promotion of the archive, sibling manifest, and source
+locator. After a supervisor crash, startup restores an interrupted promotion
+before accepting commands. Interrupting a client transfer keeps a running game
+on its existing tree. Restarting the supervisor retains its usual behavior of
+reaping orphaned games, and the recovered cart is available to launch again.
 Existing installations remain usable if replacement runs out of storage.
 Saved player data remains outside these installation directories.
 

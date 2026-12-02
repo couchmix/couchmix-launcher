@@ -84,6 +84,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PROJECT_FILE = "couchmix-dev.json"
@@ -138,7 +139,7 @@ def stamp():
 # supervisor message is passed on as {"sup": ...}, and every op is
 # answered with {"r": id, "ok": ...}.
 AGENT = r'''
-import ctypes, errno, hashlib, json, os, re, shutil, socket, sys, threading, time
+import atexit, ctypes, errno, hashlib, json, os, re, shutil, socket, sys, threading, time
 
 CM = os.path.expanduser("~/couchmix")
 RUN = re.compile(r"^(\d+)-(.+)\.(log|frames)$")
@@ -382,6 +383,17 @@ def op_space(m):
     return {"ok": True, "free": free_at(d), "there": sizes[0], "tmp": sizes[1]}
 
 
+def op_matches(m):
+    path = inside(m["path"])
+    if not os.path.isfile(path) or os.path.islink(path) or os.path.getsize(path) != m["size"]:
+        return {"ok": True, "matches": False}
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return {"ok": True, "matches": digest.hexdigest() == m["sha256"]}
+
+
 def op_put(m, inp):
     """The bytes into path + TMP, then renamed over path if the sender's
     closing line has the same hash and still stands by them. Whatever
@@ -485,6 +497,13 @@ def op_tail(m):
 
 def main():
     sup = Sup()
+    stages = set()
+
+    @atexit.register
+    def clean_stages():
+        for path in stages:
+            shutil.rmtree(path, ignore_errors=True)
+
     inp = sys.stdin.buffer
     while True:
         line = inp.readline()
@@ -511,8 +530,21 @@ def main():
                 r = op_aside(m)
             elif op == "space":
                 r = op_space(m)
+            elif op == "matches":
+                r = op_matches(m)
+            elif op == "delta_stage":
+                if not re.fullmatch(r"\.push-[0-9a-f]{16}\.delta\.tmp", m["stage"]):
+                    raise ValueError("invalid delta staging name")
+                carts = inside("carts")
+                os.makedirs(carts, exist_ok=True)
+                path = os.path.join(carts, m["stage"])
+                os.mkdir(path, mode=0o700)
+                stages.add(path)
+                r = {"ok": True}
             elif op == "rm":
-                remove(inside(m["path"]))
+                path = inside(m["path"])
+                remove(path)
+                stages.discard(path)
                 r = {"ok": True}
             elif op == "stats":
                 r = op_stats(m)
@@ -896,25 +928,30 @@ class Agent:
             raise Fail(f"can't read {src}: {e.strerror}") from None
         try:
             st = os.fstat(f.fileno()) if f else None
-            msg["size"] = st.st_size if f else len(data)
+            stream = f or (data if hasattr(data, "read") else None)
+            if st is not None:
+                msg["size"] = st.st_size
+            elif stream is None:
+                msg["size"] = len(data)
             self.p.stdin.write((json.dumps(msg) + "\n").encode())
             h = hashlib.sha256()
             try:
-                if f:
+                keep = True
+                if stream is not None:
                     left = msg["size"]
                     while left:
-                        chunk = f.read(min(left, 1 << 20))
+                        chunk = stream.read(min(left, 1 << 20))
                         if not chunk:
-                            raise Fail(f"{src} got shorter while it was sent")
+                            raise Fail(f"{src or msg['path']} got shorter while it was sent")
                         h.update(chunk)
                         self.p.stdin.write(chunk)
                         left -= len(chunk)
-                    now = os.fstat(f.fileno())
-                    keep = (now.st_size, now.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+                    if f:
+                        now = os.fstat(f.fileno())
+                        keep = (now.st_size, now.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
                 else:
                     h.update(data)
                     self.p.stdin.write(data)
-                    keep = True
             except OSError as e:
                 if e.filename is None and isinstance(e, (BrokenPipeError, ConnectionError)):
                     raise  # the pipe: the far end is gone already
@@ -971,13 +1008,14 @@ class Agent:
             raise Fail(f"the supervisor on {self.target} didn't answer {cmd}")
         return reply
 
-    def put(self, path, data=None, src=None, reserve=RESERVE):
+    def put(self, path, data=None, src=None, reserve=RESERVE, size=None):
         """data, or the file at src (read as it goes, not into memory), to
         path there. Refused before a byte goes if it wouldn't leave reserve
         free: the old file's space only comes back once the new one is in.
         The far end checks again as it writes. Returns the reply, whose
         sha256 is what went over."""
-        size = len(data) if src is None else os.path.getsize(src)
+        if size is None:
+            size = len(data) if src is None else os.path.getsize(src)
         sp = self.op("space", path=path)
         # A temp file a put left there is written over.
         free = sp["free"] + (sp.get("tmp") or 0)
@@ -985,7 +1023,7 @@ class Agent:
             gb = lambda n: f"{n / 1e9:.1f} GB" if n >= 1e9 else mb(n)  # noqa: E731
             raise Fail(f"not enough space on {self.target}: {os.path.basename(path)} is {gb(size)}, "
                        f"{gb(free)} is free, and the console keeps {gb(reserve)} free")
-        return self.op("put", data=data, src=src, path=path, reserve=reserve, timeout=60 + size / 1e6)
+        return self.op("put", data=data, src=src, path=path, size=size, reserve=reserve, timeout=60 + size / 1e6)
 
     def close(self):
         try:
@@ -1166,12 +1204,12 @@ class Project:
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return None
 
-    def packed(self):
+    def packed(self, stored_limit=None):
         """The cart to send, and a temp directory to remove after, or None:
         the .cmx, or the tree packed into one."""
         if not self.tree:
             return self.cart, None
-        return pack_tree(self.cart, self.console_cart, os.path.relpath(self.cart, self.dir))
+        return pack_tree(self.cart, self.console_cart, os.path.relpath(self.cart, self.dir), stored_limit)
 
     def scan(self, skip=()):
         """{relative path: (mtime, size)} of the watched files."""
@@ -1196,7 +1234,7 @@ def clean_name(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or "game"
 
 
-def pack_tree(tree, name, label=None):
+def pack_tree(tree, name, label=None, stored_limit=None):
     """A tree packed into name, a .cmx in a new temp directory: (its path,
     the directory). What pack.py refuses (no manifest, a symlink, a program
     built for another machine or statically linked) the console would too,
@@ -1212,7 +1250,7 @@ def pack_tree(tree, name, label=None):
     d = tempfile.mkdtemp(prefix="couchmix-dev-")
     out = os.path.join(d, name)
     try:
-        pack.pack(tree, out)
+        pack.pack(tree, out, stored_limit=stored_limit)
     except BaseException as e:  # ^C mid-pack too: the temp directory goes
         shutil.rmtree(d, True)
         if isinstance(e, manifest.Refused):
@@ -1436,12 +1474,13 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         say(out.rstrip())
     built = f"built in {took:.2f} s, " if project.build_cmd else ""
     try:
-        src, tmp = project.packed()
+        stored_limit = delta_limit(agent) if project.tree else None
+        src, tmp = project.packed(stored_limit)
     except Fail as e:
         say(f"{stamp()} {e}{keeps}")
         return False, last, reset_save
     try:
-        return send(agent, project, src, last, reset_save, built, keeps, t_change)
+        return send(agent, project, src, last, reset_save, built, keeps, t_change, stored_limit is not None)
     finally:
         if tmp:
             shutil.rmtree(tmp, True)
@@ -1488,85 +1527,127 @@ def _local_cover_for_cart(src, manifest_src):
     return None
 
 
-def install_cart(agent, name, src, digest=None):
-    """Ensure name (and its sibling .cmx.json) is durably installed on the console.
+def delta_limit(agent):
+    """The largest canonical stored archive this hardware supervisor accepts."""
+    if isinstance(agent.target, Console):
+        agent.ensure()
+        status = agent.sup("status")
+        limit = status.get("dev_delta_max_bytes")
+        if status.get("dev_delta_v1") is True and type(limit) is int and limit > 0:
+            return limit
+    return None
 
-    Checks first whether the console already has this exact combined SHA-256
-    installed (skipping upload on identical repeat pushes). Otherwise uploads
-    both .cmx and .cmx.json to staged temp files and asks the supervisor to
-    validate, extract, and atomically promote them so a failed update leaves
-    any prior version playable and any running game undisturbed.
-    """
-    manifest_src = src + ".json"
-    try:
-        size = os.path.getsize(src)
-        if not os.path.isfile(manifest_src):
-            raise Fail(f"missing sibling manifest {manifest_src}")
-    except OSError as e:
-        raise Fail(str(e))
-    digest = digest or cart_digest(src)
-    wait = PREPARE_WAIT + 15.0
-    r = agent.sup("prepare_dev_cart", timeout=wait,
-                  cart=name, expected_sha256=digest, expected_size=size)
-    if r.get("ok") and r.get("ready"):
-        return {
-            "sha256": r.get("sha256") or digest,
-            "reused": bool(r.get("reused")),
-            "uploaded": False,
-            "took_s": r.get("took_s"),
-        }
-    if not r.get("ok"):
-        raise Fail(f"{name} was refused: {refusal(r)}")
-    if not r.get("need_upload"):
-        raise Fail(f"{name} couldn't be prepared: {refusal(r)}")
 
+def sync_cover(agent, name, src, delta):
+    cover = _local_cover_for_cart(src, src + ".json")
+    remove_exts = [".jpg", ".png"]
+    if cover is not None:
+        ext, path = cover
+        dest = f"carts/.covers/{name}{ext}"
+        try:
+            if not (delta and agent.op("matches", path=dest, size=os.path.getsize(path),
+                                       sha256=file_digest(path))["matches"]):
+                agent.put(dest, src=path)
+        except (Fail, OSError):
+            return
+        remove_exts.remove(ext)
+    for ext in remove_exts:
+        try:
+            agent.op("rm", path=f"carts/.covers/{name}{ext}")
+        except Fail:
+            pass
+
+
+def remove_stage(agent, name):
+    if not agent.closed:
+        try:
+            agent.op("rm", path="carts/" + name)
+        except Fail:
+            pass
+
+
+def upload_delta(agent, name, src, digest, wait):
+    """Send the supervisor's requested members of a private, CLI-packed archive."""
+    with zipfile.ZipFile(src) as archive:
+        files = {}
+        by_hash = {}
+        for info in archive.infolist():
+            if info.compress_type != zipfile.ZIP_STORED:
+                return None  # stored would have exceeded the console's archive limit
+            with archive.open(info) as f:
+                sha = stream_digest(f)
+            mode = (info.external_attr >> 16) & 0o777
+            files[info.filename] = {"sha256": sha, "size": info.file_size, "mode": mode}
+            by_hash[sha] = info
+        inventory = json.dumps(files, separators=(",", ":")).encode()
+        if len(inventory) > 8 << 20:
+            return None  # the complete archive still works for very large inventories
+        stage = f".push-{secrets.token_hex(8)}.delta.tmp"
+        prefix = "carts/" + stage + "/"
+        agent.op("delta_stage", stage=stage)
+        try:
+            agent.put(prefix + "files.json", data=inventory)
+            agent.put(prefix + "manifest.json", src=src + ".json")
+            plan = agent.sup("prepare_dev_cart", cart=name, expected_sha256=digest, delta_plan=stage, timeout=wait)
+            if not plan.get("ok"):
+                raise Fail(f"{name} was refused: {refusal(plan)}")
+            missing = plan.get("missing")
+            if not isinstance(missing, list) or any(
+                    not isinstance(sha, str) or sha not in by_hash for sha in missing):
+                raise Fail(f"{name}: invalid list of missing delta blobs")
+            for sha in dict.fromkeys(missing):
+                info = by_hash[sha]
+                with archive.open(info) as f:
+                    agent.put(prefix + sha, data=f, size=info.file_size)
+            return agent.sup("prepare_dev_cart", cart=name, expected_sha256=digest, staged_delta=stage, timeout=wait)
+        finally:
+            remove_stage(agent, stage)
+
+
+def upload_archive(agent, name, src, wait):
     tok = secrets.token_hex(8)
     staged = f".push-{tok}.cmx.tmp"
     staged_manifest = f".push-{tok}.cmx.json.tmp"
-    uploaded = []
     try:
-        sent_cmx = agent.put("carts/" + staged, src=src).get("sha256") or file_digest(src)
-        uploaded.append(staged)
-        sent_man = agent.put("carts/" + staged_manifest, src=manifest_src).get("sha256") or file_digest(manifest_src)
-        uploaded.append(staged_manifest)
-        cover = _local_cover_for_cart(src, manifest_src)
-        if cover is not None:
-            cover_ext, cover_full = cover
-            other_ext = ".jpg" if cover_ext == ".png" else ".png"
-            try:
-                agent.put(f"carts/.covers/{name}{cover_ext}", src=cover_full)
-                agent.op("rm", path=f"carts/.covers/{name}{other_ext}")
-            except Fail:
-                pass
-        else:
-            for ext in (".png", ".jpg"):
-                try:
-                    agent.op("rm", path=f"carts/.covers/{name}{ext}")
-                except Fail:
-                    pass
-        sent = hashlib.sha256(f"{sent_cmx}:{sent_man}".encode("ascii")).hexdigest()
-        r = agent.sup("prepare_dev_cart", timeout=wait,
-                      cart=name, staged=staged, staged_manifest=staged_manifest,
-                      expected_sha256=sent)
-        if r.get("ok") and r.get("ready"):
-            uploaded.clear()
-            return {
-                "sha256": r.get("sha256") or sent,
-                "reused": bool(r.get("reused")),
-                "uploaded": True,
-                "took_s": r.get("took_s"),
-            }
-        raise Fail(f"{name} was refused: {refusal(r)}")
+        cmx_sha = agent.put("carts/" + staged, src=src)["sha256"]
+        man_sha = agent.put("carts/" + staged_manifest, src=src + ".json")["sha256"]
+        sent = hashlib.sha256(f"{cmx_sha}:{man_sha}".encode("ascii")).hexdigest()
+        return agent.sup("prepare_dev_cart", timeout=wait,
+                         cart=name, staged=staged, staged_manifest=staged_manifest, expected_sha256=sent)
     finally:
-        if uploaded and not agent.closed:
-            for item in uploaded:
-                try:
-                    agent.op("rm", path="carts/" + item)
-                except Fail:
-                    pass
+        remove_stage(agent, staged)
+        remove_stage(agent, staged_manifest)
 
 
-def send(agent, project, src, last, reset_save, built, keeps, t_change):
+def install_cart(agent, name, src, digest=None, delta=False):
+    """Check for an installed cart, then stage and prepare the bytes the console needs."""
+    try:
+        size = os.path.getsize(src)
+        if not os.path.isfile(src + ".json"):
+            raise Fail(f"missing sibling manifest {src}.json")
+        digest = digest or cart_digest(src)
+    except OSError as e:
+        raise Fail(str(e))
+    wait = PREPARE_WAIT + 15.0
+    request = {"want_delta": True} if delta else {}
+    r = agent.sup("prepare_dev_cart", timeout=wait,
+                  cart=name, expected_sha256=digest, expected_size=size, **request)
+    uploaded = False
+    if r.get("ok") and r.get("need_upload"):
+        use_delta = delta and r.get("delta_v1") is True
+        r = upload_delta(agent, name, src, digest, wait) if use_delta else None
+        if r is None:
+            r = upload_archive(agent, name, src, wait)
+        uploaded = True
+    if not r.get("ok") or not r.get("ready"):
+        raise Fail(f"{name} was refused: {refusal(r)}")
+    if uploaded:
+        sync_cover(agent, name, src, delta)
+    return {"sha256": r.get("sha256") or digest, "reused": bool(r.get("reused")),
+            "uploaded": uploaded, "took_s": r.get("took_s")}
+
+
+def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=False):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
     try:
@@ -1581,7 +1662,7 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change):
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
                 say(f"{stamp()} {built}the same cart, so the game carries on")
                 return True, last, False
-        installed = install_cart(agent, project.console_cart, src, digest=digest)
+        installed = install_cart(agent, project.console_cart, src, digest=digest, delta=delta)
         digest = installed["sha256"]
         agent.sup("carts_changed")
     except Fail as e:
@@ -1600,14 +1681,16 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change):
     return True, digest, False
 
 
-def file_digest(path):
-    """A cart's SHA-256: what says it's the one on the console already,
-    without keeping a big one in memory."""
+def stream_digest(f):
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while chunk := f.read(1 << 20):
-            h.update(chunk)
+    while chunk := f.read(1 << 20):
+        h.update(chunk)
     return h.hexdigest()
+
+
+def file_digest(path):
+    with open(path, "rb") as f:
+        return stream_digest(f)
 
 
 def watch(agent, project, last, base=None, reset_save=False, verbose=False):
@@ -1670,27 +1753,21 @@ def report(agent, project, mark):
 def cmd_push(args, target, project):
     target.ready()
     src, tmp = args.cart, None
-    if os.path.isdir(src):
-        name = clean_name(os.path.basename(os.path.abspath(src))) + CART_EXT
-        src, tmp = pack_tree(src, name)
-    elif os.path.exists(src) and not src.endswith(CART_EXT):
+    tree = os.path.isdir(src)
+    if not tree and os.path.exists(src) and not src.endswith(CART_EXT):
         raise Fail(f"{src} isn't a {CART_EXT}: push takes a cart, or a directory with a manifest.json to pack")
-    try:
-        push(args, target, src)
-    finally:
-        if tmp:
-            shutil.rmtree(tmp, True)
-
-
-def push(args, target, src):
-    try:
-        size = os.path.getsize(src)
-    except OSError as e:
-        raise Fail(str(e))
-    name = os.path.basename(src)
     agent = Agent(target)
     try:
-        installed = install_cart(agent, name, src)
+        stored_limit = delta_limit(agent) if tree else None
+        if tree:
+            name = clean_name(os.path.basename(os.path.abspath(src))) + CART_EXT
+            src, tmp = pack_tree(src, name, stored_limit=stored_limit)
+        name = os.path.basename(src)
+        try:
+            size = os.path.getsize(src)
+        except OSError as e:
+            raise Fail(str(e))
+        installed = install_cart(agent, name, src, delta=stored_limit is not None)
         agent.sup("carts_changed")
         if not installed["uploaded"] and installed["reused"]:
             note = " (already installed)"
@@ -1705,6 +1782,8 @@ def push(args, target, src):
             how, took = play(agent, name)
             say(f"{name} {how}: first frame {took:.2f} s later")
     finally:
+        if tmp:
+            shutil.rmtree(tmp, True)
         agent.close()
 
 

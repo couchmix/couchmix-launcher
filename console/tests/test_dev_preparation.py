@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib
 import json
 import signal
+import subprocess
 import time
 import unittest
 
@@ -38,6 +39,14 @@ def extract(path, *args, **kwargs):
     held("extract", path)
     return result
 mod.validate.validate, mod.validate.extract = validate, extract
+original_replace = os.replace
+def replace(src, dst, *args, **kwargs):
+    result = original_replace(src, dst, *args, **kwargs)
+    if os.environ.get("TEST_KILL_DURING_UNDO") and os.fspath(src).endswith(".restore"):
+        os.kill(os.getpid(), 9)
+    held("renamed", dst)
+    return result
+os.replace = replace
 original_cache_valid = mod.dev_install.cache_valid
 def cache_valid(files):
     held("cache", "receipt")
@@ -458,6 +467,48 @@ mod.main()
         self.assertEqual(reused[-1]["asset_install_bytes"], 0)
         self.assertNotIn("extraction", reused[-1])
         gate.unlink()
+
+    def test_sigkill_between_source_publication_renames_restores_previous_playable_cart(self):
+        initial = cart(files=[("payload/version", b"first world")])
+        stage, sidecar, old_sha = self.stage_cart(initial)
+        old_manifest = sidecar.read_bytes()
+        reply = self.c.call("prepare_dev_cart", cart="probe.cmx", staged=stage.name,
+                            staged_manifest=sidecar.name, expected_sha256=old_sha, timeout=10)
+        self.assertTrue(reply["ready"], reply)
+        source = Path(self.root) / "carts/probe.cmx"
+        sources = Path(self.root) / "dev-trees/.installed-v1/sources"
+        locator = Path(dev_install.locator(str(Path(self.root) / "dev-trees"), str(source)))
+        new = cart(files=[("payload/version", b"next world")])
+        for dest in (source.name, source.name + ".json", locator.name):
+            with self.subTest(killed_after_rename=dest):
+                stage, sidecar, new_sha = self.stage_cart(new)
+                gate = self.hold("renamed", dest)
+                self.c.sock.sendall((json.dumps({"cmd": "prepare_dev_cart", "cart": source.name,
+                    "staged": stage.name, "staged_manifest": sidecar.name, "expected_sha256": new_sha})
+                    + "\n").encode())
+                self.entered("renamed", dest)
+                self.sup.kill(signal.SIGKILL)
+                gate.unlink()
+                if dest == locator.name:
+                    # Kill the recovering supervisor too, just after restoring
+                    # the archive. The next startup must finish the same undo.
+                    killed = subprocess.run(self.sup.cmd, env={**self.sup.env, "TEST_KILL_DURING_UNDO": "1"},
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(killed.returncode, -signal.SIGKILL, killed.stderr)
+                self.c = self.sup.start()
+                self.assertEqual(source.read_bytes(), initial)
+                self.assertEqual(source.with_suffix(".cmx.json").read_bytes(), old_manifest)
+                self.assertEqual(json.loads(locator.read_text())["sha256"], old_sha)
+                self.assertEqual(list(sources.glob("*.undo")), [])
+                gate = self.hold("extract", source.name)
+                mark = self.c.mark()
+                self.assertTrue(self.c.call("launch", cart=source.name, async_prepare=True)["ok"])
+                self.running(mark)
+                self.assertEqual((self.tree() / "payload/version").read_bytes(), b"first world")
+                self.assertFalse((Path(self.root) / ("entered-extract-" + source.name)).exists())
+                self.c.call("quit")
+                self.ended(mark)
+                gate.unlink()
 
     def test_prepare_dev_cart_identical_repeat_and_changed_detection(self):
         data = cart(files=[("payload/level.pck", b"reef world v1")])

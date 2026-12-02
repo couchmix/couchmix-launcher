@@ -1,13 +1,19 @@
 """Loose metadata and libraries must not bypass installation repair."""
 
+import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
+import zipfile
+from unittest import mock
 
-from test_library_kit import cart, write_cart
-from library import dev_install, validate
+from test_library_kit import cart, put_tree, write_cart
+from library import dev_delta, dev_install, validate
+from runner import pack
 
 
 class RequiredFiles(unittest.TestCase):
@@ -95,6 +101,113 @@ class RequiredFiles(unittest.TestCase):
         self.assertEqual(len(restored["required"]), restored["validation"]["files"])
         self.assertIn("payload/game.tscn", restored["required"])
         self.assertFalse(self.events[-1]["reused"])
+
+
+class DeltaFiles(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.trees = self.base / "dev-trees"
+        self.target = self.base / "game.cmx"
+        self.src = self.base / "src"
+        self.stage = self.base / ".push-0000000000000000.delta.tmp"
+        self.stage.mkdir()
+        put_tree(temporary.name, "src", files=[("data/level", b"level")])
+        self.package()
+
+    def package(self):
+        pack.pack(self.src, self.target, stored_limit=validate.CAPS["cart_bytes"])
+        (self.stage / "manifest.json").write_bytes(Path(str(self.target) + ".json").read_bytes())
+        table = {}
+        with zipfile.ZipFile(self.target) as archive:
+            for info in archive.infolist():
+                data = archive.read(info)
+                sha = hashlib.sha256(data).hexdigest()
+                table[info.filename] = {"sha256": sha, "size": len(data),
+                                        "mode": stat.S_IMODE(info.external_attr >> 16)}
+                (self.stage / sha).write_bytes(data)
+        (self.stage / "files.json").write_text(json.dumps(table))
+        self.all_digests = {item["sha256"] for item in table.values()}
+
+    def candidate(self, stack, plan=False):
+        borrower = dev_install.Borrower(self.trees)
+        stack.callback(borrower.close)
+        return dev_delta.prepare(stack, self.trees, self.target, self.stage,
+                                 dev_install.cart_digest(self.target), validate.CAPS,
+                                 0, borrower, lambda: None, plan)
+
+    def install(self, candidate=None):
+        result, root = dev_install.prepare(
+            self.trees, self.target, dev_install.source_key(self.target),
+            validate.CAPS, 0, lambda *_: None, lambda operation: operation(),
+            lambda **_: None, delta_candidate=candidate)
+        self.assertTrue(result["ok"], result)
+        return Path(root)
+
+    def test_legacy_receipt_requires_upload_and_keeps_original_fingerprints(self):
+        legacy = self.install()
+        snapshots = {path: dev_install.fingerprint(path) for path in legacy.rglob("*") if path.is_file()}
+        with contextlib.ExitStack() as stack:
+            self.assertEqual(set(self.candidate(stack, plan=True)), self.all_digests)
+            _, _, candidate = self.candidate(stack)
+            self.assertNotEqual((Path(candidate.root) / "data/level").stat().st_ino,
+                                (legacy / "data/level").stat().st_ino)
+        self.assertEqual(snapshots, {path: dev_install.fingerprint(path) for path in snapshots})
+        self.assertEqual(Path(dev_install.checked_install(self.trees, legacy.parent.name)[1]), legacy)
+
+    def test_duplicate_content_links_and_unlinks_preserve_both_tree_receipts(self):
+        with contextlib.ExitStack() as stack:
+            _, _, cold = self.candidate(stack)
+            old = self.install(cold)
+        hold = dev_install.Borrower(self.trees)
+        hold.hold(old.parent.name)
+        self.addCleanup(hold.close)
+        old_asset = old / "data/level"
+        receipt = (old.parent / "installed.json").read_bytes()
+        (self.src / "copy").write_bytes(b"level")
+        self.package()
+        with contextlib.ExitStack() as stack:
+            self.assertEqual(self.candidate(stack, plan=True), [])
+            _, _, warm = self.candidate(stack)
+            new = self.install(warm)
+        self.assertTrue(old_asset.samefile(new / "data/level"))
+        self.assertTrue(old_asset.samefile(new / "copy"))
+        self.assertEqual((old.parent / "installed.json").read_bytes(), receipt)
+        self.assertEqual(Path(dev_install.checked_install(self.trees, old.parent.name)[1]), old)
+        hold.close()
+        self.assertFalse(old.exists())
+        self.assertEqual(Path(dev_install.checked_install(self.trees, new.parent.name)[1]), new)
+        asset = new / "copy"
+        original = asset.stat()
+        asset.write_bytes(b"other")
+        os.utime(asset, ns=(original.st_atime_ns, original.st_mtime_ns))
+        with self.assertRaises(ValueError):
+            dev_install.checked_install(self.trees, new.parent.name)
+
+    def test_link_source_swapped_after_receipt_verification(self):
+        with contextlib.ExitStack() as stack:
+            _, _, cold = self.candidate(stack)
+            old = self.install(cold)
+        write_entry = dev_delta._write_entry
+        for rel in ("data", "data/level"):
+            with self.subTest(component=rel):
+                node = old / rel
+                elsewhere = self.base / "elsewhere"
+
+                def switch(stage, prior, prior_name, *args):
+                    if prior_name == "data/level":
+                        node.rename(elsewhere)
+                        node.symlink_to(elsewhere)
+                    return write_entry(stage, prior, prior_name, *args)
+
+                with mock.patch.object(dev_delta, "_write_entry", side_effect=switch):
+                    with contextlib.ExitStack() as stack, self.assertRaises(OSError):
+                        self.candidate(stack)
+                self.assertTrue(node.is_symlink())
+                node.unlink()
+                elsewhere.rename(node)
+                self.assertEqual((old / "data/level").read_bytes(), b"level")
 
 
 if __name__ == "__main__":
