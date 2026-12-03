@@ -1,10 +1,14 @@
 """Cross-compile the game with the toolchain supplied by couchmix build."""
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from itertools import islice
 import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 
 root = Path(__file__).resolve().parent
@@ -15,6 +19,7 @@ output.parent.mkdir(parents=True, exist_ok=True)
 source_dir = root / "src"
 files = sorted(p for p in source_dir.rglob("*") if p.is_file())
 headers = [p.relative_to(source_dir).as_posix() for p in files if p.suffix not in (".c", ".cpp")]
+diagnostics_lock = threading.Lock()
 
 
 def header_paths(depfile):
@@ -60,7 +65,18 @@ def run_if_changed(result, command, inputs, *, compile_source=False):
         flags = ["-MMD", "-MV", "-MT", "_", "-MF", str(depfile)] if compile_source else []
         started = time.time_ns()
         produced = stage / result.name
-        subprocess.run([*command, *flags, "-o", str(produced)], cwd=root, check=True)
+        argv = [*command, *flags, "-o", str(produced)]
+        if compile_source:
+            compiler = subprocess.run(argv, cwd=root, capture_output=True)
+            # Keep each compiler's diagnostics together, including failed builds.
+            with diagnostics_lock:
+                sys.stdout.buffer.write(compiler.stdout)
+                sys.stdout.buffer.flush()
+                sys.stderr.buffer.write(compiler.stderr)
+                sys.stderr.buffer.flush()
+            compiler.check_returncode()
+        else:
+            subprocess.run(argv, cwd=root, check=True)
         identity = signature(produced, output=True)
         produced.replace(result)
         paths = list(inputs)
@@ -77,19 +93,30 @@ def run_if_changed(result, command, inputs, *, compile_source=False):
             marker.replace(stamp)
 
 
+def compile_source(source, obj):
+    variable = "COUCHMIX_CXX_ARGV" if source.suffix == ".cpp" else "COUCHMIX_CC_ARGV"
+    compiler = json.loads(os.environ[variable])
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    run_if_changed(obj, [*compiler, "-O2", "-c", str(source)], [source], compile_source=True)
+
+
 sources = [p for p in files if p.suffix == ".c"] + [p for p in files if p.suffix == ".cpp"]
 if not sources:
     raise SystemExit("No C or C++ game sources under src/")
-objects = []
-for source in sources:
-    variable = "COUCHMIX_CXX_ARGV" if source.suffix == ".cpp" else "COUCHMIX_CC_ARGV"
-    compiler = json.loads(os.environ[variable])
-    obj = build / "obj" / source.parent.relative_to(source_dir) / (source.name + ".o")
-    obj.parent.mkdir(parents=True, exist_ok=True)
-    run_if_changed(obj, [*compiler, "-O2", "-c", str(source)], [source], compile_source=True)
-    objects.append(str(obj))
+objects = [build / "obj" / s.parent.relative_to(source_dir) / (s.name + ".o") for s in sources]
+workers = min(len(sources), os.cpu_count() or 1)
+units = iter(zip(sources, objects))
+with ThreadPoolExecutor(max_workers=workers) as pool:
+    # Submit only as many units as can run. After a failure finish the active
+    # compilers and leave the remaining sources for the next build.
+    pending = {pool.submit(compile_source, *unit) for unit in islice(units, workers)}
+    while pending:
+        done, pending = wait(pending, return_when=FIRST_COMPLETED)
+        for future in done:
+            future.result()
+        pending.update(pool.submit(compile_source, *unit) for unit in islice(units, len(done)))
 linker = "COUCHMIX_CXX_ARGV" if any(s.suffix == ".cpp" for s in sources) else "COUCHMIX_CC_ARGV"
-run_if_changed(output, [*json.loads(os.environ[linker]), *objects, "-lSDL3",
+run_if_changed(output, [*json.loads(os.environ[linker]), *map(str, objects), "-lSDL3",
                         *json.loads(os.environ["COUCHMIX_LDFLAGS_ARGV"])], objects)
 for name in ("manifest.json", "cover.png"):
     data = (root / name).read_bytes()

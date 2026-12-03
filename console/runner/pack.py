@@ -33,6 +33,14 @@ except ImportError:  # run as a file
 DATE = (2026, 1, 1, 0, 0, 0)
 
 
+class PackHashes:
+    """Digests of a private packer output for a developer delta upload."""
+
+    def __init__(self):
+        self.members = {}
+        self.digest = None
+
+
 def entries(src, exclude=()):
     """(relative path, full path, mode) for every file under src, sorted;
     Refused for a symlink or a special file."""
@@ -211,9 +219,11 @@ def stored_info(name, size, mode):
     return zi
 
 
-def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=True, stored_limit=None, large_first=False):
+def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=True, stored_limit=None,
+         large_first=False, hashes=None):
     """Writes src's tree to out as a .cmx (without manifest.json) and writes
-    the sibling out.json (.cmx.json) beside it. Returns the Manifest."""
+    the sibling out.json (.cmx.json) beside it. Returns the Manifest.
+    An optional PackHashes receives the combined digest and stored member hashes."""
     obj = _load_manifest_obj(src, manifest_path=manifest_path)
     m, files, local_packs = _checked_tree(src, obj, manifest_path)
     local_cover = _local_cover_rel(src, obj)
@@ -247,6 +257,7 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
         # Keep large assets at stable offsets when smaller files grow or shrink.
         files.sort(key=lambda entry: (-os.path.getsize(entry[1]), entry[0]))
     method = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
+    member_hashes = {}
     with zipfile.ZipFile(tmp, "w", method) as z:
         for rel, full, mode in files:
             executable = mode & 0o111 or rel == m.exec[0]
@@ -255,7 +266,14 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
             # ZipFile.open uses the level on the entry when passed a ZipInfo.
             zi._compresslevel = 9 if compress else None
             with open(full, "rb") as f, z.open(zi, "w", force_zip64=zi.file_size >= (1 << 31)) as entry_out:
-                shutil.copyfileobj(f, entry_out, length=1 << 20)
+                if hashes is None or compress:
+                    shutil.copyfileobj(f, entry_out, length=1 << 20)
+                else:
+                    member = hashlib.sha256()
+                    while chunk := f.read(1 << 20):
+                        entry_out.write(chunk)
+                        member.update(chunk)
+                    member_hashes[rel] = member.hexdigest()
     os.replace(tmp, out_abs)
 
     if local_cover is not None:
@@ -279,6 +297,11 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
         if len(raw_sidecar) > manifest.MANIFEST_MAX:
             raise manifest.Refused("manifest_damaged", "packed manifest exceeds the 64 KiB sidecar limit")
     _write_atomic(manifest.sidecar_path(out_abs), raw_sidecar)
+    if hashes is not None:
+        archive_sha = sidecar["cart"]["sha256"]
+        manifest_sha = hashlib.sha256(raw_sidecar).hexdigest()
+        hashes.digest = hashlib.sha256(f"{archive_sha}:{manifest_sha}".encode("ascii")).hexdigest()
+        hashes.members = member_hashes
     return m
 
 

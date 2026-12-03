@@ -238,6 +238,56 @@ class Offline(unittest.TestCase):
             self.assertFalse(ok, "the build worked but made no cart")
             self.assertIn(f"made no {cart}", out)
 
+    def test_managed_build_environment_is_retried_then_cached_per_project_session(self):
+        path = os.path.join(self.dir, "couchmix-dev.json")
+        with open(path, "w") as f:
+            json.dump({"build": "python3 build.py", "cart": "game.cmx", "toolchain": "couchmix-1"}, f)
+        with open(os.path.join(self.dir, "build.py"), "w") as f:
+            f.write("from pathlib import Path\nimport os\nPath('game.cmx').write_text(os.environ['SDK_MARK'])")
+        with mock.patch.object(cmdev, "sdk_module") as sdk:
+            environment = sdk.return_value.build_environment
+            environment.side_effect = [OSError("offline"), {"SDK_MARK": "one"}, {"SDK_MARK": "two"}]
+            project = cmdev.Project(path)
+            self.assertFalse(project.build()[0])
+            self.assertTrue(project.build()[0])
+            self.assertTrue(project.build()[0])
+            self.assertEqual(environment.call_count, 2)
+            with open(project.cart) as cart:
+                self.assertEqual(cart.read(), "one")
+            self.assertTrue(cmdev.Project(path).build()[0])
+            with open(project.cart) as cart:
+                self.assertEqual(cart.read(), "two")
+
+    def test_delta_upload_uses_digests_from_the_private_pack(self):
+        tree = make_tree(os.path.join(self.dir, "cart"), files=[("asset", b"sprites")])
+        hashes = cmdev.runner_modules()[1].PackHashes()
+        src, tmp = cmdev.pack_tree(tree, "demo.cmx", stored_limit=1 << 20, hashes=hashes)
+        self.addCleanup(shutil.rmtree, tmp, True)
+        digest = cmdev.cart_digest(src)
+        self.assertEqual(hashes.digest, digest)
+        asset_sha = hashlib.sha256(b"sprites").hexdigest()
+        self.assertEqual(hashes.members["asset"], asset_sha)
+        with open(os.path.join(tree, "asset"), "wb") as f:
+            f.write(b"edited after packing")
+
+        agent = mock.Mock()
+        agent.sup.side_effect = [
+            {"ok": True, "need_upload": True, "delta_v1": True},
+            {"ok": True, "missing": [asset_sha]},
+            {"ok": True, "ready": True, "sha256": digest},
+        ]
+        uploads = {}
+        def put(path, *, data=None, src=None, size=None):
+            if data is not None:
+                uploads[os.path.basename(path)] = data.read() if size is not None else data
+        agent.put.side_effect = put
+        with mock.patch.object(cmdev, "stream_digest", side_effect=AssertionError("rehashed the pack")):
+            installed = cmdev.install_cart(agent, "demo.cmx", src, delta=True, hashes=hashes)
+        self.assertEqual(installed["sha256"], digest)
+        self.assertEqual(agent.sup.call_args_list[0].kwargs["expected_sha256"], digest)
+        self.assertEqual(uploads[asset_sha], b"sprites")
+        self.assertEqual(json.loads(uploads["files.json"])["asset"]["sha256"], asset_sha)
+
     def test_a_tree_is_packed_the_same_each_time(self):
         tree = make_tree(os.path.join(self.dir, "cart"), files=[("payload/assets/a.txt", b"a" * 1000)])
         out, tmp = cmdev.pack_tree(tree, "g.cmx")

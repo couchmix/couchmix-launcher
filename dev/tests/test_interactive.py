@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import webbrowser
 from unittest.mock import patch
 
 from test_find import ID
@@ -46,7 +47,13 @@ def drive():
     cli.Sim.python = lambda self, *args: local.python(*args)
     cli.viewer_attachment = lambda *args: contextlib.nullcontext()
     cli.POLL = .04
-    return cli.main(["dev", "--target", "console", "--no-open"])
+    def open_viewer(url, *, new, autoraise):
+        assert new == 0 and autoraise
+        (Path(home).parent / "opened-url").write_text(url)
+        return True
+    with patch.object(webbrowser, "get", return_value=argparse.Namespace(open=open_viewer)), \
+            patch.object(webbrowser, "open", side_effect=open_viewer):
+        return cli.main(["dev", "--target", "console", "--no-open"])
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("ssh-keygen"), "needs a POSIX PTY and OpenSSH")
@@ -70,6 +77,8 @@ class Interactive(unittest.TestCase):
 from pathlib import Path
 import os, time
 state = Path(os.environ['TEST_TV_HOME']).parent
+if (state / "bad-build").exists():
+    raise SystemExit("test compiler error")
 cart = Path("game.cmx")
 cart.write_bytes(Path("src/input").read_bytes())
 Path("game.cmx.json").write_text("{}")
@@ -98,7 +107,8 @@ while not (state / "finish").exists():
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
             before = termios.tcgetattr(slave)
             env = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(root / "settings"),
-                       TEST_TV_HOME=str(home), TEST_PAIR_PORT=str(tv.port), COUCHMIX_CONSOLE="")
+                       TEST_TV_HOME=str(home), TEST_PAIR_PORT=str(tv.port), COUCHMIX_CONSOLE="",
+                       TERM="xterm", NO_COLOR="", COUCHMIX_DEV_PORT="5977")
             proc = subprocess.Popen([sys.executable, __file__, "--drive"], cwd=project, env=env,
                                     stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
             def stop():
@@ -132,6 +142,8 @@ while not (state / "finish").exists():
             (root / "finish").touch()
             wait(lambda: supervisor.played == [b"first version", b"second version"])
             wait(lambda: b"\x1b[24;1H" in data and b"from TV" in data)
+            self.assertIn(b"\x1b[2mfrom TV", data)
+            wait(lambda: b"\x1b[32mbuilt in" in data)
             self.assertNotIn(b"\x1b]2;BAD", data)
             self.assertNotEqual(termios.tcgetattr(slave), before)
             self.assertEqual(len(tv.added), 1)
@@ -167,6 +179,15 @@ while not (state / "finish").exists():
             (root / "allow-sim").touch()
             key(b"t")
             wait(lambda: simulated.played == [b"second version"] and b"log from the simulator" in data)
+            self.assertFalse((root / "opened-url").exists())
+            key(b"o")
+            opened = root / "opened-url"
+            wait(lambda: opened.is_file() and opened.read_text() == "http://127.0.0.1:5977/")
+            (root / "bad-build").touch()
+            key(b"r")
+            wait(lambda: b"test compiler error" in data and b"(exit 1)\x1b[0m" in data)
+            self.assertRegex(bytes(data), rb"\x1b\[31m\d\d:\d\d:\d\d the build failed")
+            (root / "bad-build").unlink()
             before_return = len(supervisor.played)
             key(b"t")
             wait(lambda: len(supervisor.played) > before_return)
@@ -220,6 +241,45 @@ time.sleep(30)
                 target = cli.dev_target(argparse.Namespace(target=target_flag, console=None), argparse.Namespace(cfg={}))
                 self.assertIsInstance(target, cli.Sim)
 
+    def test_sim_viewer_reports_missing_pairing_only_when_requested(self):
+        cli = load_tool()
+        cli.dev_modules()
+        project = argparse.Namespace(cfg={})
+        other = {ID: {"name": "Living room"}}
+        for consoles, port, selected, warn in [
+            ({}, None, None, False), (other, None, None, False),
+            ({}, 5901, None, True), (other, 5901, None, True),
+            ({}, None, "Unknown TV", True), (other, None, "Unknown TV", True),
+        ]:
+            with self.subTest(consoles=consoles, port=port, selected=selected), \
+                    patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+                    patch.object(cli, "load_consoles", return_value={"default": None, "consoles": consoles}), \
+                    patch.object(cli, "say") as say:
+                args = argparse.Namespace(viewer_port=port, console=selected)
+                with cli.viewer_attachment(args, project, cli.Sim()) as attachment:
+                    self.assertIsNone(attachment)
+                if warn:
+                    say.assert_called_once_with("Push to paired TV requires a TV selected by its paired ID or name.")
+                else:
+                    say.assert_not_called()
+
+    def test_headless_viewer_leaves_foreground_browsers_alone(self):
+        cli = load_tool()
+        url = "http://127.0.0.1:5977/"
+        with patch.object(sys, "platform", "linux"), patch.dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""):
+            for browser in (webbrowser.GenericBrowser("lynx"), webbrowser.Elinks("elinks")):
+                with self.subTest(browser=browser.name), patch.object(webbrowser, "get", return_value=browser), \
+                        patch.object(browser, "open") as launch:
+                    self.assertFalse(cli.open_viewer(url))
+                    launch.assert_not_called()
+            with patch.object(webbrowser, "get", side_effect=webbrowser.Error()):
+                self.assertFalse(cli.open_viewer(url))
+            browser = webbrowser.BackgroundBrowser("remote-viewer")
+            with patch.object(webbrowser, "get", return_value=browser), patch.object(browser, "open") as launch:
+                launch.return_value = True
+                self.assertTrue(cli.open_viewer(url))
+                launch.assert_called_once_with(url, new=0, autoraise=True)
+
     def test_paired_default_console_skips_lan_discovery(self):
         cli = load_tool()
         entry = {"name": "Living room", "user": "couchmix", "addrs": ["192.168.1.10"], "port": 7979,
@@ -254,6 +314,7 @@ time.sleep(30)
             def __enter__(self): return self
             def __exit__(self, *a): pass
             def key(self): return next(self.keys, None)
+            def style(self, text, kind): return text
             def prompt(self): return contextlib.nullcontext()
 
         class FakeWatcher:

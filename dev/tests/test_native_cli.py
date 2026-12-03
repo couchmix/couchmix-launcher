@@ -235,6 +235,22 @@ class NativeCLI(unittest.TestCase):
                 os.write(write, b"r")
                 self.assertEqual(term.key(), "r")
 
+    @unittest.skipIf(os.name == "nt", "uses a POSIX pseudo-terminal")
+    def test_terminal_styles_respect_color_preferences_and_redirection(self):
+        import pty
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        with os.fdopen(slave, "w") as tty, open(os.devnull, "w") as pipe, patch.object(sys, "stdin", tty):
+            for output, term, no_color, styled in (
+                    (tty, "xterm", "", True), (tty, "xterm", "1", False),
+                    (tty, "dumb", "", False), (pipe, "xterm", "", False)):
+                with self.subTest(term=term, no_color=no_color, tty=output.isatty()), \
+                        patch.object(sys, "stdout", output), patch.dict(os.environ, TERM=term, NO_COLOR=no_color), \
+                        terminal_ui.Terminal() as terminal:
+                    for kind, code in (("error", 31), ("timing", 32), ("log", 2)):
+                        expected = f"\033[{code}mmessage\033[0m" if styled else "message"
+                        self.assertEqual(terminal.style("message", kind), expected)
+
     def test_idle_watcher_reuses_git_result_and_invalidates_on_ignore_edit(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         rules = self.root / ".gitignore"

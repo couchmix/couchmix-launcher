@@ -14,14 +14,30 @@ BUILD = Path(__file__).resolve().parents[1] / "templates/sdl3/build.py"
 # Produce Clang-style NMake dependencies. The trace distinguishes compilation
 # from linking, including when a deliberately deleted header breaks a build.
 DRIVER = r'''
+import os
 from pathlib import Path
 import sys
+import time
 
 args = sys.argv[1:]
 output = Path(args[args.index("-o") + 1])
 if "-c" in args:
     source = Path(args[args.index("-c") + 1])
-    print("compile " + source.name, flush=True)
+    if os.environ.get("TEST_PARALLEL_COMPILE"):
+        # Split both streams mid-line and force the two compilers to overlap.
+        print("compile ", end="", flush=True)
+        print("warning from ", end="", file=sys.stderr, flush=True)
+        Path(source.name + ".started").touch()
+        other = "other.cpp" if source.name == "main.c" else "main.c"
+        deadline = time.monotonic() + 10
+        while not Path(other + ".started").exists():
+            if time.monotonic() >= deadline:
+                raise SystemExit("other compiler did not start")
+            time.sleep(0.01)
+        print(source.name, flush=True)
+        print(source.name, file=sys.stderr, flush=True)
+    else:
+        print("compile " + source.name, flush=True)
     names = [source]
     if source.name == "main.c":
         names.extend([source.parent / "outer.h", source.parent / "inner opts.h"])
@@ -57,10 +73,19 @@ class Starter(unittest.TestCase):
                 result = subprocess.run([sys.executable, root / "build.py"], env=env, cwd=root,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, ok, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), list(expected))
+                if env.get("TEST_PARALLEL_COMPILE"):
+                    self.assertCountEqual(result.stderr.splitlines(), ["warning from main.c", "warning from other.cpp"])
+                actual = result.stdout.splitlines()
+                if "link" in expected:
+                    self.assertEqual(actual[-1:], ["link"])
+                self.assertCountEqual(actual, expected)
 
+            if (os.cpu_count() or 1) > 1:
+                env["TEST_PARALLEL_COMPILE"] = "1"
             build("compile main.c", "compile other.cpp", "link")
+            env.pop("TEST_PARALLEL_COMPILE", None)
             game = root / "build/cart/bin/game"
+            self.assertEqual(game.read_bytes(), b"main.couter.hinner opts.hother.cpp")
             initial = game.stat().st_mtime_ns
             build()
             (root / "manifest.json").write_text('{"release": 2}')
@@ -104,3 +129,25 @@ class Starter(unittest.TestCase):
             build("link")
             self.assertIn(b"edited nested C++", game.read_bytes())
             self.assertNotIn(b"physics/step.c", game.read_bytes())
+
+    def test_compile_failure_stops_scheduling_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            for name in ("a.c", "b.c", "c.cpp"):
+                (src / name).touch()
+            shutil.copyfile(BUILD, root / "build.py")
+            driver = root / "fail.py"
+            driver.write_text("from pathlib import Path\nimport sys\n"
+                              "name = Path(sys.argv[sys.argv.index('-c') + 1]).name\n"
+                              "print(name, flush=True)\nsys.exit('failed ' + name)\n")
+            command = json.dumps([sys.executable, str(driver)])
+            env = dict(os.environ, COUCHMIX_CC_ARGV=command, COUCHMIX_CXX_ARGV=command)
+            launch = "import os, runpy; os.cpu_count = lambda: 1; runpy.run_path('build.py')"
+            result = subprocess.run([sys.executable, "-c", launch], cwd=root, env=env,
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.splitlines(), ["a.c"])
+            self.assertIn("failed a.c", result.stderr)
+            self.assertFalse((root / "build/cart/bin/game").exists())

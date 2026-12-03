@@ -30,11 +30,14 @@ TVs are available.
 
 The SDL3 starter supports a gamepad or keyboard, Home pause and resume,
 and saving on quit. Edit its files under `src/`. Its Python build script
-compiles C and C++ sources into `build/cart`. Editing a source or header
-rebuilds the affected objects. Editing only the manifest or cover skips the
-compiler and linker. The development loop rebuilds
-on watched edits, streams game logs, and shows frame times, memory and
-resolution in an interactive terminal.
+compiles changed C and C++ sources in parallel into `build/cart`. Editing a
+header rebuilds the affected objects. Editing only the manifest or cover
+skips the compiler and linker. The development loop uses a 50 ms settle
+window to group editor saves, streams game logs, and reports the time from
+detecting an edit to the first frame. The CLI packs a directory cart locally
+on each rebuild. Simulators and paired TVs with delta sync request only the
+file contents missing from their install.
+The terminal HUD shows frame times, memory and resolution.
 
 ```sh
 couchmix build
@@ -58,8 +61,10 @@ largest reference budget (3,584 MiB). Use `couchmix check --board 2GB` or
 
 While the dev loop is running, press `r` to rebuild, `s` to reset the
 save and relaunch, `h` for Home, `p` for a screenshot, `t` to switch between
-the TV and the simulator, or `c` for the
-runtime checks. From another terminal, `couchmix input --pad 1 A right:500ms`
+the TV and the simulator, or `c` for the runtime checks. Press `o` to open
+the simulator's TV window, including after starting with `--no-open`. On a
+hardware TV, `o` opens the loopback viewer configured with `--viewer-port`.
+From another terminal, `couchmix input --pad 1 A right:500ms`
 exercises the input service on the selected console.
 
 Run `couchmix serve` in the project to try **Add a game**, updates and
@@ -325,8 +330,8 @@ See [console/carts](../console/carts/) for small examples in C.
   installs it durably on the console before reporting success, and with
   `--launch` starts it afterwards. Give it a tree and it packs it first. An
   identical repeat push skips re-uploading and confirms the existing install.
-  On hardware that advertises file-based updates, a tree push sends a file
-  index, the sibling manifest, and the payloads the console needs. Editing one
+  On simulators and hardware TVs that advertise file-based updates, a tree
+  push sends a file index, the sibling manifest, and the payloads the console needs. Editing one
   file sends just that file's bytes plus metadata. The console rebuilds the
   stored archive and hardlinks verified, mode-matching files into a fresh
   installation. Prepacked carts keep their exact archive bytes. Older consoles

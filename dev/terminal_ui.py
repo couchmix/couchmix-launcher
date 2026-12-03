@@ -64,7 +64,14 @@ class Terminal:
             import tty
             self.old = termios.tcgetattr(sys.stdin)
             tty.setcbreak(sys.stdin)
+        self.color = self.tty and os.environ.get("TERM") != "dumb" and not os.environ.get("NO_COLOR")
         return self
+
+    def style(self, text, kind):
+        if not self.color or not text:
+            return text
+        code = {"timing": 32, "error": 31, "log": 2}[kind]
+        return f"\033[{code}m{text}\033[0m"
 
     def key(self):
         if not self.tty:

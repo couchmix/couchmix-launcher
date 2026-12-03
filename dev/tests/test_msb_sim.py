@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_tool import load_tool, TOOL
 
@@ -60,6 +60,16 @@ class Simulator(unittest.TestCase):
             "msb", "--local", "exec", "--stream", "-q", "--user", "couch", "-e", "HOME=/home/couch",
             "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
             self.sim.container, "--", "python3", "-u", "-c", "script", "arg"])
+
+    def test_directory_cart_negotiates_delta_with_current_guest(self):
+        agent = Mock(target=self.sim)
+        agent.sup.side_effect = [
+            {"dev_delta_v1": True, "dev_delta_max_bytes": 8192, "dev_delta_large_first": True},
+            {},  # A restarted guest can be running an older supervisor.
+        ]
+        self.assertEqual(cli.delta_pack_options(agent), {"stored_limit": 8192, "large_first": True})
+        self.assertEqual(cli.delta_pack_options(agent), {})
+        self.assertEqual(agent.ensure.call_count, 2)
 
     def test_windows_uses_a_persistent_ext4_disk(self):
         self.sim.disk_state = True

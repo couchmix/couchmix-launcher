@@ -1,4 +1,5 @@
 """Tests for the stdlib-only native OS file watcher and polling fallback."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -151,6 +152,42 @@ class FileWatcherTests(unittest.TestCase):
             ext_proj = cli.Project(str(proj_dir / "couchmix-dev.json"))
             with cli.project_watcher(ext_proj) as w:
                 self.assertEqual(w.backend, "poll")
+
+    def test_dev_builds_once_after_a_multi_file_save(self):
+        cli = load_tool()
+        cli.dev_modules()
+        import terminal_ui
+
+        project = mock.Mock(build_cmd="build")
+        files = {"a.c": 0, "b.c": 0}
+        project.scan.side_effect = lambda captures: files.copy()
+        built = []
+
+        def build(**kwargs):
+            built.append(files.copy())
+            return True, "", 0
+        project.build.side_effect = build
+
+        watcher = mock.Mock()
+
+        def first_save(timeout):
+            files["a.c"] = 1
+            watcher.wait.side_effect = KeyboardInterrupt
+        watcher.wait.side_effect = first_save
+
+        def second_save(seconds):
+            self.assertEqual(seconds, 0.05)
+            files["b.c"] = 1
+
+        with mock.patch.object(cli, "project_watcher", return_value=nullcontext(watcher)), \
+                mock.patch.object(cli, "Agent"), mock.patch.object(cli, "report"), \
+                mock.patch.object(cli, "say"), mock.patch.object(cli.time, "sleep", side_effect=second_save), \
+                mock.patch.object(cli, "cycle", return_value=(True, "digest", False)), \
+                mock.patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
+                mock.patch.object(terminal_ui, "Terminal", return_value=nullcontext(mock.Mock(tty=False))), \
+                mock.patch.object(terminal_ui, "LiveLog"), self.assertRaises(KeyboardInterrupt):
+            cli.dev_session(mock.Mock(verbose=False, viewer_port=None), project, mock.Mock(port=5901), set())
+        self.assertEqual(built, [{"a.c": 0, "b.c": 0}, {"a.c": 1, "b.c": 1}])
 
     def test_zipapp_bundles_watcher(self):
         import importlib.util

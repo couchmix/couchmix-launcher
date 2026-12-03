@@ -1509,6 +1509,7 @@ class Project:
     def __init__(self, path):
         self.path = path
         self.watch_filter = None
+        self._sdk_env = None
         self.dir = os.path.dirname(path)
         try:
             with open(path) as f:
@@ -1550,7 +1551,9 @@ class Project:
         managed = managed or self.cfg.get("toolchain") == "couchmix-1"
         if managed:
             try:
-                env.update(sdk_module().build_environment())
+                if self._sdk_env is None:
+                    self._sdk_env = sdk_module().build_environment()
+                env.update(self._sdk_env)
             except (OSError, RuntimeError, ValueError) as e:
                 return False, str(e), time.monotonic() - t
         env["PWD"] = self.dir
@@ -1593,12 +1596,13 @@ class Project:
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             return None
 
-    def packed(self, stored_limit=None, large_first=False):
+    def packed(self, stored_limit=None, large_first=False, hashes=None):
         """The cart to send, and a temp directory to remove after, or None:
         the .cmx, or the tree packed into one."""
         if not self.tree:
             return self.cart, None
-        return pack_tree(self.cart, self.console_cart, os.path.relpath(self.cart, self.dir), stored_limit, large_first)
+        return pack_tree(self.cart, self.console_cart, os.path.relpath(self.cart, self.dir), stored_limit,
+                         large_first, hashes)
 
     def scan(self, skip=()):
         """{relative path: (mtime, size)} of the watched files."""
@@ -1640,7 +1644,7 @@ def runner_modules():
     return manifest, pack
 
 
-def pack_tree(tree, name, label=None, stored_limit=None, large_first=False):
+def pack_tree(tree, name, label=None, stored_limit=None, large_first=False, hashes=None):
     """A tree packed into name, a .cmx in a new temp directory: (its path,
     the directory). What pack.py refuses (no manifest, a symlink, a program
     built for another machine or statically linked) the console would too,
@@ -1650,7 +1654,7 @@ def pack_tree(tree, name, label=None, stored_limit=None, large_first=False):
     d = tempfile.mkdtemp(prefix="couchmix-dev-")
     out = os.path.join(d, name)
     try:
-        pack.pack(tree, out, compress=False, stored_limit=stored_limit, large_first=large_first)
+        pack.pack(tree, out, compress=False, stored_limit=stored_limit, large_first=large_first, hashes=hashes)
     except BaseException as e:  # ^C mid-pack too: the temp directory goes
         shutil.rmtree(d, True)
         if isinstance(e, manifest.Refused):
@@ -1797,6 +1801,22 @@ def init_agents(d):
         "uses your console")
 
 
+def open_viewer(url):
+    import webbrowser
+    if os.name != "posix" or sys.platform == "darwin":
+        return webbrowser.open(url, new=0, autoraise=True)
+    try:
+        browser = webbrowser.get()
+    except webbrowser.Error:
+        return False
+    # Headless sessions can select a foreground text browser. It would take
+    # over the terminal and cannot render the simulator's JavaScript viewer.
+    if isinstance(browser, webbrowser.Elinks) or (
+            isinstance(browser, webbrowser.GenericBrowser) and not isinstance(browser, webbrowser.BackgroundBrowser)):
+        return False
+    return browser.open(url, new=0, autoraise=True)
+
+
 def cmd_up(args, target, project):
     if isinstance(target, Console):
         target.ready()
@@ -1813,8 +1833,7 @@ def cmd_up(args, target, project):
     url = f"http://127.0.0.1:{target.port}/"
     say(f"Couchmix TV is ready at {url}")
     if not getattr(args, "no_open", False):
-        import webbrowser
-        webbrowser.open(url)
+        open_viewer(url)
 
 
 def cmd_down(args, target, project):
@@ -1886,14 +1905,19 @@ def dev_hud(status, stats):
     return clean_text(" | ".join(fields), 512)
 
 
+def viewer_port(args, target):
+    if args.viewer_port is not None:
+        if not 1 <= args.viewer_port <= 65535:
+            raise Fail("--viewer-port must be between 1 and 65535")
+        return args.viewer_port
+    if target.name == "sim":
+        return target.port
+
+
 def viewer_attachment(args, project, target):
-    port = args.viewer_port
-    if port is None and target.name == "sim":
-        port = getattr(target, "port", 5901)
+    port = viewer_port(args, target)
     if port is None:
         return nullcontext()
-    if not 1 <= port <= 65535:
-        raise Fail("--viewer-port must be between 1 and 65535")
     from viewer_push import Attachment
     store = load_consoles()
     which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
@@ -1901,9 +1925,11 @@ def viewer_attachment(args, project, target):
     if isinstance(target, PinnedConsole):
         cid = target.id
     elif target.name == "sim":
-        cid = remembered(which, store)
-    pin = read_pins().get(cid)
-    if not cid or not pin:
+        if not which and args.viewer_port is None:
+            return nullcontext()
+        cid = remembered(which, store) if which else None
+    pin = read_pins().get(cid) if cid else None
+    if not pin:
         say("Push to paired TV requires a TV selected by its paired ID or name.")
         return nullcontext()
 
@@ -1980,6 +2006,18 @@ def project_watcher(project):
     return FileWatcher(root_abs, extra_paths=extra, force_poll=external)
 
 
+def settle_edits(watcher, scan, snapshot):
+    """Wait for a quiet 50 ms between saves, bounded so a busy editor can still build."""
+    for _ in range(10):
+        time.sleep(0.05)
+        watcher.clear()
+        again = scan()
+        if again == snapshot:
+            break
+        snapshot = again
+    return snapshot
+
+
 def dev_session(args, project, target, captures):
     from terminal_ui import Terminal, LiveLog
 
@@ -1989,7 +2027,9 @@ def dev_session(args, project, target, captures):
     with closing(Agent(target)) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
             Terminal() as terminal, viewer_attachment(args, project, target) as viewer, \
             project_watcher(project) as watcher:
-        say("r rebuild   s reset save   h Home   p screenshot   t switch target   c check   Ctrl-C stop")
+        port = viewer_port(args, target)
+        open_hint = "   o open TV" if port is not None else ""
+        say(f"r rebuild   s reset save   h Home   p screenshot{open_hint}   t switch target   c check   Ctrl-C stop")
         last, reset, base, mark = None, False, None, agent.mark()
         current = None
         previous_writes = set()
@@ -1997,7 +2037,7 @@ def dev_session(args, project, target, captures):
 
         def refresh():
             nonlocal update, mark
-            logs.drain(lambda line: say(clean_text(line, 8192)))
+            logs.drain(lambda line: say(terminal.style(clean_text(line, 8192), "log")))
             mark = report(agent, project, mark)
             now = time.monotonic()
             if now >= update:
@@ -2022,6 +2062,11 @@ def dev_session(args, project, target, captures):
             if base is None or current is None or watcher.changed():
                 watcher.clear()
                 current = scan()
+            t_change = None
+            if base is not None and current != base:
+                t_change = time.monotonic()
+                if key not in ("r", "s"):
+                    current = settle_edits(watcher, scan, current)
             if key in ("r", "s") or current != base:
                 reset = reset or key == "s"
                 if project.build_cmd:
@@ -2043,7 +2088,8 @@ def dev_session(args, project, target, captures):
                 current = after
                 if current != base:
                     watcher.mark_dirty()
-                _, last, reset = cycle(agent, project, last, reset, args.verbose, build=build, viewer=viewer)
+                _, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
+                                       build=build, viewer=viewer, terminal=terminal)
             try:
                 if key == "h":
                     reply = agent.sup("home")
@@ -2054,6 +2100,12 @@ def dev_session(args, project, target, captures):
                     capture_frame(target, filename)
                     captures.add(os.path.relpath(filename, project.dir).replace(os.sep, "/"))
                     say(filename)
+                elif key == "o":
+                    if port is None:
+                        raise Fail("use --viewer-port with a local SSH forward to the TV viewer")
+                    url = f"http://127.0.0.1:{port}/"
+                    if not open_viewer(url):
+                        raise Fail(f"open {url} in your browser")
                 elif key == "t":
                     switch_args = argparse.Namespace(**vars(args))
                     switch_args.target = "console" if target.name == "sim" else "sim"
@@ -2070,7 +2122,7 @@ def dev_session(args, project, target, captures):
                     say("Check passed: " + json.dumps(checked))
                     play(agent, project.console_cart)
             except (Fail, RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, runner_modules()[0].Refused) as e:
-                label = {"c": "Check", "p": "Screenshot", "h": "Home", "t": "Target switch"}[key]
+                label = {"c": "Check", "p": "Screenshot", "h": "Home", "t": "Target switch", "o": "Open TV"}[key]
                 say(f"{label} failed: {clean_text(e, 1024)}")
             watcher.wait(min(POLL, 0.05) if terminal.tty else POLL)
 
@@ -2093,7 +2145,7 @@ def cmd_run(args, target, project):
         agent.close()
 
 
-def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None, viewer=None):
+def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None, viewer=None, terminal=None):
     """Builds (or takes build, a build's result), and if that works copies
     the cart over and puts it in front (a restart if it's running: the
     save is written first). A failed build leaves the game alone. Says
@@ -2104,21 +2156,24 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
     keeps = "; the game keeps running" if last else ""
     if not ok:
         if project.build_cmd:
-            say(f"{stamp()} the build failed ({took:.2f} s){keeps}:\n{out.rstrip()}")
+            error = f"{stamp()} the build failed ({took:.2f} s){keeps}:\n{out.rstrip()}"
         else:
-            say(f"{stamp()} {out.rstrip()}{keeps}")
+            error = f"{stamp()} {out.rstrip()}{keeps}"
+        say(terminal.style(error, "error") if terminal else error)
         return False, last, reset_save
     if verbose and out.strip():
         say(out.rstrip())
     built = f"built in {took:.2f} s, " if project.build_cmd else ""
     try:
         options = delta_pack_options(agent) if project.tree else {}
-        src, tmp = project.packed(**options)
+        hashes = runner_modules()[1].PackHashes() if options else None
+        src, tmp = project.packed(hashes=hashes, **options)
     except Fail as e:
         say(f"{stamp()} {e}{keeps}")
         return False, last, reset_save
     try:
-        result = send(agent, project, src, last, reset_save, built, keeps, t_change, bool(options))
+        result = send(agent, project, src, last, reset_save, built, keeps, t_change, bool(options), terminal,
+                      hashes=hashes)
         if viewer and result[0]:
             try:
                 if viewer.remember(src, tmp, result[1]):
@@ -2174,13 +2229,12 @@ def _local_cover_for_cart(src, manifest_src):
 
 
 def delta_pack_options(agent):
-    """Select a stored ZIP layout the paired supervisor can reconstruct."""
-    if isinstance(agent.target, Console):
-        agent.ensure()
-        status = agent.sup("status")
-        limit = status.get("dev_delta_max_bytes")
-        if status.get("dev_delta_v1") is True and type(limit) is int and limit > 0:
-            return {"stored_limit": limit, "large_first": status.get("dev_delta_large_first") is True}
+    """Select a stored ZIP layout the target supervisor can reconstruct."""
+    agent.ensure()
+    status = agent.sup("status")
+    limit = status.get("dev_delta_max_bytes")
+    if status.get("dev_delta_v1") is True and type(limit) is int and limit > 0:
+        return {"stored_limit": limit, "large_first": status.get("dev_delta_large_first") is True}
     return {}
 
 
@@ -2212,7 +2266,7 @@ def remove_stage(agent, name):
             pass
 
 
-def upload_delta(agent, name, src, digest, wait):
+def upload_delta(agent, name, src, digest, wait, hashes=None):
     """Send the supervisor's requested members of a private, CLI-packed archive."""
     with zipfile.ZipFile(src) as archive:
         files = {}
@@ -2220,8 +2274,11 @@ def upload_delta(agent, name, src, digest, wait):
         for info in archive.infolist():
             if info.compress_type != zipfile.ZIP_STORED:
                 return None  # stored would have exceeded the console's archive limit
-            with archive.open(info) as f:
-                sha = stream_digest(f)
+            if hashes is not None:
+                sha = hashes.members[info.filename]
+            else:
+                with archive.open(info) as f:
+                    sha = stream_digest(f)
             mode = (info.external_attr >> 16) & 0o777
             files[info.filename] = {"sha256": sha, "size": info.file_size, "mode": mode}
             by_hash[sha] = info
@@ -2265,13 +2322,13 @@ def upload_archive(agent, name, src, wait):
         remove_stage(agent, staged_manifest)
 
 
-def install_cart(agent, name, src, digest=None, delta=False):
+def install_cart(agent, name, src, digest=None, delta=False, hashes=None):
     """Check for an installed cart, then stage and prepare the bytes the console needs."""
     try:
         size = os.path.getsize(src)
         if not os.path.isfile(src + ".json"):
             raise Fail(f"missing sibling manifest {src}.json")
-        digest = digest or cart_digest(src)
+        digest = digest or (hashes.digest if hashes is not None else cart_digest(src))
     except OSError as e:
         raise Fail(str(e))
     wait = PREPARE_WAIT + 15.0
@@ -2281,7 +2338,7 @@ def install_cart(agent, name, src, digest=None, delta=False):
     uploaded = False
     if r.get("ok") and r.get("need_upload"):
         use_delta = delta and r.get("delta_v1") is True
-        r = upload_delta(agent, name, src, digest, wait) if use_delta else None
+        r = upload_delta(agent, name, src, digest, wait, hashes) if use_delta else None
         if r is None:
             r = upload_archive(agent, name, src, wait)
         uploaded = True
@@ -2293,11 +2350,11 @@ def install_cart(agent, name, src, digest=None, delta=False):
             "uploaded": uploaded, "took_s": r.get("took_s")}
 
 
-def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=False):
+def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=False, terminal=None, hashes=None):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
     try:
-        digest = cart_digest(src)
+        digest = hashes.digest if hashes is not None else cart_digest(src)
     except OSError as e:  # gone since the build looked (something else makes it)
         say(f"{stamp()} can't read the cart: {e}{keeps}")
         return False, last, reset_save
@@ -2306,9 +2363,10 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=Fa
         if digest == last and not reset_save:
             st = agent.sup("status")
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
-                say(f"{stamp()} {built}the same cart, so the game carries on")
+                timing = terminal.style(built, "timing") if terminal else built
+                say(f"{stamp()} {timing}the same cart, so the game carries on")
                 return True, last, False
-        installed = install_cart(agent, project.console_cart, src, digest=digest, delta=delta)
+        installed = install_cart(agent, project.console_cart, src, digest=digest, delta=delta, hashes=hashes)
         digest = installed["sha256"]
         agent.sup("carts_changed")
     except Fail as e:
@@ -2323,7 +2381,10 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=Fa
         say(f"{stamp()} {e}")
         return False, None, reset_save
     after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
-    say(f"{stamp()} {project.console_cart} {how} on {agent.target}: {built}first frame {start:.2f} s later{after}")
+    timing = f"{built}first frame {start:.2f} s later{after}"
+    if terminal:
+        timing = terminal.style(timing, "timing")
+    say(f"{stamp()} {project.console_cart} {how} on {agent.target}: {timing}")
     return True, digest, False
 
 
@@ -2362,15 +2423,10 @@ def watch(agent, project, last, base=None, reset_save=False, verbose=False):
             snap = project.scan(outputs)
             if snap == base:
                 continue
-            # Editors save in steps; let it settle.
-            for _ in range(10):
-                time.sleep(0.05)
-                watcher.clear()
-                again = project.scan(outputs)
-                if again == snap:
-                    break
-                snap = again
             t_change = time.monotonic()
+            snap = settle_edits(watcher, lambda: project.scan(outputs), snap)
+            if snap == base:
+                continue
             what = changed(base, snap)
             say(f"{stamp()} {', '.join(what[:3])}{' and more' if len(what) > 3 else ''} changed")
             build = project.build()
@@ -2417,15 +2473,16 @@ def cmd_push(args, target, project):
     agent = Agent(target)
     try:
         options = delta_pack_options(agent) if tree else {}
+        hashes = runner_modules()[1].PackHashes() if options else None
         if tree:
             name = clean_name(os.path.basename(os.path.abspath(src))) + CART_EXT
-            src, tmp = pack_tree(src, name, **options)
+            src, tmp = pack_tree(src, name, hashes=hashes, **options)
         name = os.path.basename(src)
         try:
             size = os.path.getsize(src)
         except OSError as e:
             raise Fail(str(e))
-        installed = install_cart(agent, name, src, delta=bool(options))
+        installed = install_cart(agent, name, src, delta=bool(options), hashes=hashes)
         agent.sup("carts_changed")
         if not installed["uploaded"] and installed["reused"]:
             note = " (already installed)"
@@ -2658,9 +2715,10 @@ def record_check_memory(report, memory):
 
 def check_runtime(agent, project, report, board=None):
     options = delta_pack_options(agent) if project.tree else {}
-    source, temp = project.packed(**options)
+    hashes = runner_modules()[1].PackHashes() if options else None
+    source, temp = project.packed(hashes=hashes, **options)
     try:
-        install_cart(agent, project.console_cart, source, delta=bool(options))
+        install_cart(agent, project.console_cart, source, delta=bool(options), hashes=hashes)
     finally:
         if temp:
             shutil.rmtree(temp, True)
