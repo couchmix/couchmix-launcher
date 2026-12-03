@@ -109,30 +109,6 @@ jobs:
         run: |
           COUCHMIX_ARTIFACT_DIR="$PWD/dist" sh dist/install.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Verify Homebrew formula install and test on macOS
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
-          HOMEBREW_NO_ENV_HINTS: '1'
-        run: |
-          set -euo pipefail
-          ruby -c dist/couchmix.rb
-          tap=couchmix-ci/test
-          brew tap-new --no-git "$tap"
-          tap_repo=$(brew --repository "$tap")
-          trap 'brew uninstall --force "$tap/couchmix" >/dev/null 2>&1 || true; brew untap "$tap" >/dev/null 2>&1 || true' EXIT
-          mkdir -p "$tap_repo/Formula"
-          python3 -c 'import pathlib, re, sys
-          formula = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-          local_url = pathlib.Path(sys.argv[2]).resolve().as_uri()
-          updated, count = re.subn(r"url \"https://[^\"]+/couchmix\.pyz\"", lambda _: f"url \"{local_url}\"", formula)
-          assert count == 1, "expected one couchmix.pyz url in formula"
-          pathlib.Path(sys.argv[3]).write_text(updated, encoding="utf-8")' \
-            dist/couchmix.rb dist/couchmix.pyz "$tap_repo/Formula/couchmix.rb"
-          brew install --formula "$tap/couchmix"
-          brew test "$tap/couchmix"
       - name: Install the CLI and verify pairing and builds as a standard Windows user
         if: runner.os == 'Windows'
         shell: pwsh
@@ -271,15 +247,3 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GHCR_USER" --password-stdin ghcr.io
           python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" \
             --image-layout "$RUNNER_TEMP/layout" --expected-image-digest "$IMAGE_DIGEST" --source-revision "$GITHUB_SHA" --publish
-      - name: Update Homebrew tap formula
-        if: vars.COUCHMIX_HOMEBREW_TAP != '' && !contains(github.ref_name, '-')
-        env:
-          GH_TOKEN: ${{ secrets.COUCHMIX_HOMEBREW_TAP_TOKEN }}
-          COUCHMIX_HOMEBREW_TAP: ${{ vars.COUCHMIX_HOMEBREW_TAP }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo 'COUCHMIX_HOMEBREW_TAP is set, but secret COUCHMIX_HOMEBREW_TAP_TOKEN is missing.' >&2
-            exit 1
-          fi
-          python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" \
-            --dist-dir dist --publish-homebrew-tap "$COUCHMIX_HOMEBREW_TAP"

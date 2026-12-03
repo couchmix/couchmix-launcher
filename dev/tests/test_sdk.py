@@ -111,7 +111,7 @@ class SDK(unittest.TestCase):
         url = "https://example.invalid/asset"
         cert_failure = artifacts.urllib.error.URLError(artifacts.ssl.SSLCertVerificationError("missing root"))
         for plat, which_val, expected_curl in (
-            ("darwin", "/opt/homebrew/bin/curl", "/usr/bin/curl" if Path("/usr/bin/curl").is_file() else "/opt/homebrew/bin/curl"),
+            ("darwin", "/usr/local/bin/curl", "/usr/bin/curl" if Path("/usr/bin/curl").is_file() else "/usr/local/bin/curl"),
             ("linux", "/usr/bin/curl", "/usr/bin/curl"),
         ):
             with self.subTest(platform=plat), \

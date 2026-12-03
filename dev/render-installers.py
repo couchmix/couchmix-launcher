@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render release installers and the Homebrew formula after building DIST_DIR/couchmix.pyz."""
+"""Render release installers after building DIST_DIR/couchmix.pyz."""
 import argparse
 import hashlib
 from pathlib import Path

@@ -1,5 +1,4 @@
 """Exercise kit release gates and retries without accessing a registry or GitHub."""
-import base64
 import copy
 import hashlib
 import importlib.util
@@ -308,7 +307,7 @@ class Release(unittest.TestCase):
         prefix = f"https://github.com/{self.repo}/releases/download/"
         with zipfile.ZipFile(self.dist / "couchmix.pyz") as app:
             self.assertEqual(json.loads(app.read("sdk/sysroot.json"))["url"], prefix + TAG + "/" + release.archive_name(TAG))
-        for name in ("install.sh", "install.ps1", "couchmix.rb"):
+        for name in ("install.sh", "install.ps1"):
             self.assertIn(prefix, (self.dist / name).read_text())
         def view(repo, tag):
             self.assertEqual((repo, tag), (self.repo, TAG))
@@ -341,76 +340,3 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dev-console.json"):
             release.publish(TAG, self.dist)
         remote.assert_not_called()
-
-    def test_homebrew_tap_publish_create_retry_and_update(self):
-        image = self.resolve()
-        release.build(TAG, self.archive, self.dist, image)
-        formula = (self.dist / "couchmix.rb").read_bytes()
-        tap = "couchmix/homebrew-tap"
-        state = {"visibility": "public", "content": None, "sha": None, "puts": []}
-
-        def fake_gh(*args, missing_ok=False):
-            self.assertEqual(args[0], "api")
-            if args[1] == f"repos/{tap}":
-                return state["visibility"]
-            if args[1] == f"repos/{tap}/contents/Formula/couchmix.rb":
-                if state["content"] is None:
-                    self.assertTrue(missing_ok)
-                    return None
-                return json.dumps({
-                    "sha": state["sha"],
-                    "content": base64.b64encode(state["content"]).decode("ascii") + "\n",
-                })
-            if args[1:4] == ("--method", "PUT", f"repos/{tap}/contents/Formula/couchmix.rb"):
-                fields = {}
-                it = iter(args[4:])
-                for flag in it:
-                    self.assertEqual(flag, "-f")
-                    key, val = next(it).split("=", 1)
-                    fields[key] = val
-                if state["sha"] is not None:
-                    self.assertEqual(fields.get("sha"), state["sha"])
-                else:
-                    self.assertNotIn("sha", fields)
-                state["content"] = base64.b64decode(fields["content"])
-                state["sha"] = hashlib.sha1(state["content"]).hexdigest()
-                state["puts"].append(fields["message"])
-                return "{}"
-            self.fail(f"unexpected gh call: {args}")
-
-        self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=fake_gh))
-
-        # Prereleases skip tap updates by default.
-        self.assertFalse(release.publish_homebrew("v1.2.3-rc.1", self.dist, tap))
-        self.assertEqual(state["puts"], [])
-
-        # Private tap repository is refused before writing.
-        state["visibility"] = "private"
-        with self.assertRaisesRegex(ValueError, "must be public"):
-            release.publish_homebrew(TAG, self.dist, tap)
-        state["visibility"] = "public"
-
-        # Tampered formula is refused before touching GitHub.
-        (self.dist / "couchmix.rb").write_text("# tampered\n")
-        with self.assertRaisesRegex(ValueError, "verified CLI"):
-            release.publish_homebrew(TAG, self.dist, tap)
-        (self.dist / "couchmix.rb").write_bytes(formula)
-
-        # First publish creates Formula/couchmix.rb; retry with same bytes is a no-op.
-        self.assertTrue(release.publish_homebrew(TAG, self.dist, tap))
-        self.assertEqual(state["content"], formula)
-        self.assertEqual(state["puts"], ["couchmix 1.2.3"])
-        self.assertTrue(release.publish_homebrew(TAG, self.dist, tap))
-        self.assertEqual(state["puts"], ["couchmix 1.2.3"])
-
-        # Upgrading to a newer version sends the previous blob sha and replaces the formula.
-        next_dist = self.root / "dist-next"
-        release.build("v1.2.4", self.archive, next_dist, image)
-        self.assertTrue(release.publish_homebrew("v1.2.4", next_dist, tap))
-        self.assertEqual(state["content"], (next_dist / "couchmix.rb").read_bytes())
-        self.assertEqual(state["puts"], ["couchmix 1.2.3", "couchmix 1.2.4"])
-
-    def test_installed_app_resolves_homebrew_and_shell_wrappers(self):
-        hb_wrapper = self.root / "hb-couchmix"
-        hb_wrapper.write_text('#!/bin/sh\nCOUCHMIX_APP="/opt/homebrew/Cellar/couchmix/1.2.3/libexec/couchmix.pyz"\nexec python3 "$COUCHMIX_APP" "$@"\n')
-        self.assertEqual(smoke.installed_app(hb_wrapper), Path("/opt/homebrew/Cellar/couchmix/1.2.3/libexec/couchmix.pyz"))

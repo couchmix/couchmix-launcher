@@ -115,7 +115,7 @@ pkg-config and CMake package metadata. If the host has no pkg-config, Zig
 builds the pinned u-config source included in the sysroot.
 
 To try an unpublished kit, build the sysroot on a Debian release machine,
-then assemble the zipapp and render the installers and Homebrew formula:
+then assemble the zipapp and render the installers:
 
 ```sh
 python3 dev/sdk/build-sysroot.py -o dist/couchmix-1-sysroot-0.1.0.tar.zst
@@ -132,15 +132,6 @@ In PowerShell on Windows x64, set `$env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path di
 and run `. ./dist/install.ps1`. Keep the variable set for the first build
 so it can use the local sysroot. Both installers and the build command
 check local artifacts against the same SHA-256 digests as downloads.
-
-For Homebrew on macOS and Linux, each release also renders `dist/couchmix.rb`
-(pinned to the release's `couchmix.pyz` SHA-256 with `python@3.13`). To
-publish `Formula/couchmix.rb` automatically on stable version tags so users
-can run `brew install couchmix/tap/couchmix`, create a public tap repository
-(for example `couchmix/homebrew-tap`), set the Actions repository variable
-`COUCHMIX_HOMEBREW_TAP` to that `OWNER/REPO`, and set the Actions secret
-`COUCHMIX_HOMEBREW_TAP_TOKEN` to a token with **Contents: write** on that
-repository.
 
 Pass `--image-layout /path/to/layout` to `dev/build-release.py` to make a
 full candidate from the two native guest images assembled by

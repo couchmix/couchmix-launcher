@@ -5,7 +5,7 @@ import shlex
 import zipfile
 
 DEFAULT_REPOSITORY = "couchmix/couchmix-launcher"
-INSTALLERS = ("install.sh", "install.ps1", "couchmix.rb")
+INSTALLERS = ("install.sh", "install.ps1")
 
 
 def repository_name(value):
@@ -20,14 +20,9 @@ def image_repository(repository):
     return f"ghcr.io/{owner}/dev-console"
 
 
-def tag_version(tag):
-    return tag[1:] if tag.startswith("v") else tag
-
-
 def installer_bytes(name, tag, digest, repository):
     template = Path(__file__).with_name(name).read_text(encoding="utf-8")
     return (template.replace("@COUCHMIX_TAG@", tag)
-            .replace("@COUCHMIX_VERSION@", tag_version(tag))
             .replace("@COUCHMIX_SHA256@", digest)
             .replace("@COUCHMIX_REPOSITORY@", repository_name(repository))).encode("utf-8")
 

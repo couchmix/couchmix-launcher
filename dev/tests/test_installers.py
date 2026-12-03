@@ -51,18 +51,13 @@ class Installers(unittest.TestCase):
 
     def test_pins(self):
         digest = hashlib.sha256(self.app.read_bytes()).hexdigest()
-        for name in ("install.sh", "install.ps1", "couchmix.rb"):
+        installers = {"install.sh", "install.ps1"}
+        self.assertEqual({p.name for p in self.dist.iterdir()}, installers | {self.app.name})
+        for name in installers:
             installer = (self.dist / name).read_text()
             self.assertIn(digest, installer)
             self.assertIn("v1.2.3", installer)
             self.assertNotIn("@COUCHMIX_", installer)
-        formula = (self.dist / "couchmix.rb").read_text()
-        self.assertIn('version "1.2.3"', formula)
-        self.assertIn("using: :nounzip", formula)
-        self.assertIn('depends_on "python@3.13"', formula)
-        self.assertIn('COUCHMIX_APP="#{libexec}/couchmix.pyz"', formula)
-        if shutil.which("ruby"):
-            subprocess.run(["ruby", "-c", str(self.dist / "couchmix.rb")], check=True, capture_output=True)
         with self.assertRaises(ValueError):
             render("latest", self.dist)
         with self.assertRaisesRegex(ValueError, "OWNER/REPO"):
