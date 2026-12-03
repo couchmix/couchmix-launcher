@@ -1733,7 +1733,10 @@ def cmd_new(args):
         finally:
             os.chdir(old)
         work.rename(dest)
-    say(f"Created {dest}. Run couchmix build in that directory.")
+    target = args.name if re.fullmatch(r"[A-Za-z0-9._/@:+-]+", args.name) else (
+        f'"{args.name}"' if os.name == "nt" else shlex.quote(args.name)
+    )
+    say(f"Created {dest}. Run: cd {target} && {COMMAND} dev")
 
 
 def cmd_init(args, project=None, quiet=False):

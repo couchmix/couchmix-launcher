@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the versioned development kit or publish a verified, complete kit from CI."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import urllib.request
 import zipfile
-from kit_source import DEFAULT_REPOSITORY as REPO, image_repository, installer_bytes, repository_name
+from kit_source import DEFAULT_REPOSITORY as REPO, INSTALLERS, image_repository, installer_bytes, repository_name
 
 DEV = Path(__file__).resolve().parent
 INDEX = {"application/vnd.oci.image.index.v1+json",
@@ -173,7 +174,7 @@ def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revis
         raise ValueError(f"{repository} must be public for anonymous installer and sysroot downloads")
     image = local_image(tag, layout, expected_digest, revision, repository) if layout else resolve_image(tag, repository)
     archive = archive_name(tag)
-    names = {archive, archive + ".sha256", "install.sh", "install.ps1", "couchmix.pyz"}
+    names = {archive, archive + ".sha256", *INSTALLERS, "couchmix.pyz"}
     if set(path.name for path in dist.iterdir()) != names:
         raise ValueError("release artifact set is incomplete or contains unexpected files")
     hashes = {name: sha256(dist / name) for name in sorted(names)}
@@ -188,7 +189,7 @@ def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revis
             resource = "sdk/" + name
             if resource not in app.namelist() or json.loads(app.read(resource)) != metadata:
                 raise ValueError(f"CLI is missing the matching {name} pin")
-    for name in ("install.sh", "install.ps1"):
+    for name in INSTALLERS:
         if (dist / name).read_bytes() != installer_bytes(name, tag, hashes["couchmix.pyz"], repository):
             raise ValueError(f"{name} does not install the verified CLI")
     identity = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
@@ -240,6 +241,34 @@ def verify_downloads(repository, tag, hashes):
             raise ValueError(f"anonymous download differs from the tested asset: {url}")
 
 
+def publish_homebrew(tag, dist, tap_repository, repository=REPO, allow_prerelease=False):
+    """Push the verified couchmix.rb formula to Formula/couchmix.rb in a public Homebrew tap."""
+    from distribution import _gh
+    ver = version(tag)
+    repository_name(repository)
+    repository_name(tap_repository)
+    if "-" in tag and not allow_prerelease:
+        return False
+    formula = (dist / "couchmix.rb").read_bytes()
+    expected = installer_bytes("couchmix.rb", tag, sha256(dist / "couchmix.pyz"), repository)
+    if formula != expected:
+        raise ValueError("couchmix.rb does not install the verified CLI")
+    if _gh("api", f"repos/{tap_repository}", "--jq", ".visibility") != "public":
+        raise ValueError(f"{tap_repository} must be public for Homebrew users to tap it")
+    endpoint = f"repos/{tap_repository}/contents/Formula/couchmix.rb"
+    raw = _gh("api", endpoint, missing_ok=True)
+    existing = json.loads(raw) if raw else None
+    if existing and base64.b64decode(existing.get("content", "")) == formula:
+        return True
+    args = ["api", "--method", "PUT", endpoint,
+            "-f", f"message=couchmix {ver}",
+            "-f", f"content={base64.b64encode(formula).decode('ascii')}"]
+    if existing and existing.get("sha"):
+        args.extend(["-f", f"sha={existing['sha']}"])
+    _gh(*args)
+    return True
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
@@ -247,6 +276,8 @@ if __name__ == "__main__":
     mode.add_argument("--existing-image", action="store_true", help="print the published index digest, or empty if absent")
     mode.add_argument("--archive", type=Path)
     mode.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
+    mode.add_argument("--publish-homebrew-tap", metavar="OWNER/REPO",
+                      help="push the verified couchmix.rb formula to a public Homebrew tap repository")
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--require-image", action="store_true", help="resolve and embed the published multi-arch index")
     images.add_argument("--image-layout", type=Path, help="embed the index from a local release OCI layout")
@@ -262,6 +293,8 @@ if __name__ == "__main__":
             print(existing_digest(args.tag, args.repository))
         elif args.publish:
             publish(args.tag, args.dist_dir, args.repository, args.image_layout, args.expected_image_digest, args.source_revision)
+        elif args.publish_homebrew_tap:
+            publish_homebrew(args.tag, args.dist_dir, args.publish_homebrew_tap, args.repository)
         else:
             image = (local_image(args.tag, args.image_layout, args.expected_image_digest, args.source_revision, args.repository)
                      if args.image_layout else None)

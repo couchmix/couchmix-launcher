@@ -1,13 +1,16 @@
 """Offline release and installer checks. PowerShell tests also run with pwsh on Unix."""
 import hashlib
+import io
 import os
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import venv
 import zipapp
 import zipfile
 
@@ -15,6 +18,8 @@ import zipfile
 DEV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEV))
 render = runpy.run_path(str(DEV / "render-installers.py"))["render"]
+release_native = runpy.run_path(str(DEV / "tests/release-native.py"))
+installed_sim = runpy.run_path(str(DEV / "spikes/installed-sim.py"))
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
 # Stand in for the Windows API when running the installer offline, including on Unix.
@@ -46,11 +51,18 @@ class Installers(unittest.TestCase):
 
     def test_pins(self):
         digest = hashlib.sha256(self.app.read_bytes()).hexdigest()
-        for name in ("install.sh", "install.ps1"):
+        for name in ("install.sh", "install.ps1", "couchmix.rb"):
             installer = (self.dist / name).read_text()
             self.assertIn(digest, installer)
             self.assertIn("v1.2.3", installer)
             self.assertNotIn("@COUCHMIX_", installer)
+        formula = (self.dist / "couchmix.rb").read_text()
+        self.assertIn('version "1.2.3"', formula)
+        self.assertIn("using: :nounzip", formula)
+        self.assertIn('depends_on "python@3.13"', formula)
+        self.assertIn('COUCHMIX_APP="#{libexec}/couchmix.pyz"', formula)
+        if shutil.which("ruby"):
+            subprocess.run(["ruby", "-c", str(self.dist / "couchmix.rb")], check=True, capture_output=True)
         with self.assertRaises(ValueError):
             render("latest", self.dist)
         with self.assertRaisesRegex(ValueError, "OWNER/REPO"):
@@ -61,25 +73,218 @@ class Installers(unittest.TestCase):
         curl = self.root / "curl"
         curl.write_text(
             '#!/bin/sh\nset -eu\n'
-            'test "$4" = "https://github.com/couchmix/couchmix-launcher/releases/download/v1.2.3/couchmix.pyz"\n'
-            'test "$5" = "-o"\ncp "$FIXTURE" "$6"\n'
+            'test "$1" = "-fsSL"\n'
+            'test "$2" = "--proto"\n'
+            'test "$3" = "=https"\n'
+            'test "$4" = "--proto-redir"\n'
+            'test "$5" = "=https"\n'
+            'test "$6" = "https://github.com/couchmix/couchmix-launcher/releases/download/v1.2.3/couchmix.pyz"\n'
+            'test "$7" = "-o"\ncp "$FIXTURE" "$8"\n'
         )
         curl.chmod(0o755)
-        env = dict(os.environ, HOME=str(self.root), SHELL="/bin/bash", FIXTURE=str(self.app), COUCHMIX_ARTIFACT_DIR="",
+        env = dict(os.environ, HOME=str(self.root), SHELL="/bin/bash", FIXTURE=str(self.app),
+                   COUCHMIX_ARTIFACT_DIR="", XDG_DATA_HOME="",
                    PATH=os.pathsep.join([str(self.root), str(Path(sys.executable).parent), os.defpath]))
         installer = ["sh", str(self.dist / "install.sh")]
         for _ in range(2):
-            subprocess.run(installer, env=env, check=True, capture_output=True)
+            run = subprocess.run(installer, env=env, check=True, capture_output=True, text=True)
+            self.assertIn('export PATH="$HOME/.local/bin:$PATH"', run.stdout)
         cli = self.root / ".local/bin/couchmix"
+        stored = self.root / ".local/share/couchmix/couchmix.pyz"
+        self.assertEqual(stored.read_bytes(), self.app.read_bytes())
+        self.assertEqual(release_native["installed_app"](cli), stored.resolve())
+        self.assertEqual(installed_sim["installed_app"](cli), stored.resolve())
         self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
         profile = (self.root / ".bashrc").read_text()
         self.assertEqual(profile.count("export PATH="), 1)
         self.assertEqual((self.root / ".profile").read_text(), profile)
+        self.assertFalse((self.root / ".zshrc").exists())
+
+        # If ~/.local/bin is already on PATH, do not print the PATH snippet.
+        on_path = dict(env, PATH=os.pathsep.join([str(cli.parent), env["PATH"]]))
+        run = subprocess.run(installer, env=on_path, check=True, capture_output=True, text=True)
+        self.assertNotIn("export PATH=", run.stdout)
+
+        # A failed download must leave the existing working CLI intact.
         self.app.write_bytes(b"broken download")
         result = subprocess.run(installer, env=env, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"SHA-256", result.stderr)
         self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
+
+    @unittest.skipUnless(os.name == "posix", "requires sh")
+    def test_unix_standalone_python_fallback_and_xcode_clt_skip(self):
+        # Build a fixture standalone Python archive matching python-build-standalone's layout.
+        archive = self.root / "standalone-python.tar.gz"
+        wrapper_body = f"#!/bin/sh\nexec '{sys.executable}' \"$@\"\n".encode("utf-8")
+        with tarfile.open(archive, "w:gz") as tar:
+            info = tarfile.TarInfo("python/bin/python3")
+            info.size = len(wrapper_body)
+            info.mode = 0o755
+            tar.addfile(info, io.BytesIO(wrapper_body))
+        archive_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+        darwin_pin = "268742d897c489ab565f7d6d00079ddf27cf5960abae4901dfb9abe51a774474"
+        rendered = (self.dist / "install.sh").read_text()
+        self.assertIn(darwin_pin, rendered)
+        script = self.root / "pinned-install.sh"
+        script.write_text(rendered.replace(darwin_pin, archive_sha))
+
+        tools = self.root / "tools"
+        tools.mkdir()
+        # Fake macOS arm64 host with no Xcode CLT installed, even when /usr/bin/python3 exists.
+        (tools / "uname").write_text(
+            '#!/bin/sh\n'
+            'if [ "${1:-}" = "-m" ]; then echo arm64; else echo Darwin; fi\n'
+        )
+        (tools / "uname").chmod(0o755)
+        (tools / "xcode-select").write_text("#!/bin/sh\nexit 2\n")
+        (tools / "xcode-select").chmod(0o755)
+        (tools / "curl").write_text(
+            '#!/bin/sh\nset -eu\n'
+            'url=$6; out=$8\n'
+            'case "$url" in\n'
+            '  */couchmix.pyz) cp "$FIXTURE" "$out";;\n'
+            '  *cpython-3.13.18%2B20261201-aarch64-apple-darwin-install_only_stripped.tar.gz)\n'
+            '    if [ -n "${CORRUPT_PY:-}" ]; then echo corrupt > "$out"; else cp "$PY_FIXTURE" "$out"; fi;;\n'
+            '  *) echo "unexpected url: $url" >&2; exit 1;;\n'
+            'esac\n'
+        )
+        (tools / "curl").chmod(0o755)
+
+        home = self.root / "clean mac"
+        home.mkdir()
+        # Pre-seed an incomplete runtime directory to verify atomic replacement.
+        runtime = home / ".local/share/couchmix/python-3.13.18-aarch64-apple-darwin"
+        (runtime / "bin").mkdir(parents=True)
+        (runtime / "bin/python3").write_text("#!/bin/sh\nexit 99\n")
+        (runtime / "bin/python3").chmod(0o755)
+
+        env = dict(os.environ, HOME=str(home), SHELL="/bin/zsh",
+                   FIXTURE=str(self.app), PY_FIXTURE=str(archive),
+                   COUCHMIX_ARTIFACT_DIR="", XDG_DATA_HOME="",
+                   PATH=os.pathsep.join([str(tools), "/usr/bin", "/bin"]))
+
+        # Corrupt Python archive must fail SHA-256 verification and not install couchmix.
+        bad = subprocess.run(["sh", str(script)], env=dict(env, CORRUPT_PY="1"), capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn(b"SHA-256", bad.stderr)
+        self.assertFalse((home / ".local/bin/couchmix").exists())
+
+        # Valid download installs standalone Python and runs the CLI through it.
+        ok = subprocess.run(["sh", str(script)], env=env, check=True, capture_output=True, text=True)
+        self.assertIn("Installing standalone Python 3.13.18 (aarch64-apple-darwin)", ok.stderr)
+        cli = home / ".local/bin/couchmix"
+        self.assertIn(str(runtime / "bin/python3"), cli.read_text())
+        self.assertEqual((runtime / ".couchmix-archive-sha256").read_text(), archive_sha)
+        self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"', (home / ".zshrc").read_text())
+
+        # Second install reuses the verified standalone Python without downloading it again.
+        archive.unlink()
+        rerun = subprocess.run(["sh", str(script)], env=env, check=True, capture_output=True, text=True)
+        self.assertNotIn("Installing standalone Python", rerun.stderr)
+        self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
+
+    @unittest.skipUnless(os.name == "posix", "requires sh")
+    def test_unix_venv_unwraps_base_python_and_quotes_home(self):
+        home = self.root / "dev's home"
+        home.mkdir()
+        (home / ".zshrc").write_text("# existing zshrc\n")
+        venv_dir = self.root / "ephemeral venv"
+        venv.create(venv_dir, with_pip=False)
+        env = dict(os.environ, HOME=str(home), SHELL="/bin/bash",
+                   COUCHMIX_ARTIFACT_DIR=str(self.dist), XDG_DATA_HOME="",
+                   PATH=os.pathsep.join([str(venv_dir / "bin"), os.defpath]))
+        subprocess.run(["sh", str(self.dist / "install.sh")], env=env, check=True, capture_output=True)
+        cli = home / ".local/bin/couchmix"
+        self.assertNotIn(str(venv_dir), cli.read_text())
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"', (home / ".zshrc").read_text())
+        # Deleting the temporary venv must not break the installed CLI.
+        shutil.rmtree(venv_dir)
+        self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
+        expected_app = (home / ".local/share/couchmix/couchmix.pyz").resolve()
+        self.assertEqual(release_native["installed_app"](cli), expected_app)
+        self.assertEqual(installed_sim["installed_app"](cli), expected_app)
+
+    @unittest.skipUnless(os.name == "posix", "requires sh")
+    def test_unix_wrapper_falls_back_when_pinned_python_is_removed(self):
+        home = self.root / "upgrade home"
+        home.mkdir()
+        pinned_dir = self.root / "pyenv-python"
+        pinned_dir.mkdir()
+        pinned_py = pinned_dir / "python3"
+        pinned_py.write_text(f"#!/bin/sh\nexec '{sys.executable}' \"$@\"\n")
+        pinned_py.chmod(0o755)
+        # Make probe report pinned_py itself (simulating a standalone/pyenv install later removed).
+        install_env = dict(os.environ, HOME=str(home), SHELL="/bin/bash",
+                           COUCHMIX_ARTIFACT_DIR=str(self.dist), XDG_DATA_HOME="",
+                           PATH=os.pathsep.join([str(pinned_dir), os.defpath]))
+        subprocess.run(["sh", str(self.dist / "install.sh")], env=install_env, check=True, capture_output=True)
+        cli = home / ".local/bin/couchmix"
+        # Point COUCHMIX_PY directly at pinned_py, then delete pinned_py.
+        cli.write_text(cli.read_text().replace(
+            f"COUCHMIX_PY='{sys._base_executable}'", f"COUCHMIX_PY='{pinned_py}'"))
+        self.assertEqual(subprocess.check_output([cli], env=install_env), b"Couchmix fixture\n")
+        pinned_py.unlink()
+
+        # Falls back to python3 on PATH when COUCHMIX_PY is gone.
+        fallback_env = dict(install_env, PATH=os.pathsep.join([str(Path(sys.executable).parent), os.defpath]))
+        self.assertEqual(subprocess.check_output([cli], env=fallback_env), b"Couchmix fixture\n")
+
+        # Fails with a clear repair message when no Python is available.
+        empty_bin = self.root / "no-python"
+        empty_bin.mkdir()
+        for cmd in ("sh", "uname"):
+            os.symlink(shutil.which(cmd), empty_bin / cmd)
+        missing = subprocess.run([cli], env=dict(install_env, PATH=str(empty_bin)), capture_output=True, text=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("Re-run install.sh", missing.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "requires sh")
+    def test_unix_standalone_python_rejects_unrunnable_binary(self):
+        # Simulate a musl/incompatible-libc host where the glibc standalone Python cannot run.
+        archive = self.root / "broken-python.tar.gz"
+        bad_py = b"#!/bin/sh\nexit 127\n"
+        with tarfile.open(archive, "w:gz") as tar:
+            info = tarfile.TarInfo("python/bin/python3")
+            info.size = len(bad_py)
+            info.mode = 0o755
+            tar.addfile(info, io.BytesIO(bad_py))
+        archive_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+        linux_pin = "6b9a3ca15bd1a14613d89ad374d7bd2e020e7a5ac7df2ad0159fd10d8605a182"
+        rendered = (self.dist / "install.sh").read_text()
+        self.assertIn(linux_pin, rendered)
+        script = self.root / "musl-install.sh"
+        script.write_text(rendered.replace(linux_pin, archive_sha))
+
+        tools = self.root / "musl-tools"
+        tools.mkdir()
+        for cmd in ("sh", "mkdir", "mktemp", "cp", "mv", "chmod", "rm", "grep", "cat", "dirname", "awk", "sed", "tar", "gzip", "sha256sum"):
+            os.symlink(shutil.which(cmd), tools / cmd)
+        (tools / "uname").write_text('#!/bin/sh\nif [ "${1:-}" = "-m" ]; then echo x86_64; else echo Linux; fi\n')
+        (tools / "uname").chmod(0o755)
+        (tools / "curl").write_text(
+            '#!/bin/sh\nset -eu\n'
+            'case "$6" in\n'
+            '  */couchmix.pyz) cp "$FIXTURE" "$8";;\n'
+            '  *x86_64-unknown-linux-gnu-install_only_stripped.tar.gz) cp "$PY_FIXTURE" "$8";;\n'
+            '  *) exit 1;;\n'
+            'esac\n'
+        )
+        (tools / "curl").chmod(0o755)
+
+        home = self.root / "alpine"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), SHELL="/bin/sh",
+                   FIXTURE=str(self.app), PY_FIXTURE=str(archive),
+                   COUCHMIX_ARTIFACT_DIR="", XDG_DATA_HOME="", PATH=str(tools))
+        result = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Standalone Python could not run", result.stderr)
+        self.assertFalse((home / ".local/bin/couchmix").exists())
+        self.assertFalse((home / ".local/share/couchmix/python-3.13.18-x86_64-unknown-linux-gnu").exists())
 
     @unittest.skipUnless(POWERSHELL, "requires Windows PowerShell or pwsh")
     def test_powershell_install_and_fallback(self):

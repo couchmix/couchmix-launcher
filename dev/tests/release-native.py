@@ -10,8 +10,17 @@ import platform
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import zipfile
+
+_HERE = Path(__file__).resolve()
+for _candidate in (_HERE.parent, _HERE.parents[1]):
+    if (_candidate / "kit_source.py").is_file():
+        if str(_candidate) not in sys.path:
+            sys.path.insert(0, str(_candidate))
+        break
+from kit_source import installed_app
 
 
 def drop_windows_file_privileges():
@@ -135,8 +144,7 @@ def verify(kit, arch, carts=None, sdl2_cmake=False):
     installed = shutil.which("couchmix")
     if not installed:
         raise RuntimeError("installer did not put couchmix on PATH")
-    shim = Path(installed)
-    app = shim.with_name("couchmix.pyz") if system == "Windows" else shim
+    app = installed_app(installed)
     candidate = (kit / "couchmix.pyz").read_bytes()
     if app.read_bytes() != candidate:
         raise RuntimeError(f"{app} differs from the release candidate")

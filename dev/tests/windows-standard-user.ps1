@@ -58,7 +58,7 @@ try {
         $null = New-Item "$stage/baseline" -ItemType Directory
         Copy-Item "$Baseline/install.ps1","$Baseline/couchmix.pyz" -Destination "$stage/baseline"
     }
-    Copy-Item $PSCommandPath,"$PSScriptRoot/release-native.py" -Destination $stage
+    Copy-Item $PSCommandPath,"$PSScriptRoot/release-native.py","$PSScriptRoot/../kit_source.py" -Destination $stage
     $python = (& python.exe -c 'import sys; print(sys.executable)').Trim()
     if (!$python -or !(Test-Path -LiteralPath $python)) { throw 'Could not locate the configured native Python.' }
     @{sid=$account.SID.Value; python=$python} |

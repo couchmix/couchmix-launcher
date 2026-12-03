@@ -113,7 +113,7 @@ window.hasColor = rgb => {
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kit_source import DEFAULT_REPOSITORY, image_repository
+from kit_source import DEFAULT_REPOSITORY, image_repository, installed_app
 
 
 def candidate_reference(cli, archive, expected, repository):
@@ -148,11 +148,6 @@ def candidate_reference(cli, archive, expected, repository):
     if set(platforms) != {"linux/amd64", "linux/arm64"} or platforms != pin["platforms"]:
         raise ValueError("candidate platform digests differ from the installed CLI")
     return reference
-
-
-def installed_app(cli):
-    path = Path(cli).resolve()
-    return path.with_suffix(".pyz") if path.suffix.lower() == ".cmd" else path
 
 
 def verify(cli, browser_url, browser_binary, work):

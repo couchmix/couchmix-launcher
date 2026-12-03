@@ -111,29 +111,40 @@ def _extract(path, root, name, strip, zig=None):
                 raise ValueError(f"unsupported SDK archive entry: {item.name}")
 
 
+def _system_curl():
+    if sys.platform == "win32":
+        return str(Path(os.environ["SystemRoot"]) / "System32" / "curl.exe")
+    if sys.platform == "darwin" and Path("/usr/bin/curl").is_file():
+        return "/usr/bin/curl"
+    return shutil.which("curl")
+
+
 @contextmanager
 def _release_stream(url):
     try:
         source = urllib.request.urlopen(url, timeout=60)
     except urllib.error.URLError as error:
-        if sys.platform != "win32" or not isinstance(error.reason, ssl.SSLCertVerificationError):
+        if not isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise
+        curl = _system_curl()
+        if not curl:
             raise
     else:
         with source:
             yield source
         return
 
-    # Fresh Windows installations fetch some trusted roots on demand through
-    # Schannel. Embedded Python's OpenSSL may not have those roots yet.
-    curl = Path(os.environ["SystemRoot"]) / "System32" / "curl.exe"
-    command = [str(curl), "-q", "--fail", "--silent", "--show-error", "--location",
+    # System curl uses the OS trust store (Schannel on Windows, Keychain on
+    # macOS, distro CA bundles on Linux) when Python's OpenSSL lacks trusted
+    # roots, such as fresh Windows hosts or python.org macOS installers.
+    command = [curl, "-q", "--fail", "--silent", "--show-error", "--location",
                "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "60",
                "--speed-limit", "1", "--speed-time", "60", url]
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as transfer:
         with transfer.stdout as stream:
             yield stream
         if transfer.wait():
-            raise OSError(f"Windows HTTPS download failed with curl exit code {transfer.returncode}")
+            raise OSError(f"HTTPS download failed with curl exit code {transfer.returncode}")
 
 
 def install(cache, pin, *, strip=None, zig=None):

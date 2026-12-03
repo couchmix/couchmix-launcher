@@ -107,6 +107,46 @@ class SDK(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "exit code 60"), artifacts._release_stream(url) as source:
                 source.read()
 
+    def test_unix_curl_fallback_on_certificate_error(self):
+        url = "https://example.invalid/asset"
+        cert_failure = artifacts.urllib.error.URLError(artifacts.ssl.SSLCertVerificationError("missing root"))
+        for plat, which_val, expected_curl in (
+            ("darwin", "/opt/homebrew/bin/curl", "/usr/bin/curl" if Path("/usr/bin/curl").is_file() else "/opt/homebrew/bin/curl"),
+            ("linux", "/usr/bin/curl", "/usr/bin/curl"),
+        ):
+            with self.subTest(platform=plat), \
+                    mock.patch.object(artifacts.urllib.request, "urlopen", side_effect=cert_failure), \
+                    mock.patch.object(sys, "platform", plat), \
+                    mock.patch.object(artifacts.shutil, "which", return_value=which_val), \
+                    mock.patch.object(subprocess, "Popen") as spawn:
+                child = spawn.return_value.__enter__.return_value
+                child.stdout = io.BytesIO(b"unix bytes")
+                child.wait.return_value = 0
+                with artifacts._release_stream(url) as source:
+                    self.assertEqual(source.read(), b"unix bytes")
+                cmd = spawn.call_args.args[0]
+                self.assertEqual(cmd[0], expected_curl)
+                self.assertEqual(cmd[cmd.index("--proto-redir") + 1], "=https")
+                self.assertNotIn("--insecure", cmd)
+                self.assertEqual(cmd[-1], url)
+
+        # Missing curl or non-certificate errors must re-raise the original URLError.
+        with mock.patch.object(artifacts.urllib.request, "urlopen", side_effect=cert_failure), \
+                mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(artifacts.shutil, "which", return_value=None):
+            with self.assertRaises(artifacts.urllib.error.URLError):
+                with artifacts._release_stream(url):
+                    pass
+
+        dns_failure = artifacts.urllib.error.URLError(OSError("name resolution failed"))
+        with mock.patch.object(artifacts.urllib.request, "urlopen", side_effect=dns_failure), \
+                mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(subprocess, "Popen") as spawn:
+            with self.assertRaises(artifacts.urllib.error.URLError):
+                with artifacts._release_stream(url):
+                    pass
+            spawn.assert_not_called()
+
     def test_archive_paths_and_link_types(self):
         for member in ("sdk/../escape", "/sdk/escape", "sdk/A:ads", "sdk/..\\escape"):
             with self.subTest(member=member), self.assertRaises(ValueError):

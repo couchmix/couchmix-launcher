@@ -1,8 +1,11 @@
-"""GitHub source shared by the kit builder and its two installer templates."""
+"""GitHub source shared by the kit builder and its installer templates."""
 from pathlib import Path
 import re
+import shlex
+import zipfile
 
 DEFAULT_REPOSITORY = "couchmix/couchmix-launcher"
+INSTALLERS = ("install.sh", "install.ps1", "couchmix.rb")
 
 
 def repository_name(value):
@@ -17,8 +20,27 @@ def image_repository(repository):
     return f"ghcr.io/{owner}/dev-console"
 
 
+def tag_version(tag):
+    return tag[1:] if tag.startswith("v") else tag
+
+
 def installer_bytes(name, tag, digest, repository):
     template = Path(__file__).with_name(name).read_text(encoding="utf-8")
     return (template.replace("@COUCHMIX_TAG@", tag)
+            .replace("@COUCHMIX_VERSION@", tag_version(tag))
             .replace("@COUCHMIX_SHA256@", digest)
             .replace("@COUCHMIX_REPOSITORY@", repository_name(repository))).encode("utf-8")
+
+
+def installed_app(cli):
+    """Resolve an installed CLI shim or wrapper to its underlying couchmix.pyz."""
+    path = Path(cli).resolve()
+    if path.suffix.lower() == ".cmd":
+        return path.with_suffix(".pyz")
+    if path.is_file() and not zipfile.is_zipfile(path):
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("COUCHMIX_APP="):
+                tokens = shlex.split(line)
+                if tokens and tokens[0].startswith("COUCHMIX_APP="):
+                    return Path(tokens[0].split("=", 1)[1])
+    return path

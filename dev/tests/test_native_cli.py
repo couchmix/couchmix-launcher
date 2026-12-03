@@ -44,7 +44,12 @@ class NativeCLI(unittest.TestCase):
         subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", app], check=True)
         project = self.root / "sample game"
         command = [sys.executable, "-I", app, "new", str(project), "--template", "sdl3"]
-        subprocess.run(command, cwd=self.root, check=True, capture_output=True)
+        created = subprocess.run(command, cwd=self.root, check=True, capture_output=True, text=True)
+        self.assertIn(" && couchmix dev", created.stdout)
+        self.assertIn("cd ", created.stdout)
+        simple = subprocess.run([sys.executable, "-I", app, "new", "my-game"], cwd=self.root,
+                                check=True, capture_output=True, text=True)
+        self.assertIn("cd my-game && couchmix dev", simple.stdout)
         cfg = json.loads((project / "couchmix-dev.json").read_text())
         self.assertEqual(cfg["build"], "python3 build.py")
         self.assertEqual(cfg["toolchain"], "couchmix-1")

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Render both release installers after building DIST_DIR/couchmix.pyz."""
+"""Render release installers and the Homebrew formula after building DIST_DIR/couchmix.pyz."""
 import argparse
 import hashlib
 from pathlib import Path
 import re
-from kit_source import DEFAULT_REPOSITORY, installer_bytes
+from kit_source import DEFAULT_REPOSITORY, INSTALLERS, installer_bytes
 
 
 def render(tag, dist, repository=DEFAULT_REPOSITORY):
     if not re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)+(?:[-+][A-Za-z0-9.-]+)?", tag):
         raise ValueError("expected a versioned release tag such as v1.2.3")
     digest = hashlib.sha256((dist / "couchmix.pyz").read_bytes()).hexdigest()
-    for name in ("install.sh", "install.ps1"):
+    for name in INSTALLERS:
         target = dist / name
         target.write_bytes(installer_bytes(name, tag, digest, repository))
         if name == "install.sh":
