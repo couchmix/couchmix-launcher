@@ -6,10 +6,11 @@ The development kit builds Linux arm64 games on your computer and deploys them
 over SSH to a Raspberry Pi 5 or ROCK 5C. The first build downloads Zig and a
 Debian arm64 sysroot and verifies both against the CLI's pinned SHA-256 values.
 The hardware path uses no container or VM. The supported development hosts
-are Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64. The installers
-and standalone CLI are assembled locally and in the release workflow. Public
-release is pending. The acceptance report records the tested kits, checksums
-and deferred device checks. [Release acceptance report](spikes/RELEASE.md)
+are Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64. Pre-release
+installers, the standalone CLI, the sysroot and the console image are published
+on GitHub Releases (starting with `v0.1.0-alpha.1`) and can also be assembled
+locally. The acceptance report records the tested kits, checksums
+and remaining device checks. [Release acceptance report](spikes/RELEASE.md)
 
 With the CLI on PATH, create a project and start the development loop:
 

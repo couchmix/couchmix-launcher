@@ -4,7 +4,7 @@ This repository contains Couchmix Launcher, the Raspberry Pi 5 and Radxa
 ROCK 5C game launcher and its console services: the library, supervisor,
 sandboxed runner, input, Bluetooth, device setup, and SD card image. It's
 just the launcher: developers build their own games, with any engine, and
-add them by link, LAN Drop or developer mode. The cart format and what a
+add them by link, catalog or developer mode. The cart format and what a
 game can count on are in [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## Claim the Pi before you use it
