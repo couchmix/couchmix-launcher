@@ -35,6 +35,19 @@ class LocalTarget:
 
 
 class LANServe(unittest.TestCase):
+    def test_invalid_publisher_input_never_starts_the_simulator(self):
+        sim = mock.Mock()
+        project = SimpleNamespace(name="game")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(distribution, "_build") as build, mock.patch("sys.stderr"):
+                self.assertEqual(distribution.run(SimpleNamespace(command="serve", port=65536), project,
+                                                  lan_token="a" * 32, sim=sim), 1)
+                build.assert_not_called()
+            with mock.patch.object(distribution, "_stage", side_effect=ValueError("missing cart")), \
+                    self.assertRaisesRegex(ValueError, "missing cart"):
+                distribution._serve(SimpleNamespace(port=0), project, {}, Path(tmp), None, "a" * 32, sim)
+        sim.ready.assert_not_called()
+
     def test_serve_target_selection(self):
         cli = load_tool()
         project = SimpleNamespace(cfg={"target": "sim"}, dir="project")

@@ -13,18 +13,21 @@ import time
 from templates.project_files import visible_files
 
 
-def run_build(command, tick, **options):
-    """Keep console output live while the user's compiler runs; Ctrl-C cancels its job."""
+def run_build(command, tick, *, timeout=None, **options):
+    """Poll interactive controls while a cancellable subprocess runs."""
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
              else {"start_new_session": True})
+    deadline = time.monotonic() + timeout if timeout is not None else None
     with subprocess.Popen(command, **options, **group) as proc:
         try:
             while True:
                 try:
-                    output, _ = proc.communicate(timeout=.2)
-                    return subprocess.CompletedProcess(command, proc.returncode, stdout=output)
+                    output, errors = proc.communicate(timeout=.2)
+                    return subprocess.CompletedProcess(command, proc.returncode, stdout=output, stderr=errors)
                 except subprocess.TimeoutExpired:
                     tick()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout)
         except BaseException:
             # The shell and its compiler can both hold the output pipe open.
             try:
@@ -116,17 +119,43 @@ class Terminal:
             raise KeyboardInterrupt
         return key.lower()
 
-    def hud(self, text):
-        if not self.tty:
-            return
+    def clear_footer(self, rows):
+        if self.rows:
+            # Reset the scrolling region and put normal output where the
+            # footer began. The terminal may have shrunk since the last draw.
+            row = max(1, min(self.rows, rows) - 1)
+            sys.stdout.write(f"\033[r\033[{row};1H\033[J")
+            self.rows = 0
+            sys.stdout.flush()
+
+    def hud(self, text, hotkeys, url):
+        if not self.tty or os.environ.get("TERM") == "dumb":
+            return False
         cols, rows = shutil.get_terminal_size()
-        if rows < 3:
-            return
         if rows != self.rows:
+            self.clear_footer(rows)
+            if rows < 4:
+                return False
             self.rows = rows
-            sys.stdout.write(f"\033[1;{rows - 1}r\033[{rows - 1};1H")
-        sys.stdout.write(f"\0337\033[{rows};1H\033[2K" + text[:max(cols - 1, 1)] + "\0338")
+            # Make room while the whole screen can still scroll. Jumping
+            # directly to the new log row overwrites the last startup messages.
+            sys.stdout.write(f"\n\n\n\033[1;{rows - 2}r\033[{rows - 2};1H")
+        width = max(cols - 1, 0)
+        def fit_fields(line, budget):
+            while len(line) > budget and "  " in line:
+                line = line.rsplit("  ", 1)[0]
+            return line if len(line) <= budget else ""
+
+        if url and len(url) <= width:
+            stats = fit_fields(text, width - len(url) - 2)
+            text = f"{stats}  {url}" if stats else url
+        else:
+            text = fit_fields(text, width) or text[:width]
+        legend = self.style(fit_fields(hotkeys, width) or "q"[:width], "log")
+        sys.stdout.write(f"\0337\033[{rows - 1};1H\033[2K{text}"
+                         f"\033[{rows};1H\033[2K{legend}\0338")
         sys.stdout.flush()
+        return True
 
     @contextmanager
     def prompt(self):
@@ -139,9 +168,7 @@ class Terminal:
     def __exit__(self, *exc):
         if self.tty:
             try:
-                if self.rows:
-                    sys.stdout.write(f"\033[r\033[{self.rows};1H\033[2K\n")
-                    sys.stdout.flush()
+                self.clear_footer(shutil.get_terminal_size().lines)
             finally:
                 if os.name == "nt":
                     import ctypes

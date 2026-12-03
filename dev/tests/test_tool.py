@@ -134,6 +134,21 @@ class Offline(unittest.TestCase):
     def tool(self, *args, cwd=None):
         return subprocess.run([sys.executable, TOOL, *args], cwd=cwd or self.dir, capture_output=True, text=True)
 
+    def test_invalid_push_or_screenshot_never_touches_the_guest(self):
+        target = mock.Mock()
+        for name in ("missing.cmx", "readme.md", "no-sidecar.cmx", "empty-tree"):
+            path = os.path.join(self.dir, name)
+            if name == "empty-tree":
+                os.mkdir(path)
+            elif name != "missing.cmx":
+                with open(path, "wb"):
+                    pass
+            with self.subTest(name=name), self.assertRaises(cmdev.Fail):
+                cmdev.cmd_push(argparse.Namespace(cart=path, launch=False), target, None)
+        with self.assertRaises(FileNotFoundError):
+            cmdev.capture_frame(target, os.path.join(self.dir, "absent", "frame.png"))
+        target.ready.assert_not_called()
+
     def test_remote_log_strips_controls_and_preserves_text_layout(self):
         target = mock.Mock()
         target.python.return_value = [sys.executable, "-c",

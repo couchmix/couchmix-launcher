@@ -1,6 +1,7 @@
 """The installed CLI owns its sandbox, persistent state and loopback viewer."""
 import argparse
-from contextlib import redirect_stderr
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from unittest.mock import ANY, Mock, patch
 
@@ -219,19 +221,116 @@ class Simulator(unittest.TestCase):
             owner.terminate()
             owner.wait(timeout=10)
 
-    def test_start_existing_guest_and_reconfigure_only_while_stopped(self):
+    def test_reuse_or_start_existing_guest(self):
         for status, action in (("running", []), ("stopped", ["start"])):
             self.record.return_value = status, self.labels(mode="1280x720")
             self.sim.up()
             self.assertEqual([call.args[0] for call in self.calls.call_args_list], action)
             self.calls.reset_mock()
+
+    def test_reconfigure_flushes_running_guest_and_reuses_volume_and_display(self):
+        for state, ref, requested_mode in (("running", "old", None), ("stopped", "old", None),
+                                           ("running", REFERENCE, "3840x2160")):
+            with self.subTest(state=state, ref=ref, requested_mode=requested_mode):
+                self.calls.reset_mock()
+                self.record.return_value = state, self.labels(ref=ref, mode="1280x720")
+                self.sim.up(requested_mode)
+                operations = [call.args[0] for call in self.calls.call_args_list]
+                self.assertEqual(operations, (["pull"] if ref != REFERENCE else [])
+                                 + (["stop"] if state == "running" else []) + ["remove", "create"])
+                args = self.calls.call_args.args
+                self.assertIn("COUCHMIX_DEV_MODE=" + (requested_mode or "1280x720"), args)
+                mount = args[args.index("--mount-named") + 1]
+                self.assertEqual(mount.split(":")[0], self.sim.volume)
+
+    def test_reconfigure_leaves_guest_intact_when_graceful_stop_fails(self):
         self.record.return_value = "running", self.labels(ref="old")
-        with self.assertRaisesRegex(cli.Fail, "stop"):
+        self.calls.side_effect = [None, cli.Fail("shutdown deadline")]
+        with self.assertRaisesRegex(cli.Fail, "shutdown deadline"):
+            self.sim.ready(auto_start=True)
+        self.assertEqual([call.args[0] for call in self.calls.call_args_list], ["pull", "stop"])
+
+    def test_pull_failure_keeps_the_running_sandbox(self):
+        self.record.return_value = "running", self.labels(ref="old")
+        self.calls.side_effect = cli.Fail("unavailable image")
+        with self.assertRaisesRegex(cli.Fail, "unavailable image"):
+            self.sim.ready(auto_start=True)
+        self.calls.assert_called_once_with("pull", "--quiet", REFERENCE, timeout=1800)
+
+    def test_failed_recreation_restores_previous_config_and_state(self):
+        old_ref = REFERENCE.replace("1" * 64, "2" * 64)
+        labels = self.labels(ref=old_ref, mode="1280x720")
+        labels[self.sim.owner + ".volume"] = "prior-volume"
+        labels[self.sim.owner + ".port"] = "6191"
+        for state in ("running", "stopped"):
+            with self.subTest(state=state):
+                self.record.side_effect = [(state, labels), None]
+                calls = []
+                def operation(*args, **kwargs):
+                    if args[:2] == ("create", REFERENCE):
+                        raise cli.Fail("could not create replacement")
+                    calls.append(args)
+                self.calls.side_effect = operation
+                with patch.object(cli.Sim, "run", side_effect=operation), \
+                        patch.object(cli.Sim, "viewer_ready", return_value=True):
+                    with self.assertRaisesRegex(cli.Fail, "could not create replacement"):
+                        self.sim.up()
+                expected = ["pull"] + (["stop"] if state == "running" else []) + ["remove", "create"]
+                self.assertEqual([c[0] for c in calls], expected + (["stop"] if state == "stopped" else []))
+                restore = next(c for c in calls if c[0] == "create")
+                self.assertEqual(restore[1], old_ref)
+                self.assertIn("127.0.0.1:6191:5901", restore)
+                self.assertIn("COUCHMIX_DEV_MODE=1280x720", restore)
+                self.assertTrue(restore[restore.index("--mount-named") + 1].startswith("prior-volume:"))
+                self.assertFalse(Path(self.sim.recovery_path).exists())
+
+    def test_interrupted_recreate_retries_with_former_mode(self):
+        self.record.return_value = "running", self.labels(mode="1280x720", ref="old")
+        self.calls.side_effect = [None, None, None, KeyboardInterrupt()]
+        with self.assertRaises(KeyboardInterrupt):
             self.sim.up()
-        self.calls.assert_not_called()
-        self.record.return_value = "stopped", self.labels(ref="old")
+        self.record.return_value = None
+        self.calls.side_effect = None
         self.sim.up()
-        self.assertEqual([call.args[0] for call in self.calls.call_args_list], ["remove", "create"])
+        self.assertIn("COUCHMIX_DEV_MODE=1280x720", self.calls.call_args.args)
+        self.assertFalse(Path(self.sim.recovery_path).exists())
+
+    def test_interrupted_new_guest_must_be_ready_to_commit_upgrade(self):
+        old_ref = REFERENCE.replace("1" * 64, "2" * 64)
+        previous = ("running", self.labels(ref=old_ref, mode="1280x720"))
+        cli.write_private(self.sim.recovery_path, json.dumps(previous))
+        self.record.return_value = "running", self.labels(mode="1280x720")
+        with patch.object(self.sim, "wait_ready", side_effect=cli.Fail("viewer not ready")), \
+                patch.object(self.sim, "restore_previous") as rollback:
+            with self.assertRaisesRegex(cli.Fail, "viewer not ready"):
+                self.sim.ready(auto_start=True)
+            rollback.assert_called_once_with(previous, REFERENCE, "1280x720")
+            self.assertTrue(Path(self.sim.recovery_path).exists())
+        self.sim.ready(auto_start=True)
+        self.assertFalse(Path(self.sim.recovery_path).exists())
+
+    def test_reuse_tolerates_unavailable_viewer_but_new_boot_must_wait(self):
+        self.sim.viewer_ready.return_value = False
+        self.record.return_value = "running", self.labels()
+        with patch.object(self.sim, "wait_ready", side_effect=cli.Fail("viewer timeout")) as wait:
+            self.sim.ready()
+            self.sim.ready(auto_start=True)
+            self.assertEqual(self.sim.viewer_ready.call_count, 2)
+            wait.assert_not_called()
+            with self.assertRaisesRegex(cli.Fail, "viewer timeout"):
+                self.sim.up()
+            self.record.return_value = "stopped", self.labels()
+            with self.assertRaisesRegex(cli.Fail, "viewer timeout"):
+                self.sim.ready(auto_start=True)
+
+    def test_read_only_commands_leave_guest_stopped_or_unmodified(self):
+        for record in (None, ("stopped", self.labels())):
+            self.record.return_value = record
+            with self.assertRaisesRegex(cli.Fail, "isn't up"):
+                self.sim.ready()
+        self.record.return_value = "running", self.labels(ref="old")
+        self.sim.ready()
+        self.calls.assert_not_called()
 
     def test_mac_guest_creation_failure_reports_hvf_after_doctor_succeeded(self):
         result = subprocess.CompletedProcess([], 1, "", "build_microvm: Internal(Vm(VmSetup(VmCreate)))")
@@ -282,6 +381,22 @@ class Simulator(unittest.TestCase):
         with other.lifecycle():
             pass
 
+    def test_concurrent_automatic_caller_waits_then_reuses_guest(self):
+        entering = threading.Event()
+        def reuse():
+            entering.set()
+            self.sim.ready(auto_start=True)
+        with ThreadPoolExecutor() as worker:
+            with self.sim.lifecycle():
+                result = worker.submit(reuse)
+                self.assertTrue(entering.wait(timeout=2))
+                time.sleep(.1)
+                self.assertFalse(result.done())
+                self.record.return_value = "running", self.labels()
+            result.result(timeout=2)
+        self.calls.assert_not_called()
+        self.sim.viewer_ready.assert_called_once_with()
+
     def test_installed_release_pin_wins_over_the_environment(self):
         app = Path(self.tmp.name, "couchmix.pyz")
         subprocess.run([sys.executable, Path(TOOL).parent / "build-zipapp.py", "--image-pin",
@@ -312,7 +427,7 @@ class Simulator(unittest.TestCase):
                 cli.dev_target(args, project)
             discover.assert_called_once()
 
-    def test_down_and_ready_skip_install_while_up_auto_installs(self):
+    def test_down_skips_install_while_ready_auto_installs(self):
         cli.dev_modules()
         import msb_host
         fresh = cli.Sim(port=6190)
@@ -320,15 +435,58 @@ class Simulator(unittest.TestCase):
                 patch.object(msb_host, "ensure_msb", return_value="/fake/msb") as ensure_msb, \
                 patch.object(cli, "say"):
             fresh.down()
-            with self.assertRaisesRegex(cli.Fail, "isn't up"):
-                fresh.ready()
             ensure_msb.assert_not_called()
-            self.assertEqual(find_msb.call_count, 2)
-            with patch.object(fresh, "record", return_value=("running", self.labels())), \
+            find_msb.assert_called_once_with()
+            with patch.object(fresh, "record", return_value=None), patch.object(fresh, "run") as run, \
                     patch.object(fresh, "viewer_ready", return_value=True):
-                fresh.up()
+                fresh.ready(auto_start=True)
+                self.assertEqual(run.call_args.args[:2], ("create", REFERENCE))
             ensure_msb.assert_called_once_with()
             self.assertEqual(fresh.binary, "/fake/msb")
+
+    def test_auto_started_tv_opens_only_on_an_interactive_terminal(self):
+        for stdin, stdout, running in ((True, True, False), (False, True, False),
+                                       (True, False, False), (True, True, True)):
+            with self.subTest(stdin=stdin, stdout=stdout, running=running), \
+                    redirect_stdout(io.StringIO()) as out, patch.object(out, "isatty", return_value=stdout), \
+                    patch.object(sys.stdin, "isatty", return_value=stdin), patch.object(cli, "open_viewer") as open_tv:
+                self.record.return_value = ("running", self.labels()) if running else None
+                self.sim.ready(auto_start=True, open_browser=True)
+                self.assertEqual(out.getvalue(), "")
+                self.assertEqual(open_tv.called, stdin and stdout and not running)
+
+    def test_explicit_up_honors_no_open_on_redirected_terminal(self):
+        with patch.object(cli.Sim, "up"), patch.object(cli, "open_viewer") as open_tv, \
+                redirect_stdout(io.StringIO()):
+            cli.main(["up", "--target", "sim", "--no-open"])
+            open_tv.assert_not_called()
+            cli.main(["up", "--target", "sim"])
+            open_tv.assert_called_once()
+
+    def test_cold_start_from_project_commands(self):
+        cli.dev_modules()
+        cart = Path(self.tmp.name, "game.cmx")
+        cart.touch()
+        cart.with_suffix(".cmx.json").write_text("{}")
+        project = argparse.Namespace(dir=self.tmp.name, name="game", cfg={}, build_cmd=None, cart=str(cart))
+        installed = {"uploaded": True, "reused": False, "took_s": None}
+        # Run each command with an empty msb catalog and a stubbed guest workload.
+        for args in (["run"], ["check", "--json"], ["push", str(cart)], ["serve"]):
+            with self.subTest(command=args[0]), patch.object(cli, "find_project", return_value=project), \
+                    patch.object(cli.Sim, "_ensure_binary", return_value="msb"), \
+                    patch.object(cli.Sim, "record", return_value=None), patch.object(cli.Sim, "run") as run, \
+                    patch.object(cli.Sim, "viewer_ready", return_value=True), patch.object(cli, "Agent"), \
+                    patch.object(cli, "cycle", return_value=(True, None, False)), \
+                    patch.object(cli, "install_cart", return_value=installed), \
+                    patch.object(cli, "cart_audit", return_value={}), patch.object(cli, "check_runtime"), \
+                    patch("distribution._build", return_value=(None, {"name": "game"})), patch("distribution._stage"), \
+                    patch("lan_serve.sim_server", return_value=nullcontext(("http://127.0.0.1/", Mock()))), \
+                    redirect_stdout(io.StringIO()) as output:
+                result = cli.main([*args, "--target", "sim"])
+                self.assertIn(result, (1,) if args[0] == "serve" else (None, 0))
+                self.assertEqual(run.call_args.args[:2], ("create", REFERENCE))
+                if args[0] == "check":
+                    self.assertTrue(json.loads(output.getvalue())["ok"])
 
     def test_install_msb_flag_remains_accepted(self):
         with patch.object(cli.Sim, "up") as up, patch.object(cli, "say"):

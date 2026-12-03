@@ -182,6 +182,9 @@ def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revis
             or (dist / (archive + ".sha256")).read_bytes() != f"{pin['sha256']}  {archive}\n".encode("ascii")):
         raise ValueError("release sysroot differs from its pin")
     with zipfile.ZipFile(dist / "couchmix.pyz") as app:
+        if ("sdk/kit-version.txt" not in app.namelist()
+                or app.read("sdk/kit-version.txt").decode("utf-8").strip() != version(tag)):
+            raise ValueError(f"CLI version does not match release tag {tag}")
         expected = {"sysroot.json": pin, "dev-console.json": image,
                     "zig.json": json.loads((DEV / "sdk/zig.json").read_bytes())}
         for name, metadata in expected.items():

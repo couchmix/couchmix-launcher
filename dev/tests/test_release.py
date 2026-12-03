@@ -300,6 +300,9 @@ class Release(unittest.TestCase):
         self.repo = "Studio/public-kits"
         image = self.resolve()
         release.build(TAG, self.archive, self.dist, image, self.repo)
+        version = subprocess.check_output([sys.executable, "-I", self.dist / "couchmix.pyz", "--version"],
+                                          cwd=self.root, text=True)
+        self.assertEqual(version.strip(), "couchmix " + release.version(TAG))
         self.assertEqual(image["image"], "ghcr.io/studio/dev-console:1.2.3")
         layout, digest, _, _ = self.layout()
         local = release.local_image(TAG, layout, digest, "commit", self.repo)
@@ -338,5 +341,15 @@ class Release(unittest.TestCase):
             release.publish(TAG, self.dist)
         release.build(TAG, self.archive, self.dist, dict(image, digest="sha256:" + "0" * 64))
         with self.assertRaisesRegex(ValueError, "dev-console.json"):
+            release.publish(TAG, self.dist)
+        release.build(TAG, self.archive, self.dist, image)
+        app = self.dist / "couchmix.pyz"
+        with zipfile.ZipFile(app) as source:
+            resources = {name: source.read(name) for name in source.namelist() if name != "sdk/kit-version.txt"}
+        with zipfile.ZipFile(app, "w") as candidate:
+            for name, contents in resources.items():
+                candidate.writestr(name, contents)
+            candidate.writestr("sdk/kit-version.txt", "1.2.2")
+        with self.assertRaisesRegex(ValueError, "version does not match release tag"):
             release.publish(TAG, self.dist)
         remote.assert_not_called()

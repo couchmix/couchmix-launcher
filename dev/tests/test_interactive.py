@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 
 from test_find import ID
 from test_pair import FakeConsole
-from test_tool import TOOL, FakeSupervisor, HereWithSup, load_tool
+from test_tool import TOOL, FakeSupervisor, Here, HereWithSup, load_tool
 
 
 def drive():
@@ -40,7 +40,8 @@ def drive():
     # The offline supervisor has no real game PID. Never signal a host process.
     cli.check_runtime = lambda *args: (_ for _ in ()).throw(AssertionError("invalid fixture must fail static audit"))
     local = HereWithSup(str(Path(home).parent / "sim"))
-    def boot(self, mode=None):
+    cli.Sim.preflight = lambda self, mode: "fixture"
+    def boot(self, mode=None, *, progress=None, image=None):
         if not (Path(home).parent / "allow-sim").exists():
             raise cli.Fail("local simulator installation declined")
     cli.Sim.up = boot
@@ -54,7 +55,7 @@ def drive():
     with patch.object(cli, "mac_tv_window", return_value=False), patch.object(cli, "viewer_post"), \
             patch.object(webbrowser, "get", return_value=argparse.Namespace(open=open_viewer)), \
             patch.object(webbrowser, "open", side_effect=open_viewer):
-        return cli.main(["dev", "--target", "console", "--no-open"])
+        return cli.main(["dev", "--target", sys.argv[2], "--no-open"])
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("ssh-keygen"), "needs a POSIX PTY and OpenSSH")
@@ -110,8 +111,10 @@ while not (state / "finish").exists():
             env = dict(os.environ, HOME=str(root), XDG_CONFIG_HOME=str(root / "settings"),
                        TEST_TV_HOME=str(home), TEST_PAIR_PORT=str(tv.port), COUCHMIX_CONSOLE="",
                        TERM="xterm", NO_COLOR="", COUCHMIX_DEV_PORT="5977")
-            proc = subprocess.Popen([sys.executable, __file__, "--drive"], cwd=project, env=env,
-                                    stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+            def start(target):
+                return subprocess.Popen([sys.executable, __file__, "--drive", target], cwd=project, env=env,
+                                        stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+            proc = start("console")
             def stop():
                 if proc.poll() is None:
                     proc.send_signal(signal.SIGINT)
@@ -142,7 +145,8 @@ while not (state / "finish").exists():
             (project / "src/input").write_text("second version")
             (root / "finish").touch()
             wait(lambda: supervisor.played == [b"first version", b"second version"])
-            wait(lambda: b"\x1b[24;1H" in data and b"from TV" in data)
+            wait(lambda: b"\x1b[24;1H\x1b[2K\x1b[2mq quit" in data and b"from TV" in data)
+            self.assertIn(b"\x1b[1;22r", data)
             self.assertIn(b"\x1b[2mfrom TV", data)
             wait(lambda: b"\x1b[32mbuilt in" in data)
             self.assertNotIn(b"\x1b]2;BAD", data)
@@ -180,6 +184,10 @@ while not (state / "finish").exists():
             (root / "allow-sim").touch()
             key(b"t")
             wait(lambda: simulated.played == [b"second version"] and b"log from the simulator" in data)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
+            wait(lambda: b"\x1b[1;28r" in data and b"\x1b[30;1H\x1b[2K\x1b[2mq quit" in data)
+            self.assertRegex(bytes(data), rb"\x1b\[29;1H\x1b\[2K[^\r\n\x1b]*http://127\.0\.0\.1:5977/"
+                                          rb"\x1b\[30;1H\x1b\[2K\x1b\[2mq quit[^\r\n\x1b]*c check\x1b\[0m")
             self.assertFalse((root / "opened-url").exists())
             key(b"o")
             opened = root / "opened-url"
@@ -205,6 +213,120 @@ while not (state / "finish").exists():
             self.assertEqual((Path(simulated.saves) / "dev-devgame/counter").read_bytes(), b"saved by run 2")
             self.assertEqual(termios.tcgetattr(slave), before)
 
+            # Quit with a compiler in flight while the previous cart is still
+            # running. q should cancel that build and persist the game's save.
+            proc = start("sim")
+            wait(lambda: len(simulated.played) == 3)
+            (root / "finish").unlink()
+            count = len(builds.read_text().splitlines())
+            key(b"r")
+            wait(lambda: len(builds.read_text().splitlines()) > count)
+            key(b"q")
+            self.assertEqual(proc.wait(timeout=8), 0)
+            self.assertEqual(simulated.state, "idle")
+            self.assertEqual((Path(simulated.saves) / "dev-devgame/counter").read_bytes(), b"saved by run 3")
+            self.assertEqual(termios.tcgetattr(slave), before)
+
+            # The guest accepts launch but its first-frame event never
+            # arrives. Quit during Agent.wait instead of waiting 25 seconds.
+            (root / "finish").touch()
+            broadcast = simulated.broadcast
+            def omit_first_frame(msg):
+                if msg.get("state") != "running":
+                    broadcast(msg)
+            with patch.object(simulated, "broadcast", side_effect=omit_first_frame):
+                proc = start("sim")
+                wait(lambda: simulated.state == "running")
+                key(b"xxxxxxxxrrrrssssq")
+                self.assertEqual(proc.wait(timeout=8), 0)
+            self.assertEqual(simulated.state, "idle")
+            self.assertEqual((Path(simulated.saves) / "dev-devgame/counter").read_bytes(), b"saved by run 4")
+            self.assertEqual(termios.tcgetattr(slave), before)
+
+    def test_q_reports_failed_cleanup_and_ctrl_c_preserves_interrupt(self):
+        cli = load_tool()
+        sim = Mock(spec=cli.Sim)
+        sim.record.return_value = ("stopped", {})
+        with patch.object(cli, "Agent"), patch.object(cli, "finish_dev_sim", side_effect=cli.Fail("save timeout")), \
+                patch.object(cli, "say") as say:
+            with self.assertRaisesRegex(cli.Fail, "save timeout.*already stopped"), \
+                    cli.dev_agent(argparse.Namespace(), sim, Mock()):
+                raise cli.DevQuit()
+            say.assert_not_called()
+            with self.assertRaises(KeyboardInterrupt), cli.dev_agent(argparse.Namespace(), sim, Mock()):
+                raise KeyboardInterrupt()
+            self.assertIn("save timeout", say.call_args.args[0])
+
+    def test_quit_during_blocked_upload_closes_partial_transport(self):
+        cli = load_tool()
+        import threading
+        # The transport never reads stdin. A cart larger than the pipe
+        # capacity must still be cancellable while send_bytes is blocked.
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                              stdin=subprocess.PIPE) as proc:
+            agent = cli.Agent.__new__(cli.Agent)
+            agent.p = proc
+            agent.cv = threading.Condition()
+            agent.closed = False
+            agent.poll_keys = Mock(side_effect=[None, cli.DevQuit()])
+            with self.assertRaises(cli.DevQuit):
+                agent.interactive_upload({"size": 2 << 20}, bytes(2 << 20), None)
+            self.assertTrue(agent.closed)
+            proc.wait(timeout=2)
+
+    def test_agent_disconnect_removes_uploaded_archive_stages(self):
+        cli = load_tool()
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = "carts/.push-deadbeefdeadbeef.cmx.tmp"
+            with contextlib.closing(cli.Agent(Here(tmp))) as agent:
+                agent.put(stage, data=b"cart", reserve=0)
+                self.assertTrue((Path(tmp) / "couchmix" / stage).exists())
+            self.assertFalse((Path(tmp) / "couchmix" / stage).exists())
+
+    def test_cancel_stalled_dev_screenshot_removes_partial_file(self):
+        cli = load_tool()
+        cli.dev_modules()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Mock(spec=cli.Sim)
+            target.python.return_value = [sys.executable, "-c", "import time; time.sleep(30)"]
+            with self.assertRaises(cli.DevQuit):
+                cli.capture_frame(target, Path(tmp) / "frame.png", tick=Mock(side_effect=cli.DevQuit()))
+            target.ready.assert_not_called()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_quit_during_sdk_bootstrap_cancels_setup(self):
+        cli = load_tool()
+        cli.dev_modules()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk = root / "sdk"
+            sdk.mkdir()
+            shutil.copyfile(Path(TOOL).parent / "build_tasks.py", root / "build_tasks.py")
+            (sdk / "__init__.py").touch()
+            started = root / "started"
+            (sdk / "toolchain.py").write_text(
+                "from pathlib import Path\nimport time\n"
+                "def build_environment():\n"
+                f"    Path({str(started)!r}).touch()\n"
+                "    time.sleep(30)\n")
+            def quit_when_started():
+                if started.exists():
+                    raise cli.DevQuit()
+            with patch.object(cli, "ARCHIVE", tmp), self.assertRaises(cli.DevQuit):
+                cli.build_sdk_environment(quit_when_started)
+
+    def test_exit_before_first_launch_reports_sim_state_without_quitting_another_cart(self):
+        cli = load_tool()
+        sim = Mock(spec=cli.Sim)
+        for state, message in (("idle", "down --target sim"), ("running", "in use")):
+            with self.subTest(state=state), patch.object(cli, "Agent") as make_agent, patch.object(cli, "say") as say:
+                cleanup = make_agent.return_value
+                cleanup.sup.return_value = {"state": state}
+                cli.finish_dev_sim(argparse.Namespace(), sim, Mock(), Mock(dev_launch_attempted=False))
+                cleanup.sup.assert_called_once_with("status")
+                self.assertIn(message, say.call_args.args[0])
+                sim.down.assert_not_called()
+
     def test_ephemeral_down_after_session_exits(self):
         cli = load_tool()
         sim = Mock(spec=cli.Sim)
@@ -229,12 +351,13 @@ while not (state / "finish").exists():
             with self.subTest(static=static), patch.object(cli, "find_project", return_value=project), \
                     patch.object(cli, "make_target", return_value=sim) as resolve, patch.object(cli, "say"):
                 def build():
-                    self.assertEqual(sim.ready.called, not static)
+                    self.assertEqual(sim.retain_if_running.called, not static)
                     return False, "fixture build failed", 0
                 sim.reset_mock()
                 project.build.side_effect = build
                 self.assertEqual(cli.cmd_check(argparse.Namespace(static=static, json=True)), 1)
                 self.assertEqual(resolve.called, not static)
+                sim.ready.assert_not_called()
 
     def test_all_four_metrics_fit_the_hud(self):
         cli = load_tool()
@@ -338,6 +461,7 @@ time.sleep(30)
         class FakeAgent:
             closed = False
             def sup(self, cmd, **kwargs): return {}
+            def op(self, name, **kwargs): return {}
             def mark(self): return 0
             def close(self): pass
 
@@ -347,12 +471,13 @@ time.sleep(30)
             def close(self): pass
 
         class FakeTerminal:
-            tty = False
+            tty = True
             def __init__(self): self.keys = iter(["t"])
             def __enter__(self): return self
             def __exit__(self, *a): pass
             def key(self): return next(self.keys, None)
             def style(self, text, kind): return text
+            def hud(self, text, hotkeys, url): return True
             def prompt(self): return contextlib.nullcontext()
 
         class FakeWatcher:
@@ -399,6 +524,6 @@ time.sleep(30)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--drive"]:
+    if sys.argv[1:2] == ["--drive"]:
         sys.exit(drive())
     unittest.main()

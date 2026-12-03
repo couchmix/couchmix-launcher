@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,17 @@ import terminal_ui
 
 
 class NativeCLI(unittest.TestCase):
+    def test_footer_reserves_rows_and_keeps_complete_fields_in_split_pane(self):
+        terminal = terminal_ui.Terminal()
+        terminal.tty, terminal.color, terminal.rows = True, False, 0
+        url = "http://127.0.0.1:5901/"
+        with patch.dict(os.environ, TERM="xterm"), redirect_stdout(io.StringIO()) as out, \
+                patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((42, 24))):
+            terminal.hud("running  60.0 fps  p99 17.3 ms  312 MB", "q quit  r rebuild  p screenshot  t target  c check", url)
+            self.assertTrue(out.getvalue().startswith("\n\n\n\033[1;22r"))
+            self.assertIn(f"running  60.0 fps  {url}\033", out.getvalue())
+            self.assertIn("q quit  r rebuild  p screenshot  t target\0338", out.getvalue())
+
     def test_windows_arm_host_rejected_before_scaffolding(self):
         with tempfile.TemporaryDirectory() as root:
             cli = load_tool()
@@ -40,9 +52,44 @@ class NativeCLI(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.cli = load_tool()
 
+    def test_interactive_pack_and_audit_use_the_installed_kit(self):
+        app = self.root / "kit.pyz"
+        subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", app], check=True)
+        tree = make_tree(str(self.root / "cart"), files=[("asset", b"sprites")])
+        project = argparse.Namespace(cart=tree, tree=True, dir=self.temp.name, cfg={})
+        expected = self.cli.cart_audit(project)
+        hashes = self.cli.runner_modules()[1].PackHashes()
+        with patch.object(self.cli, "ARCHIVE", str(app)):
+            archive, tmp = self.cli.pack_tree(tree, "demo.cmx", hashes=hashes, tick=lambda: None)
+            self.addCleanup(shutil.rmtree, tmp, True)
+            self.assertEqual(self.cli.cart_digest(archive), hashes.digest)
+            self.assertIn("asset", hashes.members)
+            self.assertEqual(self.cli.cart_audit(project, tick=lambda: None), expected)
+            project.cart, project.tree = archive, False
+            self.assertEqual(self.cli.cart_audit(project, tick=lambda: None), self.cli.cart_audit(project))
+
+    def test_cancelled_pack_removes_partial_output(self):
+        self.cli.runner_modules()
+        temp = self.root / "stage"
+        temp.mkdir()
+        (self.root / "build_tasks.py").write_text(
+            "import json, sys, time\nfrom pathlib import Path\n"
+            "def main():\n"
+            "    Path(json.loads(sys.argv[3])['out'] + '.part').touch()\n"
+            "    time.sleep(30)\n")
+        def quit_after_pack_starts():
+            if (temp / "demo.cmx.part").exists():
+                raise self.cli.DevQuit()
+        with patch.object(self.cli, "ARCHIVE", str(self.root)), \
+                patch.object(tempfile, "mkdtemp", return_value=str(temp)), self.assertRaises(self.cli.DevQuit):
+            self.cli.pack_tree(self.root, "demo.cmx", tick=quit_after_pack_starts)
+        self.assertFalse(temp.exists())
+
     def test_installed_zipapp_scaffolds_outside_checkout(self):
         app = self.root / "couchmix.pyz"
         subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", app], check=True)
+        version = subprocess.check_output([sys.executable, "-I", app, "--version"], cwd=self.root, text=True)
+        self.assertEqual(version.strip(), "couchmix development")
         project = self.root / "sample game"
         command = [sys.executable, "-I", app, "new", str(project), "--template", "sdl3"]
         created = subprocess.run(command, cwd=self.root, check=True, capture_output=True, text=True)
@@ -85,6 +132,8 @@ class NativeCLI(unittest.TestCase):
         reference = "example.com/couchmix/dev-console@sha256:" + "a" * 64
         cache = self.root / "SDK Cache"
         with patch.dict(os.environ, COUCHMIX_CACHE_DIR=str(cache), MSB_HOME=str(self.root / "msb")), \
+                patch.object(sys, "platform", "darwin"), patch("platform.machine", return_value="x86_64") as machine, \
+                patch.object(msb_host, "_native_arch", return_value="aarch64"), patch.object(socket, "socket"), \
                 patch.object(msb_host, "_target", return_value="darwin-aarch64"), \
                 patch.object(msb_host, "find_msb", return_value=None) as find, \
                 patch.object(msb_host, "ensure_msb", side_effect=AssertionError("download")), \
@@ -104,13 +153,21 @@ class NativeCLI(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertFalse(report["ok"])
             checks = report["checks"]
-            self.assertEqual(set(checks), {"virtualization", "msb", "sdk_cache", "console_image", "disk"})
+            self.assertEqual(set(checks), {"mac_host", "virtualization", "msb", "sdk_cache", "console_image",
+                                           "viewer_port", "disk"})
+            self.assertTrue(checks["mac_host"]["rosetta_active"])
             for name in ("virtualization", "msb", "sdk_cache", "console_image"):
                 self.assertFalse(checks[name]["ok"])
             self.assertGreater(checks["disk"]["volumes"][0]["free_bytes"], 0)
+            self.assertEqual([v["paths"] for v in checks["disk"]["volumes"]], [[str(cache), str(self.root / "msb")]])
+            with patch.object(shutil, "disk_usage", return_value=Mock(used=1024**3, free=self.cli.RESERVE)):
+                disk = json.loads(invoke("--json")[1])["checks"]["disk"]
+                self.assertTrue(disk["ok"])
+                self.assertIn("Free space", disk["warnings"][0])
             self.assertFalse(cache.exists())
             run.assert_not_called()
             sysctl.return_value = b"1\n"
+            machine.return_value = "arm64"
             find.return_value = "/opt/couchmix/msb"
             zig = cache / "compiler" / ("zig.exe" if os.name == "nt" else "zig")
             zig.parent.mkdir(parents=True)
@@ -123,11 +180,52 @@ class NativeCLI(unittest.TestCase):
             code, output = invoke("--json")
             self.assertEqual(code, 0)
             self.assertTrue(json.loads(output)["ok"])
+            self.assertFalse(json.loads(output)["checks"]["mac_host"]["rosetta_active"])
             self.assertEqual(run.call_args.args[0], [find.return_value, "image", "list", "--quiet"])
             code, human = invoke()
             self.assertEqual(code, 0)
             self.assertIn("Apple Silicon with Hypervisor.framework", human)
             self.assertTrue(human.endswith("Local simulator checks passed.\n"))
+
+    def test_doctor_distinguishes_occupied_viewer_port_from_running_sim(self):
+        import msb_host
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = str(listener.getsockname()[1])
+            with patch.dict(os.environ, COUCHMIX_DEV_PORT=port), \
+                    patch.object(msb_host, "find_msb", return_value="msb"), \
+                    patch.object(self.cli.Sim, "image", side_effect=self.cli.Fail("missing pin")), \
+                    patch.object(self.cli.Sim, "record") as record:
+                for owner, expected in ((None, False), (("running", {self.cli.Sim.owner + ".port": "5"}), False),
+                                        (("running", {self.cli.Sim.owner + ".port": port}), True)):
+                    record.return_value = owner
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        self.cli.main(["doctor", "--json"])
+                    check = json.loads(output.getvalue())["checks"]["viewer_port"]
+                    self.assertEqual(check["ok"], expected)
+                    self.assertIn("127.0.0.1:" + port, check["detail"])
+                    if not expected:
+                        self.assertIn("COUCHMIX_DEV_PORT", check["detail"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX TCP port reuse")
+    def test_doctor_accepts_reusable_viewer_port_after_disconnect(self):
+        import msb_host
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            address = listener.getsockname()
+            with socket.create_connection(address, timeout=2) as client:
+                conn, _ = listener.accept()
+                conn.close()  # Active close leaves the server port in TIME_WAIT.
+                self.assertEqual(client.recv(1), b"")
+        with patch.dict(os.environ, COUCHMIX_DEV_PORT=str(address[1])), \
+                patch.object(msb_host, "find_msb", return_value=None), redirect_stdout(io.StringIO()) as output:
+            self.cli.main(["doctor", "--json"])
+        port = json.loads(output.getvalue())["checks"]["viewer_port"]
+        self.assertTrue(port["ok"], port["detail"])
 
     def test_pairing_and_discovery_show_the_installed_command(self):
         from test_pair import CLIENT_KEY, FakeConsole, ID

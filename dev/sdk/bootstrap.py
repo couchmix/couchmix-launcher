@@ -76,10 +76,11 @@ class Preparation:
             finally:
                 self.finished.set()
 
-    def result(self):
+    def result(self, tick=None):
         # A timed wait stays interruptible on Windows as well as POSIX.
         while not self.finished.wait(.1):
-            pass
+            if tick is not None:
+                tick()
         if self.process.returncode or self.environment is None:
             self.cancel()
             detail = diagnostic(self.error.encode("utf-8", "replace")) or f"worker exited {self.process.returncode}"

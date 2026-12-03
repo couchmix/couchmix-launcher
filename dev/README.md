@@ -24,9 +24,14 @@ couchmix dev
 Use `couchmix init --agents` to refresh the Couchmix section in an existing
 project. Existing `CLAUDE.md` files keep their project-specific instructions.
 
-Run `couchmix doctor` from any directory to check host virtualization, the
-pinned microsandbox runtime, the SDK cache, the local console image and free
-disk space at the SDK and simulator storage paths. `couchmix doctor --json`
+Use `couchmix --version` to identify the installed kit. Run `couchmix doctor`
+from any directory to check host virtualization, the pinned microsandbox
+runtime, the SDK cache, the local console image, the viewer port (5901 by
+default) and disk usage on the SDK and simulator volumes. Paths sharing a
+filesystem appear together. On Linux and macOS, doctor warns when the
+simulator volume runs below the 256 MiB reserve for cart installs. On macOS,
+doctor also reports whether the CLI runs natively on Apple Silicon or under Rosetta.
+Each failed check includes diagnostic details. `couchmix doctor --json`
 returns one object with an `ok` boolean and per-check results. Both formats
 exit 0 when ready and 1 when a check fails. A fresh machine reports missing
 caches until the first `build` and `up --target sim` fetch them. Doctor runs
@@ -68,7 +73,9 @@ interval. The loop streams game logs and reports
 the time from detecting an edit to the first frame. The CLI packs a directory
 cart locally on each rebuild. Simulators and paired TVs with delta sync
 request only the file contents missing from their install.
-The terminal HUD shows frame times, memory and resolution.
+The terminal keeps two lines below the scrolling game logs. The first shows
+FPS, frame time, memory, resolution and the TV URL when a viewer is available.
+The second lists hotkeys, including `q` to end the session.
 
 ```sh
 couchmix build
@@ -103,13 +110,16 @@ save and relaunch, `h` for Home, `p` for a screenshot, `t` to switch between
 the TV and the simulator, or `c` for the runtime checks. Press `o` to open
 the simulator's TV window, including after starting with `--no-open`. On a
 hardware TV, `o` opens the loopback viewer configured with `--viewer-port`.
-Ctrl-C in a simulator dev session asks the game to quit and waits for its
-final save. The simulator stays warm for the next build. Use
+`q` or Ctrl-C in a simulator dev session asks the game to quit and waits for its
+final save. The simulator stays warm for the next build. Run
+`couchmix down --target sim` to stop it. Use
 `couchmix dev --target sim --ephemeral` to also stop the VM on exit or when
 switching away from the simulator. The named volume keeps carts, saves and logs.
 For a warm restart window, use `couchmix dev --target sim --idle-timeout 15`.
-The simulator powers off after 15 idle minutes. Reopening the simulator or
-launching a game cancels the timer. Concurrent dev sessions keep the VM awake.
+The simulator powers off after 15 idle minutes. Using another CLI command
+that targets the simulator or launching a game cancels the timer. Leaving a
+browser TV open on the idle launcher lets the timer expire. Concurrent dev
+sessions keep the VM awake.
 From another terminal, `couchmix input --pad 1 A right:500ms`
 exercises the input service on the selected console.
 
@@ -225,7 +235,13 @@ audited dependencies. The C++ probe uses iostream and SDL3.
 
 With a full release kit, `couchmix dev` starts the simulator by default when no
 TV is paired or configured. Select it explicitly with
-`couchmix dev --target sim`. The simulator reuses a working copy of the pinned
+`couchmix dev --target sim`. When targeting the simulator, `run`, runtime
+`check`, `push` and project `serve` also start it on demand. On an interactive
+terminal, `run`, `push --launch` and `serve` open the TV when they start a
+guest. Logs, stats, input and screenshots operate on the running guest.
+An image upgrade downloads the replacement before stopping the simulator.
+Upgrades and explicit changes of `--mode` preserve the named volume.
+The simulator reuses a working copy of the pinned
 microsandbox runtime or installs it automatically into the Couchmix cache. Use the following
 commands for an unattended start and a save-preserving shutdown.
 

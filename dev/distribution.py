@@ -181,8 +181,6 @@ def _qr(url):
 
 
 def _serve(args, project, obj, root, lan_grant, lan_token, sim=None):
-    if not 0 <= args.port <= 65535:
-        raise ValueError("--port must be in the range 0 to 65535")
     if (lan_grant is None and sim is None) != (lan_token is None):
         raise ValueError("a console LAN grant needs its project token")
     output = root
@@ -196,6 +194,7 @@ def _serve(args, project, obj, root, lan_grant, lan_token, sim=None):
     if sim is not None:
         import lan_serve
         (output / "catalog.json").write_bytes(_catalog_bytes(catalog, "http://127.0.0.1/catalog.json"))
+        sim.ready(auto_start=True, open_browser=True)
         with lan_serve.sim_server(sim, output, lan_token, args.port) as (url, proc):
             print(_qr(url))
             print(url, flush=True)
@@ -603,6 +602,8 @@ def run(args, project, lan_grant=None, lan_token=None, sim=None):
         if args.command == "publish":
             _publish(args, project)
         else:
+            if not 0 <= args.port <= 65535:
+                raise ValueError("--port must be in the range 0 to 65535")
             _, obj = _build(project)
             with tempfile.TemporaryDirectory(prefix="couchmix-dist-") as tmp:
                 _serve(args, project, obj, Path(tmp), lan_grant, lan_token, sim)

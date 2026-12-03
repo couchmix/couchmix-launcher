@@ -105,6 +105,18 @@ class DevBootstrap(unittest.TestCase):
         finally:
             setup.cancel()
 
+    def test_quit_while_waiting_for_bootstrap_reaps_sdk_worker(self):
+        with BootstrapProgress("demo", io.StringIO()) as display:
+            setup = bootstrap.Preparation([sys.executable, "-c", "import time; time.sleep(30)"], display)
+            self.addCleanup(setup.cancel)
+            quit_key = Mock(side_effect=cli.DevQuit)
+            with self.assertRaises(cli.DevQuit), cli.cancel_bootstrap_on_error(display, setup):
+                setup.result(tick=quit_key)
+            quit_key.assert_called_once_with()
+            self.assertTrue(display.closed)
+            self.assertIsNotNone(setup.process.poll())
+            self.assertFalse(setup.reader.is_alive())
+
     def test_interrupted_workers_stop_before_dev_session_cleanup(self):
         setup = Mock()
         with BootstrapProgress("demo", io.StringIO()) as progress:
@@ -147,8 +159,15 @@ class DevBootstrap(unittest.TestCase):
                 project.build.return_value = (True, "", 0.0)
                 sdk_future = Mock()
                 sdk_future.result.side_effect = RuntimeError("\x1b[2JSDK download failed")
-                terminal = Mock(tty=False)
-                terminal.key.side_effect = ["", "r", "r", KeyboardInterrupt()]
+                terminal = Mock(tty=True)
+                keys = []
+                terminal.key.side_effect = lambda: keys.pop() if keys else ""
+                watcher = Mock()
+                def next_iteration(timeout):
+                    if len(cycles) >= 3:
+                        raise KeyboardInterrupt()
+                    keys.append("r")
+                watcher.wait.side_effect = next_iteration
                 logs = Mock()
                 logs.proc.poll.return_value = None
 
@@ -167,7 +186,7 @@ class DevBootstrap(unittest.TestCase):
                         patch.object(sim, "python"), patch.object(cli, "report", return_value=0), \
                         patch.object(terminal_ui, "Terminal", return_value=nullcontext(terminal)), \
                         patch.object(terminal_ui, "LiveLog", return_value=logs), \
-                        patch.object(cli, "project_watcher", return_value=nullcontext(Mock())), \
+                        patch.object(cli, "project_watcher", return_value=nullcontext(watcher)), \
                         patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
                         patch.object(cli, "viewer_post"), patch.object(cli, "cycle", side_effect=cycle), \
                         patch.object(cli, "open_viewer",
