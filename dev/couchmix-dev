@@ -1423,6 +1423,44 @@ def cmd_upgrade(args):
         raise Fail(f"Could not upgrade Couchmix: {error}") from error
 
 
+def cmd_uninstall(args):
+    from pathlib import Path
+    if not ARCHIVE:
+        raise Fail("Uninstall a release kit with couchmix uninstall. Remove this checkout manually.")
+    if not args.yes and not sys.stdin.isatty():
+        raise Fail("Refusing to uninstall without confirmation in a non-interactive terminal. Pass --yes to confirm.")
+    from sdk import uninstall as sdk_uninstall
+    try:
+        plan = sdk_uninstall.plan_uninstall(Path(ARCHIVE))
+    except (OSError, ValueError, RuntimeError) as error:
+        raise Fail(f"Could not uninstall Couchmix: {error}") from error
+    if not args.yes:
+        say(sdk_uninstall.format_plan(plan))
+        try:
+            answer = input("Uninstall Couchmix and remove all items above? [y/N]: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            say("Uninstall cancelled.")
+            return 0
+    else:
+        for warning in plan.warnings:
+            say(f"Warning: {warning}", sys.stderr)
+    try:
+        result = sdk_uninstall.execute_uninstall(plan)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise Fail(f"Could not uninstall Couchmix: {error}") from error
+    for warning in result.warnings:
+        say(f"Warning: {warning}", sys.stderr)
+    say("Uninstalled Couchmix.")
+    if result.removed_path:
+        if sys.platform == "win32":
+            say("Open a new terminal for PATH changes to take effect.")
+        else:
+            say("Open a new terminal (or reload your shell profile) for PATH changes to take effect.")
+    return 0
+
+
 def cmd_new(args):
     from pathlib import Path
     dev_modules()
@@ -4401,7 +4439,7 @@ class Commands:
 
     def help_text(self):
         groups = [
-            ("Local dev", ("new", "dev", "build", "init", "doctor", "upgrade", "up", "down")),
+            ("Local dev", ("new", "dev", "build", "init", "doctor", "upgrade", "uninstall", "up", "down")),
             ("Playtest & inspect", ("run", "input", "screenshot", "logs", "stats", "check")),
             ("Hardware TV & publishing", ("find", "pair", "use", "forget", "push", "pack", "serve", "publish")),
         ]
@@ -4464,6 +4502,9 @@ def main(argv=None):
         s.set_defaults(fn=cmd_doctor)
         s = sub.add_parser("upgrade", help="install the latest Couchmix development kit")
         s.set_defaults(fn=cmd_upgrade)
+        s = sub.add_parser("uninstall", help="remove the installed Couchmix CLI and its local data")
+        s.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
+        s.set_defaults(fn=cmd_uninstall)
         import distribution
         distribution.register(sub, common, here)
         _, pack = runner_modules()
@@ -4572,7 +4613,7 @@ def main(argv=None):
 
     p.epilog = sub.help_text()
     args = p.parse_args(argv)
-    if full_kit and sys.platform == "win32" and args.command != "doctor":
+    if full_kit and sys.platform == "win32" and args.command not in ("doctor", "uninstall"):
         from sdk.host import WINDOWS_REQUIREMENT, windows_arch
         if windows_arch() != "x86_64":
             p.exit(1, f"{COMMAND}: {WINDOWS_REQUIREMENT}\n")
@@ -4623,8 +4664,8 @@ def main(argv=None):
                     raise Fail(f"--bind must be the address on the route to the paired console ({route})")
                 return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
-        if args.fn in (cmd_pack, cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_upgrade, cmd_check, cmd_init, cmd_find,
-                       cmd_pair, cmd_use, cmd_forget):
+        if args.fn in (cmd_pack, cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init,
+                       cmd_find, cmd_pair, cmd_use, cmd_forget):
             return args.fn(args)
         project = find_project(".")
         target = make_target(args, project.cfg if project else {})

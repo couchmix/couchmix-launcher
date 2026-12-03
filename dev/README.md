@@ -24,8 +24,11 @@ couchmix dev
 Use `couchmix init --agents` to refresh the Couchmix section in an existing
 project.
 
-Use `couchmix --version` to identify the installed kit and `couchmix upgrade`
-to install the latest stable release from the same GitHub repository. Run `couchmix doctor`
+Use `couchmix --version` to identify the installed kit, `couchmix upgrade`
+to install the latest stable release from the same GitHub repository, and
+`couchmix uninstall` to remove the installed CLI, PATH entry, caches, local
+simulator resources, and paired console config (pass `-y` / `--yes` to skip
+confirmation). Run `couchmix doctor`
 from any directory to check host virtualization, the pinned microsandbox
 runtime, the SDK cache, the local console image, the viewer port (5901 by
 default) and disk usage on the SDK and simulator volumes. Paths sharing a

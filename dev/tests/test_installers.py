@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -381,3 +382,77 @@ function Invoke-WebRequest { throw 'Unexpected download' }
                 self.assertIn("Windows requires an x64 (AMD64) host", result.stderr)
                 self.assertIn("ARM64", result.stderr)
                 self.assertFalse((self.root / "couchmix").exists())
+
+    @unittest.skipUnless(os.name == "posix", "requires sh")
+    def test_unix_install_then_builtin_uninstall_end_to_end(self):
+        real_dist = self.root / "real-dist"
+        real_dist.mkdir()
+        real_app = real_dist / "couchmix.pyz"
+        subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", real_app], check=True)
+        render("v1.2.3", real_dist)
+
+        home = self.root / "end-to-end home"
+        home.mkdir()
+        bashrc = home / ".bashrc"
+        zshrc = home / ".zshrc"
+        bashrc_before = "# existing bashrc\n"
+        zshrc_before = "# existing zshrc\n"
+        bashrc.write_text(bashrc_before)
+        zshrc.write_text(zshrc_before)
+
+        env = dict(os.environ, HOME=str(home), SHELL="/bin/bash",
+                   COUCHMIX_ARTIFACT_DIR=str(real_dist),
+                   XDG_DATA_HOME="", XDG_CONFIG_HOME="", XDG_CACHE_HOME="", XDG_STATE_HOME="",
+                   COUCHMIX_CACHE_DIR="", MSB_HOME=str(home / ".microsandbox"),
+                   PATH=os.pathsep.join([str(Path(sys.executable).parent), os.defpath]))
+
+        subprocess.run(["sh", str(real_dist / "install.sh")], env=env, check=True, capture_output=True)
+        cli = home / ".local/bin/couchmix"
+        install_dir = home / ".local/share/couchmix"
+        self.assertTrue(cli.is_file())
+        self.assertTrue((install_dir / "couchmix.pyz").is_file())
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"', bashrc.read_text())
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"', zshrc.read_text())
+
+        # Populate runtime directories (cache, paired config, state, standalone runtime marker).
+        (install_dir / "python-3.13.18-x86_64-unknown-linux-gnu/bin").mkdir(parents=True)
+        (install_dir / "python-3.13.18-x86_64-unknown-linux-gnu/bin/python3").write_text(
+            f"#!/bin/sh\nexec '{sys.executable}' \"$@\"\n"
+        )
+        (install_dir / "python-3.13.18-x86_64-unknown-linux-gnu/bin/python3").chmod(0o755)
+        # Point the installed wrapper at the bundled runtime inside install_dir so self-deletion
+        # exercises removing the running interpreter's directory on POSIX.
+        bundled_py = install_dir / "python-3.13.18-x86_64-unknown-linux-gnu/bin/python3"
+        updated, replacements = re.subn(
+            r"^COUCHMIX_PY=.*$",
+            f"COUCHMIX_PY='{bundled_py}'",
+            cli.read_text(),
+            count=1,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(replacements, 1)
+        cli.write_text(updated)
+        self.assertIn(str(bundled_py), cli.read_text())
+        cache_dir = home / ("Library/Caches/couchmix" if sys.platform == "darwin" else ".cache/couchmix")
+        (cache_dir / "sdk").mkdir(parents=True)
+        (cache_dir / "sdk/stub").touch()
+        (home / ".config/couchmix-dev").mkdir(parents=True)
+        (home / ".config/couchmix-dev/consoles.json").write_text("{}\n")
+        (home / ".local/state/couchmix/build-locks").mkdir(parents=True)
+        (home / ".local/state/couchmix/build-locks/x").touch()
+        fish_path = home / ".config/fish/conf.d/couchmix-path.fish"
+        fish_path.parent.mkdir(parents=True)
+        fish_path.write_text('contains -- "$HOME/.local/bin" $PATH; or set -gx PATH "$HOME/.local/bin" $PATH\n')
+
+        uninstalled = subprocess.run([cli, "uninstall", "--yes"], env=env, capture_output=True, text=True)
+        self.assertEqual(uninstalled.returncode, 0, uninstalled.stderr)
+        self.assertIn("Uninstalled Couchmix.", uninstalled.stdout)
+        self.assertIn("PATH changes to take effect", uninstalled.stdout)
+        self.assertFalse(cli.exists())
+        self.assertFalse(install_dir.exists())
+        self.assertFalse(cache_dir.exists())
+        self.assertFalse((home / ".config/couchmix-dev").exists())
+        self.assertFalse((home / ".local/state/couchmix").exists())
+        self.assertFalse(fish_path.exists())
+        self.assertEqual(bashrc.read_text(), bashrc_before)
+        self.assertEqual(zshrc.read_text(), zshrc_before)

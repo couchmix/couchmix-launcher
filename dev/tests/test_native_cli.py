@@ -293,6 +293,7 @@ class NativeCLI(unittest.TestCase):
         for heading in ("Local dev", "Playtest & inspect", "Hardware TV & publishing"):
             self.assertIn(heading, help_text)
         self.assertIn("upgrade", help_text)
+        self.assertIn("uninstall", help_text)
         outside = subprocess.run([sys.executable, TOOL, "dev"], cwd=self.root, capture_output=True, text=True)
         self.assertNotEqual(outside.returncode, 0)
         self.assertIn("new my-game && cd my-game && couchmix-dev dev", outside.stderr)
@@ -615,3 +616,524 @@ class NativeCLI(unittest.TestCase):
         subprocess.run(["git", "-C", self.root, "add", "-f", "keep.o"], check=True)
         paths = dict.fromkeys([":(glob)draft", "keep.o", "ignore.o"])
         self.assertEqual(set(terminal_ui.visible_files(self.root, paths)), {":(glob)draft", "keep.o"})
+
+    def test_uninstall_rejects_checkout_portable_copy_and_non_tty_without_yes(self):
+        checkout = subprocess.run([sys.executable, TOOL, "uninstall", "--yes"], cwd=self.root,
+                                  capture_output=True, text=True)
+        self.assertNotEqual(checkout.returncode, 0)
+        self.assertIn("Remove this checkout manually", checkout.stderr)
+
+        portable = self.root / "portable/couchmix.pyz"
+        portable.parent.mkdir()
+        subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", portable], check=True)
+        env = dict(os.environ, HOME=str(self.root / "home"), XDG_DATA_HOME="", XDG_CONFIG_HOME="",
+                   XDG_CACHE_HOME="", XDG_STATE_HOME="", COUCHMIX_CACHE_DIR="", MSB_HOME="")
+        (self.root / "home").mkdir()
+        res = subprocess.run([sys.executable, "-I", portable, "uninstall", "--yes"], cwd=self.root,
+                             env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("portable copy", res.stderr)
+        self.assertTrue(portable.is_file())
+
+        managed = self.root / "home/.local/share/couchmix/couchmix.pyz"
+        managed.parent.mkdir(parents=True)
+        shutil.copy2(portable, managed)
+        non_tty = subprocess.run([sys.executable, "-I", managed, "uninstall"], cwd=self.root,
+                                 env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertNotEqual(non_tty.returncode, 0)
+        self.assertIn("Pass --yes to confirm", non_tty.stderr)
+        self.assertTrue(managed.is_file())
+
+        # Non-TTY refusal must fail before invoking plan_uninstall / msb discovery.
+        from sdk import uninstall as sdk_uninstall
+        fake_non_tty = Mock(isatty=Mock(return_value=False))
+        with patch.object(self.cli, "ARCHIVE", str(managed)), patch.object(sys, "stdin", fake_non_tty), \
+                patch.object(sdk_uninstall, "plan_uninstall", side_effect=AssertionError("should not inspect")):
+            with self.assertRaisesRegex(self.cli.Fail, "Pass --yes to confirm"):
+                self.cli.cmd_uninstall(argparse.Namespace(yes=False))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX uninstall paths and symlinks")
+    def test_uninstall_interactive_cancel_and_full_posix_cleanup(self):
+        from sdk import uninstall as sdk_uninstall
+        home = self.root / "home"
+        install_dir = home / ".local/share/couchmix"
+        app = install_dir / "couchmix.pyz"
+        install_dir.mkdir(parents=True)
+        with zipfile.ZipFile(app, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+        wrapper = home / ".local/bin/couchmix"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text(f"#!/bin/sh\nCOUCHMIX_APP='{app}'\nexec python3 -I \"$COUCHMIX_APP\" \"$@\"\n")
+        wrapper.chmod(0o755)
+
+        cache_dir = home / ".cache/couchmix"
+        readonly_dir = cache_dir / "sdk/readonly"
+        readonly_dir.mkdir(parents=True)
+        readonly_file = readonly_dir / "header.h"
+        readonly_file.write_text("/* locked */")
+        readonly_file.chmod(0o444)
+        readonly_dir.chmod(0o555)
+        self.addCleanup(lambda: readonly_dir.exists() and readonly_dir.chmod(0o755))
+
+        # Mode-000 unreadable nested directory must also be removed cleanly (no os.open TypeError on 3.12+).
+        unreadable_dir = cache_dir / "sdk/unreadable"
+        unreadable_nested = unreadable_dir / "nested"
+        unreadable_nested.mkdir(parents=True)
+        (unreadable_nested / "locked.o").write_text("obj")
+        unreadable_nested.chmod(0o000)
+        unreadable_dir.chmod(0o000)
+        def restore_unreadable():
+            if unreadable_dir.exists():
+                unreadable_dir.chmod(0o755)
+            if unreadable_nested.exists():
+                unreadable_nested.chmod(0o755)
+        self.addCleanup(restore_unreadable)
+
+        config_dir = home / ".config/couchmix-dev"
+        config_dir.mkdir(parents=True)
+        (config_dir / "consoles.json").write_text("{}\n")
+        state_dir = home / ".local/state/couchmix/build-locks"
+        state_dir.mkdir(parents=True)
+        (state_dir / "lock").touch()
+
+        fish_file = home / ".config/fish/conf.d/couchmix-path.fish"
+        fish_file.parent.mkdir(parents=True)
+        fish_file.write_text('contains -- "$HOME/.local/bin" $PATH; or set -gx PATH "$HOME/.local/bin" $PATH\n')
+
+        # Non-UTF-8 bytes in .bashrc and a symlinked .zshrc must both survive intact.
+        bashrc = home / ".bashrc"
+        bashrc_before = b"# keep \xff comment\nexport FOO=1\n"
+        bashrc.write_bytes(bashrc_before + b"\n" + sdk_uninstall.PROFILE_PATH_LINE.encode("ascii") + b"\n")
+        bashrc.chmod(0o640)
+
+        dotfiles = self.root / "dotfiles"
+        dotfiles.mkdir()
+        real_zshrc = dotfiles / "zshrc"
+        zshrc_before = b"# dotfiles zshrc\n"
+        real_zshrc.write_bytes(zshrc_before + b"\n" + sdk_uninstall.PROFILE_PATH_LINE.encode("ascii") + b"\n")
+        zshrc_link = home / ".zshrc"
+        zshrc_link.symlink_to(real_zshrc)
+
+        custom_cache = self.root / "custom-sdk-cache"
+        custom_zig = custom_cache / ("1" * 64)
+        custom_zig.mkdir(parents=True)
+        (custom_zig / "zig").touch()
+        custom_tools = custom_cache / ("tools-" + "2" * 20)
+        custom_tools.mkdir()
+        (custom_tools / "couchmix-toolchain.cmake").write_text("# cmake\n")
+        custom_foreign = custom_cache / "other-app"
+        custom_foreign.mkdir()
+        (custom_foreign / "keep").touch()
+
+        env = {
+            "HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
+            "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "", "ZDOTDIR": "",
+            "COUCHMIX_CACHE_DIR": str(custom_cache), "MSB_HOME": str(home / ".microsandbox"),
+        }
+        fake_tty = Mock(isatty=Mock(return_value=True))
+        with patch.dict(os.environ, env), patch.object(self.cli, "ARCHIVE", str(app)), \
+                patch.object(sys, "platform", "linux"), patch.object(sys, "stdin", fake_tty), \
+                patch("builtins.input", return_value="n"), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.cli.cmd_uninstall(argparse.Namespace(yes=False)), 0)
+            self.assertIn("Uninstall cancelled.", out.getvalue())
+            self.assertIn(str(wrapper), out.getvalue())
+            self.assertIn(str(config_dir), out.getvalue())
+            self.assertTrue(app.is_file())
+            self.assertTrue(wrapper.is_file())
+            self.assertTrue(config_dir.is_dir())
+
+        with patch.dict(os.environ, env), patch.object(self.cli, "ARCHIVE", str(app)), \
+                patch.object(sys, "platform", "linux"), patch.object(sys, "stdin", fake_tty), \
+                patch("builtins.input", return_value="yes"), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.cli.cmd_uninstall(argparse.Namespace(yes=False)), 0)
+            self.assertIn("Uninstalled Couchmix.", out.getvalue())
+            self.assertIn("PATH changes to take effect", out.getvalue())
+
+        self.assertFalse(wrapper.exists())
+        self.assertFalse(install_dir.exists())
+        self.assertFalse(cache_dir.exists())
+        self.assertFalse(custom_zig.exists())
+        self.assertFalse(custom_tools.exists())
+        # Custom COUCHMIX_CACHE_DIR itself and non-Couchmix entries must survive intact.
+        self.assertTrue(custom_cache.is_dir())
+        self.assertTrue((custom_foreign / "keep").is_file())
+        self.assertFalse(config_dir.exists())
+        self.assertFalse((home / ".local/state/couchmix").exists())
+        self.assertFalse(fish_file.exists())
+        self.assertEqual(bashrc.read_bytes(), bashrc_before)
+        self.assertEqual(bashrc.stat().st_mode & 0o777, 0o640)
+        self.assertTrue(zshrc_link.is_symlink())
+        self.assertEqual(real_zshrc.read_bytes(), zshrc_before)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX safety checks")
+    def test_uninstall_preserves_foreign_wrapper_and_unsafe_custom_cache(self):
+        from sdk import uninstall as sdk_uninstall
+        home = self.root / "home"
+        app = home / ".local/share/couchmix/couchmix.pyz"
+        app.parent.mkdir(parents=True)
+        with zipfile.ZipFile(app, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+        foreign = home / ".local/bin/couchmix"
+        foreign.parent.mkdir(parents=True)
+        foreign.write_text("#!/bin/sh\necho not couchmix\n")
+        with patch.dict(os.environ, HOME=str(home), XDG_DATA_HOME="", XDG_CONFIG_HOME="",
+                        XDG_CACHE_HOME="", XDG_STATE_HOME="", COUCHMIX_CACHE_DIR=str(home),
+                        MSB_HOME=str(home / ".microsandbox")):
+            plan = sdk_uninstall.plan_uninstall(app)
+            self.assertIsNone(plan.wrapper)
+            self.assertEqual(plan.cache_dirs, [])
+            sdk_uninstall.execute_uninstall(plan)
+        self.assertTrue(foreign.is_file())
+        self.assertTrue(home.is_dir())
+        self.assertFalse(app.parent.exists())
+
+    def test_uninstall_simulator_cleanup_isolates_shared_microsandbox(self):
+        from sdk import uninstall as sdk_uninstall
+        import msb_host
+        home = self.root / "home"
+        app = home / ".local/share/couchmix/couchmix.pyz"
+        app.parent.mkdir(parents=True)
+        pinned_img = "ghcr.io/couchmix/dev-console@sha256:" + "a" * 64
+        old_img = "ghcr.io/couchmix/dev-console@sha256:" + "b" * 64
+        foreign_img = "docker.io/library/alpine:latest"
+        with zipfile.ZipFile(app, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+            archive.writestr("sdk/dev-console.json", json.dumps({"reference": pinned_img}))
+        cache_dir = home / ".cache/couchmix"
+        managed_msb = cache_dir / "sdk/microsandbox/deadbeef/msb"
+        managed_msb.parent.mkdir(parents=True)
+        managed_msb.touch(mode=0o755)
+        msb_home = home / ".microsandbox"
+        (msb_home / "db").mkdir(parents=True)
+        (msb_home / "volumes").mkdir(parents=True)
+
+        # Case 1: Shared microsandbox with a non-Couchmix sandbox/volume/image -> preserve MSB_HOME & foreign items.
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            args = tuple(cmd[1:])
+            calls.append(args)
+            if args == ("--local", "list", "--format", "json"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([
+                    {"name": "couchmix-dev"}, {"name": "other-vm"}]), "")
+            if args == ("--local", "inspect", "--format", "json", "couchmix-dev"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "status": "running",
+                    "config": {"labels": {
+                        "io.couchmix.dev-console": "1",
+                        "io.couchmix.dev-console.volume": "couchmix-dev-state",
+                        "io.couchmix.dev-console.image": pinned_img,
+                    }},
+                }), "")
+            if args == ("--local", "inspect", "--format", "json", "other-vm"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "status": "stopped", "config": {"labels": {}},
+                }), "")
+            if args == ("--local", "volume", "list", "--quiet"):
+                return subprocess.CompletedProcess(cmd, 0, "couchmix-dev-state\nother-vol\n", "")
+            if args == ("image", "list", "--quiet"):
+                return subprocess.CompletedProcess(cmd, 0, f"{pinned_img}\n{old_img}\n{foreign_img}\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "", "XDG_CACHE_HOME": "",
+               "XDG_STATE_HOME": "", "COUCHMIX_CACHE_DIR": "", "MSB_HOME": str(msb_home)}
+        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
+                patch.object(msb_host, "find_msb", return_value=str(managed_msb)), \
+                patch.object(shutil, "which", return_value=None), \
+                patch.object(subprocess, "run", side_effect=fake_run):
+            plan = sdk_uninstall.plan_uninstall(app)
+            self.assertEqual(plan.sandboxes, [("couchmix-dev", "running")])
+            self.assertEqual(plan.volumes, ["couchmix-dev-state"])
+            self.assertEqual(plan.images, [pinned_img, old_img])
+            self.assertFalse(plan.remove_msb_home)
+            sdk_uninstall.execute_uninstall(plan)
+
+        self.assertIn(("--local", "stop", "-t", "30", "couchmix-dev"), calls)
+        self.assertIn(("--local", "remove", "couchmix-dev"), calls)
+        self.assertIn(("--local", "volume", "remove", "couchmix-dev-state"), calls)
+        self.assertIn(("image", "remove", pinned_img), calls)
+        self.assertIn(("image", "remove", old_img), calls)
+        self.assertNotIn(("image", "remove", foreign_img), calls)
+        self.assertTrue(msb_home.is_dir())
+
+        # Case 2: Couchmix-only microsandbox -> also removes unused MSB_HOME.
+        app.parent.mkdir(parents=True)
+        with zipfile.ZipFile(app, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+            archive.writestr("sdk/dev-console.json", json.dumps({"reference": pinned_img}))
+        managed_msb.parent.mkdir(parents=True)
+        managed_msb.touch(mode=0o755)
+        state = {"removed_sbx": False, "removed_vol": False, "removed_img": False}
+
+        def fake_only_couchmix(cmd, **kwargs):
+            args = tuple(cmd[1:])
+            if args == ("--local", "list", "--format", "json"):
+                items = [] if state["removed_sbx"] else [{"name": "couchmix-dev"}]
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(items), "")
+            if args == ("--local", "inspect", "--format", "json", "couchmix-dev"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "status": "stopped",
+                    "config": {"labels": {
+                        "io.couchmix.dev-console": "1",
+                        "io.couchmix.dev-console.volume": "couchmix-dev-state",
+                        "io.couchmix.dev-console.image": pinned_img,
+                    }},
+                }), "")
+            if args == ("--local", "remove", "couchmix-dev"):
+                state["removed_sbx"] = True
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if args == ("--local", "volume", "list", "--quiet"):
+                return subprocess.CompletedProcess(cmd, 0, "" if state["removed_vol"] else "couchmix-dev-state\n", "")
+            if args == ("--local", "volume", "remove", "couchmix-dev-state"):
+                state["removed_vol"] = True
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if args == ("image", "list", "--quiet"):
+                return subprocess.CompletedProcess(cmd, 0, "" if state["removed_img"] else pinned_img + "\n", "")
+            if args == ("image", "remove", pinned_img):
+                state["removed_img"] = True
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if args == ("--local", "snapshot", "list", "--quiet"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if args == ("context", "list", "--format", "json"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"profiles": [], "saved_profile": None}), "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
+                patch.object(msb_host, "find_msb", return_value=str(managed_msb)), \
+                patch.object(shutil, "which", return_value=None), \
+                patch.object(subprocess, "run", side_effect=fake_only_couchmix):
+            plan = sdk_uninstall.plan_uninstall(app)
+            self.assertTrue(plan.remove_msb_home)
+            sdk_uninstall.execute_uninstall(plan)
+        self.assertFalse(msb_home.exists())
+
+    def test_uninstall_windows_path_and_deferred_self_delete(self):
+        from sdk import uninstall as sdk_uninstall
+        localappdata = self.root / "AppData/Local"
+        install_dir = localappdata / "couchmix"
+        app = install_dir / "couchmix.pyz"
+        install_dir.mkdir(parents=True)
+        with zipfile.ZipFile(app, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+        cache_dir = localappdata / "Couchmix/Cache"
+        (cache_dir / "sdk").mkdir(parents=True)
+        (cache_dir / "sdk/zig").touch()
+        (install_dir / "build-locks").mkdir()
+        (install_dir / "build-locks/lock").touch()
+        config_dir = self.root / "home/.config/couchmix-dev"
+        config_dir.mkdir(parents=True)
+        (config_dir / "consoles.json").write_text("{}\n")
+        powershell = self.root / "Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+        powershell.parent.mkdir(parents=True)
+        powershell.touch()
+
+        reg_state = {"Path": (f"{install_dir};%USERPROFILE%\\bin", 2)}
+
+        class FakeKey:
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        fake_winreg = Mock()
+        fake_winreg.HKEY_CURRENT_USER = "HKCU"
+        fake_winreg.KEY_READ = 1
+        fake_winreg.KEY_SET_VALUE = 2
+        fake_winreg.OpenKey.return_value = FakeKey()
+        fake_winreg.QueryValueEx.side_effect = lambda _k, name: reg_state[name]
+        fake_winreg.SetValueEx.side_effect = lambda _k, name, _r, kind, val: reg_state.__setitem__(name, (val, kind))
+
+        fake_user32 = Mock()
+        fake_windll = Mock(user32=fake_user32)
+        env = {
+            "HOME": str(self.root / "home"),
+            "LOCALAPPDATA": str(localappdata),
+            "XDG_CONFIG_HOME": "",
+            "XDG_STATE_HOME": "",
+            "COUCHMIX_CACHE_DIR": "",
+            "MSB_HOME": str(self.root / "missing-msb"),
+            "SystemRoot": str(self.root / "Windows"),
+        }
+        with patch.dict(os.environ, env), patch.object(sys, "platform", "win32"), \
+                patch.dict(sys.modules, winreg=fake_winreg), \
+                patch.object(sdk_uninstall.ctypes, "windll", fake_windll, create=True), \
+                patch.object(subprocess, "Popen") as popen:
+            plan = sdk_uninstall.plan_uninstall(app)
+            self.assertTrue(plan.windows_path)
+            self.assertIn(str(install_dir), sdk_uninstall.format_plan(plan))
+            result = sdk_uninstall.execute_uninstall(plan)
+
+        self.assertTrue(result.removed_path)
+        self.assertEqual(reg_state["Path"], ("%USERPROFILE%\\bin", 2))
+        fake_user32.SendMessageTimeoutW.assert_called_once()
+        self.assertFalse(cache_dir.exists())
+        self.assertFalse((install_dir / "build-locks").exists())
+        self.assertFalse(config_dir.exists())
+        # install_dir itself is handed to the detached PowerShell helper, never interpolated into the script.
+        popen.assert_called_once()
+        cmd = popen.call_args.args[0]
+        self.assertEqual(cmd[0], str(powershell))
+        self.assertIn("-WindowStyle", cmd)
+        self.assertNotIn(str(install_dir), cmd[-1])
+        self.assertEqual(popen.call_args.kwargs["env"]["COUCHMIX_UNINSTALL_DIR"], str(install_dir))
+        self.assertEqual(popen.call_args.kwargs["cwd"], str(localappdata))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX cache layout")
+    def test_uninstall_custom_cache_dir_pointed_at_shared_cache_only_removes_couchmix_entries(self):
+        from sdk import uninstall as sdk_uninstall
+        home = self.root / "home"
+        app = home / ".local/share/couchmix/couchmix.pyz"
+        app.parent.mkdir(parents=True)
+        with zipfile.ZipFile(app, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+
+        shared_cache = home / ".cache"
+        (shared_cache / "pip/wheels").mkdir(parents=True)
+        (shared_cache / "pip/wheels/pkg.whl").write_text("keep")
+        (shared_cache / "couchmix/sdk").mkdir(parents=True)
+        (shared_cache / "couchmix/sdk/default").touch()
+
+        zig_dir = shared_cache / ("a" * 64)
+        zig_dir.mkdir()
+        (zig_dir / "zig").touch()
+        sysroot_dir = shared_cache / ("b" * 64)
+        (sysroot_dir / "usr/share/couchmix").mkdir(parents=True)
+        real_tools = shared_cache / ("tools-" + "c" * 20)
+        real_tools.mkdir()
+        (real_tools / "couchmix-toolchain.cmake").write_text("# cmake\n")
+        fake_tools = shared_cache / ("tools-" + "d" * 20)
+        fake_tools.mkdir()
+        (fake_tools / "unrelated").touch()
+        msb_dir = shared_cache / "microsandbox" / ("e" * 64)
+        msb_dir.mkdir(parents=True)
+        (msb_dir / "msb").touch()
+
+        env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
+               "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "",
+               "COUCHMIX_CACHE_DIR": str(shared_cache), "MSB_HOME": str(home / ".microsandbox")}
+        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"):
+            plan = sdk_uninstall.plan_uninstall(app)
+            self.assertNotIn(shared_cache, plan.cache_dirs)
+            sdk_uninstall.execute_uninstall(plan)
+
+        self.assertTrue(shared_cache.is_dir())
+        self.assertTrue((shared_cache / "pip/wheels/pkg.whl").is_file())
+        self.assertTrue((fake_tools / "unrelated").is_file())
+        self.assertFalse((shared_cache / "couchmix").exists())
+        self.assertFalse(zig_dir.exists())
+        self.assertFalse(sysroot_dir.exists())
+        self.assertFalse(real_tools.exists())
+        self.assertFalse(msb_dir.exists())
+        self.assertFalse((shared_cache / "microsandbox").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX profile permissions and symlinks")
+    def test_uninstall_warns_on_unwritable_profile_and_handles_symlinked_wrapper_and_failed_delete(self):
+        from sdk import uninstall as sdk_uninstall
+        home = self.root / "home"
+        install_dir = home / ".local/share/couchmix"
+        app = install_dir / "couchmix.pyz"
+        install_dir.mkdir(parents=True)
+        with zipfile.ZipFile(app, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+
+        # Symlinked wrapper (e.g. managed by a dotfile manager) must be recognized.
+        dotfiles = self.root / "dotfiles"
+        dotfiles.mkdir()
+        real_wrapper = dotfiles / "couchmix"
+        real_wrapper.write_text(f"#!/bin/sh\nCOUCHMIX_APP='{app}'\nexec python3 -I \"$COUCHMIX_APP\" \"$@\"\n")
+        wrapper_link = home / ".local/bin/couchmix"
+        wrapper_link.parent.mkdir(parents=True)
+        wrapper_link.symlink_to(real_wrapper)
+
+        bashrc = home / ".bashrc"
+        bashrc.write_bytes(b"# bash\n\n" + sdk_uninstall.PROFILE_PATH_LINE.encode("ascii") + b"\n")
+        zshrc = home / ".zshrc"
+        zshrc.write_bytes(b"# zsh\n\n" + sdk_uninstall.PROFILE_PATH_LINE.encode("ascii") + b"\n")
+
+        env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
+               "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "", "ZDOTDIR": "",
+               "COUCHMIX_CACHE_DIR": "", "MSB_HOME": str(home / ".microsandbox")}
+        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"):
+            plan = sdk_uninstall.plan_uninstall(app)
+            self.assertEqual(plan.wrapper, wrapper_link)
+
+            # If removing install_dir fails, wrapper must stay intact and both paths must be named.
+            real_rmtree = sdk_uninstall._rmtree
+            def fail_install_dir(path):
+                if sdk_uninstall._same_path(path, install_dir):
+                    raise PermissionError("busy")
+                return real_rmtree(path)
+            with patch.object(sdk_uninstall, "_rmtree", side_effect=fail_install_dir):
+                with self.assertRaises(RuntimeError) as err:
+                    sdk_uninstall.execute_uninstall(plan)
+            self.assertIn(str(install_dir), str(err.exception))
+            self.assertIn(str(wrapper_link), str(err.exception))
+            self.assertTrue(wrapper_link.is_symlink())
+
+            # Unwritable .bashrc warns and continues; .zshrc is updated, install_dir and symlinked wrapper go away.
+            bashrc.write_bytes(b"# bash\n\n" + sdk_uninstall.PROFILE_PATH_LINE.encode("ascii") + b"\n")
+            zshrc.write_bytes(b"# zsh\n\n" + sdk_uninstall.PROFILE_PATH_LINE.encode("ascii") + b"\n")
+            plan = sdk_uninstall.plan_uninstall(app)
+            orig_remove_line = sdk_uninstall._remove_profile_line
+            def fail_bashrc(path):
+                if sdk_uninstall._same_path(path, bashrc):
+                    raise PermissionError("read-only bind mount")
+                return orig_remove_line(path)
+            with patch.object(sdk_uninstall, "_remove_profile_line", side_effect=fail_bashrc):
+                result = sdk_uninstall.execute_uninstall(plan)
+
+        self.assertTrue(result.removed_path)
+        self.assertTrue(any(str(bashrc) in w and "read-only bind mount" in w for w in result.warnings), result.warnings)
+        self.assertEqual(zshrc.read_bytes(), b"# zsh\n")
+        self.assertFalse(install_dir.exists())
+        self.assertFalse(wrapper_link.exists() or wrapper_link.is_symlink())
+        self.assertTrue(real_wrapper.is_file())
+
+    def test_uninstall_warns_on_missing_msb_and_failed_msb_listings(self):
+        from sdk import uninstall as sdk_uninstall
+        import msb_host
+        home = self.root / "home"
+        app = home / ".local/share/couchmix/couchmix.pyz"
+        app.parent.mkdir(parents=True)
+        with zipfile.ZipFile(app, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+        msb_home = home / ".microsandbox"
+        (msb_home / "db").mkdir(parents=True)
+        broken_msb = home / ".cache/couchmix/sdk/microsandbox/deadbeef/msb"
+        broken_msb.parent.mkdir(parents=True)
+        broken_msb.touch(mode=0o755)
+
+        env = {"HOME": str(home), "XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "",
+               "XDG_CACHE_HOME": "", "XDG_STATE_HOME": "", "COUCHMIX_CACHE_DIR": "",
+               "MSB_HOME": str(msb_home)}
+
+        # Case 1: MSB_HOME exists, but no usable msb binary works -> must warn instead of silently skipping.
+        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
+                patch.object(msb_host, "find_msb", return_value=None), \
+                patch.object(shutil, "which", return_value=None), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(["msb"], 1, "", "bad")):
+            plan = sdk_uninstall.plan_uninstall(app)
+        self.assertTrue(any("no usable msb binary" in w and str(msb_home) in w for w in plan.warnings), plan.warnings)
+
+        # Case 2: msb volume list / image list / inspect failures must all surface warnings.
+        def failing_listings(cmd, **kwargs):
+            args = tuple(cmd[1:])
+            if args == ("--local", "list", "--format", "json"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps([{"name": "couchmix-dev"}]), "")
+            if args == ("--local", "inspect", "--format", "json", "couchmix-dev"):
+                return subprocess.CompletedProcess(cmd, 1, "", "inspect failed")
+            if args == ("--local", "volume", "list", "--quiet"):
+                return subprocess.CompletedProcess(cmd, 1, "", "volume list failed")
+            if args == ("image", "list", "--quiet"):
+                return subprocess.CompletedProcess(cmd, 1, "", "image list failed")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"), \
+                patch.object(msb_host, "find_msb", return_value=str(broken_msb)), \
+                patch.object(subprocess, "run", side_effect=failing_listings):
+            plan = sdk_uninstall.plan_uninstall(app)
+        joined = "\n".join(plan.warnings)
+        self.assertIn("inspect failed", joined)
+        self.assertIn("volume list failed", joined)
+        self.assertIn("image list failed", joined)
+        self.assertFalse(plan.remove_msb_home)
