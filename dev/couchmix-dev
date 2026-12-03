@@ -720,7 +720,7 @@ class Sim:
     name = "sim"
     owner = "io.couchmix.dev-console"
 
-    def __init__(self, *, install=False, container=CONTAINER, volume=VOLUME, port=None):
+    def __init__(self, *, container=CONTAINER, volume=VOLUME, port=None):
         self.container, self.volume = container, volume
         for value in (container, volume):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value):
@@ -735,7 +735,6 @@ class Sim:
         # ext4 supplies the POSIX modes, hardlinks and durable renames used
         # for validated installs inside the guest.
         self.disk_state = sys.platform == "win32"
-        self.install = install
         self.binary = None
 
     def __str__(self):
@@ -761,15 +760,18 @@ class Sim:
                 raise Fail(f"another operation on {self} is in progress") from error
             yield
 
-    def command(self, *args):
+    def _ensure_binary(self, *, optional=False):
         if self.binary is None:
             dev_modules()
-            from msb_host import ensure_msb
+            from msb_host import ensure_msb, find_msb
             try:
-                self.binary = ensure_msb(install=self.install, interactive=sys.stdin.isatty())
+                self.binary = find_msb() if optional else ensure_msb()
             except RuntimeError as error:
                 raise Fail(str(error)) from error
-        return [self.binary, "--local", *args]
+        return self.binary
+
+    def command(self, *args):
+        return [self._ensure_binary(), "--local", *args]
 
     def python(self, script, *args):
         return self.command("exec", "--stream", "-q", "--user", "couch", "-e", "HOME=/home/couch",
@@ -800,6 +802,8 @@ class Sim:
     def record(self):
         # A missing sandbox is normal on first use. Transport/catalog errors must
         # remain errors, and a coincidentally named foreign guest stays untouched.
+        if self._ensure_binary(optional=True) is None:
+            return None
         try:
             records = json.loads(self.run("list", "--format", "json"))
             if not any(record["name"] == self.container for record in records):
@@ -845,8 +849,9 @@ class Sim:
         mode_pattern = r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}"
         if mode and not re.fullmatch(mode_pattern, mode):
             raise Fail("--mode must be a display size such as 1920x1080")
-        record = self.record()
         image = self.image()
+        self._ensure_binary()
+        record = self.record()
         # Hosted Windows jobs prohibit msb's detached CREATE_BREAKAWAY_FROM_JOB.
         # The opt-in owner stays in that job and shares normal lifecycle/stop semantics.
         attached = self.disk_state and os.environ.get("COUCHMIX_SIM_ATTACHED") == "1"
@@ -1172,7 +1177,7 @@ def make_target(args, cfg):
     if kind not in ("sim", "console"):
         raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
     if kind == "sim":
-        return Sim(install=getattr(args, "install_msb", False))
+        return Sim()
     return console_for(which or DEFAULT_CONSOLE, store)
 
 
@@ -1823,17 +1828,17 @@ def dev_target(args, project):
     store = load_consoles()
     kind = args.target or ("console" if args.console else project.cfg.get("target"))
     if kind == "sim":
-        return Sim(install=getattr(args, "install_msb", False))
+        return Sim()
     if kind not in (None, "console"):
         raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
     which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
+    if not kind and not which:
+        return Sim()
     if which and (not ID_RE.fullmatch(which) or which in store["consoles"]):
         return console_for(which, store)
     consoles, _, report = discover(want=which, store=store)
     candidates = [c for c in consoles if c["next"] in ("pair", "ready") and (not which or c["id"] == which)]
     if not candidates:
-        if not kind and not which:
-            return Sim(install=getattr(args, "install_msb", False))
         hint = find_hint(consoles, report, send_errors(report), store)
         if which and not any(c["id"] == which for c in consoles):
             hint = f"Console {which} didn't answer on this network."
@@ -2052,8 +2057,8 @@ def dev_session(args, project, target, captures):
                 elif key == "t":
                     switch_args = argparse.Namespace(**vars(args))
                     switch_args.target = "console" if target.name == "sim" else "sim"
-                    # Return canonical terminal input while selecting a TV,
-                    # entering its pairing code, or confirming an msb install.
+                    # Return canonical terminal input while selecting a TV or
+                    # entering its pairing code.
                     with terminal.prompt():
                         peer = dev_target(switch_args, project)
                         prepare_dev_target(switch_args, peer)
@@ -4068,9 +4073,9 @@ def main(argv=None):
                              "the default, else sim)")
     common.add_argument("--console", metavar="ID|NAME|USER@HOST", default=argparse.SUPPRESS,
                         help="which console: a paired one's id or name, or USER@HOST over your own ssh "
-                             f"(default: $COUCHMIX_CONSOLE, the project's, the default one, else {DEFAULT_CONSOLE})")
+                             "(defaults to $COUCHMIX_CONSOLE, the project's console, or the paired default)")
     common.add_argument("--install-msb", action="store_true", default=argparse.SUPPRESS,
-                        help="install the pinned microsandbox runtime when the sim is selected")
+                        help=argparse.SUPPRESS)
     common.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS,
                         help="run as if from DIR")
     here = argparse.ArgumentParser(add_help=False)
@@ -4125,7 +4130,7 @@ def main(argv=None):
     s = sub.add_parser("down", parents=[common], help="stop the sim console")
     s.set_defaults(fn=cmd_down)
 
-    s = sub.add_parser("dev", parents=[common], help="pair a TV and watch the project with logs and stats")
+    s = sub.add_parser("dev", parents=[common], help="start the sim or paired TV and watch the project with logs and stats")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--mode", help="simulator output size, WxH (default 1920x1080)")
     s.add_argument("--viewer-port", type=int, help="attach the paired TV button to a viewer on this loopback port")
@@ -4228,7 +4233,7 @@ def main(argv=None):
                     if kind == "sim" or (kind is None and not which):
                         if args.bind not in (None, "127.0.0.1"):
                             raise Fail("--target sim serves on the guest's loopback address (127.0.0.1)")
-                        sim = Sim(install=getattr(args, "install_msb", False))
+                        sim = Sim()
                         sim.ready()
                         return distribution.run(args, project, lan_token=token, sim=sim)
                     cid = remembered(which, store)

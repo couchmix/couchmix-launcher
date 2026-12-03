@@ -193,11 +193,11 @@ cd my-game
 couchmix dev
 ```
 
-For hardware, finish first-time setup on the TV and join the development
-computer's network. Developer mode is on from first boot and can be toggled
-in Settings > About. The CLI discovers the TV and prompts for pairing.
-With no configured TV or pairing candidate, it starts the browser simulator.
-The first simulator launch offers to install microsandbox.
+With no TV configured, `couchmix dev` selects the local browser simulator
+without probing the LAN and installs the pinned microsandbox runtime if needed. For hardware, finish first-time setup on the TV, join the development
+computer's network (Developer mode is on from first boot and can be toggled in
+Settings > About), and run `couchmix pair`, `couchmix dev --target console`, or
+press `t` during `couchmix dev`.
 
 For an existing game, `couchmix init` records its build command, cart path
 and watch globs. `couchmix run --watch` provides the scriptable development

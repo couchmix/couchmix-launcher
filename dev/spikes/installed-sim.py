@@ -196,7 +196,7 @@ def verify(cli, browser_url, browser_binary, work):
         return page
 
     try:
-        run("up", "--target", "sim", "--install-msb", "--no-open")
+        run("up", "--target", "sim", "--no-open")
         with urllib.request.urlopen(browser_url, timeout=5) as response:
             if response.status != 200 or b"<html" not in response.read(4096).lower():
                 raise RuntimeError("the simulator viewer did not serve its HTML page")
@@ -288,7 +288,7 @@ if __name__ == "__main__":
         # runtime installer and checksum, including when the host starts clean.
         sys.path.insert(0, str(installed_app(args.cli)))
         from msb_host import ensure_msb
-        subprocess.run([ensure_msb(install=True), "image", "load", "-i", args.image_archive, "--tag", ref], check=True)
+        subprocess.run([ensure_msb(), "image", "load", "-i", args.image_archive, "--tag", ref], check=True)
     with tempfile.TemporaryDirectory() as temporary:
         result = verify(args.cli, args.browser_url, args.chromium, Path(temporary))
     args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

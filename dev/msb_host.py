@@ -93,8 +93,25 @@ def _diagnose(program, command):
     return result.returncode, output.strip()
 
 
-def ensure_msb(install=False, interactive=False):
-    """Return an absolute path to msb after version and local doctor checks."""
+def _check_doctor(status, output):
+    if status:
+        printable = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
+        lines = ["".join(c for c in line if c.isprintable())[:320] for line in printable.splitlines()[-12:]]
+        raise RuntimeError(f"msb doctor failed for the local simulator (exit {status}).\n"
+                           + "\n".join(lines) + "\n" + HARDWARE)
+
+
+def find_msb():
+    """Return an absolute path to a usable pinned msb, or None."""
+    return _resolve_msb(install_if_missing=False)
+
+
+def ensure_msb():
+    """Install the pinned runtime if needed and return its verified path."""
+    return _resolve_msb(install_if_missing=True)
+
+
+def _resolve_msb(*, install_if_missing):
     target = _target()
     suffix = ".zip" if target.startswith("windows-") else ".tar.gz"
     binary = "msb.exe" if suffix == ".zip" else "msb"
@@ -118,32 +135,21 @@ def ensure_msb(install=False, interactive=False):
                 if program == managed:
                     raise
                 continue
-            if status and install and program != managed:
+            if status and program != managed:
                 continue
             break
         else:
-            if interactive and not install:
-                print(f"Install microsandbox {VERSION} for the local simulator? [y/N] ", end="", file=sys.stderr,
-                      flush=True)
-                try:
-                    install = input().strip().lower() in ("y", "yes")
-                except EOFError:
-                    pass
-            if not install:
-                raise RuntimeError(f"The local simulator needs microsandbox {VERSION}. "
-                                   "Run couchmix up --install-msb to install the pinned runtime. " + HARDWARE)
+            if not install_if_missing:
+                return None
             name = "microsandbox-" + target + suffix
+            print(f"Installing microsandbox {VERSION} for the local simulator...", file=sys.stderr, flush=True)
             cache.mkdir(mode=0o700, parents=True, exist_ok=True)
             root = artifacts.install(cache, {"url": RELEASE + "/" + name, "sha256": digest})
             program = root / binary
             if _diagnose(program, "--version") != (0, "msb " + VERSION):
                 raise RuntimeError(f"Installed {name} did not report microsandbox {VERSION}.")
             status, output = _diagnose(program, "doctor")
-        if status:
-            printable = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
-            lines = ["".join(c for c in line if c.isprintable())[:320] for line in printable.splitlines()[-12:]]
-            raise RuntimeError(f"msb doctor failed for the local simulator (exit {status}).\n"
-                               + "\n".join(lines) + "\n" + HARDWARE)
+        _check_doctor(status, output)
         return str(program.resolve())
     except (OSError, ValueError, subprocess.TimeoutExpired, tarfile.TarError, zipfile.BadZipFile) as error:
         raise RuntimeError(f"Could not prepare microsandbox {VERSION}: {error}") from error

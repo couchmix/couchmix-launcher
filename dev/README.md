@@ -19,10 +19,14 @@ cd my-game
 couchmix dev
 ```
 
-On the TV, enable Developer mode. With one discoverable console, `dev`
-prompts for the six-digit code shown on that TV. Confirm **Allow** there.
-The CLI keeps its dedicated SSH identity and the pinned host key under
-`~/.config/couchmix-dev/`. Use `--console ID` if several TVs are available.
+With no TV configured, `couchmix dev` selects the local browser simulator
+without probing the LAN. To develop on a hardware TV instead,
+enable Developer mode on the TV and run `couchmix dev --target console` (or
+`couchmix pair`, or press `t` while `couchmix dev` is running). With one
+discoverable console, enter the six-digit code shown on that TV and
+confirm **Allow** there. The CLI keeps its dedicated SSH identity and the
+pinned host key under `~/.config/couchmix-dev/`. Use `--console ID` if several
+TVs are available.
 
 The SDL3 starter supports a gamepad or keyboard, Home pause and resume,
 and saving on quit. Edit its files under `src/`. Its Python build script
@@ -177,14 +181,14 @@ audited dependencies. The C++ probe uses iostream and SDL3.
 
 ### Local simulator
 
-With a full release kit, `couchmix dev` starts the simulator when no TV is
-configured or available for pairing. Select it explicitly with
-`couchmix dev --target sim`. The first interactive launch offers to install
-the pinned microsandbox runtime. Use the following commands for an
-unattended start and a save-preserving shutdown.
+With a full release kit, `couchmix dev` starts the simulator by default when no
+TV is paired or configured. Select it explicitly with
+`couchmix dev --target sim`. The simulator reuses a working copy of the pinned
+microsandbox runtime or installs it automatically into the Couchmix cache. Use the following
+commands for an unattended start and a save-preserving shutdown.
 
 ```sh
-couchmix up --target sim --install-msb --no-open
+couchmix up --target sim --no-open
 couchmix down --target sim
 ```
 

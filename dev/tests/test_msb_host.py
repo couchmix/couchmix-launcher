@@ -1,4 +1,4 @@
-"""Offline coverage for explicit runtime installation and native host diagnostics."""
+"""Offline coverage for automatic runtime installation and native host diagnostics."""
 import contextlib
 import hashlib
 import io
@@ -29,7 +29,9 @@ class HostChecks(unittest.TestCase):
                     patch.object(host.artifacts, "install") as download:
                 self.assertIn(expected, host.sim_host_issue())
                 with self.assertRaisesRegex(RuntimeError, expected):
-                    host.ensure_msb(install=True)
+                    host.ensure_msb()
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    host.find_msb()
                 download.assert_not_called()
 
     def test_missing_windows_arch_query_cannot_admit_emulated_python(self):
@@ -71,39 +73,41 @@ class Bootstrap(unittest.TestCase):
         self.context.enter_context(patch.dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(self.root),
                                              MSB_HOME=str(self.root / "upstream"), MSB_BACKEND="remote"))
         self.context.enter_context(patch.object(host.shutil, "which", return_value=None))
-        self.context.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        self.stderr = io.StringIO()
+        self.context.enter_context(contextlib.redirect_stderr(self.stderr))
 
-    def test_missing_noninteractive_and_declined_prompt_never_fetch(self):
-        with patch.object(host.artifacts, "install") as download:
-            with self.assertRaisesRegex(RuntimeError, "--install-msb"):
-                host.ensure_msb()
-            with patch("builtins.input", return_value="no") as prompt:
-                with self.assertRaisesRegex(RuntimeError, "--install-msb"):
-                    host.ensure_msb(interactive=True)
-                prompt.assert_called_once()
-            download.assert_not_called()
-            self.assertFalse(self.cache.exists())
-
-    def test_consent_verification_and_cached_reuse(self):
-        with patch("builtins.input", return_value="Y"):
-            exe = Path(host.ensure_msb(interactive=True))
+    def test_auto_install_prints_status_verifies_and_reuses_cache(self):
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            exe = Path(host.ensure_msb())
         self.assertTrue(exe.is_absolute())
         self.assertEqual(exe.read_bytes(), self.source.read_bytes())
+        self.assertIn(f"Installing microsandbox {host.VERSION} for the local simulator...",
+                      self.stderr.getvalue())
         self.bundle.unlink()
+        self.stderr.truncate(0)
+        self.stderr.seek(0)
         self.assertEqual(host.ensure_msb(), str(exe))
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_find_msb_never_fetches(self):
+        with patch.object(host.artifacts, "install") as download:
+            self.assertIsNone(host.find_msb())
+            download.assert_not_called()
+            self.assertFalse(self.cache.exists())
+        exe = host.ensure_msb()
+        self.assertEqual(host.find_msb(), exe)
 
     def test_wrong_download_digest_never_installs(self):
         self.bundle.write_bytes(b"corrupted")
         with self.assertRaisesRegex(RuntimeError, "SHA-256"):
-            host.ensure_msb(install=True)
+            host.ensure_msb()
         self.assertFalse((self.cache / "microsandbox" / self.pin).exists())
 
     def test_external_wrong_version_is_preserved(self):
         self.source.write_text('#!/bin/sh\necho "msb 0.8.4-rc.1"\n')
         with patch.object(host.shutil, "which", return_value=str(self.source)):
-            with self.assertRaisesRegex(RuntimeError, "--install-msb"):
-                host.ensure_msb()
-            self.assertNotEqual(host.ensure_msb(install=True), str(self.source))
+            self.assertIsNone(host.find_msb())
+            self.assertNotEqual(host.ensure_msb(), str(self.source))
         self.assertIn("0.8.4-rc.1", self.source.read_text())
 
     def test_version_warnings_and_broken_external_runtime(self):
@@ -111,20 +115,26 @@ class Bootstrap(unittest.TestCase):
             self.source.write_text('#!/bin/sh\necho warning >&2\nif test "$1" = --version; then echo "msb 0.8.4"; fi\n')
             self.assertEqual(host.ensure_msb(), str(self.source))
             self.source.write_text('broken executable')
-            self.assertNotEqual(host.ensure_msb(install=True), str(self.source))
+            self.assertNotEqual(host.ensure_msb(), str(self.source))
 
-    def test_explicit_install_recovers_from_failed_external_doctor(self):
+    def test_auto_install_recovers_from_failed_external_doctor(self):
         self.source.write_text('#!/bin/sh\nif test "$1" = --version; then echo "msb 0.8.4"; else exit 1; fi\n')
         with patch.object(host.shutil, "which", return_value=str(self.source)):
-            self.assertNotEqual(host.ensure_msb(install=True), str(self.source))
+            self.assertIsNone(host.find_msb())
+            self.assertFalse(self.cache.exists())
+            self.assertNotEqual(host.ensure_msb(), str(self.source))
 
-    def test_existing_runtime_doctor_failure_is_actionable(self):
+    def test_managed_runtime_doctor_failure_is_actionable(self):
         self.source.write_text('#!/bin/sh\nif test "$1" = --version; then echo "msb 0.8.4"; '
                                'else printf "\\033[31mHVF unavailable\\033[0m\\n"; exit 1; fi\n')
-        with patch.object(host.shutil, "which", return_value=str(self.source)), \
-                patch.object(host.artifacts, "install") as download:
-            with self.assertRaisesRegex(RuntimeError, "msb doctor failed") as err:
-                host.ensure_msb()
-        self.assertIn("HVF unavailable", str(err.exception))
-        self.assertNotIn("\x1b", str(err.exception))
-        download.assert_not_called()
+        managed = self.cache / "microsandbox" / self.pin / "msb"
+        managed.parent.mkdir(parents=True)
+        managed.write_text(self.source.read_text())
+        managed.chmod(0o755)
+        with patch.object(host.artifacts, "install") as download:
+            for resolve in (host.find_msb, host.ensure_msb):
+                with self.subTest(resolve=resolve.__name__), self.assertRaisesRegex(RuntimeError, "msb doctor failed") as err:
+                    resolve()
+                self.assertIn("HVF unavailable", str(err.exception))
+                self.assertNotIn("\x1b", str(err.exception))
+            download.assert_not_called()

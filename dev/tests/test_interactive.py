@@ -46,7 +46,7 @@ def drive():
     cli.Sim.python = lambda self, *args: local.python(*args)
     cli.viewer_attachment = lambda *args: contextlib.nullcontext()
     cli.POLL = .04
-    return cli.main(["dev", "--no-open"])
+    return cli.main(["dev", "--target", "console", "--no-open"])
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("ssh-keygen"), "needs a POSIX PTY and OpenSSH")
@@ -211,12 +211,91 @@ time.sleep(30)
                           cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertTrue((root / "cancelled").exists())
 
-    def test_explicit_sim_does_not_probe_the_lan(self):
+    def test_default_and_explicit_sim_do_not_probe_the_lan(self):
         cli = load_tool()
-        with patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
+        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+                patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
-            target = cli.dev_target(argparse.Namespace(target="sim", console=None), argparse.Namespace(cfg={}))
-            self.assertIsInstance(target, cli.Sim)
+            for target_flag in (None, "sim"):
+                target = cli.dev_target(argparse.Namespace(target=target_flag, console=None), argparse.Namespace(cfg={}))
+                self.assertIsInstance(target, cli.Sim)
+
+    def test_paired_default_console_skips_lan_discovery(self):
+        cli = load_tool()
+        entry = {"name": "Living room", "user": "couchmix", "addrs": ["192.168.1.10"], "port": 7979,
+                 "key": "/tmp/id_ed25519", "paired_at": 1}
+        store = {"default": ID, "consoles": {ID: entry}}
+        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+                patch.object(cli, "load_consoles", return_value=store), \
+                patch.object(cli, "read_pins", return_value={ID: "ssh-ed25519 AAAA"}), \
+                patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
+            target = cli.dev_target(argparse.Namespace(target=None, console=None), argparse.Namespace(cfg={}))
+            self.assertIsInstance(target, cli.PinnedConsole)
+            self.assertEqual(target.id, ID)
+
+    def test_t_hotkey_from_sim_discovers_console_on_demand(self):
+        cli = load_tool()
+        cli.dev_modules()
+        import terminal_ui
+
+        class FakeAgent:
+            closed = False
+            def mark(self): return 0
+            def close(self): pass
+
+        class FakeLogs:
+            proc = argparse.Namespace(poll=lambda: None)
+            def drain(self, fn): pass
+            def close(self): pass
+
+        class FakeTerminal:
+            tty = False
+            def __init__(self): self.keys = iter(["t"])
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def key(self): return next(self.keys, None)
+            def prompt(self): return contextlib.nullcontext()
+
+        class FakeWatcher:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def changed(self): return False
+            def clear(self): pass
+            def mark_dirty(self): pass
+            def wait(self, timeout): pass
+
+        project = argparse.Namespace(name="demo", dir=".", cfg={}, build_cmd=None, scan=lambda captures: {},
+                                     build=lambda tick=None: (True, "", 0.0))
+        args = argparse.Namespace(target=None, console=None, verbose=False, viewer_port=None, no_open=True)
+        discovered = {"id": ID, "name": "Living room", "port": 7979, "addrs": ["127.0.0.1"], "next": "ready"}
+        entry = {"name": "Living room", "user": "couchmix", "addrs": ["127.0.0.1"], "port": 7979,
+                 "key": "/tmp/id_ed25519", "paired_at": 1}
+        store_empty = {"default": None, "consoles": {}}
+        store_paired = {"default": ID, "consoles": {ID: entry}}
+        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+                patch.object(cli, "load_consoles", return_value=store_empty), \
+                patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
+            sim = cli.dev_target(args, project)
+        self.assertIsInstance(sim, cli.Sim)
+        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+                patch.object(cli, "load_consoles", side_effect=[store_empty, store_paired]), \
+                patch.object(cli, "read_pins", return_value={ID: "ssh-ed25519 AAAA"}), \
+                patch.object(cli, "discover", return_value=([discovered], [], cli.new_report())) as discover, \
+                patch.object(cli, "Agent", return_value=FakeAgent()), \
+                patch.object(cli, "report", return_value=0), \
+                patch.object(cli, "cycle", return_value=(True, "demo", False)), \
+                patch.object(cli, "viewer_attachment", return_value=contextlib.nullcontext()), \
+                patch.object(cli, "project_watcher", return_value=FakeWatcher()), \
+                patch.object(cli, "prepare_dev_target") as prepare, \
+                patch.object(cli, "say"), \
+                patch.object(sim, "python", return_value=["true"]), \
+                patch.object(terminal_ui, "Terminal", return_value=FakeTerminal()), \
+                patch.object(terminal_ui, "LiveLog", return_value=FakeLogs()):
+            peer = cli.dev_session(args, project, sim, set())
+        discover.assert_called_once()
+        self.assertIsInstance(peer, cli.PinnedConsole)
+        self.assertEqual(peer.id, ID)
+        prepare.assert_called_once()
 
 
 if __name__ == "__main__":

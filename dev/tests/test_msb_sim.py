@@ -244,13 +244,39 @@ class Simulator(unittest.TestCase):
         args = argparse.Namespace(console=None, target=None)
         store = {"consoles": {}, "default": None}
         with patch.object(cli, "load_consoles", return_value=store), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
-                patch.object(cli, "discover", return_value=([], [], cli.new_report())):
+                patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
             self.assertIsInstance(cli.dev_target(args, project), cli.Sim)
-            args.target = "console"
-            with self.assertRaises(cli.Fail):
-                cli.dev_target(args, project)
             args.target, args.console = None, "existing-tv"
             self.assertIsInstance(cli.dev_target(args, project), cli.Console)
+        with patch.object(cli, "load_consoles", return_value=store), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+                patch.object(cli, "discover", return_value=([], [], cli.new_report())) as discover:
+            args.target, args.console = "console", None
+            with self.assertRaises(cli.Fail):
+                cli.dev_target(args, project)
+            discover.assert_called_once()
+
+    def test_down_and_ready_skip_install_while_up_auto_installs(self):
+        cli.dev_modules()
+        import msb_host
+        fresh = cli.Sim(port=6190)
+        with patch.object(msb_host, "find_msb", return_value=None) as find_msb, \
+                patch.object(msb_host, "ensure_msb", return_value="/fake/msb") as ensure_msb, \
+                patch.object(cli, "say"):
+            fresh.down()
+            with self.assertRaisesRegex(cli.Fail, "isn't up"):
+                fresh.ready()
+            ensure_msb.assert_not_called()
+            self.assertEqual(find_msb.call_count, 2)
+            with patch.object(fresh, "record", return_value=("running", self.labels())), \
+                    patch.object(fresh, "viewer_ready", return_value=True):
+                fresh.up()
+            ensure_msb.assert_called_once_with()
+            self.assertEqual(fresh.binary, "/fake/msb")
+
+    def test_install_msb_flag_remains_accepted(self):
+        with patch.object(cli.Sim, "up") as up, patch.object(cli, "say"):
+            cli.main(["up", "--target", "sim", "--install-msb", "--no-open"])
+            up.assert_called_once_with(None)
 
 
 if __name__ == "__main__":
