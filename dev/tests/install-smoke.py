@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a locally installed release candidate outside the checkout and save its build receipt."""
+"""Verify a locally installed release candidate outside the checkout and save its receipt."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -98,42 +98,14 @@ if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityR
                            check=True, env=dict(env, COUCHMIX_TEST_PRIVATE_KEY=str(key)))
 
 
-def verify_sdl2_cmake(cli, root):
-    """Build a real SDL2 CMake consumer with the installed kit's spaced cache."""
-    generator = "Ninja" if shutil.which("ninja") else "Unix Makefiles"
-    project = root / "SDL2 game"
-    cli("new", str(project))
-    config = project / "couchmix-dev.json"
-    settings = json.loads(config.read_text())
-    settings["build"] = f'cmake -S . -B build -G "{generator}" && cmake --build build'
-    config.write_text(json.dumps(settings))
-    (project / "src/main.c").write_text(
-        "#include <SDL.h>\n#include <SDL_image.h>\n#include <SDL_mixer.h>\n"
-        "#include <SDL_net.h>\n#include <SDL_ttf.h>\n"
-        "int main(void) { SDL_version v; SDL_GetVersion(&v); return v.major + "
-        "IMG_Linked_Version()->major + Mix_Linked_Version()->major + "
-        "SDLNet_Linked_Version()->major + TTF_Linked_Version()->major; }\n")
-    (project / "CMakeLists.txt").write_text(
-        "cmake_minimum_required(VERSION 3.21)\nproject(probe C)\n"
-        'if(NOT "$ENV{COUCHMIX_SYSROOT}" MATCHES " ")\n'
-        '  message(FATAL_ERROR "Expected an SDK path containing spaces")\nendif()\n'
-        'set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/cart/bin")\n'
-        'configure_file(manifest.json cart/manifest.json COPYONLY)\n'
-        'configure_file(cover.png cart/cover.png COPYONLY)\n'
-        "add_executable(game src/main.c)\n"
-        "foreach(pkg IN ITEMS SDL2 SDL2_image SDL2_mixer SDL2_ttf SDL2_net)\n"
-        "  find_package(${pkg} CONFIG REQUIRED)\n"
-        "  target_link_libraries(game PRIVATE ${pkg}::${pkg})\n"
-        "endforeach()\n")
-    cli("-C", str(project), "build")
-    report = json.loads(cli("-C", str(project), "check", "--static", "--json", capture=True).stdout)
-    expected = {f"lib{lib}-2.0.so.0" for lib in ("SDL2", "SDL2_image", "SDL2_mixer", "SDL2_ttf", "SDL2_net")}
-    if not report["ok"] or not expected.issubset(report["static"]["needed"]):
-        raise RuntimeError(f"CMake did not link the expected SDL2 libraries: {report}")
-    return report["static"]
+def default_cart():
+    for candidate in (_HERE.parent / "hello_sdl3.cmx", _HERE.parents[2] / "console/carts/out/hello_sdl3.cmx"):
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError("could not locate prebuilt hello_sdl3.cmx fixture")
 
 
-def verify(kit, arch, carts=None, sdl2_cmake=False):
+def verify(kit, arch, cart=None):
     machine = platform.machine().lower()
     architectures = {"arm64": "aarch64", "aarch64": "aarch64", "x64": "x86_64",
                      "x86_64": "x86_64", "amd64": "x86_64"}
@@ -149,16 +121,20 @@ def verify(kit, arch, carts=None, sdl2_cmake=False):
     if app.read_bytes() != candidate:
         raise RuntimeError(f"{app} differs from the release candidate")
     with zipfile.ZipFile(app) as archive:
-        sdk = json.loads(archive.read("sdk/sysroot.json"))
-        zig = json.loads(archive.read("sdk/zig.json"))["hosts"][host]
+        kit_version = archive.read("kit/version.txt").decode("ascii").strip()
+        kit_repo = archive.read("kit/repository.txt").decode("ascii").strip()
 
-    receipt = {"system": system, "os_release": platform.release(), "machine": machine, "sdk_host": host,
-               "cli_sha256": hashlib.sha256(candidate).hexdigest(), "sysroot_sha256": sdk["sha256"],
-               "zig_sha256": zig["sha256"], "builds": {}}
+    receipt = {"system": system, "os_release": platform.release(), "machine": machine, "host": host,
+               "cli_sha256": hashlib.sha256(candidate).hexdigest(),
+               "kit_version": kit_version, "kit_repository": kit_repo}
+    cart_path = Path(cart).resolve() if cart else default_cart()
+    sidecar_path = Path(str(cart_path) + ".json")
+    if not cart_path.is_file() or not sidecar_path.is_file():
+        raise RuntimeError(f"missing fixture cart or sidecar at {cart_path}")
+
     with tempfile.TemporaryDirectory() as staging:
         root = Path(staging)
-        cache = root / "SDK cache"
-        env = dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(kit), COUCHMIX_CACHE_DIR=str(cache))
+        env = dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(kit))
 
         if system == "Windows":
             import ctypes
@@ -171,39 +147,33 @@ def verify(kit, arch, carts=None, sdl2_cmake=False):
             return subprocess.run([installed, *args], cwd=root, env=env, check=True,
                                   stdout=subprocess.PIPE if capture else None)
 
-        project = root / "native smoke"
-        cli("new", str(project))
-        for language in ("c", "cpp"):
-            if language == "cpp":
-                src = project / "src/main.c"
-                code = src.read_text(encoding="utf-8")
-                entry = "int main(void)\n{"
-                if code.count(entry) != 1:
-                    raise RuntimeError("could not instrument the starter's main function")
-                (src.parent / "main.cpp").write_text(
-                    "#include <iostream>\n" + code.replace(entry, entry + "\n    std::cout << SDL_GetVersion() << std::endl;"),
-                    encoding="utf-8")
-                src.unlink()
-            cli("-C", str(project), "build")
-            report = json.loads(cli("-C", str(project), "check", "--static", "--json", capture=True).stdout)
-            audit = report["static"]
-            needed = set(audit["needed"])
-            if (report["ok"] is not True or audit["machine"] != 183 or audit["interp"] != "/lib/ld-linux-aarch64.so.1"
-                    or not {"libSDL3.so.0", "libc.so.6"} <= needed
-                    or needed & {"libstdc++.so.6", "libc++.so.1", "libc++abi.so.1", "libunwind.so.1"}):
-                raise RuntimeError(f"{language} violates the Couchmix target contract: {report}")
-            program = project / "build/cart" / audit["program"]
-            receipt["builds"][language] = dict(audit, executable_sha256=hashlib.sha256(program.read_bytes()).hexdigest())
-            if carts is not None:
-                cart = carts / language / f"{host}-{language}.cmx"
-                cart.parent.mkdir(parents=True, exist_ok=True)
-                cli("pack", str(project / "build/cart"), "-o", str(cart))
-                receipt["builds"][language]["cart_sha256"] = hashlib.sha256(cart.read_bytes()).hexdigest()
-        if sdl2_cmake:
-            receipt["sdl2_cmake"] = verify_sdl2_cmake(cli, root)
-        for pin in (sdk, zig):
-            if not (cache / pin["sha256"]).is_dir():
-                raise RuntimeError(f"the installed CLI did not use the expected verified {host} SDK artifacts")
+        reported = cli("--version", capture=True).stdout.decode("utf-8", "replace").strip()
+        if reported != f"couchmix {kit_version}":
+            raise RuntimeError(f"unexpected --version output: {reported!r}")
+
+        project = root / "installed smoke"
+        tree = project / "cart"
+        tree.mkdir(parents=True)
+        with zipfile.ZipFile(cart_path) as archive:
+            archive.extractall(tree)
+        manifest = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        manifest.pop("cart", None)
+        (tree / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        program = tree / manifest["exec"][0]
+        if os.name != "nt":
+            program.chmod(0o755)
+
+        cli("-C", str(project), "init", "--cart", "cart", "--agents")
+        if not (project / "AGENTS.md").is_file():
+            raise RuntimeError("couchmix init --agents did not write AGENTS.md")
+        report = json.loads(cli("-C", str(project), "check", "--static", "--json", capture=True).stdout)
+        audit = report["static"]
+        if (report["ok"] is not True or audit["machine"] != 183 or audit["interp"] != "/lib/ld-linux-aarch64.so.1"
+                or not {"libSDL3.so.0", "libc.so.6"} <= set(audit["needed"])):
+            raise RuntimeError(f"static check failed on fixture cart: {report}")
+        packed = project / "dist/game.cmx"
+        cli("pack", str(tree), "-o", str(packed))
+        receipt["static_check"] = dict(audit, packed_sha256=hashlib.sha256(packed.read_bytes()).hexdigest())
     return receipt
 
 
@@ -212,10 +182,8 @@ if __name__ == "__main__":
     parser.add_argument("--kit", type=Path, required=True)
     parser.add_argument("--arch", choices=("arm64", "x64"), required=True)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--carts", type=Path, help="keep each packed game, cover and sidecar for board testing")
-    parser.add_argument("--sdl2-cmake", action="store_true", help="also verify all SDL2 CMake packages")
+    parser.add_argument("--cart", type=Path, help="prebuilt aarch64 .cmx fixture (with .cmx.json sidecar)")
     args = parser.parse_args()
-    result = json.dumps(verify(args.kit.resolve(), args.arch, args.carts.resolve() if args.carts else None,
-                               args.sdl2_cmake), indent=2)
+    result = json.dumps(verify(args.kit.resolve(), args.arch, args.cart), indent=2)
     args.receipt.write_text(result + "\n", encoding="utf-8")
     print(result)

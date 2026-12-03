@@ -470,7 +470,7 @@ class Simulator(unittest.TestCase):
 
     def test_mac_guest_creation_failure_reports_hvf_after_doctor_succeeded(self):
         result = subprocess.CompletedProcess([], 1, "", "build_microvm: Internal(Vm(VmSetup(VmCreate)))")
-        with patch.object(cli.sys, "platform", "darwin"), patch("sdk.progress.run_image", return_value=result):
+        with patch.object(cli.sys, "platform", "darwin"), patch("kit.progress.run_image", return_value=result):
             for operation in ("create", "start"):
                 with self.subTest(operation), self.assertRaisesRegex(cli.Fail, "HVF.*nested virtualization"):
                     cli.Sim.run(self.sim, operation, self.sim.container)
@@ -479,7 +479,7 @@ class Simulator(unittest.TestCase):
 
     def test_win32_access_denied_explains_job_contained_start(self):
         result = subprocess.CompletedProcess([], 1, "Access is denied. (os error 5)", "")
-        with patch.object(cli.sys, "platform", "win32"), patch("sdk.progress.run_image", return_value=result):
+        with patch.object(cli.sys, "platform", "win32"), patch("kit.progress.run_image", return_value=result):
             for operation in ("create", "start"):
                 with self.subTest(operation), self.assertRaisesRegex(cli.Fail, "os error 5.*COUCHMIX_SIM_ATTACHED"):
                     cli.Sim.run(self.sim, operation, self.sim.container)
@@ -491,7 +491,7 @@ class Simulator(unittest.TestCase):
     def test_image_failure_keeps_diagnostics_after_partial_redraws(self):
         result = subprocess.CompletedProcess([], 1, "x" * 2400 + "\nregistry refused the pull",
                                              "y" * 4000 + "\n401 Unauthorized")
-        with patch("sdk.progress.run_image", return_value=result) as runner:
+        with patch("kit.progress.run_image", return_value=result) as runner:
             with self.assertRaises(cli.Fail) as failure:
                 cli.Sim.run(self.sim, "pull", REFERENCE, progress=Mock())
             self.assertEqual(runner.call_args.kwargs["env"]["MSB_BACKEND"], "local")

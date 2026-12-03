@@ -42,14 +42,14 @@ if ($Worker) {
     }
     $env:COUCHMIX_ARTIFACT_DIR = "$stage/kit"
     & "$stage/kit/install.ps1"
-    & $cfg.python "$stage/release-native.py" --kit "$stage/kit" --arch x64 --receipt "$stage/results/native-build.json" --carts "$stage/results/carts" --sdl2-cmake
+    & $cfg.python "$stage/install-smoke.py" --kit "$stage/kit" --arch x64 --receipt "$stage/results/install-smoke.json" --cart "$stage/hello_sdl3.cmx"
     exit $LASTEXITCODE
 }
 
-$stage = Join-Path $env:ProgramData ("couchmix-sdk-" + [guid]::NewGuid().ToString('N'))
+$stage = Join-Path $env:ProgramData ("couchmix-kit-" + [guid]::NewGuid().ToString('N'))
 $login = 'cmx' + [guid]::NewGuid().ToString('N').Substring(0, 12)
 $password = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'kD7!') -AsPlainText -Force
-$account = New-LocalUser -Name $login -Password $password -Description 'Disposable Couchmix SDK verification'
+$account = New-LocalUser -Name $login -Password $password -Description 'Disposable Couchmix kit verification'
 try {
     $null = New-Item $stage -ItemType Directory
     foreach ($dir in 'kit','temp','results') { $null = New-Item "$stage/$dir" -ItemType Directory }
@@ -58,7 +58,7 @@ try {
         $null = New-Item "$stage/baseline" -ItemType Directory
         Copy-Item "$Baseline/install.ps1","$Baseline/couchmix.pyz" -Destination "$stage/baseline"
     }
-    Copy-Item $PSCommandPath,"$PSScriptRoot/release-native.py","$PSScriptRoot/../kit_source.py" -Destination $stage
+    Copy-Item $PSCommandPath,"$PSScriptRoot/install-smoke.py","$PSScriptRoot/../kit_source.py","$PSScriptRoot/../../console/carts/out/hello_sdl3.cmx","$PSScriptRoot/../../console/carts/out/hello_sdl3.cmx.json" -Destination $stage
     $python = (& python.exe -c 'import sys; print(sys.executable)').Trim()
     if (!$python -or !(Test-Path -LiteralPath $python)) { throw 'Could not locate the configured native Python.' }
     @{sid=$account.SID.Value; python=$python} |

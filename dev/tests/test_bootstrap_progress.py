@@ -10,24 +10,24 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sdk.progress import BootstrapProgress, plain_text, run_image
+from kit.progress import BootstrapProgress, plain_text, run_image
 
 
 class BootstrapDisplay(unittest.TestCase):
     def test_redirected_output_reports_transitions_only(self):
         stream = io.StringIO()
         with BootstrapProgress("demo", stream) as progress:
-            progress.start(3, "Preparing SDK")
+            progress.start(1, "Checking runtime")
             for received in (0, 5, 10):
-                progress.update(3, "Downloading Zig", received, 10)
-            progress.update(3, "Extracting Zig")
-            progress.done(3)
+                progress.update(1, "Downloading microsandbox", received, 10)
+            progress.update(1, "Extracting microsandbox")
+            progress.done(1)
             progress.close()
             progress.close()
         output = stream.getvalue()
-        self.assertEqual(output.count("Downloading Zig"), 1)
-        self.assertIn("[3/4] Arm64 toolchain & sysroot", output)
-        self.assertIn("Extracting Zig", output)
+        self.assertEqual(output.count("Downloading microsandbox"), 1)
+        self.assertIn("[1/3] Simulator runtime", output)
+        self.assertIn("Extracting microsandbox", output)
         self.assertIn("Ready", output)
         self.assertNotIn("\x1b", output)
 
@@ -60,9 +60,9 @@ class BootstrapDisplay(unittest.TestCase):
 
     def test_80_column_meter_uses_space_from_long_detail(self):
         progress = BootstrapProgress("demo", io.StringIO())
-        progress.update(3, "Downloading sysroot", 12_000_000, 24_000_000)
-        step = progress.steps[2]
-        line = progress._line(3, 79, step.started + 1)
+        progress.update(1, "Downloading microsandbox", 12_000_000, 24_000_000)
+        step = progress.steps[0]
+        line = progress._line(1, 79, step.started + 1)
         self.assertRegex(line, r"\[#{8}-{8}\] 50%")
         self.assertIn("12.0 MB/s", line)
         self.assertLessEqual(len(line), 79)
@@ -73,16 +73,16 @@ class BootstrapDisplay(unittest.TestCase):
             with self.subTest(encoding=encoding, no_color=no_color), \
                     patch.object(stream, "isatty", return_value=True), \
                     patch.dict(os.environ, TERM="xterm-256color", NO_COLOR=no_color), \
-                    patch("sdk.progress.time.monotonic", side_effect=[10, 12, 15]):
+                    patch("kit.progress.time.monotonic", side_effect=[10, 12, 15]):
                 progress = BootstrapProgress("demo", stream)
-                progress.start(3, "Preparing SDK")
-                progress.update(3, "Download", 5_500_000, 10_000_000)
-                meter = progress._line(3, 79, now=13)
+                progress.start(1, "Checking runtime")
+                progress.update(1, "Download", 5_500_000, 10_000_000)
+                meter = progress._line(1, 79, now=13)
                 self.assertIn("5.5 MB/s", meter)
                 self.assertIn("━" if encoding == "utf-8" else "#", meter)
                 self.assertLessEqual(len(plain_text(meter)), 79)
-                progress.done(3)
-                done = progress._line(3, 79, now=99)
+                progress.done(1)
+                done = progress._line(1, 79, now=99)
                 self.assertIn("Ready  5.0s", plain_text(done))
                 self.assertEqual(plain_text(done)[0], "✓" if encoding == "utf-8" else "+")
                 self.assertEqual("\033[32m" in done, not no_color)
@@ -169,11 +169,11 @@ class BootstrapDisplay(unittest.TestCase):
     def test_live_terminal_keeps_vt_until_session_exit(self):
         progress = BootstrapProgress("demo", io.StringIO())
         progress.tty = True
-        dev_path = str(Path(sys.modules["sdk.progress"].__file__).parents[1])
+        dev_path = str(Path(sys.modules["kit.progress"].__file__).parents[1])
         script = """import ctypes, msvcrt, sys
 from ctypes import wintypes
 sys.path.insert(0, sys.argv[1])
-from sdk.progress import BootstrapProgress
+from kit.progress import BootstrapProgress
 from terminal_ui import Terminal
 kernel = ctypes.windll.kernel32
 handle = wintypes.HANDLE(msvcrt.get_osfhandle(sys.stderr.fileno()))
@@ -198,10 +198,10 @@ assert mode() == initial
         stream = io.StringIO()
         with patch.object(stream, "isatty", return_value=True), patch.dict(os.environ, TERM="xterm"):
             with self.assertRaises(KeyboardInterrupt), BootstrapProgress("demo", stream) as progress:
-                progress.start(4, "Building")
+                progress.start(3, "Building")
                 progress.log("message\x1b[31m\nnext line\x1b[0m\x07")
                 raise KeyboardInterrupt()
         self.assertIn("message\nnext line", stream.getvalue())
         self.assertNotIn("\x1b[31m", stream.getvalue())
-        self.assertIn("[4/4] Building & launching demo  Interrupted", stream.getvalue())
+        self.assertIn("[3/3] Building & launching demo  Interrupted", stream.getvalue())
         self.assertTrue(progress.closed)

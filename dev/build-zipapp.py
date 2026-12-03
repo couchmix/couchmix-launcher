@@ -2,15 +2,17 @@
 """Build the standalone Couchmix CLI with the running Python's standard library."""
 import argparse
 import io
-import json
 from pathlib import Path
 import zipapp
 import zipfile
 
+from kit_source import DEFAULT_REPOSITORY, repository_name
+
 DEV = Path(__file__).resolve().parent
 
 
-def build(output, sysroot_pin=None, image_pin=None):
+def build(output, version="development", repository=DEFAULT_REPOSITORY, image_pin=None):
+    repository = repository_name(repository)
     files = {"__main__.py": DEV / "couchmix-dev",
              "couchmix_qr.py": DEV.parent / "launcher/couchmix_launcher/qr.py"}
     for package, modules in (("runner", ("__init__.py", "manifest.py", "pack.py")),
@@ -18,21 +20,18 @@ def build(output, sysroot_pin=None, image_pin=None):
         for name in modules:
             files[f"{package}/{name}"] = DEV.parent / "console" / package / name
     for name in ("guest_agent.py", "cli_common.py", "simulator.py", "distribution.py", "terminal_ui.py",
-                 "msb_host.py", "lan_serve.py", "viewer_events.py", "watcher.py", "build_tasks.py"):
+                 "msb_host.py", "lan_serve.py", "viewer_events.py", "watcher.py", "build_tasks.py",
+                 "project_files.py"):
         files[name] = DEV / name
-    for source in (DEV / "templates").rglob("*"):
-        if source.is_file() and "__pycache__" not in source.parts:
-            files[source.relative_to(DEV).as_posix()] = source
-    for source in (DEV / "sdk").iterdir():
-        if source.suffix in (".py", ".json", ".zig") and source.name != "build-sysroot.py":
-            files["sdk/" + source.name] = source
+    for source in (DEV / "kit").iterdir():
+        if source.suffix in (".py", ".json"):
+            files["kit/" + source.name] = source
 
     contents = {name: path.read_bytes() for name, path in files.items()}
-    contents["sdk/kit-version.txt"] = (json.loads(sysroot_pin)["version"] if sysroot_pin else "development").encode("ascii")
-    if sysroot_pin:
-        contents["sdk/sysroot.json"] = sysroot_pin.encode("utf-8")
+    contents["kit/version.txt"] = version.encode("ascii")
+    contents["kit/repository.txt"] = repository.encode("ascii")
     if image_pin:
-        contents["sdk/dev-console.json"] = image_pin.encode("utf-8")
+        contents["kit/dev-console.json"] = image_pin.encode("utf-8")
 
     # Fixed ZIP metadata and stored entries make retries independent of the
     # checkout's mtimes, permissions, filesystem order and zlib version.
@@ -50,7 +49,8 @@ def build(output, sysroot_pin=None, image_pin=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path, default=Path("couchmix.pyz"))
-    parser.add_argument("--sysroot-pin", help="release metadata produced by build-release.py")
+    parser.add_argument("--version", default="development", help="version string embedded in the CLI")
+    parser.add_argument("--repository", default=DEFAULT_REPOSITORY, help="GitHub OWNER/REPO for upgrades")
     parser.add_argument("--image-pin", help="release metadata produced by build-release.py")
     args = parser.parse_args()
-    build(args.output, args.sysroot_pin, args.image_pin)
+    build(args.output, args.version, args.repository, args.image_pin)

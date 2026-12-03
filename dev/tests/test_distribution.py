@@ -17,7 +17,7 @@ from unittest.mock import patch
 import urllib.request
 import zipfile
 
-from test_tool import TOOL, load_tool, make_tree
+from test_tool import TOOL, load_tool, make_tree, png_bytes
 
 sys.path.insert(0, str(Path(TOOL).parent))
 import distribution
@@ -98,7 +98,7 @@ class Distribution(unittest.TestCase):
         self.cli = load_tool()
         self.cli.runner_modules()
         self.tree = self.root / "build/cart"
-        self.cover = (Path(TOOL).parent / "templates/sdl3/cover.png").read_bytes()
+        self.cover = png_bytes()
         self.pack = b"chapter two"
         self.obj = {
             "couchmix": 1, "name": "Game", "exec": ["bin/game"], "release": 1, "cover": "cover.png",
@@ -118,7 +118,7 @@ class Distribution(unittest.TestCase):
         blocked = threading.Event()
         staged = distribution._stage
         thread = threading.Thread(target=lambda: dev_project.build(profile="dev", tick=blocked.set))
-        def build(project, managed, bundle_from, tick, build_profile, command):
+        def build(project, bundle_from, tick, build_profile, command):
             profile.write_text(build_profile)
             return True, "", 0
         def stage(*args):

@@ -32,12 +32,7 @@ class Release(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.archive = self.root / "sdk.tar.zst"
-        self.archive.write_bytes(b"test sysroot")
         self.dist = self.root / "dist"
-        actual_pin = release.sysroot_pin
-        self.enter_patch(mock.patch.object(release, "sysroot_pin",
-            side_effect=lambda *args: dict(actual_pin(*args), sha256=release.sha256(self.archive))))
         self.index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
                       "manifests": []}
         self.configs = {}
@@ -162,7 +157,7 @@ class Release(unittest.TestCase):
         layout, digest, _, _ = self.layout()
         repository = "Another-Owner/public-kit"
         pin = release.local_image(TAG, layout, digest, "commit", repository)
-        release.build(TAG, self.archive, self.dist, pin, repository)
+        release.build(TAG, self.dist, pin, repository)
         archive = self.root / "candidate.tar"
         with tarfile.open(archive, "w") as tar:
             for entry in layout.iterdir():
@@ -175,15 +170,14 @@ class Release(unittest.TestCase):
     def test_smoke_preserves_game_launch_failure_when_shutdown_also_fails(self):
         cli = self.root / "couchmix.pyz"
         cli.touch()
+        probe = self.root / "probe.cmx"
+        probe.write_bytes(b"cart")
+        (self.root / "probe.cmx.json").write_text("{}")
         calls = []
 
         def run(cmd, cwd, **kwargs):
             self.assertEqual(cwd, cli.parent)
             calls.append(cmd)
-            if cmd[1] == "new":
-                src = Path(cmd[2]) / "src"
-                src.mkdir(parents=True)
-                (src / "main.c").write_bytes((DEV / "templates/sdl3/src/main.c").read_bytes())
             if "check" in cmd:
                 return subprocess.CompletedProcess(cmd, 1, b"launch_timeout")
             if "down" in cmd:
@@ -199,10 +193,30 @@ class Release(unittest.TestCase):
                 mock.patch.object(smoke.urllib.request, "urlopen", return_value=page), \
                 tempfile.TemporaryDirectory() as work:
             with self.assertRaisesRegex(RuntimeError, "launch_timeout"):
-                smoke.verify(cli, "http://localhost", None, Path(work))
+                smoke.verify(cli, "http://localhost", None, Path(work), probe)
         self.assertIn("cannot stop", stderr.getvalue())
         self.assertEqual(calls[-1][1:], ["down", "--target", "sim"])
         self.assertFalse(Path(work).exists())
+
+    def test_smoke_save_persistence_requires_down_save_to_survive_restart(self):
+        self.assertEqual(smoke.parse_probe_quit("probe: quit frame=181 count=180, saved, shutting down\n"), (181, 180))
+        with self.assertRaisesRegex(RuntimeError, "expected probe save confirmation"):
+            smoke.parse_probe_quit("probe: alive frame=60\n")
+        # Valid chain: check saved 180, Playwright run drew 241 frames -> down saved 420,
+        # post-restart check drew 181 frames -> recheck saved 600.
+        self.assertEqual(
+            smoke.verify_save_persistence(181, 180, 241, 420, 181, 600),
+            {"check_count": 180, "down_frame": 241, "down_count": 420, "recheck_frame": 181, "recheck_count": 600},
+        )
+        # If `down` did not save and logs still show the initial `check` quit, reject.
+        with self.assertRaisesRegex(RuntimeError, "down did not save"):
+            smoke.verify_save_persistence(181, 180, 181, 180, 181, 360)
+        # If VM restart dropped `down`'s save and only kept the earlier `check` save, reject.
+        with self.assertRaisesRegex(RuntimeError, "save written during down did not persist"):
+            smoke.verify_save_persistence(181, 180, 241, 420, 181, 360)
+        # If VM restart lost saves altogether, reject.
+        with self.assertRaisesRegex(RuntimeError, "save written during down did not persist"):
+            smoke.verify_save_persistence(181, 180, 241, 420, 181, 180)
 
     def test_registry_detection_distinguishes_unknown_version_from_access_error(self):
         with mock.patch.object(subprocess, "run") as run:
@@ -234,7 +248,7 @@ class Release(unittest.TestCase):
             release.local_image(TAG, wrong_source, wrong_digest, "commit")
         pin = release.local_image(TAG, layout, digest, "commit", self.repo)
         raw = (layout / "blobs/sha256" / digest.split(":")[1]).read_bytes()
-        release.build(TAG, self.archive, self.dist, pin, self.repo)
+        release.build(TAG, self.dist, pin, self.repo)
         self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
         self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
         registry = self.enter_patch(mock.patch.object(release, "existing_digest", return_value=rebuilt_digest))
@@ -269,13 +283,13 @@ class Release(unittest.TestCase):
 
     def test_release_reproducible_and_resumable(self):
         image = self.resolve()
-        release.build(TAG, self.archive, self.dist, image)
+        release.build(TAG, self.dist, image)
         copy_dir = self.root / "rebuild"
-        release.build(TAG, self.archive, copy_dir, image)
+        release.build(TAG, copy_dir, image)
         self.assertEqual({p.name: release.sha256(p) for p in self.dist.iterdir()},
                          {p.name: release.sha256(p) for p in copy_dir.iterdir()})
         with zipfile.ZipFile(self.dist / "couchmix.pyz") as app:
-            self.assertEqual(json.loads(app.read("sdk/dev-console.json")), image)
+            self.assertEqual(json.loads(app.read("kit/dev-console.json")), image)
             self.assertEqual(app.namelist(), sorted(app.namelist()))
             self.assertEqual({f.date_time for f in app.infolist()}, {(1980, 1, 1, 0, 0, 0)})
         self.enter_patch(mock.patch.object(distribution, "_release", side_effect=lambda *_: copy.deepcopy(self.remote)))
@@ -300,7 +314,7 @@ class Release(unittest.TestCase):
     def test_dedicated_public_release_repository(self):
         self.repo = "Studio/public-kits"
         image = self.resolve()
-        release.build(TAG, self.archive, self.dist, image, self.repo)
+        release.build(TAG, self.dist, image, self.repo)
         version = subprocess.check_output([sys.executable, "-I", self.dist / "couchmix.pyz", "--version"],
                                           cwd=self.root, text=True)
         self.assertEqual(version.strip(), "couchmix " + release.version(TAG))
@@ -310,9 +324,10 @@ class Release(unittest.TestCase):
         self.assertEqual(local["reference"], "ghcr.io/studio/dev-console@" + digest)
         prefix = f"https://github.com/{self.repo}/releases/download/"
         with zipfile.ZipFile(self.dist / "couchmix.pyz") as app:
-            self.assertEqual(json.loads(app.read("sdk/sysroot.json"))["url"], prefix + TAG + "/" + release.archive_name(TAG))
+            self.assertEqual(app.read("kit/repository.txt").decode("ascii").strip(), self.repo)
         for name in ("install.sh", "install.ps1"):
             self.assertIn(prefix, (self.dist / name).read_text())
+
         def view(repo, tag):
             self.assertEqual((repo, tag), (self.repo, TAG))
             return copy.deepcopy(self.remote)
@@ -337,17 +352,17 @@ class Release(unittest.TestCase):
         self.enter_patch(mock.patch.object(release, "resolve_image", return_value=image))
         self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
         remote = self.enter_patch(mock.patch.object(distribution, "_release"))
-        release.build(TAG, self.archive, self.dist, dict(image, digest="sha256:" + "0" * 64))
+        release.build(TAG, self.dist, dict(image, digest="sha256:" + "0" * 64))
         with self.assertRaisesRegex(ValueError, "dev-console.json"):
             release.publish(TAG, self.dist)
-        release.build(TAG, self.archive, self.dist, image)
+        release.build(TAG, self.dist, image)
         app = self.dist / "couchmix.pyz"
         with zipfile.ZipFile(app) as source:
-            resources = {name: source.read(name) for name in source.namelist() if name != "sdk/kit-version.txt"}
+            resources = {name: source.read(name) for name in source.namelist() if name != "kit/version.txt"}
         with zipfile.ZipFile(app, "w") as candidate:
             for name, contents in resources.items():
                 candidate.writestr(name, contents)
-            candidate.writestr("sdk/kit-version.txt", "1.2.2")
+            candidate.writestr("kit/version.txt", "1.2.2")
         with self.assertRaisesRegex(ValueError, "version does not match release tag"):
             release.publish(TAG, self.dist)
         remote.assert_not_called()

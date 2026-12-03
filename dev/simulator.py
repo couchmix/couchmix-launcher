@@ -126,7 +126,7 @@ class LocalSimulator:
         env = dict(os.environ, MSB_BACKEND="local") if args[0] == "pull" else None
         try:
             if progress is not None or args[0] in ("create", "start", "pull"):
-                from sdk.progress import run_image
+                from kit.progress import run_image
                 result = run_image(self.command(*args), timeout, progress, env=env)
             else:
                 result = subprocess.run(self.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
@@ -176,7 +176,7 @@ class LocalSimulator:
 
     def image(self):
         try:
-            pin = json.loads(importlib.resources.files("sdk").joinpath("dev-console.json").read_bytes())
+            pin = json.loads(importlib.resources.files("kit").joinpath("dev-console.json").read_bytes())
             reference = pin["reference"]
         except FileNotFoundError:
             reference = os.environ.get("COUCHMIX_DEV_IMAGE", "")

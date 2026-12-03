@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $kitDir = (Resolve-Path $Kit).Path
 $report = [IO.Path]::GetFullPath($Receipt)
-$harness = Join-Path $PSScriptRoot 'release-native.py'
+$harness = Join-Path $PSScriptRoot 'install-smoke.py'
 $dest = Join-Path $env:LOCALAPPDATA 'couchmix'
 if (Test-Path $dest) { throw "Expected a fresh installer destination at $dest" }
 if (Get-ChildItem $kitDir -Filter 'python-*-embed-*.zip') { throw 'Expected Python to be downloaded from python.org' }

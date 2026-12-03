@@ -173,7 +173,8 @@ while not (state / "finish").exists():
             key(b"p")
             wait(lambda: b"Screenshot failed:" in data)
             count = len(builds.read_text().splitlines())
-            shutil.copyfile(Path(TOOL).parent / "templates/sdl3/cover.png", home / "capture.png")
+            from test_tool import png_bytes
+            (home / "capture.png").write_bytes(png_bytes())
             key(b"p")
             wait(lambda: any(project.glob("build/screenshots/screenshot-*.png")))
             with (runs / "1-demo.log").open("a") as stream:
@@ -420,30 +421,6 @@ while not (state / "finish").exists():
                 cli.capture_frame(target, Path(tmp) / "frame.png", tick=Mock(side_effect=cli.DevQuit()))
             target.ready.assert_not_called()
             self.assertEqual(list(Path(tmp).iterdir()), [])
-
-    def test_quit_during_sdk_bootstrap_cancels_setup(self):
-        cli = load_tool()
-        cli.dev_modules()
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            sdk = root / "sdk"
-            sdk.mkdir()
-            from sdk import bootstrap
-            shutil.copyfile(bootstrap.__file__, sdk / "bootstrap.py")
-            shutil.copyfile(Path(TOOL).parent / "sdk/host.py", sdk / "host.py")
-            (sdk / "__init__.py").touch()
-            started = root / "started"
-            (sdk / "toolchain.py").write_text(
-                "from pathlib import Path\nimport time\n"
-                "def build_environment(**kwargs):\n"
-                f"    Path({str(started)!r}).touch()\n"
-                "    time.sleep(30)\n")
-            def quit_when_started():
-                if started.exists():
-                    raise cli.DevQuit()
-            with patch.object(bootstrap, "__file__", str(sdk / "bootstrap.py")), \
-                    patch.dict(os.environ, COUCHMIX_CACHE_DIR=tmp), self.assertRaises(cli.DevQuit):
-                cli.build_sdk_environment(quit_when_started)
 
     def test_exit_before_first_launch_reports_sim_state_without_quitting_another_cart(self):
         cli = load_tool()

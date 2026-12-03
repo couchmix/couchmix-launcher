@@ -20,7 +20,7 @@ from unittest.mock import patch
 DEV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEV))
 render = runpy.run_path(str(DEV / "render-installers.py"))["render"]
-release_native = runpy.run_path(str(DEV / "tests/release-native.py"))
+install_smoke = runpy.run_path(str(DEV / "tests/install-smoke.py"))
 installed_sim = runpy.run_path(str(DEV / "tests/installed-sim.py"))
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
@@ -86,11 +86,11 @@ class Installers(unittest.TestCase):
         for _ in range(2):
             run = subprocess.run(installer, env=env, check=True, capture_output=True, text=True)
             self.assertIn('export PATH="$HOME/.local/bin:$PATH"', run.stdout)
-            self.assertIn("couchmix new my-game && cd my-game && couchmix dev", run.stdout)
+            self.assertIn("cd my-game && couchmix init && couchmix dev", run.stdout)
         cli = self.root / ".local/bin/couchmix"
         stored = self.root / ".local/share/couchmix/couchmix.pyz"
         self.assertEqual(stored.read_bytes(), self.app.read_bytes())
-        self.assertEqual(release_native["installed_app"](cli), stored.resolve())
+        self.assertEqual(install_smoke["installed_app"](cli), stored.resolve())
         self.assertEqual(installed_sim["installed_app"](cli), stored.resolve())
         self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
         profile = (self.root / ".bashrc").read_text()
@@ -207,7 +207,7 @@ class Installers(unittest.TestCase):
         shutil.rmtree(venv_dir)
         self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
         expected_app = (home / ".local/share/couchmix/couchmix.pyz").resolve()
-        self.assertEqual(release_native["installed_app"](cli), expected_app)
+        self.assertEqual(install_smoke["installed_app"](cli), expected_app)
         self.assertEqual(installed_sim["installed_app"](cli), expected_app)
 
     @unittest.skipUnless(os.name == "posix", "requires sh")
@@ -450,8 +450,8 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         cli.write_text(updated)
         self.assertIn(str(bundled_py), cli.read_text())
         cache_dir = home / ("Library/Caches/couchmix" if sys.platform == "darwin" else ".cache/couchmix")
-        (cache_dir / "sdk").mkdir(parents=True)
-        (cache_dir / "sdk/stub").touch()
+        (cache_dir / "microsandbox").mkdir(parents=True)
+        (cache_dir / "microsandbox/stub").touch()
         (home / ".config/couchmix-dev").mkdir(parents=True)
         (home / ".config/couchmix-dev/consoles.json").write_text("{}\n")
         (home / ".local/state/couchmix/build-locks").mkdir(parents=True)
@@ -477,8 +477,8 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         self.assertEqual(zshrc.read_text(), zshrc_before)
 
     def test_windows_completion_preserves_unicode_profiles(self):
-        from sdk import completion
-        from sdk import uninstall
+        from kit import completion
+        from kit import uninstall
         import codecs
 
         appdata = self.root / "AppData/Local"
@@ -505,7 +505,7 @@ function Invoke-WebRequest { throw 'Unexpected download' }
                 self.assertEqual(profile.read_bytes(), original)
 
     def test_custom_shell_completion_file_survives_install_and_uninstall(self):
-        from sdk import completion
+        from kit import completion
         env = dict(HOME=str(self.root), USERPROFILE=str(self.root), SHELL="/bin/bash",
                    XDG_DATA_HOME=str(self.root / "data"), XDG_CONFIG_HOME=str(self.root / "config"),
                    ZDOTDIR=str(self.root))

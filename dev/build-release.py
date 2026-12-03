@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import urllib.request
@@ -24,16 +23,6 @@ def version(tag):
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?", tag):
         raise ValueError("a versioned release tag is required (for example v0.1.0)")
     return tag[1:]
-
-
-def archive_name(tag):
-    return f"couchmix-1-sysroot-{version(tag)}.tar.zst"
-
-
-def sysroot_pin(tag, repository=REPO):
-    pin = json.loads((DEV / "sdk/sysroot.json").read_bytes())
-    pin.update(version=version(tag), url=f"https://github.com/{repository_name(repository)}/releases/download/{tag}/{archive_name(tag)}")
-    return pin
 
 
 def sha256(path):
@@ -147,18 +136,11 @@ def promote_image(tag, layout, pin, repository=REPO):
             raise ValueError(f"{ref} differs from the tested OCI index")
 
 
-def build(tag, archive, dist, image, repository=REPO):
-    pin = sysroot_pin(tag, repository)
-    digest = sha256(archive)
-    if digest != pin["sha256"]:
-        raise ValueError("generated sysroot differs from the verified SDK pin")
+def build(tag, dist, image, repository=REPO):
+    ver = version(tag)
+    repository = repository_name(repository)
     dist.mkdir(parents=True, exist_ok=True)
-    name = archive_name(tag)
-    dst = dist / name
-    if archive.resolve() != dst.resolve():
-        shutil.copyfile(archive, dst)
-    dst.with_name(name + ".sha256").write_bytes(f"{digest}  {name}\n".encode("ascii"))
-    subprocess.run([sys.executable, DEV / "build-zipapp.py", "--sysroot-pin", json.dumps(pin, sort_keys=True),
+    subprocess.run([sys.executable, DEV / "build-zipapp.py", "--version", ver, "--repository", repository,
                     "--image-pin", json.dumps(image, sort_keys=True), "-o", dist / "couchmix.pyz"], check=True)
     subprocess.run([sys.executable, DEV / "render-installers.py", "--tag", tag, "--dist-dir", dist,
                     "--repository", repository], check=True)
@@ -166,29 +148,24 @@ def build(tag, archive, dist, image, repository=REPO):
 
 def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revision=None):
     from distribution import _gh, _release, _verified_assets
-    repository_name(repository)
+    repository = repository_name(repository)
     if _gh("api", f"repos/{repository}", "--jq", ".visibility") != "public":
-        raise ValueError(f"{repository} must be public for anonymous installer and sysroot downloads")
+        raise ValueError(f"{repository} must be public for anonymous installer downloads")
     image = local_image(tag, layout, expected_digest, revision, repository) if layout else resolve_image(tag, repository)
-    archive = archive_name(tag)
-    names = {archive, archive + ".sha256", *INSTALLERS, "couchmix.pyz"}
+    names = {*INSTALLERS, "couchmix.pyz"}
     if set(path.name for path in dist.iterdir()) != names:
         raise ValueError("release artifact set is incomplete or contains unexpected files")
     hashes = {name: sha256(dist / name) for name in sorted(names)}
-    pin = sysroot_pin(tag, repository)
-    if (hashes[archive] != pin["sha256"]
-            or (dist / (archive + ".sha256")).read_bytes() != f"{pin['sha256']}  {archive}\n".encode("ascii")):
-        raise ValueError("release sysroot differs from its pin")
     with zipfile.ZipFile(dist / "couchmix.pyz") as app:
-        if ("sdk/kit-version.txt" not in app.namelist()
-                or app.read("sdk/kit-version.txt").decode("utf-8").strip() != version(tag)):
+        if ("kit/version.txt" not in app.namelist()
+                or app.read("kit/version.txt").decode("utf-8").strip() != version(tag)):
             raise ValueError(f"CLI version does not match release tag {tag}")
-        expected = {"sysroot.json": pin, "dev-console.json": image,
-                    "zig.json": json.loads((DEV / "sdk/zig.json").read_bytes())}
-        for name, metadata in expected.items():
-            resource = "sdk/" + name
-            if resource not in app.namelist() or json.loads(app.read(resource)) != metadata:
-                raise ValueError(f"CLI is missing the matching {name} pin")
+        if ("kit/repository.txt" not in app.namelist()
+                or app.read("kit/repository.txt").decode("utf-8").strip() != repository):
+            raise ValueError(f"CLI repository does not match {repository}")
+        if ("kit/dev-console.json" not in app.namelist()
+                or json.loads(app.read("kit/dev-console.json")) != image):
+            raise ValueError("CLI is missing the matching dev-console.json pin")
     for name in INSTALLERS:
         if (dist / name).read_bytes() != installer_bytes(name, tag, hashes["couchmix.pyz"], repository):
             raise ValueError(f"{name} does not install the verified CLI")
@@ -198,6 +175,7 @@ def publish(tag, dist, repository=REPO, layout=None, expected_digest=None, revis
     # artifacts repository gets its release tag on its own default branch.
     verify_tag = ["--verify-tag"] if repository.lower() == REPO.lower() else []
     release = _release(repository, tag)
+
     def verified(record, recover=False):
         if not record or record["tagName"] != tag or record["body"].strip() != notes:
             raise ValueError(f"{tag} is absent or belongs to a different release")
@@ -244,9 +222,8 @@ def verify_downloads(repository, tag, hashes):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
-    mode = parser.add_mutually_exclusive_group(required=True)
+    mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--existing-image", action="store_true", help="print the published index digest, or empty if absent")
-    mode.add_argument("--archive", type=Path)
     mode.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
     parser.add_argument("--image-layout", type=Path, help="embed the index from a local release OCI layout")
     parser.add_argument("--expected-image-digest", help="immutable index selected and tested by this workflow")
@@ -264,6 +241,6 @@ if __name__ == "__main__":
         else:
             image = (local_image(args.tag, args.image_layout, args.expected_image_digest, args.source_revision, args.repository)
                      if args.image_layout else resolve_image(args.tag, args.repository))
-            build(args.tag, args.archive, args.dist_dir, image, args.repository)
+            build(args.tag, args.dist_dir, image, args.repository)
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         sys.exit(f"development kit release: {error}")

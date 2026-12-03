@@ -25,62 +25,6 @@ import uuid
 import zipfile
 
 
-# The generated starter handles Home, save-on-SIGTERM and the virtual pad. Add a
-# real stereo source inside the jailed SDL game, so silent PCM cannot pass.
-PROBE_SOURCE = r"""
-#include <SDL3/SDL.h>
-static void fill(void *userdata, SDL_AudioStream *stream, int additional, int total) {
-    static unsigned frame;
-    Sint16 out[480 * 2];
-    while (additional > 0) {
-        for (unsigned i = 0; i < 480; ++i, ++frame) {
-            out[i * 2] = (frame * 440u % 48000u < 24000u) ? 11500 : -11500;
-            out[i * 2 + 1] = (frame * 660u % 48000u < 24000u) ? 11500 : -11500;
-        }
-        if (!SDL_PutAudioStreamData(stream, out, sizeof(out))) break;
-        additional -= sizeof(out);
-    }
-}
-void start_tone(void) {
-    SDL_AudioSpec spec = {.format = SDL_AUDIO_S16, .channels = 2, .freq = 48000};
-    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "pulseaudio");
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
-    SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, fill, NULL);
-    if (stream) SDL_ResumeAudioStreamDevice(stream);
-}
-
-/* Only retained by this test cart. SDL_Quit releases open devices on exit. */
-static SDL_Gamepad *test_pads[4];
-void observe_pad_event(const SDL_Event *event) {
-    for (int i = 0; i < 4; ++i) {
-        if (event->type == SDL_EVENT_GAMEPAD_ADDED && !test_pads[i]) {
-            test_pads[i] = SDL_OpenGamepad(event->gdevice.which);
-            return;
-        }
-        if (event->type == SDL_EVENT_GAMEPAD_REMOVED && test_pads[i] &&
-            SDL_GetGamepadID(test_pads[i]) == event->gdevice.which) {
-            SDL_CloseGamepad(test_pads[i]);
-            test_pads[i] = NULL;
-            return;
-        }
-    }
-}
-void draw_pad_marker(SDL_Renderer *renderer) {
-    unsigned faces = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (!test_pads[i]) return;
-        unsigned held = 0;
-        for (int b = 0; b < 4; ++b)
-            if (SDL_GetGamepadButton(test_pads[i], (SDL_GamepadButton)(SDL_GAMEPAD_BUTTON_SOUTH + b)))
-                held |= 1u << b;
-        if (held && !(held & (held - 1))) faces |= held;
-    }
-    SDL_FRect marker = {10, 10, 20, 20};
-    SDL_SetRenderDrawColor(renderer, 240, faces == 15 ? 24 : 240, faces == 15 ? 240 : 24, 255);
-    SDL_RenderFillRect(renderer, &marker);
-}
-"""
-
 BROWSER_PROBE = """
 window.pad = {index: 0, mapping: "standard", buttons: [], axes: [0,0,0,0]};
 window.pads = [window.pad];
@@ -98,17 +42,37 @@ AudioBufferSourceNode.prototype.start = function(...args) {
     }
     return start.apply(this, args);
 };
-window.hasColor = rgb => {
+window.sampleCanvas = () => {
     const source = document.querySelector("#display canvas");
-    if (!source || source.width < 100) return false;
+    if (!source || source.width < 100) return null;
     const canvas = document.createElement("canvas");
     canvas.width = 160; canvas.height = 90;
     const ctx = canvas.getContext("2d");
     ctx.drawImage(source, 0, 0, 160, 90);
-    const data = ctx.getImageData(0, 0, 160, 90).data;
+    return ctx.getImageData(0, 0, 160, 90).data;
+};
+window.hasColor = rgb => {
+    const data = window.sampleCanvas();
+    if (!data) return false;
     let matching = 0;
     for (let i = 0; i < data.length; i += 4)
         if (rgb.every((value, channel) => Math.abs(value - data[i + channel]) < 18)) ++matching;
+    return matching >= 4;
+};
+// probe.c draws 4 rows x 14 cells in 320x180 logical space:
+// cell (pad, button) sits at (16 + button*20, 20 + pad*30), size 16x20, gold (255, 200, 40) when pressed.
+window.cellLit = (pad, button) => {
+    const data = window.sampleCanvas();
+    if (!data) return false;
+    const x0 = 8 + button * 10, y0 = 10 + pad * 15;
+    let matching = 0;
+    for (let y = y0; y < y0 + 10; ++y) {
+        for (let x = x0; x < x0 + 8; ++x) {
+            const offset = (y * 160 + x) * 4;
+            if ([255, 200, 40].every((value, channel) => Math.abs(value - data[offset + channel]) < 25))
+                ++matching;
+        }
+    }
     return matching >= 4;
 };
 """
@@ -118,12 +82,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kit_source import DEFAULT_REPOSITORY, image_repository, installed_app
 
 
+def default_cart():
+    return Path(__file__).resolve().parents[2] / "console/carts/out/probe.cmx"
+
+
 def candidate_reference(cli, archive, expected, repository):
     """Verify that the archive and installed kit identify the same multi-arch index."""
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", expected):
         raise ValueError("invalid expected OCI index digest")
     with zipfile.ZipFile(cli) as kit:
-        pin = json.loads(kit.read("sdk/dev-console.json"))
+        pin = json.loads(kit.read("kit/dev-console.json"))
     reference = pin["reference"]
     image = image_repository(repository)
     if (pin["digest"] != expected or reference != image + "@" + expected
@@ -152,12 +120,50 @@ def candidate_reference(cli, archive, expected, repository):
     return reference
 
 
-def verify(cli, browser_url, browser_binary, work):
+def parse_probe_quit(log_text):
+    matches = re.findall(r"probe: quit frame=(\d+) count=(\d+), saved", log_text)
+    if not matches:
+        raise RuntimeError(f"expected probe save confirmation in logs:\n{log_text}")
+    frame_str, count_str = matches[-1]
+    return int(frame_str), int(count_str)
+
+
+def verify_save_persistence(check_frame, check_count, down_frame, down_count, recheck_frame, recheck_count):
+    if down_count <= check_count or down_count - (down_frame - 1) != check_count:
+        raise RuntimeError(
+            f"down did not save from the Playwright run "
+            f"(check_frame={check_frame}, check_count={check_count}, "
+            f"down_frame={down_frame}, down_count={down_count})"
+        )
+    if recheck_count - (recheck_frame - 1) != down_count:
+        raise RuntimeError(
+            f"save written during down did not persist across restart "
+            f"(down_count={down_count}, recheck_frame={recheck_frame}, recheck_count={recheck_count})"
+        )
+    return {
+        "check_count": check_count,
+        "down_frame": down_frame,
+        "down_count": down_count,
+        "recheck_frame": recheck_frame,
+        "recheck_count": recheck_count,
+    }
+
+
+def verify(cli, browser_url, browser_binary, work, cart_path=None):
     from playwright.sync_api import sync_playwright
     address = urllib.parse.urlsplit(browser_url)
     if address.scheme != "http" or address.hostname not in ("127.0.0.1", "localhost", "::1") or address.username:
         raise ValueError("--browser-url must point at the loopback viewer or a local SSH forward")
+    source_cart = Path(cart_path).resolve() if cart_path else default_cart()
+    source_sidecar = Path(str(source_cart) + ".json")
+    if not source_cart.is_file() or not source_sidecar.is_file():
+        raise ValueError(f"missing probe cart or sidecar at {source_cart}")
+
     project = work / ("viewer-" + uuid.uuid4().hex[:12])
+    project.mkdir(parents=True)
+    shutil.copyfile(source_cart, project / "probe.cmx")
+    shutil.copyfile(source_sidecar, project / "probe.cmx.json")
+
     cli = str(Path(cli).resolve())
     receipt = {"cli_sha256": hashlib.sha256(installed_app(cli).read_bytes()).hexdigest()}
 
@@ -174,22 +180,10 @@ def verify(cli, browser_url, browser_binary, work):
     def cart(*args):
         return run("-C", project, *args, "--target", "sim")
 
-    run("new", project)
-    main = project / "src/main.c"
-    text = main.read_text(encoding="utf-8")
-    hook = "    signal(SIGTERM, on_term);"
-    poll = "while (SDL_PollEvent(&event)) {"
-    present = "SDL_RenderPresent(renderer);"
-    if any(text.count(anchor) != 1 for anchor in (hook, poll, present)):
-        raise ValueError("could not locate the starter's SIGTERM, event and frame hooks")
-    text = text.replace(hook, "    start_tone();\n" + hook)
-    text = text.replace(poll, poll + "\n            observe_pad_event(&event);")
-    text = text.replace(present, "draw_pad_marker(renderer);\n        " + present)
-    declarations = ("#include <SDL3/SDL.h>\nvoid start_tone(void);\n"
-                    "void observe_pad_event(const SDL_Event *);\nvoid draw_pad_marker(SDL_Renderer *);\n")
-    main.write_text(declarations + text, encoding="utf-8")
-    (project / "src/viewer_probe.c").write_text(PROBE_SOURCE, encoding="utf-8")
-    run("-C", project, "build")
+    def read_probe_quit():
+        return parse_probe_quit(cart("logs", "--no-follow", "-n", "40"))
+
+    run("-C", project, "init", "--cart", "probe.cmx")
 
     def visit(browser):
         page = browser.new_page()
@@ -220,10 +214,11 @@ def verify(cli, browser_url, browser_binary, work):
         receipt["check"] = json.loads(cart("check", "--json"))
         if not receipt["check"]["ok"]:
             raise RuntimeError(receipt["check"])
+        check_frame, check_count = read_probe_quit()
         cart("run")
         with sync_playwright() as playwright, playwright.chromium.launch(executable_path=browser_binary) as browser:
             page = visit(browser)
-            page.wait_for_function("window.hasColor([79,227,207])")
+            page.wait_for_function("window.hasColor([80,220,120])")
             receipt["video"] = page.locator("#display canvas").evaluate("c => [c.width, c.height]")
             receipt["audio_connections"] = []
             for attempt in range(3):
@@ -237,15 +232,15 @@ def verify(cli, browser_url, browser_binary, work):
                 page.locator("#audio").click()
                 page.wait_for_function("document.querySelector('#audio').getAttribute('aria-pressed') === 'false'")
             page.evaluate("window.pad.buttons = [{pressed:true, value:1}]")
-            page.wait_for_function("window.hasColor([245,148,65])")
+            page.wait_for_function("window.cellLit(0, 0)")
             page.evaluate("""for (const index of [2,5,8])
                 window.pads.push({index, mapping:"standard", buttons:[], axes:[0,0,0,0]})""")
-            page.wait_for_function("window.hasColor([240,240,24])")
+            page.wait_for_function("document.querySelector('#pads').textContent === '4 controllers'")
             page.evaluate("""for (let i = 1; i < 4; ++i)
                 window.pads[i].buttons[i] = {pressed:true, value:1}""")
-            page.wait_for_function("window.hasColor([240,24,240])")
+            page.wait_for_function("window.cellLit(0,0) && window.cellLit(1,1) && window.cellLit(2,2) && window.cellLit(3,3)")
             page.evaluate("window.pads[2].buttons = []")
-            page.wait_for_function("window.hasColor([240,240,24])")
+            page.wait_for_function("window.cellLit(0,0) && window.cellLit(1,1) && !window.cellLit(2,2) && window.cellLit(3,3)")
             receipt["independent_sdl_gamepads"] = 4
             page.evaluate("for (const pad of window.pads) pad.buttons = []")
             page.locator("#overscan").click()
@@ -273,10 +268,16 @@ def verify(cli, browser_url, browser_binary, work):
             start = time.monotonic()
             run("up", "--target", "sim", "--no-open")
             receipt["restart_s"] = round(time.monotonic() - start, 3)
-            cart("run")
-            page = visit(browser)
-            page.wait_for_function("window.hasColor([245,148,65])")
-            receipt["recovered_saved_color"] = [245, 148, 65]
+            # Verify `down` saved a higher frame count from the Playwright run before shutdown,
+            # then launch and cleanly stop again to confirm that exact save survived the VM restart.
+            down_frame, down_count = read_probe_quit()
+            recheck = json.loads(cart("check", "--json"))
+            if not recheck["ok"]:
+                raise RuntimeError(recheck)
+            recheck_frame, recheck_count = read_probe_quit()
+            receipt["recovered_save"] = verify_save_persistence(
+                check_frame, check_count, down_frame, down_count, recheck_frame, recheck_count
+            )
     except BaseException:
         try:
             run("down", "--target", "sim")
@@ -293,6 +294,7 @@ if __name__ == "__main__":
     parser.add_argument("--cli", default=shutil.which("couchmix"))
     parser.add_argument("--browser-url", default="http://127.0.0.1:" + os.environ.get("COUCHMIX_DEV_PORT", "5901"))
     parser.add_argument("--chromium", default=os.environ.get("COUCHMIX_TEST_CHROMIUM"))
+    parser.add_argument("--cart", type=Path, help="prebuilt probe .cmx archive (with .cmx.json sidecar)")
     parser.add_argument("--image-archive", type=Path, help="load an unpublished release OCI layout archive")
     parser.add_argument("--repository", default=DEFAULT_REPOSITORY, help="GitHub OWNER/REPO selected for release")
     parser.add_argument("--expected-index", help="verified index digest from the console image build")
@@ -310,6 +312,6 @@ if __name__ == "__main__":
         from msb_host import ensure_msb
         subprocess.run([ensure_msb(), "image", "load", "-i", args.image_archive, "--tag", ref], check=True)
     with tempfile.TemporaryDirectory() as temporary:
-        result = verify(args.cli, args.browser_url, args.chromium, Path(temporary))
+        result = verify(args.cli, args.browser_url, args.chromium, Path(temporary), args.cart)
     args.receipt.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))

@@ -27,6 +27,8 @@ jobs:
           sparse-checkout: |
             dev/tests/installed-sim.py
             dev/kit_source.py
+            console/carts/out/probe.cmx
+            console/carts/out/probe.cmx.json
           sparse-checkout-cone-mode: false
       - name: Inspect Windows and enable WHP on the disposable runner
         run: |
@@ -87,6 +89,7 @@ jobs:
           $cli = (Get-Command couchmix.cmd).Source
           try {
             python dev/tests/installed-sim.py --cli $cli --receipt installed-sim-windows.json `
+              --cart console/carts/out/probe.cmx `
               --image-archive image/console.oci.tar --expected-index $env:EXPECTED_INDEX --repository $env:RELEASE_REPOSITORY
           } finally {
             & $cli down --target sim

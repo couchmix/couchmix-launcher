@@ -75,7 +75,8 @@ else:
     path.write_text(json.dumps([output]))
 """)
         path.chmod(0o755)
-        self.png = (DEV / "templates/sdl3/cover.png").read_bytes()
+        from test_tool import png_bytes
+        self.png = png_bytes()
         (root / "frame.png").write_bytes(self.png)
         path = root / "grim"
         path.write_text("""#!/usr/bin/env python3

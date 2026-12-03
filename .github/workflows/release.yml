@@ -37,28 +37,26 @@ jobs:
   assemble:
     needs: console-image
     runs-on: ubuntu-24.04
-    container: debian:trixie
     env:
       COUCHMIX_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || (github.ref == 'refs/heads/verify/release-candidate' && format('v0.1.0-dev.{0}', github.sha)) || 'v0.1.0' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install release builder prerequisites
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 debian-archive-keyring zstd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - uses: actions/download-artifact@v4
         with:
           name: dev-console-candidate
           path: image
       - name: Extract the exact OCI candidate selected for this run
         run: mkdir /tmp/console-layout && tar -xf image/console.oci.tar -C /tmp/console-layout
-      - name: Build and package the pinned sysroot and CLI
+      - name: Package the CLI and installers
         env:
           IMAGE_DIGEST: ${{ needs.console-image.outputs.digest }}
         run: |
-          python3 dev/sdk/build-sysroot.py -o /tmp/sysroot.tar.zst
           test -n "$IMAGE_DIGEST"
           python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" \
-            --archive /tmp/sysroot.tar.zst --image-layout /tmp/console-layout \
-            --expected-image-digest "$IMAGE_DIGEST" --source-revision "$GITHUB_SHA"
+            --image-layout /tmp/console-layout --expected-image-digest "$IMAGE_DIGEST" --source-revision "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: development-kit
@@ -67,7 +65,7 @@ jobs:
           compression-level: 1
           if-no-files-found: error
 
-  native-build:
+  install-smoke:
     needs: assemble
     strategy:
       fail-fast: false
@@ -84,8 +82,10 @@ jobs:
           path: harness
           sparse-checkout: |
             dev/kit_source.py
-            dev/tests/release-native.py
+            dev/tests/install-smoke.py
             dev/tests/windows-standard-user.ps1
+            console/carts/out/hello_sdl3.cmx
+            console/carts/out/hello_sdl3.cmx.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -101,20 +101,18 @@ jobs:
         run: |
           COUCHMIX_ARTIFACT_DIR="$PWD/dist" sh dist/install.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Install the CLI and verify pairing and builds as a standard Windows user
+      - name: Install the CLI and verify pairing and auditing as a standard Windows user
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./harness/dev/tests/windows-standard-user.ps1 -Kit dist -Output .
-      - name: Build and audit C and C++ games with the installed CLI
+      - name: Verify the installed CLI and static cart auditing
         if: runner.os != 'Windows'
-        run: python harness/dev/tests/release-native.py --kit dist --arch ${{ matrix.arch }} --receipt native-build.json --carts carts --sdl2-cmake
+        run: python harness/dev/tests/install-smoke.py --kit dist --arch ${{ matrix.arch }} --receipt install-smoke.json --cart harness/console/carts/out/hello_sdl3.cmx
       - uses: actions/upload-artifact@v4
         with:
-          name: native-build-${{ matrix.os }}
+          name: install-smoke-${{ matrix.os }}
           overwrite: true
-          path: |
-            native-build.json
-            carts/
+          path: install-smoke.json
           if-no-files-found: error
 
   sim-smoke:
@@ -128,6 +126,8 @@ jobs:
           sparse-checkout: |
             dev/tests/installed-sim.py
             dev/kit_source.py
+            console/carts/out/probe.cmx
+            console/carts/out/probe.cmx.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -178,6 +178,7 @@ jobs:
           cli="$HOME/.local/bin/couchmix"
           trap 'stat -c "KVM on exit: %n owner=%u group=%g mode=%a" /dev/kvm; "$cli" down --target sim || true' EXIT
           python harness/dev/tests/installed-sim.py --cli "$cli" --receipt installed-sim-linux.json \
+            --cart harness/console/carts/out/probe.cmx \
             --image-archive image/console.oci.tar --expected-index "$EXPECTED_INDEX" --repository "$COUCHMIX_RELEASE_REPOSITORY"
           trap - EXIT
       - uses: actions/upload-artifact@v4
@@ -202,8 +203,8 @@ jobs:
       release_repository: ${{ inputs.release_repository || vars.COUCHMIX_RELEASE_REPOSITORY || github.repository }}
 
   publish:
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher' && needs.windows-embedded.result == 'success' && needs.windows-whp.result == 'success' && needs.native-build.result == 'success' && needs.sim-smoke.result == 'success' && needs.console-image.result == 'success' }}
-    needs: [native-build, sim-smoke, console-image, windows-embedded, windows-whp]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'couchmix/couchmix-launcher' && needs.windows-embedded.result == 'success' && needs.windows-whp.result == 'success' && needs.install-smoke.result == 'success' && needs.sim-smoke.result == 'success' && needs.console-image.result == 'success' }}
+    needs: [install-smoke, sim-smoke, console-image, windows-embedded, windows-whp]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

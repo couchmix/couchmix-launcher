@@ -878,7 +878,6 @@ class Project:
     def __init__(self, path):
         self.path = path
         self.watch_filter = None
-        self._sdk_env = None
         self._build_lock = threading.local()
         self.dir = os.path.dirname(path)
         try:
@@ -890,6 +889,9 @@ class Project:
         if (not isinstance(c, dict) or not isinstance(c.get("name") or "", str)
                 or not isinstance(c.get("cart", ""), str)):
             raise Fail(f"{path}: expected a project object with a cart path and optional name")
+        if c.get("toolchain"):
+            raise Fail(f"{path}: managed toolchains are no longer built into {COMMAND}; "
+                       f"build with your own toolchain and remove 'toolchain' from {PROJECT_FILE}")
         self.name = clean_name(c.get("name") or os.path.basename(self.dir))
         self.build_cmd = c.get("build") or ""
         if not c.get("cart"):
@@ -933,18 +935,18 @@ class Project:
             finally:
                 self._build_lock.held = False
 
-    def build(self, managed=False, bundle_from=(), tick=None, profile="release", command=None):
+    def build(self, bundle_from=(), tick=None, profile="release", command=None):
         with self.build_lock(tick):
-            return self._build(managed, bundle_from, tick, profile, command)
+            return self._build(bundle_from, tick, profile, command)
 
-    def _build(self, managed, bundle_from, tick, profile, command):
+    def _build(self, bundle_from, tick, profile, command):
         """(ok, output, seconds). With no build command, whether the cart
         is there: something else makes it, and may not have yet."""
         rel = os.path.relpath(self.cart, self.dir)
         if not self.build_cmd:
             if not self.there():
                 return False, f"there's no {rel} (no build command: something else makes it)", 0.0
-            if managed or bundle_from or self.cfg.get("bundle_from"):
+            if bundle_from or self.cfg.get("bundle_from"):
                 try:
                     cart_audit(self, bundle_from=bundle_from, tick=tick)
                 except (ValueError, RuntimeError, OSError, runner_modules()[0].Refused) as e:
@@ -952,19 +954,11 @@ class Project:
             return True, "", 0.0
         t = time.monotonic()
         env = dict(os.environ)
-        managed = managed or self.cfg.get("toolchain") == "couchmix-1"
-        if managed:
-            try:
-                if self._sdk_env is None:
-                    self._sdk_env = build_sdk_environment(tick)
-                env.update(self._sdk_env)
-            except (OSError, RuntimeError, ValueError) as e:
-                return False, str(e), time.monotonic() - t
         env["COUCHMIX_BUILD_PROFILE"] = profile
         env["PWD"] = self.dir
         command = self.build_cmd if command is None else command
         # Windows embeddable Python has no python3.exe on PATH. Use the
-        # interpreter that is running the CLI for the standard build script.
+        # interpreter that is running the CLI for Python build scripts.
         if command in ("python build.py", "python3 build.py"):
             command = [sys.executable, "build.py"]
         options = dict(shell=isinstance(command, str), cwd=self.dir, env=env,
@@ -976,7 +970,7 @@ class Project:
             return False, out + f"\n(exit {r.returncode})", took
         if not self.there():
             return False, out + f"\nthe build made no {rel}", took
-        if managed or bundle_from or self.cfg.get("bundle_from"):
+        if bundle_from or self.cfg.get("bundle_from"):
             try:
                 cart_audit(self, bundle_from=bundle_from, tick=tick)
             except (ValueError, RuntimeError, OSError, runner_modules()[0].Refused) as e:
@@ -1092,12 +1086,12 @@ def changed(a, b):
 # ─── Commands ─────────────────────────────────────────────────────────────
 
 
-def sdk_module():
+def audit_module():
     dev_modules()
-    # The SDK uses the same cart validator as the packer.
+    # Cart auditing uses the same manifest/ELF validator as the packer.
     runner_modules()
-    from sdk import toolchain
-    return toolchain
+    from kit import audit
+    return audit
 
 
 def run_process(command, *, tick=None, **options):
@@ -1108,8 +1102,8 @@ def run_process(command, *, tick=None, **options):
 
 
 def run_build_task(operation, tick, **args):
-    # Keep the TTY responsive during indivisible operations such as SDK
-    # extraction or ZIP validation. Import kit code from its trusted location.
+    # Keep the TTY responsive during indivisible operations such as ZIP
+    # validation or packing. Import kit code from its trusted location.
     paths = ([os.path.abspath(ARCHIVE)] if ARCHIVE else
              [os.path.dirname(os.path.realpath(__file__)), os.path.join(REPO, "console")])
     script = "import json, sys; sys.path[:0] = json.loads(sys.argv[1]); from build_tasks import main; main()"
@@ -1118,25 +1112,6 @@ def run_build_task(operation, tick, **args):
     if result.returncode:
         raise RuntimeError(result.stderr.decode("utf-8", "replace").strip() or f"{operation} failed")
     return json.loads(result.stdout)
-
-
-def build_sdk_environment(tick, progress=None):
-    dev_modules()
-    from sdk.bootstrap import prepare
-    with prepare(progress) as setup:
-        return setup.result(tick=tick)
-
-
-def cmd_build(args):
-    project = find_project(".")
-    if not project:
-        raise Fail(f"no {PROJECT_FILE} here or above")
-    ok, output, _ = project.build(managed=True, bundle_from=args.bundle_from)
-    if not ok:
-        raise Fail(output.strip())
-    if output.strip():
-        say(output.rstrip())
-    say(f"Built {project.cart}" if project.build_cmd else f"Checked {project.cart}")
 
 
 def same_tree(first, second):
@@ -1159,48 +1134,8 @@ def pack_project(src):
             return project
 
 
-def starter_pack_sources(project):
-    """Recognize the unmodified scaffold before selecting the kit's own builder."""
-    from pathlib import Path
-    root = Path(project.dir)
-    if (project.build_cmd not in ("python build.py", "python3 build.py") or project.cfg.get("toolchain") != "couchmix-1"
-            or not same_tree(project.cart, root / "build/cart")):
-        return {}
-    templates = importlib.resources.files("templates")
-    sources = {"build.py": templates.joinpath("sdl3").joinpath("build.py").read_bytes(),
-               "project_files.py": templates.joinpath("project_files.py").read_bytes()}
-    try:
-        for name, content in sources.items():
-            path = root / name
-            if not path.is_file():
-                return {}
-            with path.open("rb") as f:
-                if f.read(len(content) * 2 + 1).replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n"):
-                    return {}
-    except OSError:
-        return {}
-    return sources
-
-
-def check_pack_build_directory(directory):
-    """An automatic starter build writes beneath build/. Never follow output links."""
-    import stat
-    try:
-        pending = [directory] if os.path.lexists(directory) else []
-        while pending:
-            path = pending.pop()
-            info = path.lstat()
-            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) & 0x20000000:
-                raise Fail(f"cannot automatically build through {path}. Use --no-build to pack the prepared tree.")
-            if stat.S_ISDIR(info.st_mode):
-                pending.extend(path.iterdir())
-    except OSError as e:
-        raise Fail(f"cannot inspect {directory}: {e}") from e
-
-
 def cmd_pack(args):
-    """Pack prepared trees and build the stock SDL3 starter for release."""
-    from pathlib import Path
+    """Pack a prepared cart tree, optionally running the project's release build first."""
     _, pack = runner_modules()
     if args.bundle_from and args.build is not True:
         raise Fail("--bundle-from requires --build")
@@ -1213,22 +1148,12 @@ def cmd_pack(args):
         return pack.run(args)
     with project.build_lock():
         if args.build:
-            ok, output, _ = project.build(managed=True, bundle_from=args.bundle_from)
+            ok, output, _ = project.build(bundle_from=args.bundle_from)
+        elif project.build_cmd:
+            raise Fail("This project has a build command. Use --build for a release build "
+                       "or --no-build to pack the prepared tree.")
         else:
-            sources = starter_pack_sources(project)
-            if not sources:
-                if project.build_cmd:
-                    raise Fail("This cart has a custom builder. Use --build for a release build "
-                               "or --no-build to pack the prepared tree.")
-                return pack.run(args)
-            check_pack_build_directory(Path(project.dir) / "build")
-            # Packing a tree does not opt into executing a project's Python. Run
-            # the kit's copies outside the project with isolated imports.
-            with tempfile.TemporaryDirectory(prefix="couchmix-build-") as staging:
-                for name, content in sources.items():
-                    (Path(staging) / name).write_bytes(content)
-                command = [sys.executable, "-I", str(Path(staging) / "build.py"), "--project-dir", project.dir]
-                ok, output, _ = project.build(managed=True, command=command)
+            return pack.run(args)
         if not ok:
             raise Fail(output.strip())
         if output.strip():
@@ -1242,7 +1167,7 @@ def cmd_doctor(args):
     from pathlib import Path
     dev_modules()
     import msb_host
-    from sdk import toolchain
+    from kit.artifacts import cache_dir
 
     checks = {}
 
@@ -1272,30 +1197,6 @@ def cmd_doctor(args):
         if not binary:
             return {"status": "pending", "detail": f"msb {msb_host.VERSION} downloads on the first simulator run."}
         return f"msb {msb_host.VERSION} at {binary}"
-
-    def sdk_cache():
-        cache = toolchain._cache()
-        zig, _ = toolchain.compiler_pin()
-        zig_root = cache / zig["sha256"]
-        compiler = zig_root / ("zig.exe" if os.name == "nt" else "zig")
-        sysroot = cache / toolchain._pin("sysroot.json")["sha256"]
-        missing = []
-        if not compiler.is_file() or not os.access(compiler, os.X_OK):
-            missing.append(("Zig", zig_root))
-        if not (sysroot / "usr/include/SDL3/SDL.h").is_file():
-            missing.append(("couchmix-1 sysroot", sysroot))
-        if missing:
-            names = " and ".join(name for name, _ in missing)
-            incomplete = ", ".join(str(path) for _, path in missing if path.exists())
-            if incomplete:
-                raise Fail(f"Move the incomplete cache aside ({incomplete}), then run {COMMAND} doctor --install.")
-            if not install:
-                return {"status": "pending", "detail": f"First managed build downloads {names}."}
-        if install:
-            # The archives can be warm while generated compiler and pkg-config
-            # wrappers are still missing. Materialize the complete SDK offline.
-            build_sdk_environment(None, progress)
-        return f"Pinned Zig and couchmix-1 sysroot at {cache}"
 
     def console_image():
         sim = Sim()
@@ -1352,7 +1253,7 @@ def cmd_doctor(args):
         volumes = {}
         warnings = []
         catalog = Path(os.environ.get("MSB_HOME") or Path.home() / ".microsandbox")
-        for path in (toolchain._cache(), catalog):
+        for path in (cache_dir(), catalog):
             # First-run directories may not exist. Query the volume they'll live on.
             directory = path.resolve()
             while not directory.exists():
@@ -1385,15 +1286,14 @@ def cmd_doctor(args):
     check("virtualization", msb_host.virtualization)
     check("disk", disk)
     install = args.install and all(item["ok"] for item in checks.values())
-    from sdk.progress import BootstrapProgress
-    with BootstrapProgress(sdk=True) if install else nullcontext() as progress:
+    from kit.progress import BootstrapProgress
+    with BootstrapProgress(None) if install else nullcontext() as progress:
         if progress:
             progress.start(1, "Checking runtime")
         check("msb", runtime)
         if progress:
             (progress.done if checks["msb"]["ok"] else progress.fail)(1, checks["msb"]["detail"])
         check("viewer_port", viewer_port)
-        check("sdk_cache", sdk_cache)
         if progress:
             progress.start(2, "Checking image")
         check("console_image", console_image)
@@ -1416,7 +1316,7 @@ def cmd_upgrade(args):
     from pathlib import Path
     if not ARCHIVE:
         raise Fail("Upgrade a release kit with couchmix upgrade. Update this checkout through Git.")
-    from sdk.upgrade import upgrade
+    from kit.upgrade import upgrade
     try:
         say(upgrade(Path(ARCHIVE)))
     except (HTTPException, OSError, ValueError, TypeError, RuntimeError, KeyError, zipfile.BadZipFile) as error:
@@ -1429,13 +1329,13 @@ def cmd_uninstall(args):
         raise Fail("Uninstall a release kit with couchmix uninstall. Remove this checkout manually.")
     if not args.yes and not sys.stdin.isatty():
         raise Fail("Refusing to uninstall without confirmation in a non-interactive terminal. Pass --yes to confirm.")
-    from sdk import uninstall as sdk_uninstall
+    from kit import uninstall as kit_uninstall
     try:
-        plan = sdk_uninstall.plan_uninstall(Path(ARCHIVE))
+        plan = kit_uninstall.plan_uninstall(Path(ARCHIVE))
     except (OSError, ValueError, RuntimeError) as error:
         raise Fail(f"Could not uninstall Couchmix: {error}") from error
     if not args.yes:
-        say(sdk_uninstall.format_plan(plan))
+        say(kit_uninstall.format_plan(plan))
         try:
             answer = input("Uninstall Couchmix and remove all items above? [y/N]: ")
         except EOFError:
@@ -1447,7 +1347,7 @@ def cmd_uninstall(args):
         for warning in plan.warnings:
             say(f"Warning: {warning}", sys.stderr)
     try:
-        result = sdk_uninstall.execute_uninstall(plan)
+        result = kit_uninstall.execute_uninstall(plan)
     except (OSError, ValueError, RuntimeError) as error:
         raise Fail(f"Could not uninstall Couchmix: {error}") from error
     for warning in result.warnings:
@@ -1462,7 +1362,7 @@ def cmd_uninstall(args):
 
 
 def cmd_completion(args, parser, commands):
-    from sdk import completion
+    from kit import completion
     if args.consoles or args.consoles_json:
         if args.shell:
             parser.error("the console lookup takes no shell name")
@@ -1495,47 +1395,6 @@ def cmd_completion(args, parser, commands):
     return 0
 
 
-def cmd_new(args):
-    from pathlib import Path
-    dev_modules()
-    templates = importlib.resources.files("templates")
-    template = templates.joinpath(args.template)
-    dest = Path(args.name).absolute()
-    if dest.exists():
-        raise Fail(f"{dest} already exists")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    # Stage beside the destination so a failed scaffold can be retried.
-    with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
-        work = Path(staging) / dest.name
-        (work / "src").mkdir(parents=True)
-        (work / "assets").mkdir()
-        (work / "project_files.py").write_bytes(templates.joinpath("project_files.py").read_bytes())
-        for rel in ("src/main.c", "build.py", "cover.png"):
-            source = template
-            for part in rel.split("/"):
-                source = source.joinpath(part)
-            (work / rel).write_bytes(source.read_bytes())
-        manifest = {"couchmix": 1, "name": dest.name, "version": "0.1.0", "release": 1,
-                    "runtime": "couchmix-1", "exec": ["bin/game"], "players": 1, "cover": "cover.png"}
-        (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        (work / ".gitignore").write_text("/build/\n/__pycache__/\n", encoding="utf-8")
-        old = os.getcwd()
-        try:
-            os.chdir(work)
-            cmd_init(argparse.Namespace(name=dest.name, cart="build/cart", build="python3 build.py",
-                                        watch=["src/**/*", "assets/**/*", "build.py", "project_files.py",
-                                               "manifest.json", "cover.png"],
-                                        toolchain="couchmix-1", target=args.target, console=args.console,
-                                        agents=True, force=False), quiet=True)
-        finally:
-            os.chdir(old)
-        work.rename(dest)
-    target = args.name if re.fullmatch(r"[A-Za-z0-9._/@:+-]+", args.name) else (
-        f'"{args.name}"' if os.name == "nt" else shlex.quote(args.name)
-    )
-    say(f"Created {dest}. Run: cd {target} && {COMMAND} dev")
-
-
 def cmd_init(args, project=None, quiet=False):
     d = os.path.abspath(".")
     path = os.path.join(d, PROJECT_FILE)
@@ -1560,8 +1419,6 @@ def cmd_init(args, project=None, quiet=False):
     else:
         watch = ["**/*"]
     cfg = {"name": name, "build": args.build or "", "cart": cart, "watch": watch}
-    if getattr(args, "toolchain", None):
-        cfg["toolchain"] = args.toolchain
     if args.target:
         cfg["target"] = args.target
     if args.console:
@@ -1771,7 +1628,7 @@ def cmd_up(args, target, project):
             say(status + " (a hardware console starts at boot; console/pi/deploy.sh updates it)")
         return
     dev_modules()
-    from sdk.progress import BootstrapProgress
+    from kit.progress import BootstrapProgress
     with target.lifecycle(wait=True), BootstrapProgress(None) as progress:
         token = bootstrap_display.set(progress)
         try:
@@ -1876,15 +1733,15 @@ def cmd_dev(args):
     dev_modules()
     project = find_project(".")
     if not project:
-        raise Fail(f"No {PROJECT_FILE} here or above. Open your game directory and run {COMMAND} dev, "
-                   f"or start a new game with:\n  {COMMAND} new my-game && cd my-game && {COMMAND} dev")
+        raise Fail(f"No {PROJECT_FILE} here or above. Open your game directory and run {COMMAND} init, "
+                   f"then {COMMAND} dev.")
     if args.idle_timeout is not None and not (args.idle_timeout >= 0 and math.isfinite(args.idle_timeout * 60)):
         raise Fail("--idle-timeout must be a nonnegative, finite number of minutes")
     target = dev_target(args, project)
     captures = set()
     try:
         if isinstance(target, Sim):
-            from sdk.progress import BootstrapProgress
+            from kit.progress import BootstrapProgress
             with BootstrapProgress(project.name) as progress:
                 token = bootstrap_display.set(progress)
                 try:
@@ -1901,11 +1758,10 @@ def cmd_dev(args):
 
 
 class FirstBuild:
-    """Compile while the VM boots and join the same build in the dev session."""
-    def __init__(self, setup, project, progress):
-        self.setup = setup
+    """Run the initial build while the VM boots and join it in the dev session."""
+    def __init__(self, project, progress):
         # Preserve the pre-build snapshot: a save during boot must be seen by
-        # the normal watch loop, including when the compiler finished first.
+        # the normal watch loop, including when the build finished first.
         self.snapshot = project.scan()
         self.stopping = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=1)
@@ -1916,12 +1772,11 @@ class FirstBuild:
             raise DevQuit()
 
     def _build(self, project, progress):
-        project._sdk_env = self.setup.result(tick=self._check_cancel)
         self._check_cancel()
-        progress.start(4, "Building")
+        progress.start(3, "Building")
         build = project.build(tick=self._check_cancel, profile="dev")
         if build[0]:
-            progress.update(4, "Waiting to launch")
+            progress.update(3, "Waiting to launch")
         return build
 
     def result(self, tick=None):
@@ -1933,26 +1788,18 @@ class FirstBuild:
     def cancel(self):
         self.stopping.set()
         self.pool.shutdown(wait=True)
-        self.setup.cancel()
 
 
 @contextmanager
 def prepare_dev_sim(args, target, project, progress):
-    from sdk.bootstrap import prepare
     with ExitStack() as cleanup:
         with target.lifecycle(wait=True):
             image = target.preflight(args.mode)
-            if project.build_cmd and project.cfg.get("toolchain") == "couchmix-1":
-                try:
-                    setup = cleanup.enter_context(prepare(progress))
-                    build = FirstBuild(setup, project, progress)
-                    cleanup.callback(build.cancel)
-                except OSError as error:
-                    progress.fail(3, "SDK setup failed")
-                    raise Fail(f"could not start SDK preparation: {error}") from error
+            if project.build_cmd:
+                build = FirstBuild(project, progress)
+                cleanup.callback(build.cancel)
             else:
                 build = None
-                progress.done(3, "Project supplies its own build")
             target.up(args.mode, progress=progress, image=image)
             progress.done(2)
         yield build
@@ -2307,16 +2154,16 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                     first_build = None
                 if build is None:
                     if progress is not None:
-                        progress.start(4, "Building" if project.build_cmd else "Launching")
+                        progress.start(3, "Building" if project.build_cmd else "Launching")
                     build = project.build(tick=lambda: refresh(building=True), profile="dev")
                 for line in build[1].splitlines()[-128:]:
                     events.append_log(log_text(line, 1024))
                 inputs.complete()
                 if progress is not None:
-                    from sdk.progress import plain_text
+                    from kit.progress import plain_text
                     build = (build[0], plain_text(build[1]), build[2])
                     if build[0]:
-                        progress.update(4, "Launching")
+                        progress.update(3, "Launching")
                 messages = []
                 ok, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
                                        build=build, terminal=terminal,
@@ -2324,9 +2171,9 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                                        publish=events.publish, force=reload_requested)
                 if progress is not None:
                     if ok:
-                        progress.done(4, "Playing")
+                        progress.done(3, "Playing")
                     else:
-                        progress.fail(4, "Edit to retry")
+                        progress.fail(3, "Edit to retry")
                     progress.close()
                     progress = None
                     for message in messages:
@@ -2998,7 +2845,7 @@ def cart_audit(project, *, bundle_from=None, tick=None):
     if not project.tree:
         if tick is not None:
             return run_build_task("audit-archive", tick, path=os.fspath(project.cart))
-        return sdk_module().audit_archive(project.cart)
+        return audit_module().audit_archive(project.cart)
     # Only builds collect additional libraries. A standalone check inspects
     # exactly what the developer has prepared for the console.
     libraries = []
@@ -3007,7 +2854,7 @@ def cart_audit(project, *, bundle_from=None, tick=None):
         libraries.extend(bundle_from)
     if tick is not None:
         return run_build_task("audit-tree", tick, path=os.fspath(project.cart), bundle_from=list(map(os.fspath, libraries)))
-    return sdk_module().audit_tree(project.cart, bundle_from=libraries)
+    return audit_module().audit_tree(project.cart, bundle_from=libraries)
 
 
 # Reference auto limits for usable MemTotal values measured on these board
@@ -4364,8 +4211,7 @@ Use `{command} stats --target sim --once --json` while the game is running.
 After playtesting, run `{command} down --target sim` to stop the VM.
 
 `{command} doctor --json` checks local simulator prerequisites and caches.
-`{command} build` cross-builds the project for aarch64 Linux. Use
-`{command} check --static --json` for a local manifest and ELF audit.
+Use `{command} check --static --json` for a local manifest and ELF audit.
 If the CLI isn't on PATH, run it with Python 3.9 or later:
 
     python3 {tool}
@@ -4475,7 +4321,7 @@ class Commands:
 
     def help_text(self):
         groups = [
-            ("Local dev", ("new", "dev", "build", "init", "doctor", "upgrade", "uninstall", "completion", "up", "down")),
+            ("Local dev", ("dev", "init", "doctor", "upgrade", "uninstall", "completion", "up", "down")),
             ("Playtest & inspect", ("run", "input", "screenshot", "logs", "stats", "check")),
             ("Hardware TV & publishing", ("find", "pair", "use", "forget", "push", "pack", "serve", "publish")),
         ]
@@ -4501,27 +4347,16 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog=COMMAND, parents=[common],
                                 description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    version = (importlib.resources.files("sdk").joinpath("kit-version.txt").read_text(encoding="utf-8").strip()
+    version = (importlib.resources.files("kit").joinpath("version.txt").read_text(encoding="utf-8").strip()
                if ARCHIVE else "development")
     p.add_argument("--version", action="version", version=f"%(prog)s {version}")
     sub = Commands(p)
-
-    s = sub.add_parser("new", parents=[common], help="create an SDL3 game project")
-    s.add_argument("name")
-    s.add_argument("--template", choices=["sdl3"], default="sdl3")
-    s.set_defaults(fn=cmd_new)
-
-    s = sub.add_parser("build", parents=[here], help="cross-build the project for Couchmix")
-    s.add_argument("--bundle-from", action="append", default=[], metavar="DIR",
-                   help="copy required additional shared libraries from DIR into the cart; repeatable")
-    s.set_defaults(fn=cmd_build)
 
     s = sub.add_parser("init", parents=[common], help="make this directory a project")
     s.add_argument("--name", help="the cart's name on the console (default: this directory's)")
     s.add_argument("--build", help="the build command, run here in a shell")
     s.add_argument("--cart", help="the cart the build makes, relative to here: a .cmx, or a directory with a "
                                   "manifest.json, packed before each copy")
-    s.add_argument("--toolchain", choices=["couchmix-1"], help="prepare the pinned cross-toolchain for builds")
     s.add_argument("--watch", action="append", help="files to watch, as a glob (** for any depth); repeat")
     s.add_argument("--force", action="store_true", help="write it again")
     s.add_argument("--agents", action="store_true",
@@ -4532,16 +4367,16 @@ def main(argv=None):
     full_kit = ARCHIVE or os.path.isfile(os.path.join(REPO, "console", "runner", "pack.py"))
     if full_kit:
         dev_modules()
-        s = sub.add_parser("doctor", parents=[here], help="check local simulator and SDK readiness")
+        s = sub.add_parser("doctor", parents=[here], help="check local simulator readiness")
         s.add_argument("--json", action="store_true", help="report all checks as JSON")
-        s.add_argument("--install", action="store_true", help="download missing runtime, image and SDK for offline development")
+        s.add_argument("--install", action="store_true", help="download missing runtime and image for offline development")
         s.set_defaults(fn=cmd_doctor)
         s = sub.add_parser("upgrade", help="install the latest Couchmix development kit")
         s.set_defaults(fn=cmd_upgrade)
         s = sub.add_parser("uninstall", help="remove the installed Couchmix CLI and its local data")
         s.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
         s.set_defaults(fn=cmd_uninstall)
-        from sdk import completion
+        from kit import completion
         s = sub.add_parser("completion", help="generate or install shell tab completions")
         s.add_argument("shell", nargs="?", choices=completion.SHELLS)
         operation = s.add_mutually_exclusive_group()
@@ -4556,9 +4391,9 @@ def main(argv=None):
         pack.add_arguments(s)
         mode = s.add_mutually_exclusive_group()
         mode.add_argument("--build", action="store_true", default=None,
-                          help="run the project's build with the managed release toolchain before packing")
+                          help="run the project's build before packing")
         mode.add_argument("--no-build", dest="build", action="store_false",
-                          help="pack the prepared tree as it is, including for the SDL3 starter")
+                          help="pack the prepared tree as it is")
         s.add_argument("--bundle-from", action="append", default=[], metavar="DIR",
                        help="with --build, copy required additional shared libraries from DIR; repeatable")
         s.set_defaults(fn=cmd_pack)
@@ -4660,7 +4495,7 @@ def main(argv=None):
     if args.command == "completion":
         return cmd_completion(args, p, sub)
     if full_kit and sys.platform == "win32" and args.command not in ("doctor", "uninstall"):
-        from sdk.host import WINDOWS_REQUIREMENT, windows_arch
+        from kit.host import WINDOWS_REQUIREMENT, windows_arch
         if windows_arch() != "x86_64":
             p.exit(1, f"{COMMAND}: {WINDOWS_REQUIREMENT}\n")
     args.target, args.console = getattr(args, "target", None), getattr(args, "console", None)
@@ -4710,7 +4545,7 @@ def main(argv=None):
                     raise Fail(f"--bind must be the address on the route to the paired console ({route})")
                 return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
-        if args.fn in (cmd_pack, cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init,
+        if args.fn in (cmd_pack, cmd_dev, cmd_doctor, cmd_upgrade, cmd_uninstall, cmd_check, cmd_init,
                        cmd_find, cmd_pair, cmd_use, cmd_forget):
             return args.fn(args)
         project = find_project(".")

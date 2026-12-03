@@ -48,8 +48,8 @@ class Screenshot(unittest.TestCase):
         self.assertEqual(calls, [["wlopm"], ["grim", "-t", "png", "-"]])
 
     def test_frame_and_truncation(self):
-        png = Path(__file__).resolve().parents[1] / "templates/sdl3/cover.png"
-        data = png.read_bytes()
+        from test_tool import png_bytes
+        data = png_bytes()
         target = mock.Mock()
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "shot.png"

@@ -1,10 +1,9 @@
-"""Fetch the exact release bytes before publishing an extracted SDK into the cache."""
+"""Fetch verified release archives into the local Couchmix cache."""
 from contextlib import contextmanager
 from functools import partial
-from importlib import resources
 import hashlib
-from pathlib import Path
 import os
+from pathlib import Path
 import re
 import shutil
 import ssl
@@ -19,7 +18,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from .host import build_host_helper, diagnostic, macos_helper_target
+from .host import diagnostic
 
 try:
     from ntpath import isreserved as _windows_reserved
@@ -30,15 +29,27 @@ except ImportError:  # Python 3.9–3.12
         return PureWindowsPath(part).is_reserved() or part.endswith((" ", "."))
 
 
+def cache_dir():
+    if "COUCHMIX_CACHE_DIR" in os.environ:
+        return Path(os.environ["COUCHMIX_CACHE_DIR"]).expanduser().resolve()
+    if os.name == "nt":
+        base = Path(os.environ["LOCALAPPDATA"]) / "Couchmix" / "Cache"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches" / "couchmix"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "couchmix"
+    return base
+
+
 def _destination(root, name, strip):
     parts = name.rstrip("/").split("/")
     if (not all(parts) or any(p in (".", "..") for p in parts)
             or "\\" in name or ":" in name or "\0" in name):
-        raise ValueError(f"unsafe SDK archive path: {name!r}")
+        raise ValueError(f"unsafe archive path: {name!r}")
     if os.name == "nt" and any(_windows_reserved(p) for p in parts):
-        raise ValueError(f"unsafe Windows SDK archive path: {name!r}")
+        raise ValueError(f"unsafe Windows archive path: {name!r}")
     if strip is not None and parts.pop(0) != strip:
-        raise ValueError(f"unexpected SDK archive prefix: {name!r}")
+        raise ValueError(f"unexpected archive prefix: {name!r}")
     return root.joinpath(*parts)
 
 
@@ -74,12 +85,10 @@ def _command_stream(command, stdin, description):
                     yield stream
                 code = child.wait()
             except BaseException as error:
-                # __exit__ waits for the child. Stop a stalled curl or decoder
+                # __exit__ waits for the child. Stop a stalled curl process
                 # before joining it.
                 child.kill()
                 if isinstance(error, tarfile.ReadError):
-                    # A decoder may report a useful error and exit before
-                    # tarfile can even read the first member header.
                     child.wait()
                     detail = _stderr_tail(errors)
                     if detail:
@@ -90,54 +99,9 @@ def _command_stream(command, stdin, description):
                 raise _StreamFailed(f"{description} with exit code {code}\n{detail}".rstrip())
 
 
-class _SystemZstdFailed(RuntimeError):
-    """Retry the verified archive with the SDK's decoder in a fresh tree."""
-
-
-@contextmanager
-def _tar_stream(path, name, zig, *, use_system_zstd=True):
-    if not name.endswith(".tar.zst"):
-        with path.open("rb") as stream:
-            yield stream
-        return
-    try:
-        from compression import zstd  # Python 3.14+
-    except ImportError:
-        pass
-    else:
-        with zstd.open(path, "rb") as stream:
-            yield stream
-        return
-
-    zstd_program = shutil.which("zstd") if use_system_zstd else None
-    if zstd_program or zig is None:
-        decoder = [zstd_program or "zstd", "-qd", "-c"]
-    else:
-        # Python 3.9+ including the Windows embeddable distribution. The
-        # already-installed Zig SDK contains the decoder for every host.
-        helper = path.parent / ("unzstd.exe" if os.name == "nt" else "unzstd")
-        source = path.parent / "unzstd.zig"
-        source.write_bytes(resources.files(__package__).joinpath("unzstd.zig").read_bytes())
-        build_host_helper("unzstd", [zig, "build-exe", *macos_helper_target(), "-O", "ReleaseSafe",
-                                     "-fstrip", "-femit-bin=" + str(helper), source], path.parent)
-        decoder = [helper]
-    with path.open("rb") as compressed:
-        try:
-            with _command_stream(decoder, compressed, "could not decompress Couchmix sysroot") as stream:
-                yield stream
-                # tarfile stops at the first end marker. Consume the frame trailer
-                # before checking the decoder's exit status and publishing the tree.
-                while stream.read(65536):
-                    pass
-        except (_StreamFailed, tarfile.ReadError) as error:
-            if zstd_program and zig is not None:
-                raise _SystemZstdFailed(str(error)) from error
-            raise
-
-
-def _extract(path, root, name, strip, zig=None, tick=None, *, use_system_zstd=True):
-    # Give an interrupted parallel bootstrap a chance to stop before publishing
-    # the cache. Tar and zip each yield one archive member at a time.
+def _extract(path, root, name, strip, tick=None):
+    # Give an interrupted bootstrap a chance to stop before publishing the
+    # cache. Tar and zip each yield one archive member at a time.
     def entries(members):
         next_tick = time.monotonic() + .25
         for member in members:
@@ -152,15 +116,14 @@ def _extract(path, root, name, strip, zig=None, tick=None, *, use_system_zstd=Tr
                 dest = _destination(root, item.filename, strip)
                 mode = item.external_attr >> 16
                 if stat.S_IFMT(mode) not in (0, stat.S_IFDIR, stat.S_IFREG):
-                    raise ValueError(f"unsupported SDK archive entry: {item.filename}")
+                    raise ValueError(f"unsupported archive entry: {item.filename}")
                 if item.is_dir():
                     dest.mkdir(parents=True, exist_ok=True)
                 else:
                     with archive.open(item) as source:
                         _file(dest, source, mode & 0o111)
         return
-    with _tar_stream(path, name, zig, use_system_zstd=use_system_zstd) as stream, \
-            tarfile.open(fileobj=stream, mode="r|*") as archive:
+    with tarfile.open(path, mode="r:*") as archive:
         for item in entries(archive):
             dest = _destination(root, item.name, strip)
             if item.isdir():
@@ -169,7 +132,7 @@ def _extract(path, root, name, strip, zig=None, tick=None, *, use_system_zstd=Tr
                 with archive.extractfile(item) as source:
                     _file(dest, source, item.mode & 0o111)
             else:
-                raise ValueError(f"unsupported SDK archive entry: {item.name}")
+                raise ValueError(f"unsupported archive entry: {item.name}")
 
 
 def _system_curl():
@@ -205,7 +168,7 @@ def _release_stream(url):
         yield stream
 
 
-def install(cache, pin, *, strip=None, zig=None, progress=None, label=None, staging=None):
+def install(cache, pin, *, strip=None, progress=None, label=None, staging=None):
     """Install a verified archive, optionally reporting (detail, bytes read, total bytes).
 
     Non-transfer phases report None for both counts. The HTTPS response or
@@ -213,7 +176,7 @@ def install(cache, pin, *, strip=None, zig=None, progress=None, label=None, stag
     """
     url, digest = pin["url"], pin["sha256"]
     if urllib.parse.urlsplit(url).scheme != "https" or not re.fullmatch("[a-f0-9]{64}", digest):
-        raise ValueError("invalid release URL or SHA-256 in Couchmix SDK metadata")
+        raise ValueError("invalid release URL or SHA-256 in Couchmix metadata")
     name = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
     label = label or name
     download_detail = f"Downloading {label}"
@@ -258,14 +221,7 @@ def install(cache, pin, *, strip=None, zig=None, progress=None, label=None, stag
         tick = partial(progress, f"Extracting {label}", None, None) if progress else None
         if tick:
             tick()
-        try:
-            _extract(download, root, name, strip, zig, tick)
-        except _SystemZstdFailed:
-            # The system decoder may have produced complete members before
-            # failing. Only retry from the same verified bytes in an empty tree.
-            shutil.rmtree(root)
-            root.mkdir()
-            _extract(download, root, name, strip, zig, tick, use_system_zstd=False)
+        _extract(download, root, name, strip, tick)
         try:
             root.rename(target)
         except OSError:

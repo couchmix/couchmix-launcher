@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import msb_host as host
-from sdk.host import windows_arch
+from kit.host import windows_arch
 
 
 class HostChecks(unittest.TestCase):

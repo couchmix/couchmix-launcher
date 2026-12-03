@@ -86,6 +86,18 @@ def elf(machine=183, interp=True, needed=("libSDL2-2.0.so.0", "libc.so.6"), alig
     return head + ph + interp_s + strtab + dyn
 
 
+def png_bytes(width=2, height=2):
+    """A small valid RGB PNG for cover and screenshot fixtures."""
+    import zlib
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xffffffff)
+    raw = b"".join(b"\x00" + b"\x4f\xe3\xcf" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+
+
 def make_tree(d, program=None, manifest=None, files=()):
     """A cart's tree in d: manifest.json, bin/game (an executable) and
     files, [(relative path, bytes)]."""
@@ -158,10 +170,7 @@ class Offline(unittest.TestCase):
             self.assertEqual(cmdev.remote(target, cmdev.FOLLOW, "1", "0"), 0)
         self.assertEqual(output.getvalue(), "  game: café\tready[2J!\n")
 
-    def test_init_managed_toolchain_and_dev_mode(self):
-        result = self.tool("init", "--toolchain", "couchmix-1")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(scratch.config(self.dir)["toolchain"], "couchmix-1")
+    def test_dev_mode_option(self):
         with mock.patch.object(cmdev, "cmd_dev") as run:
             cmdev.main(["dev", "--mode", "1280x720"])
         self.assertEqual(run.call_args.args[0].mode, "1280x720")
@@ -258,24 +267,12 @@ class Offline(unittest.TestCase):
             self.assertFalse(ok, "the build worked but made no cart")
             self.assertIn(f"made no {cart}", out)
 
-    def test_managed_build_environment_is_retried_then_cached_per_project_session(self):
+    def test_legacy_toolchain_config_fails_with_clear_message(self):
         path = os.path.join(self.dir, "couchmix-dev.json")
         with open(path, "w") as f:
-            json.dump({"build": "python3 build.py", "cart": "game.cmx", "toolchain": "couchmix-1"}, f)
-        with open(os.path.join(self.dir, "build.py"), "w") as f:
-            f.write("from pathlib import Path\nimport os\nPath('game.cmx').write_text(os.environ['SDK_MARK'])")
-        with mock.patch.object(cmdev, "build_sdk_environment") as environment, mock.patch.object(cmdev, "cart_audit"):
-            environment.side_effect = [OSError("offline"), {"SDK_MARK": "one"}, {"SDK_MARK": "two"}]
-            project = cmdev.Project(path)
-            self.assertFalse(project.build()[0])
-            self.assertTrue(project.build()[0])
-            self.assertTrue(project.build()[0])
-            self.assertEqual(environment.call_count, 2)
-            with open(project.cart) as cart:
-                self.assertEqual(cart.read(), "one")
-            self.assertTrue(cmdev.Project(path).build()[0])
-            with open(project.cart) as cart:
-                self.assertEqual(cart.read(), "two")
+            json.dump({"build": "make", "cart": "game.cmx", "toolchain": "couchmix-1"}, f)
+        with self.assertRaisesRegex(cmdev.Fail, "managed toolchains are no longer built"):
+            cmdev.Project(path)
 
     def test_delta_upload_uses_digests_from_the_private_pack(self):
         tree = make_tree(os.path.join(self.dir, "cart"), files=[("asset", b"sprites")])
@@ -335,13 +332,12 @@ class Offline(unittest.TestCase):
             self.assertEqual(archive.read("bin/game"), elf())
         self.assertTrue(os.path.isfile(output + ".json"))
 
-    def test_pack_preserves_custom_outputs_and_explicitly_rebuilds_with_managed_sdk(self):
+    def test_pack_preserves_custom_outputs_and_explicitly_rebuilds_for_release(self):
         root = Path(self.dir) / "game"
         tree = Path(make_tree(root / "build/cart"))
         (root / cmdev.PROJECT_FILE).write_text(json.dumps({"cart": "build/cart", "build": "python3 build.py"}))
         (root / "build.py").write_text("from pathlib import Path\nimport os\n"
-                                      "Path('build/cart/profile').write_text(os.environ['COUCHMIX_BUILD_PROFILE']"
-                                      " + os.environ['SDK_MARK'])")
+                                      "Path('build/cart/profile').write_text(os.environ['COUCHMIX_BUILD_PROFILE'])")
         (tree / "profile").write_text("already bundled")
         output = Path(self.dir) / "game.cmx"
         (Path(self.dir) / cmdev.PROJECT_FILE).write_text("{")
@@ -353,57 +349,14 @@ class Offline(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual(archive.read("profile"), b"already bundled")
-        with mock.patch.object(cmdev, "sdk_module") as sdk, contextlib.redirect_stdout(io.StringIO()), \
-                mock.patch.object(cmdev, "build_sdk_environment", return_value={"SDK_MARK": " managed"}):
+        with mock.patch.object(cmdev, "audit_module") as audit, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cmdev.main(["pack", str(tree), "-o", str(output), "--build",
                                          "--bundle-from", "vendor"]), 0)
-            sdk.return_value.audit_tree.assert_called_once_with(str(tree), bundle_from=["vendor"])
+            audit.return_value.audit_tree.assert_called_once_with(str(tree), bundle_from=["vendor"])
         with zipfile.ZipFile(output) as archive:
-            self.assertEqual(archive.read("profile"), b"release managed")
+            self.assertEqual(archive.read("profile"), b"release")
         standalone = make_tree(Path(self.dir) / "standalone")
         self.assertEqual(self.tool("pack", standalone, "-o", output).returncode, 0)
-
-    def test_pack_selects_isolated_starter_build_from_outside_project(self):
-        root = Path(self.dir) / "game"
-        self.assertEqual(self.tool("new", root).returncode, 0)
-        tree = Path(make_tree(root / "build/cart"))
-        output = Path(self.dir) / "game.cmx"
-        builder = root / "build.py"
-        builder.write_bytes(builder.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
-        (root / "json.py").write_text("raise SystemExit('imported project-local JSON')\n")
-        cli = ["pack", str(tree), "-o", str(output)]
-        with mock.patch.object(cmdev.Project, "build", autospec=True) as build, contextlib.redirect_stdout(io.StringIO()):
-            def check_builder(project, *, command, managed):
-                self.assertTrue(managed)
-                self.assertEqual(command[:2], [sys.executable, "-I"])
-                self.assertNotEqual(Path(command[2]).parent, root)
-                self.assertEqual(command[3:], ["--project-dir", str(root)])
-                env = os.environ.copy()
-                env.pop("COUCHMIX_CC_ARGV", None)
-                result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
-                # The staged script imports its own modules and reaches the compiler lookup.
-                self.assertIn("COUCHMIX_CC_ARGV", result.stderr)
-                self.assertNotIn("project-local JSON", result.stderr)
-                return True, "", 0
-            build.side_effect = check_builder
-            self.assertEqual(cmdev.main(cli + ["--no-build"]), 0)
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                cmdev.main(cli + ["--release", "0"])
-            build.assert_not_called()
-            self.assertEqual(cmdev.main(cli), 0)
-            self.assertEqual(build.call_count, 1)
-            if os.name == "posix":
-                symlink = root / "build/obj/untrusted"
-                symlink.parent.mkdir(exist_ok=True)
-                symlink.symlink_to(self.dir, target_is_directory=True)
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                    cmdev.main(cli)
-                self.assertEqual(build.call_count, 1)
-                symlink.unlink()
-            (root / "project_files.py").write_text("raise SystemExit('custom helper')\n")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                cmdev.main(cli)
-            self.assertEqual(build.call_count, 1)
 
     def test_a_tree_the_console_would_refuse_isnt_packed(self):
         cases = [("empty-payload", dict(program=b""), "bad_exec"),
@@ -1561,10 +1514,11 @@ class Consoles(unittest.TestCase):
         for words in ("couchmix-dev find --json", "next", "turn_on_developer_mode", "pair --console <id> --json",
                       "Never guess, invent or reuse", "--no-wait", "pair --finish", "Don't allow", "push",
                       "--launch", "logs", "stats", "untrusted",
-                      "couchmix-dev build", "check --static --json", "check --json",
+                      "check --static --json", "check --json",
                       "screenshot -o frame.png --json", "input --pad 1", "pack <cart dir>",
                       "couchmix-dev serve", "publish --repo OWNER/REPO", "up --target sim --no-open"):
             self.assertIn(words, first)
+        self.assertNotIn("couchmix-dev build", first)
         # Again: the same file, project file or not.
         rc, said = self.run_tool("init", "--agents", cwd=d)
         self.assertEqual(rc, 0, said)

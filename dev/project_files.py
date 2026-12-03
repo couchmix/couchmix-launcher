@@ -1,4 +1,4 @@
-"""File selection shared by the project watcher and SDL3 asset builder."""
+"""Git-ignore file selection for the project watcher."""
 import os
 from pathlib import Path
 import shutil

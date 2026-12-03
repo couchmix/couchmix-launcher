@@ -9,9 +9,9 @@ import sys
 import tarfile
 import zipfile
 
-from sdk import artifacts
-from sdk.host import WINDOWS_REQUIREMENT, windows_arch
-from sdk.toolchain import _cache
+from kit import artifacts
+from kit.artifacts import cache_dir as _cache
+from kit.host import WINDOWS_REQUIREMENT, windows_arch
 
 VERSION = "0.8.4"
 RELEASE = "https://github.com/superradcompany/microsandbox/releases/download/v" + VERSION

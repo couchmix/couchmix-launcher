@@ -139,10 +139,12 @@ runtime, `PKGS_RUNTIME` in
   GLFW links (`libX11`, `libXext`, `libXi`);
 - glibc 2.41 and libstdc++.
 
-Anything else goes in your cart's `lib/`. The [standalone development kit](../dev/README.md#standalone-development-kit)
-cross-builds against the matching arm64 sysroot with Zig. Run `couchmix new my-game`
-to create an SDL3 project, then `couchmix build` in its directory. The
-[console carts](../console/carts/) include additional SDL2, SDL3 and GLES examples.
+Anything else goes in your cart's `lib/`. Build your game for Linux `aarch64`
+with your engine or toolchain of choice (for example Godot's Linux arm64 export,
+LÖVE, Defold, or a C/C++/Rust cross-build), then use the
+[standalone development kit](../dev/README.md#standalone-development-kit) to
+test, audit, pack and deploy it. The [console carts](../console/carts/) include
+small SDL2, SDL3 and GLES examples.
 
 ## Display, input and sound
 
@@ -184,12 +186,12 @@ to create an SDL3 project, then `couchmix build` in its directory. The
 ## Working on a game
 
 Install the standalone development kit on Apple Silicon macOS, Linux (x64 or
-ARM64), or Windows x64. For a new SDL3 game, create a project and start the
-live development loop.
+ARM64), or Windows x64. In your game project, initialize Couchmix and start the
+live development loop:
 
 ```sh
-couchmix new my-game
 cd my-game
+couchmix init --cart build/cart --agents
 couchmix dev
 ```
 

@@ -71,7 +71,7 @@ def plain_text(line):
 class BootstrapProgress:
     """A fixed-row checklist. Workers update state, one timer paints the TTY."""
 
-    def __init__(self, game=None, stream=None, *, sdk=False):
+    def __init__(self, game=None, stream=None):
         self.stream = stream if stream is not None else sys.stderr
         self.tty = self.stream.isatty() and os.environ.get("TERM") != "dumb"
         self.color = self.tty and not os.environ.get("NO_COLOR")
@@ -82,8 +82,6 @@ class BootstrapProgress:
             except UnicodeEncodeError:
                 self.unicode = False
         self.steps = [_Step("Simulator runtime"), _Step("Console image")]
-        if sdk or game is not None:
-            self.steps.append(_Step("Arm64 toolchain & sysroot"))
         if game is not None:
             self.steps.append(_Step(f"Building & launching {game}"))
         self.lock = threading.RLock()

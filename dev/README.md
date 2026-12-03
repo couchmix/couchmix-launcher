@@ -2,27 +2,25 @@
 
 ## Standalone development kit
 
-The development kit builds Linux arm64 games on your computer and deploys them
-over SSH to a Raspberry Pi 5 or ROCK 5C. The first build downloads Zig and a
-Debian arm64 sysroot and verifies both against the CLI's pinned SHA-256 values.
-The hardware path uses no container or VM. The supported development hosts
-are Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64. Pre-release
-installers, the standalone CLI, the sysroot and the console image are published
-on GitHub Releases (starting with `v0.1.0-alpha.1`) and can also be assembled
-locally.
+The development kit runs, audits, packs and deploys Linux arm64 games from your
+computer to the local browser simulator or over SSH to a Raspberry Pi 5 or
+ROCK 5C. Bring your own engine or toolchain (such as Godot, LÖVE, Defold,
+Cargo, or CMake) to produce a Linux `aarch64` cartridge tree or `.cmx` archive.
+The hardware path uses no container or VM. The supported development hosts are
+Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64. Pre-release
+installers, the standalone CLI and the console image are published on GitHub
+Releases (starting with `v0.1.0-alpha.1`) and can also be assembled locally.
 
-With the CLI on PATH, create a project and start the development loop:
+With the CLI on PATH, initialize a game project and start the development loop:
 
 ```sh
-couchmix new my-game
 cd my-game
+couchmix init --cart build/cart --agents
 couchmix dev
 ```
 
-`couchmix new` gives coding agents a headless simulator playtest sequence in
-`AGENTS.md`.
-Use `couchmix init --agents` to refresh the Couchmix section in an existing
-project.
+`couchmix init --agents` writes a headless simulator playtest sequence in
+`AGENTS.md` (and refreshes the Couchmix section in an existing project).
 
 Use `couchmix --version` to identify the installed kit, `couchmix upgrade`
 to install the latest stable release from the same GitHub repository, and
@@ -43,8 +41,8 @@ generate a script for `couchmix-dev`. The installed CLI removes its completion
 files and profile entries during `couchmix uninstall`.
 
 Run `couchmix doctor` from any directory to check host virtualization, the pinned
-microsandbox runtime, the SDK cache, the local console image, the viewer port (5901 by
-default) and disk usage on the SDK and simulator volumes. Paths sharing a
+microsandbox runtime, the local console image, the viewer port (5901 by
+default) and disk usage on the cache and simulator volumes. Paths sharing a
 filesystem appear together. On Linux and macOS, doctor warns when the
 simulator volume runs below the 256 MiB reserve for cart installs. On macOS,
 doctor also reports whether the CLI runs natively on Apple Silicon or under Rosetta.
@@ -53,16 +51,16 @@ returns one object with an `ok` boolean and per-check results. Both formats
 exit 0 when the host is ready and 1 when a check fails. On a fresh host,
 `ON FIRST USE` (JSON `"status": "pending"`) identifies downloads that the
 first session will perform automatically. Run `couchmix doctor --install`
-to cache the runtime, toolchain, sysroot and image before working offline.
+to cache the runtime and image before working offline.
 Both modes leave the VM powered as they found it.
 
 With no TV configured, `couchmix dev` selects the local browser simulator
 on hosts with supported virtualization. On other hosts it looks for a hardware TV
 and offers to pair. On first run the simulator runtime and console image
-download alongside the starter's Arm64 toolchain and sysroot. Compilation
-starts as soon as the SDK is ready, while the simulator continues booting. The terminal
-shows transfer rates and build progress. The TV opens when the game produces
-its first frame. Later runs reuse the cached downloads.
+download automatically. If the project defines a `build` command in
+`couchmix-dev.json`, the initial build runs in parallel while the simulator
+boots. The terminal shows transfer rates and build progress. The TV opens when
+the game produces its first frame. Later runs reuse the cached downloads.
 
 To develop on a hardware TV instead,
 enable Developer mode on the TV and run `couchmix dev --target console` (or
@@ -78,23 +76,13 @@ host key. `couchmix use ID` selects the default console, and `couchmix forget ID
 removes its local pairing. To use an existing SSH configuration, pass
 `--console user@host` or set `COUCHMIX_CONSOLE`.
 
-The SDL3 starter supports a gamepad or keyboard, Home pause and resume,
-and saving on quit. Put C and C++ sources in `src/` and game resources in
-`assets/`. The dev loop watches both directories. The starter mirrors assets
-into `build/cart/assets/`, including renames and deletions. Dotfiles, OS
-metadata, and files excluded by the watcher's Git ignore rules stay out of
-the cartridge. Asset, manifest and cover edits skip compilation and linking
-when the code is up to date. For custom builds, keep generated files outside
-the configured watch globs or list them in the project’s `.gitignore`. Saves
-to watched inputs during a build trigger a follow-up build.
-
-The starter compiles changed sources in parallel and links the math library.
-`couchmix dev` and `couchmix run` (including `--watch`) use `-O1 -g`.
-For smaller uploads over Wi-Fi, set `COUCHMIX_DEV_DEBUG=line-tables`
-to keep source file and line information for stack traces. Release builds
-use `-O2`, and the stock starter strips debug sections when linking the release binary. Each profile keeps its own object files, so switching back can
-reuse previously compiled sources. Custom builds can read
-`COUCHMIX_BUILD_PROFILE` (`dev` or `release`) from their environment.
+Configure `cart`, optional `build`, and `watch` globs in `couchmix-dev.json`.
+Without a `build` command, `couchmix dev` watches the cart output directly and
+redeploys whenever your engine or external build updates it. With a `build`
+command, keep generated files outside the configured watch globs or list them
+in the project’s `.gitignore`. Saves to watched inputs during a build trigger a
+follow-up build. Custom builds can read `COUCHMIX_BUILD_PROFILE` (`dev` or
+`release`) from their environment.
 
 On macOS, FSEvents batches saves for 20 ms before delivery, then the dev
 loop checks for another 20 ms of quiet. Other backends use a 50 ms quiet
@@ -109,24 +97,23 @@ game stdout appears in the terminal and the TV’s Logs drawer as soon as
 the game prints it. For a fatal signal, the simulator resolves the game’s
 stack frames against the executable from that launch. The terminal and
 TV crash card show source locations when debug information is available.
-Custom C and C++ builds can also keep frame pointers with
+Custom C and C++ builds can keep frame pointers with
 `-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer`.
 
 ```sh
-couchmix build
 couchmix check --static --json
 couchmix check --target console --json
 couchmix screenshot --target console -o frame.png
-couchmix pack build/cart -o dist/my-game.cmx
+couchmix pack build/cart --no-build -o dist/my-game.cmx
 ```
 
-For an unmodified SDL3 starter, `pack` finds the project from the input cart
-path and builds it for release, including when invoked from the project's
-parent directory. Use `--no-build` to archive exactly the prepared tree.
-For a custom builder, choose `--build` or `--no-build` explicitly.
-`pack --build` runs the configured build with the managed release toolchain
-first and accepts the same repeatable `--bundle-from DIR` option as
-`couchmix build`.
+If a project has a `build` command in `couchmix-dev.json`, choose `--build` or
+`--no-build` explicitly when running `couchmix pack`. `pack --build` runs the
+configured build with `COUCHMIX_BUILD_PROFILE=release` first and accepts
+repeatable `--bundle-from DIR` options to validate and copy additional shared
+libraries (checking dependencies and 16 KiB segment alignment) into the cart's
+`lib/` directory. Without a `build` command, `couchmix pack` archives the
+prepared tree directly.
 
 Both check modes run the project's configured build before auditing its cart.
 The runtime check reports the game's observed peak in bytes. It compares that
@@ -179,23 +166,10 @@ resumes an identical upload or starts a draft for the changed assets.
 Abandoned drafts stay private. If another publisher wins the same catalog
 generation, rerun to merge that release before publishing.
 
-For another build system, set `build` in `couchmix-dev.json`. Set
-`"toolchain": "couchmix-1"` to use the managed tools during `run` and
-`dev`. `couchmix build` supplies `CC`, `CXX`, `AR`, `LDFLAGS`,
-`PKG_CONFIG_LIBDIR`, `PKG_CONFIG_SYSROOT_DIR`, `COUCHMIX_SYSROOT` and
-`CMAKE_TOOLCHAIN_FILE`. Use `--bundle-from DIR` for additional shared
-libraries that your cart must ship. The audit checks their dependencies
-and 16 KiB segment alignment before copying them. The SDK relocates both
-pkg-config and CMake package metadata. If the host has no pkg-config, Zig
-builds the pinned u-config source included in the sysroot.
-
-To try an unpublished kit, build the sysroot on a Debian release machine,
-then assemble the zipapp and render the installers:
+To try an unpublished kit, assemble the zipapp and render the installers:
 
 ```sh
-python3 dev/sdk/build-sysroot.py -o dist/couchmix-1-sysroot-0.1.0.tar.zst
-python3 dev/build-release.py --tag v0.1.0 --archive dist/couchmix-1-sysroot-0.1.0.tar.zst \
-  --image-layout /path/to/layout
+python3 dev/build-release.py --tag v0.1.0 --image-layout /path/to/layout
 ```
 
 Copy the contents of `dist` to the development computer. On macOS or Linux,
@@ -205,9 +179,8 @@ macOS's `/usr/bin/python3` stub when Xcode Command Line Tools are not
 installed, and automatically installs a pinned standalone Python 3.13 runtime
 under `~/.local/share/couchmix/` if no suitable Python 3.9+ is on `PATH`.
 In PowerShell on Windows x64, set `$env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path`
-and run `. ./dist/install.ps1`. Keep the variable set for the first build
-so it can use the local sysroot. Both installers and the build command
-check local artifacts against the same SHA-256 digests as downloads.
+and run `. ./dist/install.ps1`. Both installers check local artifacts against
+the same SHA-256 digests as downloads.
 
 Pass `--image-layout /path/to/layout` to `dev/build-release.py` to make a
 full candidate from the two native guest images assembled by
@@ -250,7 +223,8 @@ These credentials apply only to image promotion. [GitHub package visibility and 
 
 Manual release builds and pushes to `verify/release-candidate` build both native
 guest images, assemble the full kit, and test the installed CLI. The gates cover
-C and C++ builds on four hosts, embedded Python on Windows x64, and browser/game/save tests on Linux KVM and Windows x64 WHP. On hosted
+installation and static cart auditing on four hosts, embedded Python on Windows
+x64, and browser/game/save tests on Linux KVM and Windows x64 WHP. On hosted
 Windows, `COUCHMIX_SIM_ATTACHED=1` keeps the microsandbox process in the runner's
 job. The installed `couchmix up` creates the same labeled guest, PID 1, loopback
 viewer and ext4 state volume, and `couchmix down` controls shutdown. Switching
@@ -271,9 +245,8 @@ Rerun the failed job after correcting package access or a transient upload error
 To build a local candidate for that destination, pass
 `--repository OWNER/REPO` to `dev/build-release.py`. The manual workflow's
 `release_repository` input overrides the variable for a test build. Successful
-native jobs retain a `native-build-<runner>` receipt with the build host,
-verified kit and SDK digests, and the C and C++ executables' digests and
-audited dependencies. The C++ probe uses iostream and SDL3.
+install-smoke jobs retain an `install-smoke-<runner>` receipt with the host,
+verified kit digest, and static cart audit results.
 
 ### Local simulator
 

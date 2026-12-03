@@ -4,15 +4,15 @@ import sys
 
 
 def main():
-    from sdk import toolchain
+    from kit import audit
 
     operation = sys.argv[2]
     args = json.loads(sys.argv[3])
     try:
         if operation == "audit-tree":
-            result = toolchain.audit_tree(**args)
+            result = audit.audit_tree(**args)
         elif operation == "audit-archive":
-            result = toolchain.audit_archive(**args)
+            result = audit.audit_archive(**args)
         elif operation == "pack":
             from runner import pack
             hashes = pack.PackHashes() if args.pop("include_hashes") else None

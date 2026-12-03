@@ -15,14 +15,13 @@ import zipfile
 
 import cli_common
 import msb_host
-from . import completion, toolchain
+from . import artifacts, completion
 
 PROFILE_PATH_LINE = 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH";; esac'
 SIM_OWNER_LABEL = "io.couchmix.dev-console"
 DEFAULT_VOLUME = "couchmix-dev-state"
 MSB_RUNTIME_DIRS = frozenset({"cache", "db", "logs", "sandboxes", "volumes"})
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_TOOLS_DIR_RE = re.compile(r"^tools-[0-9a-f]{20}$")
 
 
 @dataclass
@@ -153,57 +152,7 @@ def _default_cache_root():
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "couchmix"
 
 
-def _pinned_sdk_digests(app):
-    digests = set()
-    sources = []
-    if app.is_file() and zipfile.is_zipfile(app):
-        try:
-            with zipfile.ZipFile(app) as archive:
-                names = set(archive.namelist())
-                for name in ("sdk/zig.json", "sdk/sysroot.json"):
-                    if name in names:
-                        sources.append(json.loads(archive.read(name)))
-        except (OSError, ValueError, zipfile.BadZipFile):
-            pass
-    if not sources:
-        for name in ("zig.json", "sysroot.json"):
-            try:
-                sources.append(toolchain._pin(name))
-            except (OSError, ValueError):
-                pass
-    for data in sources:
-        if not isinstance(data, dict):
-            continue
-        sha = data.get("sha256")
-        if isinstance(sha, str) and _SHA256_RE.match(sha):
-            digests.add(sha)
-        hosts = data.get("hosts")
-        if isinstance(hosts, dict):
-            for entry in hosts.values():
-                if isinstance(entry, dict):
-                    host_sha = entry.get("sha256")
-                    if isinstance(host_sha, str) and _SHA256_RE.match(host_sha):
-                        digests.add(host_sha)
-    return digests
-
-
-def _is_couchmix_sdk_entry(entry, pinned_digests):
-    if entry.is_symlink() or not entry.is_dir():
-        return False
-    name = entry.name
-    if _TOOLS_DIR_RE.match(name):
-        return (entry / "couchmix-toolchain.cmake").is_file()
-    if _SHA256_RE.match(name):
-        return (
-            name in pinned_digests
-            or (entry / "usr/share/couchmix").is_dir()
-            or (entry / "zig").is_file()
-            or (entry / "zig.exe").is_file()
-        )
-    return False
-
-
-def _discover_cache_dirs(app):
+def _discover_cache_dirs():
     candidates = []
     prune_empty = []
     default_root = _default_cache_root()
@@ -213,33 +162,22 @@ def _discover_cache_dirs(app):
     if custom_raw:
         custom = Path(custom_raw).expanduser()
         if custom.is_dir() and not custom.is_symlink() and not any(_is_within(custom, existing) for existing in candidates):
-            pinned = _pinned_sdk_digests(app)
             msb_digests = set(msb_host.BUNDLES.values())
-            try:
-                entries = sorted(custom.iterdir())
-            except OSError:
-                entries = []
-            for entry in entries:
-                if entry.is_symlink() or not entry.is_dir():
-                    continue
-                if any(_is_within(entry, existing) for existing in candidates):
-                    continue
-                if _is_couchmix_sdk_entry(entry, pinned):
-                    candidates.append(entry)
-                elif entry.name == "microsandbox":
-                    matched_msb = False
-                    try:
-                        msb_entries = sorted(entry.iterdir())
-                    except OSError:
-                        msb_entries = []
-                    for child in msb_entries:
-                        if child.is_symlink() or not child.is_dir() or not _SHA256_RE.match(child.name):
-                            continue
-                        if child.name in msb_digests or (child / "msb").is_file() or (child / "msb.exe").is_file():
-                            candidates.append(child)
-                            matched_msb = True
-                    if matched_msb:
-                        prune_empty.append(entry)
+            msb_root = custom / "microsandbox"
+            if msb_root.is_dir() and not msb_root.is_symlink() and not any(_is_within(msb_root, existing) for existing in candidates):
+                matched_msb = False
+                try:
+                    msb_entries = sorted(msb_root.iterdir())
+                except OSError:
+                    msb_entries = []
+                for child in msb_entries:
+                    if child.is_symlink() or not child.is_dir() or not _SHA256_RE.match(child.name):
+                        continue
+                    if child.name in msb_digests or (child / "msb").is_file() or (child / "msb.exe").is_file():
+                        candidates.append(child)
+                        matched_msb = True
+                if matched_msb:
+                    prune_empty.append(msb_root)
     return candidates, prune_empty
 
 
@@ -339,8 +277,8 @@ def _pinned_console_images(app):
     if app.is_file() and zipfile.is_zipfile(app):
         try:
             with zipfile.ZipFile(app) as archive:
-                if "sdk/dev-console.json" in archive.namelist():
-                    pin = json.loads(archive.read("sdk/dev-console.json"))
+                if "kit/dev-console.json" in archive.namelist():
+                    pin = json.loads(archive.read("kit/dev-console.json"))
                     ref = pin.get("reference")
                     if isinstance(ref, str) and ref:
                         refs.add(ref)
@@ -380,12 +318,11 @@ def _find_msb_for_cleanup(msb_home, cache_dirs=()):
     # exists on disk; fall back to checking cached or installed msb binaries.
     binary = "msb.exe" if _is_windows() else "msb"
     candidates = []
-    search_roots = [toolchain._cache() / "microsandbox"]
+    search_roots = [artifacts.cache_dir() / "microsandbox"]
     for root in cache_dirs:
         direct = root / binary
         if direct.is_file():
             candidates.append(direct)
-        search_roots.append(root / "sdk" / "microsandbox")
         search_roots.append(root / "microsandbox")
     seen_roots = set()
     for cache_msb in search_roots:
@@ -556,7 +493,7 @@ def plan_uninstall(app):
     app_path = Path(app).resolve()
     install_dir, wrapper = _locate_managed_install(app_path)
     config = Path(cli_common.state_dir())
-    cache_dirs, prune_empty = _discover_cache_dirs(app_path)
+    cache_dirs, prune_empty = _discover_cache_dirs()
     plan = UninstallPlan(
         install_dir=install_dir,
         wrapper=wrapper,
@@ -581,7 +518,7 @@ def format_plan(plan):
         lines.append(f"  CLI:              {plan.wrapper}")
     lines.append(f"  Installation:     {plan.install_dir}")
     for path in plan.cache_dirs:
-        lines.append(f"  SDK cache:        {path}")
+        lines.append(f"  Cache:            {path}")
     if plan.config_dir:
         lines.append(f"  Paired consoles:  {plan.config_dir}")
     for path in plan.state_dirs:

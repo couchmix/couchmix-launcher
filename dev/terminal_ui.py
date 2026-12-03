@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from templates.project_files import host_git, visible_files
+from project_files import host_git, visible_files
 
 
 def run_build(command, tick, *, timeout=None, interrupt_grace=1, **options):

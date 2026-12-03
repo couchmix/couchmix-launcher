@@ -15,12 +15,11 @@ from .artifacts import _release_stream
 def upgrade(app):
     app = Path(app).resolve()
     with zipfile.ZipFile(app) as archive:
-        current = archive.read("sdk/kit-version.txt").decode("ascii").strip()
-        pin = json.loads(archive.read("sdk/sysroot.json"))
-    source = re.fullmatch(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/releases/download/[^/]+/[^/]+", pin["url"])
-    if not source:
+        current = archive.read("kit/version.txt").decode("ascii").strip()
+        repository = archive.read("kit/repository.txt").decode("ascii").strip()
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", repository)
+            or repository.partition("/")[2] in (".", "..")):
         raise ValueError("the installed kit does not identify its release repository")
-    repository = source[1]
     with _release_stream(f"https://api.github.com/repos/{repository}/releases/latest") as response:
         release = json.load(response)
     if not isinstance(release, dict):
@@ -73,7 +72,7 @@ def upgrade(app):
                 raise RuntimeError(f"{name} exited with status {result.returncode}")
             return f"Upgraded Couchmix from {current} to {latest[1]}."
         with zipfile.ZipFile(staged) as archive:
-            if archive.read("sdk/kit-version.txt").decode("ascii").strip() != latest[1]:
+            if archive.read("kit/version.txt").decode("ascii").strip() != latest[1]:
                 raise ValueError(f"downloaded kit version does not match {tag}")
         staged.chmod(stat.S_IMODE(app.stat().st_mode))
         os.replace(staged, app)
