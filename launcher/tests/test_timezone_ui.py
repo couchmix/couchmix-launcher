@@ -13,7 +13,7 @@ image has them). The pretend timedated points a link in tmp at the zone,
 and TZ in this process (the launcher's clock reads the zone as Qt does,
 afresh at each tick). Needs PySide6: in the sim, from the repo root,
 
-  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_timezone_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_timezone_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -82,11 +82,11 @@ def clock_text():
     return f"{t.tm_hour % 12 or 12}:{t.tm_min:02d} {'AM' if t.tm_hour < 12 else 'PM'}"
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 @unittest.skipUnless(os.path.exists(os.path.join(ZONEINFO, "zone.tab")), "needs tzdata")
 class TimeZone(Driver, unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m20tzui-")
+        self.tmp = tempfile.mkdtemp(prefix="timezone-")
         self.sock = os.path.join(self.tmp, "sup.sock")
         tz_was = os.environ.get("TZ")
         self.addCleanup(self.restore_tz, tz_was)

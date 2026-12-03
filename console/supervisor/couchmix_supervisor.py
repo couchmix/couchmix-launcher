@@ -12,38 +12,24 @@ Commands (client -> supervisor):
                                        push): tells every client, so the launcher
                                        lists them again
   {"cmd": "prepare_dev_cart", "cart": "x.cmx", "staged"?: ".push-...tmp",
+      "staged_manifest"?: ".push-...tmp",
       "expected_sha256"?: ..., "expected_size"?: ...}
                                        validate and durably install a dev cart off
                                        the control loop without launching it; with
                                        staged, atomically promotes the staged file
                                        only after durable publication so a failed
                                        update leaves any prior version playable.
-                                       On consoles advertising dev_delta_v1 in
-                                       status, a want_delta probe can return
-                                       need_upload + delta_v1. Send files.json
-                                       and manifest.json in a unique staging
-                                       directory, then pass its name as
-                                       delta_plan to obtain missing blob hashes.
-                                       After uploading those hashes, staged_delta
-                                       prepares and commits the same source pair.
-  A status reply with dev_delta_v1 advertises delta sync for stored developer
-  carts. A prepare_dev_cart probe with want_delta can return need_upload and
+  A prepare_dev_cart probe with want_delta can return need_upload and
   delta_v1. Upload files.json (path -> {sha256, size, mode}) and manifest.json
   (the exact .cmx.json bytes) to a unique .push-<16 hex>.delta.tmp directory.
   Pass its basename as delta_plan for the missing SHA-256s, put each blob there
   under its SHA-256, then pass the basename as staged_delta. Both prepares
   require the expected combined archive and manifest SHA-256.
   {"cmd": "launch", "game": id}        start a game from the library
-  {"cmd": "launch", "cart": "x.cmx"}   start a dev cart from --carts (a .cmx, or a
-                                       directory with a cart's tree in it)
-                                       -> {pid, unit}, once bwrap has started;
-                                       {pid: null, ended: reason} for a launch
-                                       cancelled while it waited for its pads
-                                       (see Pads before the game). With
-                                       async_prepare: true, an uncached dev
-                                       archive returns {preparing: true,
-                                       pid: null, prepare_within_s: 120} at once;
-                                       later state/rejected events give its result.
+  {"cmd": "launch", "cart": "x.cmx"}   start a dev archive from --carts.
+                                       Returns {preparing: true, pid: null,
+                                       prepare_within_s: 120}. State and
+                                       rejected events report its outcome.
   {"cmd": "pads_ready", "pads": [{"slot": n, "node": path}, ...]}
                                        couchmix-input has made the launching
                                        game's pads, in slot order: its jail
@@ -131,7 +117,7 @@ Commands (client -> supervisor):
                                        save and history at the top are the
                                        active profile's, played has everyone's
   {"cmd": "download", "id": ...}       download, retry or resume
-  {"cmd": "check_update", "id": ...}   check an installed URL/bundle game for updates
+  {"cmd": "check_update", "id": ...}   check an installed game for updates
   {"cmd": "update", "id": ...}         download and apply an update in place (keeps saves)
   {"cmd": "cancel_download", "id": ...}   stops it; what it got is kept, to resume
   {"cmd": "discard_download", "id": ...}  deletes what a stopped download kept
@@ -426,24 +412,18 @@ def tree_manifest(tree):
     """A cart tree's manifest.json as a dict, read without following a symlink
     to the tree or the file, or cartmanifest.Refused.
 
-    For installed library/dev trees (.../root), manifest.json sits beside root/.
-    For raw unpacked dev directories in --carts, manifest.json sits inside tree.
+    Installed games keep their manifest beside the root directory.
     """
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    abs_tree = os.path.abspath(tree)
-    # Verify tree itself is a real directory (not a symlink).
-    tfd = os.open(abs_tree, flags | getattr(os, "O_DIRECTORY", 0))
+    dir_flags = flags | getattr(os, "O_DIRECTORY", 0)
+    parent, name = os.path.split(os.path.abspath(tree))
+    pfd = os.open(parent, dir_flags)
     try:
-        if os.path.basename(abs_tree) == "root":
-            pfd = os.open(os.path.dirname(abs_tree), flags | getattr(os, "O_DIRECTORY", 0))
-            try:
-                mfd = os.open("manifest.json", flags, dir_fd=pfd)
-            finally:
-                os.close(pfd)
-        else:
-            mfd = os.open("manifest.json", flags, dir_fd=tfd)
-    finally:
+        tfd = os.open(name, dir_flags, dir_fd=pfd)
         os.close(tfd)
+        mfd = os.open("manifest.json", flags, dir_fd=pfd)
+    finally:
+        os.close(pfd)
     try:
         st = os.fstat(mfd)
         if not stat.S_ISREG(st.st_mode):
@@ -475,11 +455,6 @@ def _local_cover_under(base_dir, cover_rel):
     finally:
         os.close(fd)
     return path if head.startswith(validate.IMAGE_MAGIC) else None
-
-
-def tree_cover(tree):
-    """A dev tree cart's cover: its manifest's cover, a regular PNG/JPEG in the tree."""
-    return _local_cover_under(tree, tree_manifest(tree).get("cover"))
 
 
 def cmx_cover(path):
@@ -881,7 +856,6 @@ class Game:
         self.prepare_cancel = threading.Event()
         self.prepare_thread = None
         self.prepare_deadline = None
-        self.prepare_conn = None  # a plain launch's deferred reply, until handed to the pad wait
         self.pid = None             # bwrap's
         self.hb = None
         self.hb_thread = None       # read_heartbeat's
@@ -1329,10 +1303,10 @@ class Supervisor:
 
     def dev_cart_path(self, cart):
         """Validated path under --carts for a dev cart, or None if invalid or a symlink."""
-        if not self._valid_dev_cart_name(cart):
+        if not self._valid_dev_cart_name(cart) or not cart.endswith(".cmx"):
             return None
         path = os.path.join(self.args.carts, cart)
-        if os.path.islink(path):
+        if os.path.islink(path) or not os.path.isfile(path):
             return None
         return path
 
@@ -1347,7 +1321,7 @@ class Supervisor:
         for c in carts:
             path = os.path.abspath(os.path.join(self.args.carts, c))
             try:
-                cover = tree_cover(path) if os.path.isdir(path) else cmx_cover(path)
+                cover = cmx_cover(path)
             except COVER_TROUBLE:
                 cover = None
             if cover:
@@ -1355,26 +1329,12 @@ class Supervisor:
         return covers
 
     def check_dev_cart(self, cart, path=None):
-        """A dev cart: a .cmx in --carts, installed below --dev-trees
-        with durable content identity; or a tree there (a
-        directory with its manifest.json), used as it is.
-        Returns (info, tree, None) or (info, None, (reason, detail))."""
+        """Read a prepared archive's cached validation and installed tree."""
         info = {"bytes": None}
-        if not self._valid_dev_cart_name(cart):
-            return info, None, ("bad_tree", f"{cart!r}: invalid dev cart name")
         if path is None:
-            path = os.path.join(self.args.carts, cart)
-        if os.path.islink(path):
-            return info, None, ("bad_tree", f"{cart}: symlinked dev carts are refused")
-        if os.path.isdir(path):
-            try:
-                man = self._read_manifest_nofollow(path)
-                cartjail.check_program(path, man)
-            except cartmanifest.Refused as e:
-                return info, None, (e.reason, e.detail)
-            except OSError as e:
-                return info, None, ("manifest_damaged", f"{cart}: {e.strerror}")
-            return info, path, None
+            path = self.dev_cart_path(cart)
+        if path is None:
+            return info, None, ("bad_tree", f"{cart!r}: invalid dev cart")
         key = self.dev_cart_key(path)
         cached = self.dev_checks.get(path)
         if cached and cached[0] == key:
@@ -1424,11 +1384,6 @@ class Supervisor:
                     cache_path=cache_dir, spec=spec, frames_max=self.frames_max,
                     profile=profile, man=man, tree=tree, stem=stem)
 
-    def reply_preparation(self, game, result):
-        conn, game.prepare_conn = game.prepare_conn, None
-        if conn is not None:
-            self.reply(conn, {**result, "reply_to": "launch"})
-
     @staticmethod
     def _dev_refusal_reason(reason):
         # A size refusal is cart_too_large; DEV_REASONS says the rest.
@@ -1445,19 +1400,22 @@ class Supervisor:
                          delta_plan=None, staged_delta=None):
         """Prepare (and optionally promote from a staged upload) a dev cart
         without launching it or interrupting a running game."""
-        if not self._valid_dev_cart_name(cart):
+        if not self._valid_dev_cart_name(cart) or not cart.endswith(".cmx"):
             return {"ok": False, "error": "bad_cart", "detail": f"invalid dev cart: {cart!r}"}
         target_path = os.path.join(self.args.carts, cart)
         if os.path.islink(target_path):
             return {"ok": False, "error": "bad_cart", "detail": f"{cart}: symlinked dev carts are refused"}
+        if os.path.isdir(target_path):
+            return {"ok": False, "error": "bad_cart", "detail": "dev carts must be archives"}
         delta_stage = delta_plan if delta_plan is not None else staged_delta
         if delta_stage is not None:
             if (not isinstance(delta_stage, str) or not dev_delta.STAGE.fullmatch(delta_stage)
-                    or not self._valid_sha256(expected_sha256) or not cart.endswith(".cmx")
+                    or not self._valid_sha256(expected_sha256)
                     or delta_plan is not None and staged_delta is not None
-                    or staged is not None or staged_manifest is not None
-                    or os.path.isdir(target_path)):
+                    or staged is not None or staged_manifest is not None):
                 return {"ok": False, "error": "bad_staged", "detail": "invalid delta preparation"}
+        if (staged is None) != (staged_manifest is None):
+            return {"ok": False, "error": "bad_staged", "detail": "stage both the archive and its manifest"}
         staged_path = None
         staged_manifest_path = None
         if staged is not None:
@@ -1465,9 +1423,6 @@ class Supervisor:
                     or not staged.startswith(dev_install.STAGED_PREFIX)
                     or not staged.endswith(dev_install.STAGED_SUFFIX)):
                 return {"ok": False, "error": "bad_staged", "detail": f"invalid staged cart: {staged!r}"}
-            if not cart.endswith(".cmx") or os.path.isdir(target_path):
-                return {"ok": False, "error": "bad_cart",
-                        "detail": f"staged preparation requires a .cmx target cart: {cart!r}"}
             staged_path = os.path.join(self.args.carts, staged)
             try:
                 st = os.lstat(staged_path)
@@ -1478,20 +1433,17 @@ class Supervisor:
             if not stat.S_ISREG(st.st_mode):
                 return {"ok": False, "error": "bad_staged",
                         "detail": f"staged cart must be a regular file: {staged!r}"}
-            if staged_manifest is not None:
-                if (not self._valid_dev_cart_name(staged_manifest)
-                        or not staged_manifest.startswith(dev_install.STAGED_PREFIX)
-                        or not staged_manifest.endswith(dev_install.STAGED_SUFFIX)):
-                    return {"ok": False, "error": "bad_staged",
-                            "detail": f"invalid staged manifest: {staged_manifest!r}"}
-                staged_manifest_path = os.path.join(self.args.carts, staged_manifest)
-            else:
-                staged_manifest_path = cartmanifest.sidecar_path(staged_path)
+            if (not self._valid_dev_cart_name(staged_manifest)
+                    or not staged_manifest.startswith(dev_install.STAGED_PREFIX)
+                    or not staged_manifest.endswith(dev_install.STAGED_SUFFIX)):
+                return {"ok": False, "error": "bad_staged",
+                        "detail": f"invalid staged manifest: {staged_manifest!r}"}
+            staged_manifest_path = os.path.join(self.args.carts, staged_manifest)
             try:
                 mst = os.lstat(staged_manifest_path)
             except FileNotFoundError:
                 return {"ok": False, "error": "no_such_staged",
-                        "detail": f"no such staged manifest: {staged_manifest or os.path.basename(staged_manifest_path)}"}
+                        "detail": f"no such staged manifest: {staged_manifest}"}
             except OSError as e:
                 return {"ok": False, "error": "disk_error", "detail": str(e)}
             if not stat.S_ISREG(mst.st_mode):
@@ -1569,9 +1521,7 @@ class Supervisor:
                     return
                 staged_path, staged_manifest_path, delta_candidate = delta
             if staged_path is None:
-                if not os.path.exists(target_path) or (
-                    not os.path.isdir(target_path) and not os.path.exists(target_manifest)
-                ):
+                if not os.path.exists(target_path) or not os.path.exists(target_manifest):
                     if expected_sha256 is not None:
                         finish({"ok": True, "ready": False, "need_upload": True})
                     elif not os.path.exists(target_path):
@@ -1580,20 +1530,9 @@ class Supervisor:
                         finish({"ok": False, "reason": "manifest_damaged",
                                 "detail": f"{cart}: missing sibling {os.path.basename(target_manifest)}"})
                     return
-                if os.path.islink(target_path) or (not os.path.isdir(target_path) and os.path.islink(target_manifest)):
+                if os.path.islink(target_path) or os.path.islink(target_manifest):
                     finish({"ok": False, "error": "bad_cart",
                             "detail": f"{cart}: symlinked dev carts are refused"})
-                    return
-                if os.path.isdir(target_path):
-                    if expected_sha256 is not None:
-                        finish({"ok": True, "ready": False, "need_upload": True})
-                        return
-                    _, _, problem = self.check_dev_cart(cart, target_path)
-                    if problem:
-                        finish({"ok": False, "reason": problem[0], "detail": problem[1]})
-                    else:
-                        finish({"ok": True, "ready": True, "reused": True,
-                                "took_s": round(time.monotonic() - started, 4)})
                     return
                 source_key = self.dev_cart_key(target_path)
                 if expected_sha256 is not None:
@@ -1773,13 +1712,7 @@ class Supervisor:
                 if self.dev_cart_key(path) != source_key:
                     raise OSError("the cart changed while it was being prepared; launch it again")
                 self.dev_checks[path] = (source_key, res, tree)
-                # Async clients were acknowledged already. A plain launch gets
-                # its one reply here, or from the existing pad-wait owner.
-                r = self.launch(**game.spec, preparing=game, conn=game.prepare_conn)
-                if r is None:
-                    game.prepare_conn = None  # start_when_ready owns the reply
-                else:
-                    self.reply_preparation(game, r)
+                r = self.launch(**game.spec, preparing=game)
                 if r is not None and not r.get("ok"):
                     if not r.get("reason"):
                         self.reject(game.cart, None, r.get("error", "internal_error"),
@@ -1795,8 +1728,7 @@ class Supervisor:
                 if self.game is game and not game.kill_reason:
                     self.events.write("dev_prepare_failed", cart=game.cart, error=repr(e))
                     reason = "launch_timeout" if isinstance(e, TimeoutError) else "zip_damaged"
-                    r = self.reject(game.cart, None, reason, f"preparing it failed: {e}")
-                    self.reply_preparation(game, r)
+                    self.reject(game.cart, None, reason, f"preparing it failed: {e}")
                     self.game = None
                     self.back_to_idle()
         finally:
@@ -1834,7 +1766,7 @@ class Supervisor:
         return {"ok": False, "reason": reason, "detail": detail}
 
     def launch(self, cart=None, game=None, profile=None, conn=None,
-               preparing=None, async_prepare=False, dev_session=None):
+               preparing=None, dev_session=None):
         """profile: the active one's, but for a dev cart's launch after its
         preparation, which is the game's. A launch that waits for its pads (pads_wait) says
         launching and returns None: conn, the client that asked, is answered
@@ -1862,35 +1794,31 @@ class Supervisor:
                 problem = problem or self.precheck_limits(key, info)
             else:
                 path = self.dev_cart_path(cart)
-                if not path or not os.path.exists(path):
+                if path is None:
                     return {"ok": False, "error": f"no such cart: {cart}"}
                 key, gid = cart, None
                 label = os.path.splitext(cart)[0]
                 save_dir = os.path.join(self.library.profile_dir(profile), f"dev-{label}")
                 cache_dir = self.library.dev_cache_dir(label)
                 self.dev_build(cart)
-                if not os.path.isdir(path):
-                    try:
-                        source_key = self.dev_cart_key(path)
-                    except OSError as e:
-                        return self.reject(key, None, "manifest_damaged", f"{cart}: {e}")
-                    cached = self.dev_checks.get(path) if preparing is not None else None
-                    if not cached or cached[0] != source_key:
-                        if preparing is not None:
-                            return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
-                        spec = {"cart": cart, "game": None, "profile": profile, "dev_session": dev_session}
-                        g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir, spec)
-                        g.preparing = True
-                        g.prepare_deadline = time.monotonic() + DEV_PREPARE_SECONDS
-                        g.prepare_conn = None if async_prepare else conn
-                        self.set_state("launching")
-                        g.prepare_thread = threading.Thread(target=self.prepare_dev_launch,
-                            args=(g, path, source_key), daemon=True)
-                        g.prepare_thread.start()
-                        if not async_prepare and conn is not None:
-                            return None
-                        return {"ok": True, "pid": None, "unit": None, "preparing": True,
-                                "prepare_within_s": DEV_PREPARE_SECONDS}
+                try:
+                    source_key = self.dev_cart_key(path)
+                except OSError as e:
+                    return self.reject(key, None, "manifest_damaged", f"{cart}: {e}")
+                cached = self.dev_checks.get(path) if preparing is not None else None
+                if not cached or cached[0] != source_key:
+                    if preparing is not None:
+                        return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
+                    spec = {"cart": cart, "game": None, "profile": profile, "dev_session": dev_session}
+                    g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir, spec)
+                    g.preparing = True
+                    g.prepare_deadline = time.monotonic() + DEV_PREPARE_SECONDS
+                    self.set_state("launching")
+                    g.prepare_thread = threading.Thread(target=self.prepare_dev_launch,
+                        args=(g, path, source_key), daemon=True)
+                    g.prepare_thread.start()
+                    return {"ok": True, "pid": None, "unit": None, "preparing": True,
+                            "prepare_within_s": DEV_PREPARE_SECONDS}
                 info, tree, problem = self.check_dev_cart(cart, path)
                 problem = problem or self.precheck_limits(key, info)
             man = None
@@ -3152,7 +3080,7 @@ class Supervisor:
                 result = {"ok": False, "error": "Could not move the game's save aside."}
             if result["ok"] and self.library.active == game.profile and not game.dev_session_ended:
                 try:
-                    launch = self.launch(cart=game.cart, profile=game.profile, async_prepare=True,
+                    launch = self.launch(cart=game.cart, profile=game.profile,
                                          dev_session=game.spec.get("dev_session"))
                 except OSError as error:
                     self.events.write("dev_save_restart_failed", cart=game.cart, detail=str(error))
@@ -3382,9 +3310,6 @@ class Supervisor:
             game.go.set()
             if game.preparing:
                 game.prepare_cancel.set()
-                self.reply_preparation(
-                    game, {"ok": True, "pid": None, "unit": None, "ended": reason}
-                )
                 self.game_ended(game, None)
             return
         capture = reason in ("quit_timeout", "launch_timeout", "tasks_max") or (
@@ -3925,19 +3850,7 @@ class Supervisor:
                 entries = os.listdir(self.args.carts)
             except FileNotFoundError:
                 return {"ok": True, "carts": [], "covers": {}, "failures": self.failures}
-            carts = []
-            for c in sorted(entries):
-                if c.startswith("."):
-                    continue
-                p = self.dev_cart_path(c)
-                if not p:
-                    continue
-                if c.endswith(".cmx") and os.path.isfile(p):
-                    carts.append(c)
-                elif os.path.isdir(p):
-                    mp = os.path.join(p, "manifest.json")
-                    if not os.path.islink(mp) and os.path.isfile(mp):
-                        carts.append(c)
+            carts = sorted(c for c in entries if not c.startswith(".") and self.dev_cart_path(c))
             return {"ok": True, "carts": carts, "covers": self.dev_covers(carts), "failures": self.failures}
         if cmd == "carts_changed":
             # The launcher lists dev carts when it connects and after each
@@ -3962,7 +3875,7 @@ class Supervisor:
                                         or not re.fullmatch(r"[0-9a-f]{32}", session)):
                 return {"ok": False, "error": "invalid dev session"}
             reply = self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
-                                async_prepare=msg.get("async_prepare") is True, dev_session=session)
+                                dev_session=session)
             if self.sim_start_pid > 1 and (reply is None or reply.get("ok")):
                 self.sim_idle_deadline = None
                 if session:
@@ -4025,10 +3938,6 @@ class Supervisor:
             return {
                 "ok": True,
                 "state": self.state,
-                "dev_delta_v1": True,
-                "dev_session_quit": True,
-                "sim_idle_stop": self.sim_start_pid > 1,
-                "dev_delta_large_first": True,
                 "dev_delta_max_bytes": self.max_cart,
                 "cart": g.cart if g else None,
                 "game": g.game_id if g else None,

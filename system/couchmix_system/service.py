@@ -14,7 +14,7 @@ whenever something in them changes:
                             "modes": [MODE, ...]}, ...],
                "trial": {"output", "mode": MODE, "seconds": 15} | null,
                "error": null | why there's no list of outputs,
-               "screen": {"off_s": 900, "dim_s": null, "power": "on" | "off"}},
+               "screen": {"off_s": 900, "power": "on" | "off"}},
    "sound": {"volume": 80, "muted": false, "step": 5, "output": sink description | null,
              "error": null | "No HDMI sound output." | "PipeWire isn't answering."},
    "power": null | {"action": "reboot|poweroff",
@@ -106,18 +106,16 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
   {"cmd": "info"}                       -> versions {runner, launcher, console, system,
                                            model, os, kernel, labwc}, uptime_s,
                                            temperature_c, throttled {raw, now, since_boot}
-  {"cmd": "set_mode", "mode": id | "auto", "output": name, "keep": false}
+  {"cmd": "set_mode", "mode": id | "auto", "output": name}
                                         output defaults to the first; a mode is a
                                         trial, back by itself in 15 s, unless kept
   {"cmd": "keep_mode"}, {"cmd": "revert_mode"}
-  {"cmd": "volume", "step": 1 | -1} or {"cmd": "volume", "set": 0-100}
+  {"cmd": "volume", "step": integer}
                                         a change plays a short tick on the HDMI
                                         sink at the new level (-> "ticked"), at
                                         most one every 0.12 s
-  {"cmd": "mute", "on": true | false}   without "on": toggle
-  {"cmd": "set_screen_off", "seconds": 0 | 10-86400, "dim_seconds": 5 to seconds - 1}
-                                        saved; without dim_seconds (or null) the
-                                        launcher picks -> seconds, dim_seconds
+  {"cmd": "mute"}                       toggle
+  {"cmd": "set_screen_off", "seconds": 0 | 10-86400}
   {"cmd": "screen_power", "on": true | false}
                                         every enabled output through wlopm
                                         -> power; off is refused while a game
@@ -129,7 +127,6 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
       calls logind through systemctl. With
       --power-dry-run it asks logind whether it would (CanReboot,
       CanPowerOff) instead, and does nothing.
-  {"cmd": "network"}                    -> network, read again first
   {"cmd": "wifi_scan"}                  a fresh look at what's nearby, at most every 10 s
                                         (the launcher asks while its Network screen is up)
   {"cmd": "wifi_join", "ssid": name, "password": "..." (a secured network that isn't saved)}
@@ -205,7 +202,7 @@ import traceback
 
 from . import devhelper, devmode, display, edid, info, network, timezone, wificountry
 from .display import TRIAL_S, Display, Randr, Wlopm
-from .settings import Settings, dim_ok, screen_off_ok
+from .settings import Settings, screen_off_ok
 from .sound import STEP, Sound, Wpctl
 
 GAME_STATES = ("launching", "running", "paused")
@@ -538,7 +535,7 @@ class Service:
     def state(self):
         p = self.power
         d = self.settings.data["display"]
-        screen = {"off_s": d["screen_off_s"], "dim_s": d["dim_s"], "power": self.screen_power}
+        screen = {"off_s": d["screen_off_s"], "power": self.screen_power}
         return {"display": {**self.display.wire(), "screen": screen}, "sound": self.sound.wire(),
                 "power": {k: p[k] for k in ("action", "state", "detail")} if p else None,
                 "network": self.network.wire(), "wifi_country": self.country.wire(),
@@ -941,8 +938,7 @@ class Service:
             return {"ok": True, "versions": self.versions, **info.facts(self.run)}
         if cmd == "set_mode":
             mode = msg.get("mode")
-            err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None,
-                                      keep=msg.get("keep") is True)
+            err = self.display.choose(msg.get("output"), mode if isinstance(mode, str) else None)
             if self.display.trial:
                 trial = self.display.trial
                 self.after(TRIAL_S, lambda: self.trial_due(trial))
@@ -956,31 +952,27 @@ class Service:
             self.check_display_soon()
             return {"ok": True}
         if cmd == "volume":
-            step, value = msg.get("step"), msg.get("set")
-            if isinstance(step, int) and not isinstance(step, bool):
-                value = self.sound.want["volume"] + step * STEP
-            if not isinstance(value, (int, float)) or isinstance(value, bool):
-                return {"ok": False, "error": "volume takes step (+1 or -1) or set (0 to 100)"}
+            step = msg.get("step")
+            if not isinstance(step, int) or isinstance(step, bool):
+                return {"ok": False, "error": "volume takes an integer step"}
+            value = max(0, min(100, self.sound.want["volume"] + step * STEP))
             before = self.sound.want["volume"], self.sound.want["muted"]
             self.sound.change(volume=value)
             # A tick at the new level, if it moved.
             ticked = before != (self.sound.want["volume"], self.sound.want["muted"]) and self.sound.tick()
             return {"ok": True, "volume": self.sound.want["volume"], "ticked": ticked}
         if cmd == "mute":
-            on = msg.get("on")
-            self.sound.change(muted=(not self.sound.want["muted"]) if on is None else bool(on))
+            self.sound.change(muted=not self.sound.want["muted"])
             return {"ok": True, "muted": self.sound.want["muted"]}
         if cmd == "set_screen_off":
-            off, dim = msg.get("seconds"), msg.get("dim_seconds")
+            off = msg.get("seconds")
             if not screen_off_ok(off):
                 return {"ok": False, "error": "seconds is 0 (never) or 10 to 86400"}
-            if not dim_ok(dim, off):
-                return {"ok": False, "error": "dim_seconds is null, or 5 up to seconds"}
             d = self.settings.data["display"]
-            d["screen_off_s"], d["dim_s"] = off, dim
+            d["screen_off_s"] = off
             self.settings.save()
-            self.log("screen_off_set", off_s=off, dim_s=dim)
-            return {"ok": True, "seconds": off, "dim_seconds": dim}
+            self.log("screen_off_set", off_s=off)
+            return {"ok": True, "seconds": off}
         if cmd == "screen_power":
             on = msg.get("on")
             if not isinstance(on, bool):
@@ -992,9 +984,6 @@ class Service:
                 {"ok": True, "power": self.screen_power}
         if cmd == "power":
             return self.power_start(msg.get("action"))
-        if cmd == "network":
-            self.network.refresh("asked")
-            return {"ok": True, "network": self.network.wire()}
         if cmd == "wifi_scan":
             return {"ok": True, "scanning": self.network.scan()}
         if cmd == "wifi_join":
@@ -1275,8 +1264,7 @@ def main(argv=None):
                    help="while this file is there the launcher runs the first-time setup")
     p.add_argument("--iw", default=wificountry.IW, help="the iw command, for the Wi-Fi country (wificountry.py)")
     p.add_argument("--boot-cmdline", default=wificountry.BOOT_CMDLINE,
-                   help="the boot config (cmdline.txt, with fallback to /boot/armbianEnv.txt and "
-                        "/boot/extlinux/extlinux.conf) where the Wi-Fi country is kept")
+                   help="the boot config (cmdline.txt, with fallback to /boot/armbianEnv.txt) where the Wi-Fi country is kept")
     p.add_argument("--time-zone-marker", default=os.path.join(home, "couchmix", "time-zone-auto"),
                    help="while this file is there the time zone was never chosen, and it's looked up once "
                         "the console is online (timezone.py); the image writes it, setup.sh doesn't")

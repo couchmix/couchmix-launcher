@@ -1,8 +1,6 @@
 /* hello_gl: a GL ES 2 triangle, turning a little every frame, presented
  * with SDL_GL_SwapWindow: what a GL game looks like to the console.
  *
- *   --uncapped    swap without waiting for vsync
- *
  * Lines:
  *   hello_gl: init
  *   hello_gl: GL VERSION on RENDERER
@@ -13,7 +11,6 @@
 #include <SDL2/SDL.h>
 #include <math.h>
 #include <stdio.h>
-#include <string.h>
 
 static const char *vertex_src = "attribute vec2 pos;\n"
                                 "attribute vec3 color;\n"
@@ -44,12 +41,8 @@ static GLuint shader(GLenum kind, const char *src)
     return s;
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    int uncapped = 0;
-    for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--uncapped"))
-            uncapped = 1;
     setvbuf(stdout, NULL, _IOLBF, 0);
     printf("hello_gl: init\n");
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -66,7 +59,7 @@ int main(int argc, char **argv)
         printf("hello_gl: no GL: %s\n", SDL_GetError());
         return 3;
     }
-    SDL_GL_SetSwapInterval(uncapped ? 0 : 1);
+    SDL_GL_SetSwapInterval(1);
     printf("hello_gl: GL %s on %s\n", (const char *)glGetString(GL_VERSION),
            (const char *)glGetString(GL_RENDERER));
 

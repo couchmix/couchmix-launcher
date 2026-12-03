@@ -183,7 +183,7 @@ class FakeAnnouncer:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m6-system-")
+        self.tmp = tempfile.mkdtemp(prefix="sys-")
         self.drm = os.path.join(self.tmp, "drm")
         self.connector("connected", b"samsung")
         self.randr = FakeRandr("samsung-4k30")
@@ -345,18 +345,17 @@ class Basics(Base):
         self.assertEqual(self.audio.levels[57], [85, True])
         self.assertEqual(c.call("volume", step=-1)["volume"], 80)
         self.assertEqual(self.audio.levels[57], [80, False])
-        self.assertFalse(c.call("mute", on=False)["muted"])
         n = len(self.audio.played)
         self.assertEqual(c.call("mute")["muted"], True)
         self.assertEqual(c.call("mute")["muted"], False)
         self.assertEqual(len(self.audio.played), n, "mute and unmute don't tick")
         self.audio.playing = 0
         time.sleep(0.15)
-        self.assertEqual(c.call("volume", set=12)["volume"], 10)
+        self.assertEqual(c.call("volume", step=-14)["volume"], 10)
         self.assertEqual(len(self.audio.played), n + 1)
         self.audio.playing = 0
         time.sleep(0.15)
-        self.assertEqual(c.call("volume", set=10)["ticked"], False, "nothing moved, so no tick")
+        self.assertEqual(c.call("volume", step=0)["ticked"], False, "nothing moved, so no tick")
         self.assertFalse(c.call("volume", step="up")["ok"])
         self.svc.settings.flush()
         with open(self.svc.args.settings) as f:
@@ -444,8 +443,9 @@ class Display(Base):
 
     def test_settings_survive_a_restart(self):
         c = self.start()
-        c.call("volume", set=35)
-        c.call("set_mode", mode="1280x720@50000", keep=True)
+        c.call("volume", step=-9)
+        c.call("set_mode", mode="1280x720@50000")
+        c.call("keep_mode")
         self.stop()
         self.audio = FakeAudio([HDMI0, HDMI1], default=HDMI1.name)  # PipeWire restarted too
         self.randr.outs[0].current = self.randr.outs[0].preferred
@@ -530,22 +530,18 @@ class Screen(Base):
     def test_the_setting_and_its_state(self):
         c = self.start()
         first = c.wait(lambda m: m.get("event") == "system")
-        self.assertEqual(first["display"]["screen"], {"off_s": 900, "dim_s": None, "power": "on"})
-        r = c.call("set_screen_off", seconds=60, dim_seconds=20)
-        self.assertEqual((r["ok"], r["seconds"], r["dim_seconds"]), (True, 60, 20))
-        self.assertTrue(c.state(lambda m: m["display"]["screen"] == {"off_s": 60, "dim_s": 20, "power": "on"}))
-        r = c.call("set_screen_off", seconds=1800)
-        self.assertEqual((r["seconds"], r["dim_seconds"]), (1800, None), "dimming back to the launcher's")
+        self.assertEqual(first["display"]["screen"], {"off_s": 900, "power": "on"})
+        r = c.call("set_screen_off", seconds=60)
+        self.assertEqual((r["ok"], r["seconds"]), (True, 60))
+        self.assertTrue(c.state(lambda m: m["display"]["screen"] == {"off_s": 60, "power": "on"}))
         self.assertTrue(c.call("set_screen_off", seconds=0)["ok"], "never")
-        for bad in ({"seconds": 5}, {"seconds": 86401}, {"seconds": True}, {"seconds": "900"}, {},
-                    {"seconds": 60, "dim_seconds": 60}, {"seconds": 60, "dim_seconds": 4},
-                    {"seconds": 0, "dim_seconds": 10}):
+        for bad in ({"seconds": 5}, {"seconds": 86401}, {"seconds": True}, {"seconds": "900"}, {}):
             self.assertFalse(c.call("set_screen_off", **bad)["ok"], bad)
         self.assertEqual(c.call("status")["display"]["screen"]["off_s"], 0)
         self.svc.settings.flush()
         with open(self.svc.args.settings) as f:
             saved = json.load(f)["display"]
-        self.assertEqual((saved["screen_off_s"], saved["dim_s"]), (0, None))
+        self.assertEqual(saved["screen_off_s"], 0)
 
     def test_off_and_on(self):
         c = self.start()
@@ -638,18 +634,14 @@ class Screen(Base):
 class FakeWlopm(unittest.TestCase):
     """The sims' stand-in (sim/bin/wlopm)."""
 
-    def wlopm(self, *args, fake_randr=False):
+    def wlopm(self, *args):
         env = {**os.environ, "COUCHMIX_FAKE_DIR": self.dir}
-        if fake_randr:
-            env["PATH"] = os.path.join(os.path.dirname(HERE), "sim", "bin") + os.pathsep + env.get("PATH", "")
-        else:
-            env["PATH"] = "/nonexistent"
         r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "sim", "bin", "wlopm"), *args],
                            env=env, capture_output=True, text=True, timeout=10)
         return r.returncode, r.stdout
 
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="m16-wlopm-")
+        self.dir = tempfile.mkdtemp(prefix="couchmix-wlopm-")
 
     def test_headless(self):
         self.assertEqual(self.wlopm(), (0, "HEADLESS-1 on\n"))
@@ -658,11 +650,6 @@ class FakeWlopm(unittest.TestCase):
         self.assertEqual(self.wlopm("--on", "*")[0], 0)
         self.assertEqual(self.wlopm(), (0, "HEADLESS-1 on\n"))
         self.assertEqual(self.wlopm("--off", "HDMI-A-1")[0], 1)
-
-    def test_the_recorded_tv(self):
-        self.assertEqual(self.wlopm(fake_randr=True), (0, "HDMI-A-1 on\n"))
-        self.assertEqual(self.wlopm("--off", "*", fake_randr=True)[0], 0)
-        self.assertEqual(self.wlopm(fake_randr=True), (0, "HDMI-A-1 off\n"))
 
 
 class Network(Base):
@@ -706,7 +693,7 @@ class Network(Base):
         job = c.state(lambda m: (m["network"]["job"] or {}).get("n") == n
                       and m["network"]["job"]["state"] == "done", timeout=10)["network"]["job"]
         self.assertEqual(job["result"], "forgotten")
-        self.assertEqual(c.call("network")["network"]["saved"], [])
+        self.assertEqual(c.call("status")["network"]["saved"], [])
 
     def test_the_setup_marker(self):
         c = self.start()
@@ -770,9 +757,8 @@ class Identity(Base):
         self.stop()
         self.assertEqual(self.announcer.closed, 1)
 
-    def test_enroll_is_gone(self):
+    def test_pairing_requires_a_pending_request_and_boolean_answer(self):
         c = self.start()
-        self.assertEqual(c.call("devmode_enroll", start=True)["error"], "unknown command 'devmode_enroll'")
         self.assertEqual(c.call("devmode_pair", accept="yes")["error"], "accept is true or false")
         self.assertEqual(c.call("devmode_pair", accept=True)["error"], "not_pending")
 

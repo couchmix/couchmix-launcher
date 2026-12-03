@@ -10,8 +10,8 @@ faked two ways, with the same tests:
     so that the pretend one answers as it does. In Docker, from the repo
     root:
 
-      docker build -t m18-nm-test system/sim/nm
-      docker run --rm -v "$PWD/system":/system:ro -w /system m18-nm-test \\
+      docker build -t couchmix-nm-test system/sim/nm
+      docker run --rm -v "$PWD/system":/system:ro -w /system couchmix-nm-test \\
         python3 -m unittest tests.test_network
 
 Covered: what's read (the network in use, its signal, nearby networks one
@@ -905,7 +905,7 @@ class Fake(NetworkTests, unittest.TestCase):
         stop, then NetworkManager gave up on it, and the console stayed
         offline. The way back is written down and carried on."""
         import tempfile
-        tmp = tempfile.mkdtemp(prefix="m18-back-")
+        tmp = tempfile.mkdtemp(prefix="couchmix-back-")
         self.addCleanup(shutil.rmtree, tmp, True)
         path = self.back_file = os.path.join(tmp, "way-back.json")
         self.quick(again=(0.3, 0.3))
@@ -934,7 +934,7 @@ class Fake(NetworkTests, unittest.TestCase):
         import stat
         import tempfile
         self.logged = []
-        tmp = tempfile.mkdtemp(prefix="m18-nofollow-")
+        tmp = tempfile.mkdtemp(prefix="couchmix-nofollow-")
         self.addCleanup(shutil.rmtree, tmp, True)
         victim = os.path.join(tmp, "victim.txt")
         with open(victim, "w") as f:

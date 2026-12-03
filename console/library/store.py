@@ -505,7 +505,6 @@ class Library:
                 "name_source": "url" if stem else "default", "version": None, "players": None,
                 "notes": [],
                 "creator": None, "description": None, "cover": None,
-                "source": {"kind": "url"},
                 "size": None, "sha256": None, "manifest_sha256": None, "release": None, "cart_url": None,
                 "etag": None, "weak_etag": None, "last_modified": None,
                 "final_url": None, "redirects": [], "insecure": url.startswith("http:"),
@@ -564,7 +563,6 @@ class Library:
         gid = rec["id"]
         save = self.save_status(gid)
         played = self.played_by(rec)
-        source = rec.get("source") or {"kind": "url"}
         upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
         out = {"id": gid, "name": rec["name"], "state": rec["state"], "size": rec["size"],
                "players": rec.get("players"),
@@ -572,13 +570,10 @@ class Library:
                "last_played": played.get("last_played"), "playtime_s": self.playtime(gid),
                "play_count": played.get("play_count") or 0, "added": rec["added"],
                "error": rec["error"], "unplayable": rec["unplayable"],
-               "source": source,
                "new_content": self.packs.has_new(gid, self.active),
                "packs_ready": self.packs.can_launch(gid),
                "cover_file": self.cover_file(rec),
                "update": upd,
-               "update_available": bool(upd and upd.get("state") == "available"),
-               "update_version": upd.get("version") if upd and upd.get("state") == "available" else None,
                # What a stopped download kept: its tile's Options offer
                # Resume and Discard download, with the size.
                "partial": rec["partial"]}
@@ -645,9 +640,6 @@ class Library:
         game["running"] = self.sup.running_game_id() == gid
         game["failures"] = self.sup.failures.get(gid, 0)
         game["playtime_s"] = self.playtime(gid)
-        upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
-        game["update_available"] = bool(upd and upd.get("state") == "available")
-        game["update_version"] = upd.get("version") if upd and upd.get("state") == "available" else None
         game["cover_file"] = self.cover_file(rec)
         game["packs"] = self.packs.list(gid, self.active)
         game["new_content"] = self.packs.has_new(gid, self.active)
@@ -772,10 +764,6 @@ class Library:
             cmd += ["--current-manifest-sha256", rec["manifest_sha256"]]
         cur_etag = rec.get("etag") or rec.get("weak_etag")
         cur_lm = rec.get("last_modified")
-        if "packs" not in rec and "packs" in ((rec.get("validation") or {}).get("manifest") or {}):
-            # An older install retained the raw catalog without indexing it.
-            # Fetch it once even if the publisher still serves the same ETag.
-            cur_etag = cur_lm = None
         cur_final_url = rec.get("final_url")
         if cur_etag:
             cmd += ["--current-etag", cur_etag]
@@ -1659,7 +1647,7 @@ class Library:
                            last_modified=msg.get("last_modified"),
                            final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
                            insecure=bool(msg.get("insecure")), installed_at=time.time(),
-                           source={"kind": "url"}, update=None, error=None, unplayable=None, partial=None,
+                           update=None, error=None, unplayable=None, partial=None,
                            failures=0, launch_pending=False)
                 self.sup.failures.pop(dl.gid, None)
                 self.drop_cache(dl.gid)
@@ -1722,7 +1710,7 @@ class Library:
                        last_modified=msg.get("last_modified"),
                        final_url=msg.get("final_url"), redirects=msg.get("redirects") or [],
                        insecure=bool(msg.get("insecure")), installed_at=time.time(),
-                       source={"kind": "url"}, update=None, error=None, unplayable=None, partial=None)
+                       update=None, error=None, unplayable=None, partial=None)
         elif inst is not None:
             # An install in place, but no "installed" from the worker: it was
             # killed between its installed.json and its last line (the
@@ -2225,12 +2213,6 @@ class Library:
                 refusal = validate.runtime_refusal((rec.get("validation") or {}).get("manifest"))
                 if refusal is None:
                     upd = rec.get("update") if isinstance(rec.get("update"), dict) else None
-                    # Earlier background checks invented "unknown" on their first
-                    # network error. A server's actual unknown result includes error and partial.
-                    if (upd and upd.get("state") == "unknown" and upd.get("last_check_error")
-                            and "error" not in upd and "partial" not in upd):
-                        rec["last_poll_attempt"] = upd.get("checked_at")
-                        rec["update"] = upd = None
                     if upd and upd.get("state") == "downloading":
                         rec["update"] = {
                             **upd,
@@ -2315,7 +2297,6 @@ class Library:
                 insecure = bool(inst["insecure"])
             else:
                 insecure = bool(rec.get("insecure"))
-            rec["source"] = {"kind": "url"}
             old_sha = rec.get("sha256")
             rec.update(state="installed", size=inst["size"], sha256=inst["sha256"],
                        manifest_sha256=inst.get("manifest_sha256", rec.get("manifest_sha256")),
@@ -2345,8 +2326,7 @@ class Library:
             return
         if rec["state"] == "unplayable" and u.get("source") == "validation" and u.get("reason") in RUNTIME_REASONS:
             # Refused for its format or runtime: judged again by today's,
-            # so a console that gains a runtime takes its carts. Only re-judge
-            # cartridge manifests here; bundle format refusals have no manifest.
+            # so a console that gains a runtime takes its carts. Re-check the manifest when one is available.
             manifest = (rec.get("validation") or {}).get("manifest")
             if not isinstance(manifest, dict):
                 return

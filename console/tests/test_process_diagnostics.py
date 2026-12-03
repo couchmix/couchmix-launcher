@@ -350,11 +350,10 @@ class ProcBoundsTests(unittest.TestCase):
             self.assertIn("renderD*", lite["gpu_render_error"])
             self.assertIn("ROCK 5C Lite", lite["gpu_render_error"])
 
-            # Console device-tree compatible with /dev/dri completely absent (ROCK 5 and Orange Pi 5 families).
+            # Known console boards with /dev/dri completely absent.
             for compat in (
                 b"radxa,rock-5c\0rockchip,rk3588s\0",
-                b"xunlong,orangepi-5-plus\0rockchip,rk3588\0",
-                b"raspberrypi,4-model-b\0brcm,bcm2711\0",
+                b"raspberrypi,5-model-b\0brcm,bcm2712\0",
             ):
                 dt = root / "compatible"
                 dt.write_bytes(compat)

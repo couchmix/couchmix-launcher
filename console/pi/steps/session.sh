@@ -81,8 +81,7 @@ step_user_units() {
     # unit (image/firstboot).
     return
   fi
-  # Keep the user manager up when the console session stops (the KMS baseline
-  # does that), so runs started with systemd-run --user survive it.
+  # Keep the user manager up when the console session stops, so user services survive it.
   sudo loginctl enable-linger "$CM_USER"
   systemctl --user daemon-reload
   local uid ctl

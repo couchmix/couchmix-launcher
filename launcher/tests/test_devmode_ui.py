@@ -2,7 +2,7 @@
 """Developer mode's screens in the launcher, headless (as
 test_network_ui): About's Developer mode row from the pad, the Developer
 mode screen off, turning on, and on (the command to run, the keys, how
-the last pairing went), a computer pairing over TCP as couchmix-dev pair
+the last pairing went), a computer pairing over TCP as couchmix pair
 does, its prompt over Home and over the Developer mode screen with the
 code, Allow adding its key and Don't allow not, Turn off's question, a
 console set up by setup.sh, and one without developer mode, in light and
@@ -13,7 +13,7 @@ and the real couchmix-system, its devmode.py over the real root helper's
 logic (devhelper.py) behind a pretend systemctl and a pretend root
 filesystem. Needs PySide6: in the sim, from the repo root,
 
-  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_devmode_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_devmode_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -63,7 +63,7 @@ def lp(b):
 
 
 def pair_code(console_id, nc, ns, client=ED, host=HOST_KEY):
-    """The code, as couchmix-dev works it out (couchmix-system's pair_code)."""
+    """The code, as couchmix works it out (couchmix-system's pair_code)."""
     h = hashlib.sha256(b"couchmix-pair-v1\0" + lp(blob(client)) + lp(blob(host)) + lp(console_id.encode())
                        + lp(nc) + lp(ns)).digest()
     return "%06d" % (int.from_bytes(h[:8], "big") % 1_000_000)
@@ -117,10 +117,10 @@ class DevSystem(System if qt else object):
         return System.run(args, **kw)
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class DevModeScreens(Driver, unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m20ui-")
+        self.tmp = tempfile.mkdtemp(prefix="devmode-")
         self.sock = os.path.join(self.tmp, "sup.sock")
 
     def tearDown(self):
@@ -221,7 +221,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: self.backend.views["devmode"].get("title") == "Developer mode"))
 
     def ask(self, name="Test Mac"):
-        """couchmix-dev pair from "the Mac", up to the prompt on the TV
+        """couchmix pair from "the Mac", up to the prompt on the TV
         (messages 1-4): the session, and the code it works out."""
         la = self.la
         self.assertTrue(self.pump(lambda: (la.dev.get("pair") or {}).get("listening"), timeout=10))
@@ -247,7 +247,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         return s.makefile("rb")
 
     def prompt(self, code):
-        """The prompt's up, with the code couchmix-dev worked out."""
+        """The prompt's up, with the code couchmix worked out."""
         self.assertTrue(self.pump(lambda: self.backend.views["dialog"].get("kind") == "devpair", timeout=10))
         d = self.backend.views["dialog"]
         self.assertEqual((d["title"], d["code"], d["who"], d["focus"]),
@@ -286,7 +286,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.dev.get("on") and (la.dev.get("pair") or {}).get("listening"),
                                   timeout=10))
         v = self.backend.views["devmode"]
-        self.assertEqual((v["command"], v["buttons"]), ("couchmix-dev pair", ["Done", "Turn off"]))
+        self.assertEqual((v["command"], v["buttons"]), ("couchmix pair", ["Done", "Turn off"]))
         self.assertTrue(os.path.exists(self.dsys.paths.sudoers))
         self.checked("devmode-on")
         # Home, and "the Mac" asks: the prompt comes over it.
@@ -358,7 +358,7 @@ class DevModeScreens(Driver, unittest.TestCase):
         self.open_it()
         v = self.backend.views["devmode"]
         self.assertEqual((v["rows"][0]["detail"], v["buttons"], v["command"]),
-                         ("On, set up by setup.sh", ["Done"], "couchmix-dev pair"))
+                         ("On, set up by setup.sh", ["Done"], "couchmix pair"))
         self.checked("devmode-setup-sh")
 
     def test_a_console_without_it(self):

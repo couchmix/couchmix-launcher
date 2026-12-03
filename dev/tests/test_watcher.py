@@ -256,7 +256,6 @@ class FileWatcherTests(unittest.TestCase):
                 mock.patch.object(cli, "say"), mock.patch.object(cli.time, "sleep", side_effect=second_save), \
                 mock.patch.object(cli, "cycle", side_effect=[(False, None, False), (True, "digest", False)]), \
                 mock.patch.object(cli, "viewer_post") as post, \
-                mock.patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
                 mock.patch.object(terminal_ui, "Terminal", return_value=nullcontext(mock.Mock(tty=False))), \
                 mock.patch.object(terminal_ui, "LiveLog"), self.assertRaises(KeyboardInterrupt):
             target = mock.Mock(viewer_keys={"host": "a" * 64, "browser": "b" * 64})

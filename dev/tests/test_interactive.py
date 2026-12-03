@@ -46,7 +46,6 @@ def drive():
             raise cli.Fail("local simulator installation declined")
     cli.Sim.up = boot
     cli.Sim.python = lambda self, *args: local.python(*args)
-    cli.viewer_attachment = lambda *args: contextlib.nullcontext()
     cli.POLL = .04
     def open_viewer(url, *, new, autoraise):
         assert new == 0 and autoraise
@@ -453,7 +452,7 @@ while not (state / "finish").exists():
             with self.subTest(state=state), patch.object(cli, "Agent") as make_agent, patch.object(cli, "say") as say:
                 cleanup = make_agent.return_value
                 cleanup.sup.return_value = {"state": state}
-                cli.finish_dev_sim(argparse.Namespace(), sim, Mock(), Mock(dev_launch_attempted=False))
+                cli.finish_dev_sim(argparse.Namespace(idle_timeout=0), sim, Mock(), Mock(dev_launch_attempted=False))
                 cleanup.sup.assert_called_once_with("status")
                 self.assertIn(message, say.call_args.args[0])
                 sim.down.assert_not_called()
@@ -468,7 +467,7 @@ while not (state / "finish").exists():
                 sim.reset_mock()
                 with patch.object(cli, "Agent") as make_agent:
                     make_agent.return_value.sup.side_effect = [
-                        {"sim_idle_stop": True}, {"sim_idle_stop": True}, {"ok": True, "accepted": accepted}]
+                        {"ok": True}, {"ok": True, "accepted": accepted}]
                     args = argparse.Namespace(idle_timeout=delay, ephemeral=ephemeral)
                     with self.assertRaises(KeyboardInterrupt), cli.dev_agent(args, sim, Mock()):
                         raise KeyboardInterrupt
@@ -484,7 +483,7 @@ while not (state / "finish").exists():
         with patch.object(cli, "Agent") as make_agent, \
                 patch.object(cli, "say", side_effect=OSError(errno.EIO, "Input/output error")):
             make_agent.return_value.sup.side_effect = [
-                {"sim_idle_stop": True}, {"sim_idle_stop": True}, {"ok": True, "accepted": True}]
+                {"ok": True}, {"ok": True, "accepted": True}]
             def session(args):
                 with cli.dev_agent(args, sim, Mock()):
                     signal.raise_signal(signal.SIGHUP)
@@ -554,28 +553,6 @@ time.sleep(30)
                 target = cli.dev_target(argparse.Namespace(target=target_flag, console=None), argparse.Namespace(cfg={}))
                 self.assertIsInstance(target, cli.Sim)
 
-    def test_sim_viewer_reports_missing_pairing_only_when_requested(self):
-        cli = load_tool()
-        cli.dev_modules()
-        project = argparse.Namespace(cfg={})
-        other = {ID: {"name": "Living room"}}
-        for consoles, port, selected, warn in [
-            ({}, None, None, False), (other, None, None, False),
-            ({}, 5901, None, True), (other, 5901, None, True),
-            ({}, None, "Unknown TV", True), (other, None, "Unknown TV", True),
-        ]:
-            with self.subTest(consoles=consoles, port=port, selected=selected), \
-                    patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
-                    patch.object(cli, "load_consoles", return_value={"default": None, "consoles": consoles}), \
-                    patch.object(cli, "say") as say:
-                args = argparse.Namespace(viewer_port=port, console=selected)
-                with cli.viewer_attachment(args, project, cli.Sim()) as attachment:
-                    self.assertIsNone(attachment)
-                if warn:
-                    say.assert_called_once_with("Push to paired TV requires a TV selected by its paired ID or name.")
-                else:
-                    say.assert_not_called()
-
     def test_headless_viewer_leaves_foreground_browsers_alone(self):
         cli = load_tool()
         url = "http://127.0.0.1:5977/"
@@ -613,7 +590,8 @@ time.sleep(30)
 
         class FakeAgent:
             closed = False
-            def sup(self, cmd, **kwargs): return {}
+            def sup(self, cmd, **kwargs):
+                return {"ok": True, "accepted": True} if cmd == "sim_idle_stop" else {"ok": True}
             def op(self, name, **kwargs): return {}
             def mark(self): return 0
             def close(self): pass
@@ -661,7 +639,6 @@ time.sleep(30)
                 patch.object(cli, "Agent", return_value=FakeAgent()), \
                 patch.object(cli, "report", return_value=0), \
                 patch.object(cli, "cycle", return_value=(True, "demo", False)), \
-                patch.object(cli, "viewer_attachment", return_value=contextlib.nullcontext()), \
                 patch.object(cli, "project_watcher", return_value=FakeWatcher()), \
                 patch.object(cli, "prepare_dev_target") as prepare, \
                 patch.object(cli, "say"), \

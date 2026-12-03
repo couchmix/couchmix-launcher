@@ -9,10 +9,6 @@ on:
       release_repository:
         required: true
         type: string
-  workflow_dispatch:
-  push:
-    branches: [verify/windows-whp]
-
 permissions:
   contents: read
 
@@ -29,8 +25,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            dev/tests/m0-windows.ps1
-            dev/spikes/installed-sim.py
+            dev/tests/installed-sim.py
             dev/kit_source.py
           sparse-checkout-cone-mode: false
       - name: Inspect Windows and enable WHP on the disposable runner
@@ -62,44 +57,19 @@ jobs:
             $hr = [Whp]::WHvGetCapability(0, [ref]$value, 4, [ref]$written)
             Write-Host ("WHvCapabilityCodeHypervisorPresent: HRESULT=0x{0:X8} present={1} bytes={2}" -f $hr,$value,$written)
           } catch { Write-Warning $_.Exception.GetBaseException().Message }
-      - name: Install microsandbox v0.8.4 and run the real bind, loopback and shutdown probes
-        env:
-          MSB_INSTALL_VERSION: 0.8.4
-          MSB_INSTALL_NO_PATH: '1'
-          MSB_INSTALL_NO_DOCTOR: '1'
-          MSB_INSTALL_NO_FIX: '1'
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:MSB_HOME = Join-Path $env:USERPROFILE '.microsandbox'
-          $installer = Join-Path $env:RUNNER_TEMP 'install-msb.ps1'
-          Invoke-WebRequest 'https://github.com/superradcompany/microsandbox/releases/download/v0.8.4/install.ps1' -OutFile $installer
-          if ((Get-FileHash $installer).Hash -ne '6ecef2bcc3f550c8c15e4221762f686d476701907a1d0067e93338c00876db84') {
-            throw 'The pinned microsandbox installer checksum did not match.'
-          }
-          & $installer
-          $bin = Join-Path $env:MSB_HOME 'bin'
-          if ((Get-FileHash "$bin/msb.exe").Hash -ne '63fbe0c09ca0b0594c0b01872b436cf470f547741ac4dac41cd337be5fd8f6ca') {
-            throw 'The installed msb.exe checksum did not match the native release.'
-          }
-          $env:PATH = "$bin;$env:PATH"
-          & ./dev/tests/m0-windows.ps1 -Mode Both -Diagnostics -Attached
       - uses: actions/setup-python@v5
-        if: inputs.expected_index != ''
         with:
           python-version: '3.13'
           architecture: x64
       - uses: actions/download-artifact@v4
-        if: inputs.expected_index != ''
         with:
           name: development-kit
           path: dist
       - uses: actions/download-artifact@v4
-        if: inputs.expected_index != ''
         with:
           name: dev-console-candidate
           path: image
       - name: Boot the installed kit on WHP and verify the browser, gameplay and save across restart
-        if: inputs.expected_index != ''
         env:
           COUCHMIX_SIM_ATTACHED: '1'
           COUCHMIX_DEV_CONTAINER: couchmix-release-whp
@@ -116,13 +86,12 @@ jobs:
           . ./dist/install.ps1
           $cli = (Get-Command couchmix.cmd).Source
           try {
-            python dev/spikes/installed-sim.py --cli $cli --receipt installed-sim-windows.json `
+            python dev/tests/installed-sim.py --cli $cli --receipt installed-sim-windows.json `
               --image-archive image/console.oci.tar --expected-index $env:EXPECTED_INDEX --repository $env:RELEASE_REPOSITORY
           } finally {
             & $cli down --target sim
           }
       - uses: actions/upload-artifact@v4
-        if: inputs.expected_index != ''
         with:
           name: installed-sim-windows
           path: installed-sim-windows.json

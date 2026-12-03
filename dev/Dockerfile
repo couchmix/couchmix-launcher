@@ -31,7 +31,7 @@ RUN bash -ec '. /build/packages.sh; arch=$(dpkg --print-architecture); \
     mapfile -t qt < <(grep -E "^[a-z0-9]" /build/packages.txt); \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         "${PKGS_RUNTIME[@]/%/:arm64}" "${qt[@]}" libsdl2-2.0-0:$arch libgl1-mesa-dri:$arch \
-        labwc wlr-randr wlrctl grim wtype wayvnc python3-aiohttp python3-seccomp python3-dbus-fast \
+        labwc wlr-randr wlrctl grim wayvnc python3-aiohttp python3-seccomp python3-dbus-fast \
         openssh-server dbus-daemon pipewire pipewire-bin pipewire-pulse wireplumber udev bubblewrap binutils ca-certificates curl procps; \
     rm -rf /var/lib/apt/lists/* /build /etc/ssh/ssh_host_*; \
     useradd -m -G input couch; mkdir -p /home/couch/couchmix; chown couch:couch /home/couch/couchmix'
@@ -51,7 +51,7 @@ COPY launcher/assets couchmix-launcher/assets
 COPY launcher/fonts couchmix-launcher/fonts
 COPY system/couchmix_system couchmix-system/couchmix_system
 COPY system/sim/bin/wlopm couchmix-system/sim/bin/
-COPY system/sim/fake_wlopm.py system/sim/fake_wlr_randr.py couchmix-system/sim/
+COPY system/sim/fake_wlopm.py couchmix-system/sim/
 COPY console/pi/labwc/environment dev/console/rc.xml .config/labwc/
 COPY dev/console/start dev/console/start-audio dev/console/couchmix-home dev/console/viewer*.py couchmix-dev/
 COPY dev/console/viewer couchmix-dev/viewer

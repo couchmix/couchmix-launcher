@@ -18,7 +18,7 @@ from couchmix_system.settings import DEFAULTS, Settings, load  # noqa: E402
 
 class SettingsFile(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="m6-settings-")
+        self.dir = tempfile.mkdtemp(prefix="couchmix-settings-")
         self.path = os.path.join(self.dir, "couchmix", "settings.json")
 
     def write(self, text):
@@ -36,7 +36,7 @@ class SettingsFile(unittest.TestCase):
         self.write(json.dumps({"sound": {"volume": 42, "muted": "yes"},
                                "display": {"overrides": {"TV": "1280x720@60000", "Bad": 5}}, "extra": 1}))
         self.assertEqual(load(self.path), {"display": {"overrides": {"TV": "1280x720@60000"},
-                                                       "screen_off_s": 900, "dim_s": None},
+                                                       "screen_off_s": 900},
                                            "sound": {"volume": 40, "muted": False}})
         self.write(json.dumps({"sound": {"volume": 300, "muted": True}}))
         self.assertEqual(load(self.path)["sound"], {"volume": 80, "muted": True})
@@ -45,28 +45,23 @@ class SettingsFile(unittest.TestCase):
         def screen(display):
             self.write(json.dumps({"display": display}))
             d = load(self.path)["display"]
-            return d["screen_off_s"], d["dim_s"]
-        self.assertEqual(screen({}), (900, None))
-        self.assertEqual(screen({"screen_off_s": 3600, "dim_s": None}), (3600, None))
-        self.assertEqual(screen({"screen_off_s": 0}), (0, None), "never")
-        self.assertEqual(screen({"screen_off_s": 30, "dim_s": 10}), (30, 10))
+            return d["screen_off_s"]
+        self.assertEqual(screen({}), 900)
+        self.assertEqual(screen({"screen_off_s": 3600}), 3600)
+        self.assertEqual(screen({"screen_off_s": 0}), 0, "never")
         for bad in (5, 86401, -1, 900.0, True, "900", None):
-            self.assertEqual(screen({"screen_off_s": bad}), (900, None), bad)
-        for bad in (4, 30, 31, 10.0, False, "10"):
-            self.assertEqual(screen({"screen_off_s": 30, "dim_s": bad}), (30, None), bad)
-        self.assertEqual(screen({"screen_off_s": 0, "dim_s": 10}), (0, None), "no dimming before never")
-        self.assertEqual(screen({"screen_off_s": 5, "dim_s": 600}), (900, 600), "against the default")
+            self.assertEqual(screen({"screen_off_s": bad}), 900, bad)
 
     def test_saved_and_read_back(self):
         s = Settings(self.path, lambda *a, **k: None)
         s.data["sound"]["volume"] = 35
         s.save()
         s.data["sound"]["muted"] = True
-        s.data["display"]["screen_off_s"], s.data["display"]["dim_s"] = 60, 20
+        s.data["display"]["screen_off_s"] = 60
         s.save()
         self.assertTrue(s.flush())
         self.assertEqual(load(self.path)["sound"], {"volume": 35, "muted": True})
-        self.assertEqual(load(self.path)["display"], {"overrides": {}, "screen_off_s": 60, "dim_s": 20})
+        self.assertEqual(load(self.path)["display"], {"overrides": {}, "screen_off_s": 60})
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ["settings.json"], "no temporary file left")
 
     def test_a_write_that_fails_is_logged(self):
@@ -131,17 +126,17 @@ class About(unittest.TestCase):
         self.assertIsNone(info.throttled(runner({})), "no vcgencmd off the Pi")
 
     def test_revisions(self):
-        d = tempfile.mkdtemp(prefix="m6-rev-")
+        d = tempfile.mkdtemp(prefix="couchmix-rev-")
         with open(os.path.join(d, "REVISION"), "w") as f:
             f.write("11c2ae0f00ba-dirty\n")
         self.assertEqual(info.revision(d, runner({})), "11c2ae0f00ba-dirty")
-        e = tempfile.mkdtemp(prefix="m6-rev-")
+        e = tempfile.mkdtemp(prefix="couchmix-rev-")
         run = runner({("git", "-C", e, "describe", "--always", "--dirty", "--abbrev=12"): (0, "8d7ccbd0a1b2\n")})
         self.assertEqual(info.revision(e, run), "8d7ccbd0a1b2")
         self.assertIsNone(info.revision(e, runner({})))
 
     def test_versions(self):
-        d = tempfile.mkdtemp(prefix="m6-ver-")
+        d = tempfile.mkdtemp(prefix="couchmix-ver-")
         stamp = os.path.join(d, "couchmix-shim.stamp")
         model = os.path.join(d, "model")
         with open(stamp, "w") as f:
@@ -155,7 +150,7 @@ class About(unittest.TestCase):
         self.assertTrue(v["kernel"])
 
     def test_device_model(self):
-        d = tempfile.mkdtemp(prefix="m6-model-")
+        d = tempfile.mkdtemp(prefix="couchmix-model-")
         p = os.path.join(d, "model")
         with open(p, "wb") as f:
             f.write(b"Raspberry Pi 5 Model B Rev 1.0\x00\n")
@@ -166,7 +161,7 @@ class About(unittest.TestCase):
         self.assertIsNone(info.model_name(os.path.join(d, "missing")))
 
     def test_os_release(self):
-        d = tempfile.mkdtemp(prefix="m6-os-")
+        d = tempfile.mkdtemp(prefix="couchmix-os-")
         p = os.path.join(d, "os-release")
         with open(p, "w") as f:
             f.write('NAME="Debian GNU/Linux"\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
@@ -174,7 +169,7 @@ class About(unittest.TestCase):
         self.assertIsNone(info.os_name(os.path.join(d, "none")))
 
     def test_console_id(self):
-        d = tempfile.mkdtemp(prefix="m6-id-")
+        d = tempfile.mkdtemp(prefix="couchmix-id-")
         p = os.path.join(d, "machine-id")
         with open(p, "w") as f:
             f.write("0123456789abcdef0123456789abcdef\n")
@@ -186,7 +181,7 @@ class About(unittest.TestCase):
         self.assertIsNone(info.console_id(os.path.join(d, "missing")))
 
     def test_uptime_and_temperature(self):
-        d = tempfile.mkdtemp(prefix="m6-facts-")
+        d = tempfile.mkdtemp(prefix="couchmix-facts-")
         up, temp = os.path.join(d, "uptime"), os.path.join(d, "temp")
         with open(up, "w") as f:
             f.write("8123.45 31000.00\n")

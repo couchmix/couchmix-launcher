@@ -28,7 +28,7 @@ import time
 HOME = os.path.expanduser("~")
 RT = os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
 RESULTS = os.path.join(HOME, "couchmix", "results")
-PRESS = os.path.join(RESULTS, "m006-pi", "restart-press.json")
+PRESS = os.path.join(RESULTS, "hardware-checks", "restart-press.json")
 SERVICES = ["couchmix-supervisor", "couchmix-input", "couchmix-launcher", "couchmix-bt", "couchmix-system"]
 
 

@@ -17,6 +17,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from keyboard_driver import plan_url
+
 from couchmix_launcher import covers  # noqa: E402
 from couchmix_launcher import library_ui as lib  # noqa: E402
 from couchmix_launcher import osk  # noqa: E402
@@ -365,6 +368,37 @@ class APlays(Base):
 
 
 class Options(Base):
+    def test_open_options_pins_target_key_across_library_reorder(self):
+        g_list = [game(f"g{i}", f"Game {i}", last_played=1000 - i) for i in range(8)]
+        c = self.connect(games=g_list)
+        # Without moving from index 0, row_key is None until Options opens on g0.
+        self.assertIsNone(c.row_key)
+        c.press("start", "pad0")
+        self.assertEqual(c.options_view()["index"], 0)
+        reordered = [
+            game("g2", "Game 2", last_played=2000),
+            game("g0", "Game 0", last_played=1000),
+            game("g1", "Game 1", last_played=999),
+        ] + g_list[3:]
+        c.on_sup({"reply_to": "library", "ok": True, "games": reordered})
+        self.assertEqual(c.home_view()["focus"], 1)
+        self.assertEqual(c.options_view()["index"], 1)
+
+        # Same on All games.
+        c.press("back", "pad0")  # close options
+        c.open_all()
+        c.press("start", "pad0")  # open options on first tile (g2)
+        reordered2 = [
+            game(f"g{i}", f"Game {i}", last_played=3000 - i) for i in range(3, 8)
+        ] + [
+            game("g2", "Game 2", last_played=2000),
+            game("g0", "Game 0", last_played=1000),
+            game("g1", "Game 1", last_played=999),
+        ]
+        c.on_sup({"reply_to": "library", "ok": True, "games": reordered2})
+        self.assertEqual(c.all_view()["focus"], 5)
+        self.assertEqual(c.options_view()["index"], 5)
+
     """Options (Start: +, Menu, Options) on a tile: a menu beside it."""
 
     console_class = LauncherMenus
@@ -1572,6 +1606,41 @@ class HomeButton(Base):
         self.assertEqual((c.screen, bool(c.prompt)), ("settings", True))
 
 class AddGame(Base):
+    def test_utf16_caret_slicing_for_non_bmp_characters(self):
+        c = self.connect()
+        c.open_add_link()
+        c.type_text("a🎮b")
+        c.kb.caret(-1)  # cursor between 🎮 and b
+        kv = c.kb_view()
+        self.assertEqual(kv["text"], "https://a🎮b")
+        self.assertEqual(kv["before"], "https://a🎮")
+        self.assertEqual(kv["after"], "b")
+        self.assertEqual(kv["cursor"], len("https://a🎮"))
+
+        # ProfileForm with emoji in name.
+        c.to_home()
+        c.on_sup({"reply_to": "profiles", "ok": True, "active": "p1",
+                  "profiles": [{"id": "p1", "name": "One", "avatar": 0}]})
+        c.open_pform()
+        c.type_text("Jo🎮Bo")
+        c.pform.kb.caret(-2)  # right after 🎮
+        pv = c.pform_view()
+        self.assertEqual(pv["before"], "Jo🎮")
+        self.assertEqual(pv["after"], "Bo")
+        self.assertEqual(pv["cursor"], 3)
+
+        # WifiPassword hidden vs shown.
+        c.open_wifipass("MyNet", "settings")
+        c.wifi["kb"].text = "ab🎮cd"
+        c.wifi["kb"].cursor = 3
+        wv_hidden = c.wifipass_view()
+        self.assertEqual(wv_hidden["before"], "•••")
+        self.assertEqual(wv_hidden["after"], "••")
+        c.wifi["kb"].hidden = False
+        wv_shown = c.wifipass_view()
+        self.assertEqual(wv_shown["before"], "ab🎮")
+        self.assertEqual(wv_shown["after"], "cd")
+
     def open(self):
         c = self.connect()
         c.open_all()
@@ -1584,7 +1653,7 @@ class AddGame(Base):
     def test_type_with_the_pad_and_add(self):
         c = self.open()
         url = "https://x.example/new.cmx"
-        for a in osk.plan(url):
+        for a in plan_url(url):
             self.press(a)
         self.assertEqual(self.sup.last("add")["url"], url)
         self.assertEqual(c.kb_view()["note"], "Adding...")

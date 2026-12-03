@@ -10,7 +10,7 @@ and a second container standing in for the Mac on the same network.
 It checks, in order:
   - household: SSH off and disabled, no host keys, no sudo for couchmix;
   - polkit lets couchmix start the helper's on and off units and nothing
-    else: not @extras or @boot, not restart, not ssh.service;
+    else: not @boot, not restart, not ssh.service;
   - on by default: a restart with no state turns it on (how "default",
     SSH and sudo, no extras); off from couchmix-system, and a restart
     leaves it off;
@@ -246,7 +246,7 @@ def run(keys):
     check("the console has an id", len(cid) == 12, cid)
 
     # ── polkit: these two units, start only ──
-    for cmd in ("start couchmix-devmode@extras.service", "start couchmix-devmode@boot.service",
+    for cmd in ("start couchmix-devmode@boot.service",
                 "restart couchmix-devmode@on.service", "start ssh.service", "stop dbus.service",
                 "start couchmix-devmode@status.service"):
         r = as_user(f"systemctl --no-ask-password {cmd}", check=False)
@@ -285,6 +285,7 @@ def run(keys):
     check("on asked", r.get("ok"), json.dumps(r))
     d = wait_dev(lambda d: d["on"] and not d["busy"], 120, "on")
     check("on: no error", d["error"] is None, json.dumps(d))
+    check("on: extras installed before completion", d["extras"] == "installed", d.get("extras_error") or "")
     check("on: ssh running and enabled", dx("systemctl is-active ssh.service").stdout.strip() == "active"
           and dx("systemctl is-enabled ssh.service").stdout.strip() == "enabled")
     conf = dx("sshd -T -C user=couchmix,host=x,addr=10.0.0.1").stdout.lower()
@@ -365,7 +366,8 @@ def run(keys):
     r = mac(f"{KEY}ssh {pinned} -i /tmp/k couchmix@{ip} sudo -n id -u", keys, check=False)
     check("ssh in with the pinned host key and the key, and sudo", r.returncode == 0 and r.stdout.strip() == "0",
           r.stdout + r.stderr)
-    r = mac(f"{KEY}ssh {pinned} -o HostKeyAlias=couchmix-000000000000 -i /tmp/k couchmix@{ip} true", keys,
+    other_pin = pinned.replace(f"HostKeyAlias=couchmix-{cid}", "HostKeyAlias=couchmix-000000000000")
+    r = mac(f"{KEY}ssh {other_pin} -i /tmp/k couchmix@{ip} true", keys,
             check=False)
     check("and only with the pin: no accept-new", r.returncode != 0, r.stderr)
     r = mac(f"ssh {SSH_OPTS} -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive "
@@ -384,8 +386,6 @@ def run(keys):
     check("a key in authorized_keys2 doesn't get in", r.returncode != 0, r.stderr)
 
     # ── the bench's extras ──
-    d = wait_dev(lambda d: d["extras"] in ("installed", "failed"), 60, "the extras")
-    check("extras installed", d["extras"] == "installed", d.get("extras_error") or "")
     check("extras: the reboot fallback's dry run", dx("test -f /home/couchmix/.config/couchmix/reboot-dry-run", check=False).returncode == 0)
     check("extras: the user in systemd-journal", "systemd-journal" in dx("id -nG couchmix").stdout.split())
     r = as_user("journalctl -b -n 3 --no-pager", check=False)

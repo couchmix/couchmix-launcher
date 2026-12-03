@@ -88,38 +88,24 @@ class Parsing(unittest.TestCase):
                          "the last, as the kernel takes it")
         self.assertIsNone(wc.cmdline_regdom("xcfg80211.ieee80211_regdom=GB"))
 
-    def test_armbian_extlinux_and_proc_cmdline_fallbacks(self):
+    def test_armbian_and_proc_cmdline_fallbacks(self):
         armbian = "verbosity=1\nextraargs=cgroup_enable=memory video=HDMI-A-1:1920x1080@60 cfg80211.ieee80211_regdom=DE quiet\n"
         self.assertEqual(wc.armbian_regdom(armbian), "DE")
         self.assertIsNone(wc.armbian_regdom("verbosity=1\nextraargs=cgroup_enable=memory quiet\n"))
         self.assertIsNone(wc.armbian_regdom("verbosity=1\n# extraargs=cfg80211.ieee80211_regdom=DE\n"))
-        extlinux = ("label Linux\n"
-                    "  kernel /vmlinuz\n"
-                    "  append root=UUID=abc rootwait cfg80211.ieee80211_regdom=JP quiet\n")
-        self.assertEqual(wc.extlinux_regdom(extlinux), "JP")
-        self.assertIsNone(wc.extlinux_regdom("label Linux\n  append root=UUID=abc quiet\n"))
         with tempfile.TemporaryDirectory() as tmp:
             missing = os.path.join(tmp, "cmdline.txt")
             env_path = os.path.join(tmp, "armbianEnv.txt")
-            ext_path = os.path.join(tmp, "extlinux.conf")
             proc_path = os.path.join(tmp, "proc-cmdline")
             with open(proc_path, "w") as f:
                 f.write("root=/dev/mmcblk1p1 cfg80211.ieee80211_regdom=CA quiet\n")
             # No boot config files -> falls back to /proc/cmdline.
-            self.assertEqual(wc.boot_regdom(missing, env_path, ext_path, proc_path), "CA")
-            # extlinux.conf present without regdom -> takes precedence over /proc/cmdline.
-            with open(ext_path, "w") as f:
-                f.write("label Linux\n  append root=UUID=abc quiet\n")
-            self.assertIsNone(wc.boot_regdom(missing, env_path, ext_path, proc_path))
-            with open(ext_path, "w") as f:
-                f.write(extlinux)
-            self.assertEqual(wc.boot_regdom(missing, env_path, ext_path, proc_path), "JP")
-            # armbianEnv.txt present -> takes precedence over extlinux.conf.
+            self.assertEqual(wc.boot_regdom(missing, env_path, proc_path), "CA")
             with open(env_path, "w") as f:
                 f.write(armbian)
-            self.assertEqual(wc.boot_regdom(missing, env_path, ext_path, proc_path), "DE")
+            self.assertEqual(wc.boot_regdom(missing, env_path, proc_path), "DE")
 
-    def test_root_helper_writes_armbian_env_and_extlinux(self):
+    def test_root_helper_writes_armbian_env(self):
         import importlib.machinery
         import importlib.util
         helper_path = os.path.join(os.path.dirname(HERE), "root", "couchmix-wifi-country")
@@ -130,7 +116,6 @@ class Parsing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             mod.CMDLINE = os.path.join(tmp, "no-cmdline.txt")
             mod.ARMBIAN_ENV = os.path.join(tmp, "armbianEnv.txt")
-            mod.EXTLINUX = os.path.join(tmp, "extlinux.conf")
             # 1) armbianEnv.txt without extraargs= adds unquoted extraargs= line.
             with open(mod.ARMBIAN_ENV, "w") as f:
                 f.write("verbosity=1\nbootlogo=false\n")
@@ -171,24 +156,6 @@ class Parsing(unittest.TestCase):
             mod.write_cmdline("CA")
             with open(mod.ARMBIAN_ENV) as f:
                 self.assertEqual(f.read(), "verbosity=1\nextraargs=cfg80211.ieee80211_regdom=CA")
-            os.remove(mod.ARMBIAN_ENV)
-            # 3) extlinux.conf updates append lines atomically, and regdom=00 resets earlier append regdom.
-            with open(mod.EXTLINUX, "w") as f:
-                f.write("default Linux\nlabel Linux\n\tappend root=UUID=123 cfg80211.ieee80211_regdom=DE quiet\n")
-            mod.did.clear()
-            mod.write_cmdline("FR")
-            self.assertEqual((mod.did, mod.failed), (["extlinux.conf"], []))
-            with open(mod.EXTLINUX) as f:
-                self.assertEqual(f.read(),
-                                 "default Linux\nlabel Linux\n\tappend root=UUID=123 quiet cfg80211.ieee80211_regdom=FR\n")
-            self.assertEqual(mod.boot_country(), ("extlinux.conf", "FR"))
-            with open(mod.EXTLINUX, "w") as f:
-                f.write("label a\n  append root=UUID=1 cfg80211.ieee80211_regdom=FR\n"
-                        "label b\n  append root=UUID=1 cfg80211.ieee80211_regdom=00\n")
-            self.assertEqual(mod.boot_country(), ("extlinux.conf", None))
-            self.assertIsNone(wc.extlinux_regdom(
-                "label a\n  append root=UUID=1 cfg80211.ieee80211_regdom=FR\n"
-                "label b\n  append root=UUID=1 cfg80211.ieee80211_regdom=00\n"))
             # Unit file allows writing both /boot/firmware and /boot optionally.
             unit_path = os.path.join(os.path.dirname(HERE), "root", "couchmix-wifi-country@.service")
             with open(unit_path) as f:
@@ -268,7 +235,7 @@ class Radio(unittest.TestCase):
     """WifiCountry against the pretend radio, its thread run by hand."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m20-country-")
+        self.tmp = tempfile.mkdtemp(prefix="wfc-")
         self.boot = os.path.join(self.tmp, "cmdline.txt")
         self.iso = os.path.join(self.tmp, "iso3166.tab")
         with open(self.iso, "w") as f:
@@ -564,7 +531,7 @@ class OverTheSocket(unittest.TestCase):
         from couchmix_system.service import Service
         from test_display import FakeRandr
         from test_sound import HDMI0, HDMI1, FakeAudio
-        self.tmp = tempfile.mkdtemp(prefix="m20-svc-")
+        self.tmp = tempfile.mkdtemp(prefix="wfc-svc-")
         boot = os.path.join(self.tmp, "cmdline.txt")
         with open(boot, "w") as f:
             f.write(FRESH_CMDLINE + "\n")

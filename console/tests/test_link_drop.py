@@ -8,7 +8,6 @@ import threading
 import time
 import unittest
 import urllib.error
-import urllib.parse
 import urllib.request
 
 CONSOLE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -67,11 +66,11 @@ class LinkDropServerTests(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertEqual(res["id"], "abc123")
 
-        # POST invalid link via form encoding
+        # POST invalid link via JSON
         req2 = urllib.request.Request(
             st["url"] + "/submit",
-            data=urllib.parse.urlencode({"url": "ftp://bad"}).encode("utf-8"),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            data=json.dumps({"url": "ftp://bad"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
             method="POST",
         )
         with self.assertRaises(urllib.error.HTTPError) as cm:

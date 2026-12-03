@@ -5,17 +5,17 @@
 # for building native carts against the console's libraries, and for running
 # them. Says nothing about Pi performance.
 #
-#   docker build -t couchmix-sim -f sim/Dockerfile .     (from console/)
+#   docker build --platform linux/arm64 -t couchmix-sim -f sim/Dockerfile .     (from console/)
 #
-# tests/run-library-tests.sh and dev/couchmix-dev take the image from
+# tests/run-library-tests.sh takes the image from
 # COUCHMIX_SIM_IMAGE (default couchmix-sim).
 
 FROM debian:trixie
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl make gcc libc6-dev pkg-config \
-      libsdl2-dev libegl-dev \
-      labwc wlrctl grim wtype wayland-utils \
+      libsdl2-dev libsdl3-dev libgles-dev libegl-dev \
+      labwc wlrctl grim \
       libgl1-mesa-dri libegl-mesa0 libgles2 \
       python3 python3-evdev python3-seccomp fonts-dejavu-core \
       bubblewrap procps psmisc \

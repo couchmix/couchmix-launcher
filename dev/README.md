@@ -9,8 +9,7 @@ The hardware path uses no container or VM. The supported development hosts
 are Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64. Pre-release
 installers, the standalone CLI, the sysroot and the console image are published
 on GitHub Releases (starting with `v0.1.0-alpha.1`) and can also be assembled
-locally. The acceptance report records the tested kits, checksums
-and remaining device checks. [Release acceptance report](spikes/RELEASE.md)
+locally.
 
 With the CLI on PATH, create a project and start the development loop:
 
@@ -57,6 +56,12 @@ confirm **Allow** there. The CLI keeps its dedicated SSH identity and the
 pinned host key under `~/.config/couchmix-dev/`. Use `--console ID` if several
 TVs are available.
 
+Use `couchmix find` to discover TVs on the local network. If multicast is
+unavailable, use `couchmix find --host ADDRESS`. Pairing pins the TV's SSH
+host key. `couchmix use ID` selects the default console, and `couchmix forget ID`
+removes its local pairing. To use an existing SSH configuration, pass
+`--console user@host` or set `COUCHMIX_CONSOLE`.
+
 The SDL3 starter supports a gamepad or keyboard, Home pause and resume,
 and saving on quit. Put C and C++ sources in `src/` and game resources in
 `assets/`. The dev loop watches both directories. The starter mirrors assets
@@ -79,7 +84,7 @@ On macOS, FSEvents batches saves for 20 ms before delivery, then the dev
 loop checks for another 20 ms of quiet. Other backends use a 50 ms quiet
 interval. The loop streams game logs and reports
 the time from detecting an edit to the first frame. The CLI packs a directory
-cart locally on each rebuild. Simulators and paired TVs with delta sync
+cart locally on each rebuild. Simulators and paired TVs
 request only the file contents missing from their install.
 The terminal keeps two lines below the scrolling game logs. The first shows
 FPS, frame time, memory, resolution and the TV URL when a viewer is available.
@@ -88,8 +93,7 @@ game stdout appears in the terminal and the TV’s Logs drawer as soon as
 the game prints it. For a fatal signal, the simulator resolves the game’s
 stack frames against the executable from that launch. The terminal and
 TV crash card show source locations when debug information is available.
-Projects created with an older SDL3 starter can add these flags to the dev profile in
-`build.py` and rebuild to see callers in the stack. Custom C and C++ builds can also keep frame pointers with
+Custom C and C++ builds can also keep frame pointers with
 `-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer`.
 
 ```sh
@@ -127,7 +131,7 @@ the TV and the simulator, or `c` for the runtime checks. Press `o` to open
 the simulator's TV window, including after starting with `--no-open`. On a
 hardware TV, `o` opens the loopback viewer configured with `--viewer-port`.
 `q` or Ctrl-C in a local simulator dev session asks the game to quit and waits for its
-final save. The simulator stays warm for 25 idle minutes by default on images that support idle shutdown. Run
+final save. The simulator stays warm for 25 idle minutes by default. Run
 `couchmix down --target sim` to stop it. Use
 `couchmix dev --target sim --ephemeral` to also stop the VM on exit or when
 switching away from the simulator. The named volume keeps carts, saves and logs.
@@ -174,7 +178,8 @@ then assemble the zipapp and render the installers:
 
 ```sh
 python3 dev/sdk/build-sysroot.py -o dist/couchmix-1-sysroot-0.1.0.tar.zst
-python3 dev/build-release.py --tag v0.1.0 --archive dist/couchmix-1-sysroot-0.1.0.tar.zst
+python3 dev/build-release.py --tag v0.1.0 --archive dist/couchmix-1-sysroot-0.1.0.tar.zst \
+  --image-layout /path/to/layout
 ```
 
 Copy the contents of `dist` to the development computer. On macOS or Linux,
@@ -229,12 +234,16 @@ These credentials apply only to image promotion. [GitHub package visibility and 
 
 Manual release builds and pushes to `verify/release-candidate` build both native
 guest images, assemble the full kit, and test the installed CLI. The gates cover
-C and C++ builds on four hosts, embedded Python on Windows x64, the x64 WHP
-probes, and browser/game/save tests on both Linux and Windows x64. On hosted
+C and C++ builds on four hosts, embedded Python on Windows x64, and browser/game/save tests on Linux KVM and Windows x64 WHP. On hosted
 Windows, `COUCHMIX_SIM_ATTACHED=1` keeps the microsandbox process in the runner's
 job. The installed `couchmix up` creates the same labeled guest, PID 1, loopback
 viewer and ext4 state volume, and `couchmix down` controls shutdown. Switching
 startup modes recreates a stopped sandbox using its existing named state volume.
+
+The `v0.1.0-alpha.1` kit passed a manual simulator startup check on Apple
+Silicon with HVF. Scripted save recovery on that host, physical Pi 5 deployment,
+and physical Bluetooth input through the viewer still need recorded results.
+The [installed simulator check](tests/installed-sim.py) exercises save recovery across a restart.
 
 Only a version tag promotes the tested index. Tag builds check anonymous
 package visibility before building and again before promotion. On retry they
@@ -252,7 +261,7 @@ audited dependencies. The C++ probe uses iostream and SDL3.
 
 ### Local simulator
 
-With a full release kit on a virtualization-capable host, `couchmix dev` starts
+With the release kit on a virtualization-capable host, `couchmix dev` starts
 the simulator by default when no TV is paired or configured. Select it explicitly with
 `couchmix dev --target sim`. When targeting the simulator, `run`, runtime
 `check`, `push` and project `serve` also start it on demand. On an interactive
@@ -305,52 +314,13 @@ testing. Use the physical console for performance measurements.
 Microsandbox checks the ownership and permissions of its catalog and its
 parent directories. If it rejects a shared or group-writable home, set
 `MSB_HOME` to a private persistent location with protected ancestors.
-The Halo test runs used disposable private catalogs for their test games.
 
 The release CLI embeds the exact multi-architecture image digest. For local
-image development only, a checkout or hardware-only candidate can use
+image development only, a checkout can use
 `COUCHMIX_DEV_IMAGE=registry/repository@sha256:<digest>`. The runtime reads
 its local image cache and pulls missing images. `COUCHMIX_DEV_CONTAINER`,
 `COUCHMIX_DEV_VOLUME` and `COUCHMIX_DEV_PORT` select an isolated sandbox,
-named volume and loopback port. [Runtime verification](spikes/M0.md)
-
-### Verification status
-
-On Linux x86_64 and arm64 the installed CLI built the SDL3 starter as both C
-and C++ with Zig 0.15.2. The arm64 developer host was the physical ROCK 5C.
-Both architectures produced executables that passed the arm64 ELF and 16 KiB
-alignment checks. A C++ build using iostream needed only `libSDL3.so.0` and
-`libc.so.6` at runtime. Two local builds with Zstandard 1.5.7 produced the same
-175,238,203-byte sysroot archive, SHA-256
-`7d970f6af447680401f015d02a76516cbaf4f15d9e251c34aae00de5dc1e37bc`.
-A CMake build using an SDK cache path with spaces loaded SDL2, SDL2_image,
-SDL2_mixer, SDL2_ttf and SDL2_net and linked all five shared libraries.
-The CLI streams the verified archive into the SDK cache. Python 3.9–3.13
-uses the decoder supplied by the pinned Zig standard library.
-
-On the ROCK 5C, the installed CLI observed the game shim acknowledge Home
-and Resume for both SDL3 starters. The C and C++ builds reached their first
-frames in 2.116 s and 0.182 s, saved their selected colors, and exited
-normally in 0.097 s and 0.029 s after SIGTERM. An x86_64 Linux KVM guest
-running the ARM64 `hello_sdl3` cart also acknowledged both transitions.
-
-With HDMI-A-1 connected and powered off, `screenshot` reported that the
-output was asleep. A separate active compositor on the same board captured
-both starters at 1920×1080. Each image contained 3,600 pixels of the
-starter's teal square. The physical output remained asleep throughout.
-
-A 67,176,854-byte cart took a median of 9.33 s to push
-and prepare over Wi-Fi, triggering delta sync. With delta sync, changing a
-32,787-byte asset sent only that asset and protocol metadata. The update took
-4.18 s, including 3.23 s of supervisor preparation. These tests used a disposable
-checkout supervisor because the board's installed version expects the older
-cart format. The same board installed and updated a game and its content pack
-over Wi-Fi from the installed CLI's local catalog. See the [measurements and setup](spikes/PUSH.md).
-
-The ROCK 5C has run C and C++ carts built on each supported development
-host. Pi 5 hardware verification was deferred for this milestone. The tag workflow verifies
-the image index, native SDK and installed browser console before publishing
-the kit. [Per-host board results](spikes/NATIVE-CARTS.md)
+named volume and loopback port.
 
 ### Browser TV in the guest
 
@@ -400,200 +370,6 @@ with the same Wayland and runtime environment as the supervisor and
 server, WirePlumber, the PipeWire CLI utilities, D-Bus, grim and wlr-randr.
 Open the link printed by the viewer in your terminal. For an SSH forward, use the forwarded loopback port and keep the access fragment from the link.
 
-To attach a viewer that is already running, start the dev session in the game
-project with `couchmix dev --console ID --viewer-port 5901`. Use the local
-port of your SSH forward if it differs. After the first successful build and
-launch, **Push to paired TV** installs that build and leaves the TV's running
-game alone. The CLI keeps the cart, SSH identity and pinned host key on the
-developer’s computer. A failed transfer can be retried from the HUD. Closing
-the dev session or forgetting its pairing removes the button.
-
-On Linux, Chromium displayed the live labwc compositor through wayvnc,
-and played distinct left and right tones sent through the game's PulseAudio
-socket. Both display modes produced screenshots at their physical resolutions
-(1920×1080 and 3840×2160). Home and reset ran against a live supervisor.
-The browser gamepad tests inject Gamepad API state. A private OpenSSH test
-console verified viewer-triggered transfer, retries and rejection of a
-changed host key. The installed release candidate subsequently passed the packaged-image
-checks on Linux x64, Linux ARM64 and Windows x64. Physical Bluetooth
-controller testing was deferred for this milestone. [Installed Linux browser checks](spikes/SIM.md)
-· [Packaged image results](spikes/M0.md#packaged-console-verification)
-· [Native Windows results](spikes/WHP.md)
-
-## Legacy checkout entrypoint
-
-The checkout entrypoint `dev/couchmix-dev` and the installed `couchmix`
-accept the same project configuration, targets, commands and JSON schemas.
-For example, run `dev/couchmix-dev up --target sim --no-open` with a
-digest-pinned image to start the browser TV from a checkout.
-
-## Your game
-
-Build it for aarch64 Linux, with any engine, into a cartridge tree with a
-`manifest.json`: [Making games for Couchmix](../docs/DEVELOPING.md) has
-the format and what the console gives a game. From the checkout, run
-`dev/couchmix-pack TREE -o game.cmx` and `dev/couchmix-dev push game.cmx --launch`.
-See [console/carts](../console/carts/) for small examples in C.
-
-## While it runs
-
-- `couchmix-dev logs` follows your game's log: what it prints, and the
-  console's own lines about it. It moves on to each new run.
-- `couchmix-dev stats` shows frames per second, frame time (p50 and p99),
-  memory and the size the game draws at (`drawn at 1920x1080 on a
-  3840x2160 screen at scale 2`) every second. The dev console measures functional behavior under software rendering.
-  Memory there is the game's resident set; on hardware it's the game's
-  systemd scope, whose `MemoryMax` scales automatically from system RAM
-  (`~1.2 GiB` on 2 GB boards, `~3 GiB` on 4 GB boards, and capped
-  at `3.5 GiB` on 8 GB – 32 GB boards). `couchmix-dev up
-  --mode 3840x2160` gives the dev console a 4K screen; its labwc scales
-  the game up in software, so a game there runs slower at 4K than at
-  1080p though it draws 1920x1080 either way.
-- `couchmix-dev push some.cmx [--launch]` copies any cart over, prepares and
-  installs it durably on the console before reporting success, and with
-  `--launch` starts it afterwards. Give it a tree and it packs it first. An
-  identical repeat push skips re-uploading and confirms the existing install.
-  On simulators and hardware TVs that advertise file-based updates, a tree
-  push sends a file index, the sibling manifest, and the payloads the console needs. Editing one
-  file sends just that file's bytes plus metadata. The console rebuilds the
-  stored archive and hardlinks verified, mode-matching files into a fresh
-  installation. Prepacked carts keep their exact archive bytes. Older consoles
-  and trees that exceed the stored archive limit use the full archive transfer.
-  A failed update leaves any previous version playable, and pushing while the
-  old version is running lets that session finish on its existing tree while
-  making the update ready for the next launch. `couchmix-dev run` prepares
-  staged updates the same way before restarting the game.
-
-Manually copied dev archives that were not prepared during push still validate
-and install in the background on first launch, with up to 120 seconds for
-preparation. Status and Cancel stay responsive. Cancellation prevents the
-pending request from starting a game.
-The installation identity includes the SHA-256 of both the archive and its
-sibling manifest, along with the installation format. Validated installations survive supervisor restarts and Pi reboots.
-An unchanged archive reuses its installed tree without extracting or hashing
-its complete payload again. Packed developer launches verify file and parent
-metadata on the preparation worker. Status and Cancel remain available during
-that verification. Creating or retiring a hardlink changes inode change time.
-File-based installations can verify that change against the recorded content
-digest. Earlier stat-only installations retain their strict metadata checks.
-The game receives a read-only installed tree through
-the normal jail. Its launch deadline starts when its process does.
-
-Developer installations reside below `dev-trees/.installed-v1/`. Each archive
-identity has a complete `root/`, an `installed.json` validation receipt, and a
-`published.json` commit receipt. Publication follows file and parent directory
-synchronization. A renamed candidate without its commit receipt requires repair.
-Startup snapshots abandoned staging trees and temporary source receipts before
-accepting requests. A background worker removes only that snapshot. Source
-locators retain the archive digest and freshness fields, including change time.
-A cancelled or interrupted request cannot publish an incomplete installation.
-An undo record covers promotion of the archive, sibling manifest, and source
-locator. After a supervisor crash, startup restores an interrupted promotion
-before accepting commands. Interrupting a client transfer keeps a running game
-on its existing tree. Restarting the supervisor retains its usual behavior of
-reaping orphaned games, and the recovered cart is available to launch again.
-Existing installations remain usable if replacement runs out of storage.
-Saved player data remains outside these installation directories.
-
-Replacing an archive at the same source path retires its previous installation
-after the new source locator becomes durable. Other source references, active
-games, and preparation borrowers keep shared content installed. Retirement
-uses a guarded trash rename; synchronization and deletion stay off the control
-loop. A durable ticket records only that source's previous content identity.
-Restart recovery resumes known tickets and reclaims owned abandoned trash.
-A failed or cancelled locator commit keeps the previous installation usable.
-Candidate ownership tickets also precede publication. Cancellation and restart
-recovery reclaim unreferenced candidates through the same guarded trash path.
-Referenced candidates retain their content and remove known repair leftovers.
-
-Supervisor `dev_install` events separate reuse, required storage, and completed
-installation. Completed events record validation, hashing, extraction, file
-creation, writes, and synchronization costs. Extraction reports CPU time and
-compressed input bytes. These input counts describe archive content, not
-physical storage reads. Reused installations report zero asset installation
-bytes.
-
-## On a hardware console (Raspberry Pi 5 or Radxa ROCK 5C)
-
-A console from the Couchmix image has developer mode on from its first
-boot, and always says on its network that it's there (over mDNS, as a
-`_couchmix._tcp` service: its id and whether it's in setup, has developer
-mode off, or is ready to pair). From your computer, on the same network:
-
-1. **Plug it in** to the TV and power, and go through first-time setup on
-   the TV. Join it to your Wi-Fi there (or plug in Ethernet).
-2. **Find it:** `couchmix-dev find` lists each console that answers, with
-   its id, address and what to do next with it.
-3. **Pair:** `couchmix-dev pair`. The TV asks **Allow this computer?** and
-   shows a 6-digit code; type that code at the `Code on the TV:` prompt.
-   When it matches the code worked out here, `pair` says **Codes match.
-   Choose Allow on the TV.**: choose Allow, and it's done.
-4. **Push:** `couchmix-dev push game.cmx --launch`, `couchmix-dev run
-   --watch`, `logs` and `stats` now go to that console: the first one you
-   pair is the default, so there's no `--target` to give.
-
-Pairing creates or reuses a dedicated key in `~/.config/couchmix-dev/id_ed25519` and sends its public half. Pass `--key some.pub` to use your own key. The console
-adds it, with SSH for keys only and sudo without a password, when someone
-chooses Allow on the TV, and not before. The code is how you know the
-console you paired with is the one on your TV: it's worked out on both
-sides from both keys and a random number each, so something else on the
-network that answers in the console's place can't make the TV's code and
-this computer's come out the same. If they don't match, `pair` says so and
-pins nothing: choose **Don't allow** on the TV. (A mistyped code ends the
-same way; choose Don't allow and pair again.) `pair` never shows its own
-code: you read the TV's.
-
-After pairing, a console is reached by its id at its last address, with
-its SSH host key pinned (`~/.config/couchmix-dev/known_hosts`, as
-`couchmix-<id>`) and the key you paired, never by trusting whatever key
-answers. If it doesn't answer there (DHCP gave it another address), it's
-looked for again by its id and tried once where it is now. What's
-remembered is in `$XDG_CONFIG_HOME/couchmix-dev` (`~/.config/couchmix-dev`):
-`consoles.json`, the pins, and `pairing.json` while a pairing waits for
-its code (a salted hash of it, never the code).
-
-- More than one console: `--console ID` (or its name) picks one for a
-  command; `couchmix-dev use ID` makes it the default, and inside a project
-  also writes `"target": "console"` and `"console": ID` into
-  `couchmix-dev.json`. `COUCHMIX_CONSOLE` picks one for a shell.
-  `couchmix-dev forget ID` forgets one and its pin.
-- Nothing found: `find` says whether it couldn't send at all (on macOS,
-  allow Local Network access for your terminal, or the app it runs in, in
-  System Settings > Privacy & Security > Local Network; a sandbox or a
-  firewall says so too) or sent and heard nothing. When multicast finds
-  nothing it asks every address in this computer's /24 by itself;
-  `--host ADDR` asks one address (Settings > About on the TV shows it),
-  `--subnet CIDR` a range, and `--wait 60` keeps asking while the console
-  boots or joins the network.
-- `next` in `find --json` is `ready` (paired), `pair`,
-  `turn_on_developer_mode` (it was turned off: Settings > About > Developer
-  mode > Turn on), `finish_setup`, or `verify`: more than one machine
-  answered as that console, so check its address on the TV and give that
-  to `pair --console`.
-- A coding agent can do all of this for you: `couchmix-dev init --agents`
-  writes how (find, act on `next`, ask you for the TV's code, push) into
-  the project's `AGENTS.md`. `pair --json` and `pair --code NNNNNN --no-wait
-  --json`, then `pair --finish --json`, are its steps.
-- ssh by hand: `ssh -o HostKeyAlias=couchmix-ID -o
-  UserKnownHostsFile=~/.config/couchmix-dev/known_hosts couchmix@ADDRESS`.
-
-`--console user@host` reaches a console through your own SSH configuration, and with nothing paired, `--target console` means
-`couchmix@couchmix.local` as before. The user is the one the console runs
-as: the supervisor's socket is in that user's runtime directory.
-`COUCHMIX_DEV_SSH` passes more ssh options, such as `-F` and a config file.
-`up` and `down` don't apply: a hardware console starts at boot.
-
-Developer mode turned on at first boot is for making games: it doesn't
-make the extras (the reboot fallback's dry run, and the user in
-systemd-journal), which `console/pi/deploy.sh` and setup.sh need for
-working on Couchmix itself. Turn developer mode off and on from the TV
-(Settings > About > Developer mode), and it makes them. A deploy doesn't
-keep developer mode on for good there, as it does on a console set up
-from Raspberry Pi OS: on a console from the image, setup.sh leaves those
-to developer mode. Turning developer mode off on the console takes the
-keys, sudo and SSH away (and the extras, not what setup.sh built: the
-runner's build packages stay), and it stays off across reboots until
-it's turned on again on the TV. A console that can't reach its screen:
-put the public key on the card's boot partition as `couchmix-dev.pub`
-(`/boot/firmware/couchmix-dev.pub` on Pi 5, or `/boot/couchmix-dev.pub`
-on ROCK 5C), and it's on at the next boot with that key.
+Use `couchmix dev --console ID --viewer-port PORT` to send build events over
+an existing SSH port forward. Use `couchmix push game.cmx --console ID` to
+install a build on a paired TV. Add `--launch` to play it.

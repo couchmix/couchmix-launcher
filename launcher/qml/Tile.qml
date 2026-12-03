@@ -79,7 +79,6 @@ Item {
     // The name, on the bottom row the cover leaves clear: bold, a line
     // 1.1 high whose bottom sits 7% of the side up (24 px at least).
     Text {
-        id: label
         opacity: tile.detailOpacity
         readonly property real px: Math.max(28, Math.round(tile.t * 0.095)) * tile.u
         readonly property real lift: Math.max(24, Math.round(tile.s * 0.07)) * tile.u

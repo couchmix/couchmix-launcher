@@ -600,38 +600,16 @@ class LinkDropServer:
                     self._send_json(400, {"ok": False, "error": "bad_request", "detail": "Incomplete request body"})
                     return
 
-                ctype = (self.headers.get("Content-Type") or "").lower()
-                raw_url = None
-                kind = None
-                if "application/json" in ctype:
-                    try:
-                        obj = json.loads(body.decode("utf-8"))
-                        if isinstance(obj, dict) and isinstance(obj.get("url"), str):
-                            raw_url = obj["url"]
-                            kind = obj.get("kind")
-                    except (UnicodeDecodeError, ValueError):
-                        self._send_json(400, {"ok": False, "error": "bad_json", "detail": "Invalid JSON"})
-                        return
-                elif "application/x-www-form-urlencoded" in ctype:
-                    try:
-                        qs = urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True)
-                        vals = qs.get("url")
-                        if vals:
-                            raw_url = vals[0]
-                            kind = (qs.get("kind") or [None])[0]
-                    except UnicodeDecodeError:
-                        self._send_json(400, {"ok": False, "error": "bad_form", "detail": "Invalid form data"})
-                        return
-                else:
-                    # Fallback: try JSON first
-                    try:
-                        obj = json.loads(body.decode("utf-8"))
-                        if isinstance(obj, dict) and isinstance(obj.get("url"), str):
-                            raw_url = obj["url"]
-                            kind = obj.get("kind")
-                    except (UnicodeDecodeError, ValueError):
-                        pass
-
+                if self.headers.get_content_type() != "application/json":
+                    self._send_json(415, {"ok": False, "error": "unsupported_media_type", "detail": "Expected JSON"})
+                    return
+                try:
+                    obj = json.loads(body.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    self._send_json(400, {"ok": False, "error": "bad_json", "detail": "Invalid JSON"})
+                    return
+                raw_url = obj.get("url") if isinstance(obj, dict) else None
+                kind = obj.get("kind") if isinstance(obj, dict) else None
                 if not isinstance(raw_url, str) or not raw_url.strip():
                     self._send_json(400, {"ok": False, "error": "empty", "detail": "Enter a game or catalog link first."})
                     return

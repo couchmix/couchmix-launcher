@@ -22,7 +22,6 @@ Rectangle {
     }
 
     Rectangle {
-        id: sweep
         visible: bar.unknown
         height: parent.height
         width: parent.width / 5

@@ -20,48 +20,27 @@ image in this repository. See the [repository overview](../README.md).
 | `qml/` | The screens: Home shelves, Library (`AllGames.qml`), Search, Game info, Add a game (QR link input + on-screen keyboard fallback), Settings and its pickers, pairing, Change player order, the controller test, the Options menu, the power menu, dialogs, toasts, the starting screen and the veil a sleeping screen dims under. `Theme.qml` has the colours and type. |
 | `fonts/` | Figtree 600 to 800, and its licence (OFL): loaded at start, so nothing depends on the system's fonts. |
 | `systemd/couchmix-launcher.service` | The user unit started by `couchmix.target`. |
-| `sim/` | The Docker image (`m5-sim`) the UI tests run in. |
 | `tests/` | Unit tests for `Console`/`LauncherMenus`, the keyboard and the sentences; the launcher headless against the fake supervisor; the end-to-end library flow against the real one. |
 
 The room behind setup, Home shelves, Library, Search, Game details, and the launch screen follows the console’s local clock. Dawn starts at 05:00, Midday at 09:00, Golden hour at 16:00, Dusk at 19:00 and Late night at 21:00. Settings → Display → Room background can pin any scene or return to Automatic.
 
 ## Tests
 
-The unit tests need only Python:
+Run the launcher suites from the repository root. Discovery includes the
+controller logic, QR link entry (`test_linkdrop.py`), QML, and socket tests.
+The UI tests use Qt's offscreen platform and skip if PySide6 is unavailable.
 
 ```sh
-PYTHONPATH=launcher:console python3 -m unittest \
-  launcher/tests/test_console.py launcher/tests/test_console_settings.py \
-  launcher/tests/test_console_living.py launcher/tests/test_console_profiles.py \
-  launcher/tests/test_console_network.py launcher/tests/test_console_devmode.py \
-  launcher/tests/test_console_timezone.py launcher/tests/test_audit_fixes.py \
-  launcher/tests/test_osk.py launcher/tests/test_library_ui.py \
-  launcher/tests/test_theme.py
+PYTHONPATH=launcher:console python3 -m unittest discover -s launcher/tests
 ```
 
-`test_console_devmode` and `test_devmode_ui` test developer mode and the pairing prompt (the UI suite headless, in both modes, against the real couchmix-system over a pretend root, a computer pairing over TCP as `couchmix-dev pair` does). `test_console_timezone` and `test_timezone_ui` test Settings > Time zone, its pickers, and automatic time zone lookup during setup against the real couchmix-system and a pretend timedated. `test_console_living` tests screen dimming/off, B on the starting screen, playtime in Game info, and the controller test. `test_console_profiles` and `test_profiles_ui` test profiles in both modes. `test_console_network` and `test_network_ui` test Wi-Fi, first-time setup, and Wi-Fi country against the real couchmix-system with the sim's pretend nmcli and iw. `test_console_settings` and `test_settings_ui` test Settings, the power menu, and home's place against couchmix-system. `test_theme` checks palette contrast invariants and procedural covers. `test_launcher_ui`, `test_library_screens`, and `test_system_ui` render Home, suspended games, Options, All games, Game info, Add a game, Settings, pairing, dialogs, toasts, power menu, and the starting screen in light and dark modes. `test_home_shelf_navigation` drives the controller through Home's shelves and header. `test_sockets` checks `LineSocket` against a Unix socket.
-
-The rest need PySide6, so they run in the sim image. From the repo root,
-after building `couchmix-sim` (`console/README.md`):
+The development console image includes PySide6 and the Qt Quick modules
+used on hardware. To run the full suites with its Python:
 
 ```sh
-docker build -t m5-sim -f launcher/sim/Dockerfile launcher
-docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_launcher_ui
-docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_settings_ui
-docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_system_ui
-docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_devmode_ui
-docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest tests.test_timezone_ui
-docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest \
-  tests.test_library_screens tests.test_home_shelf_navigation tests.test_profiles_ui \
-  tests.test_linkdrop tests.test_network_ui tests.test_power tests.test_sockets \
-  tests.test_audit_fixes
-```
-
-Outside Docker, a Python with PySide6 (a virtualenv will do) runs the same
-suites from `launcher/` on Qt's offscreen platform, for example:
-
-```sh
-QT_QPA_PLATFORM=offscreen PYTHONPATH=.:../console python3 -m unittest tests.test_launcher_ui tests.test_system_ui
+docker build -t couchmix-dev-console -f dev/Dockerfile .
+docker run --rm -v "$PWD":/repo:ro -w /repo -e PYTHONPATH=launcher:console \
+  --entrypoint python3 couchmix-dev-console -m unittest discover -s launcher/tests
 ```
 
 `COUCHMIX_SCREENS=<dir>` saves what those tests render.
@@ -75,7 +54,7 @@ which installs PySide6 from apt (`packages.txt`) and puts this unit in place. To
 update only the launcher, from the Mac:
 
 ```sh
-launcher/deploy.sh --who "<who>" pi@couchmix.local [--units-only]
+launcher/deploy.sh --who "<who>" couchmix@couchmix.local [--units-only]
 ```
 
 It restarts the launcher, so it waits while someone else holds the console's
@@ -114,6 +93,13 @@ brings the progress back; on the suspended game, only Close game and Game info
 suspends it and shows home, the game first; A on it, or Home again,
 resumes. Once Close game is chosen its tile says Closing... and nothing
 resumes it until it's gone.
+
+Couch Co-op shows local games that support two or more players.
+
+Library shows six games per row, with Add your own games at the end. X cycles
+between All games and Installed. Y cycles through Recently played,
+A–Z, and Most played. The selected filter and sort appear above the grid.
+Game info uses the Settings layout and shows the game's actions on the left.
 
 From **Add your own games**, scan the QR code or choose **Type a catalog link**.
 Enter a catalog URL or a public GitHub `owner/repo`. The catalog appears as a
@@ -187,12 +173,12 @@ and Settings can turn it off, where it then stays. It's SSH for computers
 on this network that you allow, with full control of the console, for
 making games.
 
-**Pairing a computer.** On a computer on this network, `couchmix-dev pair`
+**Pairing a computer.** On a computer on this network, `couchmix pair`
 asks the console over the network; there's no code to start. The TV puts
 up "Allow this computer?" over whatever screen is up (not over a game in
 front: it comes when the screens do), with the computer's name, where it
 asked from, and a 6-digit code, big ("482 913"): "Tell your computer this
-code. Choose Allow once it says the codes match." couchmix-dev checks the
+code. Choose Allow once it says the codes match." couchmix checks the
 code against its own, and only then says to choose Allow. Only Allow,
 chosen on the TV, adds the computer's key: the focus starts on Don't
 allow, an A in the prompt's first moment isn't taken, and B is Don't
@@ -207,9 +193,8 @@ installed. The Developer mode screen, laid out as the pairing screen:
   press that got there doesn't turn it on). Turning on shows the pairing
   screen's spinner.
 - **On:** "Ready. On a computer on this network, run:" and
-  `couchmix-dev pair`, big; SSH (`couchmix@couchmix.local`), the keys, how
-  the last pairing went, and the bench's tools once Turn on here has
-  fetched them; Done, and Turn off, which asks first, on Cancel.
+  `couchmix pair`, big; SSH (`couchmix@couchmix.local`), the keys, how
+  the last pairing went, and whether the bench tools were enabled; Done, and Turn off, which asks first, on Cancel.
 - **Set up by setup.sh** (the dev Pi): "On, set up by setup.sh", and no
   Turn off. Computers pair with it all the same.
 
@@ -217,7 +202,7 @@ With it on, Settings says so beside About ("Developer mode on"). About's
 facts start with how a computer finds the console: its Name on the
 network (avahi's, such as `couchmix.local`), its Address (the first one,
 IPv4 first, or Not connected) and its Console ID, the same 12 hex digits
-`couchmix-dev find` shows. couchmix-system does the work (its
+`couchmix find` shows. couchmix-system does the work (its
 `devmode.py`, and the identity in its state). About also shows the
 board's `Model` (from `/proc/device-tree/model`, such as Raspberry Pi 5 or
 Radxa ROCK 5C) when known, along with uptime, temperature, and throttling
@@ -302,13 +287,6 @@ seconds, and on any press. The logs have `screen_dim`, `screen_off`,
 On the starting screen, B cancels: the supervisor stops the launch as
 Close game does (it doesn't count toward the failure block), and the
 screens come back as they were.
-
-Couch Co-op shows local games that support two or more players.
-
-Library shows six games per row, with Add your own games at the end. X cycles
-between All games and Installed. Y cycles through Recently played,
-A–Z, and Most played. The selected filter and sort appear above the grid.
-Game info uses the Settings layout and shows the game's actions on the left.
 
 ## Pads
 

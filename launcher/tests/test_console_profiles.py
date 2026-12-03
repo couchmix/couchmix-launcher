@@ -20,7 +20,6 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 from couchmix_launcher import osk  # noqa: E402
-from couchmix_launcher import profiles as prof  # noqa: E402
 from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from test_console import TO_AVATAR, Base, Sock  # noqa: E402
 from test_console_living import screen  # noqa: E402
@@ -37,7 +36,7 @@ def profiles_msg(ps, active="default", reply=True):
 class ProfileBase(Base):
     def setUp(self):
         super().setUp()
-        self.tmp = tempfile.mkdtemp(prefix="m17-con-")
+        self.tmp = tempfile.mkdtemp(prefix="profiles-")
         self.boot = os.path.join(self.tmp, "run", "couchmix-whos-playing")
         self.system = Sock()
         self.timers, self.logged = [], []
@@ -381,11 +380,9 @@ class Form(ProfileBase):
         c.on_sup({"reply_to": "add_profile", "ok": False, "error": "too_many"})
         self.assertEqual((c.screen, c.pform_view()["note"]), ("profile", "There can be 8 profiles at most."))
 
-    def test_the_plan_types_it(self):
-        """profiles.plan's presses, which the sim, the bench and the Pi's
-        shots use, type the name."""
+    def test_name_with_space_and_punctuation(self):
         c = self.open_add()
-        self.press(*prof.plan("Jo Ann-2"))
+        self.type_name("Jo Ann-2")
         self.assertEqual(c.pform.kb.text, "Jo Ann-2")
 
     def test_sixteen_characters_at_most(self):

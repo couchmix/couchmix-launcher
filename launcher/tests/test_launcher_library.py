@@ -15,6 +15,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from keyboard_driver import plan_url
+
 from driver import Driver, CONSOLE, qt  # noqa: E402
 
 sys.path.insert(0, os.path.join(CONSOLE, "tests"))
@@ -50,27 +52,29 @@ def compositor():
     return p if os.path.exists(p) else None
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class Base(Driver):
     runner = None
     sup_args = ()
 
     @classmethod
-    def setUpClass(cls):
-        cls.srv = FaultServer().start()
-        cls.srv.put("/savecart.cmx", countcart(name="Save Cart"))
-        cls.srv.put("/newer.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": "Newer Game", "couchmix": 2}))
-        cls.srv.put("/game.cmx", cart())
-        cls.srv.put("/evil.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": "Evil\u0000Game\ud800"}))
-        cls.srv.put("/big.cmx", cart(files=[("blob.bin", os.urandom(2 << 20))]))
+    def publish_cart(cls, path, data, **metadata):
+        cls.srv.put(path, data)
+        manifest = cart_manifest_bytes(data, {**DEFAULT_MANIFEST, **metadata}, cart_url=os.path.basename(path))
+        cls.srv.put(path + ".json", manifest)
 
     @classmethod
-    def tearDownClass(cls):
-        cls.srv.stop()
+    def setUpClass(cls):
+        cls.srv = FaultServer().start()
+        cls.addClassCleanup(cls.srv.stop)
+        cls.publish_cart("/newer.cmx", cart(), name="Newer Game", couchmix=2)
+        cls.publish_cart("/game.cmx", cart())
+        cls.publish_cart("/evil.cmx", cart(), name="Evil\u0000Game\ud800")
+        cls.publish_cart("/big.cmx", cart(files=[("blob.bin", os.urandom(2 << 20))]))
 
     def setUp(self):
         self.srv.clear()
-        self.tmp = tempfile.mkdtemp(prefix="m5-lib-")
+        self.tmp = tempfile.mkdtemp(prefix="library-")
         self.sup = Supervisor(self.tmp, runner=self.runner or fake_runner(self.tmp), extra=self.sup_args)
         self.sup.start()
         self.sock = self.sup.sock
@@ -200,7 +204,7 @@ class Shelves(Base, unittest.TestCase):
 
     def test_installed_cart_metadata_reaches_home_and_search(self):
         name = "Doubles Circuit"
-        self.srv.put("/doubles.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": name, "players": 2}))
+        self.publish_cart("/doubles.cmx", cart(), name=name, players=2)
         gid = self.add_by_pasting("/doubles.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.la.to_home()
@@ -225,14 +229,14 @@ class Shelves(Base, unittest.TestCase):
         buf.open(QIODevice.OpenModeFlag.WriteOnly)
         self.assertTrue(img.save(buf, "PNG"))
         buf.close()
-        self.srv.put("/covered.cmx", cart(manifest={**DEFAULT_MANIFEST, "name": "Covered", "cover": "art/cover.png"},
-                                          files=[("art/cover.png", bytes(data))]))
+        self.srv.put("/art/cover.png", bytes(data))
+        self.publish_cart("/covered.cmx", cart(), name="Covered", cover="art/cover.png")
         gid = self.add_by_pasting("/covered.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         la = self.la
         self.assertTrue(self.pump(lambda: (la.page_rec or {}).get("cover_file")), la.page_rec)
         path = la.page_rec["cover_file"]
-        self.assertTrue(os.path.isabs(path) and path.endswith(os.path.join("art", "cover.png")), path)
+        self.assertEqual(path, os.path.join(self.sup.dirs["library"], gid, "cover.png"))
         with open(path, "rb") as f:
             self.assertEqual(f.read(), bytes(data))
         uri = pathlib.Path(path).as_uri()
@@ -256,7 +260,7 @@ class Errors(Base, unittest.TestCase):
         self.shot("real-not-found")
         # The fault goes away; A on its tile downloads it again.
         self.srv.clear()
-        self.srv.put("/missing.cmx", cart())
+        self.publish_cart("/missing.cmx", cart())
         self.tap("b")
         self.tap("a")
         self.la.open_game(gid)
@@ -357,6 +361,11 @@ class Play(Base, unittest.TestCase):
     runner = "bwrap"
     sup_args = ("--video-driver", "wayland")
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.publish_cart("/savecart.cmx", countcart(), name="Save Cart")
+
     def counter(self, gid, save_dir=None):
         return countcart_count(save_dir or self.sup.save_path(gid))
 
@@ -405,14 +414,13 @@ class Play(Base, unittest.TestCase):
         self.tap("a")
         self.assertEqual([k for k, _ in la.all_items()], [("add",)])
         self.tap("a")
-        self.tap("down")
-        self.tap("a")
+        self.choose_game_link()
         self.type_with_pad(url)
         self.assertTrue(self.pump(lambda: la.screen == "game"), la.add_error)
         gid = la.page
         sub = self.logged("add_submit")[-1]
         self.assertEqual(sub["url"], url)
-        self.assertEqual(sub["inputs"], len(osk.plan(url)) - 1)  # all but Start
+        self.assertEqual(sub["inputs"], len(plan_url(url)) - 1)  # all but Start
         self.assertEqual(self.settle()[1], "Ready to play.")
         self.assertEqual(lib.version_text(la.page_rec), DEFAULT_MANIFEST["version"])
         self.assertIsNone(lib.save_fact(la.page_rec))
@@ -479,7 +487,7 @@ class Play(Base, unittest.TestCase):
         another game asks to close the suspended one, which quits with its
         save, and starts the other."""
         la = self.la
-        self.srv.put("/probe.cmx", countcart("probe", name="Probe"))
+        self.publish_cart("/probe.cmx", countcart(), name="Probe", exec=["bin/game", "probe"])
         probe = self.add_by_pasting("/probe.cmx")
         self.assertEqual(self.settle()[1], "Ready to play.")
         gid = self.add_by_pasting("/savecart.cmx")

@@ -131,14 +131,12 @@ Fader {
                 spacing: 14 * form.u
 
                 Avatar {
-                    id: preview
                     objectName: "profilePreview"
                     anchors.verticalCenter: parent.verticalCenter
                     width: 64 * form.u
                     art: (form.f.avatar || {}).art || ""
                 }
                 Text {
-                    id: avatarLabel
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: "Avatar"

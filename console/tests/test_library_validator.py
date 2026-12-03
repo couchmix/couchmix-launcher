@@ -40,7 +40,7 @@ def manifest(**kw):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="m21lib-val-")
+        self.dir = tempfile.mkdtemp(prefix="cmx-library-val-")
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -94,7 +94,7 @@ class ZipRules(Base):
         # A whole zip in front of another: the magic is there, but the
         # archive Python finds (through the last central directory) doesn't
         # start at 0, and another reader might read it differently.
-        self.refused(cart(manifest=manifest(name="decoy")) + cart(), "zip_ambiguous")
+        self.refused(cart(files=[("decoy", b"decoy")]) + cart(), "zip_ambiguous")
         # Same, built by hand with relative offsets.
         inner = raw_zip([{"name": "bin/game", "data": elf()}], prefix=b"PK\x03\x04" + b"\0" * 60)
         self.refused(inner, "zip_ambiguous")

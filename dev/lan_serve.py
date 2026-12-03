@@ -21,12 +21,12 @@ def _closed_pipe(error):
     return isinstance(error, BrokenPipeError) or (os.name == "nt" and error.errno == errno.EINVAL)
 
 
-def project_token(directory, state):
+def project_token(directory, state, *, create=True):
     key = hashlib.sha256(os.fsencode(os.path.normcase(os.path.realpath(directory)))).hexdigest()
     publishers = Path(state) / "publishers"
-    publishers.mkdir(parents=True, exist_ok=True, mode=0o700)
     dest = publishers / key
-    if not dest.exists():
+    if create and not dest.exists():
+        publishers.mkdir(parents=True, exist_ok=True, mode=0o700)
         with tempfile.NamedTemporaryFile(dir=publishers, delete=False) as f:
             tmp = Path(f.name)
             f.write(secrets.token_hex(16).encode("ascii"))
@@ -66,9 +66,9 @@ hold(sys.argv[1])
 
 
 @contextmanager
-def sim_server(target, output, token, port):
+def sim_server(target, output, token, port, *, console_dir="/home/couch/couchmix-console"):
     remote = """import errno, sys
-sys.path.insert(0, '/home/couch/couchmix-console')
+sys.path.insert(0, sys.argv[3])
 from library.dev_publisher import serve_sim
 try:
     serve_sim(sys.argv[1], int(sys.argv[2]))
@@ -109,7 +109,7 @@ except (ValueError, EOFError):
             raise ValueError("the simulator disconnected while receiving the project") from None
         return reply(read_line)
 
-    with _session(target.python(remote, token, str(port)), upload) as (line, proc):
+    with _session(target.python(remote, token, str(port), console_dir), upload) as (line, proc):
         if not line.strip().isdigit() or not 0 < int(line) <= 65535:
             raise ValueError("the simulator could not start the publisher; check its image and port")
         yield f"http://127.0.0.1:{int(line)}/cmx/{token}/catalog.json", proc

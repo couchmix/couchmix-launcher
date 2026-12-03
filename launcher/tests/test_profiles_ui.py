@@ -8,7 +8,7 @@ library supervisor's design seed and its profiles.
 With one profile nothing asks who's playing. Needs PySide6: in
 the sim, from the repo root,
 
-  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_profiles_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_profiles_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -35,10 +35,10 @@ KIM = {"id": "p00000002", "name": "Kim", "avatar": 22}
 ONE = [{"id": "default", "name": "Player 1", "avatar": 31}]
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class Profiles(Driver, unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m17ui-")
+        self.tmp = tempfile.mkdtemp(prefix="profiles-")
         self.sock = os.path.join(self.tmp, "sup.sock")
 
     def tearDown(self):

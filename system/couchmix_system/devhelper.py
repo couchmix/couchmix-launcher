@@ -14,16 +14,10 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
   on      sshd for keys only and the console's user only (a drop-in
           checked with sshd -t), enabled and started; passwordless sudo
           for that user (/etc/sudoers.d/couchmix-dev, checked with visudo
-          -cf before it's put in place); then the bench's extras, in the
-          background (couchmix-devmode@extras.service), unless it's the
-          default's (boot).
-  extras  what the bench needs: the reboot fallback in dry run, as on the
-          dev Pi (~/.config/couchmix/reboot-dry-run: the bench's checks
-          kill services until it fires), and the user in systemd-journal
-          (the bench reads the journal, and the image's user isn't in
-          adm). Only what wasn't there already, and each is written down
-          before it's made, so off takes away what this put there, and
-          only that, even when it was stopped part way.
+          -cf before installation). Explicit developer mode also enables
+          the reboot dry run (~/.config/couchmix/reboot-dry-run) and adds
+          journal access for the bench. Record each new change before
+          applying it so off can undo an interrupted on.
   off     the user's authorized_keys (and authorized_keys2), the sudo
           rule, SSH (stopped, disabled, its sessions ended) and the extras,
           all gone.
@@ -35,8 +29,7 @@ user: the verb is in the unit's name, the user's name in a root-owned file.
           console that has no state yet (developer mode never turned on or
           off: the image's first boot), developer mode goes on by default:
           SSH and sudo as for on, but not the extras, which are for working
-          on Couchmix itself and want a network the first boot doesn't have
-          (off and on again from the TV brings them). Off writes the state,
+          on Couchmix itself (off and on again from the TV brings them). Off writes the state,
           so after it boot never turns developer mode on by itself again;
           an on that failed wrote none, and is tried again next boot.
   status  the state, as JSON.
@@ -49,8 +42,7 @@ no state), and off refuses. Nothing here may cost the dev Pi its SSH or
 its sudo.
 
 The state is /var/lib/couchmix-devmode/state.json, readable by everyone:
-couchmix-system shows it. on, off and boot hold a lock while they work;
-extras only while it writes the state, and off stops it first.
+couchmix-system shows it. on, off and boot hold a lock while they work.
 
 couchmix-system imports this file for the key checks (parse_key, add_key),
 so it uses the standard library only. Installed as root's own copy
@@ -88,7 +80,6 @@ EXTRA_GROUPS = ("systemd-journal",)
 MADE = "# Made by couchmix-devmode (developer mode)."
 
 SSH_UNIT = "ssh.service"
-EXTRAS_UNIT = "couchmix-devmode@extras.service"
 
 
 class Refused(Exception):
@@ -248,7 +239,7 @@ def sshd_text(user):
     # Debian's sshd_config includes sshd_config.d/*.conf before its own
     # lines, and sshd takes a setting's first value: the name sorts first,
     # so nothing else (an Imager or cloud-init drop-in) turns passwords on.
-    # One key file, the one enrolling writes, off removes and the TV counts:
+    # One key file, the one pairing writes, off removes and the TV counts:
     # OpenSSH's default also reads authorized_keys2.
     return (f"{MADE}\n# Keys only, and only the console's user. Turning developer mode off takes\n"
             f"# this file away and stops SSH.\n"
@@ -406,7 +397,8 @@ class Helper:
     def state(self):
         s = read_json(self.paths.state)
         s.setdefault("on", False)
-        s.setdefault("extras", {"state": "none"})
+        if not isinstance(s.get("extras"), dict):
+            s["extras"] = {"state": "none"}
         return s
 
     def save(self, s):
@@ -473,13 +465,10 @@ class Helper:
             if not s.get("on"):
                 s.update(on=True, how=how, since=int(self.clock()))
             s["error"] = None
-            s["extras"] = s.get("extras") or {"state": "none"}
-            if how != "default" and s["extras"].get("state") not in ("installed", "installing"):
-                s["extras"] = {**s["extras"], "state": "installing", "error": None}
+            if how != "default" and s["extras"].get("state") != "installed":
+                self.install_extras(s)
             self.save(s)
         self.say(f"on ({how}): SSH for {self.user}'s keys, sudo without a password")
-        if s["extras"]["state"] == "installing":
-            self.sh("systemctl", "start", "--no-block", EXTRAS_UNIT, check=False)
         return "on"
 
     def sudo_on(self):
@@ -521,8 +510,6 @@ class Helper:
         if why:
             raise Refused(f"developer mode stays on here ({why}): this console is for development. "
                           f"Take {self.paths.marker} away by hand first to turn it off.")
-        # The extras' install, if it's still going: stopped before anything.
-        self.sh("systemctl", "stop", EXTRAS_UNIT, check=False)
         key_err = None
         with self.locked():
             if self.why_locked():  # marked meanwhile
@@ -588,57 +575,30 @@ class Helper:
         with contextlib.suppress(FileNotFoundError):
             os.remove(self.paths.sshd_conf)
 
-    def note(self, **kw):
-        """Written down in the extras' state before it's made: lists are
-        added to (groups), anything else is set. off takes away what it
-        says, so an extras run stopped part way leaves nothing behind."""
-        with self.locked():
-            s = self.state()
-            x = s["extras"]
-            for k, v in kw.items():
-                if isinstance(v, list):
-                    x[k] = sorted(set(x.get(k) or []) | set(v))
-                else:
-                    x[k] = v
-            self.save(s)
-
-    def extras(self):
-        """Run by couchmix-devmode@extras.service. Each part on its own: a
-        failure is written down and the rest still goes."""
-        self.check_user()
-        with self.locked():
-            s = self.state()
-            if not s.get("on") or self.why_locked():
-                return "not on"
-            x = s["extras"]
-            x.update(state="installing", error=None)
-            self.save(s)
+    def install_extras(self, s):
+        """Record ownership before each change while holding the helper lock."""
+        x = s["extras"]
         errors = []
         # The reboot fallback's dry run: it's what lets the bench kill
         # services.
         dry = self.dry_run_path()
         try:
             if not self.as_user(lambda: os.path.lexists(dry)):
-                self.note(dry_run=True)
+                x["dry_run"] = True
+                self.save(s)
                 self.as_user(self.dry_run_fn())
         except Failed as e:
             errors.append(f"reboot dry run: {e}")
         for g in EXTRA_GROUPS:
             members = self.group_members(g)
             if members is not None and self.user not in members:
-                self.note(groups=[g])
+                x["groups"] = sorted(set(x.get("groups", [])) | {g})
+                self.save(s)
                 r = self.sh("gpasswd", "-a", self.user, g, check=False)
                 if r.returncode:
                     errors.append(f"group {g}: {(r.stderr or '').strip()[-200:]}")
-        with self.locked():
-            s = self.state()
-            x = s["extras"]
-            x.setdefault("dry_run", False)
-            x.update(state="failed" if errors else "installed", error="; ".join(errors)[:500] or None)
-            self.save(s)
-        self.say(f"extras {x['state']}: dry run {bool(x.get('dry_run'))}, groups {x.get('groups') or []}"
-                 + (f" ({x['error']})" if x["error"] else ""))
-        return x["state"]
+        x.setdefault("dry_run", False)
+        x.update(state="failed" if errors else "installed", error="; ".join(errors)[:500] or None)
 
     def dry_run_path(self):
         """While it's there, couchmix-reboot@ logs a reboot instead."""
@@ -716,8 +676,8 @@ class Helper:
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 1 or argv[0] not in ("on", "off", "extras", "boot", "status"):
-        print("usage: couchmix-devmode on|off|extras|boot|status", file=sys.stderr)
+    if len(argv) != 1 or argv[0] not in ("on", "off", "boot", "status"):
+        print("usage: couchmix-devmode on|off|boot|status", file=sys.stderr)
         return 2
     verb = argv[0]
     h = Helper()

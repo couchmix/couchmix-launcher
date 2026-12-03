@@ -253,9 +253,6 @@ class Fake:
         keep = ("id", "url", "name", "state", "size", "added", "players", "error", "unplayable",
                 "partial", "update", "cover_file")
         out = {k: g[k] for k in keep if k in g}
-        upd = g.get("update") if isinstance(g.get("update"), dict) else None
-        out["update_available"] = bool(upd and upd.get("state") == "available")
-        out["update_version"] = upd.get("version") if out["update_available"] else None
         p = self.mine(g)
         out.update({k: p[k] for k in ("last_played", "playtime_s") if k in p})
         out["has_save"] = (p.get("save") or {}).get("state") == "saved"
@@ -265,9 +262,6 @@ class Fake:
 
     def full(self, g):
         out = {k: v for k, v in g.items() if not k.startswith("_")}
-        upd = out.get("update") if isinstance(out.get("update"), dict) else None
-        out["update_available"] = bool(upd and upd.get("state") == "available")
-        out["update_version"] = upd.get("version") if out["update_available"] else None
         p = self.mine(g)
         for k in ("last_played", "playtime_s", "save"):
             out.pop(k, None)
@@ -497,7 +491,7 @@ class Fake:
         if g:
             self.mine(g)["last_played"] = time.time()
             self.mine(g)["save"] = {"state": "saved", "last_saved": time.time(), "bytes": 4096}
-            self.broadcast({"event": "saved", "game": gid, "id": gid, "cart": gid, "frame": None})
+            self.broadcast({"event": "saved", "game": gid, "cart": gid, "frame": None})
         detail = None
         if g and g.get("_launch") == "save_too_large":
             # Its saves outgrew its manifest's save space: the supervisor

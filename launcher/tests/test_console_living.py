@@ -21,10 +21,10 @@ from couchmix_launcher.console import Console  # noqa: E402
 from test_console import Base, Sock, game  # noqa: E402
 
 
-def screen(off_s=900, dim_s=None, power="on", outputs=()):
+def screen(off_s=900, power="on", outputs=()):
     """couchmix-system's "system" event, with only what these read."""
     return {"event": "system", "display": {"outputs": list(outputs), "trial": None, "error": None,
-                                           "screen": {"off_s": off_s, "dim_s": dim_s, "power": power}},
+                                           "screen": {"off_s": off_s, "power": power}},
             "sound": {}, "power": None}
 
 
@@ -191,14 +191,6 @@ class Sleep(LivingBase):
         c.on_system(screen(off_s=0))
         self.idle(7200, step=60)
         self.assertEqual(c.sleep, "awake")
-
-    def test_a_tools_short_timer(self):
-        c = self.connect()
-        c.on_system(screen(off_s=60, dim_s=20))
-        self.idle(21, step=1)
-        self.assertEqual(c.sleep, "dim")
-        self.idle(40, step=1)
-        self.assertEqual(c.sleep, "off")
 
     def test_left_off_by_a_launcher_before(self):
         c = self.connect()

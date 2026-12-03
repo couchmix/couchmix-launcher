@@ -59,12 +59,13 @@ summarize). Standard library only, but the pad needs python3-evdev.
 """
 
 import argparse
+from contextlib import ExitStack
 import functools
 import hashlib
-import http.server
 import json
 import math
 import os
+from pathlib import Path
 import platform
 import random
 import re
@@ -74,6 +75,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -83,8 +85,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONSOLE = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, CONSOLE)
+sys.path.append(os.path.join(os.path.dirname(CONSOLE), "dev"))  # repository copy of the publisher
+import lan_serve  # noqa: E402
 from couchmix_bench import Pad, Sup, claim  # noqa: E402
 from library import urls  # noqa: E402
+from runner import manifest  # noqa: E402
 from runner.saves import scan as scan_saves  # noqa: E402
 
 DEFAULT_CARTS = ["probe"]  # carts/out/probe.cmx
@@ -765,40 +770,49 @@ def ensure_cache(cache, names, dev_carts, log=print):
     """Copy the selected carts from dev_carts into the cache."""
     os.makedirs(cache, exist_ok=True)
     for name in names:
-        dst = os.path.join(cache, name + ".cmx")
-        src = os.path.join(dev_carts, name + ".cmx")
-        if not os.path.isfile(src):
-            raise RuntimeError(f"{name}: {src} isn't there")
-        have = sha256(src)
-        if os.path.isfile(dst) and sha256(dst) == have:
-            continue
-        log(f"caching {name} from {src}")
-        shutil.copyfile(src, dst + ".part")
-        os.replace(dst + ".part", dst)
+        if not name or os.path.basename(name) != name:
+            raise ValueError(f"invalid cart name: {name!r}")
+        for suffix in (".cmx", ".cmx.json"):
+            filename = name + suffix
+            src, dst = Path(dev_carts, filename), Path(cache, filename)
+            if not src.is_file():
+                raise RuntimeError(f"{name}: {src} isn't there")
+            if dst.is_file() and sha256(dst) == sha256(src):
+                continue
+            log(f"caching {src}")
+            tmp = dst.with_suffix(dst.suffix + ".part")
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)
 
 
-class CartHandler(http.server.SimpleHTTPRequestHandler):
-    """The cache, read-only. /churn/<file> is <file> again under a URL of
-    its own, so the churned game is a different game."""
+class LocalConsole:
+    """Run the kit's publisher helper as the current console user."""
 
-    def translate_path(self, path):
-        return super().translate_path(re.sub(r"^/churn/", "/", path))
-
-    def log_message(self, *args):
-        pass
+    @staticmethod
+    def python(script, *args):
+        return [sys.executable, "-c", script, *args]
 
 
 class CartServer:
-    def __init__(self, directory, port):
-        handler = functools.partial(CartHandler, directory=directory)
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
-        self.httpd.daemon_threads = True
-        self.base = f"http://127.0.0.1:{port}"
-        threading.Thread(target=self.httpd.serve_forever, name="carts", daemon=True).start()
+    """Publish exactly the selected archives and sidecars in a scoped session."""
+
+    def __init__(self, directory, port, names):
+        token = lan_serve.project_token(directory, directory)
+        with ExitStack() as setup:
+            root = Path(setup.enter_context(tempfile.TemporaryDirectory(dir=directory)))
+            (root / "churn").mkdir()
+            for name in dict.fromkeys(names):
+                for suffix in (".cmx", ".cmx.json"):
+                    file = name + suffix
+                    os.link(Path(directory, file), root / file)
+                    if name == names[0]:
+                        os.link(root / file, root / "churn" / file)
+            url, _ = setup.enter_context(lan_serve.sim_server(LocalConsole(), root, token, port, console_dir=CONSOLE))
+            self.base = url.rsplit("/", 1)[0]
+            self.session = setup.pop_all()
 
     def close(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
+        self.session.close()
 
 
 # ─── the console, from outside ────────────────────────────────────────────
@@ -1314,8 +1328,11 @@ class Soak:
         r = self.con.call("add", url=url, timeout=10)
         if r.get("ok") and r.get("duplicate"):
             rec = self.con.call("game", id=r["id"]).get("game") or {}
-            if rec.get("state") != "installed" or rec.get("sha256") != have:
-                other = "" if rec.get("sha256") == have else ", another build"
+            sidecar = manifest.read_file(os.path.join(self.a.cache, name + ".cmx.json"))
+            same_build = (rec.get("sha256") == have
+                          and rec.get("manifest_sha256") == manifest.base_manifest_sha256(sidecar))
+            if rec.get("state") != "installed" or not same_build:
+                other = "" if same_build else ", another build"
                 self.log(f"{name}: the library has it {rec.get('state')}{other}: added again")
                 self.con.call("remove", id=r["id"])
                 r = self.con.call("add", url=url, timeout=10)
@@ -1343,7 +1360,7 @@ class Soak:
 
     def setup(self):
         a = self.a
-        self.server = CartServer(a.cache, a.port)
+        self.server = CartServer(a.cache, a.port, self.names)
         self.con.connect(30)
         self.ensure_idle()
         self.reboot_dry_run = os.path.exists(os.path.expanduser("~/.config/couchmix/reboot-dry-run"))
@@ -1354,10 +1371,10 @@ class Soak:
             self.hands.plug()
         self.games = {}
         for name in self.names:
-            self.games[name] = self.install(name, f"{self.server.base}/{name}.cmx")
+            self.games[name] = self.install(name, f"{self.server.base}/{name}.cmx.json")
             self.cart_names[self.games[name]] = name
             self.beat()
-        self.churn_url = f"{self.server.base}/churn/{self.names[0]}.cmx"
+        self.churn_url = f"{self.server.base}/churn/{self.names[0]}.cmx.json"
         self.churn_gid = urls.game_id(urls.normalize(self.churn_url))
         self.cart_names[self.churn_gid] = self.names[0] + " (churn)"
         self.churn_sha = sha256(os.path.join(a.cache, self.names[0] + ".cmx"))
@@ -2530,9 +2547,15 @@ def leak_main(a):
         time.sleep(a.every)
 
 
-def soak_games(con, port):
+def soak_games(con, port, cache):
     """The library's games the soak added: their URL is its server's."""
-    base = f"http://127.0.0.1:{port}/"
+    if not Path(cache).is_dir():
+        return []
+    try:
+        token = lan_serve.project_token(cache, cache, create=False)
+    except FileNotFoundError:
+        return []
+    base = f"http://127.0.0.1:{port}/cmx/{token}/"
     out = []
     for g in con.call("library", timeout=10).get("games", []):
         rec = con.call("game", id=g["id"]).get("game") or {}
@@ -2547,7 +2570,7 @@ def clean_main(a):
     con = Console(a.socket)
     con.connect(10)
     try:
-        games = soak_games(con, a.port)
+        games = soak_games(con, a.port, a.cache)
         for gid, name in games:
             r = con.call("remove", id=gid)
             print(f"{gid} {name}: {'removed' if r.get('ok') else r}")
@@ -2602,6 +2625,7 @@ def main(argv=None):
     s = sub.add_parser("summarize", help="write <dir>/soak.md")
     s.add_argument("dir")
     c = sub.add_parser("clean", help="remove the soak's games from the library (saves stay)")
+    c.add_argument("--cache", default=os.path.join(home, "soak-cache"), help="the cache used for the run")
     c.add_argument("--port", type=int, default=DEFAULT_PORT)
     c.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"))
     claim.add_args(c)

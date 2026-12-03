@@ -19,7 +19,7 @@ DEV = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEV))
 render = runpy.run_path(str(DEV / "render-installers.py"))["render"]
 release_native = runpy.run_path(str(DEV / "tests/release-native.py"))
-installed_sim = runpy.run_path(str(DEV / "spikes/installed-sim.py"))
+installed_sim = runpy.run_path(str(DEV / "tests/installed-sim.py"))
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
 # Stand in for the Windows API when running the installer offline, including on Unix.

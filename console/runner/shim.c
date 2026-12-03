@@ -39,11 +39,6 @@
  *     their gain ramped, then are paused. PulseAudio S16LE writes are
  *     ramped and their producer waits. A quit lets them go silent, and
  *     a quit while the game plays fades them out first, as the Q comes.
- *   - the pause notice, the shim's two exports, for a game that wants to
- *     know of a pause (Defold's couchmix extension, by dlsym):
- *     couchmix_pause_notice(1) gives it one frame more after an S before
- *     its present stops it, and couchmix_pause_state() says a pause is
- *     coming or has been (below).
  *   - COUCHMIX_APP_ID: every xdg_toplevel the game makes has it as its
  *     app id (wl_proxy_marshal_array_flags), whether or not the game sets
  *     one (GLFW doesn't), so the compositor's rules and the supervisor's
@@ -277,10 +272,6 @@ static __thread int depth; /* a hooked call inside another counts once */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 static int pause_wanted, quitting;
-/* The pause notice (couchmix_pause_notice, below), under mu. */
-static int notice_frames;    /* asked for: 0, stop at the next present, or 1 */
-static int notice_left = -1; /* presents left before this pause stops the game; -1: no notice under way */
-static unsigned resumes;     /* pauses the game was let go from, other than for a quit */
 static unsigned pause_seq, active_pause_seq, done_seq;
 static int stopped;          /* threads stopped in the pause (pause_here) */
 static int pumper, resuming;
@@ -1420,8 +1411,6 @@ static void pause_here(void)
     while (resuming || (stopped > 0 && active_pause_seq != pause_seq))
         pthread_cond_wait(&cv, &mu);
     if (!pause_wanted || quitting) {
-        if (!pause_wanted)
-            notice_left = -1;
         pthread_mutex_unlock(&mu);
         return;
     }
@@ -1433,8 +1422,6 @@ static void pause_here(void)
         atomic_store(&raw_clock_state, RAW_FROZEN | (raw_pause_start - raw_pause_total));
         pause_beat_us = now_us();
     }
-    if (notice_left < 0)
-        notice_left = 0; /* stopped in a pump: no notice, but the pause shows (couchmix_pause_state) */
     if (first) {
         pthread_mutex_unlock(&mu);
         beat('S', atomic_load(&frame), now_us());
@@ -1481,8 +1468,6 @@ static void pause_here(void)
     if (raw_pause_start && end > raw_pause_start)
         raw_pause_total += end - raw_pause_start;
     atomic_store(&raw_clock_state, raw_pause_total);
-    notice_left = -1;
-    resumes += !quit;
     resuming = 1;
     pthread_mutex_unlock(&mu);
     if (pump)
@@ -1495,40 +1480,6 @@ static void pause_here(void)
     done_seq = seq;
     pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);
-}
-
-/* The pause notice, for a game that wants to know of a pause: to save, to
- * show its own menu when it's back (Defold's couchmix extension, which
- * finds these with dlsym; a game links nothing of ours). Asked with
- * couchmix_pause_notice(1), the present that sees an S lets the game go on
- * for one frame more, and the next one stops it, so S still goes out
- * within a frame; more than 1 is taken as 1, and 0 (as it starts) stops it
- * at the next present again. Stopped on a still screen, in SDL's event
- * pump, it has no notice. -> 1, or 0 where the console can't pause the
- * game (no COUCHMIX_CONTROL_FD). */
-EXPORT int couchmix_pause_notice(int frames)
-{
-    pthread_mutex_lock(&mu);
-    notice_frames = frames > 0;
-    pthread_mutex_unlock(&mu);
-    return ctl_fd >= 0;
-}
-
-/* (resumes << 1) | paused: paused is 1 from the present that sees an S
- * (or the pump that stops on one) until the game is let go, so in a notice
- * frame, and while it's stopped; resumes counts the pauses it was let go
- * from, but for a quit. A game polls it each frame: paused says a pause is
- * coming; a new count, that one came and went (with no notice: on a still
- * screen, or before the game asked); paused gone with the count the same,
- * that the pause ended with no resume counted (a Resume that came before
- * the pause stopped it, or a quit, before or after the stop, which closes
- * the window or sends SIGTERM next). */
-EXPORT unsigned couchmix_pause_state(void)
-{
-    pthread_mutex_lock(&mu);
-    unsigned st = resumes << 1 | (pause_wanted && !quitting && notice_left >= 0);
-    pthread_mutex_unlock(&mu);
-    return st;
 }
 
 static void presented(void)
@@ -1571,15 +1522,8 @@ static void presented(void)
     }
     pthread_mutex_lock(&mu);
     int p = pause_wanted && !quitting;
-    if (!p)
-        notice_left = -1;
-    else if (notice_left < 0)
-        notice_left = notice_frames; /* the pause's first present: its notice, if the game asked */
-    int notice = p && notice_left > 0;
-    if (notice)
-        notice_left--;
     pthread_mutex_unlock(&mu);
-    if (p && !notice)
+    if (p)
         pause_here();
 }
 

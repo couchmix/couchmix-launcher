@@ -15,10 +15,10 @@
 !system/couchmix_system
 !system/sim/bin/wlopm
 !system/sim/fake_wlopm.py
-!system/sim/fake_wlr_randr.py
 !dev
 dev/tests
-dev/spikes
+console/input/test_*.py
+console/runner/tests
 **/__pycache__
 **/*.pyc
 **/*.so

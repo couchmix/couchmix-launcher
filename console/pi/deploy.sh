@@ -1,7 +1,7 @@
 #!/bin/sh
 # From the Mac: copy the console services, the launcher and couchmix-system
 # (the repo's console/, launcher/ and system/) to the Pi and run setup there.
-#   pi/deploy.sh [--who WHO] [--no-wait] pi@couchmix.local    (from console/)
+#   pi/deploy.sh [--who WHO] [--no-wait] couchmix@couchmix.local    (from console/)
 # It waits while someone else holds the Pi's claim (pi/claim.sh); --who, or
 # $COUCHMIX_WHO, is your name on it, and --no-wait gives up instead (exit 75).
 set -eu
@@ -22,11 +22,12 @@ cd "$(dirname "$0")/.."
 pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
 rsync -az --delete \
   --exclude results/ --exclude '__pycache__/' \
-  --exclude tests/ --exclude sim/ \
+  --exclude tests/ --exclude sim/ --exclude /bench/ --exclude /carts/ \
+  --exclude 'test_*.py' --exclude /bt/Dockerfile.test --exclude /bt/run-tests.sh \
   --exclude 'runner/couchmix-shim.so' \
   -- ./ "$HOST:couchmix-console/"
-rsync -az --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ../launcher/ "$HOST:couchmix-launcher/"
-rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ../system/ "$HOST:couchmix-system/"
+rsync -az --delete --exclude results/ --exclude '__pycache__/' --exclude tests/ -- ../launcher/ "$HOST:couchmix-launcher/"
+rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ -- ../system/ "$HOST:couchmix-system/"
 # The copies on the Pi have no .git: Settings > About reads these.
 rev=$(git describe --always --dirty --abbrev=12)
 rev_q="'"$(printf %s "$rev" | sed "s/'/'\\\\''/g")"'"

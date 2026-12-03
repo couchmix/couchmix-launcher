@@ -26,12 +26,12 @@ import time
 import wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_sound import RT, call, monitor_follows_volume, wpctl_volume  # noqa: E402
+from check_sound import RT, call, monitor_follows_volume, set_muted, set_volume, wpctl_volume  # noqa: E402
 
 
 def bursts(path, window_ms=5, quiet_ms=60, floor=300):
-    """[(start s, peak)] of each sound in the recording: windows whose peak
-    clears floor, a new one after quiet_ms of quiet."""
+    """Return the bursts (start s, peak) and duration of the recording.
+    A new burst starts after quiet_ms with no window clearing floor."""
     with wave.open(path) as w:
         ch, rate = w.getnchannels(), w.getframerate()
         left = array.array("h", w.readframes(w.getnframes()))[0::ch]
@@ -46,12 +46,12 @@ def bursts(path, window_ms=5, quiet_ms=60, floor=300):
             else:
                 out[-1][1] = max(out[-1][1], peak)
             last = t
-    return out
+    return out, len(left) / rate
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--out", default=os.path.expanduser("~/couchmix/results/m015-tick"))
+    p.add_argument("--out", default=os.path.expanduser("~/couchmix/results/volume-tick"))
     p.add_argument("--system", default=os.path.join(RT, "couchmix-system.sock"))
     args = p.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -63,7 +63,7 @@ def main():
                             "--channels", "2", "--format", "s16", wav])
     out = {"sink": sink, "before": before, "steps": []}
     try:
-        call(args.system, {"cmd": "volume", "set": 60})
+        set_volume(args.system, 60)
         time.sleep(1.5)
         t0 = time.monotonic()
         for step in (-1, -1, -1, 1, 1, 1):
@@ -80,18 +80,22 @@ def main():
         out["held"] = {"at": held_at, "steps": 10, "ticked": sum(bool(x) for x in held)}
         time.sleep(1.0)
     finally:
+        stopped = time.monotonic()
         rec.terminate()
         rec.wait()
-        call(args.system, {"cmd": "volume", "set": before["volume"]})
-        if before.get("muted"):
-            call(args.system, {"cmd": "mute", "on": True})
-        monitor_follows_volume(False)
-    # The recording started before t0: line its bursts up with the steps by
-    # the first one, the set to 60's own tick, 1.5 s before the first step.
-    heard = bursts(wav)
+        try:
+            set_volume(args.system, before["volume"])
+            if before.get("muted"):
+                set_muted(args.system, True)
+        finally:
+            monitor_follows_volume(False)
+    # Align t0 to the end of the recording. The setup and individual steps
+    # can be silent, so the first burst needn't be the setup tick.
+    heard, duration = bursts(wav)
     out["heard"] = heard
-    start = heard[0][0] if heard else 0
-    singles = [b for b in heard if start + 1.0 < b[0] < start + 1.5 + out["held"]["at"] - 0.5]
+    start = duration - (stopped - t0)
+    held_start = start + out["held"]["at"] - 0.5
+    singles = [b for b in heard if start - 0.5 <= b[0] < held_start]
     out["single_ticks_heard"] = len(singles)
     if len(singles) >= 6:
         peaks = [b[1] for b in singles[:6]]
@@ -100,7 +104,7 @@ def main():
         out["quieter_then_louder"] = peaks[0] > peaks[1] > peaks[2] < peaks[3] < peaks[4] < peaks[5]
         want = (60 / 45) ** 3
         out["peak_60_vs_45"] = {"heard": round(peaks[5] / peaks[2], 2), "cubic": round(want, 2)}
-    held_ticks = [b for b in heard if b[0] >= (singles[-1][0] + 0.5 if singles else 0)]
+    held_ticks = [b for b in heard if b[0] >= held_start]
     out["held_ticks_heard"] = len(held_ticks)
     out["after"] = wpctl_volume()
     print(json.dumps(out, indent=1))

@@ -748,7 +748,7 @@ class SupervisorHardeningTests(unittest.TestCase):
             shutil.rmtree(sock_dir, ignore_errors=True)
 
     def test_installed_root_never_prefers_rogue_manifest_inside_root(self):
-        from runner import run as cartrun
+        from runner.tests import harness as cartrun
         game_dir = os.path.join(self.tmp, "installed-game")
         root = os.path.join(game_dir, "root")
         os.makedirs(root, exist_ok=True)
@@ -756,8 +756,14 @@ class SupervisorHardeningTests(unittest.TestCase):
         rogue = {**DEFAULT_MANIFEST, "name": "Rogue", "exec": ["bin/evil"]}
         Path(game_dir, "manifest.json").write_text(json.dumps(checked))
         Path(root, "manifest.json").write_text(json.dumps(rogue))
-        self.assertEqual(sup_mod.tree_manifest(root)["exec"], ["bin/checked"])
+        for path in (root, root + "/", root + "/."):
+            with self.subTest(path=path):
+                self.assertEqual(sup_mod.tree_manifest(path)["exec"], ["bin/checked"])
         self.assertEqual(cartrun.read_manifest(root).exec, ["bin/checked"])
+        alias = os.path.join(game_dir, "alias")
+        os.symlink(root, alias)
+        with self.assertRaises(OSError):
+            sup_mod.tree_manifest(alias + "/.")
 
 
 if __name__ == "__main__":

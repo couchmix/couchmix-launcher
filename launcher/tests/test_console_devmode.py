@@ -195,13 +195,13 @@ class Screen(DevBase):
         v = self.view()
         self.assertEqual((v["status"]["text"], v["status"]["icon"], v["buttons"]), ("Turning on...", "busy", []))
         self.press("confirm")  # nothing to press
-        self.state(on=True, keys=0, extras="installing")
+        self.state(on=True, keys=0, extras="installed")
         v = self.view()
-        self.assertEqual((v["line"], v["command"]), (devmode.READY_LINE, "couchmix-dev pair"))
-        self.assertEqual(f"{v['line']} {v['command']}", "Ready. On a computer on this network, run: couchmix-dev pair")
+        self.assertEqual((v["line"], v["command"]), (devmode.READY_LINE, "couchmix pair"))
+        self.assertEqual(f"{v['line']} {v['command']}", "Ready. On a computer on this network, run: couchmix pair")
         self.assertEqual(v["rows"], [{"label": "SSH", "detail": "couchmix@couchmix.local", "tone": ""},
                                      {"label": "Keys", "detail": "None yet", "tone": "muted"},
-                                     {"label": "Bench tools", "detail": "Installing...", "tone": "muted"}])
+                                     {"label": "Bench tools", "detail": "Installed", "tone": ""}])
         self.assertEqual((v["buttons"], v["focus"]), (["Done", "Turn off"], 0))
         self.assertEqual(self.system.cmds().count("devmode_pair"), 0, "nothing asked of pairing")
 
@@ -227,12 +227,11 @@ class Screen(DevBase):
         self.state(on=True, ssh="failed")
         self.assertEqual(self.view()["rows"][0], {"label": "SSH", "detail": "Not running", "tone": "coral"})
 
-    def test_bench_tools_once_fetched(self):
+    def test_bench_tools_status(self):
         """A console that's on by default has none, and doesn't say so."""
         self.to_screen(on=True)
         self.assertNotIn("Bench tools", [r["label"] for r in self.view()["rows"]])
-        for x, words, tone in (("installing", "Installing...", "muted"), ("installed", "Installed", ""),
-                               ("failed", "Couldn't install", "coral")):
+        for x, words, tone in (("installed", "Installed", ""), ("failed", "Couldn't install", "coral")):
             self.state(on=True, extras=x)
             self.assertEqual(self.view()["rows"][-1], {"label": "Bench tools", "detail": words, "tone": tone})
 
@@ -282,7 +281,7 @@ class Screen(DevBase):
         v = self.view()
         self.assertEqual(v["rows"][0], {"label": "Developer mode", "detail": "On, set up by setup.sh", "tone": ""})
         self.assertNotIn("Bench tools", [r["label"] for r in v["rows"]], "setup.sh's own")
-        self.assertEqual((v["buttons"], v["command"]), (["Done"], "couchmix-dev pair"), "no Turn off")
+        self.assertEqual((v["buttons"], v["command"]), (["Done"], "couchmix pair"), "no Turn off")
         self.press("right", "confirm")
         self.assertEqual((c.screen, c.confirm), ("settings", None))
         self.assertEqual([m for m in self.sent("devmode") if m.get("on") is False], [])

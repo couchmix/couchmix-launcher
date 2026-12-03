@@ -18,7 +18,7 @@ IGNORE = os.path.join(REPO, "dev", "Dockerfile.dockerignore")
 # devmode/ and root/ are its root helpers' installs, which
 # setup.sh and the image put in place as root: not the dev console's.
 NOT_RUN = {
-    "launcher": {"README.md", "deploy.sh", "install-pi.sh", "packages.txt", "sim", "systemd", "tests",
+    "launcher": {"README.md", "deploy.sh", "install-pi.sh", "packages.txt", "systemd", "tests",
                  "results"},
     "system": {"README.md", "deploy.sh", "pi", "systemd", "tests", "sim", "devmode", "root"},
 }

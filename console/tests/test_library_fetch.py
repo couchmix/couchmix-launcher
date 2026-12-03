@@ -142,7 +142,7 @@ def blob(size, seed=b"a"):
 
 def big_cart(size, seed=b"a", program=None):
     """A valid cart about `size` bytes long."""
-    return cart(manifest={**DEFAULT_MANIFEST, "name": f"Big {seed.decode()}"}, program=program,
+    return cart(program=program,
                 files=[("payload/blob.bin", blob(size, seed))], compression=zipfile.ZIP_STORED)
 
 
@@ -215,7 +215,7 @@ class FetchBase(unittest.TestCase):
         cls.srv.stop()
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m3lib-fetch-")
+        self.tmp = tempfile.mkdtemp(prefix="cmx-library-fetch-")
         self.lib = os.path.join(self.tmp, "library")
         self.dl = os.path.join(self.tmp, "downloads")
         os.makedirs(self.lib)
@@ -1147,11 +1147,6 @@ class ManifestsAndUpdates(FetchBase):
         self.assertEqual(update.last["packs"], rc.last["packs"])
         self.assertNotIn("downloading", update.states())
 
-        # Pre-pack consoles may have recorded the hash of a whole sidecar
-        # with packs as an unknown field. Recover the base hash from disk.
-        old_digest = fetch.mf.manifest_sha256(original)
-        legacy = self.run_worker(url, extra=("--check-update", *opts[:-1], old_digest))
-        self.assertEqual(legacy.last["status"], "up_to_date")
         self.srv.put(path, json.dumps({**base, "release": 1}).encode())
         rollback = self.run_worker(url, extra=("--check-update", *opts))
         self.assertTrue(rollback.last["rollback_ignored"])
@@ -1185,7 +1180,6 @@ class ManifestsAndUpdates(FetchBase):
         r = self.run_worker(self.srv.url("/sub/v1.cmx.json"))
         self.assertInstalled(r, v1)
         inst = self.installed()
-        self.assertEqual(inst["source"], {"kind": "url"})
         self.assertEqual(inst["cart_url"], self.srv.url("/sub/v1.cmx"))
         self.assertEqual(inst["release"], 1)
         self.assertEqual(inst["sha256"], hashlib.sha256(v1).hexdigest())

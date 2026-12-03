@@ -20,7 +20,7 @@ import distribution
 spec = importlib.util.spec_from_file_location("build_release", DEV / "build-release.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
-smoke_spec = importlib.util.spec_from_file_location("installed_sim", DEV / "spikes/installed-sim.py")
+smoke_spec = importlib.util.spec_from_file_location("installed_sim", DEV / "tests/installed-sim.py")
 smoke = importlib.util.module_from_spec(smoke_spec)
 smoke_spec.loader.exec_module(smoke)
 
@@ -194,6 +194,7 @@ class Release(unittest.TestCase):
         page.status = 200
         stderr = io.StringIO()
         with mock.patch.object(subprocess, "run", side_effect=run), mock.patch.object(sys, "stderr", stderr), \
+                mock.patch.object(subprocess, "check_output", return_value="127.0.0.1\n"), \
                 mock.patch.dict(sys.modules, {"playwright.sync_api": mock.Mock()}), \
                 mock.patch.object(smoke.urllib.request, "urlopen", return_value=page), \
                 tempfile.TemporaryDirectory() as work:
@@ -331,14 +332,11 @@ class Release(unittest.TestCase):
             release.publish(TAG, self.dist, self.repo)
         self.assertEqual(self.writes, ["create", "upload", "edit"])
 
-    def test_hardware_only_and_retagged_candidates_cannot_publish(self):
+    def test_mismatched_image_and_retagged_candidates_cannot_publish(self):
         image = self.resolve()
-        release.build(TAG, self.archive, self.dist)
         self.enter_patch(mock.patch.object(release, "resolve_image", return_value=image))
         self.enter_patch(mock.patch.object(distribution, "_gh", side_effect=self.gh))
         remote = self.enter_patch(mock.patch.object(distribution, "_release"))
-        with self.assertRaisesRegex(ValueError, "dev-console.json"):
-            release.publish(TAG, self.dist)
         release.build(TAG, self.archive, self.dist, dict(image, digest="sha256:" + "0" * 64))
         with self.assertRaisesRegex(ValueError, "dev-console.json"):
             release.publish(TAG, self.dist)

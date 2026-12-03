@@ -159,7 +159,7 @@ def verified_fingerprint(path, expected, digest=None):
         return current
     # Link creation and retirement change ctime on *both* installs. Only
     # content-aware receipts can distinguish that from a same-size edit
-    # whose mtime was restored. Old stat-only receipts keep their strict check.
+    # whose mtime was restored. Whole-archive receipts keep their strict stat check.
     if digest is None or current[:3] != expected[:3]:
         return None
     # Cache only an identity whose bytes we have actually rehashed. Unlinking

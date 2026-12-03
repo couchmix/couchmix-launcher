@@ -6,7 +6,7 @@
 #                                  EGL, Wayland and OpenAL a GLFW game links, linked
 #                                  or dlopen()ed; PulseAudio, idle checkpoints,
 #                                  the pause clock, Vulkan resolver dispatch,
-#                                  its pause notice, and the scale it hides)
+#                                  and the scale it hides)
 CFLAGS ?= -O2 -g
 CFLAGS += -Wall -Wextra -Wno-unused-parameter -fPIC
 
@@ -31,9 +31,6 @@ tests/libnative-stub.so: tests/native_stub.c
 	$(CC) $(CFLAGS) -shared -o $@ $<
 
 tests/shim_native_test: tests/shim_native_test.c tests/libnative-stub.so
-	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
-
-tests/shim_notice_test: tests/shim_notice_test.c tests/libnative-stub.so
 	$(CC) $(CFLAGS) -o $@ $< -Ltests -lnative-stub -Wl,-rpath,'$$ORIGIN' -lpthread -ldl
 
 tests/shim_idle_test: tests/shim_idle_test.c tests/libnative-stub.so
@@ -99,7 +96,7 @@ tests/shim_shader_cache_test: tests/shim_shader_cache_test.c
 tests/shim_shader_cache_direct_test: tests/shim_shader_cache_test.c tests/shadercache/libegl-gl-stub.so tests/shadercache/libvulkan.so.1
 	$(CC) $(CFLAGS) -DSHIM_SC_TEST_DIRECT -o $@ $< -Ltests/shadercache -l:libegl-gl-stub.so -l:libvulkan.so.1 -Wl,-rpath,'$$ORIGIN/shadercache' -ldl
 
-test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test tests/shim_notice_test \
+test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test \
       tests/shim_scale_test tests/shim_local_test tests/shim_idle_test tests/shim_pulse_test \
       tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan/layer.so $(LOCAL_LIBS) \
       tests/shim_shader_cache_test tests/shim_shader_cache_direct_test \
@@ -110,7 +107,6 @@ test: couchmix-shim.so tests/shim_test tests/shim3_test tests/shim_native_test t
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim3_test quit-playing
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_native_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_native_test quit-playing
-	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_notice_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_scale_test
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_scale_test native
 	LD_PRELOAD=$(CURDIR)/couchmix-shim.so tests/shim_local_test tests/local libopenal.so.1
@@ -154,7 +150,7 @@ density: tests/density/bin/density
 
 clean:
 	rm -rf couchmix-shim.so tests/libSDL2-stub.so tests/shim_test tests/libSDL3-stub.so tests/shim3_test \
-	  tests/libnative-stub.so tests/shim_native_test tests/shim_notice_test tests/shim_scale_test tests/local \
+	  tests/libnative-stub.so tests/shim_native_test tests/shim_scale_test tests/local \
 	  tests/shim_idle_test tests/libpulse-stub.so tests/shim_pulse_test \
 	  tests/shim_vulkan_test tests/shim_vulkan_direct_test tests/vulkan \
 	  tests/shim_shader_cache_test tests/shim_shader_cache_direct_test tests/shadercache \

@@ -46,11 +46,6 @@ def is_verified_inode(identity, digest):
         return False
 
 
-def clear_verified_inodes():
-    with _plans_lock:
-        _verified_inodes.clear()
-
-
 class ArchivePlan:
     """Verified stored-ZIP prefix layout and SHA-256 checkpoints for an unmodified archive."""
 
@@ -87,12 +82,6 @@ def _pop_plan(st):
     key = stat_identity(st)
     with _plans_lock:
         return _plans.pop(key, None)
-
-
-def clear_plans():
-    with _plans_lock:
-        _plans.clear()
-        _active_plans.clear()
 
 
 def take_plan(out):

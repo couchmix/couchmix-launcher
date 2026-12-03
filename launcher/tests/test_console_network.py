@@ -15,6 +15,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+from keyboard_driver import plan_password
+
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher.navigation import LauncherMenus  # noqa: E402
 from couchmix_launcher.netsetup import PASSWORD_PEEK_S, SETTLE_S, join_words, signal_bars  # noqa: E402
@@ -248,7 +250,7 @@ class NetworkSection(NetBase):
         self.assertEqual(c.screen, "wifipass")
         v = c.wifipass_view()
         self.assertEqual((v["title"], v["hidden"], v["show"], v["text"]), (UP, True, "Show", ""))
-        for a in osk.plan_password("up the stairs")[:-1]:
+        for a in plan_password("up the stairs")[:-1]:
             self.press(a)
         v = c.wifipass_view()
         self.assertEqual(v["text"], "•" * (len("up the stairs") - 1) + "s", "last char briefly peeked")
@@ -365,7 +367,8 @@ class NetworkSection(NetBase):
         c.type_text("k")
         self.assertEqual(c.wifipass_view()["text"], "••••••••k")
         kb = c.wifi["kb"]
-        kb.focus_show()
+        kb.focus_field()
+        kb.move(1, 0)
         self.pad("confirm")  # Show
         self.assertEqual(c.wifipass_view()["hidden"], False)
         self.assertEqual(c.wifipass_view()["text"], kb.text)
@@ -480,6 +483,41 @@ class Review(NetBase):
     """Joins followed apart from their screen, the password kept out of the
     log, a few sentences and the dark."""
 
+    def test_net_job_disconnect_clears_when_unnumbered_or_off_join_screen(self):
+        c = self.connect()
+        c.on_system({"event": "network", "network": {
+            "wifi": {"available": True, "enabled": True, "connected": False, "ssid": None,
+                     "networks": [{"ssid": "Cafe", "signal": 80, "secure": False, "saved": False}]},
+            "ethernet": {"connected": False},
+            "connectivity": "none",
+            "job": None,
+        }})
+        # Start an open join: net_job has n=None before couchmix-system replies.
+        c.start_join("Cafe", None, "settings")
+        self.assertTrue(c.net_busy())
+        self.assertEqual(c.screen, "wifijoin")
+        # Back out of wifijoin while n is still None, then couchmix-system disconnects!
+        c.press("back", "pad0")
+        self.assertEqual(c.screen, "settings")
+        self.assertTrue(c.net_busy())
+        c.on_system_down()
+        self.assertFalse(c.net_busy())
+        self.assertIsNone(c.net_job)
+
+        # Also test forget job disconnecting before reply arrives.
+        c.on_system({"event": "network", "network": {
+            "wifi": {"available": True, "enabled": True, "connected": False, "ssid": None,
+                     "networks": [{"ssid": "OldNet", "signal": 70, "secure": True, "saved": True}]},
+            "ethernet": {"connected": False},
+            "connectivity": "none",
+            "job": None,
+        }})
+        c.ask_forget_net("OldNet")
+        c.forget_net_answered(c.confirm)
+        self.assertTrue(c.net_busy())
+        c.on_system_down()
+        self.assertFalse(c.net_busy())
+
     def test_the_password_cant_be_rebuilt_from_the_log(self):
         """Typed on the pad, every press logged (pad_button with its action,
         focus_moved with the key) spelled the password. Now only counted,
@@ -490,7 +528,7 @@ class Review(NetBase):
         self.assertEqual((c.screen, self.inp.last("quiet")), ("wifipass", {"cmd": "quiet", "on": True}))
         n = len(self.kinds("pad_button"))
         secret = "Tr0ub4dor&3!xyz"
-        plan = osk.plan_password(secret)
+        plan = plan_password(secret)
         self.pad(*plan[:-1])
         self.assertEqual(c.wifi["kb"].value(), secret)
         self.pad("start")

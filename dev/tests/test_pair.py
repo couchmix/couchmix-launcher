@@ -17,7 +17,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import secrets
 import socket
 import threading
@@ -262,7 +261,6 @@ class Pair(State):
     def test_simulator_pairing_uses_advertised_ssh_port(self):
         self.con.reply2 = self.con.allow_fields = {"ssh_port": 7922, "sim": True}
         self.assertEqual(self.start("--json")[0], 0)
-        self.assertIs(self.con.received[0]["supports_ssh_port"], True)
         self.assertEqual(self.pair("--code", self.con.code)[0], 0)
         tv = cd.PinnedConsole(ID, cd.load_consoles()["consoles"][ID])
         self.assertTrue(tv.is_sim)
@@ -539,14 +537,6 @@ class Pair(State):
         self.assertEqual(store["default"], "eeeeeeeeeeee")
         self.assertIn(f"couchmix-dev use {ID}", out)
         self.assertEqual(sorted(cd.read_pins()), sorted(["eeeeeeeeeeee", ID]))
-
-    def test_enroll_is_gone(self):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
-            cd.main(["enroll", "123456", "--key", self.pub])
-        self.assertEqual(e.exception.code, 1)
-        self.assertIn("couchmix-dev pair", err.getvalue())
-        self.assertTrue(re.search(r"enroll is gone", err.getvalue()))
 
 
 if __name__ == "__main__":

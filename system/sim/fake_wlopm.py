@@ -1,36 +1,19 @@
-"""A pretend wlopm for a sim without one. The outputs are
-the fake wlr-randr's enabled ones when that's the wlr-randr on PATH (a
-recorded TV's HDMI-A-1), else the headless labwc's HEADLESS-1. Each one's
-power is kept in wlopm.json in $COUCHMIX_FAKE_DIR (default
-$XDG_RUNTIME_DIR/couchmix-fakes), on until turned off. With no arguments
-it prints "<output> on|off" lines as wlopm does; --on, --off and --toggle
-take an output's name or "*", as many as given.
-"""
+"""Simulate wlopm for the headless labwc output."""
 
 import json
 import os
-import shutil
 import sys
-
-import fake_wlr_randr
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-FAKE_RANDR = os.path.join(HERE, "bin", "wlr-randr")
 
 
 def state_path():
-    return os.path.join(os.path.dirname(fake_wlr_randr.state_path()), "wlopm.json")
-
-
-def outputs():
-    found = shutil.which("wlr-randr")
-    if found and os.path.realpath(found) == os.path.realpath(FAKE_RANDR):
-        return [h["name"] for h in fake_wlr_randr.load() if h["enabled"]]
-    return ["HEADLESS-1"]
+    directory = os.environ.get("COUCHMIX_FAKE_DIR") or os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "couchmix-fakes")
+    os.makedirs(directory, exist_ok=True)
+    return os.path.join(directory, "wlopm.json")
 
 
 def main(argv):
-    names = outputs()
+    names = ["HEADLESS-1"]
     try:
         with open(state_path()) as f:
             saved = json.load(f)

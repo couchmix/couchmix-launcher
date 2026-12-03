@@ -7,7 +7,7 @@ that never warns.
 
 Needs PySide6: in the sim, from the repo root,
 
-  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_launcher_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_launcher_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -15,6 +15,7 @@ With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 import gc
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -23,18 +24,20 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import driver  # noqa: E402
 from driver import Driver, CONSOLE, qt  # noqa: E402
 
 sys.path.insert(0, os.path.join(CONSOLE, "tests"))
 
+from couchmix_launcher import render
+
 if qt:
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QGuiApplication
-    from couchmix_launcher import console
+    from couchmix_launcher import backend, console, osk, sockets
     from couchmix_launcher import library_ui as lib
 
 
@@ -50,10 +53,10 @@ def bt_call(path, **msg):
                 return reply
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class Headless(Driver, unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m5ui-")
+        self.tmp = tempfile.mkdtemp(prefix="ui-")
         self.sock = os.path.join(self.tmp, "sup.sock")
 
     def tearDown(self):
@@ -149,10 +152,9 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(la.all_items()[la.all_index()][0], ("add",))
         self.tap("a")
         self.assertEqual(la.screen, "add")
-        self.tap("down", 2)
-        self.tap("a")
+        self.choose_game_link()
         self.assertEqual(la.kb.text, "https://")
-        self.tap("down", 4)  # the shortcut row
+        self.tap("down", len(osk.LAYOUT) - 1)  # the shortcut row
         self.tap("a")
         self.assertEqual(la.kb.text, "https://github.com/")
         # The real keyboard and the pad together: type, then fix it up.
@@ -168,9 +170,8 @@ class Headless(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.kb.text, "https://github.com/me/demo/releases/download/v1/Edemo.cmx")
         self.shot("add-shift")
+        self.assertFalse(la.kb.shift, "one-shot Shift cleared after typing E")
         self.tap("x")
-        self.tap("y")
-        self.assertFalse(la.kb.shift)
         self.tap("start")
         self.assertTrue(self.pump(lambda: la.screen == "game"))
         gid = la.page
@@ -260,7 +261,7 @@ class Headless(Driver, unittest.TestCase):
         self.assertTrue(self.pump(lambda: la.add_error))
         self.assertEqual((la.screen, la.add_error), ("add", lib.ADD_ERRORS["bad_scheme"]))
         self.shot("add-refused")
-        la.kb = driver.osk.Keyboard()
+        la.kb = osk.Keyboard()
         self.tap("start")  # nothing typed yet
         self.assertEqual(la.add_error, "Type the game's address first.")
         self.tap("b")
@@ -1271,7 +1272,7 @@ class Headless(Driver, unittest.TestCase):
         for i in range(20, 50):
             cycle(i)
         anon1, objects1 = measure()
-        # Settled, 30 cycles grew 0.4-0.8 MB in m5-sim, and 85-94 objects,
+        # Settled, 30 cycles grew 0.4-0.8 MB in the simulator, and 85-94 objects,
         # the fake's own (a download thread per reseed, its launches list).
         # With deleteLater never run, every dropped delegate kept: 12 MB.
         self.assertLess(anon1 - anon0, 3.0, f"{anon0:.1f} MB to {anon1:.1f} MB")
@@ -1280,12 +1281,12 @@ class Headless(Driver, unittest.TestCase):
         self.assertEqual(self.logged("freeze_without_clear_frame"), [])
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class Design(Driver, unittest.TestCase):
     """Render Home, a suspended game, and Options in Midday and Late night."""
 
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m14ui-")
+        self.tmp = tempfile.mkdtemp(prefix="design-")
         self.sock = os.path.join(self.tmp, "sup.sock")
 
     def tearDown(self):
@@ -1328,6 +1329,113 @@ class Design(Driver, unittest.TestCase):
         s.recv(65536)
         s.close()
 
+
+class BackendLifecycleTest(unittest.TestCase):
+    @unittest.skipIf(qt is None, "needs PySide6")
+    def test_backend_close_and_schedule_toast_dropped(self):
+        backend.QGuiApplication.instance() or backend.QGuiApplication([])
+        tmp = tempfile.mkdtemp(prefix="backend-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        class FakeLS:
+            def __init__(self, path, on_msg, on_up=None, on_down=None, parent=None, *,
+                         line_max=sockets.LINE_MAX):
+                self.path = path
+                self.line_max = line_max
+                self.up = True
+                self.closed = False
+
+            def send(self, **_msg):
+                return True
+
+            def close(self):
+                self.closed = True
+
+        args = types.SimpleNamespace(
+            socket=os.path.join(tmp, "s1"),
+            input_socket=os.path.join(tmp, "s2"),
+            bt_socket=os.path.join(tmp, "s3"),
+            system_socket=os.path.join(tmp, "s4"),
+            state=None,
+            boot_mark=None,
+        )
+        with mock.patch.object(backend, "LineSocket", FakeLS):
+            b = backend.Backend(args, lambda *_a, **_k: None, power=True)
+            self.assertEqual(b.sup.line_max, sockets.SUPERVISOR_LINE_MAX)
+            for channel in (b.inp, b.bt, b.system):
+                self.assertEqual(channel.line_max, sockets.LINE_MAX)
+            b.look_ = "content"
+            b.console.sleep = "awake"
+            # A toast up and timed; once it's dropped, its timer stops.
+            b.console.say("Saved.")
+            b.schedule_toast()
+            self.assertIsNotNone(b.console.toast)
+            self.assertTrue(b.toast_timer.isActive())
+            self.assertEqual(b.toast_timed, b.console.toast)
+
+            b.console.toast = None
+            self.assertIsNone(b.console.toast)
+            b.schedule_toast()
+            self.assertFalse(b.toast_timer.isActive())
+            self.assertIsNone(b.toast_timed)
+
+            # Arm all timers + attach a fake PowerButton, then close() and verify everything stops.
+            fake_power = mock.MagicMock()
+            b.power = fake_power
+            for t in (b.launch_timer, b.freeze_timer, b.nudge_timer, b.sleep_fade, b.toast_timer):
+                t.start(500)
+            b.close()
+            fake_power.close.assert_called_once()
+            self.assertIsNone(b.power)
+            for s in (b.sup, b.inp, b.bt, b.system):
+                self.assertTrue(s.closed)
+            for t in (b.launch_timer, b.freeze_timer, b.nudge_timer, b.sleep_fade, b.toast_timer):
+                self.assertFalse(t.isActive())
+            # Late watch_power() after close() is a no-op.
+            with mock.patch.object(backend, "PowerButton") as pb_cls:
+                b.watch_power()
+                pb_cls.assert_not_called()
+
+
+class RenderThreadSnapshotTest(unittest.TestCase):
+    def test_frames_swapped_uses_synced_snapshot_without_reading_console_on_render_thread(self):
+        logged = []
+
+        class ExplodingConsole:
+            def __getattr__(self, name):
+                raise AssertionError(f"render thread read console.{name} unsafely!")
+
+        class FakeBackend:
+            LOOPS = ("progress",)
+
+            def __init__(self):
+                self.console = types.SimpleNamespace(state="idle", launch_cmd={"cmd": "launch"})
+                self.gate = types.SimpleNamespace(closed=False)
+                self.first_done = True
+                self.look_ = "clear"
+                self.look_seq = 7
+                self.sleep_done = 3
+                self.frozen_ = False
+                self.pending_paint = None
+                self.anims = {}
+                self.started = 0.0
+                self.firstFrame = mock.MagicMock()
+                self.cleared = mock.MagicMock()
+                self.clearDrawn = mock.MagicMock()
+                self.launchDrawn = mock.MagicMock()
+                self.sleepDrawn = mock.MagicMock()
+
+        b = FakeBackend()
+        f = render.Frames(b, lambda k, **kw: logged.append((k, kw)), 1.0 / 60.0)
+        f.synced()
+        self.assertEqual((f.sync_state, f.sync_launch_cmd), ("idle", True))
+
+        # Replace b.console with an object that explodes on any attribute read during swapped()!
+        b.console = ExplodingConsole()
+        f.swapped()
+        b.cleared.emit.assert_called_once()
+        b.clearDrawn.emit.assert_called_once_with(7)
+        b.sleepDrawn.emit.assert_called_once_with(3)
 
 if __name__ == "__main__":
     unittest.main()

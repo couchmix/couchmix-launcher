@@ -534,8 +534,7 @@ def required_pack(rec):
     pack = rec.get("required_pack")
     if isinstance(pack, dict) and isinstance(pack.get("id"), str):
         return pack
-    # Older game detail replies carried failures only in the full catalog.
-    return next((p for p in packs(rec) if p.get("delivery") == "essential" and p.get("state") == "failed"), {})
+    return {}
 
 
 def pack_fraction(pack):
@@ -584,8 +583,8 @@ def status(rec, dl=None):
         ust = upd.get("state")
         if ust == "checking":
             return "busy", "Checking for updates...", None, -1.0
-        if ust == "available" or (not ust and rec.get("update_available")):
-            ver = upd.get("version") or rec.get("update_version")
+        if ust == "available":
+            ver = upd.get("version")
             sentence = f"Update available ({ver})." if ver else "Update available."
             return "accent", sentence, fmt_size(upd.get("size")), None
         if ust == "paused" or (ust != "failed" and update_resumable(rec)):
@@ -644,12 +643,6 @@ def kept_size(rec):
     return fmt_size(rec["partial"]["got"]) if resumable(rec) else None
 
 
-def is_downloadable(rec):
-    if not isinstance(rec, dict):
-        return True
-    return True
-
-
 def actions(rec, dl=None):
     """What can be done with a game, in order: [(label, command)], spread
     over A on a tile, its Options menu and Game info (console.py's
@@ -657,7 +650,6 @@ def actions(rec, dl=None):
     game and its cart, not its save. Discard download deletes what a
     stopped download kept: a Cancel keeps it, to resume."""
     st = state_of(rec, dl)
-    can_download = is_downloadable(rec)
     out = []
     if st == "installed":
         if rec.get("packs_ready") is not False:
@@ -670,7 +662,7 @@ def actions(rec, dl=None):
             if update_resumable(rec):
                 out.append(("Resume update", "update"))
                 out.append(("Discard update", "discard_download"))
-            elif ust in ("available", "unknown") or rec.get("update_available"):
+            elif ust in ("available", "unknown"):
                 out.append(("Update", "update"))
             elif ust == "failed" and upd.get("phase") == "download":
                 out.append(("Retry update", "update"))
@@ -680,10 +672,10 @@ def actions(rec, dl=None):
                 out.append(("Check for updates", "check_update"))
     elif st == "downloading":
         out.append(("Pause update" if is_updating(dl) else "Pause download", "cancel_download"))
-    elif st == "failed" and can_download:
+    elif st == "failed":
         e = error_of(rec, dl) or {}
         out.append(("Resume download" if e.get("kind") == "interrupted" else "Retry", "download"))
-    elif st == "not_installed" and can_download:
+    elif st == "not_installed":
         e = error_of(rec, dl)
         if e and e.get("kind"):
             out.append(("Retry", "download"))

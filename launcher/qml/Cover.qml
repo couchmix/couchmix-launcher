@@ -2,7 +2,6 @@
 import QtQuick
 
 Canvas {
-    id: cover
     property var spec: ({})
     property bool shadeTitle: false
     property real detailOpacity: 1

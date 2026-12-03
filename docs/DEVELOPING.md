@@ -11,7 +11,7 @@ how to get it onto the TV while you work on it.
 
 1. Build your game for **aarch64 Linux**, with any engine.
 2. Put it in a directory with a `manifest.json` (below), and pack it:
-   `dev/couchmix-pack DIR -o dist/game.cmx`.
+   `couchmix pack DIR --no-build -o dist/game.cmx`.
    This writes both `dist/game.cmx` (the game payload) and `dist/game.cmx.json`
    (the manifest with `cart.url`, `cart.sha256`, and `cart.size`), plus any
    local cover image beside it.
@@ -21,9 +21,9 @@ how to get it onto the TV while you work on it.
      phone (same Wi-Fi) to paste a link to `.cmx.json` or `.cmx`, or choose
      **Type a game link** to enter it with the on-screen keyboard.
    - **Developer mode**, on from the console's first boot. On your
-     computer, on the same network: `couchmix-dev find`, `couchmix-dev
-     pair` (choose Allow on the TV), then `couchmix-dev push game.cmx
-     --launch`, or `couchmix-dev run --watch` to rebuild and relaunch on
+     computer, on the same network, run `couchmix find` and `couchmix pair`
+     (choose Allow on the TV), then `couchmix push game.cmx --launch`. From
+     a project, use `couchmix dev --target console` to rebuild and relaunch on
      every change ([dev/README.md](../dev/README.md)).
 4. Press Home on the controller at any time to come back to the launcher.
 
@@ -149,7 +149,7 @@ to create an SDL3 project, then `couchmix build` in its directory. The
 - **Display:** a Wayland compositor (labwc), fullscreen. On a 4K TV the
   console runs at scale 2, and a game sees a **1920x1080** screen unless
   its manifest sets `native_scale`. Draw at your window's size.
-  `couchmix-dev stats` shows the size you draw at.
+  `couchmix stats` shows the size you draw at.
 - **Controllers:** up to four, as evdev devices that SDL, GLFW and Godot
   see as ordinary pads, in player order: pad index 0 is player 1. The
   bottom face button is A, whatever is printed on it. Rumble works through

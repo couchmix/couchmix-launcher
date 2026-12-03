@@ -1,6 +1,6 @@
 // Developer mode, laid out as the pairing screen: centred,
 // 960 px wide, the title and a line under it, then what it is now. On,
-// the command a computer runs to pair (couchmix-dev pair) big on a raised
+// the command a computer runs to pair (couchmix pair) big on a raised
 // panel, then what's on, as Settings' rows: a label, and what it is at
 // the right. Turning on or off, a row with the pairing screen's spinner.
 // Then a note, and the buttons side by side as a dialog's, the focused

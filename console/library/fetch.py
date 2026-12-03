@@ -931,7 +931,7 @@ class Fetch:
             getattr(self.a, "current_sha256", None),
             getattr(self.a, "current_release", None),
             remote,
-            installed_manifest_sha256=self.current_base_hash(remote),
+            installed_manifest_sha256=self.a.current_manifest_sha256,
         )
         obj = remote["manifest"]
         meta = validate.page_meta(obj, self.url)
@@ -980,20 +980,6 @@ class Fetch:
             insecure=info["insecure"],
         )
         return 0
-
-    def current_base_hash(self, remote):
-        """Pre-pack consoles hashed the whole installed sidecar, including
-        any publisher-supplied packs field they didn't understand."""
-        current = getattr(self.a, "current_manifest_sha256", None)
-        if not current or current == remote["manifest_sha256"]:
-            return current
-        try:
-            installed = mf.read_file(self.manifest_file)
-        except mf.Refused:
-            return current
-        if "packs" in installed and mf.manifest_sha256(installed) == current.lower():
-            return mf.base_manifest_sha256(installed)
-        return current
 
     def _apply_remote_manifest(self, remote, info):
         self.manifest_obj = remote["manifest"]
@@ -1058,7 +1044,7 @@ class Fetch:
                 getattr(self.a, "current_sha256", None),
                 getattr(self.a, "current_release", None),
                 remote,
-                installed_manifest_sha256=self.current_base_hash(remote),
+                installed_manifest_sha256=self.a.current_manifest_sha256,
             )
             if cmp == "rollback":
                 if remote["release"] is None:
@@ -1432,7 +1418,6 @@ class Fetch:
             "redirects": list(self.manifest_hops) + list(self.hops),
             "insecure": self.insecure(),
             "installed_at": time.time(),
-            "source": {"kind": "url"},
             "validation": res,
         }
 

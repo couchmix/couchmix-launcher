@@ -45,7 +45,7 @@ sys.path.insert(0, HERE)
 
 import couchmix_input as ci  # noqa: E402
 
-TAG = f"m4in-{os.getpid()}"  # in the name of every uinput device made here
+TAG = f"cmx-input-{os.getpid()}"  # in the name of every uinput device made here
 
 
 def dev_fstype():
@@ -425,7 +425,7 @@ class WatchTest(unittest.TestCase):
     def test_the_sensor_node_is_the_accelerometer_with_the_pads_key(self):
         # As hid-nintendo leaves sysfs: the pad's node and its IMU node share
         # its MAC, and only the IMU node says it's an accelerometer.
-        tmp = tempfile.mkdtemp(prefix="m4in-sn-")
+        tmp = tempfile.mkdtemp(prefix="cmx-input-sn-")
         self.addCleanup(shutil.rmtree, tmp)
         root, dev = os.path.join(tmp, "sys"), os.path.join(tmp, "dev")
         os.makedirs(dev)
@@ -629,10 +629,10 @@ class UI:
 
 class ServiceTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m4in-")
+        self.tmp = tempfile.mkdtemp(prefix="cmx-input-")
         self.sup_path = os.path.join(self.tmp, "sup.sock")
         self.args = types.SimpleNamespace(listen=os.path.join(self.tmp, "input.sock"), socket=self.sup_path,
-                                          results=self.tmp, mappings="")
+                                          results=self.tmp)
         self.sup = None
         self.svc = ci.Service(self.args)
         self.svc.listen()
@@ -970,8 +970,6 @@ class ServiceTest(unittest.TestCase):
         self.assertFalse(ask(cmd="set_slots", slots={"7": "pad-a"})["ok"])
         self.assertFalse(ask(cmd="set_slots", slots={"0": "pad-a", "1": "pad-a"})["ok"])
         self.assertFalse(ask(cmd="set_slots", slots=["pad-a"])["ok"])
-        self.assertEqual(ask(cmd="rumble", key="nope")["error"], "no such pad")
-        self.assertFalse(ask(cmd="rumble", key="pad-a")["ok"])  # no SDL controller, no hidraw
         self.assertIn("unknown command", ask(cmd="frobnicate")["error"])
 
     def test_survives_a_supervisor_restart(self):
@@ -1297,27 +1295,6 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: sdl.rumbles[-1] == ("gc10", 0, 0, 0))
         self.assertEqual([r["path"] for r in self.logged() if r["kind"] == "rumble_path"], ["sdl"])
 
-    def test_the_rumble_command_on_a_switch_pad_goes_through_hidraw_and_stops(self):
-        self.switch_pad()
-        r = self.ask(cmd="rumble", key="sdl-10", strength=1.0, ms=200)
-        self.assertEqual((r["ok"], r["path"]), (True, "hidraw"))
-        self.until(lambda: SwitchRumbleTest.reports(self, self.hidraw)[-1][2:] == ci.switch_motor(0) * 2,
-                   timeout=1.0)
-        reps = SwitchRumbleTest.reports(self, self.hidraw)
-        self.assertEqual(reps[0][2:], ci.switch_motor(65535) * 2)
-        self.assertGreaterEqual(len(reps), 4, "refreshed for its 200 ms, then silent")
-        self.assertFalse(self.ask(cmd="rumble", key="sdl-10", strength=True)["ok"])
-
-    def test_a_rumble_too_small_to_feel_is_nothing_not_a_crash(self):
-        """A strength under code 1 encodes to silence, so nothing is
-        written, and the next tick must not do now - None."""
-        self.switch_pad()
-        r = self.ask(cmd="rumble", key="sdl-10", strength=0.0005, ms=250)
-        self.assertTrue(r["ok"])
-        self.settle(0.3)  # tick_motors runs: no TypeError out of step()
-        self.assertEqual(SwitchRumbleTest.reports(self, self.hidraw), [])
-        self.assertTrue(self.ask(cmd="rumble", key="sdl-10", strength=1.0, ms=100)["ok"], "still running")
-
     def test_the_screen_going_off_stops_a_tested_pads_motors(self):
         """A trigger held on the test screen (a pad lying on it) doesn't buzz
         through dim and off: silent while asleep, back as the triggers stand
@@ -1339,7 +1316,7 @@ class ServiceTest(unittest.TestCase):
     def test_a_game_ends_a_pad_test_and_its_motors(self):
         """couchmix-input doesn't wait for the launcher: a game taking the
         pads ends the test, silences the motors before the game drives them
-        through its virtual pad, and test_pad and rumble are refused while it runs."""
+        through its virtual pad, and test_pad is refused while it runs."""
         S = ci.SDL
         sdl = self.switch_pad()
         self.ask(cmd="test_pad", key="sdl-10")
@@ -1356,7 +1333,6 @@ class ServiceTest(unittest.TestCase):
         self.settle(0.3)
         self.assertEqual(len(SwitchRumbleTest.reports(self, self.hidraw)), n, "nothing written during the game")
         self.assertEqual(self.ask(cmd="test_pad", key="sdl-10")["error"], "the game has the pads")
-        self.assertEqual(self.ask(cmd="rumble", key="sdl-10")["error"], "the game has the pads")
         self.assertTrue(self.ask(cmd="test_pad", key=None)["ok"], "stopping is always fine")
 
     def test_quiet_presses_are_logged_without_their_action(self):
@@ -1658,7 +1634,7 @@ class SwitchRumbleTest(unittest.TestCase):
             self.assertEqual(ci.switch_motor(mag).hex(), want, mag)
 
     def sysfs(self, driver="nintendo", hid_id="0005:0000057E:00002009", hidraw="hidraw3"):
-        tmp = tempfile.mkdtemp(prefix="m18-sr-")
+        tmp = tempfile.mkdtemp(prefix="cmx-switch-")
         dev = os.path.join(tmp, "sys", "class", "input", "event7", "device", "device")
         os.makedirs(dev)
         with open(os.path.join(dev, "uevent"), "w") as f:
@@ -1684,7 +1660,7 @@ class SwitchRumbleTest(unittest.TestCase):
         return [data[i:i + 10] for i in range(0, len(data), 10)]
 
     def test_a_held_rumble_is_refreshed_and_a_stop_is_one_silent_report(self):
-        path = os.path.join(tempfile.mkdtemp(prefix="m18-sr-"), "hidraw0")
+        path = os.path.join(tempfile.mkdtemp(prefix="cmx-switch-"), "hidraw0")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT)
         r = ci.SwitchRumble(fd)
         t = 100.0
@@ -1709,7 +1685,7 @@ class SwitchRumbleTest(unittest.TestCase):
         os.close(fd)
 
     def test_a_strength_that_encodes_to_silence_is_off(self):
-        path = os.path.join(tempfile.mkdtemp(prefix="m18-sr-"), "hidraw0")
+        path = os.path.join(tempfile.mkdtemp(prefix="cmx-switch-"), "hidraw0")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT)
         r = ci.SwitchRumble(fd)
         self.assertTrue(r.set(30, 0, 100.0))  # code 0
@@ -1726,7 +1702,7 @@ class UinputTest(unittest.TestCase):
     def setUp(self):
         from evdev import AbsInfo, UInput, ecodes as e
         self.e = e
-        self.tmp = tempfile.mkdtemp(prefix="m4in-u-")
+        self.tmp = tempfile.mkdtemp(prefix="cmx-input-u-")
         self.sup = FakeSupervisor(os.path.join(self.tmp, "sup.sock"), "running")
         self.listen = os.path.join(self.tmp, "input.sock")
         env = dict(os.environ, SDL_JOYSTICK_DISABLE_UDEV="1")  # no udev in a container
@@ -1742,13 +1718,13 @@ class UinputTest(unittest.TestCase):
                            (e.ABS_RX, stick), (e.ABS_RY, stick), (e.ABS_RZ, AbsInfo(0, 0, 255, 0, 0, 0)),
                            (e.ABS_HAT0X, hat), (e.ABS_HAT0Y, hat)]}
         self.pad = UInput(caps, name=f"Microsoft X-Box 360 pad {TAG}", vendor=0x045E, product=0x028E,
-                          version=0x110, bustype=e.BUS_USB, phys="m4in-test/pad0")
+                          version=0x110, bustype=e.BUS_USB, phys="cmx-input-test/pad0")
         for _ in range(100):
             if os.path.exists(self.listen):
                 break
             time.sleep(0.05)
         self.ui = UI(self.listen)
-        self.wait(lambda: any(p["key"] == "m4in-test/pad0" for p in self.ui.events("pads")[-1]["pads"]))
+        self.wait(lambda: any(p["key"] == "cmx-input-test/pad0" for p in self.ui.events("pads")[-1]["pads"]))
 
     def tearDown(self):
         self.pad.close()
@@ -1800,16 +1776,16 @@ class UinputTest(unittest.TestCase):
                 e.EV_ABS: [(e.ABS_X, stick), (e.ABS_Y, stick), (e.ABS_RX, stick), (e.ABS_RY, stick),
                            (e.ABS_HAT0X, hat), (e.ABS_HAT0Y, hat)]}
         return UInput(caps, name=f"Pro Controller {TAG}", vendor=0x057E, product=0x2009, version=0x8001,
-                      bustype=e.BUS_BLUETOOTH, phys="m4in-test/pad1")
+                      bustype=e.BUS_BLUETOOTH, phys="cmx-input-test/pad1")
 
     def test_a_nintendo_pad_confirms_with_a_and_an_xbox_pad_with_its_bottom_button(self):
         e = self.e
         self.sup.set_state("idle")
         nin = self.nintendo_pad()
         self.addCleanup(nin.close)
-        self.wait(lambda: any(p["key"] == "m4in-test/pad1" for p in self.ui.events("pads")[-1]["pads"]))
+        self.wait(lambda: any(p["key"] == "cmx-input-test/pad1" for p in self.ui.events("pads")[-1]["pads"]))
         layouts = {p["key"]: p["layout"] for p in self.ui.events("pads")[-1]["pads"]}
-        self.assertEqual(layouts, {"m4in-test/pad0": "xbox", "m4in-test/pad1": "nintendo"})
+        self.assertEqual(layouts, {"cmx-input-test/pad0": "xbox", "cmx-input-test/pad1": "nintendo"})
         time.sleep(0.2)
         # The bottom, right, left and top buttons, in each driver's codes:
         # xpad sends the left one as BTN_X (which is also BTN_NORTH), and
@@ -1907,7 +1883,7 @@ class UinputTest(unittest.TestCase):
         nin = self.nintendo_pad()
         self.addCleanup(nin.close)
         self.wait(lambda: len(self.ui.events("pads")[-1]["pads"]) == 2)
-        real = {"m4in-test/pad0": f"Microsoft X-Box 360 pad {TAG}", "m4in-test/pad1": f"Pro Controller {TAG}"}
+        real = {"cmx-input-test/pad0": f"Microsoft X-Box 360 pad {TAG}", "cmx-input-test/pad1": f"Pro Controller {TAG}"}
         names = {p["slot"]: real[p["key"]] for p in self.ui.events("pads")[-1]["pads"]}
         self.assertEqual(sorted(names), [0, 1])
         time.sleep(0.3)
@@ -1949,7 +1925,7 @@ class UinputTest(unittest.TestCase):
                            (e.ABS_HAT0X, AbsInfo(0, -1, 1, 0, 0, 0)), (e.ABS_HAT0Y, AbsInfo(0, -1, 1, 0, 0, 0))],
                 e.EV_FF: [e.FF_RUMBLE]}
         real = UInput(caps, name=f"Rumble pad {TAG}", vendor=0x045E, product=0x028E, version=0x110,
-                      bustype=e.BUS_USB, phys="m4in-test/ffpad", max_effects=16)
+                      bustype=e.BUS_USB, phys="cmx-input-test/ffpad", max_effects=16)
         got, stop = [], threading.Event()
 
         def answer():
@@ -1978,7 +1954,7 @@ class UinputTest(unittest.TestCase):
         t.start()
         self.addCleanup(real.close)
         self.addCleanup(stop.set)
-        self.wait(lambda: any(p["key"] == "m4in-test/ffpad" for p in self.ui.events("pads")[-1]["pads"]))
+        self.wait(lambda: any(p["key"] == "cmx-input-test/ffpad" for p in self.ui.events("pads")[-1]["pads"]))
         self.sup.set_state("idle")
         time.sleep(0.3)
         self.sup.set_state("running")
@@ -2026,7 +2002,7 @@ time.sleep({then})
         self.assertTrue(wait_for(lambda: got), "the real pad was played")
         self.assertEqual(got[0], (0xC000, 0x4000))
         m = motors(0)
-        self.assertTrue(m and m[0]["on"] and m[0]["key"] == "m4in-test/ffpad", m)
+        self.assertTrue(m and m[0]["on"] and m[0]["key"] == "cmx-input-test/ffpad", m)
         self.assertEqual((m[0]["low"], m[0]["high"]), (0xC000, 0x4000))
         self.assertTrue(wait_for(lambda: any(x["on"] is False for x in motors(0))), "stopped after its 300 ms")
 
@@ -2076,7 +2052,7 @@ time.sleep({then})
         state: a snapshot, then each change, and gone when the pad goes."""
         e = self.e
         self.sup.set_state("paused")
-        self.ui.send(cmd="test_pad", key="m4in-test/pad0")
+        self.ui.send(cmd="test_pad", key="cmx-input-test/pad0")
         self.wait(lambda: self.ui.events("pad_state"))
         snap = self.ui.events("pad_state")[0]
         self.assertEqual((snap["layout"], snap["buttons"], snap["axes"]["lt"], snap["axes"]["rt"]),
@@ -2126,12 +2102,12 @@ class SensorMemoryTest(unittest.TestCase):
         acc = AbsInfo(0, -32767, 32767, 0, 0, 4096)
         imu = UInput({e.EV_ABS: [(a, acc) for a in axes], e.EV_MSC: [e.MSC_TIMESTAMP]},
                      name=f"Nintendo Switch Pro Controller IMU {TAG}", vendor=0x057E, product=0x2009,
-                     bustype=e.BUS_BLUETOOTH, phys="m4in-test/imu", input_props=[e.INPUT_PROP_ACCELEROMETER])
+                     bustype=e.BUS_BLUETOOTH, phys="cmx-input-test/imu", input_props=[e.INPUT_PROP_ACCELEROMETER])
         self.addCleanup(imu.close)
         w = ci.PadWatch()
-        w.watch("m4in-test/imu", os.path.basename(imu.device.path))
-        self.addCleanup(w.forget, "m4in-test/imu")
-        self.assertEqual(len(w.nodes["m4in-test/imu"]), 1, "its sensor node, found by its key")
+        w.watch("cmx-input-test/imu", os.path.basename(imu.device.path))
+        self.addCleanup(w.forget, "cmx-input-test/imu")
+        self.assertEqual(len(w.nodes["cmx-input-test/imu"]), 1, "its sensor node, found by its key")
         k = 0
 
         def stream(reports):
@@ -2150,7 +2126,7 @@ class SensorMemoryTest(unittest.TestCase):
         before = rss_kb()
         stream(10000)  # 80,000 events: 7 MB through read_one
         grew = rss_kb() - before
-        self.assertEqual(w.reports["m4in-test/imu"], 11000)
+        self.assertEqual(w.reports["cmx-input-test/imu"], 11000)
         self.assertLess(grew, 1024, f"RSS grew {grew} kB reading 80,000 events")
 
 
@@ -2177,7 +2153,7 @@ class PadNodeTest(unittest.TestCase):
     SCRIPT = os.path.join(os.path.dirname(HERE), "pi", "udev", "couchmix-pad-node")
 
     def setUp(self):
-        self.dir = os.path.join(tempfile.mkdtemp(prefix="m4in-padnode-"), "pads")
+        self.dir = os.path.join(tempfile.mkdtemp(prefix="cmx-input-padnode-"), "pads")
         self.addCleanup(shutil.rmtree, os.path.dirname(self.dir), True)
 
     def run_node(self, *args):
@@ -2240,7 +2216,7 @@ class PadNodeTest(unittest.TestCase):
         self.assertEqual(self.nodes(), {"event2": (13, 82)}, "not the next clone's")
 
     def test_refusals(self):
-        for args in (("add", "event17", 13, 81, "m4in-test/pad0"), ("add", "event17", 13, 81, "couchmix/pad10"),
+        for args in (("add", "event17", 13, 81, "cmx-input-test/pad0"), ("add", "event17", 13, 81, "couchmix/pad10"),
                      ("add", "js0", 13, 81, "couchmix/pad0"), ("add", "event17", "x", 81, "couchmix/pad0"),
                      ("add", "event17", 13, "x", "couchmix/pad0"), ("add", "event17", 13, "", "couchmix/pad0"),
                      ("add", "event17", "", 81, "couchmix/pad0"), ("remove", "event17", 13),
@@ -2261,9 +2237,9 @@ class CloneNodeTest(unittest.TestCase):
         import virtualpad
         from evdev import UInput, ecodes as e
         real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE]}, name=f"clone node {TAG}",
-                      phys=f"m4in-test/node{os.getpid()}")
+                      phys=f"cmx-input-test/node{os.getpid()}")
         self.addCleanup(real.close)
-        tmp = tempfile.mkdtemp(prefix="m4in-node-")
+        tmp = tempfile.mkdtemp(prefix="cmx-input-node-")
         self.addCleanup(shutil.rmtree, tmp, True)
         null = os.stat("/dev/null").st_rdev
         stale = os.path.join(tmp, "event2")
@@ -2296,10 +2272,10 @@ class CloneCloseTest(unittest.TestCase):
         stick = AbsInfo(0, -32768, 32767, 16, 128, 0)
         real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE], e.EV_ABS: [(e.ABS_X, stick)],
                        e.EV_FF: [e.FF_RUMBLE]},
-                      name=f"Microsoft X-Box 360 pad {TAG}", vendor=0x045E, product=0x028E, phys="m4in-test/ffreal",
+                      name=f"Microsoft X-Box 360 pad {TAG}", vendor=0x045E, product=0x028E, phys="cmx-input-test/ffreal",
                       max_effects=16)
         self.addCleanup(real.close)
-        tmp = tempfile.mkdtemp(prefix="m4in-clone-")
+        tmp = tempfile.mkdtemp(prefix="cmx-input-clone-")
         self.addCleanup(shutil.rmtree, tmp, True)
         vp = virtualpad.VirtualPad(0, os.path.basename(real.device.path), pads_dir=tmp)
         self.assertIsNone(getattr(vp.ui, "device", None), "nothing of ours open on the clone's node")
@@ -2370,9 +2346,9 @@ print(json.dumps(took), flush=True)
         import virtualpad
         from evdev import UInput, ecodes as e
         real = UInput({e.EV_KEY: [e.BTN_A, e.BTN_B, e.BTN_MODE], e.EV_FF: [e.FF_RUMBLE]},
-                      name=f"ff pad {TAG}", phys=f"m4in-test/ff{os.getpid()}", max_effects=16)
+                      name=f"ff pad {TAG}", phys=f"cmx-input-test/ff{os.getpid()}", max_effects=16)
         self.addCleanup(real.close)
-        tmp = tempfile.mkdtemp(prefix="m4in-ff-")
+        tmp = tempfile.mkdtemp(prefix="cmx-input-ff-")
         self.addCleanup(shutil.rmtree, tmp, True)
         vp = virtualpad.VirtualPad(0, os.path.basename(real.device.path), pads_dir=tmp)
         self.addCleanup(vp.close)
@@ -2451,7 +2427,7 @@ class PadNodeValidationTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("sh"), "needs sh")
     def test_major_and_minor_validated_separately(self):
-        tmp = tempfile.mkdtemp(prefix="m4in-padval-")
+        tmp = tempfile.mkdtemp(prefix="cmx-input-padval-")
         self.addCleanup(shutil.rmtree, tmp, True)
         pads_dir = os.path.join(tmp, "pads")
         for args in (
@@ -2621,7 +2597,7 @@ class RuntimeAndShutdownTest(unittest.TestCase):
     """runtime_dir fallback, 0600 socket mode, and clean SIGTERM virtual-pad cleanup."""
 
     def test_runtime_dir_prefers_xdg_then_run_user_uid_then_tmp(self):
-        tmp = tempfile.mkdtemp(prefix="m4in-rt-")
+        tmp = tempfile.mkdtemp(prefix="cmx-input-rt-")
         self.addCleanup(shutil.rmtree, tmp, True)
         uid = os.getuid()
         user_dir = os.path.join(tmp, str(uid))
@@ -2641,7 +2617,7 @@ class RuntimeAndShutdownTest(unittest.TestCase):
     def test_listen_socket_is_mode_0600_and_stop_cleans_virtual_pads(self):
         import stat as stat_mod
 
-        tmp = tempfile.mkdtemp(prefix="m4in-stop-")
+        tmp = tempfile.mkdtemp(prefix="cmx-input-stop-")
         self.addCleanup(shutil.rmtree, tmp, True)
         sock_path = os.path.join(tmp, "input.sock")
         pads_dir = os.path.join(tmp, "pads")
@@ -2661,7 +2637,7 @@ class RuntimeAndShutdownTest(unittest.TestCase):
                     os.remove(fake_node)
 
         args = types.SimpleNamespace(listen=sock_path, socket=os.path.join(tmp, "sup.sock"),
-                                     results=tmp, mappings="", pads_dir=pads_dir)
+                                     results=tmp, pads_dir=pads_dir)
         svc = ci.Service(args)
         svc.virtual[0] = FakeVP()
         started = threading.Event()

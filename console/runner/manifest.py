@@ -75,7 +75,7 @@ def _no_dup_keys(pairs):
     seen = set()
     for k, _ in pairs:
         if k in seen:
-            raise Refused("manifest_damaged", f"manifest.json has the key {k[:64]!r} twice")
+            raise Refused("manifest_damaged", f"the manifest has the key {k[:64]!r} twice")
         seen.add(k)
     return dict(pairs)
 
@@ -172,7 +172,7 @@ class Manifest:
     def __init__(self, obj):
         fmt = obj.get("couchmix")
         if isinstance(fmt, bool) or not isinstance(fmt, (int, float)):
-            raise Refused("manifest_damaged", "manifest.json has no \"couchmix\" format number")
+            raise Refused("manifest_damaged", "the manifest has no \"couchmix\" format number")
         if fmt != FORMAT:
             raise Refused("format_unsupported", f"made for cart format {fmt}; this console plays format {FORMAT}")
         name = obj.get("name")

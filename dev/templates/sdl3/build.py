@@ -220,8 +220,11 @@ with ThreadPoolExecutor(max_workers=workers) as pool:
             future.result()
         pending.update(pool.submit(compile_source, *unit) for unit in islice(units, len(done)))
 linker = "COUCHMIX_CXX_ARGV" if any(s.suffix == ".cpp" for s in sources) else "COUCHMIX_CC_ARGV"
+link_flags = json.loads(os.environ["COUCHMIX_LDFLAGS_ARGV"])
+if profile == "release":
+    link_flags.append("-Wl,--strip-debug")
 run_if_changed(output, [*json.loads(os.environ[linker]), *map(str, objects), "-lSDL3", "-lm",
-                        *json.loads(os.environ["COUCHMIX_LDFLAGS_ARGV"])], objects)
+                        *link_flags], objects)
 for name in ("manifest.json", "cover.png"):
     data = (root / name).read_bytes()
     if not (cart / name).is_file() or (cart / name).read_bytes() != data:

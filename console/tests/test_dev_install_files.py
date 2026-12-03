@@ -408,7 +408,9 @@ class DeltaFiles(unittest.TestCase):
             arch, man, cold = self._candidate_for(stack, self.expected_digest)
             self._install_staged_delta(arch, man, cold)
         # Simulate supervisor restart: drop in-memory ArchivePlans.
-        dev_archive.clear_plans()
+        with dev_archive._plans_lock:
+            dev_archive._plans.clear()
+            dev_archive._active_plans.clear()
 
         (self.src / "data/level").write_bytes(b"level-after-restart")
         expected_cart = self.base / "expected-restart.cmx"

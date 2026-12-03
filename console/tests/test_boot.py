@@ -4,10 +4,10 @@
   tests/run-scope-tests.sh test_boot          (from console/: the systemd sim)
   python3 console/tests/test_boot.py          (portable: runs on Linux and macOS)
 
-SetupBoot, SetupBootRock5c, and SetupBootExtlinux run setup.sh's boot steps
+SetupBoot and SetupBootRock5c run setup.sh's boot steps
 (step_memory_cgroup, step_console_mode, and step_boot_time in pi/steps/boot.sh,
 which the OS image runs too) against a fake root across Raspberry Pi OS
-cmdline.txt, Armbian armbianEnv.txt, and U-Boot extlinux.conf. GettyRetries
+cmdline.txt and Armbian armbianEnv.txt. GettyRetries
 needs a systemd user manager: it starts a stand-in for getty@ with Debian's
 restart settings and the drop-in setup.sh installs, and makes "labwc" fail
 until "vc4" appears, as it does when the autologin wins the race with the
@@ -51,10 +51,10 @@ def boot_section():
 
 @unittest.skipUnless(bool(shutil.which("bash")), "needs bash")
 class SetupBoot(unittest.TestCase):
-    BOARD = "pi5"
+    FAMILY = "rpi"
 
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="m11-boot-")
+        self.root = tempfile.mkdtemp(prefix="couchmix-boot-")
         self.addCleanup(shutil.rmtree, self.root, True)
         for d in ("etc/cloud", "etc/systemd/system", "usr/lib/systemd/system", "lib", "boot", "sys/fs/cgroup"):
             os.makedirs(os.path.join(self.root, d))
@@ -82,7 +82,7 @@ class SetupBoot(unittest.TestCase):
         with open(self.path(rel)) as f:
             return f.read()
 
-    def run_section(self, live=True, steps=("step_boot_time",), board=None):
+    def run_section(self, live=True, steps=("step_boot_time",)):
         """Run the requested step(s) with absolute paths under the fake root,
         sudo running the command itself (with portable install -D handling for
         macOS BSD install) and systemctl doing nothing; live=False as the
@@ -90,7 +90,6 @@ class SetupBoot(unittest.TestCase):
         body = boot_section()
         for p in ("/usr/lib/systemd/system/", "/etc/", "/sys/fs/cgroup/"):
             body = body.replace(p, self.root + p)
-        chosen_board = board or self.BOARD
         calls = "\n".join(steps)
         script = (
             "set -euo pipefail\n"
@@ -106,11 +105,10 @@ class SetupBoot(unittest.TestCase):
             "  \"$@\"\n"
             "}\n"
             f"live() {{ {'true' if live else 'false'}; }}\n"
-            f"board() {{ printf '%s\\n' '{chosen_board}'; }}\n"
+            f"board_family() {{ printf '%s\\n' '{self.FAMILY}'; }}\n"
             f"CONSOLE={CONSOLE}\n"
             f"CMDLINE={self.path('boot/cmdline.txt')}\n"
             f"ARMBIAN_ENV={self.path('boot/armbianEnv.txt')}\n"
-            f"EXTLINUX_CONF={self.path('boot/extlinux/extlinux.conf')}\n"
             "need_reboot=0\n"
             + body + f"\n{calls}\necho need_reboot=$need_reboot\n"
         )
@@ -208,7 +206,7 @@ class SetupBoot(unittest.TestCase):
 
 @unittest.skipUnless(bool(shutil.which("bash")), "needs bash")
 class SetupBootRock5c(SetupBoot):
-    BOARD = "rock5c"
+    FAMILY = "armbian-rk3588"
 
     def init_boot_files(self):
         self.write(
@@ -302,52 +300,6 @@ class SetupBootRock5c(SetupBoot):
         self.assertEqual(env_lines["overlay_prefix"], "rockchip-rk3588")
         self.assertEqual(env_lines["overlays"], "panthor-gpu")
 
-@unittest.skipUnless(bool(shutil.which("bash")), "needs bash")
-class SetupBootExtlinux(SetupBoot):
-    BOARD = "rock5c"
-
-    def init_boot_files(self):
-        self.write(
-            "boot/extlinux/extlinux.conf",
-            "label linux\n"
-            "    kernel /Image\n"
-            "    fdt /rk3588s-rock-5c.dtb\n"
-            "    append root=UUID=abcd rw rootwait\n",
-        )
-
-    def test_first_run_then_nothing(self):
-        steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
-        out, reboot = self.run_section(live=False, steps=steps)
-        self.assertTrue(reboot, out)
-        conf = self.read("boot/extlinux/extlinux.conf")
-        append = [l.strip() for l in conf.splitlines() if l.strip().startswith("append ")][0].split()
-        self.assertEqual(append.count("cgroup_enable=memory"), 1)
-        self.assertEqual(append.count("video=HDMI-A-1:1920x1080@60"), 1)
-        self.assertEqual(append.count("quiet"), 1)
-        before = os.stat(self.path("boot/extlinux/extlinux.conf")).st_mtime_ns
-        out, reboot = self.run_section(live=True, steps=steps)
-        self.assertFalse(reboot, out)
-        self.assertEqual(os.stat(self.path("boot/extlinux/extlinux.conf")).st_mtime_ns, before)
-
-    def test_the_image_gets_the_same(self):
-        steps = ("step_memory_cgroup", "step_console_mode", "step_boot_time")
-        self.run_section(live=False, steps=steps)
-        made = self.read("boot/extlinux/extlinux.conf")
-        out, reboot = self.run_section(live=True, steps=steps)
-        self.assertFalse(reboot, out)
-        self.assertEqual(self.read("boot/extlinux/extlinux.conf"), made)
-
-    def test_pi5_all_boot_steps_and_custom_video_preserved(self):
-        self.write(
-            "boot/extlinux/extlinux.conf",
-            "label linux\n    APPEND root=UUID=abcd video=HDMI-A-1:1280x720@60\n",
-        )
-        self.run_section(live=False, steps=("step_console_mode", "step_boot_time"))
-        conf = self.read("boot/extlinux/extlinux.conf")
-        self.assertIn("video=HDMI-A-1:1280x720@60", conf)
-        self.assertNotIn("video=HDMI-A-1:1920x1080@60", conf)
-        self.assertIn("quiet", conf)
-
 
 SCOPES = os.environ.get("COUCHMIX_TEST_SCOPE") == "1"
 
@@ -360,7 +312,7 @@ StartLimitBurst=5
 
 [Service]
 Type=idle
-ExecStart=/bin/sh -c 'test -e %h/m11-vc4-%i || exit 1; exec sleep 300'
+ExecStart=/bin/sh -c 'test -e %h/couchmix-vc4-%i || exit 1; exec sleep 300'
 Restart=always
 RestartSec=0
 """
@@ -376,41 +328,41 @@ class GettyRetries(unittest.TestCase):
         self.home = os.path.expanduser("~")
         self.units = os.path.join(self.home, ".config", "systemd", "user")
         os.makedirs(self.units, exist_ok=True)
-        self.template = os.path.join(self.units, "m11-getty@.service")
+        self.template = os.path.join(self.units, "couchmix-test-getty@.service")
         with open(self.template, "w") as f:
             f.write(STAND_IN)
         self.addCleanup(self.cleanup)
 
     def cleanup(self):
         for inst in ("after",):
-            unit = f"m11-getty@{inst}.service"
+            unit = f"couchmix-test-getty@{inst}.service"
             subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
             subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
             shutil.rmtree(os.path.join(self.units, unit + ".d"), True)
             try:
-                os.remove(os.path.join(self.home, f"m11-vc4-{inst}"))
+                os.remove(os.path.join(self.home, f"couchmix-vc4-{inst}"))
             except FileNotFoundError:
                 pass
         os.remove(self.template)
         subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
 
     def dropin(self, inst, text):
-        d = os.path.join(self.units, f"m11-getty@{inst}.service.d")
+        d = os.path.join(self.units, f"couchmix-test-getty@{inst}.service.d")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "couchmix-boot.conf"), "w") as f:
             f.write(text)
 
     def show(self, inst):
-        out = subprocess.run(["systemctl", "--user", "show", f"m11-getty@{inst}.service", "-p", "ActiveState",
+        out = subprocess.run(["systemctl", "--user", "show", f"couchmix-test-getty@{inst}.service", "-p", "ActiveState",
                               "-p", "SubState", "-p", "Result", "-p", "NRestarts", "-p", "Type"],
                              capture_output=True, text=True).stdout
         return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
     def start_and_wait_for_vc4(self, inst, late_s):
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-        subprocess.run(["systemctl", "--user", "start", "--no-block", f"m11-getty@{inst}.service"], check=True)
+        subprocess.run(["systemctl", "--user", "start", "--no-block", f"couchmix-test-getty@{inst}.service"], check=True)
         time.sleep(late_s)
-        open(os.path.join(self.home, f"m11-vc4-{inst}"), "w").close()
+        open(os.path.join(self.home, f"couchmix-vc4-{inst}"), "w").close()
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             s = self.show(inst)

@@ -147,7 +147,7 @@ def promote_image(tag, layout, pin, repository=REPO):
             raise ValueError(f"{ref} differs from the tested OCI index")
 
 
-def build(tag, archive, dist, image=None, repository=REPO):
+def build(tag, archive, dist, image, repository=REPO):
     pin = sysroot_pin(tag, repository)
     digest = sha256(archive)
     if digest != pin["sha256"]:
@@ -158,10 +158,8 @@ def build(tag, archive, dist, image=None, repository=REPO):
     if archive.resolve() != dst.resolve():
         shutil.copyfile(archive, dst)
     dst.with_name(name + ".sha256").write_bytes(f"{digest}  {name}\n".encode("ascii"))
-    cmd = [sys.executable, DEV / "build-zipapp.py", "--sysroot-pin", json.dumps(pin, sort_keys=True)]
-    if image:
-        cmd.extend(["--image-pin", json.dumps(image, sort_keys=True)])
-    subprocess.run([*cmd, "-o", dist / "couchmix.pyz"], check=True)
+    subprocess.run([sys.executable, DEV / "build-zipapp.py", "--sysroot-pin", json.dumps(pin, sort_keys=True),
+                    "--image-pin", json.dumps(image, sort_keys=True), "-o", dist / "couchmix.pyz"], check=True)
     subprocess.run([sys.executable, DEV / "render-installers.py", "--tag", tag, "--dist-dir", dist,
                     "--repository", repository], check=True)
 
@@ -250,9 +248,7 @@ if __name__ == "__main__":
     mode.add_argument("--existing-image", action="store_true", help="print the published index digest, or empty if absent")
     mode.add_argument("--archive", type=Path)
     mode.add_argument("--publish", action="store_true", help="verify and publish an already-tested CI candidate")
-    images = parser.add_mutually_exclusive_group()
-    images.add_argument("--require-image", action="store_true", help="resolve and embed the published multi-arch index")
-    images.add_argument("--image-layout", type=Path, help="embed the index from a local release OCI layout")
+    parser.add_argument("--image-layout", type=Path, help="embed the index from a local release OCI layout")
     parser.add_argument("--expected-image-digest", help="immutable index selected and tested by this workflow")
     parser.add_argument("--source-revision", help="required source revision label on both guest images")
     parser.add_argument("--dist-dir", type=Path, default=Path("dist"))
@@ -267,9 +263,7 @@ if __name__ == "__main__":
             publish(args.tag, args.dist_dir, args.repository, args.image_layout, args.expected_image_digest, args.source_revision)
         else:
             image = (local_image(args.tag, args.image_layout, args.expected_image_digest, args.source_revision, args.repository)
-                     if args.image_layout else None)
-            if args.require_image:
-                image = resolve_image(args.tag, args.repository)
+                     if args.image_layout else resolve_image(args.tag, args.repository))
             build(args.tag, args.archive, args.dist_dir, image, args.repository)
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         sys.exit(f"development kit release: {error}")

@@ -3,8 +3,8 @@
 # others, and PC monitors), to check couchmix-system's EDID reading
 # (couchmix_system/edid.py) against a thorough parser. From the repo root:
 #
-#   docker build -t m6-edid system/sim/edid
-#   docker run --rm -v "$PWD/system":/system:ro m6-edid python3 /system/sim/edid/check.py
+#   docker build -t couchmix-edid-test system/sim/edid
+#   docker run --rm -v "$PWD/system":/system:ro couchmix-edid-test python3 /system/sim/edid/check.py
 FROM debian:trixie
 RUN apt-get update && apt-get install -y --no-install-recommends edid-decode git ca-certificates python3 \
     && rm -rf /var/lib/apt/lists/*

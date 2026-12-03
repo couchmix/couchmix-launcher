@@ -8,7 +8,7 @@ Against the fake library supervisor's design seed, couchmix-bt's fake
 couchmix-system over a four-mode test TV. Needs PySide6: in the sim, from
 the repo root,
 
-  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_system_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_system_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -42,10 +42,10 @@ def design_tv():
     return [Output("HDMI-A-1", "Samsung", "QE55Q60", None, True, modes, modes[3], modes[3])]
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class Screens(Driver, unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m14sys-")
+        self.tmp = tempfile.mkdtemp(prefix="system-")
         self.sock = os.path.join(self.tmp, "sup.sock")
 
     def tearDown(self):
@@ -611,7 +611,7 @@ class Screens(Driver, unittest.TestCase):
         self.both("settings-screen-off-picker", lambda m: (self.inside("picker"), self.readable("picker")))
         self.tap("up")
         self.tap("a")  # 5 minutes
-        self.assertTrue(self.pump(lambda: la.screen_setting()[0] == 300))
+        self.assertTrue(self.pump(lambda: la.screen_setting() == 300))
         self.assertEqual(la.settings_view()["groups"][1]["rows"][0]["label"], "5 minutes")
         self.assertEqual(la.sleep_times(), (120, 300))
 

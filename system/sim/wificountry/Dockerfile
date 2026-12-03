@@ -5,11 +5,11 @@
 # (fake-iw, fake-rfkill, fake-nmcli), put in place by check.py. From the
 # repo root:
 #
-#   docker build -t m20-country system/sim/wificountry
-#   docker run -d --name m20-country --privileged --cgroupns=private \
-#     -v "$PWD/system":/system:ro m20-country
-#   docker exec m20-country python3 /system/sim/wificountry/check.py
-#   docker rm -f m20-country
+#   docker build -t couchmix-wifi-country-test system/sim/wificountry
+#   docker run -d --name couchmix-wifi-country-test --privileged --cgroupns=private \
+#     -v "$PWD/system":/system:ro couchmix-wifi-country-test
+#   docker exec couchmix-wifi-country-test python3 /system/sim/wificountry/check.py
+#   docker rm -f couchmix-wifi-country-test
 #
 # check.py installs the helper with system/root/install.sh and runs it by
 # hand and as couchmix-system does, through systemctl and polkit as the

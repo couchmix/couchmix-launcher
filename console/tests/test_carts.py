@@ -21,10 +21,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from test_library_kit import (CARTS, EM_X86_64, NATIVE_MANIFEST, elf, native_cart,  # noqa: E402
+from test_library_kit import (CARTS, EM_X86_64, NATIVE_MANIFEST, cart, elf,  # noqa: E402
                               static_program, write, write_cart, x86_program)
 from library import validate  # noqa: E402
-from runner import jail, manifest, pack, run  # noqa: E402
+from runner.tests import harness as run
+from runner import jail, manifest, pack  # noqa: E402
 
 
 def man(**over):
@@ -102,7 +103,7 @@ class Validator(unittest.TestCase):
         return validate.validate(path, **kw)
 
     def test_a_native_cart(self):
-        res = self.check(native_cart(files=[("lib/libengine.so.1", elf()), ("assets/level.dat", b"x" * 100)]))
+        res = self.check(cart(files=[("lib/libengine.so.1", elf()), ("assets/level.dat", b"x" * 100)]))
         self.assertTrue(res["ok"], res)
         prog = res["program"]
         self.assertEqual((prog["exec"], prog["path"], prog["interp"]), (["bin/game"], "bin/game", manifest.INTERP))
@@ -110,15 +111,15 @@ class Validator(unittest.TestCase):
 
     def test_refusals(self):
         for name, data, reason in (
-                ("x86", native_cart(program=x86_program()), "bad_elf"),
-                ("static", native_cart(program=static_program()), "static_binary"),
-                ("not an ELF", native_cart(program=b"#!/bin/sh\necho hi\n"), "bad_elf"),
-                ("another loader", native_cart(program=elf(interp="/lib/ld-musl-aarch64.so.1")), "bad_elf"),
-                ("4 KiB pages", native_cart(program=unaligned_program()), "bad_elf"),
-                ("no program", native_cart(program=False, files=[("assets/a.txt", b"hi")]), "bad_exec"),
-                ("an x86 library", native_cart(files=[("lib/libfoo.so", elf(machine=EM_X86_64, interp=None))]),
+                ("x86", cart(program=x86_program()), "bad_elf"),
+                ("static", cart(program=static_program()), "static_binary"),
+                ("not an ELF", cart(program=b"#!/bin/sh\necho hi\n"), "bad_elf"),
+                ("another loader", cart(program=elf(interp="/lib/ld-musl-aarch64.so.1")), "bad_elf"),
+                ("4 KiB pages", cart(program=unaligned_program()), "bad_elf"),
+                ("no program", cart(program=False, files=[("assets/a.txt", b"hi")]), "bad_exec"),
+                ("an x86 library", cart(files=[("lib/libfoo.so", elf(machine=EM_X86_64, interp=None))]),
                  "bad_elf"),
-                ("a symlink", native_cart(files=[("lib/link.so", b"libfoo.so", stat.S_IFLNK | 0o777)]), "bad_tree"),
+                ("a symlink", cart(files=[("lib/link.so", b"libfoo.so", stat.S_IFLNK | 0o777)]), "bad_tree"),
         ):
             with self.subTest(name):
                 res = self.check(data)
@@ -126,17 +127,17 @@ class Validator(unittest.TestCase):
                 self.assertEqual(res["reason"], reason, res)
 
     def test_a_program_over_its_cap(self):
-        res = self.check(native_cart(), caps={"program_bytes": 64})
+        res = self.check(cart(), caps={"program_bytes": 64})
         self.assertEqual(res["reason"], "file_too_large", res)
         self.assertIn("the program", res["detail"])
 
     def test_a_cart_may_have_files_anywhere(self):
-        res = self.check(native_cart(files=[("data/x.bin", b"x"), ("README.txt", b"hi")]))
+        res = self.check(cart(files=[("data/x.bin", b"x"), ("README.txt", b"hi")]))
         self.assertTrue(res["ok"], res)
 
     def test_extract_keeps_the_program_executable(self):
         path = os.path.join(self.tmp.name, "game.cmx")
-        write_cart(path, native_cart(files=[("bin/helper", elf(), stat.S_IFREG | 0o755),
+        write_cart(path, cart(files=[("bin/helper", elf(), stat.S_IFREG | 0o755),
                                             ("assets/a.dat", b"a", stat.S_IFREG | 0o755 & ~0o111)]))
         self.assertTrue(validate.validate(path)["ok"])
         dest = os.path.join(self.tmp.name, "root")

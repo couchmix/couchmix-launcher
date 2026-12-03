@@ -1,70 +1,5 @@
 #!/usr/bin/env python3
-"""couchmix-dev: develop games with Couchmix Launcher from your computer.
-
-  couchmix-dev init [--build CMD] [--cart PATH] [--watch GLOB]... [--name NAME]
-                    [--agents]          make this directory a project; --agents
-                                       writes simulator instructions for agents
-  couchmix-dev doctor [--json]         check the local simulator and SDK
-  couchmix-dev --version               show the development kit version
-  couchmix-dev up [--lan] [--no-open]  start the sim, optionally accepting LAN pairing
-  couchmix-dev down                    stop it (the running game saves first)
-  couchmix-dev run [--watch] [--reset-save]
-                                       build, copy the cart over, play it; with
-                                       --watch, rebuild and restart on every edit
-  couchmix-dev logs [-n N] [--no-follow]   the game's log, followed
-  couchmix-dev stats [--once] [--json]     fps, frame time, memory, size drawn at
-  couchmix-dev push CART [--launch]        copy any cart (a .cmx, or a tree to
-                                       pack) over, and play it
-  couchmix-dev find [--json] [--wait S] [--host ADDR] [--subnet CIDR]
-                                       the consoles on this network, and what
-                                       to do next with each
-  couchmix-dev pair [--console ID|ADDR] [--code NNNNNN] [--key PUB] [--json]
-                                       pair with a console in developer mode:
-                                       its TV asks to allow this computer and
-                                       shows a code, which you type here
-  couchmix-dev use ID|NAME             the default console (and this project's)
-  couchmix-dev forget ID|NAME          forget a paired console
-
-Every command takes --target sim|console (default: the project's "target",
-else console when a paired console is the default, else sim), --console
-ID|NAME|USER@HOST (default: $COUCHMIX_CONSOLE, else the project's "console",
-else the default paired console, else couchmix@couchmix.local over your own
-ssh), and -C DIR to run as if from DIR.
-
-A project is a directory with a couchmix-dev.json, which init writes:
-
-  {"name": "mygame", "build": "./build.sh", "cart": "cart",
-   "watch": ["src/**/*", "build.sh"]}
-
-The build runs here, in the project's directory, with the project's own
-toolchain. The cart is a .cmx, or a directory with a manifest.json (a
-tree), which is packed into one as couchmix-pack does before each copy. It
-becomes ~/couchmix/carts/<name>.cmx on the console and runs as a dev cart:
-its saves are saves/<profile>/dev-<name>/, the active profile's, kept
-between runs unless --reset-save (which moves them to dev-<name>.reset).
-The sim runs the release's pinned OCI image under local microsandbox.
-The TV viewer listens on loopback. On macOS it opens in a Chromium app window
-when available, with the default browser as a fallback.
-
-A hardware console (Raspberry Pi 5 or ROCK 5C) is reached over ssh. Every
-console advertises itself over mDNS (_couchmix._tcp) and has developer mode
-on from its first boot: find sees it, and pair asks it to allow this
-computer, checks the code its TV shows against the one worked out here, and
-only then pins its SSH host key. A paired console is reached by its id at
-its last address, with that pin and the paired key, and looked for again
-where it moved to if it doesn't answer there. What pair remembers is in
-$XDG_CONFIG_HOME/couchmix-dev (~/.config/couchmix-dev): consoles.json, the
-pins in known_hosts, and pairing.json for a pairing in flight.
-
-Standard library only, Python 3.9 or later: macOS's own python3 runs it, as
-does Python on Linux or Windows x64. The standalone zipapp includes the cart
-packer. COUCHMIX_DEV_CONTAINER (couchmix-dev), COUCHMIX_DEV_VOLUME
-(couchmix-dev-state) and COUCHMIX_DEV_PORT (5901) select the local sandbox,
-persistent state volume and loopback viewer port. With up --lan, COUCHMIX_DEV_PAIR_PORT
-(7979) and COUCHMIX_DEV_SSH_PORT (7922) select the published pairing and SSH ports.
-COUCHMIX_DEV_SSH holds extra ssh arguments for a hardware console
-(say "-F ~/.ssh/couchmix_config").
-"""
+"""Develop games for Couchmix Launcher."""
 
 import argparse
 import base64
@@ -885,18 +820,9 @@ def play(agent, cart):
     launch_args = {"dev_session": session} if session else {}
     if session:
         agent.dev_launch_attempted = True
-        agent.dev_launch_id = None
-    r = agent.sup("launch", cart=cart, async_prepare=True, **launch_args)
+    r = agent.sup("launch", cart=cart, **launch_args)
     if not r.get("ok"):
         raise Fail(f"{cart} was refused: {refusal(r)}")
-    if session and not st.get("dev_session_quit"):
-        # Older images omit the launch identity from the asynchronous
-        # preparation response, but already expose it in status.
-        agent.dev_launch_id = r.get("launch_id")
-        if r.get("preparing") and not agent.dev_launch_id:
-            current = agent.sup("status")
-            if current.get("cart") == cart:
-                agent.dev_launch_id = current.get("launch_id")
 
     def done(m):
         ev = m.get("event")
@@ -1034,17 +960,6 @@ class Project:
                 env.update(self._sdk_env)
             except (OSError, RuntimeError, ValueError) as e:
                 return False, str(e), time.monotonic() - t
-        if self.cfg.get("toolchain") == "couchmix-1" and self.build_cmd in ("python build.py", "python3 build.py"):
-            # Starters copy their helper when scaffolded. Give older copies the
-            # same Git discovery boundary as the current watcher and builder.
-            dev_modules()
-            from templates.project_files import project_git_env
-            env = project_git_env(self.dir, env)
-        if profile == "release" and (command is not None or starter_pack_sources(self)):
-            # Zig can emit DWARF even when a stock starter compiles with -O2.
-            # Put the policy in the linker recipe so older starters relink too.
-            flags = json.loads(env.get("COUCHMIX_LDFLAGS_ARGV", "[]"))
-            env["COUCHMIX_LDFLAGS_ARGV"] = json.dumps([*flags, "-Wl,--strip-debug"])
         env["COUCHMIX_BUILD_PROFILE"] = profile
         env["PWD"] = self.dir
         command = self.build_cmd if command is None else command
@@ -1254,28 +1169,17 @@ def starter_pack_sources(project):
     templates = importlib.resources.files("templates")
     sources = {"build.py": templates.joinpath("sdl3").joinpath("build.py").read_bytes(),
                "project_files.py": templates.joinpath("project_files.py").read_bytes()}
-    # These scaffold revisions predate the home-repository ignore fix.
-    # Recognize only complete, known pairs and always execute the kit copies.
-    previous = {
-        ("c79dacaefb527ad1f6c5626eec281e0f35f8bc4d66e703a21212e09b89f529b2",
-         "29155e4e390981e9412645051d8d466ef9a199e9809c6b125bef6f591fdec8aa"),
-        ("b2d624ad8cad99ab65bc9f67e6c0ac01d0dc57e6e0fc3241c6fde8edb7473117",
-         "e2d9343b18559e0a7fe6ebabada30f7422f6235dc82fe88e21f42f89f4d5edf7"),
-    }
-    local = {}
     try:
         for name, content in sources.items():
             path = root / name
             if not path.is_file():
                 return {}
             with path.open("rb") as f:
-                local[name] = f.read(len(content) * 2 + 1).replace(b"\r\n", b"\n")
+                if f.read(len(content) * 2 + 1).replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n"):
+                    return {}
     except OSError:
         return {}
-    if all(local[name] == content.replace(b"\r\n", b"\n") for name, content in sources.items()):
-        return sources
-    digests = tuple(hashlib.sha256(local[name]).hexdigest() for name in ("build.py", "project_files.py"))
-    return sources if digests in previous else {}
+    return sources
 
 
 def check_pack_build_directory(directory):
@@ -1636,7 +1540,7 @@ def viewer_url(port, keys):
 
 
 def viewer_post(port, endpoint, payload, session=None, *, host_key=None):
-    """Optional host-to-guest UI events. Older images and closed forwards are OK."""
+    """Deliver a host event when the guest viewer is reachable."""
     import http.client
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
     headers = {"X-Couchmix-Dev": "1", "Content-Type": "application/json"}
@@ -1649,28 +1553,6 @@ def viewer_post(port, endpoint, payload, session=None, *, host_key=None):
         response = client.getresponse()
         if response.status == 200:
             return json.loads(response.read(256))
-        if response.status == 400 and not host_key and isinstance(payload, dict):
-            # Older images reject new event fields and states. Preserve
-            # the build indicator and diagnostic text, including on reconnect.
-            def legacy_event(event):
-                if event == {"state": "reloading"}:
-                    return {"state": "building"}
-                if (event.get("state") in ("crashed", "build_error") and
-                        str(event.get("editor_url", "")).startswith(("vscode://file/", "cursor://file/"))):
-                    event = {key: value for key, value in event.items() if key != "editor_url"}
-                if event.get("state") == "crashed" and "log_tail" in event:
-                    event = dict(event)
-                    event["snippet"] = "\n".join(filter(None, (event.get("snippet"), event.pop("log_tail"))))[:1024]
-                return event
-
-            if endpoint == "/_dev/build":
-                legacy = legacy_event(payload)
-            elif endpoint == "/_dev/reload" and "snapshot" in payload:
-                legacy = dict(payload, snapshot=[legacy_event(e) for e in payload["snapshot"]])
-            else:
-                return None
-            if legacy != payload:
-                return viewer_post(port, endpoint, legacy, session)
     except (OSError, ValueError, http.client.HTTPException):
         pass
     finally:
@@ -1912,50 +1794,6 @@ def viewer_port(args, target):
         return args.viewer_port
     if target.name == "sim":
         return target.port
-
-
-def viewer_attachment(args, project, target):
-    port = viewer_port(args, target)
-    if port is None:
-        return nullcontext()
-    from viewer_push import Attachment
-    store = load_consoles()
-    which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
-    cid = None
-    if isinstance(target, PinnedConsole):
-        cid = target.id
-    elif target.name == "sim":
-        if not which and args.viewer_port is None:
-            return nullcontext()
-        cid = remembered(which, store) if which else None
-    pin = read_pins().get(cid) if cid else None
-    if not pin:
-        say("Push to paired TV requires a TV selected by its paired ID or name.")
-        return nullcontext()
-
-    def paired():
-        try:
-            return cid in load_consoles()["consoles"] and read_pins().get(cid) == pin
-        except (Fail, OSError):
-            return False
-
-    def deploy(src, digest, manage_missing_cover):
-        # Reload the same pairing before each click. Forgetting or replacing
-        # it during the session revokes the original destination.
-        try:
-            entry = load_consoles()["consoles"].get(cid)
-            if not entry or read_pins().get(cid) != pin:
-                raise Fail("The selected TV pairing changed. Restart couchmix dev.")
-            with closing(Agent(PinnedConsole(cid, entry))) as tv:
-                delta = project.tree and bool(delta_pack_options(tv))
-                install_cart(tv, project.console_cart, src, digest=digest, delta=delta,
-                             manage_missing_cover=manage_missing_cover)
-                tv.sup("carts_changed")
-        except Fail as error:
-            raise RuntimeError(str(error)) from error
-
-    return Attachment(port, deploy, paired, cart_digest, _local_cover_for_cart, lambda text: say(clean_text(text, 1024)),
-                      host_key=getattr(target, "viewer_keys", {}).get("host"))
 
 
 class DevQuit(Exception):
@@ -2203,20 +2041,13 @@ def say_quiet(msg, stream=None):
         pass
 
 
-def finish_dev_game(cleanup, project, agent, status):
+def finish_dev_game(cleanup, project, agent):
     mark = cleanup.mark()
-    if status.get("dev_session_quit"):
-        reply = cleanup.sup("quit_dev_session", dev_session=agent.dev_session)
-        if reply.get("ok") and not reply.get("stopping"):
-            return
-    elif agent.dev_launch_id and status.get("launch_id") == agent.dev_launch_id:
-        reply = cleanup.sup("quit")
-    elif not agent.dev_launch_id and status.get("cart") == project.console_cart:
-        raise Fail("this image could not identify the interrupted launch")
-    else:
-        return
+    reply = cleanup.sup("quit_dev_session", dev_session=agent.dev_session)
     if not reply.get("ok"):
         raise Fail(refusal(reply))
+    if not reply["stopping"]:
+        return
     wait_idle(cleanup, mark, max(15, reply.get("within_s", 0) + 2))
     say_quiet(f"Stopped {project.console_cart} on {agent.target}.")
 
@@ -2228,15 +2059,12 @@ def finish_dev_sim(args, target, project, agent):
     # observe the final save, then check ownership under the lifecycle lock
     # before an immediate stop can race a new 'couchmix up'.
     with closing(Agent(target)) as cleanup:
-        status = cleanup.sup("status")
         if agent.dev_launch_attempted:
-            finish_dev_game(cleanup, project, agent, status)
-        if delay is None and not immediate and status.get("sim_idle_stop"):
+            finish_dev_game(cleanup, project, agent)
+        if delay is None and not immediate:
             delay = 25
         if not (immediate or delay):
-            if agent.dev_launch_attempted:
-                status = cleanup.sup("status")
-            if status.get("state") == "idle":
+            if cleanup.sup("status").get("state") == "idle":
                 say_quiet(f"Simulator is idling for fast restarts. Run {COMMAND} down --target sim to stop it.")
             else:
                 say_quiet("Simulator is in use. Keeping it running.")
@@ -2266,10 +2094,7 @@ def dev_agent(args, target, project):
             return
         agent.dev_session = secrets.token_hex(16)
         agent.dev_launch_attempted = False
-        agent.dev_launch_id = None
-        status = agent.sup("status", dev_session=agent.dev_session)
-        if (getattr(args, "idle_timeout", None) or getattr(args, "ephemeral", False)) and not status.get("sim_idle_stop"):
-            raise Fail("automatic VM shutdown requires an updated simulator image")
+        agent.sup("status", dev_session=agent.dev_session)
         target.active_dev_session = True
         try:
             yield agent
@@ -2310,7 +2135,7 @@ def agent_viewer_post(agent, endpoint, payload, session):
 
 
 def dev_events(agent, target, port, keys):
-    from viewer_push import DevEvents
+    from viewer_events import DevEvents
     if port is None and isinstance(target, Console) and agent.hello.get("viewer"):
         return DevEvents(agent, agent_viewer_post)
     post = partial(viewer_post, host_key=keys["host"]) if keys else viewer_post
@@ -2330,7 +2155,7 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
         keys = read_viewer_keys(target)
     with dev_agent(args, target, project) as agent, cancel_bootstrap_on_error(progress, first_build), \
             closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
-            Terminal() as terminal, viewer_attachment(args, project, target) as viewer, \
+            Terminal() as terminal, \
             project_watcher(project) as watcher, dev_events(agent, target, port, keys) as events:
         announce_tv = isinstance(target, Sim)
         url = viewer_url(port, keys) if port is not None else None
@@ -2394,8 +2219,6 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
             key = pending_keys.popleft() if pending_keys else ""
             reload_requested = events.take_reload()
             rebuild_requested = reload_requested or key in ("r", "s")
-            if viewer:
-                viewer.service()
             rebuild, t_change = inputs.pending(rebuild_requested, first_build.snapshot if first_build is not None else None)
             if rebuild:
                 reset = reset or key == "s"
@@ -2424,7 +2247,7 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                         progress.update(4, "Launching")
                 messages = []
                 ok, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
-                                       build=build, viewer=viewer, terminal=terminal,
+                                       build=build, terminal=terminal,
                                        emit=messages.append if progress is not None else say,
                                        publish=events.publish, force=reload_requested)
                 if progress is not None:
@@ -2528,7 +2351,7 @@ def cycle_failure(error, last, reset_save, keeps, publish, emit, directory=None)
     return False, last, reset_save
 
 
-def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None, viewer=None,
+def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None,
           terminal=None, emit=None, publish=None, force=False):
     """Builds (or takes build, a build's result), and if that works copies
     the cart over and puts it in front (a restart if it's running: the
@@ -2556,15 +2379,8 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
     except Fail as e:
         return cycle_failure(e, last, reset_save, keeps, publish, emit)
     try:
-        result = send(agent, project, src, last, reset_save, built, keeps, t_change, bool(options), terminal,
-                      hashes=hashes, emit=emit, publish=publish, force=force)
-        if viewer and result[0]:
-            try:
-                if viewer.remember(src, tmp, result[1]):
-                    tmp = None
-            except OSError as error:
-                emit(f"Could not retain the cart for the viewer: {clean_text(error, 512)}")
-        return result
+        return send(agent, project, src, last, reset_save, built, keeps, t_change, bool(options), terminal,
+                    hashes=hashes, emit=emit, publish=publish, force=force)
     finally:
         if tmp:
             shutil.rmtree(tmp, True)
@@ -2614,9 +2430,8 @@ def _local_cover_for_cart(src, manifest_src):
 
 def pack_options_from_status(status):
     limit = status.get("dev_delta_max_bytes")
-    if status.get("dev_delta_v1") is True and type(limit) is int and limit > 0:
-        return {"stored_limit": limit, "large_first": status.get("dev_delta_large_first") is True}
-    return {}
+    if type(limit) is int and limit > 0:
+        return {"stored_limit": limit, "large_first": True}
 
 
 def delta_pack_options(agent):
@@ -2624,7 +2439,9 @@ def delta_pack_options(agent):
     agent.ensure()
     options = agent.pack_options
     if options is None:
-        return pack_options_from_status(agent.sup("status"))
+        options = pack_options_from_status(agent.sup("status"))
+        if options is None:
+            raise Fail("supervisor status is missing a valid dev_delta_max_bytes")
     return options
 
 
@@ -4087,8 +3904,7 @@ def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
     where = f"{addr} port {port}"
     with socket.create_connection((addr, port), timeout=timeout) as s:
         f = s.makefile("rb")
-        pair_line(s, {"pair": 1, "key": key, "commit": pair_commit(nc), "name": name,
-                      "supports_ssh_port": True})
+        pair_line(s, {"pair": 1, "key": key, "commit": pair_commit(nc), "name": name})
         r = pair_reply(f, where)
         if r.get("ok") is not True:
             raise pair_error(r)
@@ -4441,11 +4257,6 @@ def cmd_forget(args):
     return 0
 
 
-def cmd_enroll(args):
-    raise Fail(f"enroll is gone: consoles pair now. Run {COMMAND} pair, and the TV asks whether to allow "
-               "this computer")
-
-
 # ─── init --agents ────────────────────────────────────────────────────────
 
 AGENTS_BEGIN = "<!-- couchmix-dev agents: begin -->"
@@ -4609,14 +4420,12 @@ def main(argv=None):
     common.add_argument("--console", metavar="ID|NAME|USER@HOST", default=argparse.SUPPRESS,
                         help="which console: a paired one's id or name, or USER@HOST over your own ssh "
                              "(defaults to $COUCHMIX_CONSOLE, the project's console, or the paired default)")
-    common.add_argument("--install-msb", action="store_true", default=argparse.SUPPRESS,
-                        help=argparse.SUPPRESS)
     common.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS,
                         help="run as if from DIR")
     here = argparse.ArgumentParser(add_help=False)
     here.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS, help="run as if from DIR")
     p = argparse.ArgumentParser(prog=COMMAND, parents=[common],
-                                description="Develop games for Couchmix Launcher." if ARCHIVE else __doc__.split("\n")[0],
+                                description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     version = (importlib.resources.files("sdk").joinpath("kit-version.txt").read_text(encoding="utf-8").strip()
                if ARCHIVE else "development")
@@ -4686,7 +4495,7 @@ def main(argv=None):
     power.add_argument("--idle-timeout", type=float, metavar="MINUTES", help="stop the idle simulator this many minutes after leaving (default: 25, 0 keeps it running)")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--mode", help="simulator output size, WxH (default 1920x1080)")
-    s.add_argument("--viewer-port", type=int, help="attach the paired TV button to a viewer on this loopback port")
+    s.add_argument("--viewer-port", type=int, help="send build events to the viewer on this loopback port")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_dev)
 
@@ -4761,10 +4570,6 @@ def main(argv=None):
     s.add_argument("which", metavar="ID|NAME")
     s.set_defaults(fn=cmd_forget)
 
-    s = sub.add_parser("enroll", add_help=False)  # gone: says what replaced it
-    s.add_argument("rest", nargs=argparse.REMAINDER)
-    s.set_defaults(fn=cmd_enroll)
-
     p.epilog = sub.help_text()
     args = p.parse_args(argv)
     if full_kit and sys.platform == "win32" and args.command != "doctor":
@@ -4819,7 +4624,7 @@ def main(argv=None):
                 return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
         if args.fn in (cmd_pack, cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_upgrade, cmd_check, cmd_init, cmd_find,
-                       cmd_pair, cmd_use, cmd_forget, cmd_enroll):
+                       cmd_pair, cmd_use, cmd_forget):
             return args.fn(args)
         project = find_project(".")
         target = make_target(args, project.cfg if project else {})

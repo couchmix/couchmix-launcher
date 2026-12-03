@@ -8,7 +8,7 @@ dry run for power.
 
 Needs PySide6: in the sim, from the repo root,
 
-  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_settings_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_settings_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -83,10 +83,10 @@ class System:
             return [r for r in map(json.loads, f) if r["kind"] == kind]
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class Headless(Driver, unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m6ui-")
+        self.tmp = tempfile.mkdtemp(prefix="settings-")
         self.sock = os.path.join(self.tmp, "sup.sock")
 
     def tearDown(self):

@@ -49,7 +49,23 @@ def call(path, msg, timeout=10):
         m = json.loads(line)
         if m.get("reply_to") == msg["cmd"]:
             s.close()
+            if not m.get("ok"):
+                raise RuntimeError(f"{msg} failed: {m}")
             return m
+
+
+def set_volume(path, level):
+    sound = call(path, {"cmd": "status"})["sound"]
+    target = min(100, max(0, round(level / sound["step"]) * sound["step"]))
+    steps = round((target - sound["volume"]) / sound["step"])
+    reply = call(path, {"cmd": "volume", "step": steps})
+    if reply.get("volume") != target:
+        raise RuntimeError(f"wanted volume {target}, got {reply}")
+
+
+def set_muted(path, muted):
+    if call(path, {"cmd": "status"})["sound"]["muted"] != muted:
+        call(path, {"cmd": "mute"})
 
 
 def wait_state(path, state, timeout=20):
@@ -115,7 +131,7 @@ def monitor_follows_volume(on):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--seconds", type=float, default=3.0)
-    p.add_argument("--out", default=os.path.expanduser("~/couchmix/results/m006-pi"))
+    p.add_argument("--out", default=os.path.expanduser("~/couchmix/results/hardware-checks"))
     p.add_argument("--steps", default="80,40,mute")
     p.add_argument("--source", choices=["probe", "tone"], default="probe")
     p.add_argument("--sup", default=os.path.join(RT, "couchmix.sock"))
@@ -133,7 +149,7 @@ def main():
             call(args.sup, {"cmd": "quit"})
             wait_state(args.sup, "idle")
         r = call(args.sup, {"cmd": "launch", "cart": "probe.cmx"})
-        if not r.get("ok") or not wait_state(args.sup, "running"):
+        if not wait_state(args.sup, "running"):
             sys.exit(f"probe didn't start: {r}")
     time.sleep(1.0)
     out = {}
@@ -142,9 +158,9 @@ def main():
     try:
         for step in args.steps.split(","):
             if step == "mute":
-                call(args.system, {"cmd": "mute", "on": True})
+                set_muted(args.system, True)
             else:
-                call(args.system, {"cmd": "volume", "set": int(step)})
+                set_volume(args.system, int(step))
             time.sleep(0.5)
             wav = os.path.join(args.out, f"sound-{args.source}-{step}.wav")
             record(wav, args.seconds)
@@ -155,15 +171,16 @@ def main():
                          "wpctl": wpctl_volume()}
             print(step, json.dumps(out[step]), flush=True)
     finally:
-        call(args.system, {"cmd": "volume", "set": 80})
-        call(args.system, {"cmd": "mute", "on": False})
-        monitor_follows_volume(False)
-        if player:
-            player.terminate()
-            player.wait()
-        else:
-            call(args.sup, {"cmd": "quit"})
-            wait_state(args.sup, "idle")
+        try:
+            set_volume(args.system, 80)
+        finally:
+            monitor_follows_volume(False)
+            if player:
+                player.terminate()
+                player.wait()
+            else:
+                call(args.sup, {"cmd": "quit"})
+                wait_state(args.sup, "idle")
     loud = [s for s in out if s != "mute" and out[s]["rms"] < 1]
     if loud:
         print(f"SILENT at {', '.join(loud)}: nothing reached the sink"

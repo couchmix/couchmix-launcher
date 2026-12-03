@@ -88,12 +88,18 @@ class LineSocketTest(unittest.TestCase):
         self.assertEqual(self.kinds("down"), [])
 
     def test_oversized_frame_resets_and_reconnects_cleanly(self):
+        self.check_oversized_frame(b"x" * (LINE_MAX + 64))
+
+    def test_oversized_frame_with_newline(self):
+        self.check_oversized_frame(b"x" * (LINE_MAX + 10) + b'\n{"ok": true}\n')
+
+    def check_oversized_frame(self, frame):
         self.assertTrue(self.pump(lambda: self.kinds("up")))
         conn, _ = self.srv.accept()
 
         def send_oversized():
             try:
-                conn.sendall(b"x" * (LINE_MAX + 64))
+                conn.sendall(frame)
             except OSError:
                 pass
 

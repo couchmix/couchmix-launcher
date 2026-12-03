@@ -4,8 +4,8 @@
 # NetworkManager daemon runs: the mock is the one on the bus. From the repo
 # root:
 #
-#   docker build -t m18-nm-test system/sim/nm
-#   docker run --rm -v "$PWD/system":/system:ro -w /system m18-nm-test \
+#   docker build -t couchmix-nm-test system/sim/nm
+#   docker run --rm -v "$PWD/system":/system:ro -w /system couchmix-nm-test \
 #     python3 -m unittest tests.test_network
 #
 # As root: nmcli brings a connection up only once its secret agent has

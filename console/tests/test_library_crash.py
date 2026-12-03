@@ -59,8 +59,7 @@ def big(size):
     while len(blob) < size:
         h = hashlib.sha256(h).digest()
         blob += h * 32
-    return cart(manifest={**DEFAULT_MANIFEST, "name": "Crash Test"},
-                files=[("payload/blob.bin", bytes(blob[:size])), ("payload/small.txt", b"a small file\n" * 40)],
+    return cart(files=[("payload/blob.bin", bytes(blob[:size])), ("payload/small.txt", b"a small file\n" * 40)],
                 compression=zipfile.ZIP_STORED)
 
 
@@ -169,7 +168,7 @@ class Crash(unittest.TestCase):
         cls.srv.stop()
 
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="m3lib-crash-")
+        self.root = tempfile.mkdtemp(prefix="crash-")
         self.srv.clear()
 
     def tearDown(self):
@@ -320,10 +319,11 @@ class Crash(unittest.TestCase):
         straight through, and nothing of the supervisor's is in the way."""
         n = loops("CRASH_GAME_LOOPS", 5)
         rng = random.Random(os.environ.get("CRASH_SEED", "game"))
-        cc_data = countcart("--save-every", "1")
+        cc_data = countcart()
         self.srv.put("/countcart.cmx", cc_data)
         self.srv.put("/countcart.cmx.json", cart_manifest_bytes(
-            cc_data, {**DEFAULT_MANIFEST, "name": "Countcart"}, cart_url="countcart.cmx"))
+            cc_data, {**DEFAULT_MANIFEST, "name": "Countcart", "exec": ["bin/game", "--save-every", "1"]},
+            cart_url="countcart.cmx"))
         sup = Supervisor(self.root, runner="bwrap")
         lags = []
         try:

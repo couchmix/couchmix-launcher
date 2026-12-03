@@ -2,7 +2,7 @@
 # The image NAME's root filesystem as a tar on stdout, from the builder
 # container (image/test-firstboot.sh imports it into Docker). The image is
 # decompressed into /work and mounted read-only. With "boot": the boot
-# config files (cmdline.txt/config.txt in the rpi family, armbianEnv.txt/extlinux
+# config files (cmdline.txt/config.txt in the rpi family, armbianEnv.txt
 # in armbian-rk3588) instead, as test-firstboot.sh's stand-ins for setup.sh.
 set -euo pipefail
 NAME=${1:?usage: rootfs-tar.sh NAME [boot]}
@@ -24,7 +24,7 @@ if [ "${2:-}" = boot ]; then
   boot_dir=/mnt/boot
   [ "$nparts" -eq 1 ] && boot_dir=/mnt/boot/boot
   files=()
-  for f in cmdline.txt config.txt armbianEnv.txt extlinux; do
+  for f in cmdline.txt config.txt armbianEnv.txt; do
     [ -e "$boot_dir/$f" ] && files+=("$f")
   done
   tar -C "$boot_dir" -cf - "${files[@]}"

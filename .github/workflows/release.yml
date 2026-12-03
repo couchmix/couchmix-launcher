@@ -2,7 +2,7 @@ name: Couchmix development kit
 
 on:
   push:
-    branches: ['verify/native-sdk', 'verify/release-candidate']
+    branches: ['verify/release-candidate']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -26,7 +26,6 @@ concurrency:
 
 jobs:
   console-image:
-    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.ref == 'refs/heads/verify/release-candidate'
     uses: ./.github/workflows/dev-console-image.yml
     permissions:
       contents: read
@@ -37,7 +36,6 @@ jobs:
 
   assemble:
     needs: console-image
-    if: ${{ !cancelled() && (needs.console-image.result == 'success' || (github.event_name == 'push' && github.ref == 'refs/heads/verify/native-sdk' && needs.console-image.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     container: debian:trixie
     env:
@@ -47,24 +45,20 @@ jobs:
       - name: Install release builder prerequisites
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 debian-archive-keyring zstd
       - uses: actions/download-artifact@v4
-        if: needs.console-image.result == 'success'
         with:
           name: dev-console-candidate
           path: image
       - name: Extract the exact OCI candidate selected for this run
-        if: needs.console-image.result == 'success'
         run: mkdir /tmp/console-layout && tar -xf image/console.oci.tar -C /tmp/console-layout
       - name: Build and package the pinned sysroot and CLI
         env:
           IMAGE_DIGEST: ${{ needs.console-image.outputs.digest }}
         run: |
           python3 dev/sdk/build-sysroot.py -o /tmp/sysroot.tar.zst
-          set -- --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" --archive /tmp/sysroot.tar.zst
-          if [ -d /tmp/console-layout ]; then
-            test -n "$IMAGE_DIGEST"
-            set -- "$@" --image-layout /tmp/console-layout --expected-image-digest "$IMAGE_DIGEST" --source-revision "$GITHUB_SHA"
-          fi
-          python3 dev/build-release.py "$@"
+          test -n "$IMAGE_DIGEST"
+          python3 dev/build-release.py --tag "$COUCHMIX_TAG" --repository "$COUCHMIX_RELEASE_REPOSITORY" \
+            --archive /tmp/sysroot.tar.zst --image-layout /tmp/console-layout \
+            --expected-image-digest "$IMAGE_DIGEST" --source-revision "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: development-kit
@@ -75,8 +69,6 @@ jobs:
 
   native-build:
     needs: assemble
-    # Hardware-only candidates still run every native build.
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -126,7 +118,6 @@ jobs:
           if-no-files-found: error
 
   sim-smoke:
-    if: ${{ !cancelled() && needs.assemble.result == 'success' && needs.console-image.result == 'success' }}
     needs: [assemble, console-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -135,7 +126,7 @@ jobs:
         with:
           path: harness
           sparse-checkout: |
-            dev/spikes/installed-sim.py
+            dev/tests/installed-sim.py
             dev/kit_source.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -186,7 +177,7 @@ jobs:
           sh dist/install.sh
           cli="$HOME/.local/bin/couchmix"
           trap 'stat -c "KVM on exit: %n owner=%u group=%g mode=%a" /dev/kvm; "$cli" down --target sim || true' EXIT
-          python harness/dev/spikes/installed-sim.py --cli "$cli" --receipt installed-sim-linux.json \
+          python harness/dev/tests/installed-sim.py --cli "$cli" --receipt installed-sim-linux.json \
             --image-archive image/console.oci.tar --expected-index "$EXPECTED_INDEX" --repository "$COUCHMIX_RELEASE_REPOSITORY"
           trap - EXIT
       - uses: actions/upload-artifact@v4
@@ -198,7 +189,6 @@ jobs:
 
   windows-embedded:
     needs: assemble
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     uses: ./.github/workflows/windows-embedded.yml
     permissions:
       contents: read
@@ -206,7 +196,6 @@ jobs:
 
   windows-whp:
     needs: [assemble, console-image]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' && needs.console-image.result == 'success' }}
     uses: ./.github/workflows/windows-whp.yml
     with:
       expected_index: ${{ needs.console-image.outputs.digest }}

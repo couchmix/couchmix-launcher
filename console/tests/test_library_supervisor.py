@@ -32,7 +32,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from test_library_kit import (Client, DEFAULT_MANIFEST, CONSOLE, PNG, SUPERVISOR, MiB, Supervisor, elf, cart,
+from test_library_kit import (Client, DEFAULT_MANIFEST, CONSOLE, PNG, SUPERVISOR, MiB, Supervisor, cart,
                               cart_manifest_bytes, countcart, countcart_count, fake_pids, fake_runner,
                               fake_starts, fake_wlrctl, fake_wlrctl_calls, jail_works, patch_declared_size,
                               put_cart, put_tree, set_fake_mode)
@@ -60,8 +60,7 @@ FALLBACK_TUNNELS = {"tunl0", "gre0", "gretap0", "erspan0", "ip_vti0", "ip6_vti0"
 
 def big(size, seed=b"x"):
     blob = hashlib.sha256(seed).digest() * (size // 32 + 1)
-    return cart(manifest={**DEFAULT_MANIFEST, "name": "Big Game", "version": "2.0", "players": 2},
-                files=[("payload/blob.bin", blob[:size])], compression=zipfile.ZIP_STORED)
+    return cart(files=[("payload/blob.bin", blob[:size])], compression=zipfile.ZIP_STORED)
 
 
 def load_supervisor():
@@ -133,7 +132,7 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.srv.clear()
-        self.root = tempfile.mkdtemp(prefix="m3lib-sup-")
+        self.root = tempfile.mkdtemp(prefix="sup-")
         runner = self.runner or fake_runner(self.root)
         self.sup = Supervisor(self.root, runner=runner, extra=self.extra, scope=self.scope, env=self.sup_env())
         self.c = self.sup.start()
@@ -158,6 +157,14 @@ class Base(unittest.TestCase):
         r = self.c.call("add", url=self.url(path))
         self.assertTrue(r["ok"], r)
         return r
+
+    def rejected_cart(self, cart):
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart=cart)["preparing"])
+        rejected = self.c.wait_event("rejected", mark, cart=cart)
+        self.assertIsNotNone(rejected)
+        self.assertIsNotNone(self.c.wait_event("state", mark, state="idle"))
+        return rejected
 
     def wait_download(self, gid, since=0, timeout=30, states=("installed", "failed", "cancelled", "interrupted")):
         ev = self.c.wait(lambda m: m.get("event") == "download" and m.get("id") == gid
@@ -199,8 +206,8 @@ class Base(unittest.TestCase):
         """Each start of the fake bwrap: its arguments (kit.bwrap_args)."""
         return fake_starts(self.root)
 
-    def dev_cart(self, name="probe.cmx", data=None):
-        return put_cart(self.sup.dirs["carts"], name, data)
+    def dev_cart(self, name="probe.cmx", data=None, manifest=DEFAULT_MANIFEST):
+        return put_cart(self.sup.dirs["carts"], name, data, manifest)
 
     def launch_and_quit(self, gid, run_for=1.0, **kw):
         m = self.c.mark()
@@ -567,13 +574,13 @@ class Add(Base):
         self.assertEqual(s["reserve"], 0)
         self.assertEqual(s["games"], 1)
 
-    def test_list_shows_dev_carts_and_trees(self):
+    def test_list_shows_only_packed_dev_carts(self):
         self.dev_cart("probe.cmx")
         put_tree(self.sup.dirs["carts"], "tree-cart")
         os.makedirs(os.path.join(self.sup.dirs["carts"], "not-a-cart"))
         with open(os.path.join(self.sup.dirs["carts"], "notes.txt"), "w") as f:
             f.write("not a cart")
-        self.assertEqual(self.c.call("list")["carts"], ["probe.cmx", "tree-cart"])
+        self.assertEqual(self.c.call("list")["carts"], ["probe.cmx"])
 
     def test_carts_changed_tells_every_client(self):
         other = self.sup.client()
@@ -744,8 +751,7 @@ class Covers(Base):
     """Covers for the launcher's tiles and pages. A library game's is
     cover_file in the library's list and its game reply: the downloaded
     cover.{png,jpg} in library/<id>/. The dev carts' are "covers" in list's
-    reply: the local cover file referenced by a tree's manifest.json or a
-    .cmx.json sidecar."""
+    reply: the local cover file referenced by a .cmx.json sidecar."""
 
     COVERED = {**DEFAULT_MANIFEST, "cover": "art/cover.png"}
 
@@ -769,11 +775,6 @@ class Covers(Base):
 
     def test_dev_carts(self):
         carts = self.sup.dirs["carts"]
-        put_tree(carts, "tree", manifest=self.COVERED, files=[("art/cover.png", PNG)])
-        put_tree(carts, "plain")
-        put_tree(carts, "linked", manifest=self.COVERED)
-        os.makedirs(os.path.join(carts, "linked", "art"))
-        os.symlink(os.path.join(carts, "tree", "art", "cover.png"), os.path.join(carts, "linked", "art", "cover.png"))
         os.makedirs(os.path.join(carts, "art"), exist_ok=True)
         with open(os.path.join(carts, "art", "cover.png"), "wb") as f:
             f.write(PNG)
@@ -784,9 +785,8 @@ class Covers(Base):
         put_cart(carts, "broken.cmx", b"not a zip")
         r = self.c.call("list")
         self.assertEqual(sorted(r["carts"]),
-                         ["broken.cmx", "gif.cmx", "linked", "packed.cmx", "plain", "tree"])
-        self.assertEqual(set(r["covers"]), {"tree", "packed.cmx"}, r)
-        self.assertEqual(r["covers"]["tree"], os.path.join(carts, "tree", "art", "cover.png"))
+                         ["broken.cmx", "gif.cmx", "packed.cmx"])
+        self.assertEqual(set(r["covers"]), {"packed.cmx"}, r)
         self.assertEqual(r["covers"]["packed.cmx"], os.path.join(carts, "art", "cover.png"))
         # Updating the manifest to a JPEG updates the reported cover path.
         jpeg = b"\xff\xd8\xff\xe0" + bytes(40)
@@ -1287,7 +1287,7 @@ class ClassifyExit(unittest.TestCase):
 
     def setUp(self):
         self.mod = load_supervisor()
-        self.d = tempfile.mkdtemp(prefix="m21-exit-")
+        self.d = tempfile.mkdtemp(prefix="cmx-exit-")
         self.addCleanup(shutil.rmtree, self.d, True)
         self.sup = types.SimpleNamespace(mem_max=1 << 30, unit_result=lambda unit: "")
 
@@ -1605,7 +1605,7 @@ class OomCount(unittest.TestCase):
 
     def test_counted_from_the_launch(self):
         sup = load_supervisor()
-        d = tempfile.mkdtemp(prefix="m9-oom-")
+        d = tempfile.mkdtemp(prefix="cmx-oom-")
         self.addCleanup(shutil.rmtree, d, True)
 
         def kills(n):
@@ -1652,7 +1652,7 @@ class TasksCount(unittest.TestCase):
 
     def setUp(self):
         self.sup = load_supervisor()
-        self.d = tempfile.mkdtemp(prefix="m11-tasks-")
+        self.d = tempfile.mkdtemp(prefix="cmx-tasks-")
         self.addCleanup(shutil.rmtree, self.d, True)
         self.parent = os.path.join(self.d, "app.slice")
         self.ours = os.path.join(self.parent, "couchmix-supervisor.service")
@@ -2065,7 +2065,7 @@ class ContentPacks(Base):
         self.srv.put("/two", second)
         self.put_cart("/episodes.cmx", base, man)
         wait_for(lambda g: g["new_content"])
-        self.assertFalse(self.game(gid)["update_available"])
+        self.assertNotEqual((self.game(gid).get("update") or {}).get("state"), "available")
         self.assertEqual(len(self.srv.requests("/episodes.cmx")), installs)
         target = os.path.join(mount, "two")
         self.assertFalse(os.path.exists(target))
@@ -2303,20 +2303,6 @@ class Launch(Base):
         self.assertTrue(os.path.isfile(os.path.join(tree, "bin", "game")))
         self.assertEqual([e["cart"] for e in self.c.events("saved", m)], ["probe.cmx"])
         self.assertEqual(self.c.events("loaded", m)[0]["cart"], "probe.cmx")
-
-    def test_a_dev_cart_thats_a_tree_runs_where_it_is(self):
-        put_tree(self.sup.dirs["carts"], "mytree", manifest=DEFAULT_MANIFEST)
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="mytree")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        self.c.call("quit")
-        self.assertEqual(self.ended(m)["reason"], "quit")
-        [a] = self.starts()
-        self.assertEqual(a["binds"]["/app"], os.path.join(self.sup.dirs["carts"], "mytree"))
-        self.assertEqual(a["binds"]["/save"], os.path.join(self.sup.dirs["saves"], "default", "dev-mytree"))
-        self.assertEqual(a["cmd"], ["/app/bin/game"])
-        self.assertFalse(os.path.exists(os.path.join(self.root, "dev-trees", "mytree")))
-
 
     def test_a_library_the_console_lacks_is_unplayable_not_a_failure(self):
         gid = self.install("/game.cmx")
@@ -2749,10 +2735,10 @@ class Pause(Base):
         self.c.call("quit")
         self.assertEqual(self.ended(m)["reason"], "quit")
 
-    def test_a_slow_notice_frame_past_fallback_triggers_sigstop_not_hang(self):
-        # slow_notice takes 1.8 s before sending S, past --coop-pause-fallback
+    def test_a_slow_frame_past_fallback_triggers_sigstop_not_hang(self):
+        # slow_present takes 1.8 s before sending S, past --coop-pause-fallback
         # (0.3 s): Home escalates to SIGSTOP instead of killing the game.
-        set_fake_mode(self.root, "slow_notice")
+        set_fake_mode(self.root, "slow_present")
         m, bwrap = self.running()
         [pids] = fake_pids(self.root)
         everyone = (bwrap, pids["jail"], pids["game"])
@@ -2776,8 +2762,8 @@ class Pause(Base):
         self.assertEqual(self.ended(m)["reason"], "quit")
 
 
-class PauseNotice(Base):
-    """A coop pause whose notice frame finishes within --coop-pause-fallback
+class SlowPauseCheckpoint(Base):
+    """A coop pause whose slow frame finishes within --coop-pause-fallback
     stays cooperative (no SIGSTOP fallback), and once stopped a paused game is
     never killed for silence on its heartbeat fd."""
     extra = ("--heartbeat-deadline", "1.0", "--coop-pause-fallback", "2.5")
@@ -2795,16 +2781,16 @@ class PauseNotice(Base):
     def kind(self, kind):
         return [e for e in self.sup.events() if e["kind"] == kind]
 
-    def test_a_slow_notice_frame_within_fallback_stays_coop(self):
-        m = self.paused("slow_notice")
+    def test_a_slow_frame_within_fallback_stays_coop(self):
+        m = self.paused("slow_present")
         deadline = time.monotonic() + 5
         while not self.kind("runner_suspended") and not self.kind("kill") and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.assertEqual(self.kind("kill"), [], "killed in its notice frame")
+        self.assertEqual(self.kind("kill"), [], "killed in its slow frame")
         self.assertEqual(self.kind("pause_fallback"), [], "fell back to SIGSTOP before deadline")
         [sus] = self.kind("runner_suspended")
         [pause] = self.kind("pause")
-        self.assertGreater(sus["t"] - pause["t"], 1.7, "the notice frame outlasted the heartbeat's deadline")
+        self.assertGreater(sus["t"] - pause["t"], 1.7, "the slow frame outlasted the heartbeat's deadline")
         time.sleep(1.5)
         self.assertEqual(self.c.events("terminated", m), [], self.sup.output())
         self.assertEqual(self.c.call("status")["state"], "paused")
@@ -3166,8 +3152,7 @@ class FailureCount(Base):
             self.assertEqual(self.c.call("list")["failures"], {cart: n})
         self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False,
                                                    "build": self.build(cart)}})
-        r = self.c.call("launch", cart=cart)
-        self.assertEqual((r["ok"], r.get("reason")), (False, "repeated_failures"))
+        self.assertEqual(self.rejected_cart(cart)["reason"], "repeated_failures")
 
     def build(self, cart):
         st = os.stat(os.path.join(self.sup.dirs["carts"], cart))
@@ -3187,7 +3172,7 @@ class FailureCount(Base):
         set_fake_mode(self.root, "crash")
         for _ in range(3):
             self.failed_launch(cart=cart)
-        self.assertEqual(self.c.call("launch", cart=cart).get("reason"), "repeated_failures")
+        self.assertEqual(self.rejected_cart(cart)["reason"], "repeated_failures")
         self.rebuild(cart)
         self.assertEqual(self.failed_launch(cart=cart)["reason"], "crashed")  # launched, and counted afresh
         self.assertEqual(self.c.call("list")["failures"], {cart: 1})
@@ -3283,8 +3268,8 @@ class FailureCount(Base):
             self.failed_launch(game=gid)
             self.failed_launch(cart=cart)
         self.restart()
-        for launch in ({"game": gid}, {"cart": cart}):
-            self.assertEqual(self.c.call("launch", **launch).get("reason"), "repeated_failures", launch)
+        self.assertEqual(self.c.call("launch", game=gid)["reason"], "repeated_failures")
+        self.assertEqual(self.rejected_cart(cart)["reason"], "repeated_failures")
         self.assertTrue(self.c.call("reset_failures", game=gid)["ok"])  # the launcher's Play anyway
         self.assertTrue(self.c.call("reset_failures", cart=cart)["ok"])
         self.restart()
@@ -3306,6 +3291,11 @@ class FailureCount(Base):
                 m = self.c.mark()
                 self.assertTrue(self.c.call("launch", **launch)["ok"])
                 self.assertIsNotNone(self.c.wait_event("state", m, 5, state="launching"))
+                deadline = time.monotonic() + 5
+                while not self.c.call("status")["pid"] and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertIsNotNone(self.c.call("status")["pid"])
+                self.assertTrue(self.c.call("sync")["ok"])
                 self.restart()
             self.assertEqual(self.game(gid)["failures"], n)
             self.assertEqual(self.c.call("list")["failures"], {gid: n, cart: n})
@@ -3314,8 +3304,8 @@ class FailureCount(Base):
         self.assertEqual(self.sup.record(gid)["launch_pending"], False)
         self.assertEqual(self.dev_state(), {cart: {"failures": 3, "launch_pending": False,
                                                    "build": self.build(cart)}})
-        for launch in ({"game": gid}, {"cart": cart}):
-            self.assertEqual(self.c.call("launch", **launch).get("reason"), "repeated_failures", launch)
+        self.assertEqual(self.c.call("launch", game=gid)["reason"], "repeated_failures")
+        self.assertEqual(self.rejected_cart(cart)["reason"], "repeated_failures")
         # Every stale game was reaped by the next supervisor's start.
         self.assertEqual([p for x in fake_pids(self.root) for p in x.values() if alive(p)], [])
 
@@ -3886,7 +3876,7 @@ class RaiseRetry(Base):
 
     def setUp(self):
         self.srv.clear()
-        self.root = tempfile.mkdtemp(prefix="m3lib-sup-")
+        self.root = tempfile.mkdtemp(prefix="sup-")
         self.bin = os.path.join(self.root, "payload")
         os.makedirs(self.bin)
         with open(os.path.join(self.bin, "wlrctl"), "w") as f:
@@ -4832,7 +4822,7 @@ class ProfileCrash(ProfileCase):
 
     def setUp(self):
         self.srv.clear()
-        self.root = tempfile.mkdtemp(prefix="m3lib-prof-")
+        self.root = tempfile.mkdtemp(prefix="prof-")
         self.gate = os.path.join(self.root, "fsync-gate")
         self.sup = Supervisor(self.root, runner=fake_runner(self.root), env={"COUCHMIX_TEST_FSYNC_GATE": self.gate})
         self.c = self.sup.start()
@@ -5018,7 +5008,7 @@ class SlowDisk(Base):
 
     def setUp(self):
         self.srv.clear()
-        self.root = tempfile.mkdtemp(prefix="m3lib-slow-")
+        self.root = tempfile.mkdtemp(prefix="slow-")
         self.gate = os.path.join(self.root, "fsync-gate")
         self.notes = []
         self.notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -5135,7 +5125,7 @@ class SlowLog(Base):
 
     def setUp(self):
         self.srv.clear()
-        self.root = tempfile.mkdtemp(prefix="m21-slowlog-")
+        self.root = tempfile.mkdtemp(prefix="log-")
         self.gate = os.path.join(self.root, "log-gate")
         self.sup = Supervisor(self.root, runner=fake_runner(self.root), extra=self.extra,
                               env={"COUCHMIX_TEST_LOG_GATE": self.gate})
@@ -5219,7 +5209,7 @@ class EntryCap(Base):
     def test_one_past_the_cap_doesnt_launch(self):
         big = cart(files=[("payload/big.bin", b"x")], compression=zipfile.ZIP_STORED)
         self.dev_cart("zz-past.cmx", patch_declared_size(big, "payload/big.bin", 513 * MiB))
-        r = self.c.call("launch", cart="zz-past.cmx")
+        r = self.rejected_cart("zz-past.cmx")
         self.assertEqual((r["reason"], r["detail"]),
                          ("cart_too_large", "'payload/big.bin' unpacks to 513 MiB; the limit is 512 MiB"))
         self.assertEqual(self.starts(), [])
@@ -5237,7 +5227,7 @@ class EntryCapMoved(Base):
         self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"))
         self.c.call("quit")
         self.assertEqual(self.c.wait_event("terminated", m, 15)["reason"], "quit")
-        r = self.c.call("launch", cart="zz-past.cmx")
+        r = self.rejected_cart("zz-past.cmx")
         self.assertEqual((r["reason"], r["detail"]),
                          ("cart_too_large", "'payload/big.bin' unpacks to 3 MiB; the limit is 2 MiB"))
 
@@ -5599,7 +5589,6 @@ class Updates(Base):
 
         gid = self.install("/ep/game.cmx.json")
         g1 = self.game(gid)
-        self.assertEqual(g1["source"], {"kind": "url"})
         self.assertEqual(g1["release"], 1)
         self.assertEqual(g1["version"], "1.0.0")
 
@@ -5621,8 +5610,8 @@ class Updates(Base):
         ev = self.wait_check(gid, m)
         self.assertEqual(ev["state"], "available")
         summary = next(x for x in self.c.call("library")["games"] if x["id"] == gid)
-        self.assertTrue(summary["update_available"])
-        self.assertEqual(summary["update_version"], "2.0.0")
+        self.assertEqual(summary["update"]["state"], "available")
+        self.assertEqual(summary["update"]["version"], "2.0.0")
 
         m2 = self.c.mark()
         self.assertTrue(self.c.call("update", id=gid)["ok"])
@@ -6049,7 +6038,7 @@ class RealJail(Base):
         # The bench's checks: three crashes block the cart until reset, a
         # cart that isn't a zip is "malformed", one too big is too large,
         # list shows them.
-        self.dev_cart("crash.cmx", countcart("--crash-at", "20"))
+        self.dev_cart("crash.cmx", countcart(), {**DEFAULT_MANIFEST, "exec": ["bin/game", "--crash-at", "20"]})
         self.dev_cart("save.cmx", countcart())
         reasons = []
         for _ in range(3):
@@ -6058,13 +6047,13 @@ class RealJail(Base):
             term = self.ended(m)
             reasons.append((term["reason"], term["detail"]))
         self.assertEqual(reasons, [("crashed", "signal SIGSEGV")] * 3)
-        self.assertEqual(self.c.call("launch", cart="crash.cmx")["reason"], "repeated_failures")
+        self.assertEqual(self.rejected_cart("crash.cmx")["reason"], "repeated_failures")
         self.c.call("reset_failures", cart="crash.cmx")
         self.dev_cart("zz-malformed.cmx", b"this is not a zip")
-        self.assertEqual(self.c.call("launch", cart="zz-malformed.cmx")["reason"], "malformed")
+        self.assertEqual(self.rejected_cart("zz-malformed.cmx")["reason"], "malformed")
         big = cart(files=[("payload/big.bin", b"x")], compression=zipfile.ZIP_STORED)
         self.dev_cart("zz-big.cmx", patch_declared_size(big, "payload/big.bin", 513 * MiB))
-        r = self.c.call("launch", cart="zz-big.cmx")
+        r = self.rejected_cart("zz-big.cmx")
         self.assertEqual((r["reason"], r["detail"]),
                          ("cart_too_large", "'payload/big.bin' unpacks to 513 MiB; the limit is 512 MiB"))
         os.unlink(os.path.join(self.sup.dirs["carts"], "zz-big.cmx"))
@@ -6078,19 +6067,8 @@ class RealJail(Base):
         self.assertEqual(launch["save"], os.path.join(self.sup.dirs["saves"], "default", "dev-save"))
         self.assertGreater(countcart_count(launch["save"]), 0)
 
-    def test_a_tree_dev_cart_runs_where_it_is(self):
-        put_tree(self.sup.dirs["carts"], "savetree", program=elf())
-        m = self.c.mark()
-        self.assertTrue(self.c.call("launch", cart="savetree")["ok"])
-        self.assertIsNotNone(self.c.wait_event("state", m, 20, state="running"), self.sup.output())
-        time.sleep(0.8)
-        self.c.call("quit")
-        self.assertEqual(self.ended(m)["reason"], "quit")
-        self.assertGreater(countcart_count(os.path.join(self.sup.dirs["saves"], "default", "dev-savetree")), 10)
-
-
     def test_a_game_that_never_draws_is_killed_at_the_deadline(self):
-        self.put_cart("/stall.cmx", countcart("--stall", name="Stall"), {**DEFAULT_MANIFEST, "name": "Stall"})
+        self.put_cart("/stall.cmx", countcart(), {**DEFAULT_MANIFEST, "name": "Stall", "exec": ["bin/game", "--stall"]})
         gid = self.install("/stall.cmx")
         self.sup.cleanup()  # again, with a short deadline
         self.sup = Supervisor(self.root, runner=self.runner, extra=("--launch-deadline", "2"))

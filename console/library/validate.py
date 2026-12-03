@@ -318,7 +318,7 @@ def _check_tree(infos):
         if not mf.path_inside(path):
             raise Refused("bad_tree", f"{name[:200]!r} isn't a path inside the cartridge")
         if fold(path) == "manifest.json" or fold(path).startswith("manifest.json/"):
-            raise Refused("bad_tree", "manifest.json must sit beside the .cmx archive, not inside it")
+            raise Refused("bad_tree", "the .cmx.json manifest must sit beside the .cmx archive")
         if len(path.encode()) > NAME_MAX or any(len(p.encode()) > NAME_PART_MAX for p in path.split("/")):
             raise Refused("bad_tree", f"{name[:200]!r} in the cartridge is a name too long for the card")
         # The unix mode, when the archive gives one (zero when it doesn't).

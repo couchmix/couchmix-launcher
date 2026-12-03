@@ -65,7 +65,7 @@ class Keys(unittest.TestCase):
 
     @unittest.skipIf(SSH_KEYGEN is None, "no ssh-keygen")
     def test_real_keys_and_their_fingerprints(self):
-        tmp = tempfile.mkdtemp(prefix="m20-keys-")
+        tmp = tempfile.mkdtemp(prefix="couchmix-keys-")
         self.addCleanup(shutil.rmtree, tmp)
         for kind, bits in (("ed25519", None), ("ecdsa", 256), ("ecdsa", 384), ("ecdsa", 521), ("rsa", 3072)):
             text, path = keygen(tmp, kind, bits)
@@ -113,7 +113,7 @@ class Keys(unittest.TestCase):
 
 class AuthorizedKeys(unittest.TestCase):
     def setUp(self):
-        self.home = tempfile.mkdtemp(prefix="m20-home-")
+        self.home = tempfile.mkdtemp(prefix="couchmix-home-")
         self.addCleanup(shutil.rmtree, self.home)
         self.path = os.path.join(self.home, ".ssh", "authorized_keys")
 
@@ -147,7 +147,7 @@ class AuthorizedKeys(unittest.TestCase):
 @unittest.skipIf(VISUDO is None, "no visudo")
 class Sudoers(unittest.TestCase):
     def test_visudo_takes_the_rule(self):
-        tmp = tempfile.mkdtemp(prefix="m20-sudo-")
+        tmp = tempfile.mkdtemp(prefix="couchmix-sudo-")
         self.addCleanup(shutil.rmtree, tmp)
         path = os.path.join(tmp, "couchmix-dev")
         with open(path, "w") as f:
@@ -184,7 +184,7 @@ class Run:
 
 class HelperBase(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="m20-root-")
+        self.root = tempfile.mkdtemp(prefix="couchmix-root-")
         self.addCleanup(shutil.rmtree, self.root)
         self.paths = Paths(self.root)
         self.me = pwd.getpwuid(os.getuid()).pw_name
@@ -219,7 +219,14 @@ class HelperBase(unittest.TestCase):
 
 
 class On(HelperBase):
-    def test_on_writes_ssh_and_sudo_and_starts_the_extras(self):
+    def test_on_installs_extras_after_reading_null_extras(self):
+        helper = self.helper()
+        helper.save({"on": True, "extras": None})
+        self.assertEqual(helper.status()["extras"], {"state": "none"})
+        helper.on()
+        self.assertEqual(self.state()["extras"]["state"], "installed")
+
+    def test_on_writes_ssh_and_sudo_and_installs_the_extras(self):
         self.assertEqual(self.helper().on(), "on")
         with open(self.paths.sshd_conf) as f:
             conf = f.read()
@@ -236,13 +243,12 @@ class On(HelperBase):
         self.assertTrue(os.path.basename(visudo[0][2]).startswith("."), "checked as a dot file sudo skips")
         self.assertEqual([n for n in os.listdir(os.path.dirname(self.paths.sudoers))], ["couchmix-dev"])
         self.assertEqual(self.run.ran("systemctl"),
-                         [["systemctl", "enable", "ssh.service"], ["systemctl", "reload-or-restart", "ssh.service"],
-                          ["systemctl", "start", "--no-block", "couchmix-devmode@extras.service"]])
+                         [["systemctl", "enable", "ssh.service"], ["systemctl", "reload-or-restart", "ssh.service"]])
         self.assertLess(self.run.calls.index(["sshd", "-t"]),
                         self.run.calls.index(["systemctl", "enable", "ssh.service"]))
         s = self.state()
         self.assertEqual((s["on"], s["how"], s["since"], s["extras"]["state"]),
-                         (True, "ui", 1_790_000_000, "installing"))
+                         (True, "ui", 1_790_000_000, "installed"))
         self.assertEqual(stat.S_IMODE(os.stat(self.paths.state).st_mode), 0o644, "couchmix-system reads it")
 
     def test_sshd_refusing_its_config_leaves_it_all_off(self):
@@ -294,7 +300,6 @@ class On(HelperBase):
 class Extras(HelperBase):
     def test_only_whats_missing_and_its_written_down(self):
         self.helper().on()
-        self.assertEqual(self.helper().extras(), "installed")
         x = self.state()["extras"]
         self.assertEqual(x["groups"], ["systemd-journal"], "the bench reads the journal")
         self.assertIn(["gpasswd", "-a", self.me, "systemd-journal"], self.run.calls)
@@ -303,7 +308,6 @@ class Extras(HelperBase):
         self.assertIsNone(x["error"])
 
     def test_a_failure_is_said_and_the_rest_still_goes(self):
-        self.helper().on()
         open(os.path.join(self.home, ".config"), "w").close()  # no ~/.config/couchmix to make
         h = self.helper()
 
@@ -313,7 +317,8 @@ class Extras(HelperBase):
             except OSError as e:
                 raise Failed(str(e))
         h.as_user = as_user
-        self.assertEqual(h.extras(), "failed")
+        h.on()
+        self.assertEqual(self.state()["extras"]["state"], "failed")
         x = self.state()["extras"]
         self.assertIn("reboot dry run", x["error"])
         self.assertEqual(x["groups"], ["systemd-journal"])
@@ -324,28 +329,21 @@ class Extras(HelperBase):
         os.makedirs(os.path.dirname(dry))
         open(dry, "w").close()
         self.helper().on()
-        self.helper().extras()
         self.assertFalse(self.state()["extras"]["dry_run"])
         self.helper().off()
         self.assertTrue(self.exists(dry), "not developer mode's to take away")
 
-    def test_not_while_off(self):
-        self.assertEqual(self.helper().extras(), "not on")
-        self.assertEqual(self.run.calls, [])
-
     def test_a_journal_reader_already_isnt_added_or_taken_out(self):
         self.journal.append(self.me)
         self.helper().on()
-        self.helper().extras()
         self.assertNotIn("groups", self.state()["extras"])
         self.helper().off()
         self.assertEqual(self.run.ran("gpasswd"), [])
 
     def test_whats_written_down_comes_before_its_made(self):
-        """Stopped at any point (off stops the extras' unit; a power cut),
+        """Stopped at any point (for example by a power cut),
         what was made is in the state already: the dry run and the
         group."""
-        self.helper().on()
         seen = {}
 
         def at(what):
@@ -354,14 +352,13 @@ class Extras(HelperBase):
                     seen[what] = json.loads(json.dumps(self.state()["extras"]))
             return look
         self.run.hooks[("gpasswd", "-a")] = at("group")
-        self.helper().extras()
+        self.helper().on()
         self.assertTrue(seen["group"]["dry_run"])
         self.assertEqual(seen["group"]["groups"], ["systemd-journal"])
 
 class Off(HelperBase):
     def on_with_everything(self):
         self.helper().on()
-        self.helper().extras()
         devhelper.add_key(self.keys(), parse_key(ED))
         self.run.calls.clear()
 
@@ -374,8 +371,6 @@ class Off(HelperBase):
             self.assertFalse(self.exists(p), p)
         self.assertIn(["systemctl", "disable", "--now", "ssh.service"], self.run.calls)
         self.assertIn(["pkill", "-x", "sshd-session"], self.run.calls)
-        self.assertEqual(self.run.calls[0], ["systemctl", "stop", "couchmix-devmode@extras.service"],
-                         "the extras, if still going, are stopped first")
         self.assertIn(["gpasswd", "-d", self.me, "systemd-journal"], self.run.calls)
         s = self.state()
         self.assertEqual((s["on"], s["extras"]), (False, {"state": "none"}))
@@ -383,14 +378,12 @@ class Off(HelperBase):
     def test_extras_stopped_part_way_are_taken_away_too(self):
         """Off during the extras (or a power cut) takes away what they
         had made so far."""
-        self.helper().on()
 
-        def killed(args):  # couchmix-devmode@extras.service stopped, as the group is joined
+        def killed(args):  # power lost, as the group is joined
             raise SystemExit("SIGTERM")
         self.run.hooks[("gpasswd", "-a")] = killed
         with self.assertRaises(SystemExit):
-            self.helper().extras()
-        self.assertEqual(self.state()["extras"]["state"], "installing")
+            self.helper().on()
         self.run.calls.clear()
         self.helper().off()
         self.assertFalse(self.exists(os.path.join(self.home, ".config", "couchmix", "reboot-dry-run")))
@@ -398,7 +391,6 @@ class Off(HelperBase):
         # And a later on starts afresh: the group is joined, and written down, again.
         self.run.hooks.clear()
         self.helper().on()
-        self.helper().extras()
         self.assertEqual(self.state()["extras"]["groups"], ["systemd-journal"])
 
     def test_authorized_keys2_goes_too(self):
@@ -640,8 +632,7 @@ class DefaultOn(HelperBase):
         self.run.calls.clear()
         self.assertEqual(self.helper().on(), "on")
         s = self.state()
-        self.assertEqual((s["how"], s["extras"]["state"]), ("ui", "installing"))
-        self.assertIn(["systemctl", "start", "--no-block", "couchmix-devmode@extras.service"], self.run.calls)
+        self.assertEqual((s["how"], s["extras"]["state"]), ("ui", "installed"))
 
     def test_a_state_written_meanwhile_wins(self):
         """An off from the TV between boot's look and on's lock."""
@@ -667,7 +658,7 @@ class DefaultOn(HelperBase):
             f.write(ED + "\n")
         self.assertEqual(self.helper().boot(), "on")
         s = self.state()
-        self.assertEqual((s["on"], s["how"], s["extras"]["state"]), (True, "boot", "installing"))
+        self.assertEqual((s["on"], s["how"], s["extras"]["state"]), (True, "boot", "installed"))
         self.assertTrue(self.exists(self.keys()))
         self.assertTrue(self.exists(self.paths.boot_key + ".used"))
 

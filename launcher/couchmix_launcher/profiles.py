@@ -114,28 +114,3 @@ class Form:
             self.area = "avatars"
             return None
         return self.kb.press()
-
-def plan(name):
-    """Controller presses to type a name on a fresh Add profile form."""
-    f, out = Form(), []
-    for ch in name:
-        target = next(k for k in osk.layout_keys(osk.NAMES)
-                      if (k.action == osk.SPACE and ch == " ") or (not k.action and k.label == ch.lower()))
-        while ch.isalpha() and ch.isupper() != f.kb.shift:
-            out.append("y")
-            f.kb.toggle_shift()
-        r = target.row
-        while not (f.area == "keys" and f.kb.focused() is target):
-            if f.area != "keys" or f.kb.row < r:
-                a = "down"
-            elif f.kb.row > r:
-                a = "up"
-            else:
-                a = "right" if f.kb.focused().col < target.col else "left"
-            out.append(a)
-            f.move(*osk.MOVES[a])
-        out.append("confirm")
-        f.press()
-    if f.kb.text != name:
-        raise ValueError(f"{name!r} can't be typed on the name keyboard")
-    return out

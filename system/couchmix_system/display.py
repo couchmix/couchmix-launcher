@@ -458,9 +458,9 @@ class Display:
         """The output by name, or the first enabled one."""
         return next((o for o in self.outputs if o.enabled and (name is None or o.name == name)), None)
 
-    def choose(self, name, key, keep=False):
+    def choose(self, name, key):
         """The player's choice: a mode's key, or AUTO for the rules. A
-        mode is a trial unless keep. Returns an error, or None."""
+        mode is a trial until confirmed. Returns an error, or None."""
         o = self.first(name)
         if o is None:
             return "No display is connected."
@@ -472,22 +472,15 @@ class Display:
             self.overrides().pop(o.display, None)
             self.settings.save()
         else:
-            if keep:
-                self.overrides()[o.display] = mode.key
-                self.settings.save()
-            else:
-                self.trial = {"output": o.name, "display": o.display, "mode": mode,
-                              "until": self.clock() + TRIAL_S}
-        self.log("mode_chosen", output=o.name, display=o.display, mode=key, keep=keep)
+            self.trial = {"output": o.name, "display": o.display, "mode": mode,
+                          "until": self.clock() + TRIAL_S}
+        self.log("mode_chosen", output=o.name, display=o.display, mode=key)
         self.try_again(o.name)
         self.refresh("chosen")
         now = self.first(o.name)
         if key != AUTO and (now is None or now.current != mode):
             # Refused: nothing to keep, and nothing to remember.
             self.trial = None
-            if keep:
-                self.overrides().pop(o.display, None)
-                self.settings.save()
             return "The display didn't take that mode."
         return None
 

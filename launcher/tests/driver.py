@@ -4,7 +4,7 @@ Qt's event loop pumped by the test. Presses go in the way couchmix-input
 sends them.
 
 Every QML warning is collected: a binding that throws only warns, so tests
-assert there were none. Needs PySide6 (the m5-sim image has it); `qt` is
+assert there were none. Needs PySide6 (the development console image has it); `qt` is
 None without it, and the tests that need it skip.
 """
 
@@ -22,6 +22,8 @@ sys.path.insert(0, LAUNCHER)
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["QT_QUICK_BACKEND"] = "software"
 
+from keyboard_driver import plan_url
+
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QtMsgType, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication
@@ -36,7 +38,6 @@ else:
             WARNINGS.append(text)
 
     qInstallMessageHandler(_collect)
-    from couchmix_launcher import osk  # noqa: E402,F401
     from couchmix_launcher.app import build  # noqa: E402
     from couchmix_launcher.log import Log  # noqa: E402
 
@@ -132,16 +133,24 @@ class Driver:
         self.backend.wrap(self.la.set_background)(scene)
 
     def tap(self, name, n=1):
-        """A button by name; "confirm" is A, as osk.plan() says it."""
+        """A button by name; "confirm" is A, as plan_url() says it."""
         action = {"a": "confirm", "b": "back"}.get(name, name)
         for _ in range(n):
             self.button(action)
 
+    def choose_game_link(self):
+        """Choose the game URL keyboard after the QR server reports its state."""
+        self.assertTrue(self.pump(lambda: not self.la.linkdrop_state["starting"]))
+        buttons = [key for key, _ in self.la.linkdrop_buttons()]
+        self.tap("down", buttons.index("osk"))
+        self.tap("a")
+        self.assertFalse(self.la.typing_catalog)
+
     def type_with_pad(self, url):
         """Type url on the on-screen keyboard and submit it, with the
-        presses osk.plan() works out."""
+        presses plan_url() works out."""
         self.assertEqual(self.la.screen, "add")
-        for name in osk.plan(url):
+        for name in plan_url(url):
             self.tap(name)
 
     def tap_to(self, label):

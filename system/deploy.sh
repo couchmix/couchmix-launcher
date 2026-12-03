@@ -1,7 +1,7 @@
 #!/bin/sh
 # From the Mac: copy couchmix-system to the Pi and restart it there, without
 # the rest of console/pi/deploy.sh (which copies it too).
-#   system/deploy.sh [--who WHO] [--no-wait] pi@couchmix.local
+#   system/deploy.sh [--who WHO] [--no-wait] couchmix@couchmix.local
 # It restarts couchmix-system, so it waits while someone else holds the
 # Pi's claim (console/pi/claim.sh); --who, or $COUCHMIX_WHO, is your name on
 # it, and --no-wait gives up instead (exit 75).
@@ -29,7 +29,7 @@ case $HOST in
 esac
 cd "$(dirname "$0")"
 ../console/pi/claim.sh "$HOST" wait ${WHO:+"$WHO"} ${NOWAIT:+"$NOWAIT"}
-rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ -- ./ "$HOST:couchmix-system/"
+rsync -az --delete --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ -- ./ "$HOST:couchmix-system/"
 # The copy on the Pi has no .git: Settings > About reads this.
 git describe --always --dirty --abbrev=12 | ssh -- "$HOST" 'cat > couchmix-system/REVISION'
 ssh -- "$HOST" 'cp couchmix-system/systemd/couchmix-system.service ~/.config/systemd/user/ &&

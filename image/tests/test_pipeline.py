@@ -194,11 +194,48 @@ class Steps(unittest.TestCase):
 
 
 class Layout(unittest.TestCase):
+    def test_rootfs_verifier_ignores_paths_outside_packaged_trees(self):
+        sys.path.insert(0, os.path.join(REPO, "image", "check"))
+        import check_rootfs
+
+        for path in ("", "README.md", "dev/tool.py", "console/"):
+            with self.subTest(path=path):
+                self.assertFalse(check_rootfs.packaged(path))
+
     def test_the_image_copies_the_code_as_deploy_does(self):
         deploy = read("console", "pi", "deploy.sh")
         image = read("image", "customize.sh")
         for dest in ("couchmix-console", "couchmix-launcher", "couchmix-system"):
             self.assertEqual(excludes(image, dest), excludes(deploy, dest), dest)
+        for project in ("launcher", "system"):
+            dest = f"couchmix-{project}"
+            self.assertEqual(excludes(image, dest), excludes(read(project, "deploy.sh"), dest), dest)
+
+    @unittest.skipUnless(shutil.which("rsync"), "needs rsync")
+    def test_rootfs_verifier_matches_the_rsync_rules(self):
+        sys.path.insert(0, os.path.join(REPO, "image", "check"))
+        import check_rootfs
+
+        cases = ("runtime.py", "bt/test_bt.py", "bt/Dockerfile.test", "bt/run-tests.sh",
+                 "input/test_input.py", "bench/soak.py", "carts/game.cmx", "runner/tests/test.py",
+                 "runner/couchmix-shim.so", "nested/__pycache__/compiled.pyc",
+                 "tests/test_ui.py", "sim/Dockerfile", "pi/check_display.py", "results/log")
+        script = read("image", "customize.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "src")
+            for path in cases:
+                target = os.path.join(source, path)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                open(target, "a").close()
+            for tree in ("console", "launcher", "system"):
+                dest = os.path.join(tmp, tree)
+                args = ["rsync", "-a"]
+                for pattern in excludes(script, f"couchmix-{tree}"):
+                    args.extend(["--exclude", pattern])
+                subprocess.run([*args, source + "/", dest], check=True)
+                for path in cases:
+                    self.assertEqual(check_rootfs.packaged(f"{tree}/{path}"),
+                                     os.path.isfile(os.path.join(dest, path)), f"{tree}/{path}")
 
     def test_install_pi_has_an_image_mode(self):
         text = read("launcher", "install-pi.sh")
@@ -248,7 +285,7 @@ class Build(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_git_archive_leaves_untracked_and_ignored_files_out(self):
-        tmp = tempfile.mkdtemp(prefix="m20-archive-")
+        tmp = tempfile.mkdtemp(prefix="image-archive-")
         self.addCleanup(shutil.rmtree, tmp)
         git = ["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t"]
         subprocess.run(["git", "init", "-q", tmp], check=True)
@@ -271,56 +308,7 @@ class Build(unittest.TestCase):
                          "the stash isn't touched")
 
 
-class ImagerGuard(unittest.TestCase):
-    """image/firstboot/couchmix-no-firstrun: Imager 1's firstrun.sh, taken
-    off cmdline.txt and deleted unrun, then a boot again."""
-    LINE = ("console=serial0,115200 console=tty1 root=PARTUUID=4e639091-02 rootfstype=ext4 fsck.repair=yes rootwait "
-            "quiet cgroup_enable=memory video=HDMI-A-1:1920x1080@60")
-    IMAGER = " systemd.run=/boot/firmware/firstrun.sh systemd.run_success_action=reboot " \
-             "systemd.unit=kernel-command-line.target"
-
-    def run_it(self, line, firstrun=True):
-        tmp = tempfile.mkdtemp(prefix="m20-nofr-")
-        self.addCleanup(shutil.rmtree, tmp)
-        with open(os.path.join(tmp, "cmdline.txt"), "w") as f:
-            f.write(line + "\n")
-        if firstrun:
-            with open(os.path.join(tmp, "firstrun.sh"), "w") as f:
-                f.write("#!/bin/bash\n/usr/lib/userconf-pi/userconf 'me' '$y$hash'\n")
-        env = {"PATH": os.environ["PATH"], "CMDLINE": os.path.join(tmp, "cmdline.txt"), "BOOT": tmp,
-               "LOG": os.path.join(tmp, "log"), "REBOOT": "echo REBOOTING"}
-        r = subprocess.run(["bash", os.path.join(REPO, "image", "firstboot", "couchmix-no-firstrun")],
-                           capture_output=True, text=True, env=env)
-        with open(os.path.join(tmp, "cmdline.txt")) as f:
-            return r, f.read(), sorted(os.listdir(tmp))
-
-    def test_imagers_customisation_is_taken_away(self):
-        r, cmdline, files = self.run_it(self.LINE + self.IMAGER)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(cmdline, self.LINE + "\n", "the console's own line, nothing else changed")
-        self.assertEqual(files, ["cmdline.txt", "log"], "firstrun.sh deleted, unrun")
-        self.assertIn("REBOOTING", r.stdout)
-
-    def test_a_line_without_it_is_left_alone(self):
-        r, cmdline, files = self.run_it(self.LINE, firstrun=False)
-        self.assertEqual((r.returncode, cmdline), (0, self.LINE + "\n"))
-        self.assertNotIn("REBOOTING", r.stdout)
-
-    def test_the_unit_runs_first_and_only_then(self):
-        unit = read("image", "firstboot", "couchmix-no-firstrun.service")
-        for want in ("ConditionKernelCommandLine=systemd.run\n", "Before=sysinit.target kernel-command-line.service",
-                     "DefaultDependencies=no\n", "RequiresMountsFor=/boot/firmware\n", "WantedBy=sysinit.target\n"):
-            self.assertIn(want, unit)
-        self.assertIn("systemctl enable couchmix-no-firstrun.service", read("image", "customize.sh"))
-
-
 class Pins(unittest.TestCase):
-    EXPECTED_RPI = ("pi4", "pi5")
-    EXPECTED_RK3588 = (
-        "orangepi5", "orangepi5b", "orangepi5max", "orangepi5plus", "orangepi5pro", "orangepi5ultra",
-        "rock5a", "rock5b", "rock5bplus", "rock5c",
-    )
-
     def test_the_base_images_are_pinned(self):
         build = read("image", "build.sh")
         self.assertIn("BOARD=pi5", build)
@@ -329,37 +317,20 @@ class Pins(unittest.TestCase):
         sys.path.insert(0, os.path.join(REPO, "image", "check"))
         import check_rootfs
         boards = check_rootfs.load_boards(REPO)
-        self.assertEqual(sorted(boards), sorted(self.EXPECTED_RPI + self.EXPECTED_RK3588))
-
-        for name in self.EXPECTED_RPI:
-            meta = boards[name]
-            self.assertEqual(meta.get("BOARD"), name)
-            self.assertEqual(meta.get("BOARD_FAMILY"), "rpi")
+        self.assertEqual(set(boards), {"pi5", "rock5c"})
+        for name, meta in boards.items():
+            self.assertEqual(meta["BOARD"], name)
             self.assertTrue(meta["BASE_URL"].startswith(meta["ALLOWED_URL_PREFIX"]), name)
-            self.assertTrue(meta["BASE_URL"].startswith("https://downloads.raspberrypi.com/raspios_lite_arm64/images/"), name)
-            self.assertRegex(meta["BASE_URL"], r"/\d{4}-\d{2}-\d{2}-raspios-trixie-arm64-lite\.img\.xz$")
             self.assertRegex(meta["BASE_SHA256"], r"^[0-9a-f]{64}$")
-            self.assertEqual(meta.get("BOOT_MNT"), "/boot/firmware")
-            self.assertEqual(meta.get("MIN_FIRST_SECTOR"), "2048")
 
-        for name in self.EXPECTED_RK3588:
-            meta = boards[name]
-            self.assertEqual(meta.get("BOARD"), name)
-            self.assertEqual(meta.get("BOARD_FAMILY"), "armbian-rk3588")
-            self.assertTrue(meta["BASE_URL"].startswith(meta["ALLOWED_URL_PREFIX"]), name)
-            self.assertTrue(
-                meta["BASE_URL"].startswith("https://dl.armbian.com/")
-                or meta["BASE_URL"].startswith("https://github.com/armbian/community/releases/download/"),
-                meta["BASE_URL"],
-            )
-            self.assertRegex(meta["BASE_URL"], r"_trixie_vendor_[\d.]+_minimal\.img\.xz$")
-            self.assertRegex(meta["BASE_SHA256"], r"^[0-9a-f]{64}$")
-            self.assertEqual(meta.get("BOOT_MNT"), "/boot")
-            self.assertEqual(meta.get("MIN_FIRST_SECTOR"), "32768")
-            if name == "rock5c":
-                self.assertEqual(meta.get("HAS_AIC8800"), "1")
-            else:
-                self.assertNotEqual(meta.get("HAS_AIC8800"), "1")
+        pi = boards["pi5"]
+        self.assertEqual((pi["BOARD_FAMILY"], pi["BOOT_MNT"], pi["MIN_FIRST_SECTOR"]), ("rpi", "/boot/firmware", "2048"))
+        self.assertTrue(pi["BASE_URL"].startswith("https://downloads.raspberrypi.com/raspios_lite_arm64/images/"))
+        self.assertRegex(pi["BASE_URL"], r"/\d{4}-\d{2}-\d{2}-raspios-trixie-arm64-lite\.img\.xz$")
+        rock = boards["rock5c"]
+        self.assertEqual((rock["BOARD_FAMILY"], rock["BOOT_MNT"], rock["MIN_FIRST_SECTOR"]),
+                         ("armbian-rk3588", "/boot", "32768"))
+        self.assertRegex(rock["BASE_URL"], r"_trixie_vendor_[\d.]+_minimal\.img\.xz$")
 
 
 class ImageMode(unittest.TestCase):
@@ -386,71 +357,46 @@ class ImageMode(unittest.TestCase):
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
 class MultiBoard(unittest.TestCase):
     def test_board_detection(self):
-        tmp = tempfile.mkdtemp(prefix="m-board-")
+        tmp = tempfile.mkdtemp(prefix="board-")
         self.addCleanup(shutil.rmtree, tmp)
 
-        def write_dt(name, compatible, model=None):
+        def write_dt(name, compatible):
             d = os.path.join(tmp, name)
             os.mkdir(d)
             with open(os.path.join(d, "compatible"), "wb") as f:
                 f.write(b"".join(c.encode() + b"\x00" for c in compatible))
-            if model:
-                with open(os.path.join(d, "model"), "wb") as f:
-                    f.write(model.encode() + b"\x00")
             return os.path.join(d, "compatible")
 
         def detect(extra_env):
-            r = subprocess.run(
-                ["bash", "-c", f'. "{STEPS}/lib.sh"; printf "%s %s\\n" "$(board)" "$(board_family)"'],
+            return subprocess.run(
+                ["bash", "-ec", f'. "{STEPS}/lib.sh"; board; board_family'],
                 capture_output=True, text=True,
                 env={**os.environ, "USER": os.environ.get("USER", "x"), **extra_env},
             )
-            self.assertEqual(r.returncode, 0, r.stderr)
-            return tuple(r.stdout.strip().split())
 
-        rk = "armbian-rk3588"
-        # The compatibles are the kernels' own: Raspberry Pi OS's, Armbian's
-        # vendor 6.1 kernel's (rk-6.1-rkr5.1, where the Orange Pis are
-        # "rockchip,...-orangepi-5..." and the 5B has the 5's), and mainline's.
-        cases = (
-            ("pi5", ["raspberrypi,5-model-b", "brcm,bcm2712"], None, ("pi5", "rpi")),
-            ("pi500", ["raspberrypi,500", "brcm,bcm2712"], None, ("pi5", "rpi")),
-            ("cm5", ["raspberrypi,5-compute-module", "brcm,bcm2712"], None, ("pi5", "rpi")),
-            ("pi4", ["raspberrypi,4-model-b", "brcm,bcm2711"], None, ("pi4", "rpi")),
-            ("pi400", ["raspberrypi,400", "brcm,bcm2711"], None, ("pi4", "rpi")),
-            ("cm4", ["raspberrypi,4-compute-module", "brcm,bcm2711"], None, ("pi4", "rpi")),
-            ("rock5a", ["radxa,rock-5a", "rockchip,rk3588"], None, ("rock5a", rk)),
-            ("rock5b", ["radxa,rock-5b", "rockchip,rk3588"], None, ("rock5b", rk)),
-            ("rock5bplus", ["radxa,rock-5b-plus", "rockchip,rk3588"], None, ("rock5bplus", rk)),
-            ("rock5c", ["radxa,rock-5c", "rockchip,rk3588"], None, ("rock5c", rk)),
-            ("opi5", ["rockchip,rk3588s-orangepi-5", "rockchip,rk3588"], "Orange Pi 5", ("orangepi5", rk)),
-            ("opi5b", ["rockchip,rk3588s-orangepi-5", "rockchip,rk3588"], "Orange Pi 5B", ("orangepi5b", rk)),
-            ("opi5plus", ["rockchip,rk3588-orangepi-5-plus", "rockchip,rk3588"], "Orange Pi 5 Plus",
-             ("orangepi5plus", rk)),
-            ("opi5pro", ["rockchip,rk3588s-orangepi-5-pro", "rockchip,rk3588"], "Orange Pi 5 Pro",
-             ("orangepi5pro", rk)),
-            ("opi5max", ["rockchip,rk3588-orangepi-5-max", "rockchip,rk3588"], "Orange Pi 5 Max",
-             ("orangepi5max", rk)),
-            ("opi5ultra", ["rockchip,rk3588-orangepi-5-ultra", "rockchip,rk3588"], "Orange Pi 5 Ultra",
-             ("orangepi5ultra", rk)),
-            ("opi5-mainline", ["xunlong,orangepi-5", "rockchip,rk3588s"], "Xunlong Orange Pi 5", ("orangepi5", rk)),
-            ("opi5b-mainline", ["xunlong,orangepi-5b", "rockchip,rk3588s"], None, ("orangepi5b", rk)),
-            ("opi5plus-mainline", ["xunlong,orangepi-5-plus", "rockchip,rk3588"], None, ("orangepi5plus", rk)),
-            ("other-rk3588", ["vendor,custom-board", "rockchip,rk3588"], None, ("rock5c", rk)),
-        )
-        for label, compatible, model, expected in cases:
-            dt = write_dt(label, compatible, model)
-            self.assertEqual(detect({"CM_DT_COMPATIBLE": dt}), expected, label)
+        for label, compat, expected in (
+            ("pi5", "raspberrypi,5-model-b", "pi5 rpi"),
+            ("pi500", "raspberrypi,500", "pi5 rpi"),
+            ("cm5", "raspberrypi,5-compute-module", "pi5 rpi"),
+            ("rock5c", "radxa,rock-5c", "rock5c armbian-rk3588"),
+        ):
+            dt = write_dt(label, [compat])
+            found = detect({"CM_DT_COMPATIBLE": dt})
+            self.assertEqual(found.returncode, 0, found.stderr)
+            self.assertEqual(found.stdout.split(), expected.split(), label)
 
-        pi_dt = os.path.join(tmp, "pi5", "compatible")
-        self.assertEqual(detect({"CM_BOARD": "rock5c", "CM_DT_COMPATIBLE": pi_dt}), ("rock5c", rk))
-        self.assertEqual(detect({"CM_BOARD": "orangepi5plus", "CM_DT_COMPATIBLE": pi_dt}), ("orangepi5plus", rk))
-        self.assertEqual(detect({"CM_BOARD": "pi4", "CM_DT_COMPATIBLE": pi_dt}), ("pi4", "rpi"))
-        self.assertEqual(detect({"CM_BOARD": "pi4", "CM_BOARD_FAMILY": rk, "CM_DT_COMPATIBLE": pi_dt}), ("pi4", rk))
-        self.assertEqual(detect({"CM_DT_COMPATIBLE": os.path.join(tmp, "missing")}), ("pi5", "rpi"))
+        override = detect({"CM_BOARD": "rock5c", "CM_DT_COMPATIBLE": os.path.join(tmp, "pi5", "compatible")})
+        self.assertEqual(override.stdout.split(), ["rock5c", "armbian-rk3588"])
+        dt = os.path.join(tmp, "unterminated")
+        with open(dt, "wb") as f:
+            f.write(b"other\0radxa,rock-5c")
+        self.assertEqual(detect({"CM_DT_COMPATIBLE": dt}).stdout.split(), ["rock5c", "armbian-rk3588"])
+        for path in (os.path.join(tmp, "missing"), write_dt("other", ["rockchip,rk3588"])):
+            self.assertNotEqual(detect({"CM_DT_COMPATIBLE": path}).returncode, 0)
+        self.assertNotEqual(detect({"CM_BOARD": "unknown"}).returncode, 0)
 
     def test_check_hardware_gpu_rejects_gpuless_rk3582_and_missing_render_node(self):
-        tmp = tempfile.mkdtemp(prefix="m-gpu-")
+        tmp = tempfile.mkdtemp(prefix="gpu-")
         self.addCleanup(shutil.rmtree, tmp)
         dt = os.path.join(tmp, "dt")
         dri = os.path.join(tmp, "dri")
@@ -485,10 +431,9 @@ class MultiBoard(unittest.TestCase):
         self.assertIn("ROCK 5C Lite / RK3582", r.stderr)
 
         # First setup.sh run on RK3588 boards before rebooting for overlays=panthor-gpu: warns, exits 0.
-        for rk_board in ("rock5c", "orangepi5", "orangepi5plus", "rock5b"):
-            r = run_gpu_check(b"disabled\x00", has_render=False, need_reboot=1, board=rk_board)
-            self.assertEqual(r.returncode, 0, f"{rk_board}: {r.stderr}")
-            self.assertIn("WARNING", r.stdout, rk_board)
+        r = run_gpu_check(b"disabled\x00", has_render=False, need_reboot=1, board="rock5c")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARNING", r.stdout)
 
         # GPU enabled in DT, no reboot pending, but missing /dev/dri/renderD* (e.g. missing firmware): rejected!
         r = run_gpu_check(b"okay\x00", has_render=False, need_reboot=0)
@@ -511,7 +456,7 @@ class MultiBoard(unittest.TestCase):
         self.assertIn("renderD128", r.stdout)
 
     def test_wifi_powersave_discovers_non_wlan0_wireless_interfaces(self):
-        tmp = tempfile.mkdtemp(prefix="m-wifi-")
+        tmp = tempfile.mkdtemp(prefix="wifi-")
         self.addCleanup(shutil.rmtree, tmp)
         sys_net = os.path.join(tmp, "net")
         os.makedirs(os.path.join(sys_net, "lo"))
@@ -659,14 +604,6 @@ class HardeningAndAudioTest(unittest.TestCase):
         import check_rootfs
         pkgs_text = read("console", "pi", "steps", "packages.sh")
         self.assertIn("libpipewire-0.3-0t64", check_rootfs.shell_array(pkgs_text, "PKGS_RUNTIME"))
-        self.assertIn(
-            ("/etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf", "both"),
-            check_rootfs.COUCHMIX_FILES,
-        )
-        self.assertIn(
-            ("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf", "both"),
-            check_rootfs.COUCHMIX_FILES,
-        )
         check_src = read("image", "check", "check_rootfs.py")
         self.assertIn("50-couchmix-no-capture.conf", check_src)
         self.assertIn("50-couchmix-no-record.conf", check_src)
@@ -690,7 +627,7 @@ class HardeningAndAudioTest(unittest.TestCase):
         # Verify the sh -c snippet treats $1 as data even if it contains quotes/command substitutions.
         m = re.search(r"ExecStart=/bin/sh -c '(.*)' _ \"%i\" \"%h\"$", reboot.replace("\\\n", "\n"), re.S)
         self.assertIsNotNone(m, reboot)
-        tmp = tempfile.mkdtemp(prefix="m-reboot-")
+        tmp = tempfile.mkdtemp(prefix="reboot-")
         self.addCleanup(shutil.rmtree, tmp)
         os.makedirs(os.path.join(tmp, ".config", "couchmix"))
         open(os.path.join(tmp, ".config", "couchmix", "reboot-dry-run"), "w").close()
@@ -706,7 +643,7 @@ class HardeningAndAudioTest(unittest.TestCase):
             self.assertIn(evil_instance, f.read())
 
     @unittest.skipUnless(shutil.which("bash"), "needs bash")
-    def test_ssh_and_rsync_host_hardening_in_deploy_claim_and_check_rootfs(self):
+    def test_deploy_and_claim_validate_host_arguments(self):
         for rel in (("console", "pi", "deploy.sh"), ("console", "pi", "claim.sh")):
             text = read(*rel)
             self.assertIn("-*)", text, "/".join(rel))
@@ -720,19 +657,6 @@ class HardeningAndAudioTest(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 2, f"{rel}: {r.stdout} {r.stderr}")
 
-        check_sh = read("image", "check-rootfs.sh")
-        self.assertIn("case $2 in ''|-*) echo \"$usage\" >&2; exit 2 ;; esac", check_sh)
-        self.assertIn('ssh -o BatchMode=yes -o ConnectTimeout=15 -- "$DEVPI"', check_sh)
-        tmp_img = tempfile.NamedTemporaryFile(prefix="m-fakeimg-", suffix=".img.xz", delete=False)
-        tmp_img.close()
-        self.addCleanup(os.unlink, tmp_img.name)
-        for bad_devpi in (["--devpi", "-oProxyCommand=evil"], ["--devpi", ""], ["--devpi"]):
-            r = subprocess.run(
-                ["bash", os.path.join(REPO, "image", "check-rootfs.sh"), *bad_devpi, tmp_img.name],
-                capture_output=True, text=True,
-            )
-            self.assertEqual(r.returncode, 2, f"{bad_devpi}: {r.stdout} {r.stderr}")
-            self.assertIn("usage: image/check-rootfs.sh", r.stderr)
 
 
 if __name__ == "__main__":

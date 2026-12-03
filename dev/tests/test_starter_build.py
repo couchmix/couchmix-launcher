@@ -58,6 +58,7 @@ if "-c" in args:
     tokens = ['"' + p + '"' if " " in p else p for p in paths]
     deps.write_text("_: " + " \\\n  ".join(tokens), encoding="utf-8")
 else:
+    assert ("-Wl,--strip-debug" in args) == (os.environ.get("COUCHMIX_BUILD_PROFILE") != "dev")
     assert "-lm" in args
     print("link", flush=True)
     output.write_bytes(b"".join(Path(p).read_bytes() for p in args if p.endswith(".o")))

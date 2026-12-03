@@ -383,17 +383,6 @@ if (window.ClipboardItem && navigator.clipboard?.write) {
     });
 } else el("copy").hidden = true;
 
-function showTVPush(state) {
-    el("push-tv").hidden = state === "offline";
-    el("push-tv").disabled = state === "pushing";
-    el("push-result").textContent = {pushing:"Pushing…", pushed:"Pushed", failed:"Push failed. Check the dev terminal."}[state] || "";
-}
-el("push-tv").onclick = async () => {
-    showTVPush("pushing");
-    try { showTVPush((await (await api("push-tv", null)).json()).state); }
-    catch (error) { showTVPush("failed"); toast(error.message); }
-};
-
 let statsOwner = null;
 async function refreshStats() {
     if (!viewerToken || statsOwner === viewerToken || document.hidden) return;
@@ -417,10 +406,6 @@ async function refreshStats() {
         el("metrics").textContent = "Game statistics unavailable";
     } finally {
         if (statsOwner === owner) statsOwner = null;
-    }
-    if (el("hud").open && viewerToken) {
-        try { showTVPush((await (await api("push-tv")).json()).state); }
-        catch { showTVPush("offline"); }
     }
 }
 el("hud").ontoggle = refreshStats;

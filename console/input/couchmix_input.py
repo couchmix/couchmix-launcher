@@ -107,9 +107,6 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                          With one suspended it's kept for when
                                          that game ends ("later": true), and the
                                          LEDs show it meanwhile
-  {"cmd": "rumble", "key": key, "strength": 0.5, "ms": 250}
-                                         buzz one pad; a Switch pad through its
-                                         hidraw node
   {"cmd": "test_pad", "key": key}        stream that pad's state to this client
                                          (pad_state), in place of any it had;
                                          "key": null stops it, and so does the
@@ -126,7 +123,7 @@ Commands (client -> service), answered {"reply_to": cmd, "ok": ...}:
                                          is up, and the presses would spell the
                                          password
   While a game has the pads (launching, running), a pad test ends, the
-  motors stop, and test_pad and rumble are refused: the game's rumble
+  motors stop, and test_pad is refused: the game's rumble
   writes the same hidraw node.
 
 To the supervisor ($XDG_RUNTIME_DIR/couchmix.sock): status on connect
@@ -172,9 +169,8 @@ import virtualpad  # noqa: E402
 # hint is for parity with a game's jail. HIDAPI off: evdev and the kernel
 # drivers only, or SDL would send pads its own init, LED and rumble
 # commands. Button labels off: SDL's buttons are positions on every pad,
-# as in a game's jail, and the Nintendo swap is ours (LAYOUT_BUTTONS), so it
-# doesn't depend on which mapping file is loaded. No signal handlers:
-# SIGTERM stops us.
+# as in a game's jail. LAYOUT_BUTTONS handles the Nintendo swap.
+# No signal handlers: SIGTERM stops us.
 os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 os.environ.setdefault("SDL_JOYSTICK_HIDAPI", "0")
 os.environ.setdefault("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0")
@@ -196,10 +192,6 @@ SUP_RETRY_S = 0.5
 CLIENT_BACKLOG = 1 << 20  # a client this far behind isn't reading: drop it
 GAME_OWNS_INPUT = ("launching", "running")
 GAME_OWNS_SLOTS = ("launching", "running", "paused")
-# Extra SDL mappings, if a console has a file of them: by default SDL's own
-# (the games get only SDL's own, so the launcher sees pads as they do).
-MAPPING_FILES = ("~/couchmix/gamecontrollerdb.txt",)
-
 # SDL_GameControllerButton -> action. GUIDE is missing on purpose: Home
 # comes from the raw joystick button (see Pad.guide). SDL's buttons are
 # positions: A the bottom face button, B the right, X the left, Y the top.
@@ -240,7 +232,6 @@ SWITCH_PRODUCTS = (0x2009, 0x2006, 0x2007, 0x200E, 0x2019)  # those hid-nintendo
 SDL_RUMBLE_S = 0.25
 SDL_REFRESH_S = 0.1
 TRIGGER_DEAD = 1200  # a trigger at rest can read a few hundred
-RUMBLE_MAX_S = 2.0  # the rumble command's longest
 
 # A new pad's report counts go to the log this long after it was added.
 REPORT_CHECKS = (5.0, 10.0, 30.0)
@@ -660,7 +651,6 @@ class SDL:
         sigs = {
             "SDL_Init": (i, [ctypes.c_uint32]),
             "SDL_GetError": (cp, []),
-            "SDL_GetPlatform": (cp, []),
             "SDL_PollEvent": (i, [vp]),
             "SDL_NumJoysticks": (i, []),
             "SDL_IsGameController": (i, [i]),
@@ -669,7 +659,6 @@ class SDL:
             "SDL_GameControllerOpen": (vp, [i]),
             "SDL_GameControllerClose": (None, [vp]),
             "SDL_GameControllerName": (cp, [vp]),
-            "SDL_GameControllerAddMapping": (i, [cp]),
             "SDL_GameControllerGetBindForButton": (self.Bind, [vp, i]),
             "SDL_GameControllerRumble": (i, [vp, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32]),
             "SDL_GameControllerGetButton": (ctypes.c_uint8, [vp, i]),
@@ -705,24 +694,6 @@ class SDL:
     def init(self):
         if self.lib.SDL_Init(self.INIT_GAMECONTROLLER) < 0:
             raise OSError(f"SDL_Init: {self.error()}")
-
-    def add_mappings(self, path):
-        """A mapping file's lines for this platform only
-        (SDL_GameControllerAddMapping ignores the platform field, and
-        another platform's line for the same GUID can replace the right
-        one)."""
-        platform = (self.lib.SDL_GetPlatform() or b"").decode()
-        n = 0
-        with open(path, errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "platform:" in line and line.split("platform:", 1)[1].split(",", 1)[0] != platform:
-                    continue
-                if self.lib.SDL_GameControllerAddMapping(line.encode()) >= 0:
-                    n += 1
-        return n
 
     def events(self):
         """Pump SDL and yield (type, which, a, b): a/b are the button and
@@ -1234,14 +1205,6 @@ class Service:
 
     def start_sdl(self):
         self.sdl.init()
-        path = self.args.mappings
-        if path is None:
-            path = next((p for p in map(os.path.expanduser, MAPPING_FILES) if os.path.exists(p)), "")
-        if path:
-            try:
-                self.log("mappings", path=path, loaded=self.sdl.add_mappings(path))
-            except OSError as e:
-                self.log("mappings", path=path, error=str(e))
         self.inotify = inotify_dev_input()
         if self.inotify is not None:
             self.sel.register(self.inotify, selectors.EVENT_READ, ("inotify", None))
@@ -2071,22 +2034,6 @@ class Service:
             self.push_slots()
             self.publish_pads()
             return {"ok": True, "slots": self.slots.wire()}
-        if cmd == "rumble":
-            p = next((p for p in self.pads.values() if p.key == msg.get("key")), None)
-            if not p:
-                return {"ok": False, "error": "no such pad"}
-            if self.state in GAME_OWNS_INPUT:
-                return {"ok": False, "error": "the game has the pads"}
-            strength = msg.get("strength", 0.5)
-            ms = msg.get("ms", 250)
-            if (not isinstance(strength, (int, float)) or not isinstance(ms, (int, float))
-                    or isinstance(strength, bool) or isinstance(ms, bool)):
-                return {"ok": False, "error": "strength and ms are numbers"}
-            now = time.monotonic()
-            v = max(0.0, min(1.0, strength)) * 0xFFFF
-            if not self.set_motors(p, v, v, now, until=now + max(0.0, min(ms / 1000, RUMBLE_MAX_S))):
-                return {"ok": False, "error": "this pad can't rumble"}
-            return {"ok": True, "path": p.rumble_path}
         return {"ok": False, "error": f"unknown command {cmd!r}"}
 
     # ── the loop ──
@@ -2328,9 +2275,6 @@ def parse_args(argv=None, environ=None):
     p.add_argument("--listen", default=os.path.join(rt, "couchmix-input.sock"))
     p.add_argument("--socket", default=os.path.join(rt, "couchmix.sock"), help="the supervisor's")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))
-    p.add_argument("--mappings", default=None,
-                   help="SDL mapping file (default: ~/couchmix/gamecontrollerdb.txt if there is one; "
-                        "'' for SDL's built-in mappings only)")
     p.add_argument("--pads-dir", default=virtualpad.PADS_DIR,
                    help="where a game's jail finds its virtual pads' nodes (made here as root, else by udev)")
     return p.parse_args(argv)

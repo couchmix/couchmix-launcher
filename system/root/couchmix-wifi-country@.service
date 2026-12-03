@@ -12,8 +12,8 @@ After=NetworkManager.service systemd-rfkill.service
 Type=oneshot
 ExecStart=/usr/local/libexec/couchmix-wifi-country %i
 TimeoutStartSec=45
-# What it writes: the boot config (cmdline.txt on Pi OS, armbianEnv.txt or
-# extlinux.conf under /boot on ROCK 5C), systemd-rfkill's saved states, and
+# What it writes: the boot config (cmdline.txt on Pi OS, armbianEnv.txt
+# under /boot on ROCK 5C), systemd-rfkill's saved states, and
 # NetworkManager's when NetworkManager isn't running. Everything else is
 # read-only, and the one capability it keeps is CAP_NET_ADMIN, for iw reg
 # set (rfkill writes /dev/rfkill, and nmcli asks NetworkManager).

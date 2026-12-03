@@ -25,7 +25,7 @@ class HostViewer(unittest.TestCase):
     def test_reload_poll_and_batched_logs_share_the_build_session(self):
         cli = load_tool()
         cli.dev_modules()
-        from viewer_push import DevEvents
+        from viewer_events import DevEvents
         queued = threading.Event()
         sent = threading.Event()
         events, sessions = [], set()
@@ -92,24 +92,7 @@ class HostViewer(unittest.TestCase):
             self.assertTrue(cli.open_viewer(url))
             browser.assert_called_once_with(url, new=0, autoraise=True)
 
-    def test_older_viewer_still_receives_diagnostics_and_reconnect_snapshots(self):
-        import json
-        from unittest.mock import Mock
-        cli = load_tool()
-        event = {"state": "build_error", "message": "missing expression", "editor_url": "vscode://file/game.c:1"}
-        legacy = {"state": "build_error", "message": "missing expression"}
-        for endpoint, payload, fallback in (
-                ("/_dev/build", event, legacy),
-                ("/_dev/build", {"state": "reloading"}, {"state": "building"}),
-                ("/_dev/reload", {"follow": True, "snapshot": [event, {"state": "reloading"}]},
-                 {"follow": True, "snapshot": [legacy, {"state": "building"}]})):
-            client = Mock()
-            client.getresponse.side_effect = [Mock(status=400), Mock(status=200, read=lambda n: b"{}")]
-            with patch("http.client.HTTPConnection", return_value=client):
-                self.assertEqual(cli.viewer_post(5901, endpoint, payload, "session"), {})
-            self.assertEqual(json.loads(client.request.call_args.args[2]), fallback)
-
-    def test_current_viewer_rejects_bad_event_without_legacy_retry(self):
+    def test_viewer_rejects_bad_event(self):
         from unittest.mock import Mock
         cli = load_tool()
         client = Mock()
@@ -407,7 +390,7 @@ http.client.HTTPConnection = viewer_connection
         from viewer_server import application, KEYS
         cli = load_tool()
         cli.dev_modules()
-        from viewer_push import DevEvents
+        from viewer_events import DevEvents
 
         # Start the foreground CLI before its forward is available.
         host = DevEvents(self.client.port, lambda *args: None)

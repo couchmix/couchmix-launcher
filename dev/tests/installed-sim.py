@@ -7,6 +7,7 @@ An existing SSH local forward can be exercised by passing its loopback --browser
 """
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -201,6 +202,15 @@ def verify(cli, browser_url, browser_binary, work):
 
     try:
         ready = run("up", "--target", "sim", "--no-open")
+        if sys.platform == "win32":
+            # WHP must expose the installed viewer exclusively on loopback.
+            port = address.port or 80
+            command = f"(Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction Stop).LocalAddress"
+            listener = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                                               text=True, timeout=30).split()
+            if not listener or not all(ipaddress.ip_address(ip).is_loopback for ip in listener):
+                raise RuntimeError(f"unexpected Windows viewer listener on port {port}: {listener}")
+            receipt["viewer_listeners"] = listener
         key = re.search(r"#access=([0-9a-f]{64})", ready)
         if key:
             browser_url = browser_url.split("#", 1)[0] + key.group(0)

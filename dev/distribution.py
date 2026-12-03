@@ -358,17 +358,8 @@ def _verified_assets(repo, release, hashes, *, recover=False):
 
 
 def _check_generation_ref(repo, tag):
-    """Older publishers created an annotated reservation before uploading."""
-    endpoint = f"repos/{repo}/git"
-    raw = _gh("api", f"{endpoint}/ref/tags/{tag}", missing_ok=True)
-    if raw is None:
-        return
-    obj = json.loads(raw)["object"]
-    if obj["type"] == "tag":
-        note = _gh("api", f"{endpoint}/tags/{obj['sha']}", "--jq", ".message")
-        if re.fullmatch(r"Couchmix distribution [0-9a-f]{64}\nPublication [0-9a-f]{32}", note):
-            return
-    raise ValueError(f"generation tag {tag} exists outside Couchmix publication")
+    if _gh("api", f"repos/{repo}/git/ref/tags/{tag}", missing_ok=True) is not None:
+        raise ValueError(f"generation tag {tag} exists outside Couchmix publication")
 
 
 def _publish_files(repo, attempt, output):

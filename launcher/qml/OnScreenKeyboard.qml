@@ -32,7 +32,6 @@ Item {
     height: gridHeight + hintHeight
 
     Item {
-        id: grid
         width: parent.width
         height: osk.gridHeight
 
@@ -123,7 +122,6 @@ Item {
 
     // Subtle controller shortcut hint strip below the keyboard.
     Row {
-        id: hintBar
         objectName: "kbHints"
         visible: osk.hasHints
         anchors.horizontalCenter: parent.horizontalCenter

@@ -28,7 +28,6 @@ class GitHub:
     def __init__(self):
         self.releases = {}
         self.refs = {}
-        self.tag_notes = {}
         self.latest = None
         self.interrupt = False
 
@@ -40,8 +39,6 @@ class GitHub:
                 ref = "refs/" + verb.split("/git/ref/")[1]
                 sha = self.refs.get(ref)
                 return json.dumps({"object": {"type": "tag", "sha": sha}}) if sha else None
-            if "/git/tags/" in verb:
-                return self.tag_notes[verb.rsplit("/", 1)[1]]
             if verb == "--method" and args[0] == "PATCH":
                 release_id = int(args[1].rsplit("/", 1)[1])
                 new_tag = args[3].split("=", 1)[1]
@@ -407,18 +404,12 @@ class Distribution(unittest.TestCase):
                              ["other.cmx.json", "game.cmx.json"])
             self.assertIn("other.cmx.json", final)
 
-    def test_abandoned_annotated_generation_ref_can_be_used(self):
+    def test_existing_generation_ref_prevents_publication(self):
         remote = GitHub()
-        remote.refs["refs/tags/couchmix-catalog-initial"] = "legacy tag"
-        remote.tag_notes["legacy tag"] = "independent release tag"
+        remote.refs["refs/tags/couchmix-catalog-initial"] = "unrelated tag"
         with patch.object(distribution, "_gh", remote.gh):
             self.assertEqual(self.publish(), 1)
             self.assertIsNone(remote.latest)
-        remote.tag_notes["legacy tag"] = "Couchmix distribution " + "a" * 64 + "\nPublication " + "b" * 32
-        with patch.object(distribution, "_gh", remote.gh):
-            self.assertEqual(self.publish(), 0)
-        self.assertEqual(remote.refs["refs/tags/couchmix-catalog-initial"], "legacy tag")
-        self.assertEqual(remote.latest, "couchmix-catalog-initial")
 
     def test_atomic_release_race_retries_against_winner(self):
         remote = GitHub()

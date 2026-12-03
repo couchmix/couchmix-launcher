@@ -9,7 +9,7 @@ the real couchmix-system with the sim's pretend nmcli
 (system/sim/fake_nmcli.py) in place of NetworkManager. Needs PySide6: in
 the sim, from the repo root,
 
-  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_network_ui
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_network_ui
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -25,6 +25,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from keyboard_driver import plan_password
+
 from driver import Driver, CONSOLE, qt  # noqa: E402
 
 sys.path.insert(0, os.path.join(CONSOLE, "tests"))
@@ -81,10 +83,10 @@ class NetSystem(System if qt else object):
         return System.run(args, **kw)
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class Network(Driver, unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m18ui-")
+        self.tmp = tempfile.mkdtemp(prefix="network-")
         self.sock = os.path.join(self.tmp, "sup.sock")
 
     def tearDown(self):
@@ -209,7 +211,7 @@ class Network(Driver, unittest.TestCase):
         # Ethernet, plugged in: above Wi-Fi.
         self.netsys.nm.w["devices"][1]["plugged"] = True
         self.netsys.nm.w["active"]["eth0"] = fake_nmcli.ETH_UUID
-        self.backend.wrap(lambda: la.system.send(cmd="network"))()
+        self.netsys.svc.network.refresh("monitor")
         self.assertTrue(self.pump(lambda: la.net.get("ethernet")))
         self.assertEqual([x["label"] for x in la.settings_view()["groups"]], ["Ethernet", "Wi-Fi", "Nearby networks"])
         self.both("settings-network-ethernet", lambda m: self.on_screen("setPane"))
@@ -222,7 +224,7 @@ class Network(Driver, unittest.TestCase):
         self.tap("a")
         self.assertEqual(la.screen, "wifipass")
         self.both("wifi-password", lambda m: self.on_screen("passKeys"))
-        for a in osk.plan_password("up the stairs")[:-1]:
+        for a in plan_password("up the stairs")[:-1]:
             self.tap(a)
         self.assertEqual(self.backend.views["wifipass"]["text"], "•" * 12 + "s")
         self.assertTrue(self.pump(lambda: self.backend.views["wifipass"]["text"] == "•" * 13, timeout=4))

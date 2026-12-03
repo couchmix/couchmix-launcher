@@ -1,20 +1,10 @@
 #!/usr/bin/env python3
-"""Restart over a paused game, against the real supervisor and runner
-(console/supervisor running the test kit's countcart, a native cart built
-here, in its jail): couchmix-system
-has the supervisor quit the game the way Quit does, the game writes its
-save on the way out, and only then is logind called. Needs bwrap with user
-namespaces, so it runs in the sim image with --privileged; from the repo
-root:
-
-  docker run --rm --privileged -v "$PWD":/repo -w /repo/system m5-sim sh -c \
-    'CONSOLE=/repo/console . /repo/console/sim/start-labwc.sh && python3 -m unittest tests.test_power_real'
+"""Check that a paused game saves before the system asks logind to reboot.
+Run on an arm64 Linux host with the console test image, as documented in
+system/README.md.
 """
 
 import os
-import platform
-import shutil
-import subprocess
 import sys
 import time
 import unittest
@@ -24,16 +14,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "console", "tests"))
 
-from test_library_kit import Supervisor, countcart, put_cart  # noqa: E402
+from test_library_kit import DEFAULT_MANIFEST, Supervisor, countcart, jail_works, put_cart  # noqa: E402
 from test_service import Base  # noqa: E402
-
-
-def jail_works():
-    # countcart is built here, and the console takes only aarch64 programs.
-    if platform.machine() not in ("aarch64", "arm64") or not shutil.which("bwrap"):
-        return False
-    return subprocess.run(["bwrap", "--unshare-user", "--ro-bind", "/", "/", "true"],
-                          capture_output=True).returncode == 0
 
 
 def saved_count(data):
@@ -75,7 +57,8 @@ class RestartOverAGame(Base):
         # finishes exiting, in the jail or out of it).
         real = self.real = Supervisor(os.path.join(self.tmp, "real"), extra=("--video-driver", "wayland"))
         # countcart, saving only as it quits.
-        put_cart(real.dirs["carts"], "savecart.cmx", countcart("--save-every", "0", name="Save Cart"))
+        manifest = {**DEFAULT_MANIFEST, "name": "Save Cart", "exec": ["bin/game", "--save-every", "0"]}
+        put_cart(real.dirs["carts"], "savecart.cmx", countcart(), manifest)
         self.save_at_logind = "not asked"
         sup = real.start()
         self.addCleanup(real.cleanup)

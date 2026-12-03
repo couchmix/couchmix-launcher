@@ -58,7 +58,6 @@ ISO3166 = "/usr/share/zoneinfo/iso3166.tab"  # tzdata's: what raspi-config check
 REGDB = "/lib/firmware/regulatory.db"  # wireless-regdb's: the countries the kernel knows
 BOOT_CMDLINE = "/boot/firmware/cmdline.txt"
 ARMBIAN_ENV = "/boot/armbianEnv.txt"
-EXTLINUX_CONF = "/boot/extlinux/extlinux.conf"
 PROC_CMDLINE = "/proc/cmdline"
 # By its path: /usr/sbin isn't on a user's PATH on Debian, and this runs as
 # the console's user.
@@ -161,21 +160,10 @@ def armbian_regdom(text):
     return code
 
 
-def extlinux_regdom(text):
-    """cfg80211.ieee80211_regdom= on append lines in extlinux.conf, or None."""
-    code = None
-    for m in re.finditer(r"(?im)^\s*append\s+(.*)$", text or ""):
-        vals = REGDOM_ARG.findall(m.group(1))
-        if vals:
-            code = vals[-1] if vals[-1] and vals[-1] != WORLD else None
-    return code
-
-
-def boot_regdom(boot_cmdline=BOOT_CMDLINE, armbian_env=None, extlinux_conf=None, proc_cmdline=None):
-    """The regdom persisted in the active boot config (cmdline.txt, armbianEnv.txt,
-    or extlinux.conf), falling back to /proc/cmdline only when no boot config
+def boot_regdom(boot_cmdline=BOOT_CMDLINE, armbian_env=None, proc_cmdline=None):
+    """The regdom persisted in the active boot config (cmdline.txt or armbianEnv.txt), falling back to /proc/cmdline only when no boot config
     file exists."""
-    for path in (boot_cmdline, armbian_env, extlinux_conf):
+    for path in (boot_cmdline, armbian_env):
         if not path:
             continue
         text = read_text(path)
@@ -184,8 +172,6 @@ def boot_regdom(boot_cmdline=BOOT_CMDLINE, armbian_env=None, extlinux_conf=None,
         base = os.path.basename(path)
         if base == "armbianEnv.txt":
             return armbian_regdom(text)
-        if base == "extlinux.conf":
-            return extlinux_regdom(text)
         return cmdline_regdom(text)
     return cmdline_regdom(read_text(proc_cmdline)) if proc_cmdline else None
 
@@ -316,7 +302,6 @@ class WifiCountry:
         self.iw, self.systemctl, self.boot_cmdline = iw, systemctl, boot_cmdline
         default_boot = boot_cmdline == BOOT_CMDLINE
         self.armbian_env = ARMBIAN_ENV if default_boot else None
-        self.extlinux_conf = EXTLINUX_CONF if default_boot else None
         self.proc_cmdline = PROC_CMDLINE if default_boot else None
         self.iso_path, self.regdb_path = iso_path, regdb_path
         self.scan_wait = scan_wait
@@ -434,7 +419,7 @@ class WifiCountry:
         domain, a known country either way (00, the world, isn't one)."""
         if self.known is None:
             self.known = countries(self.iso_path, self.regdb_path)
-        boot = boot_regdom(self.boot_cmdline, self.armbian_env, self.extlinux_conf, self.proc_cmdline)
+        boot = boot_regdom(self.boot_cmdline, self.armbian_env, self.proc_cmdline)
         rc, out, _ = self.call([self.iw, "reg", "get"])
         now = reg_get_country(out) if rc == 0 else None
         rc_dev, dev_out, _ = self.call([self.iw, "dev"])

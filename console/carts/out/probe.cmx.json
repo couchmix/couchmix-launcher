@@ -8,7 +8,7 @@
   "description": "Measures what the player sees, hears and presses: logs every pad edge, plays a steady tone, draws a moving bar.",
   "cart": {
     "url": "probe.cmx",
-    "sha256": "a8eee6a66a24eb4df268ca3eeffad894640ae3caa6a95216a1a5b8c3616ac2e5",
-    "size": 6112
+    "sha256": "25ffc819bcf27ad7f10788ac133e3eec68da6dd4180b3de63c58e9e3f51d469e",
+    "size": 6043
   }
 }

@@ -128,7 +128,7 @@ class Here:
 
 class Offline(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="couchmix-dev-test-")
+        self.dir = tempfile.mkdtemp(prefix="dev-")
         self.addCleanup(shutil.rmtree, self.dir, True)
 
     def tool(self, *args, cwd=None):
@@ -362,21 +362,6 @@ class Offline(unittest.TestCase):
             self.assertEqual(archive.read("profile"), b"release managed")
         standalone = make_tree(Path(self.dir) / "standalone")
         self.assertEqual(self.tool("pack", standalone, "-o", output).returncode, 0)
-
-    def test_stock_release_link_strips_debug_and_preserves_dev_symbols(self):
-        root = Path(self.dir) / "game"
-        self.assertEqual(self.tool("new", root).returncode, 0)
-        make_tree(root / "build/cart")
-        project = cmdev.Project(str(root / cmdev.PROJECT_FILE))
-        sdk = {"COUCHMIX_LDFLAGS_ARGV": '["-Wl,--as-needed"]'}
-        result = subprocess.CompletedProcess([], 0, stdout=b"")
-        with mock.patch.object(cmdev, "build_sdk_environment", return_value=sdk), \
-                mock.patch.object(cmdev, "run_process", return_value=result) as run, mock.patch.object(cmdev, "cart_audit"):
-            for profile in ("release", "dev"):
-                self.assertTrue(project.build(profile=profile)[0])
-                flags = json.loads(run.call_args.kwargs["env"]["COUCHMIX_LDFLAGS_ARGV"])
-                self.assertIn("-Wl,--as-needed", flags)
-                self.assertEqual("-Wl,--strip-debug" in flags, profile == "release")
 
     def test_pack_selects_isolated_starter_build_from_outside_project(self):
         root = Path(self.dir) / "game"
@@ -673,16 +658,13 @@ class Offline(unittest.TestCase):
                                                      "peak": 246000 * 1024})
         self.assertIsNone(game_memory(43, proc, cg))
 
-    def test_the_base_images_build_from_their_contexts(self):
-        # Every file the standalone legacy image fixtures copy belongs in
-        # the context (console/sim's copies the shim's source from runner/,
-        # so its context is console/).
-        for dockerfile, context in (("console/sim/Dockerfile", "console"), ("launcher/sim/Dockerfile", "launcher")):
-            with open(os.path.join(REPO, dockerfile)) as f:
-                copies = re.findall(r"^COPY\s+(.+)\s+\S+$", f.read(), re.M)
-            self.assertTrue(copies, dockerfile)
-            for src in " ".join(copies).split():
-                self.assertTrue(os.path.exists(os.path.join(REPO, context, src)), f"{dockerfile}: no {src} in {context}")
+    def test_console_sim_copies_from_its_build_context(self):
+        context = Path(REPO) / "console"
+        dockerfile = (context / "sim/Dockerfile").read_text()
+        copies = re.findall(r"^COPY\s+(.+)\s+\S+$", dockerfile, re.M)
+        self.assertTrue(copies)
+        for src in " ".join(copies).split():
+            self.assertTrue((context / src).exists(), src)
 
     def test_stats_lines(self):
         line = cmdev.stats_line
@@ -813,7 +795,8 @@ class FakeSupervisor:
             self.cmds.append(cmd)
             r, after = {"ok": True}, None
             if cmd == "status":
-                r.update(state=self.state, cart=self.cart, pid=self.runs or None, profile=self.profile)
+                r.update(state=self.state, cart=self.cart, pid=self.runs or None, profile=self.profile,
+                         dev_delta_max_bytes=1 << 30)
                 if self.cart:
                     r["launch_id"] = str(self.runs)
             elif cmd == "launch":
@@ -822,8 +805,15 @@ class FakeSupervisor:
                 elif not os.path.isfile(os.path.join(self.carts, msg["cart"])):
                     r = {"ok": False, "error": "no such cart"}
                 else:
+                    self.dev_session = msg.get("dev_session")
                     self.cart, after = msg["cart"], self.start
                     r["launch_id"] = str(self.runs + 1)
+            elif cmd == "sim_idle_stop":
+                r["accepted"] = self.state == "idle"
+            elif cmd == "quit_dev_session":
+                r["stopping"] = self.state != "idle" and self.dev_session == msg["dev_session"]
+                if r["stopping"]:
+                    after = self.quit
             elif cmd == "quit" and self.state in ("running", "paused"):
                 after = self.quit
             elif cmd == "carts_changed":
@@ -863,7 +853,7 @@ class FakeSupervisor:
             self.prepared.append((cart, actual, True))
             return {"ok": True, "ready": True, "reused": True, "sha256": actual, "took_s": 0.001}, None
         staged_path = os.path.join(self.carts, staged)
-        staged_mpath = os.path.join(self.carts, staged_manifest) if staged_manifest else staged_path + ".json"
+        staged_mpath = os.path.join(self.carts, staged_manifest)
         if not os.path.isfile(staged_path) or not os.path.isfile(staged_mpath):
             return {"ok": False, "error": "no_such_staged"}, None
         if self.fail_prepare:
@@ -1084,35 +1074,29 @@ class Cycle(unittest.TestCase):
         self.assertIn("(already installed)", self.lines[-1])
         self.assertTrue(self.sup.prepared[-1][2])
 
-    def test_hardware_trees_keep_archive_upload_without_delta_or_when_too_large_to_store(self):
+    def test_hardware_trees_use_compressed_archive_when_too_large_to_store(self):
         tree = make_tree(os.path.join(self.dir, "reef"), files=[("world", b"0" * 100000)])
         args = argparse.Namespace(cart=tree, launch=False)
         hw = LocalConsole(self.home)
         sends = self.sup.send
         accepts = self.sup._prepare_dev_cart
-        for limit in (None, 4096):
-            with self.subTest(limit=limit):
-                self.write("reef/level", str(limit))
+        def reply(c, msg):
+            if msg.get("reply_to") == "status":
+                msg["dev_delta_max_bytes"] = 4096
+            sends(c, msg)
 
-                def reply(c, msg):
-                    if limit and msg.get("reply_to") == "status":
-                        msg.update(dev_delta_v1=True, dev_delta_max_bytes=limit)
-                    sends(c, msg)
+        def prepare(msg):
+            if msg.get("want_delta"):
+                return {"ok": True, "need_upload": True, "delta_v1": True}, None
+            return accepts(msg)
 
-                def prepare(msg):
-                    if msg.get("want_delta"):
-                        self.assertIsNotNone(limit)
-                        return {"ok": True, "need_upload": True, "delta_v1": True}, None
-                    return accepts(msg)
-
-                with mock.patch.object(self.sup, "send", reply), \
-                     mock.patch.object(self.sup, "_prepare_dev_cart", side_effect=prepare) as requests:
-                    cmdev.cmd_push(args, hw, None)
-                self.assertEqual(bool(requests.call_args_list[0].args[0].get("want_delta")), bool(limit))
-                self.assertIn("staged", requests.call_args_list[-1].args[0])
-                with zipfile.ZipFile(os.path.join(self.sup.carts, "reef.cmx")) as installed:
-                    self.assertEqual(installed.getinfo("world").compress_type,
-                                     zipfile.ZIP_DEFLATED if limit else zipfile.ZIP_STORED)
+        with mock.patch.object(self.sup, "send", reply), \
+                mock.patch.object(self.sup, "_prepare_dev_cart", side_effect=prepare) as requests:
+            cmdev.cmd_push(args, hw, None)
+        self.assertTrue(requests.call_args_list[0].args[0]["want_delta"])
+        self.assertIn("staged", requests.call_args_list[-1].args[0])
+        with zipfile.ZipFile(os.path.join(self.sup.carts, "reef.cmx")) as installed:
+            self.assertEqual(installed.getinfo("world").compress_type, zipfile.ZIP_DEFLATED)
 
     def test_invalid_missing_blob_response_leaves_no_stage(self):
         tree = make_tree(os.path.join(self.dir, "reef"))
@@ -1130,7 +1114,7 @@ class Cycle(unittest.TestCase):
 
         def advertise(c, msg):
             if msg.get("reply_to") == "status":
-                msg.update(dev_delta_v1=True, dev_delta_max_bytes=8192, dev_delta_large_first=True)
+                msg.update(dev_delta_max_bytes=8192)
             send(c, msg)
 
         with mock.patch.object(self.sup, "send", advertise):
@@ -1141,7 +1125,7 @@ class Cycle(unittest.TestCase):
         self.sup.clients[-1].shutdown(socket.SHUT_RDWR)
         self.assertIsNotNone(agent.wait(lambda m: m.get("event") == "disconnected", mark, 5))
         for _ in range(2):
-            self.assertEqual(cmdev.delta_pack_options(agent), {})
+            self.assertEqual(cmdev.delta_pack_options(agent), {"stored_limit": 1 << 30, "large_first": True})
         self.assertEqual(self.sup.cmds, ["status", "status"])
         agent.abandon()
         with mock.patch.object(self.sup, "send", advertise):
@@ -1369,7 +1353,7 @@ class PreparationWait(unittest.TestCase):
                     self.assertEqual(how, "restarted" if restarting else "launched")
                     self.assertEqual(agent.wait.call_args.args[2],
                                      cmdev.LAUNCH_WAIT + (cmdev.PREPARE_WAIT if preparing else 0))
-                    self.assertIn(mock.call("launch", cart="test.cmx", async_prepare=True), agent.sup.call_args_list)
+                    self.assertIn(mock.call("launch", cart="test.cmx"), agent.sup.call_args_list)
 
 
 class Ssh(unittest.TestCase):

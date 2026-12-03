@@ -259,10 +259,6 @@ class PackManager:
                     entry = old_entries[pid]
                     if pid not in found and entry.pop("installed", None):
                         changed = True
-                    # Older records kept only a human-readable failure. Give
-                    # automatic deliveries one fresh attempt to classify it.
-                    if entry.get("error") and "error_kind" not in entry and items[pid]["delivery"] != "on_demand":
-                        changed |= _clear_failure(entry)
             stage = self._stage(gid)
             if os.path.isdir(stage):
                 partials = {os.path.basename(self._partial(gid, p)): p["size"] for p in items.values()}

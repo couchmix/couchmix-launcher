@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The Wi-Fi country's root helper in a container, as root
-inside the m20-country image (Dockerfile here has how to run it):
+inside the couchmix-wifi-country-test image (Dockerfile here has how to run it):
 
   - system/root/install.sh puts the helper, its unit and the polkit rule
     in place, owned and moded as they should be, and again changes nothing;
@@ -30,7 +30,6 @@ HERE = os.path.join(SYS, "sim", "wificountry")
 IW_DIR = os.path.join(SYS, "tests", "iw")
 CMDLINE = "/boot/firmware/cmdline.txt"
 ARMBIAN_ENV = "/boot/armbianEnv.txt"
-EXTLINUX = "/boot/extlinux/extlinux.conf"
 FRESH = ("console=serial0,115200 console=tty1 root=PARTUUID=8b185d7a-02 rootfstype=ext4 fsck.repair=yes rootwait "
          "cgroup_enable=memory video=HDMI-A-1:1920x1080@60 quiet\n")
 RFK = "/var/lib/systemd/rfkill"
@@ -84,7 +83,7 @@ class Helper(unittest.TestCase):
         write(BT, "1\n")
         write(NM_STATE, NM_STATE_TEXT)
         write("/etc/fake-iw/reg", "00\n")
-        for f in ("/etc/fake-iw/dump", ARMBIAN_ENV, EXTLINUX):
+        for f in ("/etc/fake-iw/dump", ARMBIAN_ENV):
             if os.path.exists(f):
                 os.remove(f)
         sh("systemctl", "stop", "NetworkManager.service")

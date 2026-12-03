@@ -26,8 +26,6 @@
  * Frame N is the frame the shim reports as "F N" once it's presented, so
  * an edge's frame compares with the heartbeat's.
  *
- *   --uncapped    present without waiting for vsync
- *
  * Lines:
  *   probe: init
  *   probe: edge pad=P frame=N t=MS buttons=0xBBBB was=0xBBBB
@@ -43,7 +41,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -323,12 +320,8 @@ static void draw(SDL_Renderer *r)
     fill(r, (int)(frame % W), H - 24, 8, 16, 80, 220, 120);
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    int uncapped = 0;
-    for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--uncapped"))
-            uncapped = 1;
     setvbuf(stdout, NULL, _IOLBF, 0);
     start_ms = now_ms();
     printf("probe: init\n");
@@ -340,7 +333,7 @@ int main(int argc, char **argv)
     }
     SDL_Window *win = SDL_CreateWindow("probe", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W * 4, H * 4,
                                        SDL_WINDOW_RESIZABLE);
-    SDL_Renderer *r = win ? SDL_CreateRenderer(win, -1, uncapped ? 0 : SDL_RENDERER_PRESENTVSYNC) : NULL;
+    SDL_Renderer *r = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (!r) {
         printf("probe: no renderer: %s\n", SDL_GetError());
         return 3;

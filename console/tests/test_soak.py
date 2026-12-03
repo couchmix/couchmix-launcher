@@ -362,6 +362,8 @@ class Carts(unittest.TestCase):
         self.src = os.path.join(self.tmp.name, "fake.cmx")
         with open(self.src, "wb") as f:
             f.write(b"PK fake cart " * 100)
+        with open(self.src + ".json", "w") as f:
+            f.write('{"name": "fake"}')
         self.cache = os.path.join(self.tmp.name, "cache")
         self.logged = []
 
@@ -375,24 +377,36 @@ class Carts(unittest.TestCase):
     def test_the_same_build_isnt_copied_again_and_a_new_one_is(self):
         self.cache_it()
         self.cache_it()
-        self.assertEqual(len(self.logged), 1)
+        self.assertEqual(len(self.logged), 2)
         with open(self.src, "wb") as f:
             f.write(b"a new build")
         self.cache_it()
-        self.assertEqual(len(self.logged), 2)
+        self.assertEqual(len(self.logged), 3)
         self.assertEqual(read(os.path.join(self.cache, "fake.cmx")), b"a new build")
 
-    def test_the_server_serves_the_cache_and_the_churn_url(self):
-        os.makedirs(os.path.join(self.tmp.name, "c"))
-        with open(os.path.join(self.tmp.name, "c", "x.cmx"), "wb") as f:
-            f.write(b"cart bytes")
-        srv = soak.CartServer(os.path.join(self.tmp.name, "c"), 0)
+    @unittest.skipUnless(sys.platform.startswith("linux"), "publisher session uses Linux peer credentials")
+    def test_the_server_serves_the_cart_and_manifest_under_both_urls(self):
+        carts = os.path.join(soak.CONSOLE, "carts", "out")
+        soak.ensure_cache(self.cache, ["probe"], carts, log=self.logged.append)
+        os.mkdir(os.path.join(self.tmp.name, "couchmix"))
+        with mock.patch.dict(os.environ, HOME=self.tmp.name):
+            srv = soak.CartServer(self.cache, 0, ["probe"])
         self.addCleanup(srv.close)
-        base = f"http://127.0.0.1:{srv.httpd.server_address[1]}"
-        self.assertEqual(fetch(base + "/x.cmx"), b"cart bytes")
-        self.assertEqual(fetch(base + "/churn/x.cmx"), b"cart bytes")
+        for prefix in ("", "churn/"):
+            url = f"{srv.base}/{prefix}probe.cmx.json"
+            gid = soak.urls.game_id(soak.urls.normalize(url))
+            library = os.path.join(self.tmp.name, "library")
+            os.makedirs(os.path.join(library, gid))
+            result = subprocess.run(
+                [sys.executable, os.path.join(soak.CONSOLE, "library", "fetch.py"),
+                 "--url", url, "--id", gid, "--library", library,
+                 "--downloads", os.path.join(self.tmp.name, "downloads"), "--reserve", "0"],
+                timeout=15, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(library, gid, "root", "bin", "probe")))
         with self.assertRaises(urllib.error.HTTPError):
-            fetch(base + "/nope.cmx")
+            fetch(srv.base + "/nope.cmx")
 
 
 class FakeLibrary:
@@ -428,6 +442,8 @@ class Install(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         with open(os.path.join(tmp.name, "x.cmx"), "wb") as f:
             f.write(b"the cart")
+        with open(os.path.join(tmp.name, "x.cmx.json"), "w") as f:
+            json.dump({}, f)
         lib = FakeLibrary(rec, self.SHA)
         fake = types.SimpleNamespace(a=types.SimpleNamespace(cache=tmp.name, deadline_scale=1.0), con=lib,
                                      log=lambda m: None)
@@ -440,7 +456,8 @@ class Install(unittest.TestCase):
         self.assertEqual((gid, lib.games["g1"]["sha256"]), ("g1", self.SHA))
 
     def test_the_same_build_stays(self):
-        lib, gid = self.install({"id": "g1", "state": "installed", "sha256": self.SHA})
+        lib, gid = self.install({"id": "g1", "state": "installed", "sha256": self.SHA,
+                                 "manifest_sha256": soak.manifest.base_manifest_sha256({})})
         self.assertNotIn("remove", lib.calls)
         self.assertEqual(gid, "g1")
 
@@ -987,13 +1004,22 @@ time.sleep(30)
 
     def test_clean_removes_the_soaks_games_only(self):
         path = os.path.join(self.tmp.name, "s.sock")
+        token = soak.lan_serve.project_token(self.tmp.name, self.tmp.name)
+        base = f"http://127.0.0.1:8710/cmx/{token}"
         sup = FakeSupervisor(path, state="idle", games={
-            "a": "http://127.0.0.1:8710/probe.cmx", "b": "http://127.0.0.1:8710/churn/probe.cmx",
+            "a": base + "/probe.cmx.json", "b": base + "/churn/probe.cmx.json",
+            "other-project": "http://127.0.0.1:8710/cmx/" + "a" * 32 + "/other.cmx.json",
             "c": "https://github.com/x/y/releases/download/v1/probe.cmx", "d": "http://127.0.0.1:9000/z.cmx"})
         self.addCleanup(sup.close)
         with mock.patch("builtins.print"):
-            soak.main(["clean", "--socket", path])
-        self.assertEqual(sorted(sup.games), ["c", "d"])
+            soak.main(["clean", "--socket", path, "--cache", self.tmp.name])
+        self.assertEqual(sorted(sup.games), ["c", "d", "other-project"])
+
+    def test_clean_leaves_an_unused_cache_empty(self):
+        con = mock.Mock()
+        self.assertEqual(soak.soak_games(con, 8710, self.tmp.name), [])
+        self.assertEqual(os.listdir(self.tmp.name), [])
+        con.call.assert_not_called()
 
     def test_recovery_without_a_pad_doesnt_end_the_run(self):
         hands = soak.Hands(random.Random(1))

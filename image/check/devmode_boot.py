@@ -14,9 +14,9 @@ Checked, in order:
     SSH for keys only, the key in, sudo without a password, from "the
     computer" (another container on the network) too;
   - pairing: couchmix-system (the image's, its user unit, as the console's
-    user) advertises _couchmix._tcp through the image's avahi, couchmix-dev
-    find on "the computer" sees it, and couchmix-dev pair puts a prompt
-    and a code on the TV: a wrong code refused by couchmix-dev, the right
+    user) advertises _couchmix._tcp through the image's avahi, couchmix
+    find on "the computer" sees it, and couchmix pair puts a prompt
+    and a code on the TV: a wrong code refused by the CLI, the right
     one pins the console's host key, and the key goes in only with Allow
     (as the launcher asks for it); ssh in with it, against the pin;
   - the bench's extras: the reboot fallback in dry run, the user in
@@ -145,7 +145,7 @@ CD = "env XDG_CONFIG_HOME=/keys/state python3 /repo/dev/couchmix-dev"
 
 
 def pair_on_tv(con, key):
-    """couchmix-dev pair from "the computer", and the code on the TV, as
+    """couchmix pair from "the computer", and the code on the TV, as
     the person would read it there. (pair's reply, the TV's prompt)."""
     r = con.mac(f"{CD} pair --json --key /keys/{key}.pub")
     out = last_json(r.stdout)
@@ -268,7 +268,7 @@ def run(con):
         "cat /keys/state/couchmix-dev/known_hosts").stdout)
 
     print("== the bench's extras", flush=True)
-    d = con.wait_dev(lambda d: d["extras"] in ("installed", "failed"), 60, "the extras")
+    d = con.devmode()
     check("extras installed", d["extras"] == "installed", d.get("extras_error") or "")
     check("the reboot fallback in dry run", con.x(f"test -f {HOME}/.config/couchmix/reboot-dry-run").returncode == 0)
     check("the user in systemd-journal", "systemd-journal" in con.out(f"id -nG {USER}").split())

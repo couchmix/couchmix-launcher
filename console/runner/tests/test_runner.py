@@ -2,8 +2,7 @@
 command line and environment, and (where bwrap and a user namespace work,
 as in the sim image with --privileged) the walls cart in a real jail, and
 under the sim's labwc a window made as GLFW makes one (Toplevel), and what
-a game is told of a 4K output (Density, which needs wlr-randr: the m5-sim
-image has it).
+a game is told of a 4K output (Density, which needs wlr-randr).
 
   python3 -m unittest discover -s console/runner/tests       (the Mac: the walls test skips)
   docker run --rm --privileged -v "$PWD":/repo -w /repo/console couchmix-sim \\
@@ -29,7 +28,8 @@ from unittest import mock
 
 CONSOLE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, CONSOLE)
-from runner import jail, manifest, pack, run, saves, wayland  # noqa: E402
+from runner.tests import harness as run
+from runner import jail, manifest, pack, saves, wayland  # noqa: E402
 
 WALLS = os.path.join(CONSOLE, "runner", "tests", "walls")
 TOPLEVEL = os.path.join(CONSOLE, "runner", "tests", "toplevel", "bin", "toplevel")
@@ -659,7 +659,7 @@ class Command(unittest.TestCase):
         runner with the same signal; an exit code comes back as it was.
         Not SIGSEGV: the Mac files a crash report for every one."""
         for rc, want in ((-9, -9), (137, -9), (143, -15), (-15, -15), (3, 3), (0, 0)):
-            r = subprocess.run([sys.executable, "-c", f"import sys; from runner import run; sys.exit(run.exit_like({rc}))"],
+            r = subprocess.run([sys.executable, "-c", f"import sys; from runner.tests import harness; sys.exit(harness.exit_like({rc}))"],
                                cwd=CONSOLE, capture_output=True, text=True)
             self.assertEqual(r.returncode, want, (rc, r.stderr))
 
@@ -719,7 +719,7 @@ class ShimIdle(unittest.TestCase):
 
 
 class RunTree(unittest.TestCase):
-    """What runner.run refuses in a cart's tree before it builds the jail."""
+    """What runner.tests.harness refuses in a cart's tree before it builds the jail."""
 
     def tree(self, tmp):
         cart_dir = os.path.join(tmp, "cart_dir")
@@ -991,7 +991,7 @@ class Walls(unittest.TestCase):
         hb_r, hb_w = os.pipe()
         env = dict(os.environ, COUCHMIX_HEARTBEAT_FD=str(hb_w), SDL_VIDEODRIVER="offscreen")
         env.pop("WAYLAND_DISPLAY", None)
-        r = subprocess.run([sys.executable, "-m", "runner.run", WALLS, "--save-dir", save], cwd=CONSOLE, env=env,
+        r = subprocess.run([sys.executable, "-m", "runner.tests.harness", WALLS, "--save-dir", save], cwd=CONSOLE, env=env,
                            pass_fds=(hb_w,), capture_output=True, text=True, timeout=60)
         os.close(hb_w)
         beats = os.read(hb_r, 1 << 16).decode().splitlines()
@@ -1020,7 +1020,7 @@ class ShaderCache(unittest.TestCase):
 
     def run_once(self, cart, cache, save):
         env = dict(os.environ, MESA_SHADER_CACHE_SHOW_STATS="true")
-        p = subprocess.Popen([sys.executable, "-m", "runner.run", cart, "--save-dir", save, "--cache-dir", cache],
+        p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", cart, "--save-dir", save, "--cache-dir", cache],
                              cwd=CONSOLE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
             out, end = "", time.monotonic() + 20
@@ -1045,7 +1045,7 @@ class ShaderCache(unittest.TestCase):
         top = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, top)
         cart, cache, save = os.path.join(top, "cart"), os.path.join(top, "cache"), os.path.join(top, "save")
-        with zipfile.ZipFile(HELLO_GL) as z:  # runner.run takes a cart's tree
+        with zipfile.ZipFile(HELLO_GL) as z:  # runner.tests.harness takes a cart's tree
             z.extractall(cart)
             for zi in z.infolist():
                 if not zi.is_dir():
@@ -1111,7 +1111,7 @@ class Toplevel(unittest.TestCase):
         shutil.copy(TOPLEVEL, os.path.join(cart, "bin", "toplevel"))
         with open(os.path.join(cart, "manifest.json"), "w") as f:
             json.dump({"couchmix": 1, "name": "Toplevel", "exec": ["bin/toplevel", *args]}, f)
-        p = subprocess.Popen([sys.executable, "-m", "runner.run", cart, "--save-dir", save], cwd=CONSOLE,
+        p = subprocess.Popen([sys.executable, "-m", "runner.tests.harness", cart, "--save-dir", save], cwd=CONSOLE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             mapped, end = "", time.monotonic() + 20
@@ -1156,7 +1156,7 @@ class Toplevel(unittest.TestCase):
             shutil.copy(TOPLEVEL, os.path.join(cart, "bin", "toplevel"))
             with open(os.path.join(cart, "manifest.json"), "w") as f:
                 json.dump({"couchmix": 1, "name": "Toplevel", "exec": ["bin/toplevel", "--cursor"]}, f)
-            cmd = [sys.executable, "-m", "runner.run", cart, "--save-dir", save]
+            cmd = [sys.executable, "-m", "runner.tests.harness", cart, "--save-dir", save]
         else:
             cmd = [TOPLEVEL, "--cursor"]
         # Plugged in and moved first: a seat that has never had a pointer
@@ -1250,7 +1250,7 @@ class Density(unittest.TestCase):
                 m["native_scale"] = True
             with open(os.path.join(cart, "manifest.json"), "w") as f:
                 json.dump(m, f)
-            cmd = [sys.executable, "-m", "runner.run", cart, "--save-dir", save, "--fullscreen"]
+            cmd = [sys.executable, "-m", "runner.tests.harness", cart, "--save-dir", save, "--fullscreen"]
         else:
             cmd = [program, *args]
         p = subprocess.Popen(cmd, cwd=CONSOLE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

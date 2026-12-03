@@ -1254,10 +1254,9 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             if self.paused_key():
                 return self.ask_switch(key, self.name_of(gid))
             return self.start_play(gid)
-        if st in ("not_installed", "failed") and lib.is_downloadable(rec):
+        if st in ("not_installed", "failed"):
             return self.download(gid)
-        # Can't be played, downloading, non-downloadable LAN tile, or
-        # blocked after failing again and again: Game info says why.
+        # Game info explains a download in progress or a game that can't start.
         self.open_game(gid)
 
     def resume(self, source):
@@ -3042,7 +3041,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         elif rt in ("add_profile", "edit_profile", "set_profile", "delete_profile"):
             self.on_profile_reply(rt, msg)
         elif ev == "carts_changed":
-            self.sup.send(cmd="list")  # a dev cart pushed from the Mac (couchmix-dev)
+            self.sup.send(cmd="list")  # a dev cart pushed from the Mac (couchmix)
         elif ev == "saved":
             self.on_saved(msg)
         elif rt == "list" and msg.get("ok"):
@@ -3142,19 +3141,20 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     def on_game(self, msg):
         asked = self.replied("game")
-        rec = msg.get("game") if isinstance(msg.get("game"), dict) else msg
         if not msg.get("ok"):
             gone = asked or msg.get("id")
             if self.page and gone == self.page and self.screen == "game":
                 self.close_game()
                 self.say("That game isn't in the library anymore.")
             return
-        gid = string(rec.get("id")) or asked
+        rec = msg.get("game")
+        if not isinstance(rec, dict):
+            return
+        gid = string(rec.get("id"))
         if not gid:
             return
-        rec["id"] = gid
         self.sync_download(rec)
-        if gid and gid == self.page:
+        if gid == self.page:
             self.page_rec = rec
             if self.picker and self.picker.get("kind") == "packs":
                 if lib.packs(rec):
@@ -3166,7 +3166,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                 self.games[i] = {
                     **g,
                     **{k: rec[k] for k in ("state", "name", "has_save", "size",
-                                            "update", "update_available", "update_version", "cover_file",
+                                            "update", "cover_file",
                                             "new_content", "packs_ready", "required_pack")
                                            if k in rec},
                 }
@@ -3176,17 +3176,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not gid:
             return
         upd = msg.get("update") if isinstance(msg.get("update"), dict) else None
-        avail = bool(upd and upd.get("state") == "available")
-        ver = upd.get("version") if avail else None
         if self.page == gid and self.page_rec is not None:
             self.page_rec["update"] = upd
-            self.page_rec["update_available"] = avail
-            self.page_rec["update_version"] = ver
         for g in self.games:
             if g.get("id") == gid:
                 g["update"] = upd
-                g["update_available"] = avail
-                g["update_version"] = ver
 
     def on_add(self, msg):
         pending, self.add_pending = self.add_pending, None
@@ -3308,7 +3302,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
                     self.say(f"{name} didn't {'update' if updating else 'download'}.")
 
     def on_saved(self, msg):
-        gid = msg.get("id") or msg.get("game")
+        gid = msg.get("game")
         self.log("save_seen", id=gid)
         for rec in self.games + ([self.page_rec] if self.page_rec else []):
             if rec.get("id") == gid:
@@ -3693,22 +3687,18 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     # ── the screen dimming and going off ──
     def screen_setting(self):
-        """(off_s, dim_s): Screen off after, as couchmix-system keeps it (0:
-        Never; the default until it says), and when to dim if a tool or a
-        test set that (else None)."""
-        s = (self.sys.get("display") or {}).get("screen") or {}
-        off = s.get("off_s")
-        return (off if off is not None else SCREEN_OFF_DEFAULT), s.get("dim_s")
+        """The screen-off timeout in seconds. Zero keeps the screen on."""
+        screen = (self.sys.get("display") or {}).get("screen") or {}
+        return screen.get("off_s", SCREEN_OFF_DEFAULT)
 
     def sleep_times(self):
         """(dim after, off after): seconds with no press. Dimming comes a
         third of the way in, at least DIM_FLOOR_S, and not at all if that's
         no sooner than off. (None, None) for Never."""
-        off, dim = self.screen_setting()
+        off = self.screen_setting()
         if not off:
             return None, None
-        if dim is None:
-            dim = max(off / 3, DIM_FLOOR_S)
+        dim = max(off / 3, DIM_FLOOR_S)
         return (dim if dim < off else None), off
 
     def idle_applies(self):
@@ -3944,14 +3934,11 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
 
     @staticmethod
     def clean_screen(s):
-        """Screen off after (off_s, 0 for Never), dim_s (a tool's, else
-        None) and whether the output is on, as couchmix-system says."""
+        """Read the timeout and current output power from couchmix-system."""
         s = s if isinstance(s, dict) else {}
         off = s.get("off_s")
         off = off if isinstance(off, int) and not isinstance(off, bool) and 0 <= off <= 86400 else SCREEN_OFF_DEFAULT
-        dim = s.get("dim_s")
-        dim = dim if isinstance(dim, int) and not isinstance(dim, bool) and 0 < dim else None
-        return {"off_s": off, "dim_s": dim, "power": "off" if s.get("power") == "off" else "on"}
+        return {"off_s": off, "power": "off" if s.get("power") == "off" else "on"}
 
     @staticmethod
     def clean_sound(s):
@@ -4288,7 +4275,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if kind == "background":
             return self.background
         if kind == "screen_off":
-            return self.screen_setting()[0]
+            return self.screen_setting()
         if kind in ("pad", "net", "packs"):
             return None
         if kind in ("tzregion", "tzcity"):
@@ -4485,7 +4472,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             modes = G("TV mode", [row])
         # Screen off after: one row saying what's chosen; A
         # opens the choices. It dims a third of the way in.
-        off = self.screen_setting()[0]
+        off = self.screen_setting()
         label = dict(SCREEN_OFF_CHOICES).get(off) or lib.plural(round(off / 60), "minute")
         return [modes, G("Screen off after", [R("picker", label, "", ("screen_off",))]),
                 G("Room background", [R("picker", ROOM_BACKGROUNDS[self.background], "", ("background",))])]
@@ -4602,7 +4589,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             facts.append(("Throttled", throttled))
         # Developer mode: its screen, from the row above
         # the facts, which take no focus. The facts start with how a
-        # computer finds the console (couchmix-dev find): its name, address
+        # computer finds the console (couchmix find): its name, address
         # and ID.
         dev = R("action", devmode.TITLE, "On" if self.dev.get("on") else "Off", act=("devmode",), icon="code")
         ident = [R("info", k, val, tone="" if known else "muted") for k, val, known in self.identity_rows()]

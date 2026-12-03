@@ -1,34 +1,15 @@
-"""couchmix-run: a cart in the jail, from a shell.
-
-  python3 -m runner.run CART [--save-dir DIR] [--cache-dir DIR] [--fullscreen] [--print]
-                                                                     (from console/)
-
-CART is a cart's tree: manifest.json and its program, as a .cmx unpacks
-to. The game's heartbeat goes to COUCHMIX_HEARTBEAT_FD when that's set (a
-fd this process inherited), as the supervisor's does. SIGUSR1 pauses the
-game and SIGUSR2 resumes it, through the shim; SIGTERM and SIGINT quit it
-(SIGTERM to the game, which saves). Exits with the game's exit code, or
-dies of the signal that killed it. The jail is offline.
-
-The supervisor doesn't use this: it builds the same jail (jail.Jail) and
-runs bwrap itself. This is for tests, tools and developers.
-"""
+"""Exercise the runner jail in a separate process for integration tests."""
 
 import argparse
 import os
 import resource
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
 
-try:
-    from runner import jail, manifest
-except ImportError:
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from runner import jail, manifest
+from runner import jail, manifest
 
 
 def read_manifest(root, manifest_path=None):
@@ -36,7 +17,7 @@ def read_manifest(root, manifest_path=None):
 
     Looks at manifest_path if provided; else for installed library/dev trees
     (.../root) reads <parent>/manifest.json (never letting a manifest.json inside
-    root/ win); else reads root/manifest.json for raw dev directories.
+    root/ win); else reads root/manifest.json for unpacked test fixtures.
     """
     if manifest_path is not None:
         mpath = manifest_path

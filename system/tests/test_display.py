@@ -429,12 +429,6 @@ class Keeping(unittest.TestCase):
         self.assertEqual(self.current(), "1920x1080@60000")
         self.assertEqual(self.settings.data["display"]["overrides"], {})
 
-    def test_keep_straight_away(self):
-        self.d.refresh("start")
-        self.d.choose(None, "1920x1080@50000", keep=True)
-        self.assertIsNone(self.d.trial)
-        self.assertEqual(self.current(), "1920x1080@50000")
-
     def test_a_mode_the_tv_doesnt_list(self):
         self.d.refresh("start")
         self.assertEqual(self.d.choose(None, "1366x768@59790"), "This display doesn't offer that mode.")
@@ -447,7 +441,6 @@ class Keeping(unittest.TestCase):
         self.randr.refuse.add("1280x720@50000")
         self.assertEqual(self.d.choose(None, "1280x720@50000"), "The display didn't take that mode.")
         self.assertIsNone(self.d.trial)
-        self.assertEqual(self.d.choose(None, "1280x720@50000", keep=True), "The display didn't take that mode.")
         self.assertEqual(self.settings.data["display"]["overrides"], {})
         self.assertEqual(self.current(), "1920x1080@60000")
 

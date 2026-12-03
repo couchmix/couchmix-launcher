@@ -66,7 +66,6 @@ import unicodedata
 from . import osk
 from . import profiles as prof
 
-SETUP_ORDER = ("pairing", "tv", "wifi", "profile")
 SCAN_EVERY_S = 20.0  # while the Network screen, or the setup's Wi-Fi step, is up
 NETS_SHOWN = 5  # nearby networks in view at once in Settings (3 with Ethernet above)
 NETS_SHOWN_ETH = 3

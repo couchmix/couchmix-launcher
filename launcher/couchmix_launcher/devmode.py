@@ -8,11 +8,11 @@ allows, full control of the console, for making games. couchmix-system
 does it (its devmode.py, and a root helper it starts through polkit);
 the launcher only draws and asks.
 
-A computer pairs with couchmix-dev pair. There's no code to start: the
+A computer pairs with couchmix pair. There's no code to start: the
 computer asks over the network, and the TV puts up a prompt over
 whatever screen is up (couchmix-system's devmode.pair.pending): "Allow
 this computer?", the computer's name and where it asked from, and a
-6-digit code, big. The person tells the computer the code; couchmix-dev
+6-digit code, big. The person tells the computer the code; couchmix
 checks it against its own (a relay in between can't make the two
 match), and then says to choose Allow. Only Allow, chosen here, adds the
 computer's key: the focus starts on Don't allow, an A in the moment it
@@ -26,9 +26,9 @@ yet. The screen (devmode) says whether it's on, and:
 
 - off: what it does, Turn on and Cancel (focus on Cancel: the press that
   got here mustn't carry on into it).
-- on: "Ready", the command to run on a computer (couchmix-dev pair), and
+- on: "Ready", the command to run on a computer (couchmix pair), and
   rows for SSH, the keys, how the last pairing went and the bench's tools
-  (once Turn on here has fetched them); Done, and Turn off, which asks
+  (once enabled here); Done, and Turn off, which asks
   first, on Cancel.
 - on a console set up by console/pi/setup.sh (the dev Pi, or one whose
   user can sudo anyway): "On, set up by setup.sh", and no Turn off.
@@ -45,7 +45,7 @@ TITLE = "Developer mode"
 OFF_LINE = ("Developer mode turns on SSH for computers on this network that you allow, and gives them full "
             "control of the console. It's for making games.")
 READY_LINE = "Ready. On a computer on this network, run:"
-READY_COMMAND = "couchmix-dev pair"
+READY_COMMAND = "couchmix pair"
 PAIR_TITLE = "Allow this computer?"
 PAIR_LINE = "Tell your computer this code. Choose Allow once it says the codes match."
 NOT_INSTALLED = "This console doesn't have developer mode."
@@ -57,8 +57,7 @@ ERRORS = {"failed": "That didn't work. Try again in a moment.",
           "busy": "Still working on the last change. Try again in a moment.",
           "port_busy": "Something else is using the port it listens on, so computers can't pair.",
           "not_on": "Developer mode isn't on."}
-EXTRAS = {"installing": "Installing...", "installed": "Installed", "failed": "Couldn't install",
-          "none": "Not installed"}
+EXTRAS = {"installed": "Installed", "failed": "Couldn't install"}
 LAST = ("added", "declined", "expired", "write_failed")
 ADDRESSES_MAX = 8  # identity's addresses kept: About shows the first
 
@@ -372,10 +371,10 @@ class DevModeScreen:
                                     "write_failed": f"Couldn't add {who}"}[last["result"]]})
         x = d.get("extras") or "none"
         if not d.get("locked") and x != "none":
-            # Only once Turn on, here, has fetched them: they're for working
+            # Enabled by turning on developer mode here: they're for working
             # on Couchmix itself, and a console that's on by default has none.
             rows.append({"label": "Bench tools", "detail": EXTRAS[x],
-                         "tone": "coral" if x == "failed" else "muted" if x == "installing" else ""})
+                         "tone": "coral" if x == "failed" else ""})
         return rows
 
     def identity_rows(self):

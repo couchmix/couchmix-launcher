@@ -8,7 +8,7 @@
   "description": "A moving bar and a quiet tone, through SDL3.",
   "cart": {
     "url": "hello_sdl3.cmx",
-    "sha256": "34495f1300a8a35b6c5cb85a50d4287efa163446952b9d5ac1792fe7f09c5c34",
-    "size": 3791
+    "sha256": "4951afa0803eba858cc8833f43bd97163b9b266dcba5a959a76a920c97f039f9",
+    "size": 3668
   }
 }

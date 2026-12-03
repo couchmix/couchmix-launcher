@@ -18,7 +18,6 @@ import msb_host
 from sdk import bootstrap
 from sdk.progress import BootstrapProgress
 import terminal_ui
-from viewer_push import Attachment
 
 
 class DevBootstrap(unittest.TestCase):
@@ -130,7 +129,6 @@ class DevBootstrap(unittest.TestCase):
                 patch.object(terminal_ui, "Terminal", return_value=nullcontext(Mock(tty=False))), \
                 patch.object(terminal_ui, "LiveLog", return_value=logs), \
                 patch.object(cli, "project_watcher", return_value=nullcontext(watcher)), \
-                patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
                 patch.object(cli, "viewer_post"), patch.object(cli, "cycle", side_effect=cycle), \
                 patch.object(cli, "announce_sim_viewer"), redirect_stdout(io.StringIO()), \
                 self.assertRaises(cli.DevQuit):
@@ -208,17 +206,6 @@ class DevBootstrap(unittest.TestCase):
                     setup.cancel.assert_called_once_with()
             self.assertEqual(progress.steps[2].detail, "Interrupted")
 
-    def test_pairing_change_logs_through_the_bootstrap_display(self):
-        display = Mock(closed=False, tty=True)
-        token = cli.bootstrap_display.set(display)
-        try:
-            viewer = Attachment(5999, None, lambda: False, None, None, cli.say)
-            with patch.object(sys.stdout, "isatty", return_value=True), patch.object(viewer, "exchange"), viewer:
-                viewer.thread.join(3)
-            display.log.assert_called_once_with("The selected TV pairing changed. Push to paired TV is detached.")
-        finally:
-            cli.bootstrap_display.reset(token)
-
     def test_external_build_skips_sdk(self):
         sim = Mock()
         sim.lifecycle.return_value = nullcontext()
@@ -265,7 +252,6 @@ class DevBootstrap(unittest.TestCase):
                         patch.object(terminal_ui, "Terminal", return_value=nullcontext(terminal)), \
                         patch.object(terminal_ui, "LiveLog", return_value=logs), \
                         patch.object(cli, "project_watcher", return_value=nullcontext(watcher)), \
-                        patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
                         patch.object(cli, "viewer_post"), patch.object(cli, "cycle", side_effect=cycle), \
                         patch.object(cli, "open_viewer",
                             side_effect=lambda url, **kwargs: self.assertEqual(cycles, [False, True])) as browser, \

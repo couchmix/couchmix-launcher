@@ -1,7 +1,7 @@
 # The kernel command line, DT overlays, the boot's ordering and the watchdog
 # (see lib.sh). Supports Raspberry Pi OS's single-line /boot/firmware/cmdline.txt,
 # Armbian's /boot/armbianEnv.txt (unquoted key=value lines with space-separated
-# extraargs=, overlays=, and user_overlays=), and /boot/extlinux/extlinux.conf (append lines).
+# extraargs=, overlays=, and user_overlays=).
 
 # Ensure kernel argument $1 is present (matched by exact word when $2 is
 # omitted, or by prefix $2 such as "video=HDMI-A-1:"). Sets need_reboot=1 when
@@ -10,7 +10,6 @@ boot_ensure_karg() {
   local token=$1 prefix=${2:-} tmp
   local cmdline=${CMDLINE:-/boot/firmware/cmdline.txt}
   local armbian=${ARMBIAN_ENV:-/boot/armbianEnv.txt}
-  local extlinux=${EXTLINUX_CONF:-/boot/extlinux/extlinux.conf}
   if [ -f "$cmdline" ]; then
     local line
     line=$(head -n 1 "$cmdline")
@@ -53,39 +52,6 @@ boot_ensure_karg() {
     rm -f "$tmp"
     echo "added $token to extraargs in $armbian"
     need_reboot=1
-  elif [ -f "$extlinux" ]; then
-    local missing
-    missing=$(awk -v tok="$token" -v pfx="$prefix" '
-      /^[[:space:]]*(append|APPEND)[[:space:]]/ {
-        seen = 1
-        n = split($0, w, /[[:space:]]+/)
-        ok = 0
-        for (i = 2; i <= n; i++) {
-          if ((pfx != "" && index(w[i], pfx) == 1) || (pfx == "" && w[i] == tok)) ok = 1
-        }
-        if (!ok) bad = 1
-      }
-      END { if (!seen || bad) print "yes" }
-    ' "$extlinux")
-    [ -z "$missing" ] && return 0
-    tmp=$(mktemp)
-    awk -v tok="$token" -v pfx="$prefix" '
-      /^[[:space:]]*(append|APPEND)[[:space:]]/ {
-        n = split($0, w, /[[:space:]]+/)
-        ok = 0
-        for (i = 2; i <= n; i++) {
-          if ((pfx != "" && index(w[i], pfx) == 1) || (pfx == "" && w[i] == tok)) ok = 1
-        }
-        if (!ok) { sub(/[[:space:]]+$/, ""); print $0 " " tok; next }
-      }
-      { print }
-    ' "$extlinux" > "$tmp"
-    if ! cmp -s "$tmp" "$extlinux"; then
-      sudo install -m 644 "$tmp" "$extlinux"
-      echo "added $token to $extlinux"
-      need_reboot=1
-    fi
-    rm -f "$tmp"
   fi
 }
 
@@ -200,17 +166,15 @@ step_memory_cgroup() {
 
 step_console_mode() {
   say "console mode"
-  # 1080p60 for the boot console and the bare-KMS baseline. Under labwc,
+  # 1080p60 for the boot console. Under labwc,
   # couchmix-system picks the mode for whatever TV is connected. The kernel
   # adds this mode even to a TV that doesn't list it; couchmix-system reads
   # the EDID and leaves such a made-up mode out (system/couchmix_system/edid.py).
   boot_ensure_karg video=HDMI-A-1:1920x1080@60 video=HDMI-A-1:
   if [ "$(board_family)" = armbian-rk3588 ] || [ -f "${ARMBIAN_ENV:-/boot/armbianEnv.txt}" ]; then
     armbian_ensure_overlay panthor-gpu
-    # Keep the board off the TV's shared HDMI-CEC bus (Pin 13) so it doesn't
-    # break HDMI ARC soundbars or CEC standby from other HDMI devices (found
-    # on the ROCK 5C; the overlay's hdmi0 and its CEC pin are the RK3588's,
-    # so it goes on every board of the family).
+    # Disable the ROCK 5C's HDMI-CEC pin so the TV can use ARC soundbars
+    # and CEC standby with other devices on the bus.
     armbian_ensure_user_overlay couchmix-no-hdmi-cec "$CONSOLE/pi/boot/couchmix-no-hdmi-cec.dtbo"
   fi
 }

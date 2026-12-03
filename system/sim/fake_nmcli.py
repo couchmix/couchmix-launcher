@@ -1,4 +1,4 @@
-"""A pretend nmcli for the sims and couchmix-system's tests:
+"""An in-process nmcli for couchmix-system's network tests:
 the few commands couchmix_system/network.py runs, answered as nmcli 1.52
 answers them in terse mode (checked against the real one, over
 python-dbusmock's NetworkManager, in system/tests/test_network.py).
@@ -28,22 +28,13 @@ way. With "check_hangs" its connectivity check never answers. With
 Pi's: no [connectivity] configured): it says full for any network that's
 up, and ConnectivityCheckAvailable (dbus-send) is false; truth() is what
 a probe of the internet would find.
-
-As a command (system/sim/bin/nmcli) the world is nmcli.json in
-$COUCHMIX_FAKE_DIR (default $XDG_RUNTIME_DIR/couchmix-fakes), made with
-WORLD if it isn't there, and kept between calls; tests use Fake directly.
-`nmcli monitor` prints a line whenever the file changes.
 """
 
 import copy
-import json
 import os
 import subprocess
-import sys
 import time
 import uuid as uuidlib
-
-import fake_wlr_randr
 
 WORLD = {
     "devices": [{"name": "wlan0", "type": "wifi"}, {"name": "eth0", "type": "ethernet", "plugged": False}],
@@ -399,58 +390,3 @@ class Fake:
         self.w["active"][dev] = p["uuid"]
         return 0, "Connection successfully activated (D-Bus active path: " \
                   "/org/freedesktop/NetworkManager/ActiveConnection/7)\n", ""
-
-
-# ── as a command ──
-
-def state_path():
-    return os.path.join(os.path.dirname(fake_wlr_randr.state_path()), "nmcli.json")
-
-
-def load():
-    try:
-        with open(state_path()) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return copy.deepcopy(WORLD)
-
-
-def save(world):
-    path = state_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(world, f, indent=1)
-    os.replace(tmp, path)
-
-
-def monitor():
-    """A line whenever the world changes, until killed."""
-    last = None
-    while True:
-        try:
-            m = os.stat(state_path()).st_mtime_ns
-        except OSError:
-            m = None
-        if last is not None and m != last:
-            print("wlan0: changed", flush=True)
-        last = m
-        time.sleep(0.25)
-
-
-def main(argv):
-    if argv[:1] == ["monitor"]:
-        return monitor()
-    fake = Fake(load())
-    rc, out, err = fake.nmcli(list(argv))
-    if fake.calls and fake.calls[-1][:1] and any(c in fake.calls[-1] for c in ("add", "up", "modify", "delete")):
-        save(fake.w)
-    elif not os.path.exists(state_path()):
-        save(fake.w)
-    sys.stdout.write(out)
-    sys.stderr.write(err)
-    return rc
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))

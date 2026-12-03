@@ -87,7 +87,7 @@ def _reusable(base, target, borrower, stack):
         receipt, _ = dev_install.checked_receipt(directory, digest, owned)
         if not os.path.samestat(os.fstat(root), os.stat("root", dir_fd=owned, follow_symlinks=False)):
             raise ValueError("installed tree changed during validation")
-        # Legacy receipts cannot survive a hardlink changing their ctime.
+        # Whole-archive receipts cannot survive a hardlink changing their ctime.
         # Leave their inodes untouched and obtain those files from the client.
         names = {}
         for name, sha in receipt.get("content_sha256", {}).items():

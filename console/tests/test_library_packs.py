@@ -278,28 +278,6 @@ class Packs(unittest.TestCase):
         self.work()
         self.assertEqual("installed", self.row("later")["state"])
 
-    def test_legacy_unclassified_errors_recover_only_eligible_automatic_deliveries(self):
-        items = [self.item("retry", b"r", "prefetch"), self.item("keep", b"k", "essential"),
-                 self.item("hidden", b"h", "prefetch"), self.item("future", b"f", "essential", min_release=2),
-                 self.item("manual", b"m")]
-        self.catalog(items)
-        rec = self.lib.games[self.gid]
-        for item in items:
-            rec["pack_cache"][item["id"]]["error"] = "connection interrupted"
-        rec["pack_cache"]["keep"]["error_kind"] = "invalid_pack"
-        rec["pack_cache"]["hidden"]["suppressed"] = True
-        self.pm.recover()
-        self.work()
-        self.work()
-        self.assertEqual(["/retry"], [r["path"] for r in self.http.requests()])
-        self.assertEqual("failed", self.row("keep")["state"])
-        self.assertEqual("failed", self.row("manual")["state"])
-        self.assertEqual("not_installed", self.row("hidden")["state"])
-        self.assertEqual("requires_update", self.row("future")["state"])
-        self.lib.writer.flush(5)
-        saved = json.loads(Path(self.lib.record_path(self.gid)).read_text())
-        self.assertNotIn("error", saved["pack_cache"]["future"])
-
     def test_dns_and_tls_failures_and_essential_retry(self):
         self.catalog([self.item("base", b"base", "essential")])
         with patch.object(socket, "getaddrinfo", side_effect=socket.gaierror(socket.EAI_AGAIN, "offline")):

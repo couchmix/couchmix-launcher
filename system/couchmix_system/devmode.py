@@ -28,8 +28,7 @@ each way:
      "expired" | "unknown_session"}. An outcome is kept KEPT_S.
 
 A LAN simulator advertises "sim": true and its nonstandard "ssh_port" in
-replies 2 and 5. For a nonstandard SSH port, message 1 must include
-"supports_ssh_port": true or the server returns "upgrade_cli". The simulator
+replies 2 and 5. The simulator
 keeps its host key, machine ID and authorized_keys in ~/couchmix/dev-sim.
 
 The computer works out the same code and checks it against the one the
@@ -67,7 +66,7 @@ In the state ("devmode"):
   {"available": bool (the helper is installed), "on": bool, "locked": null |
    "setup.sh" | "sudo group" | "sim", "busy": null | "on" | "off", "how": null | "ui" |
    "boot" | "default", "ssh": "active" | "inactive" | ... | null, "keys": n,
-   "user", "host", "extras": "none" | "installing" | "installed" | "failed",
+   "user", "host", "extras": "none" | "installed" | "failed",
    "extras_error", "error": null | why the last on or off didn't work,
    "pair": {"listening": bool, "port": 7979, "error": null | "port_busy" | str,
             "pending": null | {"code": "482913", "fingerprint", "comment", "name",
@@ -109,8 +108,7 @@ NETWORKS_S = 30.0  # the console's own networks read again at most this often (n
 LISTEN_RETRY_S = (5.0, 60.0)  # a listener that couldn't bind, tried again
 LINE_MAX = devhelper.KEY_LINE_MAX + 512
 SIM_SSH_POLL_S = 15.0  # notice a simulator sshd restart without frequent pre-auth connections
-POLL_S = 2.0  # the state read again this often while something's under way
-JOB_S = 120.0  # systemctl start's wait for the helper (on and off; the extras go on after on)
+JOB_S = 120.0  # systemctl start's wait for the helper (on and off)
 HELPER = "/usr/local/libexec/couchmix-devmode"
 UNIT = "couchmix-devmode@{}.service"
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key.pub"
@@ -455,10 +453,6 @@ class Pairer:
         if why:
             self.log("devmode_pair_try", peer=peer, result=why)
             return {"ok": False, "error": why}
-        if self.ssh_port != 22 and msg.get("supports_ssh_port") is not True:
-            self.log("devmode_pair_try", peer=peer, result="upgrade_cli")
-            return {"ok": False, "error": "upgrade_cli",
-                    "detail": "Update couchmix CLI to pair with a simulator on a custom SSH port."}
         now = self.clock()
         if self.cooldown_until is not None and now < self.cooldown_until:
             self.log("devmode_pair_try", peer=peer, result="slow_down", cooldown=True)
@@ -676,7 +670,7 @@ class DevMode:
         st = {"available": available, "on": bool(s.get("on")) or bool(why),
               "locked": why, "how": s.get("how") if s.get("how") in HOWS else None, "ssh": ssh,
               "keys": devhelper.count_keys(self.keys_path),
-              "extras": x.get("state") if x.get("state") in ("none", "installing", "installed", "failed") else "none",
+              "extras": x.get("state") if x.get("state") in ("none", "installed", "failed") else "none",
               "extras_error": str(x["error"])[:300] if x.get("error") else None,
               "helper_error": str(s["error"])[:300] if s.get("error") else None}
         if why:
@@ -691,9 +685,9 @@ class DevMode:
         self.schedule_poll()
 
     def schedule_poll(self):
-        if not self.polling and (self.sim or self.status.get("extras") == "installing"):
+        if self.sim and not self.polling:
             self.polling = True
-            self.after(SIM_SSH_POLL_S if self.sim else POLL_S, self.poll)
+            self.after(SIM_SSH_POLL_S, self.poll)
 
     def sync(self):
         """On the loop, whenever the state may have moved: the pairing

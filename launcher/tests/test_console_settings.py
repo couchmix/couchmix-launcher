@@ -806,7 +806,7 @@ class Place(Base):
 
     def setUp(self):
         super().setUp()
-        self.path = os.path.join(tempfile.mkdtemp(prefix="m6-place-"), "couchmix", "launcher-state.json")
+        self.path = os.path.join(tempfile.mkdtemp(prefix="place-"), "couchmix", "launcher-state.json")
         self.c = self.console()
 
     def console(self):
@@ -815,6 +815,56 @@ class Place(Base):
 
     def many(self, n=11):
         return [game(f"g{i:02}", f"Game {i}", last_played=1000 - i) for i in range(n)]
+
+    def test_place_pending_not_clobbered_by_pre_library_home_view_or_profile_switch(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        # Case 1: Restored game is gone; home_view() runs before on_library arrives.
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({
+                "focus": ["game", "deleted"],
+                "index": 2,
+                "profile": "p1",
+                "places": {"p2": {"focus": None, "index": 0}},
+            }, f)
+        c1 = self.console()
+        c1.home_view()
+        c1.home_view()
+        c1.on_sup_up()
+        c1.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c1.on_sup({"reply_to": "profiles", "ok": True, "active": "p1",
+                   "profiles": [{"id": "p1", "name": "One", "avatar": 0}]})
+        c1.home_view()
+        c1.on_sup({"reply_to": "library", "ok": True, "games": [
+            game("g0", "Zero", last_played=100),
+            game("g1", "One", last_played=90),
+            game("g2", "Two", last_played=80),
+        ]})
+        self.assertEqual(c1.home_view()["focus"], 2)
+
+        # Case 2: Active profile switched from p1 -> p2 BEFORE on_library arrives!
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({
+                "focus": ["game", "deleted"],
+                "index": 2,
+                "profile": "p1",
+                "places": {"p2": {"focus": None, "index": 0}},
+            }, f)
+        c2 = self.console()
+        c2.home_view()
+        c2.on_sup_up()
+        c2.on_sup({"reply_to": "status", "ok": True, "state": "idle"})
+        c2.on_sup({"reply_to": "profiles", "ok": True, "active": "p2",
+                   "profiles": [{"id": "p1", "name": "One", "avatar": 0},
+                                {"id": "p2", "name": "Two", "avatar": 1}]})
+        self.assertEqual(c2.places["p1"]["index"], 2)
+        c2.on_sup({"reply_to": "library", "ok": True, "games": [
+            game("g0", "Zero", last_played=100),
+            game("g1", "One", last_played=90),
+            game("g2", "Two", last_played=80),
+        ]})
+        # p2's focus stays at 0, NOT p1's fallback index 2!
+        self.assertEqual(c2.home_view()["focus"], 0)
+        self.assertEqual(c2.places["p1"]["index"], 2)
 
     def test_kept_across_a_restart(self):
         c = self.connect(games=self.many())

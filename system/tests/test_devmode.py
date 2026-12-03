@@ -241,11 +241,7 @@ class LanSimulator(DevBase):
                          (True, True, "sim", "active", "none", 0))
         self.assertEqual(self.c.call("devmode", on=False)["error"], "locked")
         self.assertTrue(self.c.call("devmode", on=True)["ok"])
-        pc, old = self.hello()
-        pc.close()
-        self.assertEqual(old["error"], "upgrade_cli")
-        self.assertIn("Update couchmix CLI", old["detail"])
-        pc, hello = self.hello(supports_ssh_port=True)
+        pc, hello = self.hello()
         self.addCleanup(pc.close)
         self.assertEqual((hello["sim"], hello["ssh_port"]), (True, self.ssh_port))
         reveal = pc.ask({"reveal": NC.hex()})
@@ -265,14 +261,13 @@ class OnAndOff(DevBase):
         d = self.c.call("devmode")["devmode"]
         self.assertEqual((d["available"], d["on"], d["locked"], d["busy"], d["keys"]), (True, False, None, None, 0))
         self.assertEqual(d["pair"], {"listening": False, "port": 0, "error": None, "pending": None, "last": None})
-        self.assertNotIn("enroll", d)
         self.assertEqual(d["user"], self.svc.devmode.user)
         self.assertEqual(self.announcer.updates, [(CONSOLE_ID, "off")])
 
     def test_on_then_off(self):
         self.start()
         d = self.turn_on()
-        self.assertEqual((d["how"], d["ssh"], d["extras"], d["error"]), ("ui", "active", "installing", None))
+        self.assertEqual((d["how"], d["ssh"], d["extras"], d["error"]), ("ui", "active", "installed", None))
         self.assertEqual(self.units, ["couchmix-devmode@on.service"])
         self.assertTrue(os.path.exists(self.paths.sudoers) and os.path.exists(self.paths.sshd_conf))
         devhelper.add_key(self.keys, devhelper.parse_key(ED))
@@ -295,14 +290,6 @@ class OnAndOff(DevBase):
         self.assertEqual((d["on"], d["how"], d["extras"]), (True, "default", "none"))
         self.assertTrue(self.eventually_listening(True), "listening from the start")
         self.assertTrue(self.eventually(lambda: self.announcer.updates[-1] == (CONSOLE_ID, "dev")))
-
-    def test_the_extras_followed_as_they_install(self):
-        self.patch(devmode, "POLL_S", 0.1)
-        self.start()
-        self.turn_on()
-        self.helper().extras()
-        d = self.dev(lambda d: d["extras"] == "installed")
-        self.assertIsNone(d["extras_error"])
 
     def test_a_job_that_fails_says_so(self):
         self.start()
@@ -820,7 +807,7 @@ class Nearby(unittest.TestCase):
             self.assertFalse(devmode.nearby(a), a)
 
     def test_a_network_the_console_is_on(self):
-        tmp = tempfile.mkdtemp(prefix="m20-net-")
+        tmp = tempfile.mkdtemp(prefix="couchmix-net-")
         self.addCleanup(shutil.rmtree, tmp)
         path = os.path.join(tmp, "if_inet6")
         with open(path, "w") as f:

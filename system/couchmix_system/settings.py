@@ -1,13 +1,11 @@
 """~/couchmix/settings.json: what the player chose, kept across restarts.
 
   {"display": {"overrides": {"<EDID name>": "1280x720@60000"},
-               "screen_off_s": 900, "dim_s": null},
+               "screen_off_s": 900},
    "sound": {"volume": 80, "muted": false}}
 
 screen_off_s is how long the launcher waits with no press before the TV's
-output goes off (0: never). dim_s is when it dims first: null lets the
-launcher pick (a third of the way in, at least 2 minutes); a number is for
-tools and tests that want a short timer.
+output goes off (0: never).
 
 Written atomically: a temporary file next to it, fsynced, renamed over it,
 and the directory fsynced. On a thread of its own, because an fsync can
@@ -21,7 +19,7 @@ import json
 import os
 import threading
 
-DEFAULTS = {"display": {"overrides": {}, "screen_off_s": 900, "dim_s": None},
+DEFAULTS = {"display": {"overrides": {}, "screen_off_s": 900},
             "sound": {"volume": 80, "muted": False}}
 
 
@@ -32,11 +30,6 @@ def is_int(v):
 def screen_off_ok(v):
     """0 (never), or 10 s to a day."""
     return is_int(v) and (v == 0 or 10 <= v <= 86400)
-
-
-def dim_ok(v, off_s):
-    """null, or at least 5 s and before the screen goes off."""
-    return v is None or is_int(v) and 5 <= v < off_s
 
 
 def load(path, log=None):
@@ -63,8 +56,6 @@ def load(path, log=None):
         data["display"]["overrides"] = {str(k): v for k, v in over.items() if isinstance(v, str)}
     if screen_off_ok(disp.get("screen_off_s")):
         data["display"]["screen_off_s"] = disp["screen_off_s"]
-    if dim_ok(disp.get("dim_s"), data["display"]["screen_off_s"]):
-        data["display"]["dim_s"] = disp.get("dim_s")
     sound = saved.get("sound") if isinstance(saved.get("sound"), dict) else {}
     vol = sound.get("volume")
     if isinstance(vol, (int, float)) and not isinstance(vol, bool) and 0 <= vol <= 100:

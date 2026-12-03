@@ -15,7 +15,6 @@ from aiohttp import WSMsgType, web
 
 from viewer_audio import audio
 from viewer_controls import register as register_controls
-from viewer_paired_tv import register as register_paired_tv
 from viewer_session import SESSION, finish_on_eof, register as register_session
 
 WEB = Path(__file__).with_name("viewer")
@@ -209,7 +208,6 @@ def application(novnc, rfb_port, input_socket, cli_path=DEFAULT_CLI, *, key_file
     app.router.add_get("/ws/audio", audio)
     register_session(app, key_file.with_suffix(".owner"))
     register_controls(app, cli_path)
-    register_paired_tv(app)
     return app
 
 

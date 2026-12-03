@@ -17,7 +17,6 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 BOOT_MNT=${BOOT_MNT:-/boot/firmware}
 export CM_BOARD=$BOARD
-export CM_BOARD_FAMILY=$BOARD_FAMILY
 CM_USER=couchmix
 RECORD=/var/lib/couchmix-image   # image/inside.sh moves it to the output
 
@@ -85,11 +84,12 @@ say "Couchmix's code, as console/pi/deploy.sh lays it out"
 # without root. The excludes
 # are deploy.sh's (image/tests checks they stay the same).
 rsync -a --exclude results/ --exclude '__pycache__/' \
-  --exclude tests/ --exclude sim/ \
+  --exclude tests/ --exclude sim/ --exclude /bench/ --exclude /carts/ \
+  --exclude 'test_*.py' --exclude /bt/Dockerfile.test --exclude /bt/run-tests.sh \
   --exclude 'runner/couchmix-shim.so' \
   "$CM_REPO/console/" "$CM_HOME/couchmix-console/"
-rsync -a --exclude results/ --exclude '__pycache__/' --exclude tests/ --exclude sim/ "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
-rsync -a --exclude '__pycache__/' --exclude tests/ --exclude sim/ "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
+rsync -a --exclude results/ --exclude '__pycache__/' --exclude tests/ "$CM_REPO/launcher/" "$CM_HOME/couchmix-launcher/"
+rsync -a --exclude '__pycache__/' --exclude tests/ --exclude sim/ --exclude /pi/ "$CM_REPO/system/" "$CM_HOME/couchmix-system/"
 for d in couchmix-console couchmix-launcher couchmix-system; do
   echo "$CM_REVISION" > "$CM_HOME/$d/REVISION"
 done
@@ -230,20 +230,6 @@ sed "s/@USER@/$CM_USER/" "$CM_REPO/image/firstboot/couchmix-firstboot.service" \
   > /etc/systemd/system/couchmix-firstboot.service
 systemctl enable couchmix-firstboot.service
 
-if [ "$BOARD_FAMILY" = rpi ]; then
-  say "Raspberry Pi Imager's OS customisation ignored"
-  # The card is flashed with no OS customisation (image/README.md). Imager 2
-  # writes none for a custom image, but Imager 1 can (its remembered settings
-  # are one click): a firstrun.sh on the boot partition, run as root at boot
-  # through systemd.run= on cmdline.txt, renames the user (and with it drops
-  # the autologin), turns SSH on, sets passwords and Wi-Fi. This unit, early
-  # in that boot, takes it off cmdline.txt, deletes it unrun (it may hold a
-  # password hash and a Wi-Fi password, on a partition everyone can read) and
-  # boots again into the console as it was made.
-  install -m 755 "$CM_REPO/image/firstboot/couchmix-no-firstrun" /usr/local/libexec/couchmix-no-firstrun
-  install -m 644 "$CM_REPO/image/firstboot/couchmix-no-firstrun.service" /etc/systemd/system/couchmix-no-firstrun.service
-  systemctl enable couchmix-no-firstrun.service
-fi
 
 say "SSH off"
 # Off in the console image until developer mode turns it on. On Raspberry Pi

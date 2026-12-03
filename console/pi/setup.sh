@@ -1,6 +1,5 @@
 #!/bin/bash
-# Set up a board (a Raspberry Pi, or an RK3588 one running Armbian) as a
-# Couchmix console. Run on it as the
+# Set up a Raspberry Pi 5 family board or Radxa ROCK 5C as a Couchmix console. Run on it as the
 # console user (it uses sudo), from ~/couchmix-console after deploy.sh copied it.
 # Safe to re-run. Prints whether a reboot is needed at the end.
 #
@@ -12,6 +11,7 @@ set -euo pipefail
 STEPS=$(cd "$(dirname "$0")" && pwd)/steps
 CM_MODE=device
 . "$STEPS/lib.sh"
+board_family > /dev/null  # identify the board before changing the system
 for f in packages boot runner session devices network time helpers dev; do
   . "$STEPS/$f.sh"
 done

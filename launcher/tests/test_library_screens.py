@@ -5,7 +5,7 @@ nothing off the screen, the focus where the console says.
 
 Needs PySide6: in the sim, from the repo root,
 
-  docker run --rm -v "$PWD":/repo -w /repo/launcher m5-sim python3 -m unittest -v tests.test_library_screens
+  docker run --rm -v "$PWD":/repo:ro -w /repo/launcher --entrypoint python3 couchmix-dev-console -m unittest -v tests.test_library_screens
 
 With COUCHMIX_SCREENS=<dir> it saves what it renders there.
 """
@@ -35,7 +35,7 @@ MODES = ("light", "dark")
 
 class Base(Driver):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m14lib-")
+        self.tmp = tempfile.mkdtemp(prefix="library-")
         self.sock = os.path.join(self.tmp, "sup.sock")
 
     def tearDown(self):
@@ -95,7 +95,7 @@ class Base(Driver):
         return out
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class Design(Base, unittest.TestCase):
     """Library content, glass and footer visibility in both room palettes."""
 
@@ -116,7 +116,7 @@ class Design(Base, unittest.TestCase):
             self.assertTrue(self.item("mainPaneGlass").isVisible())
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class AllGames(Base, unittest.TestCase):
     def more_games(self, n):
         """n more installed games, played longest ago."""
@@ -249,7 +249,7 @@ class AllGames(Base, unittest.TestCase):
                 self.assertEqual(fill.name().upper(), la.theme_view()["focusTint"])
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class GameInfo(Base, unittest.TestCase):
     def open(self, name):
         la = self.la
@@ -398,7 +398,7 @@ class GameInfo(Base, unittest.TestCase):
         self.fake_call({"cmd": "quit"})
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class AddGame(Base, unittest.TestCase):
     def test_in_both_modes(self):
         la = self.start()
@@ -455,7 +455,7 @@ class AddGame(Base, unittest.TestCase):
         self.assertLess(caret[0] - field[0], 40)
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class At720p(Base, unittest.TestCase):
     """A TV in 720p: the same screens, scaled, still on the screen and
     fully on screen."""
@@ -478,7 +478,7 @@ class At720p(Base, unittest.TestCase):
         self.shot("add-1280x720")
 
 
-@unittest.skipIf(qt is None, "needs PySide6 (run it in the m5-sim image)")
+@unittest.skipIf(qt is None, "needs PySide6")
 class CoverArt(Base, unittest.TestCase):
     """A cart's cover art, a real PNG, drawn on its tile, in Game info and
     on the starting screen: a library game's cover_file and a dev cart's

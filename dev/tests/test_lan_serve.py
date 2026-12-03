@@ -108,7 +108,8 @@ class LANServe(unittest.TestCase):
             nested.parent.mkdir(parents=True)
             nested.write_bytes(bytes(range(256)))
             (root / "catalog.json").write_text('{"couchmix_catalog":1,"name":"sim","games":[]}')
-            with lan_serve.sim_server(LocalTarget("unused"), root, token, 0) as (url, _):
+            with lan_serve.sim_server(LocalTarget("unused"), root, token, 0,
+                                      console_dir=str(DEV.parent / "console")) as (url, _):
                 self.assertEqual(catalog.fetch_catalog(url)[0]["name"], "sim")
                 staged, = state.glob(".publisher-*/cmx/*/packs/volumes/part.bin")
                 self.assertEqual(staged.read_bytes(), nested.read_bytes())
@@ -133,7 +134,8 @@ class LANServe(unittest.TestCase):
                 taken.bind(("127.0.0.1", 0))
                 taken.listen()
                 with self.assertRaisesRegex(ValueError, "port is already in use"), \
-                        lan_serve.sim_server(LocalTarget("unused"), output, "ab" * 16, taken.getsockname()[1]):
+                        lan_serve.sim_server(LocalTarget("unused"), output, "ab" * 16, taken.getsockname()[1],
+                                             console_dir=str(DEV.parent / "console")):
                     self.fail("publisher should have failed")
             output.rglob.assert_not_called()
             self.assertEqual(list(state.iterdir()), [])

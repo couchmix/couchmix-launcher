@@ -45,9 +45,6 @@ mnt --bind /dev /mnt/root/dev
 
 args=(--root /mnt/root --boot "$boot_dir" --repo /repo)
 [ -d "/img/$NAME.records" ] && args+=(--records "/img/$NAME.records")
-[ -s "/img/$NAME.devpi-packages.txt" ] && args+=(--devpi-packages "/img/$NAME.devpi-packages.txt")
-[ -f "/img/$NAME.devpi-files.txt" ] && [ -s "/img/$NAME.devpi-packages.txt" ] \
-  && args+=(--devpi-files "/img/$NAME.devpi-files.txt")
 [ -s "/img/$NAME.git-files.txt" ] && args+=(--git-files "/img/$NAME.git-files.txt")
 echo
 python3 /repo/image/check/check_rootfs.py "${args[@]}"

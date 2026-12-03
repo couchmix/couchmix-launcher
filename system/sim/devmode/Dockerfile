@@ -7,8 +7,7 @@
 #   python3 system/sim/devmode/run.py
 FROM debian:trixie-slim
 # apt as root, not its _apt sandbox user: under rootless Podman nested in a
-# container setgroups is refused, and apt's downloads (here, and the
-# extras' inside the console) fail. A test image's apt, nothing else.
+# container setgroups is refused and the image build's downloads fail.
 RUN echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/00couchmix-sim-sandbox
 RUN apt-get update && apt-get install -y --no-install-recommends \
       systemd systemd-sysv dbus libpam-systemd polkitd udev \
@@ -21,5 +20,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd -m -s /bin/bash -G input couchmix \
     && mkdir -p /boot/firmware \
     && rm -rf /var/lib/apt/lists/*
+# A nested rootless container can have fewer than 65,535 mapped groups.
+# Keep sshd privilege separation in a dedicated, representable system group.
+RUN groupadd --system sshd-sandbox && usermod -g sshd-sandbox sshd
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

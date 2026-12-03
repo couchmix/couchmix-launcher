@@ -129,7 +129,7 @@ class Parsing(unittest.TestCase):
 
 class Invented(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="m6-edid-")
+        self.root = tempfile.mkdtemp(prefix="couchmix-edid-test-")
 
     def tv(self, data, connector="HDMI-A-1"):
         d = os.path.join(self.root, f"card1-{connector}")

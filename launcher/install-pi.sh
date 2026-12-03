@@ -43,8 +43,6 @@ say() { printf '\n== %s\n' "$*"; }
 if [ $PACKAGES = 1 ]; then
   say "packages"
   mapfile -t PKGS < <(grep -v '^#' "$HERE/packages.txt" | grep .)
-  # Waits for apt's lock rather than failing: developer mode's extras may
-  # be installing.
   $SUDO apt-get -o DPkg::Lock::Timeout=600 update -qq
   $SUDO apt-get -o DPkg::Lock::Timeout=600 install -y -qq --no-install-recommends "${PKGS[@]}"
   python3 -c 'from PySide6 import QtCore, QtQuick, QtNetwork; print("PySide6 on Qt", QtCore.qVersion())'

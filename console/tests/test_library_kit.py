@@ -9,6 +9,7 @@ that run the real jail.
 No tests in here; the test_library_* modules import it.
 """
 
+import functools
 import hashlib
 import io
 import json
@@ -121,7 +122,7 @@ def entry(name, mode=None, compression=zipfile.ZIP_DEFLATED):
     return zi
 
 
-def cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="bin/game",
+def cart(*, program=None, files=(), program_name="bin/game",
          compression=zipfile.ZIP_DEFLATED):
     """A .cmx as bytes (pure game payload; no manifest.json inside).
     program: what's at program_name, 0755 (default elf()), or False
@@ -172,11 +173,6 @@ def write_cart(path, data, manifest=DEFAULT_MANIFEST, **kw):
     if manifest is not None:
         write(path + ".json", cart_manifest_bytes(data, manifest, cart_url=os.path.basename(path), **kw))
     return path
-
-
-def native_cart(manifest=DEFAULT_MANIFEST, program=None, files=(), program_name="bin/game"):
-    """cart(), by the name test_carts uses."""
-    return cart(manifest, program, files, program_name)
 
 
 def write(path, data):
@@ -674,7 +670,7 @@ FAKE_RUNNER = r'''#!/usr/bin/env python3
 # glfw_deaf (the same, but it takes no notice of the close); glfw_slow
 # (2.4 s to save once closed); glfw_load (a 5 s load at frame 30, which
 # the close waits for); glfw_gone (closed, it takes its window down first,
-# then saves 1.5 s later); slow_notice (a pause notice's frame, 1.8 s long,
+# then saves 1.5 s later); slow_present (a game taking 1.8 s to present,
 # before it stops at an S); stuck_paused (its S, and then nothing: no P);
 # drawn (the shim's D lines, the size it draws at, at frames 2 to 5:
 # 1920x1080 twice, then 1280x720, then one that isn't numbers);
@@ -836,9 +832,8 @@ def game():
     frame = 0
     suspended = noticed = False
     while not stop:
-        if held and mode == "slow_notice" and not suspended and not noticed:
-            # couchmix_pause_notice(1): one frame more, and a slow one (its
-            # save, a shader compiling), before the next present stops it.
+        if held and mode == "slow_present" and not suspended and not noticed:
+            # A slow frame (saving or compiling a shader) delays the next pause checkpoint.
             noticed = True
             time.sleep(1.8)
             frame += 1
@@ -1063,8 +1058,7 @@ COUNTCART_C = r'''/* countcart: the library tests' real cart, built by test_libr
  * It counts its frames in its save, /save/counter, a decimal number: read
  * at the start, written every --save-every frames (default 30) and on quit,
  * each time to a temp file renamed over it. --crash-at N raises SIGSEGV on
- * frame N; --stall never draws; --frames N exits 0 after N frames. Built
- * with -DNEEDS_MISSING it needs libcmxmissing.so.1, which no cart ships.
+ * frame N; --stall never draws; --frames N exits 0 after N frames.
  * Logs "countcart:" lines. */
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
@@ -1073,10 +1067,6 @@ COUNTCART_C = r'''/* countcart: the library tests' real cart, built by test_libr
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-#ifdef NEEDS_MISSING
-int cmx_missing(void);
-#endif
 
 static long counter;
 
@@ -1110,9 +1100,6 @@ int main(int argc, char **argv)
             every = atol(v), i++;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
-#ifdef NEEDS_MISSING
-    cmx_missing();
-#endif
     FILE *f = fopen("/save/counter", "r");
     if (f) {
         if (fscanf(f, "%ld", &counter) != 1)
@@ -1160,42 +1147,22 @@ int main(int argc, char **argv)
 }
 '''
 
-_built = {}
 _jail = []
 
 
-def build_countcart(missing=False):
-    """countcart's program, compiled here (cc and SDL2's headers), as bytes.
-    missing: the build that needs a library no cart ships."""
-    if missing in _built:
-        return _built[missing]
-    d = tempfile.mkdtemp(prefix="countcart-")
-    try:
-        with open(os.path.join(d, "countcart.c"), "w") as f:
+@functools.lru_cache(maxsize=1)
+def countcart():
+    """Build and pack the SDL2 counter game. Its arguments go in the sidecar."""
+    with tempfile.TemporaryDirectory(prefix="countcart-") as d:
+        src = os.path.join(d, "countcart.c")
+        with open(src, "w") as f:
             f.write(COUNTCART_C)
-        sdl = subprocess.run(["pkg-config", "--cflags", "--libs", "sdl2"], capture_output=True, text=True,
-                             check=True).stdout.split()
-        extra = []
-        if missing:
-            with open(os.path.join(d, "missing.c"), "w") as f:
-                f.write("int cmx_missing(void) { return 0; }\n")
-            subprocess.run(["cc", "-shared", "-fPIC", "-Wl,-soname,libcmxmissing.so.1", "-o",
-                            os.path.join(d, "libcmxmissing.so.1"), os.path.join(d, "missing.c")], check=True)
-            extra = ["-DNEEDS_MISSING", "-L" + d, "-l:libcmxmissing.so.1"]
+        sdl = subprocess.run(["pkg-config", "--cflags", "--libs", "sdl2"], capture_output=True,
+                             text=True, check=True).stdout.split()
         out = os.path.join(d, "game")
-        subprocess.run(["cc", "-O1", "-Wall", "-o", out, os.path.join(d, "countcart.c")] + extra + sdl,
-                       check=True, capture_output=True)
+        subprocess.run(["cc", "-O1", "-Wall", "-o", out, src, *sdl], check=True, capture_output=True)
         with open(out, "rb") as f:
-            _built[missing] = f.read()
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-    return _built[missing]
-
-
-def countcart(*args, name="Count Cart", missing=False, manifest=None):
-    """A .cmx of countcart, run with args."""
-    m = {**DEFAULT_MANIFEST, "name": name, "exec": ["bin/game", *args], **(manifest or {})}
-    return cart(manifest=m, program=build_countcart(missing))
+            return cart(program=f.read())
 
 
 def countcart_count(save_dir):

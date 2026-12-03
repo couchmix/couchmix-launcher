@@ -10,6 +10,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from keyboard_driver import plan_password, plan_url
+
 from couchmix_launcher import osk  # noqa: E402
 from couchmix_launcher.osk import FIELD, Keyboard  # noqa: E402
 
@@ -88,14 +91,14 @@ class Editing(unittest.TestCase):
         kb = Keyboard("")
         kb.toggle_shift()
         kb.toggle_shift()
-        self.assertEqual((kb.shift_mode, kb.caps_lock), (osk.SHIFT_LOCK, True))
+        self.assertEqual(kb.shift_mode, osk.SHIFT_LOCK)
         for label in ("a", "1", "-", "github.com/"):
             focus_label(kb, label)
             kb.press()
         self.assertEqual(kb.text, "A1-github.com/")
-        self.assertTrue(kb.caps_lock, "caps lock stays on until toggled off")
+        self.assertEqual(kb.shift_mode, osk.SHIFT_LOCK, "caps lock stays on until toggled off")
         kb.toggle_shift()
-        self.assertEqual((kb.shift_mode, kb.shift, kb.caps_lock), (osk.SHIFT_OFF, False, False))
+        self.assertEqual((kb.shift_mode, kb.shift), (osk.SHIFT_OFF, False))
 
     def test_names_auto_cap_and_caps_lock(self):
         kb = Keyboard("", names=True)
@@ -379,20 +382,20 @@ class Plan(unittest.TestCase):
 
     def test_plans_type_the_url(self):
         for url in self.URLS:
-            got, kb = drive(osk.plan(url))
+            got, kb = drive(plan_url(url))
             self.assertEqual(got, url)
-            self.assertEqual(kb.inputs, len(osk.plan(url)) - 1, "start isn't counted")
+            self.assertEqual(kb.inputs, len(plan_url(url)) - 1, "start isn't counted")
 
     def test_shortcuts_save_presses(self):
         url = self.URLS[0]
-        actions = osk.plan(url)
+        actions = plan_url(url)
         self.assertLess(actions.count("confirm"), len(url) - len("https://"))
         # Roughly a minute of pressing at three presses a second.
         self.assertLess(len(actions), 200)
 
     def test_off_grid_characters_are_refused(self):
         with self.assertRaises(ValueError):
-            osk.plan("https://example.com/é.cmx")
+            plan_url("https://example.com/é.cmx")
 
 
 class Password(unittest.TestCase):
@@ -411,7 +414,7 @@ class Password(unittest.TestCase):
         every = "".join(chr(c) for c in range(32, 127))
         for text in (every[:60], every[60:]):  # 64 at most in one
             kb = osk.Keyboard("", password=True)
-            actions = osk.plan_password(text)
+            actions = plan_password(text)
             self.assertEqual(actions[-1], "start")
             self.press(kb, actions[:-1])
             self.assertEqual(kb.value(), text, "spaces and all")
@@ -576,12 +579,14 @@ class Password(unittest.TestCase):
         # Show/Hide eye toggle clears peek so hiding again does not show an old peek.
         kb.type_text("h")
         self.assertEqual(kb.shown(), "•••••h")
-        kb.focus_show()
+        kb.focus_field()
+        kb.move(1, 0)
         kb.press()
         self.assertEqual((kb.hidden, kb.peek, kb.shown()), (False, None, kb.text))
         kb.type_text("i")
         self.assertIsNone(kb.peek)
-        kb.focus_show()
+        kb.focus_field()
+        kb.move(1, 0)
         kb.press()  # Hide again
         self.assertEqual((kb.hidden, kb.peek, kb.shown()), (True, None, "•" * len(kb.text)))
         # Clear key clears peek.

@@ -21,16 +21,15 @@ PKGS_RUNTIME=(
 # What the console runs on. The image has these.
 PKGS_CONSOLE=(
   curl ca-certificates rsync iproute2
-  labwc xwayland wlrctl wlr-randr wlopm grim wtype wayland-utils
+  labwc xwayland wlrctl wlr-randr wlopm grim
   python3 python3-evdev python3-dbus-fast fonts-dejavu-core
   pipewire pipewire-pulse wireplumber pipewire-bin
-  bluez mesa-utils-bin
+  bluez
   bubblewrap python3-seccomp
   "${PKGS_RUNTIME[@]}"
 )
 PKGS_BUILD=(make gcc libc6-dev)
-# Board-family packages for Armbian RK3588/RK3588S boards (Radxa ROCK 5 series
-# and Orange Pi 5 series): GPT partitioning tools for first-boot rootfs
+# The ROCK 5C needs GPT partitioning tools for first-boot rootfs
 # expansion, and base system services omitted from Armbian's minimal image;
 # Mali-G610 CSF firmware comes from armbian-firmware on Armbian or
 # firmware-misc-nonfree on plain Debian trixie.

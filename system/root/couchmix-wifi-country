@@ -52,7 +52,6 @@ ISO3166 = "/usr/share/zoneinfo/iso3166.tab"
 REGDB = "/lib/firmware/regulatory.db"
 CMDLINE = "/boot/firmware/cmdline.txt"
 ARMBIAN_ENV = "/boot/armbianEnv.txt"
-EXTLINUX = "/boot/extlinux/extlinux.conf"
 RFKILL_STATE = "/var/lib/systemd/rfkill"
 NM_STATE = "/var/lib/NetworkManager/NetworkManager.state"
 IW = "/usr/sbin/iw"
@@ -127,18 +126,6 @@ def boot_country():
         for m in re.finditer(r"(?m)^\s*extraargs=(.*)$", text):
             code = last_regdom(m.group(1))
         return "armbianEnv.txt", code
-    if os.path.exists(EXTLINUX):
-        try:
-            with open(EXTLINUX, encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            return "extlinux.conf", None
-        code = None
-        for m in re.finditer(r"(?im)^\s*append\s+(.*)$", text):
-            vals = re.findall(r"(?:^|\s)cfg80211\.ieee80211_regdom=(\S*)", m.group(1))
-            if vals:
-                code = vals[-1] if vals[-1] and vals[-1] != "00" else None
-        return "extlinux.conf", code
     return None, None
 
 
@@ -200,22 +187,9 @@ def update_armbian_env(text, code):
     return text + "\n" + entry
 
 
-def update_extlinux(text, code):
-    lines = text.split("\n")
-    found = False
-    for i, line in enumerate(lines):
-        m = re.match(r"^(\s*append\b)(.*)$", line, re.I)
-        if m:
-            found = True
-            cleaned = REGDOM.sub("", m.group(2)).strip()
-            arg = f" {cleaned} cfg80211.ieee80211_regdom={code}" if cleaned else f" cfg80211.ieee80211_regdom={code}"
-            lines[i] = m.group(1) + arg
-    return "\n".join(lines) if found else None
-
-
 def write_cmdline(code):
     """Persist cfg80211.ieee80211_regdom=XX in /boot/firmware/cmdline.txt (Pi
-    OS), /boot/armbianEnv.txt (Armbian / ROCK 5C), or /boot/extlinux/extlinux.conf,
+    OS) or /boot/armbianEnv.txt (Armbian / ROCK 5C),
     written beside the file and renamed over it."""
     if not os.path.exists(CMDLINE) and os.path.exists(ARMBIAN_ENV):
         try:
@@ -229,22 +203,6 @@ def write_cmdline(code):
             did.append("armbianEnv.txt: as it was")
             return
         write_atomic(ARMBIAN_ENV, "armbianEnv.txt", new)
-        return
-    if not os.path.exists(CMDLINE) and os.path.exists(EXTLINUX):
-        try:
-            with open(EXTLINUX, encoding="utf-8") as f:
-                text = f.read()
-        except OSError as e:
-            failed.append(f"extlinux.conf: {e}")
-            return
-        new = update_extlinux(text, code)
-        if new is None:
-            failed.append(f"extlinux.conf: no append line in {EXTLINUX}")
-            return
-        if new == text:
-            did.append("extlinux.conf: as it was")
-            return
-        write_atomic(EXTLINUX, "extlinux.conf", new)
         return
     try:
         with open(CMDLINE, encoding="utf-8") as f:

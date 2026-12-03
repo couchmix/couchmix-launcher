@@ -646,11 +646,6 @@ class Simulator(unittest.TestCase):
                 if args[0] == "check":
                     self.assertTrue(json.loads(output.getvalue())["ok"])
 
-    def test_install_msb_flag_remains_accepted(self):
-        with patch.object(cli.Sim, "up") as up, patch.object(cli, "say"):
-            cli.main(["up", "--target", "sim", "--install-msb", "--no-open"])
-            up.assert_called_once_with(None, progress=ANY, lan=None, lan_bind=None)
-
 
 if __name__ == "__main__":
     unittest.main()

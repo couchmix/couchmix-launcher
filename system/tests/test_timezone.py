@@ -123,7 +123,7 @@ class Timedated:
 
 class Parsing(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m20tz-")
+        self.tmp = tempfile.mkdtemp(prefix="tz-")
         self.addCleanup(shutil.rmtree, self.tmp)
         self.root = zoneinfo(self.tmp)
 
@@ -274,7 +274,7 @@ class Lookup(unittest.TestCase):
     def test_a_certificate_nobody_signed_is_refused(self):
         """HTTPS checks the server's certificate against the system's: a
         network that answers in the service's place gets nowhere."""
-        tmp = tempfile.mkdtemp(prefix="m20tz-tls-")
+        tmp = tempfile.mkdtemp(prefix="tz-tls-")
         self.addCleanup(shutil.rmtree, tmp)
         cert, key = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem")
         r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
@@ -299,7 +299,7 @@ class Clock:
 
 class Flow(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="m20tz-")
+        self.tmp = tempfile.mkdtemp(prefix="tz-")
         self.addCleanup(shutil.rmtree, self.tmp)
         self.root = zoneinfo(self.tmp)
         self.td = Timedated(self.tmp, self.root)
@@ -590,7 +590,7 @@ class OverTheSocket(unittest.TestCase):
         from couchmix_system.service import Service
         from test_display import FakeRandr
         from test_sound import HDMI0, HDMI1, FakeAudio
-        self.tmp = tempfile.mkdtemp(prefix="m20tz-svc-")
+        self.tmp = tempfile.mkdtemp(prefix="tz-svc-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         root = zoneinfo(self.tmp)
         self.td = Timedated(self.tmp, root)

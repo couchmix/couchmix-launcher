@@ -146,7 +146,7 @@ class SmokeTest(unittest.TestCase):
         self.assertEqual(report["board_budget_bytes"], {k: v << 20 for k, v in
                          [("2GB", 1177), ("4GB", 3020), ("8GB", 3584)]})
 
-    def test_older_supervisor_uses_maximum_local_sample(self):
+    def test_unscoped_game_uses_maximum_local_rss_sample(self):
         report = self.run_smoke("exited", [{"source": "rss", "peak": 99 << 20},
                                            {"source": "rss", "peak": 150 << 20}])
         self.assertEqual(report["peak_bytes"], 150 << 20)

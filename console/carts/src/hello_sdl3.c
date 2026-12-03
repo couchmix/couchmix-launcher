@@ -3,8 +3,6 @@
  * games run (the shim's SDL3 hooks: the present, the window, the audio
  * stream's pause).
  *
- *   --uncapped    present without waiting for vsync
- *
  * Lines:
  *   hello_sdl3: init
  *   hello_sdl3: SDL N.N.N
@@ -14,7 +12,6 @@
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdio.h>
-#include <string.h>
 
 #define W 320
 #define H 180
@@ -44,12 +41,8 @@ static void feed(void *userdata, SDL_AudioStream *stream, int additional, int to
     }
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    int uncapped = 0;
-    for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--uncapped"))
-            uncapped = 1;
     setvbuf(stdout, NULL, _IOLBF, 0);
     printf("hello_sdl3: init\n");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -64,7 +57,7 @@ int main(int argc, char **argv)
         printf("hello_sdl3: no renderer: %s\n", SDL_GetError());
         return 3;
     }
-    SDL_SetRenderVSync(r, uncapped ? 0 : 1);
+    SDL_SetRenderVSync(r, 1);
     SDL_SetRenderLogicalPresentation(r, W, H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
 
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {

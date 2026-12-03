@@ -210,7 +210,7 @@ def install(lib, gid, data, manifest=DEFAULT_MANIFEST, cover=None, **fields):
 
 class StoreCase(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="m3lib-store-")
+        self.root = tempfile.mkdtemp(prefix="cmx-library-store-")
         worker = os.path.join(self.root, "fake-fetch")
         with open(worker, "w") as f:
             f.write(FAKE_WORKER)
@@ -930,7 +930,7 @@ class Trees(unittest.TestCase):
     installed.json."""
 
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="m21lib-tree-")
+        self.root = tempfile.mkdtemp(prefix="cmx-library-tree-")
         self.sup = FakeSupervisor(self.root, sys.executable)
         self.lib = store.Library(self.sup)
         self.hashed = []
@@ -1170,19 +1170,6 @@ class Updates(StoreCase):
         self.assertEqual(self.lib.games[gid]["update"]["error"], error)
         self.assertEqual(self.lib.games[gid]["update"]["state"], "failed")
         self.assertTrue(self.lib.writer.flush(5))
-
-    def test_startup_recovers_false_unknown_from_an_older_background_poll(self):
-        gid = self.game("older-poll", state="installed", cart=True)
-        rec = self.lib.games[gid]
-        failure = {"state": "unknown", "last_check_error": {"kind": "offline"}, "checked_at": time.time()}
-        rec["update"] = dict(failure)
-        self.lib.reconcile_one(rec, [])
-        self.assertIsNone(rec["update"])
-        self.assertEqual(rec["last_poll_attempt"], failure["checked_at"])
-        genuine = {**failure, "error": None, "partial": None}
-        rec["update"] = genuine
-        self.lib.reconcile_one(rec, [])
-        self.assertEqual(rec["update"], genuine)
 
     def test_tile_and_game_detail_surface_the_same_required_failure(self):
         gid = self.game("chapters", state="installed", cart=True)
