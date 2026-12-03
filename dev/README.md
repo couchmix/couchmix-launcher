@@ -213,9 +213,10 @@ couchmix up --target sim --no-open
 couchmix down --target sim
 ```
 
-The browser TV listens at `http://127.0.0.1:5901/`. On startup,
-`couchmix up` returns once the launcher displays its first frame and the
-supervisor responds. The viewer and its regular metrics are accessible
+The browser TV listens at `http://127.0.0.1:5901/`.
+`couchmix up` shows progress for the simulator runtime and console image,
+then returns when the launcher displays its first frame and the supervisor
+responds. The viewer and its regular metrics are accessible
 while the launcher loads. To view another development computer over SSH,
 forward port 5901 to your own loopback
 interface. The named volume survives stopped sandboxes and image upgrades.

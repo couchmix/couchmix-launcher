@@ -1,8 +1,24 @@
 """Host detection for native SDK helpers."""
 import platform
+import subprocess
 import sys
 
 WINDOWS_REQUIREMENT = "Couchmix on Windows requires an x64 (AMD64) host."
+
+
+def diagnostic(output):
+    """Keep helper diagnostics readable and safe to replay on a terminal."""
+    return "\n".join("".join(c for c in line if c.isprintable())
+                     for line in output.decode("utf-8", "replace").expandtabs().splitlines()).strip()
+
+
+def build_host_helper(name, command, cwd):
+    # Zig renders its own progress display when it inherits a terminal.
+    result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode:
+        detail = diagnostic(result.stdout[-8192:])
+        raise RuntimeError(f"could not build {name} (exit {result.returncode})\n{detail}".rstrip())
 
 
 def macos_helper_target():

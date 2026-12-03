@@ -8,12 +8,11 @@ from pathlib import Path
 import platform
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 
 from . import artifacts
-from .host import WINDOWS_REQUIREMENT, macos_helper_target, windows_arch
+from .host import WINDOWS_REQUIREMENT, build_host_helper, macos_helper_target, windows_arch
 
 
 TARGET = "aarch64-linux-gnu.2.41"
@@ -73,7 +72,7 @@ def _commands(zig, sysroot):
             "AR": [str(zig), "ar"], "RANLIB": [str(zig), "ranlib"]}
 
 
-def _wrappers(cache, commands, sysroot, has_pkg_config):
+def _wrappers(cache, commands, sysroot, has_pkg_config, staging=None):
     # A flag-free command on PATH also works for Make, Cargo and tools that
     # assume CC is one executable. The starter invokes the argv form directly.
     windows = os.name == "nt"
@@ -87,7 +86,7 @@ def _wrappers(cache, commands, sysroot, has_pkg_config):
     dest = cache / ("tools-" + hashlib.sha256(fingerprint).hexdigest()[:20])
     if dest.is_dir():
         return dest, names
-    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+    with tempfile.TemporaryDirectory(dir=staging or cache) as tmp:
         root = Path(tmp) / "tools"
         root.mkdir()
         for key, argv in commands.items():
@@ -110,8 +109,7 @@ def _wrappers(cache, commands, sysroot, has_pkg_config):
                       "-Wl,--entry,mainCRTStartup", "-lkernel32"] if windows else macos_helper_target())
             entry = source / ("main_windows.c" if windows else "main_posix.c")
             binary = root / ("u-config.exe" if windows else "u-config")
-            subprocess.run([commands["CC"][0], "cc", "-Os", entry, *flags, "-o", binary],
-                           cwd=root, check=True)
+            build_host_helper("u-config", [commands["CC"][0], "cc", "-Os", entry, *flags, "-o", binary], root)
 
         for command, script in helpers.items():
             (root / script).write_bytes(scripts[script])
@@ -161,18 +159,19 @@ def compiler_pin():
     return metadata["hosts"][host], stem
 
 
-def build_environment(*, progress=None):
+def build_environment(*, progress=None, staging=None):
     pin, stem = compiler_pin()
     cache = _cache()
-    zig_root = artifacts.install(cache, pin, strip=stem, progress=progress, label="Zig")
+    zig_root = artifacts.install(cache, pin, strip=stem, progress=progress, label="Zig", staging=staging)
     zig = zig_root / ("zig.exe" if os.name == "nt" else "zig")
-    sysroot = artifacts.install(cache, _pin("sysroot.json"), zig=zig, progress=progress, label="sysroot")
+    sysroot = artifacts.install(cache, _pin("sysroot.json"), zig=zig, progress=progress,
+                                label="sysroot", staging=staging)
     commands = _commands(zig, sysroot)
     native_pkg_config = (os.environ.get("COUCHMIX_HOST_PKG_CONFIG")
                          or shutil.which("pkg-config") or shutil.which("pkgconf"))
     if progress:
         progress("Preparing build tools", None, None)
-    tools, names = _wrappers(cache, commands, sysroot, bool(native_pkg_config))
+    tools, names = _wrappers(cache, commands, sysroot, bool(native_pkg_config), staging)
     pc = [sysroot / "usr/lib/aarch64-linux-gnu/pkgconfig", sysroot / "usr/share/pkgconfig"]
     env = dict(os.environ, **names, COUCHMIX_SYSROOT=str(sysroot),
                COUCHMIX_PYTHON=sys.executable, CARGO_BUILD_TARGET=RUST_TARGET,

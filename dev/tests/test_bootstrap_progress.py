@@ -1,6 +1,7 @@
 """The bootstrap dashboard consumes real msb telemetry without losing failures."""
 import io
 import os
+import ctypes
 from pathlib import Path
 import subprocess
 import sys
@@ -45,6 +46,56 @@ class BootstrapDisplay(unittest.TestCase):
         self.assertTrue(progress.image_line("    layer 2/2  ✓"))
         self.assertIn("Starting simulator", progress._line(2, 79, now=6))
 
+    def test_headers_with_diagnostics_and_malformed_layers_are_retained(self):
+        progress = BootstrapProgress("demo", io.StringIO())
+        for line in ("Pulling ghcr.io/couchmix failed: 401 Unauthorized",
+                     "Preparing sandbox: permission denied", "⠋ Merging image: missing blob",
+                     "layer 1/1  1.2.3 MiB/2 MiB downloading",
+                     "layer 1/1  . B/2 B downloading", "layer 0/1  ✓",
+                     "layer 1/1  1 MiB/2 MiB downloading: broken connection"):
+            self.assertFalse(progress.image_line(line), line)
+        self.assertTrue(progress.image_line("✔ Pulling console   layer 1/1   ━╌   1 MiB/2 MiB   downloading"))
+        self.assertEqual(progress.steps[1].received, 1 << 20)
+
+    def test_80_column_meter_uses_space_from_long_detail(self):
+        progress = BootstrapProgress("demo", io.StringIO())
+        progress.update(3, "Downloading sysroot", 12_000_000, 24_000_000)
+        step = progress.steps[2]
+        line = progress._line(3, 79, step.started + 1)
+        self.assertRegex(line, r"\[#{8}-{8}\] 50%")
+        self.assertIn("12.0 MB/s", line)
+        self.assertLessEqual(len(line), 79)
+
+    def test_two_step_up_and_console_mode_restoration(self):
+        with patch.object(ctypes, "windll", create=True) as win32:
+            with BootstrapProgress(None, io.StringIO()) as progress:
+                progress.console_mode = (12, 3)
+                progress.start(2, "Pulling")
+                progress.abort("Interrupted")
+                progress.close()
+                self.assertIn("[2/2] Console image  Interrupted", progress.stream.getvalue())
+                win32.kernel32.SetConsoleMode.assert_not_called()
+            win32.kernel32.SetConsoleMode.assert_called_once_with(12, 3)
+
+    @unittest.skipIf(os.name == "nt", "replay captured VT bytes verbatim")
+    def test_wrapped_console_redraws_without_newlines(self):
+        progress = BootstrapProgress("demo", io.StringIO())
+        progress.tty = True
+        # A real ConPTY transcript uses absolute cursor movement between frames,
+        # OSC for the window title, and adjacent layer rows inside each frame.
+        frames = (
+            "\x1b[H  ⠋ Pulling console   \x1b]0;msb.exe\x07",
+            "\x1b[1;180H\x1b[H  ⠙ Pulling console (2 layers)  "
+            "layer 1/2  ━╌ 1 MiB/2 MiB downloading    layer 2/2  ━╌ 2 MiB/2 MiB verifying",
+            "\x1b[25;180H\x1b[H Preparing sandbox failed",
+        )
+        script = "import os; os.write(2," + repr("".join(frames).encode()) + "); raise SystemExit(3)"
+        result = run_image([sys.executable, "-c", script], 5, progress)
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("Preparing sandbox failed", result.stderr)
+        self.assertNotIn("msb.exe", result.stderr)
+        self.assertEqual(progress.steps[1].received, 3 << 20)
+
     @unittest.skipIf(os.name == "nt", "POSIX child terminal")
     def test_terminal_transport_preserves_stdout_errors_and_timeout(self):
         stream = io.StringIO()
@@ -58,6 +109,48 @@ class BootstrapDisplay(unittest.TestCase):
         self.assertEqual(progress.steps[1].received, 1 << 20)
         with self.assertRaises(subprocess.TimeoutExpired):
             run_image([sys.executable, "-c", "import time; time.sleep(10)"], .1, progress)
+
+    @unittest.skipUnless(os.name == "nt", "Win32 ConPTY")
+    def test_conpty_produces_telemetry_and_failure_diagnostic(self):
+        progress = BootstrapProgress("demo", io.StringIO())
+        progress.tty = True
+        script = ("import sys; assert sys.stderr.isatty(); "
+                  "print('  layer 1/1   ━╌   1 MiB/2 MiB   downloading', file=sys.stderr, flush=True); "
+                  "print('Pulling image failed: 401 Unauthorized', file=sys.stderr); sys.exit(7)")
+        result = run_image([sys.executable, "-c", script], 5, progress)
+        self.assertEqual(result.returncode, 7)
+        self.assertIn("401 Unauthorized", result.stderr)
+        self.assertEqual(progress.steps[1].received, 1 << 20)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            run_image([sys.executable, "-c", "import time; time.sleep(10)"], .25, progress)
+
+    @unittest.skipUnless(os.name == "nt", "Win32 console mode")
+    def test_live_terminal_keeps_vt_until_session_exit(self):
+        progress = BootstrapProgress("demo", io.StringIO())
+        progress.tty = True
+        dev_path = str(Path(sys.modules["sdk.progress"].__file__).parents[1])
+        script = """import ctypes, msvcrt, sys
+from ctypes import wintypes
+sys.path.insert(0, sys.argv[1])
+from sdk.progress import BootstrapProgress
+from terminal_ui import Terminal
+kernel = ctypes.windll.kernel32
+handle = wintypes.HANDLE(msvcrt.get_osfhandle(sys.stderr.fileno()))
+def mode():
+    result = wintypes.DWORD()
+    assert kernel.GetConsoleMode(handle, ctypes.byref(result))
+    return result.value
+initial = mode() & ~4
+assert kernel.SetConsoleMode(handle, initial)
+with BootstrapProgress("demo") as display:
+    with Terminal() as terminal:
+        assert terminal.tty
+        display.close()
+        assert mode() & 4
+assert mode() == initial
+"""
+        result = run_image([sys.executable, "-c", script, dev_path], 5, progress)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipIf(os.name == "nt", "Windows terminal requires a console handle")
     def test_terminal_cleanup_and_safe_log_lines(self):

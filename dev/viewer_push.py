@@ -1,4 +1,5 @@
 """Host side of a foreground dev session's optional Push to paired TV button."""
+from contextvars import copy_context
 import http.client
 import json
 import os
@@ -20,7 +21,7 @@ class Attachment:
         self.offer = None
         self.pending = None
         self.result = None
-        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread = threading.Thread(target=copy_context().run, args=(self.run,), daemon=True)
 
     def __enter__(self):
         self.thread.start()

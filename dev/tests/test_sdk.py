@@ -83,6 +83,7 @@ class SDK(unittest.TestCase):
             self.assertFalse(any(cache.iterdir()))
             target = artifacts.install(cache, pin, label="sysroot", progress=progress)
             progress.assert_has_calls([mock.call("Downloading sysroot", 0, None),
+                                       mock.call("Downloading sysroot", 0, size),
                                        mock.call("Downloading sysroot", size, size),
                                        mock.call("Extracting sysroot", None, None)])
             library = target / "usr/lib/libSDL3.so"
@@ -108,6 +109,88 @@ class SDK(unittest.TestCase):
             which.assert_called_once_with("zstd")
             self.assertEqual(popen.call_args.args[0], ["/bin/zstd", "-qd", "-c"])
             compile_helper.assert_not_called()
+
+    def test_broken_zstd_retries_verified_archive_in_a_fresh_tree(self):
+        def tar(files):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w") as archive:
+                for name, content in files.items():
+                    info = tarfile.TarInfo(name)
+                    info.size = len(content)
+                    archive.addfile(info, io.BytesIO(content))
+            return data.getvalue()
+
+        def decoder(command, **kwargs):
+            self.assertNotIn(kwargs["stderr"], (None, subprocess.PIPE))
+            manager = mock.MagicMock()
+            child = manager.__enter__.return_value
+            if command[0] == "system-zstd":
+                child.stdout = io.BytesIO(tar({"stale": b"", "lib/game": b"partial"}))
+                child.wait.return_value = 1
+            else:
+                self.assertTrue(Path(command[0]).name.startswith("unzstd"))
+                child.stdout = io.BytesIO(tar({"lib/game": b"complete"}))
+                child.wait.return_value = 0
+            return manager
+
+        archive = self.root / "sysroot.tar.zst"
+        archive.write_bytes(b"verified input")
+        pin = {"url": "https://example.invalid/sysroot.tar.zst",
+               "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
+        staging = self.root / "private"
+        staging.mkdir()
+        with mock.patch.dict(sys.modules, compression=None), \
+                mock.patch.dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(self.root)), \
+                mock.patch.object(artifacts.shutil, "which", return_value="system-zstd"), \
+                mock.patch.object(artifacts, "build_host_helper") as compile_helper, \
+                mock.patch.object(subprocess, "Popen", side_effect=decoder):
+            result = artifacts.install(self.root / "cache", pin, zig=Path("zig"), staging=staging)
+            compile_helper.assert_called_once()
+            self.assertEqual(result.parent, self.root / "cache")
+            self.assertEqual((result / "lib/game").read_bytes(), b"complete")
+            self.assertFalse((result / "stale").exists())
+            self.assertEqual(list(staging.iterdir()), [])
+
+    def test_helper_diagnostics_and_stream_cancellation(self):
+        with self.assertRaisesRegex(RuntimeError, "compiler diagnostic"):
+            host.build_host_helper("u-config", [sys.executable, "-c",
+                "import sys; assert not sys.stderr.isatty(); print('compiler diagnostic', file=sys.stderr); sys.exit(1)"],
+                self.root)
+
+        command = [sys.executable, "-c", "import sys; print('missing dylib', file=sys.stderr); sys.exit(1)"]
+        with self.assertRaisesRegex(OSError, "missing dylib"), \
+                artifacts._command_stream(command, subprocess.DEVNULL, "decoder failed") as stream:
+            with tarfile.open(fileobj=stream, mode="r|") as archive:
+                list(archive)
+
+        command = [sys.executable, "-c",
+                   "import sys, time; sys.stderr.write('x' * 100000); print('ready', flush=True); time.sleep(3)"]
+        spawn = subprocess.Popen
+        children = []
+
+        def observe(*args, **kwargs):
+            children.append(spawn(*args, **kwargs))
+            return children[-1]
+
+        with mock.patch.object(subprocess, "Popen", side_effect=observe), self.assertRaises(KeyboardInterrupt):
+            with artifacts._command_stream(command, subprocess.DEVNULL, "test download") as stream:
+                self.assertEqual(stream.readline().strip(), b"ready")
+                raise KeyboardInterrupt
+        self.assertNotIn(children[0].returncode, (None, 0))
+
+    def test_http_transfer_announces_total_and_first_64_kib(self):
+        data = os.urandom(160_000)
+        source = io.BytesIO(data)
+        source.headers = {"Content-Length": str(len(data))}
+        pin = {"url": "https://example.invalid/zig.zip", "sha256": "0" * 64}
+        progress = mock.Mock()
+        with mock.patch.dict(os.environ, COUCHMIX_ARTIFACT_DIR=""), \
+                mock.patch.object(artifacts.urllib.request, "urlopen", return_value=source), \
+                self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            artifacts.install(self.root, pin, progress=progress, label="Zig")
+        progress.assert_has_calls([mock.call("Downloading Zig", 0, None),
+                                   mock.call("Downloading Zig", 0, len(data)),
+                                   mock.call("Downloading Zig", 65536, len(data))])
 
     def test_windows_native_https_on_certificate_error(self):
         url = "https://example.invalid/asset"

@@ -50,6 +50,9 @@ assert sys.version_info >= (3, 9)
 if sys.platform == "darwin" and sys.argv[1] == "arm64":
     assert platform.machine() == "arm64"
 base = getattr(sys, "_base_executable", "") or sys.executable
+# Python 3.9 can report the copied executable inside a temporary venv.
+if sys.prefix != sys.base_prefix and os.path.commonpath([sys.prefix, base]) == sys.prefix:
+    base = os.path.join(sys.base_prefix, "bin", "python%d.%d" % sys.version_info[:2])
 assert base and os.path.isabs(base) and os.path.isfile(base) and os.access(base, os.X_OK)
 print(base)'
     IFS=:

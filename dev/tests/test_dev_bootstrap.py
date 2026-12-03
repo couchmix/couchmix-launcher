@@ -1,7 +1,11 @@
 """Simulator setup overlaps the SDK and opens the viewer on the first successful launch."""
 from argparse import Namespace
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stdout
 import io
+from pathlib import Path
+import sys
+import tempfile
+import time
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -11,41 +15,124 @@ from test_tool import load_tool
 cli = load_tool()
 cli.dev_modules()
 import msb_host
+from sdk import bootstrap
 from sdk.progress import BootstrapProgress
 import terminal_ui
+from viewer_push import Attachment
 
 
 class DevBootstrap(unittest.TestCase):
     def test_sdk_and_image_overlap(self):
-        sdk_started, image_started = threading.Event(), threading.Event()
-        env = {"CC": "prepared"}
         sim = cli.Sim()
         project = Namespace(cfg={"toolchain": "couchmix-1"}, build_cmd="make", _sdk_env=None)
+        sdk_started = threading.Event()
+        display = BootstrapProgress("demo", io.StringIO())
 
-        def sdk(progress):
-            sdk_started.set()
-            self.assertTrue(image_started.wait(2))
-            progress("Downloading Zig", 64, 128)
-            return env
+        with tempfile.TemporaryDirectory() as path:
+            mark = Path(path, "image-started")
+            worker = ("import sys, time, pathlib; print('{\"progress\": [\"download\", 0, 128]}', flush=True); "
+                      "p = pathlib.Path(sys.argv[1]); deadline = time.monotonic()+3\n"
+                      "while not p.exists() and time.monotonic()<deadline: time.sleep(.01)\n"
+                      "assert p.exists(); print('{\"environment\": {\"CC\": \"prepared\"}}')")
+            @contextmanager
+            def sdk(progress):
+                setup = bootstrap.Preparation([sys.executable, "-c", worker, str(mark)], progress)
+                try:
+                    yield setup
+                finally:
+                    setup.cancel()
 
-        def image(*args, **kwargs):
-            self.assertTrue(sdk_started.wait(2))
-            image_started.set()
+            def image(*args, **kwargs):
+                self.assertTrue(sdk_started.wait(3))
+                mark.touch()
 
-        with BootstrapProgress("demo", io.StringIO()) as display, \
+            def update(step, *event):
+                if step == 3:
+                    sdk_started.set()
+
+            with display, patch.object(sim, "image", return_value="pinned"), \
+                    patch.object(msb_host, "sim_host_issue", return_value=None), \
+                    patch.object(sim, "lifecycle", return_value=nullcontext()), \
+                    patch.object(sim, "record", return_value=None), patch.object(sim, "run", side_effect=image), \
+                    patch.object(sim, "wait_ready"), patch.object(msb_host, "ensure_msb", return_value="runtime"), \
+                    patch.object(bootstrap, "prepare", sdk), patch.object(display, "update", side_effect=update):
+                with cli.prepare_dev_sim(Namespace(mode=None), sim, project, display) as future:
+                    self.assertEqual(future.result()["CC"], "prepared")
+                self.assertEqual([row.status for row in display.steps], ["done", "done", "done", "pending"])
+
+    def test_failed_preflight_never_starts_sdk(self):
+        sim = cli.Sim()
+        project = Namespace(cfg={"toolchain": "couchmix-1"}, build_cmd="make")
+        with patch.object(sim, "lifecycle", return_value=nullcontext()), \
                 patch.object(sim, "image", return_value="pinned"), \
-                patch.object(sim, "lifecycle", return_value=nullcontext()), \
-                patch.object(sim, "record", return_value=None), patch.object(sim, "run", side_effect=image), \
-                patch.object(sim, "wait_ready"), patch.object(msb_host, "ensure_msb", return_value="runtime"), \
-                patch.object(cli.sdk_module(), "build_environment", side_effect=sdk):
-            with cli.prepare_dev_sim(Namespace(mode=None), sim, project, display) as future:
-                self.assertIs(future.result(), env)
-            self.assertEqual([row.status for row in display.steps], ["done", "done", "done", "pending"])
+                patch.object(msb_host, "sim_host_issue", return_value="unsupported"), \
+                patch.object(bootstrap, "prepare") as prepare:
+            for mode, error in [("wrong", "mode"), (None, "unsupported")]:
+                with self.subTest(mode=mode), self.assertRaisesRegex(cli.Fail, error):
+                    with cli.prepare_dev_sim(Namespace(mode=mode), sim, project, Mock()):
+                        self.fail("unsupported configuration started a session")
+            prepare.assert_not_called()
+
+    def test_cancel_reaps_a_stalled_sdk_worker_and_its_helper(self):
+        progress = Mock()
+        ready = threading.Event()
+        progress.update.side_effect = lambda *event: ready.set()
+        # The helper inherits stdout. The reader reaches EOF only after both exit.
+        code = ("import subprocess, sys, time; "
+                "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)']); "
+                "print('{\"progress\": [\"extracting\", null, null]}', flush=True); child.wait()")
+        setup = bootstrap.Preparation([sys.executable, "-c", code], progress)
+        try:
+            self.assertTrue(ready.wait(5))
+            start = time.monotonic()
+            setup.cancel()
+            self.assertLess(time.monotonic() - start, 5)
+            self.assertIsNotNone(setup.process.returncode)
+            self.assertFalse(setup.reader.is_alive())
+        finally:
+            setup.cancel()
+
+    def test_closed_progress_pipe_reaps_worker(self):
+        progress = Mock()
+        progress.update.side_effect = progress.fail.side_effect = BrokenPipeError("closed pipe")
+        code = "import time; print('{\"progress\": [\"download\", 0, 128]}', flush=True); time.sleep(30)"
+        setup = bootstrap.Preparation([sys.executable, "-c", code], progress)
+        try:
+            self.assertTrue(setup.finished.wait(3))
+            with self.assertRaisesRegex(RuntimeError, "closed pipe"):
+                setup.result()
+            self.assertIsNotNone(setup.process.returncode)
+        finally:
+            setup.cancel()
+
+    def test_interrupted_workers_stop_before_dev_session_cleanup(self):
+        setup = Mock()
+        with BootstrapProgress("demo", io.StringIO()) as progress:
+            progress.start(3, "Preparing SDK")
+            with self.assertRaises(KeyboardInterrupt):
+                try:
+                    with cli.cancel_bootstrap_on_error(progress, setup):
+                        raise KeyboardInterrupt()
+                finally:
+                    self.assertTrue(progress.closed)
+                    setup.cancel.assert_called_once_with()
+            self.assertEqual(progress.steps[2].detail, "Interrupted")
+
+    def test_pairing_change_logs_through_the_bootstrap_display(self):
+        display = Mock(closed=False, tty=True)
+        token = cli.bootstrap_display.set(display)
+        try:
+            viewer = Attachment(5999, None, lambda: False, None, None, cli.say)
+            with patch.object(sys.stdout, "isatty", return_value=True), patch.object(viewer, "exchange"), viewer:
+                viewer.thread.join(3)
+            display.log.assert_called_once_with("The selected TV pairing changed. Push to paired TV is detached.")
+        finally:
+            cli.bootstrap_display.reset(token)
 
     def test_external_build_skips_sdk(self):
         sim = Mock()
         sim.lifecycle.return_value = nullcontext()
-        with patch.object(cli, "sdk_module", side_effect=AssertionError("unexpected SDK setup")):
+        with patch.object(bootstrap, "prepare", side_effect=AssertionError("unexpected SDK setup")):
             with cli.prepare_dev_sim(Namespace(mode=None), sim, Namespace(build_cmd="make", cfg={}), Mock()) as future:
                 self.assertIsNone(future)
         sim.up.assert_called_once()
@@ -59,17 +146,23 @@ class DevBootstrap(unittest.TestCase):
                 project.scan.return_value = {}
                 project.build.return_value = (True, "", 0.0)
                 sdk_future = Mock()
-                sdk_future.result.side_effect = cli.Fail("SDK download failed")
+                sdk_future.result.side_effect = RuntimeError("\x1b[2JSDK download failed")
                 terminal = Mock(tty=False)
                 terminal.key.side_effect = ["", "r", "r", KeyboardInterrupt()]
                 logs = Mock()
                 logs.proc.poll.return_value = None
 
+                original_cycle = cli.cycle
+                terminal.style.side_effect = lambda line, kind: f"\x1b[31m{line}\x1b[0m"
+
                 def cycle(*args, build, **kwargs):
                     cycles.append(build[0])
-                    return build[0], None, False
+                    if not build[0]:
+                        return original_cycle(*args, build=build, **kwargs)
+                    return True, None, False
 
-                with BootstrapProgress("demo", io.StringIO()) as display, \
+                stream = io.StringIO()
+                with redirect_stdout(stream), BootstrapProgress("demo", stream) as display, \
                         patch.object(cli, "dev_agent", return_value=nullcontext(Mock())), \
                         patch.object(sim, "python"), patch.object(cli, "report", return_value=0), \
                         patch.object(terminal_ui, "Terminal", return_value=nullcontext(terminal)), \
@@ -77,10 +170,15 @@ class DevBootstrap(unittest.TestCase):
                         patch.object(cli, "project_watcher", return_value=nullcontext(Mock())), \
                         patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
                         patch.object(cli, "viewer_post"), patch.object(cli, "cycle", side_effect=cycle), \
-                        patch.object(cli, "say"), patch.object(cli, "open_viewer",
+                        patch.object(cli, "open_viewer",
                             side_effect=lambda url: self.assertEqual(cycles, [False, True])) as browser, \
                         self.assertRaises(KeyboardInterrupt):
                     cli.dev_session(Namespace(no_open=no_open, verbose=False, viewer_port=None),
                                     project, sim, set(), display, sdk_future)
+                output = stream.getvalue()
+                self.assertLess(output.index("Edit to retry"), output.index("\x1b[31m"))
+                self.assertNotIn("Building & launching demo  Building", output)
+                self.assertIn("SDK download failed\x1b[0m", output)
+                self.assertNotIn("\x1b[2J", output)
                 self.assertEqual(cycles, [False, True, True])
                 self.assertEqual(browser.call_count, 0 if no_open else 1)

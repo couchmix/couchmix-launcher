@@ -24,10 +24,20 @@ class _Step:
 
 # msb 0.8.4's indicatif display prints one line per layer. Layer sizes are
 # human-readable (rounded), and unknown sizes initially show as "1 B".
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-_LAYER = re.compile(r"\blayer\s+(\d+)/(\d+)\s+")
-_SIZE = r"([\d.]+)\s*([KMGT]?i?B)"
-_BYTES = re.compile(_SIZE + r"\s*/\s*" + _SIZE)
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_LAYER = re.compile(r"\blayer\s+(\d{1,6})/(\d{1,6})\s+")
+_SIZE = r"(\d{1,16}(?:\.\d{1,6})?)\s*([KMGT]?i?B)"
+_LAYER_BODY = re.compile(r"(?:[━╌]+\s+)?" + _SIZE + r"\s*/\s*" + _SIZE
+                         + r"\s+(downloading|verifying|materializing|writing image)")
+# ConPTY positions the cursor instead of separating screen redraws with
+# newlines. Consume the previous row/frame as soon as the cursor moves.
+_FRAME_BREAK = re.compile(rb"[\r\n]+|\x1b\[[0-9;]*[Hf]")
+_SPINNER = re.compile(r"^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✓✔]\s+")
+_IMAGE_PHASE = re.compile(r"(Pulling|Resolving|Merging|Writing fsmeta|Writing vmdk|Stitched)"
+                          r"\s+\S+(?:\s+\(\d{1,6} layers?\))?")
+_BOOT_PHASE = re.compile(r"(Preparing sandbox|Waiting for RAM backing|Preparing RAM backing|"
+                         r"Reusing RAM backing|Syncing RAM backing|Activating sandbox)"
+                         r"(?:\s+[—-]\s+\d+ / \d+ MiB)?")
 _PHASES = {
     "Resolving": "Resolving image",
     "Merging": "Merging layers",
@@ -49,15 +59,22 @@ def _bytes(amount, unit):
     return int(float(amount) * base ** power)
 
 
-class BootstrapProgress:
-    """A fixed four-row checklist. Workers update state, one timer paints the TTY."""
+def plain_text(line):
+    """Remove terminal controls while preserving printable lines and indentation."""
+    return "\n".join("".join(char for char in part if char.isprintable())
+                     for part in _ANSI.sub("", str(line)).expandtabs().splitlines())
 
-    def __init__(self, game, stream=None):
+
+class BootstrapProgress:
+    """A fixed-row checklist. Workers update state, one timer paints the TTY."""
+
+    def __init__(self, game=None, stream=None):
         self.stream = stream if stream is not None else sys.stderr
         self.tty = self.stream.isatty() and os.environ.get("TERM") != "dumb"
-        self.steps = [_Step(label) for label in (
-            "Simulator runtime", "Console image", "Arm64 toolchain & sysroot", f"Building & launching {game}")]
-        self.lock = threading.Lock()
+        self.steps = [_Step("Simulator runtime"), _Step("Console image")]
+        if game is not None:
+            self.steps.extend([_Step("Arm64 toolchain & sysroot"), _Step(f"Building & launching {game}")])
+        self.lock = threading.RLock()
         self.stop = threading.Event()
         self.thread = None
         self.drawn = False
@@ -85,29 +102,39 @@ class BootstrapProgress:
         return self
 
     def __exit__(self, *exc):
-        if exc[0] is not None and not self.closed:
-            detail = "Interrupted" if exc[0] is KeyboardInterrupt else "Stopped"
-            for number, step in enumerate(self.steps, 1):
-                if step.status == "active":
-                    self.fail(number, detail)
-        self.close()
+        try:
+            if exc[0] is not None:
+                self.abort("Interrupted" if exc[0] is KeyboardInterrupt else "Stopped")
+            else:
+                self.close()
+        finally:
+            # dev_session's Terminal can share this console buffer. Its scope
+            # ends before ours, even when the checklist itself closed earlier.
+            if self.console_mode:
+                import ctypes
+                ctypes.windll.kernel32.SetConsoleMode(*self.console_mode)
+                self.console_mode = None
+
+    def abort(self, detail):
+        self.close(interrupted=detail)
 
     @property
     def closed(self):
         return self.stop.is_set()
 
-    def close(self):
+    def close(self, *, interrupted=None):
         with self.lock:
             if self.stop.is_set():
                 return
+            if interrupted:
+                for number, step in enumerate(self.steps, 1):
+                    if step.status == "active":
+                        self.fail(number, interrupted)
             self.stop.set()
             if self.drawn:
                 self._draw()
         if self.thread:
             self.thread.join()
-        if self.console_mode:
-            import ctypes
-            ctypes.windll.kernel32.SetConsoleMode(*self.console_mode)
 
     def _animate(self):
         while not self.stop.wait(.12):
@@ -138,21 +165,30 @@ class BootstrapProgress:
             step.status, step.detail = status, detail
             step.received, step.total = received, total
             if changed and not self.tty:
-                print(f"[{number}/4] {step.label}  {detail}", file=self.stream, flush=True)
+                print(f"[{number}/{len(self.steps)}] {step.label}  {detail}", file=self.stream, flush=True)
 
     def _line(self, number, width, now):
         step = self.steps[number - 1]
         spinner = "|/-\\"[int(now / .12) % 4]
         icon = {"active": spinner, "done": "+", "failed": "!", "pending": " "}[step.status]
-        prefix = f"{icon} [{number}/4] {step.label}  "
+        prefix = f"{icon} [{number}/{len(self.steps)}] {step.label}  "
         if step.received is None:
             return (prefix + step.detail)[:width]
         speed = step.received / max(now - step.started, .001) / 1_000_000
         rate = f"{speed:.1f} MB/s"
         stats = f"{step.received / 1_000_000:.1f} MB  {rate}"
         percent = f" {min(step.received / step.total, 1):.0%}" if step.total else ""
-        available_bar = width - len(prefix + step.detail + percent + stats) - 6
-        bar_length = min(16, max(4, available_bar))
+        # Fit the complete label and transfer figures first, then use the
+        # remaining columns for detail and the bar. Dropping a long phase
+        # label gives its columns back to the meter.
+        detail = step.detail + "  "
+        budget = width - len(prefix + percent + stats) - 4  # brackets + spacing
+        if budget < 4:
+            stats = rate
+            budget = width - len(prefix + percent + stats) - 4
+        if budget < len(detail) + 4:
+            detail = ""
+        bar_length = min(16, max(4, budget - len(detail)))
         if step.total:
             ratio = min(step.received / step.total, 1)
             filled = int(ratio * bar_length)
@@ -160,13 +196,8 @@ class BootstrapProgress:
         else:
             position = int(now / .12) % bar_length
             bar = " " * position + ">" + " " * (bar_length - position - 1)
-        meter = f"[{bar}]{percent}  "
-        if len(prefix + meter + stats) > width:
-            stats = rate
-        stats = meter + stats
+        stats = f"[{bar}]{percent}  {stats}"
         prefix = prefix[:max(0, width - len(stats))]
-        available = width - len(prefix + stats) - 2
-        detail = step.detail + "  " if available >= len(step.detail) else ""
         return (prefix + detail + stats)[:width]
 
     def _draw(self):
@@ -176,17 +207,16 @@ class BootstrapProgress:
             columns = shutil.get_terminal_size().columns
         width = max(1, columns - 1)
         now = time.monotonic()
-        rows = ["\r\033[2K" + self._line(n, width, now) for n in range(1, 5)]
-        self.stream.write(("\033[4A" if self.drawn else "") + "\n".join(rows) + "\n")
+        rows = ["\r\033[2K" + self._line(n, width, now) for n in range(1, len(self.steps) + 1)]
+        self.stream.write((f"\033[{len(self.steps)}A" if self.drawn else "") + "\n".join(rows) + "\n")
         self.stream.flush()
         self.drawn = True
 
     def log(self, line):
-        line = "\n".join("".join(c for c in part if c.isprintable())
-                         for part in _ANSI.sub("", str(line)).expandtabs().splitlines())
+        line = plain_text(line)
         with self.lock:
             if self.tty and self.drawn and not self.stop.is_set():
-                self.stream.write("\033[4A\r\033[J")
+                self.stream.write(f"\033[{len(self.steps)}A\r\033[J")
                 print(line, file=self.stream)
                 self.drawn = False
                 self._draw()
@@ -199,32 +229,42 @@ class BootstrapProgress:
         # indicatif may rely on the PTY's auto-wrap and put an entire screen
         # (header + many padded layer rows) on a single physical line.
         parts = _LAYER.split(line)
-        header = parts[0].strip().lstrip("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ ")
-        for prefix, detail in _PHASES.items():
-            if header.startswith(prefix):
-                if prefix != "Resolving":
+        header = parts[0].strip()
+        if header:
+            marker = _SPINNER.match(header)
+            if not marker:
+                return False
+            words = header[marker.end():]
+            phase = _IMAGE_PHASE.fullmatch(words) or _BOOT_PHASE.fullmatch(words)
+            if not phase:
+                return False
+            verb = phase[1]
+            if verb != "Pulling":
+                if verb != "Resolving":
                     self.image_assembled = True
-                self.update(2, detail)
-                return True
-        if header and not header.startswith("Pulling "):
-            return False
+                self.update(2, _PHASES[verb])
         if len(parts) == 1:
             return True
-        if self.image_assembled:
-            return True
         count = int(parts[2])
-        for index, _, body in zip(parts[1::3], parts[2::3], parts[3::3]):
+        for index, reported_count, body in zip(parts[1::3], parts[2::3], parts[3::3]):
             index = int(index)
-            body = body.rstrip()
-            size = _BYTES.search(body)
-            if size and body.endswith(("downloading", "verifying")):
-                got, total = _bytes(*size.groups()[:2]), _bytes(*size.groups()[2:])
-                self.layers[index] = (got, total)
-            elif body.endswith(("materializing", "writing image", "✓")):
+            body = body.strip()
+            if not (1 <= index <= count == int(reported_count)):
+                return False
+            size = _LAYER_BODY.fullmatch(body)
+            if not size and body not in ("✓", "✔"):
+                return False  # Keep unrecognized output, including msb errors.
+            if self.image_assembled:
+                continue
+            if size and size[5] in ("downloading", "verifying"):
+                self.layers[index] = (_bytes(size[1], size[2]), _bytes(size[3], size[4]))
+            else:
                 self.materializing.add(index)
                 # Cached layers may skip downloading altogether.
                 got, total = self.layers.get(index, (0, 0))
                 self.layers[index] = (max(got, total) if total > 1 else got, total)
+        if self.image_assembled:
+            return True
         if len(self.materializing) == count:
             self.update(2, "Preparing image")
         elif self.layers:
@@ -237,9 +277,41 @@ class BootstrapProgress:
 
 def run_image(command, timeout, progress):
     """Give msb its own stderr terminal to enable its per-layer pull telemetry."""
-    if not progress.tty or os.name == "nt":
+    if not progress.tty:
         return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                               encoding="utf-8", errors="replace", timeout=timeout)
+
+    errors = deque(maxlen=64)
+    pending = b""
+
+    def consume(raw):
+        line = raw.decode("utf-8", "replace")
+        if not progress.image_line(line):
+            errors.append(_ANSI.sub("", line)[-8192:])
+
+    def write(chunk):
+        nonlocal pending
+        lines = _FRAME_BREAK.split(pending + chunk)
+        pending = lines.pop()[-32768:]
+        for line in lines:
+            if line:
+                consume(line)
+
+    if os.name == "nt":
+        from . import windows_pty
+        # ConPTY supplies UTF-8 VT output for both of the child's streams.
+        # Only interactive image operations take this path (all JSON queries
+        # retain their separate ordinary pipes).
+        try:
+            code = windows_pty.run(command, timeout, write)
+        except windows_pty.Unavailable:
+            # Older WHP hosts can run the simulator without ConPTY. The
+            # checklist animates while msb runs with ordinary captured pipes.
+            return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                  encoding="utf-8", errors="replace", timeout=timeout)
+        if pending:
+            consume(pending)
+        return subprocess.CompletedProcess(command, code, "", "\n".join(errors))
 
     import fcntl
     import pty
@@ -250,7 +322,6 @@ def run_image(command, timeout, progress):
     deadline = time.monotonic() + timeout
     # stdout remains separate for the caller. Retain diagnostics while discarding
     # thousands of redundant screen redraws on a slow pull.
-    errors = deque(maxlen=64)
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 180, 0, 0))
@@ -259,13 +330,6 @@ def run_image(command, timeout, progress):
             try:
                 os.close(slave)
                 slave = None
-                pending = b""
-
-                def consume(raw):
-                    line = raw.decode("utf-8", "replace")
-                    if not progress.image_line(line):
-                        errors.append(_ANSI.sub("", line)[-8192:])
-
                 while True:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -282,11 +346,7 @@ def run_image(command, timeout, progress):
                         break  # Linux reports EIO when the PTY slave closes.
                     if not chunk:
                         break
-                    lines = re.split(b"[\r\n]+", pending + chunk)
-                    pending = lines.pop()[-32768:]
-                    for line in lines:
-                        if line:
-                            consume(line)
+                    write(chunk)
                 if pending:
                     consume(pending)
                 proc.wait(timeout=max(0, deadline - time.monotonic()))

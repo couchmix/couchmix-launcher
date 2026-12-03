@@ -1,5 +1,7 @@
 """The installed CLI owns its sandbox, persistent state and loopback viewer."""
 import argparse
+from contextlib import redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -8,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from test_tool import load_tool, TOOL
 
@@ -18,6 +20,9 @@ REFERENCE = "ghcr.io/couchmix/dev-console@sha256:" + "1" * 64
 
 class Simulator(unittest.TestCase):
     def setUp(self):
+        cli.dev_modules()
+        import msb_host
+        self.host_issue = self.enter(patch.object(msb_host, "sim_host_issue", return_value=None))
         self.sim = cli.Sim(port=6190)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -61,6 +66,26 @@ class Simulator(unittest.TestCase):
             "msb", "--local", "exec", "--stream", "-q", "--user", "couch", "-e", "HOME=/home/couch",
             "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
             self.sim.container, "--", "python3", "-u", "-c", "script", "arg"])
+
+    def test_preflight_rejects_mode_or_unsupported_host_without_install(self):
+        with patch.object(self.sim, "_ensure_binary") as install:
+            for invalid in ("", "salad", "80x"):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(cli.Fail, "--mode"):
+                    self.sim.up(invalid)
+            self.host_issue.assert_not_called()
+            self.host_issue.return_value = "KVM unavailable"
+            with self.assertRaisesRegex(cli.Fail, "KVM unavailable"):
+                self.sim.up("1920x1080")
+            install.assert_not_called()
+
+    def test_direct_up_reports_runtime_and_image_progress(self):
+        progress_log = io.StringIO()
+        with redirect_stderr(progress_log), patch.object(cli, "say"):
+            cli.cmd_up(argparse.Namespace(no_open=True), self.sim, None)
+        self.assertIn("[1/2] Simulator runtime", progress_log.getvalue())
+        self.assertIn("[2/2] Console image  Pulling image", progress_log.getvalue())
+        self.assertIn("[2/2] Console image  Ready", progress_log.getvalue())
+        self.assertNotIn("toolchain", progress_log.getvalue())
 
     def test_directory_cart_negotiates_delta_with_current_guest(self):
         agent = Mock(target=self.sim)
@@ -136,6 +161,27 @@ class Simulator(unittest.TestCase):
             owner.terminate.assert_called_once_with()
             owner.wait.assert_called_once_with(timeout=10)
             self.calls.assert_not_called()
+
+    def test_attached_pull_finishes_before_owner_start_and_surfaces_boot_error(self):
+        self.sim.disk_state = True
+        self.assertEqual(self.sim.command("pull", REFERENCE), ["msb", "pull", REFERENCE])
+        events = []
+        self.calls.side_effect = lambda *args, **options: events.append(args)
+        progress = Mock()
+        progress.update.side_effect = lambda *args: events.append(args)
+        Path(self.sim.attached_log()).parent.mkdir(parents=True, exist_ok=True)
+        Path(self.sim.attached_log()).write_bytes(b"Failed to activate the VM\n")
+
+        def launch(*args):
+            events.append(("launch",))
+            return Mock(**{"poll.return_value": 5})
+
+        with patch.dict(os.environ, COUCHMIX_SIM_ATTACHED="1"), patch.object(self.sim, "attached_run", launch):
+            with self.assertRaisesRegex(cli.Fail, "Failed to activate the VM"):
+                self.sim.up(progress=progress)
+        self.assertEqual(events, [(2, "Pulling image"), ("pull", REFERENCE), (2, "Starting simulator"),
+                                  ("launch",), (2, "Waiting for the TV")])
+        self.calls.assert_called_once_with("pull", REFERENCE, timeout=1800, progress=progress)
 
     def test_attached_deadline_reaps_owner_even_when_graceful_stop_fails(self):
         self.sim.disk_state = True
@@ -217,6 +263,16 @@ class Simulator(unittest.TestCase):
                 cli.Sim.run(self.sim, "start", self.sim.container)
             self.assertNotIn("COUCHMIX_SIM_ATTACHED", str(error.exception))
 
+    def test_image_failure_keeps_diagnostics_after_partial_redraws(self):
+        result = subprocess.CompletedProcess([], 1, "x" * 2400 + "\nregistry refused the pull",
+                                             "y" * 4000 + "\n401 Unauthorized")
+        with patch("sdk.progress.run_image", return_value=result):
+            with self.assertRaises(cli.Fail) as failure:
+                cli.Sim.run(self.sim, "pull", REFERENCE, progress=Mock())
+        self.assertIn("registry refused the pull", str(failure.exception))
+        self.assertIn("401 Unauthorized", str(failure.exception))
+        self.assertLess(len(str(failure.exception)), 1700)
+
     def test_foreign_sandbox_and_stop_timeout(self):
         self.calls.side_effect = [json.dumps([{"name": self.sim.container}]),
                                   json.dumps({"config": {"labels": {}}, "status": "Running"})]
@@ -287,7 +343,7 @@ class Simulator(unittest.TestCase):
     def test_install_msb_flag_remains_accepted(self):
         with patch.object(cli.Sim, "up") as up, patch.object(cli, "say"):
             cli.main(["up", "--target", "sim", "--install-msb", "--no-open"])
-            up.assert_called_once_with(None)
+            up.assert_called_once_with(None, progress=ANY)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from .host import macos_helper_target
+from .host import build_host_helper, diagnostic, macos_helper_target
 
 try:
     from ntpath import isreserved as _windows_reserved
@@ -50,8 +50,52 @@ def _file(path, source, executable):
         path.chmod(0o755)
 
 
+class _StreamFailed(OSError):
+    """The subprocess producing this stream could not run to completion."""
+
+
+def _stderr_tail(errors):
+    end = errors.seek(0, os.SEEK_END)
+    errors.seek(max(0, end - 8192))
+    return diagnostic(errors.read())
+
+
 @contextmanager
-def _tar_stream(path, name, zig):
+def _command_stream(command, stdin, description):
+    # A file drains stderr even when a consumer is blocked reading stdout.
+    with tempfile.TemporaryFile() as errors:
+        try:
+            process = subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, stderr=errors)
+        except OSError as error:
+            raise _StreamFailed(f"{description}: {error}") from error
+        with process as child:
+            try:
+                with child.stdout as stream:
+                    yield stream
+                code = child.wait()
+            except BaseException as error:
+                # __exit__ waits for the child. Stop a stalled curl or decoder
+                # before joining it.
+                child.kill()
+                if isinstance(error, tarfile.ReadError):
+                    # A decoder may report a useful error and exit before
+                    # tarfile can even read the first member header.
+                    child.wait()
+                    detail = _stderr_tail(errors)
+                    if detail:
+                        raise _StreamFailed(f"{description}: {detail}") from error
+                raise
+            if code:
+                detail = _stderr_tail(errors)
+                raise _StreamFailed(f"{description} with exit code {code}\n{detail}".rstrip())
+
+
+class _SystemZstdFailed(RuntimeError):
+    """Retry the verified archive with the SDK's decoder in a fresh tree."""
+
+
+@contextmanager
+def _tar_stream(path, name, zig, *, use_system_zstd=True):
     if not name.endswith(".tar.zst"):
         with path.open("rb") as stream:
             yield stream
@@ -65,30 +109,33 @@ def _tar_stream(path, name, zig):
             yield stream
         return
 
-    zstd_program = shutil.which("zstd")
+    zstd_program = shutil.which("zstd") if use_system_zstd else None
     if zstd_program or zig is None:
         decoder = [zstd_program or "zstd", "-qd", "-c"]
     else:
         # Python 3.9+ including the Windows embeddable distribution. The
         # already-installed Zig SDK contains the decoder for every host.
         helper = path.parent / ("unzstd.exe" if os.name == "nt" else "unzstd")
-        with resources.as_file(resources.files(__package__).joinpath("unzstd.zig")) as source:
-            subprocess.run([zig, "build-exe", *macos_helper_target(), "-O", "ReleaseSafe", "-fstrip",
-                            "-femit-bin=" + str(helper), source], cwd=path.parent, check=True)
+        source = path.parent / "unzstd.zig"
+        source.write_bytes(resources.files(__package__).joinpath("unzstd.zig").read_bytes())
+        build_host_helper("unzstd", [zig, "build-exe", *macos_helper_target(), "-O", "ReleaseSafe",
+                                     "-fstrip", "-femit-bin=" + str(helper), source], path.parent)
         decoder = [helper]
-    with path.open("rb") as compressed, subprocess.Popen(
-            decoder, stdin=compressed, stdout=subprocess.PIPE) as proc:
-        with proc.stdout as stream:
-            yield stream
-            # tarfile stops at the first end marker. Consume the frame trailer
-            # before checking the decoder's exit status and publishing the tree.
-            while stream.read(65536):
-                pass
-        if proc.wait() != 0:
-            raise ValueError("could not decompress Couchmix sysroot")
+    with path.open("rb") as compressed:
+        try:
+            with _command_stream(decoder, compressed, "could not decompress Couchmix sysroot") as stream:
+                yield stream
+                # tarfile stops at the first end marker. Consume the frame trailer
+                # before checking the decoder's exit status and publishing the tree.
+                while stream.read(65536):
+                    pass
+        except (_StreamFailed, tarfile.ReadError) as error:
+            if zstd_program and zig is not None:
+                raise _SystemZstdFailed(str(error)) from error
+            raise
 
 
-def _extract(path, root, name, strip, zig=None, tick=None):
+def _extract(path, root, name, strip, zig=None, tick=None, *, use_system_zstd=True):
     # Give an interrupted parallel bootstrap a chance to stop before publishing
     # the cache. Tar and zip each yield one archive member at a time.
     def entries(members):
@@ -112,7 +159,8 @@ def _extract(path, root, name, strip, zig=None, tick=None):
                     with archive.open(item) as source:
                         _file(dest, source, mode & 0o111)
         return
-    with _tar_stream(path, name, zig) as stream, tarfile.open(fileobj=stream, mode="r|*") as archive:
+    with _tar_stream(path, name, zig, use_system_zstd=use_system_zstd) as stream, \
+            tarfile.open(fileobj=stream, mode="r|*") as archive:
         for item in entries(archive):
             dest = _destination(root, item.name, strip)
             if item.isdir():
@@ -153,14 +201,11 @@ def _release_stream(url):
     command = [curl, "-q", "--fail", "--silent", "--show-error", "--location",
                "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "60",
                "--speed-limit", "1", "--speed-time", "60", url]
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as transfer:
-        with transfer.stdout as stream:
-            yield stream
-        if transfer.wait():
-            raise OSError(f"HTTPS download failed with curl exit code {transfer.returncode}")
+    with _command_stream(command, subprocess.DEVNULL, "HTTPS download failed (curl)") as stream:
+        yield stream
 
 
-def install(cache, pin, *, strip=None, zig=None, progress=None, label=None):
+def install(cache, pin, *, strip=None, zig=None, progress=None, label=None, staging=None):
     """Install a verified archive, optionally reporting (detail, bytes read, total bytes).
 
     Non-transfer phases report None for both counts. The HTTPS response or
@@ -178,7 +223,7 @@ def install(cache, pin, *, strip=None, zig=None, progress=None, label=None):
             progress(f"Using cached {label}", None, None)
         return target
     cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+    with tempfile.TemporaryDirectory(dir=staging or cache) as tmp:
         download = Path(tmp) / "download"
         root = Path(tmp) / "tree"
         root.mkdir()
@@ -198,7 +243,9 @@ def install(cache, pin, *, strip=None, zig=None, progress=None, label=None):
                     else:
                         length = getattr(stream, "headers", {}).get("Content-Length", "")
                         total = int(length) if length.isascii() and length.isdecimal() else None
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    if total is not None:
+                        progress(download_detail, 0, total)
+                for chunk in iter(lambda: stream.read(64 * 1024), b""):
                     dest.write(chunk)
                     checksum.update(chunk)
                     if progress:
@@ -211,7 +258,14 @@ def install(cache, pin, *, strip=None, zig=None, progress=None, label=None):
         tick = partial(progress, f"Extracting {label}", None, None) if progress else None
         if tick:
             tick()
-        _extract(download, root, name, strip, zig, tick)
+        try:
+            _extract(download, root, name, strip, zig, tick)
+        except _SystemZstdFailed:
+            # The system decoder may have produced complete members before
+            # failing. Only retry from the same verified bytes in an empty tree.
+            shutil.rmtree(root)
+            root.mkdir()
+            _extract(download, root, name, strip, zig, tick, use_system_zstd=False)
         try:
             root.rename(target)
         except OSError:
