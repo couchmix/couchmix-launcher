@@ -33,7 +33,12 @@ caches until the first `build` and `up --target sim` fetch them. Doctor runs
 locally without starting a VM or downloading those assets.
 
 With no TV configured, `couchmix dev` selects the local browser simulator
-without probing the LAN. To develop on a hardware TV instead,
+without probing the LAN. On first run the simulator runtime and console image
+download alongside the starter's Arm64 toolchain and sysroot. The terminal
+shows transfer rates and build progress. The TV opens when the game produces
+its first frame. Later runs reuse the cached downloads.
+
+To develop on a hardware TV instead,
 enable Developer mode on the TV and run `couchmix dev --target console` (or
 `couchmix pair`, or press `t` while `couchmix dev` is running). With one
 discoverable console, enter the six-digit code shown on that TV and

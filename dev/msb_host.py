@@ -106,12 +106,12 @@ def find_msb():
     return _resolve_msb(install_if_missing=False)
 
 
-def ensure_msb():
+def ensure_msb(*, progress=None):
     """Install the pinned runtime if needed and return its verified path."""
-    return _resolve_msb(install_if_missing=True)
+    return _resolve_msb(install_if_missing=True, progress=progress)
 
 
-def _resolve_msb(*, install_if_missing):
+def _resolve_msb(*, install_if_missing, progress=None):
     target = _target()
     suffix = ".zip" if target.startswith("windows-") else ".tar.gz"
     binary = "msb.exe" if suffix == ".zip" else "msb"
@@ -142,9 +142,11 @@ def _resolve_msb(*, install_if_missing):
             if not install_if_missing:
                 return None
             name = "microsandbox-" + target + suffix
-            print(f"Installing microsandbox {VERSION} for the local simulator...", file=sys.stderr, flush=True)
+            if progress is None:
+                print(f"Installing microsandbox {VERSION} for the local simulator...", file=sys.stderr, flush=True)
             cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-            root = artifacts.install(cache, {"url": RELEASE + "/" + name, "sha256": digest})
+            options = {"progress": progress, "label": "microsandbox"} if progress else {}
+            root = artifacts.install(cache, {"url": RELEASE + "/" + name, "sha256": digest}, **options)
             program = root / binary
             if _diagnose(program, "--version") != (0, "msb " + VERSION):
                 raise RuntimeError(f"Installed {name} did not report microsandbox {VERSION}.")

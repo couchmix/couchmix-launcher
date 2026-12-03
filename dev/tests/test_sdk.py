@@ -75,16 +75,39 @@ class SDK(unittest.TestCase):
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         pin = {"url": "https://example.invalid/" + archive.name, "sha256": digest}
         cache = self.root / "cache"
+        progress = mock.Mock()
+        size = archive.stat().st_size
         with mock.patch.dict(os.environ, COUCHMIX_ARTIFACT_DIR=str(self.root)):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 artifacts.install(cache, dict(pin, sha256="0" * 64))
             self.assertFalse(any(cache.iterdir()))
-            target = artifacts.install(cache, pin)
+            target = artifacts.install(cache, pin, label="sysroot", progress=progress)
+            progress.assert_has_calls([mock.call("Downloading sysroot", 0, None),
+                                       mock.call("Downloading sysroot", size, size),
+                                       mock.call("Extracting sysroot", None, None)])
             library = target / "usr/lib/libSDL3.so"
             self.assertEqual(library.read_bytes(), data)
             self.assertFalse(library.is_symlink())
             archive.unlink()
-            self.assertEqual(artifacts.install(cache, pin), target)
+            progress.reset_mock()
+            self.assertEqual(artifacts.install(cache, pin, label="sysroot", progress=progress), target)
+            progress.assert_called_once_with("Using cached sysroot", None, None)
+
+    def test_installed_zstd_precedes_zig_helper(self):
+        archive = self.root / "root.tar.zst"
+        archive.write_bytes(b"compressed")
+        with mock.patch.dict(sys.modules, compression=None), \
+                mock.patch.object(artifacts.shutil, "which", return_value="/bin/zstd") as which, \
+                mock.patch.object(subprocess, "run") as compile_helper, \
+                mock.patch.object(subprocess, "Popen") as popen:
+            child = popen.return_value.__enter__.return_value
+            child.stdout = io.BytesIO(b"decompressed")
+            child.wait.return_value = 0
+            with artifacts._tar_stream(archive, archive.name, self.root / "zig") as stream:
+                self.assertEqual(stream.read(), b"decompressed")
+            which.assert_called_once_with("zstd")
+            self.assertEqual(popen.call_args.args[0], ["/bin/zstd", "-qd", "-c"])
+            compile_helper.assert_not_called()
 
     def test_windows_native_https_on_certificate_error(self):
         url = "https://example.invalid/asset"

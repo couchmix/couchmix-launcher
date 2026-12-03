@@ -65,7 +65,10 @@ persistent state volume and loopback viewer port. COUCHMIX_DEV_SSH holds extra s
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from contextlib import closing, contextmanager, nullcontext
+from functools import partial
 import errno
 import glob
 import hashlib
@@ -107,7 +110,14 @@ class Fail(Exception):
     """Something to tell the developer, then stop."""
 
 
+bootstrap_display = ContextVar("bootstrap_display", default=None)
+
+
 def say(msg, stream=None):
+    display = bootstrap_display.get()
+    if display is not None and display.tty and not display.closed and (stream or sys.stdout).isatty():
+        display.log(msg)
+        return
     print(msg, file=stream or sys.stdout, flush=True)
 
 
@@ -762,12 +772,13 @@ class Sim:
                 raise Fail(f"another operation on {self} is in progress") from error
             yield
 
-    def _ensure_binary(self, *, optional=False):
+    def _ensure_binary(self, *, optional=False, progress=None):
         if self.binary is None:
             dev_modules()
             from msb_host import ensure_msb, find_msb
             try:
-                self.binary = find_msb() if optional else ensure_msb()
+                options = {"progress": partial(progress.update, 1)} if progress else {}
+                self.binary = find_msb() if optional else ensure_msb(**options)
             except RuntimeError as error:
                 raise Fail(str(error)) from error
         return self.binary
@@ -780,10 +791,14 @@ class Sim:
                             "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
                             self.container, "--", "python3", "-u", "-c", script, *args)
 
-    def run(self, *args, timeout=60):
+    def run(self, *args, timeout=60, progress=None):
         try:
-            result = subprocess.run(self.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
-                                    encoding="utf-8", errors="replace", timeout=timeout)
+            if progress is not None:
+                from sdk.progress import run_image
+                result = run_image(self.command(*args), timeout, progress)
+            else:
+                result = subprocess.run(self.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
+                                        encoding="utf-8", errors="replace", timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise Fail(f"msb {args[0]} failed for {self}: {error}") from error
         if result.returncode:
@@ -851,12 +866,17 @@ class Sim:
         if not getattr(self, "active_dev_session", False):
             self.viewer_ready()
 
-    def up(self, mode=None):
+    def up(self, mode=None, progress=None):
         mode_pattern = r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}"
         if mode and not re.fullmatch(mode_pattern, mode):
             raise Fail("--mode must be a display size such as 1920x1080")
         image = self.image()
-        self._ensure_binary()
+        if progress:
+            progress.start(1, "Checking runtime")
+        self._ensure_binary(progress=progress)
+        if progress:
+            progress.done(1)
+            progress.start(2, "Checking console")
         record = self.record()
         # Hosted Windows jobs prohibit msb's detached CREATE_BREAKAWAY_FROM_JOB.
         # The opt-in owner stays in that job and shares normal lifecycle/stop semantics.
@@ -886,7 +906,10 @@ class Sim:
             if attached:
                 labels[self.owner + ".attached"] = "1"
             flags = [flag for key, value in labels.items() for flag in ("--label", key + "=" + value)]
-            say(f"Starting {self} from {image}. The first launch downloads the image.")
+            if progress:
+                progress.update(2, "Pulling image")
+            else:
+                say(f"Starting {self} from {image}. The first launch downloads the image.")
             cpus, memory = sim_resources()
             settings = ["--name", self.container, "-c", cpus, "-m", memory, "--mount-named", mount,
                         "-p", f"127.0.0.1:{self.port}:5901", "--init", "/usr/local/bin/couchmix-init",
@@ -894,7 +917,7 @@ class Sim:
             if attached:
                 owner = self.attached_run(*settings, "--entrypoint", "/bin/sleep", image, "--", "infinity")
             else:
-                self.run("create", image, *settings, timeout=1800)
+                self.run("create", image, *settings, timeout=1800, progress=progress)
         elif record[0] == "stopped":
             if attached:
                 owner = self.attached_run("--name", self.container, "--", "infinity")
@@ -902,6 +925,8 @@ class Sim:
                 self.run("start", self.container, timeout=120)
         elif record[0] != "running":
             raise Fail(f"{self} is {record[0]}; inspect it with msb --local inspect {self.container}")
+        if progress:
+            progress.update(2, "Waiting for the TV")
         try:
             self.wait_ready(owner, mode)
         except BaseException:
@@ -2129,15 +2154,64 @@ def cmd_dev(args):
     if args.idle_timeout is not None and not (args.idle_timeout > 0 and math.isfinite(args.idle_timeout * 60)):
         raise Fail("--idle-timeout must be a positive, finite number of minutes")
     target = dev_target(args, project)
-    prepare_dev_target(args, target)
     captures = set()
+    if isinstance(target, Sim):
+        from sdk.progress import BootstrapProgress
+        with BootstrapProgress(project.name) as progress:
+            token = bootstrap_display.set(progress)
+            try:
+                with prepare_dev_sim(args, target, project, progress) as sdk_future:
+                    target = dev_session(args, project, target, captures, progress, sdk_future)
+            finally:
+                bootstrap_display.reset(token)
+    else:
+        prepare_dev_target(args, target)
     while True:
         target = dev_session(args, project, target, captures)
 
 
+@contextmanager
+def prepare_dev_sim(args, target, project, progress):
+    managed = project.build_cmd and project.cfg.get("toolchain") == "couchmix-1"
+    toolchain = sdk_module() if managed else None
+    cancelled = threading.Event()
+
+    def sdk_progress(detail, received, total):
+        if cancelled.is_set():
+            raise Fail("SDK setup cancelled")
+        progress.update(3, detail, received, total)
+
+    def prepare_sdk():
+        progress.start(3, "Preparing SDK")
+        try:
+            env = toolchain.build_environment(progress=sdk_progress)
+        except Exception as error:
+            progress.fail(3, "Cancelled" if cancelled.is_set() else "SDK setup failed")
+            raise Fail(f"could not prepare the Arm64 toolchain: {error}") from error
+        progress.done(3)
+        return env
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            with target.lifecycle():
+                target.image()  # Validate the kit before starting any downloads.
+                future = pool.submit(prepare_sdk) if managed else None
+                if not managed:
+                    progress.done(3, "Project supplies its own build")
+                target.up(args.mode, progress=progress)
+                progress.done(2)
+            # The worker can retire as soon as the SDK is ready. Join it on exit
+            # if simulator setup or the interactive session was interrupted.
+            pool.shutdown(wait=False)
+            yield future
+        finally:
+            cancelled.set()
+
+
 def prepare_dev_target(args, target):
     if isinstance(target, Sim):
-        cmd_up(args, target, None)
+        with target.lifecycle():
+            target.up(args.mode)
     else:
         target.ready()
 
@@ -2307,7 +2381,7 @@ def dev_agent(args, target, project):
                     f"{COMMAND} down --target sim.", sys.stderr)
 
 
-def dev_session(args, project, target, captures):
+def dev_session(args, project, target, captures, progress=None, sdk_future=None):
     from terminal_ui import Terminal, LiveLog
 
     def scan():
@@ -2318,7 +2392,10 @@ def dev_session(args, project, target, captures):
             project_watcher(project) as watcher, dev_build_events(viewer_port(args, target)) as publish:
         port = viewer_port(args, target)
         open_hint = "   o open TV" if port is not None else ""
-        say(f"r rebuild   s reset save   h Home   p screenshot{open_hint}   t switch target   c check   Ctrl-C stop")
+        controls = f"r rebuild   s reset save   h Home   p screenshot{open_hint}   t switch target   c check   Ctrl-C stop"
+        if progress is None:
+            say(controls)
+        announce_tv = isinstance(target, Sim)
         last, reset, base, mark = None, False, None, agent.mark()
         current = None
         previous_writes = set()
@@ -2333,7 +2410,7 @@ def dev_session(args, project, target, captures):
                 if not agent.closed and logs.proc.poll() is not None:
                     logs.close()
                     logs.start(target.python(FOLLOW, "0", "1"))
-                if terminal.tty:
+                if terminal.tty and progress is None:
                     try:
                         if agent.closed:
                             raise Fail("connection lost: press r to reconnect")
@@ -2358,11 +2435,23 @@ def dev_session(args, project, target, captures):
                     current = settle_edits(watcher, scan, current)
             if key in ("r", "s") or current != base:
                 reset = reset or key == "s"
-                if project.build_cmd:
+                if project.build_cmd and progress is None:
                     say(f"Building {project.name} for {target}...")
                 started = time.monotonic()
                 publish({"state": "building"})
-                build = project.build(tick=refresh)
+                build = None
+                if sdk_future is not None:
+                    # Await setup under the dev-session claim so Ctrl-C honors the
+                    # selected simulator shutdown mode, even during a cold download.
+                    try:
+                        project._sdk_env = sdk_future.result()
+                    except Fail as error:
+                        build = (False, str(error), time.monotonic() - started)
+                    sdk_future = None
+                if progress is not None:
+                    progress.start(4, "Building" if project.build_cmd else "Launching")
+                if build is None:
+                    build = project.build(tick=refresh)
                 watcher.clear()
                 after = scan()
                 writes = set(changed(current, after))
@@ -2379,9 +2468,25 @@ def dev_session(args, project, target, captures):
                 current = after
                 if current != base:
                     watcher.mark_dirty()
+                if progress and build[0]:
+                    progress.update(4, "Launching")
                 ok, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
                                        build=build, viewer=viewer, terminal=terminal)
+                if progress is not None:
+                    if ok:
+                        progress.done(4, "Playing")
+                    else:
+                        progress.fail(4, "Edit to retry")
+                    progress.close()
+                    progress = None
+                    say(controls)
                 if ok:
+                    if announce_tv:
+                        announce_tv = False
+                        url = f"http://127.0.0.1:{target.port}/"
+                        say(f"Couchmix TV is ready at {url}")
+                        if not args.no_open:
+                            open_viewer(url)
                     publish({"state": "reloaded", "duration_s": round(time.monotonic() - started, 3)})
                 elif build[0]:
                     publish({"state": "build_error", "message": "Couldn't load the cart. See the dev terminal for details."})

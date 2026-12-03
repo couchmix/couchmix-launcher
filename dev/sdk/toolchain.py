@@ -161,15 +161,17 @@ def compiler_pin():
     return metadata["hosts"][host], stem
 
 
-def build_environment():
+def build_environment(*, progress=None):
     pin, stem = compiler_pin()
     cache = _cache()
-    zig_root = artifacts.install(cache, pin, strip=stem)
+    zig_root = artifacts.install(cache, pin, strip=stem, progress=progress, label="Zig")
     zig = zig_root / ("zig.exe" if os.name == "nt" else "zig")
-    sysroot = artifacts.install(cache, _pin("sysroot.json"), zig=zig)
+    sysroot = artifacts.install(cache, _pin("sysroot.json"), zig=zig, progress=progress, label="sysroot")
     commands = _commands(zig, sysroot)
     native_pkg_config = (os.environ.get("COUCHMIX_HOST_PKG_CONFIG")
                          or shutil.which("pkg-config") or shutil.which("pkgconf"))
+    if progress:
+        progress("Preparing build tools", None, None)
     tools, names = _wrappers(cache, commands, sysroot, bool(native_pkg_config))
     pc = [sysroot / "usr/lib/aarch64-linux-gnu/pkgconfig", sysroot / "usr/share/pkgconfig"]
     env = dict(os.environ, **names, COUCHMIX_SYSROOT=str(sysroot),

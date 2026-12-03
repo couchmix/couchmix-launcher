@@ -1,5 +1,6 @@
 """Fetch the exact release bytes before publishing an extracted SDK into the cache."""
 from contextlib import contextmanager
+from functools import partial
 from importlib import resources
 import hashlib
 from pathlib import Path
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -63,8 +65,9 @@ def _tar_stream(path, name, zig):
             yield stream
         return
 
-    if zig is None:
-        decoder = ["zstd", "-qd", "-c"]
+    zstd_program = shutil.which("zstd")
+    if zstd_program or zig is None:
+        decoder = [zstd_program or "zstd", "-qd", "-c"]
     else:
         # Python 3.9+ including the Windows embeddable distribution. The
         # already-installed Zig SDK contains the decoder for every host.
@@ -85,10 +88,20 @@ def _tar_stream(path, name, zig):
             raise ValueError("could not decompress Couchmix sysroot")
 
 
-def _extract(path, root, name, strip, zig=None):
+def _extract(path, root, name, strip, zig=None, tick=None):
+    # Give an interrupted parallel bootstrap a chance to stop before publishing
+    # the cache. Tar and zip each yield one archive member at a time.
+    def entries(members):
+        next_tick = time.monotonic() + .25
+        for member in members:
+            if tick is not None and time.monotonic() >= next_tick:
+                tick()
+                next_tick = time.monotonic() + .25
+            yield member
+
     if name.endswith(".zip"):
         with zipfile.ZipFile(path) as archive:
-            for item in archive.infolist():
+            for item in entries(archive.infolist()):
                 dest = _destination(root, item.filename, strip)
                 mode = item.external_attr >> 16
                 if stat.S_IFMT(mode) not in (0, stat.S_IFDIR, stat.S_IFREG):
@@ -100,7 +113,7 @@ def _extract(path, root, name, strip, zig=None):
                         _file(dest, source, mode & 0o111)
         return
     with _tar_stream(path, name, zig) as stream, tarfile.open(fileobj=stream, mode="r|*") as archive:
-        for item in archive:
+        for item in entries(archive):
             dest = _destination(root, item.name, strip)
             if item.isdir():
                 dest.mkdir(parents=True, exist_ok=True)
@@ -147,13 +160,22 @@ def _release_stream(url):
             raise OSError(f"HTTPS download failed with curl exit code {transfer.returncode}")
 
 
-def install(cache, pin, *, strip=None, zig=None):
+def install(cache, pin, *, strip=None, zig=None, progress=None, label=None):
+    """Install a verified archive, optionally reporting (detail, bytes read, total bytes).
+
+    Non-transfer phases report None for both counts. The HTTPS response or
+    local mirror supplies the total when available.
+    """
     url, digest = pin["url"], pin["sha256"]
     if urllib.parse.urlsplit(url).scheme != "https" or not re.fullmatch("[a-f0-9]{64}", digest):
         raise ValueError("invalid release URL or SHA-256 in Couchmix SDK metadata")
     name = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
+    label = label or name
+    download_detail = f"Downloading {label}"
     target = cache / digest
     if target.is_dir():
+        if progress:
+            progress(f"Using cached {label}", None, None)
         return target
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
@@ -163,18 +185,33 @@ def install(cache, pin, *, strip=None, zig=None):
         mirror = os.environ.get("COUCHMIX_ARTIFACT_DIR")
         local = Path(mirror) / name if mirror else None
         try:
-            source = (local.open("rb") if local and local.is_file()
-                      else _release_stream(url))
+            if progress:
+                progress(download_detail, 0, None)
+            from_mirror = local and local.is_file()
+            source = local.open("rb") if from_mirror else _release_stream(url)
             with source as stream, download.open("xb") as dest:
                 checksum = hashlib.sha256()
+                received = 0
+                if progress:
+                    if from_mirror:
+                        total = os.fstat(stream.fileno()).st_size
+                    else:
+                        length = getattr(stream, "headers", {}).get("Content-Length", "")
+                        total = int(length) if length.isascii() and length.isdecimal() else None
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     dest.write(chunk)
                     checksum.update(chunk)
+                    if progress:
+                        received += len(chunk)
+                        progress(download_detail, received, total)
         except OSError as error:
             raise RuntimeError(f"could not fetch {url}: {error}") from error
         if checksum.hexdigest() != digest:
             raise ValueError(f"SHA-256 mismatch for {name}")
-        _extract(download, root, name, strip, zig)
+        tick = partial(progress, f"Extracting {label}", None, None) if progress else None
+        if tick:
+            tick()
+        _extract(download, root, name, strip, zig, tick)
         try:
             root.rename(target)
         except OSError:
