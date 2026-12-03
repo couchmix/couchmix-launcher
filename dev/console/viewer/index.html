@@ -4,18 +4,40 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Couchmix TV</title>
 <link rel="stylesheet" href="/tv/tv.css">
-<main><div id="display" aria-label="Console display"></div><div id="safe" hidden></div></main>
-<details id="hud"><summary>Dev HUD</summary>
-<output id="metrics" aria-label="Game statistics"></output>
-<label><input id="overscan" type="checkbox"> Overscan safe area</label>
-<label>Resolution <select id="resolution"><option value="1080p">1080p</option><option value="4k">4K at 2×</option></select></label>
-<div class="actions"><button id="home">Home</button><button id="reset">Reset save</button><button id="screenshot">Screenshot</button></div>
-<div class="actions"><button id="push-tv" hidden>Push to paired TV</button><output id="push-result" aria-live="polite"></output></div>
-<label>Sound <button id="audio" aria-pressed="false">Enable audio</button></label>
-<span id="pads" aria-live="polite"></span>
-<label>Gamepad <select id="pad-slot"><option>1</option><option>2</option><option>3</option><option>4</option></select>
-<button id="pad-toggle">Disconnect</button></label>
-</details>
-<output role="status" id="status">Connecting to console…</output>
+<main>
+    <div id="display" aria-label="Console display"></div>
+    <div id="safe" hidden></div>
+</main>
+<header id="toolbar" aria-label="Simulator controls">
+    <span class="tv-name">Couchmix TV</span>
+    <button id="audio" aria-pressed="false">Enable audio</button>
+    <button id="keyboard" aria-pressed="false" aria-describedby="key-map">Keyboard pad</button>
+    <details id="hud">
+        <summary>Dev HUD</summary>
+        <div class="panel">
+            <output id="metrics" aria-label="Game statistics"></output>
+            <label><input id="overscan" type="checkbox"> Overscan safe area</label>
+            <label>Resolution <select id="resolution"><option value="1080p">1080p</option><option value="4k">4K at 2×</option></select></label>
+            <div class="actions"><button id="home">Home</button><button id="reset">Reset save</button><button id="screenshot">Screenshot</button></div>
+            <div class="actions"><button id="push-tv" hidden>Push to paired TV</button><output id="push-result" aria-live="polite"></output></div>
+            <span id="pads" aria-live="polite"></span>
+            <label>Gamepad <select id="pad-slot"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+            <button id="pad-toggle">Disconnect</button></label>
+            <p id="key-map">Keyboard pad uses arrows or WASD for the D-pad, Z or Space for A, X for B, C for X, V for Y, Enter for Start, and Esc for Home.</p>
+        </div>
+    </details>
+</header>
+<div class="feedback">
+    <output role="status" id="status">Connecting to console…</output>
+    <output role="status" id="build-state" hidden></output>
+    <section id="build-error" aria-label="Build error" hidden>
+        <div class="error-heading"><strong>Build failed</strong><button id="dismiss-error">Dismiss</button></div>
+        <div role="alert">
+            <code id="error-location"></code>
+            <p id="error-message"></p>
+            <pre id="error-snippet"></pre>
+        </div>
+    </section>
+</div>
 <script type="module" src="/tv/tv.js"></script>
 </html>

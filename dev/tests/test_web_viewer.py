@@ -118,23 +118,73 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
             try:
                 page = await browser.new_page()
                 await page.add_init_script("""window.fixturePads = [];
-                    Object.defineProperty(navigator, 'getGamepads', {value: () => window.fixturePads});""")
+                    Object.defineProperty(navigator, 'getGamepads', {value: () => window.fixturePads});
+                    const resume = AudioContext.prototype.resume;
+                    AudioContext.prototype.resume = function () {
+                        window.audioContext = this;
+                        return resume.call(this);
+                    };""")
                 stats = {"state":"running", "fps":60.0, "p99_ms":17.1,
                          "memory":{"current":8 * 1048576}, "screen":{"mode":"1920x1080"}}
                 await page.route("**/api/stats", lambda route: route.fulfill(json=stats))
                 await page.route("**/api/home", lambda route: route.fulfill(json={"ok":True}))
                 await page.route("**/api/reset-save", lambda route: route.fulfill(
                     status=409, json={"error":"An active dev cart is required."}))
+                async def build_event(state, **fields):
+                    response = await self.client.post("/_dev/build", headers={"X-Couchmix-Dev": "1"},
+                                                      json={"state": state, **fields})
+                    self.assertEqual(response.status, 200, await response.text())
+
+                diagnostic = dict(file="src/main.c", line=12, message="expected expression",
+                                  snippet="SDL_Log(<broken>);")
+                await build_event("build_error", **diagnostic)
                 await page.goto(self.origin)
                 await page.wait_for_function("""() => {
                     const c = document.querySelector('canvas');
                     return c?.width === 16 && c.getContext('2d').getImageData(0,0,1,1).data[1] === 77;
                 }""", timeout=6000)
+                self.assertTrue(await page.evaluate("document.activeElement === document.querySelector('canvas')"))
+                # A gamepad alone requests audio. With autoplay blocked, the first
+                # keyboard gesture resumes that same context without a sound-panel visit.
+                await page.evaluate("fixturePads = [{index:0, mapping:'', buttons:[{pressed:true}]}]")
+                await page.wait_for_function("window.audioContext !== undefined")
+                await page.keyboard.press("j")
+                await page.wait_for_function("window.audioContext.state === 'running'")
+                await page.evaluate("fixturePads = []")
+                await page.locator("#build-error").wait_for()
+                self.assertEqual(await page.locator("#error-location").inner_text(), "src/main.c:12")
+                self.assertEqual(await page.locator("#error-snippet").inner_text(), diagnostic["snippet"])
+                await page.locator("#dismiss-error").click()
+                self.assertTrue(await page.locator("#build-error").is_hidden())
+                await build_event("build_error", **diagnostic)
+                await page.locator("#build-error").wait_for()
+                await build_event("building")
+                await page.wait_for_function("document.querySelector('#build-state').textContent === 'Building…'")
+                await build_event("reloaded", duration_s=.4)
+                await page.wait_for_function("document.querySelector('#build-state').textContent === 'Reloaded in 0.4s'")
+                self.assertTrue(await page.locator("#build-error").is_hidden())
                 await page.evaluate("""window.fixturePads = [{index:2, mapping:'standard',
                     buttons:[{pressed:true},{},{},{},{},{},{value:1.01},{value:-.01}], axes:[-1,0,0,0]}]""")
                 state = await asyncio.wait_for(self.reports.get(), 2)
                 self.assertEqual((state["pad"], state["buttons"], state["axes"][0]), (1, ["a"], -32767))
                 self.assertEqual(state["axes"][4:], [32767, 0])
+                # The virtual pad takes the free slot beside the physical pad.
+                await page.locator("#keyboard").click()
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["pad"], 2)
+                await page.keyboard.down("ArrowLeft")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["left"])
+                await page.keyboard.down("z")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["left", "a"])
+                await page.keyboard.down("Space")
+                await page.keyboard.up("z")  # Space continues holding A.
+                await page.keyboard.up("ArrowLeft")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["a"])
+                await page.locator("summary").focus()
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], [])
+                await page.keyboard.up("Space")
+                await page.locator("#keyboard").click()
+                self.assertEqual(await asyncio.wait_for(self.reports.get(), 2),
+                                 {"cmd": "dev_input", "op": "disconnect", "pad": 2})
                 await page.evaluate("fixturePads.push({index:8, mapping:''})")
                 await page.wait_for_function("document.querySelector('#pads').textContent.includes('Unsupported controller mapping')")
                 await page.evaluate("fixturePads.pop()")
@@ -222,12 +272,16 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                     };
                 }""")
                 with patch.object(viewer_audio, "CAPTURE", [sys.executable, "-c", generator]):
-                    await page.locator("#audio").click()
+                    # The earlier UI gestures have already enabled audio. A reconnect
+                    # now picks up the deterministic PCM producer.
+                    await page.keyboard.press("Shift")
                     await page.wait_for_function("window.played !== undefined", timeout=3000)
                     await page.wait_for_function("window.blocks >= 2", timeout=5000)
                     self.assertEqual(await page.evaluate("window.played"), [48000, 480, .25, -.5])
                     await page.locator("#audio").click()
                     await page.wait_for_function("document.querySelector('#audio').getAttribute('aria-pressed') === 'false'")
+                    await page.keyboard.press("j")
+                    self.assertEqual(await page.evaluate("audioContext.state"), "closed")
 
             finally:
                 await browser.close()

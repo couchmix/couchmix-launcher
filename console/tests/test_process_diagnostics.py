@@ -329,6 +329,7 @@ class KillDeadlineTests(unittest.TestCase):
         self.sup.lock = threading.RLock()
         self.sup.write_pidfile = mock.Mock()
         self.sup.state, self.sup.slots, self.sup.later_slots = "running", {}, None
+        self.sup.sim_start_pid = 0
         self.sup.library = types.SimpleNamespace(active="default")
         self.sup.max_cart = 64 << 20
         with mock.patch.object(self.module, "process_stat", return_value=stat()):

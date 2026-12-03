@@ -73,11 +73,11 @@ class Controls:
                 self.screen_until = time.monotonic() + (30 if self.output else 1)
             return self.output
 
-    def stats(self):
+    def stats(self, retain_sim=False):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(3)
             conn.connect(self.metrics["sock_path"]())
-            conn.sendall(b'{"cmd":"status"}\n')
+            conn.sendall((json.dumps({"cmd": "status", "retain_sim": retain_sim}) + "\n").encode())
             with conn.makefile("rb") as replies:
                 for line in replies:
                     state = json.loads(line)
@@ -152,6 +152,10 @@ def register(app, cli_path):
             if not marker.is_file():
                 return web.json_response({"error": "Waiting for the first launcher frame."}, status=503)
         params = {}
+        if (name == "stats" and request.query.get("ready") == "1"
+                and request.headers.get("X-Couchmix-Dev") == "1" and "Origin" not in request.headers
+                and not any(key.lower().startswith("sec-fetch-") for key in request.headers)):
+            params["retain_sim"] = True
         if request.method == "POST":
             if request.headers.get("Origin") != "http://" + request.host:
                 return web.json_response({"error": "Same-origin requests required."}, status=403)

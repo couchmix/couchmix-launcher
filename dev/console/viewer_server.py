@@ -11,6 +11,7 @@ from aiohttp import WSMsgType, web
 from viewer_audio import audio
 from viewer_controls import register as register_controls
 from viewer_paired_tv import register as register_paired_tv
+from viewer_session import SESSION, finish_on_eof, register as register_session
 
 WEB = Path(__file__).with_name("viewer")
 DEFAULT_CLI = WEB.parents[1] / "couchmix-dev"
@@ -28,22 +29,15 @@ async def loopback_origin(request, handler):
         allowed = False
     if not allowed:
         raise web.HTTPForbidden()
+    if request.path in ("/_dev/build", "/_dev/open"):
+        if ("Origin" in request.headers or request.headers.get("X-Couchmix-Dev") != "1"
+                or any(key.lower().startswith("sec-fetch-") for key in request.headers)):
+            raise web.HTTPForbidden()
+        return await handler(request)
     protected = request.path.startswith("/ws/") or (request.method == "POST" and request.path != "/_dev/tv")
     if protected and request.headers.get("Origin") != "http://" + request.host:
         raise web.HTTPForbidden()
     return await handler(request)
-
-
-async def finish_on_eof(*streams):
-    tasks = [asyncio.create_task(stream) for stream in streams]
-    try:
-        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            task.result()
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def video(request):
@@ -67,7 +61,13 @@ async def video(request):
 
     try:
         await ws.prepare(request)
-        await finish_on_eof(from_screen(), from_browser())
+        session = request.app[SESSION]
+        session.displays += 1
+        session.open_until = 0
+        try:
+            await finish_on_eof(from_screen(), from_browser())
+        finally:
+            session.displays -= 1
     finally:
         writer.close()
         await writer.wait_closed()
@@ -132,6 +132,7 @@ def application(novnc, rfb_port, input_socket, cli_path=DEFAULT_CLI):
     app.router.add_get("/ws/video", video)
     app.router.add_get("/ws/pads", pads)
     app.router.add_get("/ws/audio", audio)
+    register_session(app)
     register_controls(app, cli_path)
     register_paired_tv(app)
     return app

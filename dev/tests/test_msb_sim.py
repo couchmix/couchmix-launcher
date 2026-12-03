@@ -42,7 +42,8 @@ class Simulator(unittest.TestCase):
             response = connection.return_value.getresponse.return_value
             response.status = 503
             self.assertFalse(cli.Sim.viewer_ready(self.sim))
-            connection.return_value.request.assert_called_once_with("GET", "/api/stats?ready=1")
+            connection.return_value.request.assert_called_once_with(
+                "GET", "/api/stats?ready=1", headers={"X-Couchmix-Dev": "1"})
             response.status = 200
             response.read.return_value = b'{"state":"idle"}'
             self.assertTrue(cli.Sim.viewer_ready(self.sim))

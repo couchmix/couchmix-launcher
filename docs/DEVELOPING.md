@@ -206,9 +206,9 @@ loop. The checkout entrypoint `dev/couchmix-dev` accepts the same commands.
 Pairing is once per computer: the TV shows a 6-digit code, `pair` checks
 it against its own, and only when they match does it tell you to choose
 Allow. After that the console is your default, found by its id wherever
-the network puts it. `couchmix-dev init --agents` tells a coding agent in
-your project how to do all of this (`find --json`, then pair with the code
-you read it from the TV, then push).
+the network puts it. `couchmix init --agents` writes the simulator playtest
+loop to `AGENTS.md`, creates a `CLAUDE.md` import if one is missing, and
+includes pairing instructions for hardware playtests.
 
 `couchmix up --target sim` starts the pinned local console under microsandbox
 and opens the browser TV at `http://127.0.0.1:5901/`.

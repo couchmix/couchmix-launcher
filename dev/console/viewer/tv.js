@@ -5,10 +5,25 @@ const status = el("status");
 const endpoint = name => new URL("/ws/" + name, location.href).href.replace(/^http/, "ws");
 el("overscan").onchange = e => { el("safe").hidden = !e.target.checked; };
 
+const toolbar = el("toolbar");
+let hideToolbar;
+function showToolbar() {
+    toolbar.classList.remove("quiet");
+    clearTimeout(hideToolbar);
+    hideToolbar = setTimeout(() => toolbar.classList.add("quiet"), 2500);
+}
+document.addEventListener("pointermove", showToolbar, {passive: true});
+document.addEventListener("pointerdown", showToolbar, {passive: true});
+showToolbar();
+
+let rfb;
 function connectDisplay() {
-    const rfb = new RFB(el("display"), endpoint("video"));
+    rfb = new RFB(el("display"), endpoint("video"));
     rfb.scaleViewport = true;
-    rfb.addEventListener("connect", () => { status.textContent = ""; });
+    rfb.addEventListener("connect", () => {
+        status.textContent = "";
+        if (!toolbar.contains(document.activeElement)) rfb.focus();
+    });
     rfb.addEventListener("disconnect", () => {
         status.textContent = "Display disconnected. Reconnecting…";
         setTimeout(connectDisplay, 1500);
@@ -16,8 +31,59 @@ function connectDisplay() {
 }
 connectDisplay();
 
+function connectBuildEvents() {
+    const ws = new WebSocket(endpoint("dev"));
+    const pill = el("build-state");
+    const card = el("build-error");
+    let hidePill;
+    ws.onmessage = ({data}) => {
+        const event = JSON.parse(data);
+        clearTimeout(hidePill);
+        pill.hidden = true;
+        switch (event.state) {
+            case "building":
+                pill.textContent = "Building…";
+                pill.hidden = false;
+                break;
+            case "reloaded":
+                card.hidden = true;
+                pill.textContent = typeof event.duration_s === "number"
+                    ? `Reloaded in ${event.duration_s.toFixed(1)}s` : "Reloaded";
+                pill.hidden = false;
+                hidePill = setTimeout(() => { pill.hidden = true; }, 2400);
+                break;
+            case "build_error":
+                el("error-location").textContent = [event.file, event.line].filter(Boolean).join(":");
+                el("error-message").textContent = event.message || "Check the dev terminal for details.";
+                el("error-snippet").textContent = event.snippet || "";
+                card.hidden = false;
+                break;
+            default:
+                card.hidden = true;
+        }
+    };
+    ws.onclose = () => {
+        clearTimeout(hidePill);
+        pill.hidden = true;
+        setTimeout(connectBuildEvents, 1500);
+    };
+}
+el("dismiss-error").onclick = () => {
+    el("build-error").hidden = true;
+    rfb?.focus();
+};
+connectBuildEvents();
+
 const names = ["a","b","x","y","lb","rb",null,null,"back","start","ls","rs","up","down","left","right","guide"];
+const keyboardButtons = {
+    ArrowUp:"up", KeyW:"up", ArrowDown:"down", KeyS:"down", ArrowLeft:"left", KeyA:"left",
+    ArrowRight:"right", KeyD:"right", KeyZ:"a", Space:"a", KeyX:"b", KeyC:"x", KeyV:"y",
+    Enter:"start", Escape:"guide",
+};
+const neutralAxes = [0,0,0,0,0,0];
+const keyboardPad = Symbol("keyboard");
 const disconnected = new Set();
+let keyboardEnabled = false;
 function updatePadToggle() {
     el("pad-toggle").textContent = disconnected.has(Number(el("pad-slot").value)) ? "Reconnect" : "Disconnect";
 }
@@ -32,68 +98,127 @@ el("pad-toggle").onclick = () => {
 function connectPads() {
     const ws = new WebSocket(endpoint("pads"));
     const states = new Map();
+    const heldKeys = new Set();
     let frame;
+    let padPressed = false;
+    function slotFor(device) {
+        if (!states.has(device)) {
+            const used = new Set(Array.from(states.values(), state => state.slot));
+            const slot = [1,2,3,4].find(n => !used.has(n));
+            if (!slot) return null;
+            states.set(device, {slot, report:null});
+        }
+        return states.get(device);
+    }
+    function sendState(device, buttons, axes) {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const state = slotFor(device);
+        if (!state) return;
+        if (disconnected.has(state.slot)) {
+            if (state.report) ws.send(JSON.stringify({op:"disconnect", pad:state.slot}));
+            state.report = null;
+            return;
+        }
+        const report = JSON.stringify({op:"state", pad:state.slot, buttons, axes});
+        if (state.report !== report && ws.bufferedAmount < 16384) {
+            ws.send(report);
+            state.report = report;
+        }
+    }
+    function remove(device) {
+        const state = states.get(device);
+        if (state?.report && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({op:"disconnect", pad:state.slot}));
+        states.delete(device);
+    }
+    function reportKeyboard() {
+        if (keyboardEnabled && ws.readyState === WebSocket.OPEN) {
+            sendState(keyboardPad, [...new Set(Array.from(heldKeys, code => keyboardButtons[code]))], neutralAxes);
+        }
+    }
+    function releaseKeyboard() {
+        heldKeys.clear();
+        reportKeyboard();
+    }
+    function keyboardInput(event) {
+        if (!keyboardEnabled || !keyboardButtons[event.code]) return;
+        if (event.type === "keydown") {
+            if (event.metaKey || event.altKey || event.ctrlKey || event.isComposing ||
+                    !(el("display").contains(event.target) || event.target === document.body)) return;
+            heldKeys.add(event.code);
+        } else if (!heldKeys.delete(event.code)) return;
+        // Intercept mapped keys before noVNC sends them to the guest a second time.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        reportKeyboard();
+    }
+    el("keyboard").onclick = () => {
+        if (!keyboardEnabled && !slotFor(keyboardPad)) {
+            status.textContent = "Unplug a controller to make room for the keyboard pad.";
+            return;
+        }
+        keyboardEnabled = !keyboardEnabled;
+        el("keyboard").setAttribute("aria-pressed", String(keyboardEnabled));
+        heldKeys.clear();
+        if (!keyboardEnabled) remove(keyboardPad);
+        else reportKeyboard();
+        status.textContent = "";
+        rfb?.focus();
+    };
     function neutralizeHiddenPads() {
         if (!document.hidden || ws.readyState !== WebSocket.OPEN) return;
+        heldKeys.clear();
         for (const state of states.values()) {
             if (!state.report) continue;
-            const neutral = JSON.stringify({op:"state", pad:state.slot, buttons:[], axes:[0,0,0,0,0,0]});
+            const neutral = JSON.stringify({op:"state", pad:state.slot, buttons:[], axes:neutralAxes});
             if (state.report !== neutral) ws.send(neutral);
             state.report = neutral;
         }
     }
     function scan() {
-        if (document.hidden) {
-            frame = requestAnimationFrame(scan);
-            return;
+        frame = requestAnimationFrame(scan);
+        if (document.hidden) return;
+        let unmapped = 0, pressed = false;
+        const pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+        // Free departed slots before assigning new devices in the same frame.
+        for (const device of states.keys()) {
+            if (device !== keyboardPad && !pads.some(gp => gp.index === device && gp.mapping === "standard")) remove(device);
         }
-        const active = new Set();
-        let unmapped = 0;
-        for (const gp of Array.from(navigator.getGamepads?.() || [])) {
-            if (!gp) continue;
+        reportKeyboard();
+        for (const gp of pads) {
+            pressed ||= gp.buttons.some(button => button?.pressed);
             if (gp.mapping !== "standard") {
                 unmapped++;
                 continue;
             }
-            let slot = states.get(gp.index)?.slot;
-            if (!slot) {
-                const used = new Set(Array.from(states.values(), p => p.slot));
-                slot = [1,2,3,4].find(n => !used.has(n));
-            }
-            if (!slot) continue;
-            active.add(gp.index);
             const buttons = names.filter((n,i) => n && gp.buttons[i]?.pressed);
             const axes = [0,1,2,3].map(i => Math.round(Math.max(-1, Math.min(1, gp.axes[i] || 0)) * 32767));
             for (const i of [6,7]) axes.push(Math.round(Math.max(0, Math.min(1, gp.buttons[i]?.value || 0)) * 32767));
-            const report = JSON.stringify({op:"state",pad:slot,buttons,axes});
-            if (disconnected.has(slot)) {
-                if (states.get(gp.index)?.report) ws.send(JSON.stringify({op:"disconnect",pad:slot}));
-                states.set(gp.index, {slot, report:null});
-                continue;
-            }
-            if (ws.bufferedAmount < 16384 && states.get(gp.index)?.report !== report) {
-                ws.send(report);
-                states.set(gp.index,{slot,report});
-            }
+            sendState(gp.index, buttons, axes);
         }
-        for (const [idx,p] of states) {
-            if (!active.has(idx)) {
-                ws.send(JSON.stringify({op:"disconnect",pad:p.slot}));
-                states.delete(idx);
-            }
-        }
-        el("pads").textContent = "Connected gamepads: " + Array.from(states.values()).filter(p => p.report).length;
-        if (unmapped) el("pads").textContent += " · Unsupported controller mapping (" + unmapped + ")";
-        frame = requestAnimationFrame(scan);
+        if (pressed && !padPressed) unlockAudio();
+        padPressed = pressed;
+        const connected = Array.from(states.values()).filter(state => state.report).length;
+        let label = "Connected gamepads: " + connected;
+        if (states.get(keyboardPad)?.report) label += " · Keyboard on pad " + states.get(keyboardPad).slot;
+        if (unmapped) label += " · Unsupported controller mapping (" + unmapped + ")";
+        if (el("pads").textContent !== label) el("pads").textContent = label;
     }
     ws.onopen = () => {
         document.addEventListener("visibilitychange", neutralizeHiddenPads);
+        window.addEventListener("blur", releaseKeyboard);
+        el("display").addEventListener("focusout", releaseKeyboard);
+        window.addEventListener("keydown", keyboardInput, true);
+        window.addEventListener("keyup", keyboardInput, true);
         frame = requestAnimationFrame(scan);
     };
     ws.onmessage = e => { status.textContent = JSON.parse(e.data).error; };
     ws.onclose = () => {
         cancelAnimationFrame(frame);
         document.removeEventListener("visibilitychange", neutralizeHiddenPads);
+        window.removeEventListener("blur", releaseKeyboard);
+        el("display").removeEventListener("focusout", releaseKeyboard);
+        window.removeEventListener("keydown", keyboardInput, true);
+        window.removeEventListener("keyup", keyboardInput, true);
         setTimeout(connectPads,1500);
     };
 }
@@ -197,18 +322,17 @@ async function stopAudio(session) {
     session.ws?.close();
     el("audio").setAttribute("aria-pressed", "false");
     el("audio").textContent = "Enable audio";
-    await session.ctx.close();
+    await session.ctx.close().catch(() => {});
 }
 function connectAudio(session) {
     if (session !== audioSession) return;
     const ws = new WebSocket(endpoint("audio"));
     session.ws = ws;
     ws.binaryType = "arraybuffer";
+    el("audio").setAttribute("aria-pressed", "true");
+    el("audio").textContent = "Mute audio";
     ws.onopen = () => {
-        if (audioSession !== session) return;
-        session.next = 0;
-        el("audio").setAttribute("aria-pressed", "true");
-        el("audio").textContent = "Mute audio";
+        if (audioSession === session) session.next = 0;
     };
     ws.onmessage = ({data}) => {
         if (audioSession !== session || !data.byteLength || data.byteLength % 4) return;
@@ -235,15 +359,39 @@ function connectAudio(session) {
     };
 }
 
-el("audio").onclick = async () => {
-    if (audioSession) return stopAudio(audioSession);
-    const session = {ctx:new AudioContext({latencyHint:"interactive"}), next:0};
-    audioSession = session;
+let muted = false;
+function unlockAudio() {
+    if (muted || audioSession?.ctx.state === "running") return;
+    let session = audioSession;
     try {
-        await session.ctx.resume();
-        connectAudio(session);
+        if (!session) {
+            session = {ctx:new AudioContext({latencyHint:"interactive"}), next:0};
+            audioSession = session;
+        }
+        // Some browsers leave resume() pending after a gamepad press. Retry
+        // on the next trusted DOM gesture, using the same AudioContext.
+        session.ctx.resume().then(() => {
+            if (session === audioSession && !session.ws && session.ctx.state === "running") {
+                connectAudio(session);
+            }
+        }).catch(() => {
+            if (session === audioSession && !session.ws) stopAudio(session);
+        });
     } catch (err) {
         status.textContent = err.message;
-        await stopAudio(session);
+    }
+}
+function gestureAudio(event) {
+    if (!event.target.closest?.("#audio")) unlockAudio();
+}
+window.addEventListener("click", gestureAudio, true);
+window.addEventListener("keydown", gestureAudio, true);
+el("audio").onclick = () => {
+    if (el("audio").getAttribute("aria-pressed") === "true") {
+        muted = true;
+        stopAudio(audioSession);
+    } else {
+        muted = false;
+        unlockAudio();
     }
 };

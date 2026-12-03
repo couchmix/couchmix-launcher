@@ -14,7 +14,7 @@ import tempfile
 import time
 import unittest
 import webbrowser
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_find import ID
 from test_pair import FakeConsole
@@ -51,7 +51,8 @@ def drive():
         assert new == 0 and autoraise
         (Path(home).parent / "opened-url").write_text(url)
         return True
-    with patch.object(webbrowser, "get", return_value=argparse.Namespace(open=open_viewer)), \
+    with patch.object(cli, "mac_tv_window", return_value=False), patch.object(cli, "viewer_post"), \
+            patch.object(webbrowser, "get", return_value=argparse.Namespace(open=open_viewer)), \
             patch.object(webbrowser, "open", side_effect=open_viewer):
         return cli.main(["dev", "--target", "console", "--no-open"])
 
@@ -191,13 +192,49 @@ while not (state / "finish").exists():
             before_return = len(supervisor.played)
             key(b"t")
             wait(lambda: len(supervisor.played) > before_return)
+            self.assertEqual(simulated.state, "idle")
             with (runs / "1-demo.log").open("a") as stream:
                 print("returned to TV", file=stream)
             wait(lambda: b"returned to TV" in data)
             self.assertEqual(len(tv.added), 1, "return to the same pinned TV without pairing it again")
+            key(b"t")
+            wait(lambda: len(simulated.played) == 2 and data.count(b"devgame.cmx launched on the sim") == 2)
             proc.send_signal(signal.SIGINT)
             self.assertEqual(proc.wait(timeout=8), 130)
+            self.assertEqual(simulated.state, "idle")
+            self.assertEqual((Path(simulated.saves) / "dev-devgame/counter").read_bytes(), b"saved by run 2")
             self.assertEqual(termios.tcgetattr(slave), before)
+
+    def test_ephemeral_down_after_session_exits(self):
+        cli = load_tool()
+        sim = Mock(spec=cli.Sim)
+        sim.lifecycle.return_value = contextlib.nullcontext()
+        for delay, ephemeral, accepted in [(None, True, True), (None, True, False), (15, False, True)]:
+            with self.subTest(delay=delay, ephemeral=ephemeral, accepted=accepted):
+                sim.reset_mock()
+                with patch.object(cli, "Agent") as make_agent:
+                    make_agent.return_value.sup.side_effect = [
+                        {"sim_idle_stop": True}, {"sim_idle_stop": True}, {"ok": True, "accepted": accepted}]
+                    args = argparse.Namespace(idle_timeout=delay, ephemeral=ephemeral)
+                    with self.assertRaises(KeyboardInterrupt), cli.dev_agent(args, sim, Mock()):
+                        raise KeyboardInterrupt
+                self.assertEqual(sim.down.call_count, int(ephemeral and accepted))
+                self.assertEqual(make_agent.return_value.sup.call_args.kwargs["seconds"], (delay or 0) * 60)
+
+    def test_runtime_check_retains_simulator_before_build(self):
+        cli = load_tool()
+        sim = Mock(spec=cli.Sim)
+        project = Mock(build_cmd=True)
+        for static in (True, False):
+            with self.subTest(static=static), patch.object(cli, "find_project", return_value=project), \
+                    patch.object(cli, "make_target", return_value=sim) as resolve, patch.object(cli, "say"):
+                def build():
+                    self.assertEqual(sim.ready.called, not static)
+                    return False, "fixture build failed", 0
+                sim.reset_mock()
+                project.build.side_effect = build
+                self.assertEqual(cli.cmd_check(argparse.Namespace(static=static, json=True)), 1)
+                self.assertEqual(resolve.called, not static)
 
     def test_all_four_metrics_fit_the_hud(self):
         cli = load_tool()
@@ -300,6 +337,7 @@ time.sleep(30)
 
         class FakeAgent:
             closed = False
+            def sup(self, cmd, **kwargs): return {}
             def mark(self): return 0
             def close(self): pass
 

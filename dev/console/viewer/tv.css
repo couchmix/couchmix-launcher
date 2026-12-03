@@ -1,14 +1,65 @@
-:root { color-scheme: dark; font: 16px system-ui,sans-serif; background: #111; color: #eee; }
-body { margin: 0; min-height: 100vh; display: grid; place-content: center; }
-main { position: relative; width: min(100vw, 177.7778vh); aspect-ratio: 16/9; background: #000; }
+:root {
+    color-scheme: dark;
+    font: 14px/1.45 system-ui, sans-serif;
+    color: #eff5f3;
+    background: #0a0b0c;
+    --glass: rgb(24 30 32 / 93%);
+    --edge: rgb(255 255 255 / 16%);
+    --mint: #9fe7d7;
+}
+body { margin: 0; height: 100vh; display: grid; place-items: center; overflow: hidden; }
+main { position: relative; width: min(100vw, 177.7778vh); aspect-ratio: 16/9; background: black; }
 #display { width: 100%; height: 100%; }
 #safe { position: absolute; inset: 5%; border: 1px dashed white; pointer-events: none; }
-details, #status:not(:empty) { position: fixed; background: #202329ef; padding: .6em .9em; border-radius: .45em; }
-details { top: .75em; right: .75em; }
-summary, label, button { cursor: pointer; }
-details[open] > :not(summary) { display: block; margin-top: .65em; }
-#status { bottom: .75em; left: .75em; }
-details { max-width: min(25rem, 85vw); }
-button, select { color: #fafafa; background: #34383d; border: 1px solid #676d74; border-radius: .3em; padding: .4em .6em; font: inherit; }
-.actions { display: flex; gap: .35em; }
-#metrics { font-variant-numeric: tabular-nums; }
+#toolbar, .panel, .feedback > :not(:empty) {
+    background: var(--glass);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--edge);
+    box-shadow: 0 4px 22px rgb(0 0 0 / 28%);
+}
+#toolbar {
+    position: fixed; inset: .8rem .8rem auto auto; z-index: 2;
+    display: flex; align-items: center; gap: .35rem;
+    padding: .35rem; border-radius: .9rem;
+    transition: opacity .18s ease;
+}
+#toolbar.quiet:not(:hover, :focus-within, :has(details[open])) { opacity: 0; pointer-events: none; }
+.tv-name { padding: 0 .6rem; font-weight: 650; }
+button, select, summary {
+    color: inherit; background: #353d3f; border: 1px solid transparent;
+    padding: .35rem .65rem; border-radius: .5rem; font: inherit; cursor: pointer;
+}
+:is(button, summary):hover { background: #475154; }
+button:disabled { opacity: .55; cursor: wait; }
+button[aria-pressed="true"] { color: var(--mint); background: #214440; }
+:is(button, select, summary):focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+.panel {
+    position: absolute; right: 0; top: calc(100% + .5rem);
+    box-sizing: border-box; width: min(23rem, calc(100vw - 1.6rem));
+    max-height: calc(100vh - 5rem); overflow: auto;
+    padding: 1rem; border-radius: .9rem; display: grid; gap: .8rem;
+}
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.actions:has(#push-tv[hidden]):has(output:empty) { display: none; }
+#metrics { font-variant-numeric: tabular-nums; color: var(--mint); }
+#key-map { margin: 0; border-top: 1px solid var(--edge); padding-top: .7rem; color: #bac7c5; }
+.feedback {
+    position: fixed; left: 1rem; bottom: 1rem; max-width: calc(100vw - 2rem);
+    display: grid; justify-items: start; gap: .45rem; pointer-events: none;
+}
+#status:empty { display: none; }
+#status, #build-state { border-radius: 2rem; padding: .35rem .85rem; }
+#build-state { color: var(--mint); }
+#build-error {
+    box-sizing: border-box; max-width: min(40rem, 100%); min-width: min(20rem, 100%);
+    max-height: 50vh; overflow: auto; border-left: 3px solid #f0ab91;
+    border-radius: .75rem; padding: .9rem 1rem; pointer-events: auto;
+}
+.error-heading { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; color: #ffc4ab; }
+#error-message, #error-location { white-space: pre-wrap; overflow-wrap: anywhere; }
+#error-location:not(:empty) { display: block; margin-top: .6rem; }
+#error-message { margin: .5rem 0 0; }
+#error-snippet { overflow-x: auto; color: #cbd5d3; padding: .6rem; background: #131819; border-radius: .3rem; margin: .65rem 0 0; }
+#error-snippet:empty { display: none; }
+@media (max-width: 410px) { .tv-name { display: none; } }
+@media (prefers-reduced-motion: reduce) { #toolbar { transition: none; } }

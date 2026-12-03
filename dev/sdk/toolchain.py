@@ -153,13 +153,18 @@ def _wrappers(cache, commands, sysroot, has_pkg_config):
     return dest, names
 
 
-def build_environment():
+def compiler_pin():
     system = platform.system()
     host = _host(system, windows_arch() if system == "Windows" else platform.machine())
     metadata = _pin("zig.json")
     stem = "zig-" + host + "-" + metadata["version"]
+    return metadata["hosts"][host], stem
+
+
+def build_environment():
+    pin, stem = compiler_pin()
     cache = _cache()
-    zig_root = artifacts.install(cache, metadata["hosts"][host], strip=stem)
+    zig_root = artifacts.install(cache, pin, strip=stem)
     zig = zig_root / ("zig.exe" if os.name == "nt" else "zig")
     sysroot = artifacts.install(cache, _pin("sysroot.json"), zig=zig)
     commands = _commands(zig, sysroot)

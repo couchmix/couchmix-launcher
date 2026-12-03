@@ -19,6 +19,19 @@ cd my-game
 couchmix dev
 ```
 
+`couchmix new` gives coding agents a headless simulator playtest sequence in
+`AGENTS.md` and gives Claude Code a `CLAUDE.md` import of those instructions.
+Use `couchmix init --agents` to refresh the Couchmix section in an existing
+project. Existing `CLAUDE.md` files keep their project-specific instructions.
+
+Run `couchmix doctor` from any directory to check host virtualization, the
+pinned microsandbox runtime, the SDK cache, the local console image and free
+disk space at the SDK and simulator storage paths. `couchmix doctor --json`
+returns one object with an `ok` boolean and per-check results. Both formats
+exit 0 when ready and 1 when a check fails. A fresh machine reports missing
+caches until the first `build` and `up --target sim` fetch them. Doctor runs
+locally without starting a VM or downloading those assets.
+
 With no TV configured, `couchmix dev` selects the local browser simulator
 without probing the LAN. To develop on a hardware TV instead,
 enable Developer mode on the TV and run `couchmix dev --target console` (or
@@ -64,6 +77,13 @@ save and relaunch, `h` for Home, `p` for a screenshot, `t` to switch between
 the TV and the simulator, or `c` for the runtime checks. Press `o` to open
 the simulator's TV window, including after starting with `--no-open`. On a
 hardware TV, `o` opens the loopback viewer configured with `--viewer-port`.
+Ctrl-C in a simulator dev session asks the game to quit and waits for its
+final save. The simulator stays warm for the next build. Use
+`couchmix dev --target sim --ephemeral` to also stop the VM on exit or when
+switching away from the simulator. The named volume keeps carts, saves and logs.
+For a warm restart window, use `couchmix dev --target sim --idle-timeout 15`.
+The simulator powers off after 15 idle minutes. Reopening the simulator or
+launching a game cancels the timer. Concurrent dev sessions keep the VM awake.
 From another terminal, `couchmix input --pad 1 A right:500ms`
 exercises the input service on the selected console.
 
@@ -262,11 +282,23 @@ the kit. [Per-host board results](spikes/NATIVE-CARTS.md)
 
 ### Browser TV in the guest
 
-The viewer uses noVNC for video, WebAudio for stereo playback, and the
-browser's standard gamepad mapping for up to four controllers. Click
-**Dev HUD** to enable audio, select a controller to disconnect, inspect frame
-timing and memory, change display mode, take a screenshot or send Home.
-**Reset save** restarts the active development cart with a fresh save.
+On macOS, `up` and `dev` open a standalone 1280×720 TV window when a
+supported Chromium browser is installed. Other browsers open the TV at its
+loopback URL. Repeating the command reuses a connected TV. Use `--no-open`
+for an agent session.
+
+The TV focuses the game when video connects. A click, keypress or controller
+press requests stereo audio. Browsers that require a click can use the sound
+button in the top bar. **Keyboard pad** turns arrows or WASD into D-pad
+input, Z or Space into A, X into B, C into X, V into Y, Enter into Start and
+Esc into Home. It shares the four controller slots with physical gamepads.
+
+During `couchmix dev`, the TV shows build progress, reload time and compiler
+errors. A failed build leaves the previous game playable. Dismiss the error
+card to keep playing or save a fix to clear it after a successful reload.
+Open **Dev HUD** to inspect frame timing and memory, change display mode,
+capture a screenshot, disconnect a controller or send Home. **Reset save**
+restarts the active development cart with a fresh save.
 
 To test the viewer in a running Linux console session, start
 `dev/console/start-audio` as the console user in its private

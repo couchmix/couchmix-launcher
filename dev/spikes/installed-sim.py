@@ -209,9 +209,10 @@ def verify(cli, browser_url, browser_binary, work):
             page.wait_for_function("window.hasColor([79,227,207])")
             receipt["video"] = page.locator("#display canvas").evaluate("c => [c.width, c.height]")
             receipt["audio_connections"] = []
-            for _ in range(3):
+            for attempt in range(3):
                 before = page.evaluate("() => { window.peak = [0,0]; return audioBlocks; }")
-                page.locator("#audio").click()
+                if attempt:
+                    page.locator("#audio").click()
                 page.wait_for_function("previous => audioBlocks >= previous + 5 && Math.min(...peak) > .02",
                                        arg=before)
                 receipt["audio_connections"].append(page.evaluate(

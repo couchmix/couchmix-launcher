@@ -139,6 +139,25 @@ mod.main()
         self.running(mark)
         self.assertEqual(len([m for m in self.c.msgs[mark:] if m.get("reply_to") == "launch"]), 1)
 
+    def test_dev_session_cleanup_matches_only_its_launch(self):
+        self.dev_cart()
+        old, new = "a" * 32, "b" * 32
+        gate = self.hold()
+        mark = self.c.mark()
+        self.c.call("launch", cart="probe.cmx", async_prepare=True, dev_session=old)
+        self.entered()
+        self.assertTrue(self.c.call("quit_dev_session", dev_session=old)["cancelled"])
+        self.assertEqual(self.ended(mark)["reason"], "cancelled")
+        gate.unlink()
+        mark = self.c.mark()
+        reply = self.c.call("launch", cart="probe.cmx", async_prepare=True, dev_session=new)
+        self.assertTrue(reply["ok"], reply)
+        self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="running"), self.c.msgs[mark:])
+        self.assertFalse(self.c.call("quit_dev_session", dev_session=old)["stopping"])
+        self.assertEqual(self.c.call("status")["state"], "running")
+        self.assertTrue(self.c.call("quit_dev_session", dev_session=new)["stopping"])
+        self.assertEqual(self.ended(mark)["reason"], "quit")
+
     def test_legacy_cancel_answers_the_pending_launch_once(self):
         self.dev_cart()
         gate = self.hold()
@@ -762,6 +781,68 @@ mod.main()
             self.assertNotEqual(listed["covers"]["alpha.cmx"], listed["covers"]["beta.cmx"])
             self.assertEqual(Path(listed["covers"]["alpha.cmx"]).read_bytes(), png_a)
             self.assertEqual(Path(listed["covers"]["beta.cmx"]).read_bytes(), png_b)
+
+
+class SimIdleStop(Base):
+    extra = ("--drain-on-stop",)
+
+    def sup_env(self):
+        # A disposable stand-in for the guest start shell receives the
+        # supervisor's TERM. Never signal the test runner's shell.
+        self.start_shell = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(self.start_shell.wait)
+        self.addCleanup(self.start_shell.terminate)
+        return {"COUCHMIX_DEV_START_PID": str(self.start_shell.pid)}
+
+    def test_reuse_cancels_timer_and_other_sessions_prevent_shutdown(self):
+        first, next_session = "a" * 32, "b" * 32
+        second = self.sup.client()
+        self.assertTrue(self.c.call("status", dev_session=first)["sim_idle_stop"])
+        second.call("status", dev_session=next_session)
+        for session in (first, next_session):
+            self.assertFalse(self.c.call("sim_idle_stop", seconds=0, dev_session=session)["accepted"])
+        self.c.close()
+        self.assertTrue(second.call("sim_idle_stop", seconds=.2, dev_session=next_session)["accepted"])
+        second.call("status", retain_sim=True)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.start_shell.wait(timeout=1.5)
+        self.assertFalse(second.call("sim_idle_stop", seconds=.2, dev_session=next_session)["accepted"])
+        second.call("status", dev_session=next_session)
+        self.assertTrue(second.call("sim_idle_stop", seconds=.2, dev_session=next_session)["accepted"])
+        self.assertEqual(self.start_shell.wait(timeout=4), -signal.SIGTERM)
+
+    def test_last_remaining_dev_session_can_request_shutdown(self):
+        first, newest = "a" * 32, "b" * 32
+        self.c.call("status", dev_session=first)
+        second = self.sup.client()
+        second.call("status", dev_session=newest)
+        second.close()
+        deadline = time.monotonic() + 2
+        while not self.c.call("sim_idle_stop", seconds=0, dev_session=first)["accepted"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+
+    def test_launch_reclaims_or_clears_dev_session_ownership(self):
+        self.dev_cart()
+        session = "c" * 32
+        self.c.call("status", dev_session=session)
+        self.c.call("status", retain_sim=True)
+        self.assertFalse(self.c.call("sim_idle_stop", seconds=0, dev_session=session)["accepted"])
+        mark = self.c.mark()
+        reply = self.c.call("launch", cart="probe.cmx", async_prepare=True, dev_session=session)
+        self.assertTrue(reply["ok"], reply)
+        self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="running"), self.c.msgs[mark:])
+        self.assertTrue(self.c.call("quit_dev_session", dev_session=session)["stopping"])
+        self.assertEqual(self.ended(mark)["reason"], "quit")
+        self.assertTrue(self.c.call("sim_idle_stop", seconds=0, dev_session=session)["accepted"])
+        # A non-dev launch clears ownership so an earlier dev session cannot stop the VM.
+        mark = self.c.mark()
+        reply = self.c.call("launch", cart="probe.cmx", async_prepare=True)
+        self.assertTrue(reply["ok"], reply)
+        self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="running"), self.c.msgs[mark:])
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(mark)["reason"], "quit")
+        self.assertFalse(self.c.call("sim_idle_stop", seconds=0, dev_session=session)["accepted"])
 
 
 if __name__ == "__main__":

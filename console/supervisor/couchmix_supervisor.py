@@ -69,6 +69,10 @@ Commands (client -> supervisor):
                                        a plain set_pads.
   {"cmd": "home", "t": <monotonic>}    pause the game and raise the launcher
   {"cmd": "resume", "t": <monotonic>}  raise the game and continue it
+  {"cmd": "quit_dev_session", "dev_session": "<32 hex digits>"}
+                                       quit only the game tagged with this
+                                       session by its dev-cart launch request;
+                                       stopping: false if it was replaced.
   {"cmd": "reset_dev_save", "launch_id": ...}
                                        quit that active dev cart, keep its final
                                        save in a numbered backup and restart it.
@@ -864,6 +868,7 @@ class Game:
         self.spec = spec or {}      # launch()'s arguments, for the launch after its preparation
         self.save_path = save_path
         self.reset_save_on_quit = False
+        self.dev_session_ended = False
         self.cache_path = cache_path  # its shader cache, the jail's /var/cache/mesa
         self.man, self.tree = man, tree  # its manifest and its tree, for the jail
         self.stem = stem  # its run's files in runs/, <stem>.log and .frames
@@ -988,6 +993,7 @@ class Client:
         self.out = bytearray()  # lines not yet taken by the socket
         self.inbuf = b""        # a command not yet ended by a newline
         self.makes_pads = False  # couchmix-input: a launch may wait for its pads_ready
+        self.dev_session = None
 
 
 class Supervisor:
@@ -1005,6 +1011,9 @@ class Supervisor:
         self.lock = threading.RLock()
         self.clients = []
         self.shutdown_marker = os.path.join(args.runtime_dir, "stopping") if args.drain_on_stop else None
+        self.sim_start_pid = int(os.environ.get("COUCHMIX_DEV_START_PID") or "0") if args.drain_on_stop else 0
+        self.last_dev_session = None
+        self.sim_idle_deadline = None
         self.deferred_saves = weakref.WeakSet()
         self.pack_listener = None
         self.retired_pack_listeners = []
@@ -1055,6 +1064,41 @@ class Supervisor:
 
     def running_game_id(self):
         return self.game.game_id if self.game else None
+
+    def can_stop_sim(self, session=None):
+        return (self.state == "idle" and not self.game and not self.dev_prepares
+                and not self.library.dl and not self.library.packs.transfer and not self.library.packs.retiring
+                and not any(c.dev_session and c.dev_session != session for c in self.clients))
+
+    def arm_idle_stop(self, session, seconds):
+        if (self.sim_start_pid <= 1 or type(seconds) not in (int, float)
+                or not 0 <= seconds <= sys.float_info.max or not isinstance(session, str)):
+            return {"ok": False, "error": "invalid simulator idle shutdown request"}
+        if session != self.last_dev_session or not self.can_stop_sim(session):
+            return {"ok": True, "accepted": False}
+        # Zero requests immediate host-side 'msb stop' under the lifecycle
+        # lock. A positive delay lives in this guest boot only.
+        if seconds:
+            self.sim_idle_deadline = time.monotonic() + seconds
+            for client in self.clients:
+                if client.dev_session == session:
+                    client.dev_session = None
+        return {"ok": True, "accepted": True}
+
+    def check_idle_stop(self):
+        if self.sim_idle_deadline is None:
+            return
+        if not self.can_stop_sim():
+            self.sim_idle_deadline = None
+        elif time.monotonic() >= self.sim_idle_deadline:
+            self.sim_idle_deadline = None
+            # The simulator start shell owns this supervisor. Its TERM trap
+            # drains saves, then PID 1 checkpoints the disk and powers off.
+            try:
+                os.kill(self.sim_start_pid, signal.SIGTERM)
+            except OSError as e:
+                self.events.write("sim_idle_stop_error", pid=self.sim_start_pid, error=str(e))
+            self.stopping = True
 
     # ── client I/O ──
     #
@@ -1163,6 +1207,11 @@ class Supervisor:
         closes it, so no closed fd is left in the selector to be reused."""
         if c in self.clients:
             self.clients.remove(c)
+        if c.dev_session and c.dev_session == self.last_dev_session:
+            # Keep the departing identity for cleanup over a fresh socket
+            # after Ctrl-C. A remaining developer owns future shutdowns.
+            self.last_dev_session = next((peer.dev_session for peer in reversed(self.clients) if peer.dev_session),
+                                         c.dev_session)
         c.out.clear()
         for cart, prep in list(self.dev_prepares.items()):
             if prep["conn"] is c:
@@ -1781,7 +1830,7 @@ class Supervisor:
         return {"ok": False, "reason": reason, "detail": detail}
 
     def launch(self, cart=None, game=None, profile=None, conn=None,
-               preparing=None, async_prepare=False):
+               preparing=None, async_prepare=False, dev_session=None):
         """profile: the active one's, but for a dev cart's launch after its
         preparation, which is the game's. A launch that waits for its pads (pads_wait) says
         launching and returns None: conn, the client that asked, is answered
@@ -1825,7 +1874,7 @@ class Supervisor:
                     if not cached or cached[0] != source_key:
                         if preparing is not None:
                             return self.reject(key, None, "zip_damaged", "the cart changed while it was being prepared; launch it again")
-                        spec = {"cart": cart, "game": None, "profile": profile}
+                        spec = {"cart": cart, "game": None, "profile": profile, "dev_session": dev_session}
                         g = self.game = self.new_game(key, None, profile, label, save_dir, cache_dir, spec)
                         g.preparing = True
                         g.prepare_deadline = time.monotonic() + DEV_PREPARE_SECONDS
@@ -1856,7 +1905,7 @@ class Supervisor:
             if save_dir is not None:
                 os.makedirs(save_dir, exist_ok=True)
 
-            spec = {"cart": cart, "game": game, "profile": profile}
+            spec = {"cart": cart, "game": game, "profile": profile, "dev_session": dev_session}
             g = self.game = preparing or self.new_game(key, gid, profile, label, save_dir, cache_dir, spec, man, tree)
             g.man, g.tree, g.preparing = man, tree, False
             wait = self.pads_wait()
@@ -3089,9 +3138,10 @@ class Supervisor:
             except OSError as error:
                 self.events.write("dev_save_reset_failed", cart=game.cart, detail=str(error))
                 result = {"ok": False, "error": "Could not move the game's save aside."}
-            if result["ok"] and self.library.active == game.profile:
+            if result["ok"] and self.library.active == game.profile and not game.dev_session_ended:
                 try:
-                    launch = self.launch(cart=game.cart, profile=game.profile, async_prepare=True)
+                    launch = self.launch(cart=game.cart, profile=game.profile, async_prepare=True,
+                                         dev_session=game.spec.get("dev_session"))
                 except OSError as error:
                     self.events.write("dev_save_restart_failed", cart=game.cart, detail=str(error))
                     launch = {"ok": False}
@@ -3895,8 +3945,19 @@ class Supervisor:
                 staged_delta=msg.get("staged_delta"),
             )
         if cmd == "launch":
-            return self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
-                               async_prepare=msg.get("async_prepare") is True)
+            self.sim_idle_deadline = None
+            session = msg.get("dev_session")
+            if session is not None and (msg.get("game") or not isinstance(session, str)
+                                        or not re.fullmatch(r"[0-9a-f]{32}", session)):
+                return {"ok": False, "error": "invalid dev session"}
+            reply = self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
+                                async_prepare=msg.get("async_prepare") is True, dev_session=session)
+            if self.sim_start_pid > 1 and (reply is None or reply.get("ok")):
+                if session:
+                    conn.dev_session = self.last_dev_session = session
+                else:
+                    self.last_dev_session = None
+            return reply
         if cmd == "pads_ready":
             return self.pads_ready(msg.get("pads"))
         if cmd in LIBRARY_COMMANDS:
@@ -3921,6 +3982,15 @@ class Supervisor:
             return self.quit()
         if cmd == "quit":
             return self.quit()
+        if cmd == "quit_dev_session":
+            # Check ownership and quit under one lock. Another terminal can
+            # relaunch even the same cart before its previous session exits.
+            with self.lock:
+                g = self.game
+                if not g or not msg.get("dev_session") or g.spec.get("dev_session") != msg["dev_session"]:
+                    return {"ok": True, "stopping": False}
+                g.dev_session_ended = True
+                return {**self.quit(), "stopping": True}
         if cmd == "hold_raise":
             return self.hold_raise()
         if cmd == "cleared":
@@ -3928,6 +3998,12 @@ class Supervisor:
         if cmd == "refocus":
             return self.refocus()
         if cmd == "status":
+            session = msg.get("dev_session")
+            if self.sim_start_pid > 1 and isinstance(session, str) and re.fullmatch(r"[0-9a-f]{32}", session):
+                conn.dev_session = self.last_dev_session = session
+                self.sim_idle_deadline = None
+            elif msg.get("retain_sim") is True:
+                self.sim_idle_deadline = self.last_dev_session = None
             if msg.get("makes_pads") is True:
                 conn.makes_pads = True
             g = self.game
@@ -3937,6 +4013,8 @@ class Supervisor:
                 "ok": True,
                 "state": self.state,
                 "dev_delta_v1": True,
+                "dev_session_quit": True,
+                "sim_idle_stop": self.sim_start_pid > 1,
                 "dev_delta_large_first": True,
                 "dev_delta_max_bytes": self.max_cart,
                 "cart": g.cart if g else None,
@@ -3978,6 +4056,8 @@ class Supervisor:
                 self.failures.pop(key, None)
                 self.save_failures(key)
             return {"ok": True}
+        if cmd == "sim_idle_stop":
+            return self.arm_idle_stop(msg.get("dev_session"), msg.get("seconds"))
         if cmd == "sync":
             # Answered from the writers' threads, so the loop doesn't wait:
             # the library's, then the event log's.
@@ -4036,6 +4116,9 @@ class Supervisor:
                         next_maintenance = time.monotonic() + 0.5
                         if self.shutdown_marker and os.path.exists(self.shutdown_marker):
                             self.stopping = True
+                            break
+                        self.check_idle_stop()
+                        if self.stopping:
                             break
                         try:
                             self.library.maintenance()

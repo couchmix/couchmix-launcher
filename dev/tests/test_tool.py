@@ -710,6 +710,8 @@ class FakeSupervisor:
             r, after = {"ok": True}, None
             if cmd == "status":
                 r.update(state=self.state, cart=self.cart, pid=self.runs or None, profile=self.profile)
+                if self.cart:
+                    r["launch_id"] = str(self.runs)
             elif cmd == "launch":
                 if self.state != "idle":
                     r = {"ok": False, "error": "a game is already running"}
@@ -717,6 +719,7 @@ class FakeSupervisor:
                     r = {"ok": False, "error": "no such cart"}
                 else:
                     self.cart, after = msg["cart"], self.start
+                    r["launch_id"] = str(self.runs + 1)
             elif cmd == "quit" and self.state in ("running", "paused"):
                 after = self.quit
             elif cmd == "carts_changed":

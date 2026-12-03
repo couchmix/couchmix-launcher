@@ -70,7 +70,7 @@ for _ in $(seq 100); do
 done
 service viewer python3 "$HOME/couchmix-dev/viewer_server.py" --listen 0.0.0.0 --port 5901 \
   --rfb-port 5902 --novnc /usr/local/share/novnc --cli /usr/local/bin/couchmix.pyz
-service supervisor python3 "$HOME/couchmix-console/supervisor/couchmix_supervisor.py" \
+service supervisor env COUCHMIX_DEV_START_PID="$$" python3 "$HOME/couchmix-console/supervisor/couchmix_supervisor.py" \
   --no-scope --drain-on-stop --runner-arg=--fullscreen
 supervisor_service=$!
 service input python3 "$HOME/couchmix-console/input/couchmix_input.py"

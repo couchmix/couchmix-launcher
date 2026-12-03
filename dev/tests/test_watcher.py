@@ -165,6 +165,8 @@ class FileWatcherTests(unittest.TestCase):
 
         def build(**kwargs):
             built.append(files.copy())
+            if not files["a.c"]:
+                return False, "a.c:2:4: error: missing name", 0
             return True, "", 0
         project.build.side_effect = build
 
@@ -182,12 +184,16 @@ class FileWatcherTests(unittest.TestCase):
         with mock.patch.object(cli, "project_watcher", return_value=nullcontext(watcher)), \
                 mock.patch.object(cli, "Agent"), mock.patch.object(cli, "report"), \
                 mock.patch.object(cli, "say"), mock.patch.object(cli.time, "sleep", side_effect=second_save), \
-                mock.patch.object(cli, "cycle", return_value=(True, "digest", False)), \
+                mock.patch.object(cli, "cycle", side_effect=[(False, None, False), (True, "digest", False)]), \
+                mock.patch.object(cli, "viewer_post") as post, \
                 mock.patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
                 mock.patch.object(terminal_ui, "Terminal", return_value=nullcontext(mock.Mock(tty=False))), \
                 mock.patch.object(terminal_ui, "LiveLog"), self.assertRaises(KeyboardInterrupt):
-            cli.dev_session(mock.Mock(verbose=False, viewer_port=None), project, mock.Mock(port=5901), set())
+            cli.dev_session(mock.Mock(verbose=False, viewer_port=5999), project, mock.Mock(), set())
         self.assertEqual(built, [{"a.c": 0, "b.c": 0}, {"a.c": 1, "b.c": 1}])
+        events = [call.args[2] for call in post.call_args_list]
+        self.assertEqual([e["state"] for e in events], ["building", "build_error", "building", "reloaded", "idle"])
+        self.assertEqual((events[1]["file"], events[1]["line"]), ("a.c", 2))
 
     def test_zipapp_bundles_watcher(self):
         import importlib.util

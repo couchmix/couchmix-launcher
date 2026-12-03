@@ -274,11 +274,10 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                     };
                 """)
                 await page.goto(str(viewer.make_url("/")))
-                await page.locator("summary").click()
                 button = page.locator("#audio")
                 self.assertEqual(await button.text_content(), "Enable audio")
                 self.assertIsNone(await page.evaluate("window.probe?.ctx.state"))
-                await button.click()
+                await page.locator("summary").click()
                 await page.wait_for_function("""() => {
                     const [left, right] = window.probe?.peaks() || [0, 0];
                     return Math.abs(left - 440) < 10 && Math.abs(right - 660) < 10;

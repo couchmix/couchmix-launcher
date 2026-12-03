@@ -135,10 +135,17 @@ sys.stdout.buffer.write(pathlib.Path(__file__).with_name("frame.png").read_bytes
         self.assertEqual(self.commands, [])
         response = await self.client.get("/api/stats")
         self.assertEqual((await response.json())["state"], "running")
+        self.assertFalse(self.commands[-1]["retain_sim"])
         (self.root / "launcher-mapped").touch()
         response = await self.client.get("/api/stats?ready=1")
         self.assertEqual(response.status, 200)
         self.assertEqual((await response.json())["state"], "running")
+        self.assertFalse(self.commands[-1]["retain_sim"])
+        headers = {"X-Couchmix-Dev": "1"}
+        response = await self.client.get("/api/stats?ready=1", headers={**headers, "Origin": self.origin})
+        self.assertFalse(self.commands[-1]["retain_sim"])
+        response = await self.client.get("/api/stats?ready=1", headers=headers)
+        self.assertTrue(self.commands[-1]["retain_sim"])
 
     async def test_display_and_live_stats(self):
         runs = self.root / "couchmix/results/runs"

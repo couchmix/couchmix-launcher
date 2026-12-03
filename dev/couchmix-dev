@@ -3,8 +3,8 @@
 
   couchmix-dev init [--build CMD] [--cart PATH] [--watch GLOB]... [--name NAME]
                     [--agents]          make this directory a project; --agents
-                                       also tells coding agents in AGENTS.md
-                                       how to find, pair with and use a console
+                                       writes simulator instructions for agents
+  couchmix-dev doctor [--json]         check the local simulator and SDK
   couchmix-dev up [--no-open]          start the sim console and open the browser TV
   couchmix-dev down                    stop it (the running game saves first)
   couchmix-dev run [--watch] [--reset-save]
@@ -42,7 +42,8 @@ becomes ~/couchmix/carts/<name>.cmx on the console and runs as a dev cart:
 its saves are saves/<profile>/dev-<name>/, the active profile's, kept
 between runs unless --reset-save (which moves them to dev-<name>.reset).
 The sim runs the release's pinned OCI image under local microsandbox.
-The TV viewer listens on loopback and opens in the default browser.
+The TV viewer listens on loopback. On macOS it opens in a Chromium app window
+when available, with the default browser as a fallback.
 
 A hardware console (Raspberry Pi 5 or ROCK 5C) is reached over ssh. Every
 console advertises itself over mDNS (_couchmix._tcp) and has developer mode
@@ -72,6 +73,7 @@ import hmac
 import ipaddress
 import importlib.resources
 import json
+import math
 import os
 import re
 import secrets
@@ -844,6 +846,10 @@ class Sim:
             raise Fail(f"the sim console isn't up: {COMMAND} up --target sim")
         if not self.compatible(record[1]):
             raise Fail(f"the sim configuration changed: {COMMAND} down --target sim, then up --target sim")
+        # Reusing the guest cancels any dev-session idle deadline before
+        # a subsequent build, install or publisher can begin.
+        if not getattr(self, "active_dev_session", False):
+            self.viewer_ready()
 
     def up(self, mode=None):
         mode_pattern = r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}"
@@ -962,7 +968,7 @@ class Sim:
         import http.client
         client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
         try:
-            client.request("GET", "/api/stats?ready=1")
+            client.request("GET", "/api/stats?ready=1", headers={"X-Couchmix-Dev": "1"})
             response = client.getresponse()
             if response.status == 200:
                 data = json.loads(response.read(65536))
@@ -1206,6 +1212,8 @@ class Agent:
         self.reader.start()
         try:
             self.hello = self.op("hello", timeout=30)
+            if getattr(self, "dev_session", None):
+                self.sup("status", dev_session=self.dev_session)
         except Fail:
             self.close()
             raise Fail(f"can't reach {self.target}")
@@ -1462,9 +1470,24 @@ def play(agent, cart):
     if st.get("state") != "idle":
         stop_game(agent)
     t0, mark = time.monotonic(), agent.mark()
-    r = agent.sup("launch", cart=cart, async_prepare=True)
+    session = getattr(agent, "dev_session", None)
+    if not isinstance(session, str):
+        session = None
+    launch_args = {"dev_session": session} if session else {}
+    if session:
+        agent.dev_launch_attempted = True
+        agent.dev_launch_id = None
+    r = agent.sup("launch", cart=cart, async_prepare=True, **launch_args)
     if not r.get("ok"):
         raise Fail(f"{cart} was refused: {refusal(r)}")
+    if session and not st.get("dev_session_quit"):
+        # Older images omit the launch identity from the asynchronous
+        # preparation response, but already expose it in status.
+        agent.dev_launch_id = r.get("launch_id")
+        if r.get("preparing") and not agent.dev_launch_id:
+            current = agent.sup("status")
+            if current.get("cart") == cart:
+                agent.dev_launch_id = current.get("launch_id")
 
     def done(m):
         ev = m.get("event")
@@ -1711,6 +1734,104 @@ def cmd_build(args):
     say(f"Built {project.cart}" if project.build_cmd else f"Checked {project.cart}")
 
 
+def cmd_doctor(args):
+    from pathlib import Path
+    dev_modules()
+    import msb_host
+    from sdk import toolchain
+
+    checks = {}
+
+    def check(name, probe):
+        try:
+            result = probe()
+            checks[name] = {"ok": True, **(result if isinstance(result, dict) else {"detail": result})}
+        except (Fail, RuntimeError, OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+            checks[name] = {"ok": False, "detail": str(error)}
+
+    def virtualization():
+        target = msb_host._target()
+        if target.startswith("darwin-"):
+            hv = subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.hv_support"],
+                                         stderr=subprocess.STDOUT, timeout=5)
+            if hv.strip() != b"1":
+                raise Fail("HVF is unavailable. Use an Apple Silicon host with hardware virtualization.")
+            return "Apple Silicon with Hypervisor.framework (HVF)"
+        return target + (" with KVM" if target.startswith("linux-") else " with Windows Hypervisor Platform")
+
+    binary = None
+
+    def runtime():
+        nonlocal binary
+        binary = msb_host.find_msb()
+        if not binary:
+            raise Fail(f"No usable msb {msb_host.VERSION}. Run {COMMAND} up --target sim --no-open to install it.")
+        return f"msb {msb_host.VERSION} at {binary}"
+
+    def sdk_cache():
+        cache = toolchain._cache()
+        zig, _ = toolchain.compiler_pin()
+        zig_root = cache / zig["sha256"]
+        compiler = zig_root / ("zig.exe" if os.name == "nt" else "zig")
+        sysroot = cache / toolchain._pin("sysroot.json")["sha256"]
+        missing = []
+        if not compiler.is_file() or not os.access(compiler, os.X_OK):
+            missing.append(("Zig", zig_root))
+        if not (sysroot / "usr/include/SDL3/SDL.h").is_file():
+            missing.append(("couchmix-1 sysroot", sysroot))
+        if missing:
+            names = " and ".join(name for name, _ in missing)
+            incomplete = ", ".join(str(path) for _, path in missing if path.exists())
+            repair = f" Move the incomplete cache aside ({incomplete})." if incomplete else ""
+            raise Fail(f"{names} missing from {cache}.{repair} Run {COMMAND} build in your project.")
+        return f"Pinned Zig and couchmix-1 sysroot at {cache}"
+
+    def console_image():
+        sim = Sim()
+        reference = sim.image()
+        if not binary:
+            raise Fail(f"Cannot inspect the local cache for {reference} until msb is ready.")
+        # msb 0.8.4 rejects the global --local flag for image subcommands.
+        images = subprocess.run([binary, "image", "list", "--quiet"], capture_output=True,
+                                stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+                                env=dict(os.environ, MSB_BACKEND="local"), timeout=15)
+        if images.returncode:
+            raise Fail(f"Cannot read the msb image cache: {clean_text(images.stderr, 512)}")
+        if reference not in {line.strip() for line in images.stdout.splitlines()}:
+            raise Fail(f"{reference} is uncached. Run {COMMAND} up --target sim --no-open to fetch it.")
+        return f"Cached {reference}"
+
+    def disk():
+        volumes = []
+        for path in (toolchain._cache(), Path(os.environ.get("MSB_HOME") or Path.home() / ".microsandbox")):
+            # First-run directories may not exist. Query the volume they'll live on.
+            directory = path.resolve()
+            while not directory.exists():
+                if directory == directory.parent:
+                    raise Fail(f"No storage volume for {path}")
+                directory = directory.parent
+            if not directory.is_dir() or not os.access(directory, os.W_OK):
+                raise Fail(f"{directory} is not a writable storage directory for {path}")
+            usage = shutil.disk_usage(directory)
+            if usage.free == 0:
+                raise Fail(f"Disk is full at {path}")
+            volumes.append({"path": str(path), "used_bytes": usage.used, "free_bytes": usage.free})
+        detail = ", ".join(f"{volume['free_bytes'] / 2**30:.1f} GiB free at {volume['path']}" for volume in volumes)
+        return {"detail": detail, "volumes": volumes}
+
+    for name, probe in (("virtualization", virtualization), ("msb", runtime), ("sdk_cache", sdk_cache),
+                        ("console_image", console_image), ("disk", disk)):
+        check(name, probe)
+    ok = all(item["ok"] for item in checks.values())
+    if args.json:
+        say(json.dumps({"ok": ok, "checks": checks}))
+    else:
+        for name, item in checks.items():
+            say(f"  {'PASS' if item['ok'] else 'FAIL'}  {name.replace('_', ' ')}  {item['detail']}")
+        say("Local simulator checks passed." if ok else "Local simulator checks failed.")
+    return 0 if ok else 1
+
+
 def cmd_new(args):
     from pathlib import Path
     dev_modules()
@@ -1796,13 +1917,57 @@ def cmd_init(args, project=None, quiet=False):
 
 
 def init_agents(d):
+    claude = os.path.join(d, "CLAUDE.md")
+    had_claude = os.path.lexists(claude)
     path, changed = write_agents(d)
-    say(f"{'wrote' if changed else 'already up to date:'} {path}: how a coding agent finds, pairs with and "
-        "uses your console")
+    say(f"{'wrote' if changed else 'already up to date:'} {path}")
+    if not had_claude and os.path.isfile(claude):
+        say(f"wrote {claude}")
+
+
+def viewer_post(port, endpoint, payload, session=None):
+    """Optional host-to-guest UI events. Older images and closed forwards are OK."""
+    import http.client
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
+    headers = {"X-Couchmix-Dev": "1", "Content-Type": "application/json"}
+    if session:
+        headers["X-Couchmix-Session"] = session
+    try:
+        client.request("POST", endpoint, json.dumps(payload), headers)
+        response = client.getresponse()
+        if response.status == 200:
+            return json.loads(response.read(256))
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        client.close()
+
+
+def mac_tv_window(url):
+    browsers = (("Google Chrome", "Google Chrome"), ("Brave Browser", "Brave Browser"),
+                ("Microsoft Edge", "Microsoft Edge"), ("Arc", "Arc"))
+    for app, binary in browsers:
+        for root in ("/Applications", os.path.expanduser("~/Applications")):
+            executable = os.path.join(root, app + ".app", "Contents", "MacOS", binary)
+            if os.access(executable, os.X_OK):
+                try:
+                    subprocess.Popen([executable, "--app=" + url, "--window-size=1280,720"],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                    return True
+                except OSError:
+                    continue
+    return False
 
 
 def open_viewer(url):
     import webbrowser
+    from urllib.parse import urlsplit
+    port = urlsplit(url).port
+    if port is not None and viewer_post(port, "/_dev/open", {}) == {"open": False}:
+        return True
+    if sys.platform == "darwin" and mac_tv_window(url):
+        return True
     if os.name != "posix" or sys.platform == "darwin":
         return webbrowser.open(url, new=0, autoraise=True)
     try:
@@ -1961,6 +2126,8 @@ def cmd_dev(args):
     project = find_project(".")
     if not project:
         raise Fail(f"no {PROJECT_FILE} here or above")
+    if args.idle_timeout is not None and not (args.idle_timeout > 0 and math.isfinite(args.idle_timeout * 60)):
+        raise Fail("--idle-timeout must be a positive, finite number of minutes")
     target = dev_target(args, project)
     prepare_dev_target(args, target)
     captures = set()
@@ -2018,15 +2185,137 @@ def settle_edits(watcher, scan, snapshot):
     return snapshot
 
 
+def build_diagnostic(output, directory=None):
+    # Pull the first primary compiler diagnostic out of command echoes and
+    # cascading errors. Clang and GCC put the location before the error;
+    # rustc puts it after, on a line starting with an arrow.
+    lines = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output).splitlines()
+    event = {"state": "build_error"}
+    for i, line in enumerate(lines):
+        match = re.match(r"^(.+?):([1-9]\d{0,8})(?::\d+)?:\s*(?:fatal )?error:\s*(.*)", line)
+        if match:
+            path, number, message = match.groups()
+        elif re.match(r"^error(?:\[[^]]+\])?:", line) and i + 1 < len(lines):
+            location = re.match(r"^\s*--> (.+?):([1-9]\d{0,8})(?::\d+)?$", lines[i + 1])
+            if not location:
+                continue
+            message = line.partition(":")[2]
+            path, number = location.groups()
+            i += 1
+        else:
+            continue
+        if directory and os.path.isabs(path):
+            try:
+                relative = os.path.relpath(path, directory)
+                if relative != ".." and not relative.startswith(".." + os.sep):
+                    path = relative
+            except ValueError:
+                pass  # Source and project may live on different Windows drives.
+        event.update(file=clean_text(path, 1024), line=int(number), message=clean_text(message, 2048))
+        for j in range(i + 1, min(i + 4, len(lines))):
+            if (re.match(r"^\s*\d+\s*\|", lines[j])
+                    or (j + 1 < len(lines) and "^" in lines[j + 1] and lines[j].strip() != "|")):
+                event["snippet"] = "".join(c for c in lines[j].expandtabs() if c.isprintable())[:1024]
+                break
+        break
+    if not event.get("message"):
+        useful = [clean_text(line, 2048) for line in lines if line.strip() and not line.startswith("(exit ")]
+        event["message"] = "\n".join(line for line in useful[-8:] if line)[:2048] or "Build failed."
+    return event
+
+
+@contextmanager
+def dev_build_events(port):
+    session = secrets.token_hex(16)
+
+    def publish(event):
+        if port is not None:
+            viewer_post(port, "/_dev/build", event, session)
+
+    try:
+        yield publish
+    finally:
+        publish({"state": "idle"})
+
+
+def finish_dev_game(cleanup, project, agent, status):
+    mark = cleanup.mark()
+    if status.get("dev_session_quit"):
+        reply = cleanup.sup("quit_dev_session", dev_session=agent.dev_session)
+        if reply.get("ok") and not reply.get("stopping"):
+            return
+    elif agent.dev_launch_id and status.get("launch_id") == agent.dev_launch_id:
+        reply = cleanup.sup("quit")
+    elif not agent.dev_launch_id and status.get("cart") == project.console_cart:
+        raise Fail("this image could not identify the interrupted launch")
+    else:
+        return
+    if not reply.get("ok"):
+        raise Fail(refusal(reply))
+    wait_idle(cleanup, mark, max(15, reply.get("within_s", 0) + 2))
+    say(f"Stopped {project.console_cart} on {agent.target}.")
+
+
+def finish_dev_sim(args, target, project, agent):
+    immediate = getattr(args, "ephemeral", False)
+    delay = getattr(args, "idle_timeout", None)
+    if not (agent.dev_launch_attempted or immediate or delay):
+        return
+    # Ctrl-C reaches msb in the foreground process group. Reconnect to
+    # observe the final save, then check ownership under the lifecycle lock
+    # before an immediate stop can race a new 'couchmix up'.
+    with closing(Agent(target)) as cleanup:
+        status = cleanup.sup("status")
+        if agent.dev_launch_attempted:
+            finish_dev_game(cleanup, project, agent, status)
+        if not (immediate or delay):
+            return
+        with target.lifecycle() if immediate else nullcontext():
+            reply = cleanup.sup("sim_idle_stop", dev_session=agent.dev_session, seconds=(delay or 0) * 60)
+            if not reply.get("ok"):
+                raise Fail(refusal(reply))
+            if not reply.get("accepted"):
+                say("Simulator is in use. Keeping it running.")
+                return
+            if delay:
+                say(f"Simulator will stop after {delay:g} idle minutes.")
+                return
+            target.down()
+
+
+@contextmanager
+def dev_agent(args, target, project):
+    with closing(Agent(target)) as agent:
+        if not isinstance(target, Sim):
+            yield agent
+            return
+        agent.dev_session = secrets.token_hex(16)
+        agent.dev_launch_attempted = False
+        agent.dev_launch_id = None
+        status = agent.sup("status", dev_session=agent.dev_session)
+        if (getattr(args, "idle_timeout", None) or getattr(args, "ephemeral", False)) and not status.get("sim_idle_stop"):
+            raise Fail("automatic VM shutdown requires an updated simulator image")
+        target.active_dev_session = True
+        try:
+            yield agent
+        finally:
+            target.active_dev_session = False
+            try:
+                finish_dev_sim(args, target, project, agent)
+            except (Fail, OSError) as error:
+                say(f"Could not confirm simulator cleanup: {error}. To stop the simulator, run "
+                    f"{COMMAND} down --target sim.", sys.stderr)
+
+
 def dev_session(args, project, target, captures):
     from terminal_ui import Terminal, LiveLog
 
     def scan():
         return project.scan(captures)
 
-    with closing(Agent(target)) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
+    with dev_agent(args, target, project) as agent, closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
             Terminal() as terminal, viewer_attachment(args, project, target) as viewer, \
-            project_watcher(project) as watcher:
+            project_watcher(project) as watcher, dev_build_events(viewer_port(args, target)) as publish:
         port = viewer_port(args, target)
         open_hint = "   o open TV" if port is not None else ""
         say(f"r rebuild   s reset save   h Home   p screenshot{open_hint}   t switch target   c check   Ctrl-C stop")
@@ -2071,6 +2360,8 @@ def dev_session(args, project, target, captures):
                 reset = reset or key == "s"
                 if project.build_cmd:
                     say(f"Building {project.name} for {target}...")
+                started = time.monotonic()
+                publish({"state": "building"})
                 build = project.build(tick=refresh)
                 watcher.clear()
                 after = scan()
@@ -2088,8 +2379,14 @@ def dev_session(args, project, target, captures):
                 current = after
                 if current != base:
                     watcher.mark_dirty()
-                _, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
+                ok, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
                                        build=build, viewer=viewer, terminal=terminal)
+                if ok:
+                    publish({"state": "reloaded", "duration_s": round(time.monotonic() - started, 3)})
+                elif build[0]:
+                    publish({"state": "build_error", "message": "Couldn't load the cart. See the dev terminal for details."})
+                else:
+                    publish(build_diagnostic(build[1], project.dir))
             try:
                 if key == "h":
                     reply = agent.sup("home")
@@ -2810,14 +3107,17 @@ def cmd_check(args):
         project = find_project(".")
         if not project:
             raise Fail(f"no {PROJECT_FILE} here or above")
+        target = None if args.static else make_target(args, project.cfg)
+        if isinstance(target, Sim):
+            target.ready()  # keep the guest awake through a potentially long build
         if project.build_cmd:
             ok, output, _ = project.build()
             if not ok:
                 raise Fail(output.strip())
         report["static"] = cart_audit(project)
-        if not args.static:
-            target = make_target(args, project.cfg)
-            target.ready()
+        if target is not None:
+            if not isinstance(target, Sim):
+                target.ready()
             agent = Agent(target)
             try:
                 report["runtime"] = {}
@@ -4005,21 +4305,39 @@ AGENTS_END = "<!-- couchmix-dev agents: end -->"
 
 
 def agents_block():
-    """What a coding agent in this project needs to find, pair with and
-    drive the user's console, between the markers init --agents keeps."""
+    """The simulator playtest loop, followed by optional hardware workflows."""
     home = os.path.expanduser("~")
     tool = os.path.realpath(ARCHIVE or __file__)
     if tool.startswith(home + os.sep):
         tool = "~" + tool[len(home):]
     command = COMMAND
     return f"""{AGENTS_BEGIN}
-## Couchmix console ({command})
+## Develop and playtest in the local simulator
 
-This project is a game for Couchmix Launcher, a game console on the user's TV.
-`{command}` builds the game, copies it to the console and plays it. If it
-isn't on PATH, run it with Python 3.9 or later (nothing to install) as:
+From this game project, run the following commands in order. Explicit simulator
+targets keep the session local even when a hardware TV is paired.
+
+    {command} up --target sim --no-open
+    {command} run --target sim
+    {command} input --pad 1 A right:500ms --json --target sim
+    {command} screenshot -o frame.png --json --target sim
+    {command} check --json --target sim
+
+Inspect frame.png after sending input. Edit the game and repeat from `run`.
+`check` rebuilds the project and exercises launch, Home pause/resume, saving
+on quit and the runtime memory budget. It stops the game when finished.
+`{command} logs --target sim --no-follow -n 100` reads the latest game log.
+Use `{command} stats --target sim --once --json` while the game is running.
+After playtesting, run `{command} down --target sim` to stop the VM.
+
+`{command} doctor --json` checks local simulator prerequisites and caches.
+`{command} build` cross-builds the project for aarch64 Linux. Use
+`{command} check --static --json` for a local manifest and ELF audit.
+If the CLI isn't on PATH, run it with Python 3.9 or later:
 
     python3 {tool}
+
+## Use a hardware TV when requested
 
 When the user asks you to find, pair with or use "my couchmix" (the console,
 the TV):
@@ -4061,25 +4379,13 @@ the TV):
    `{command} use <id>` picks another, and inside this project also points
    its couchmix-dev.json at it. `--console <id>` picks one for one command,
    and `--target console` overrides a couchmix-dev.json that says
-   `"target": "sim"` (the local microsandbox browser simulator, managed with
-   `{command} up --target sim --no-open` and `{command} down --target sim`).
-   - `{command} build` cross-builds the project for aarch64 Linux (`--bundle-from DIR`
-     audits and copies additional shared libraries into the cart).
-   - `{command} check --static --json` audits the manifest, ELF alignment and
-     shared libraries locally; `{command} check --json` also runs a launch,
-     watchdog, Home pause/resume, SIGTERM save and memory budget smoke test
-     (`--board 2GB` or `--board 4GB` enforces a smaller board's budget).
-   - `{command} push <game.cmx or a cart directory> --launch`
-   - `{command} run` builds this project, copies the cart and plays it
+   `"target": "sim"`.
+   - `{command} push <game.cmx or a cart directory> --launch --target console`
+   - `{command} run --target console` builds this project, copies the cart and plays it
      (`run --watch` does it again on every change, until stopped;
      `--reset-save` moves the active save aside first).
-   - `{command} screenshot -o frame.png --json` captures the live compositor
-     frame as a PNG so you can visually inspect what rendered.
-   - `{command} input --pad 1 A right:500ms --json` sends synthetic gamepad
-     actions (buttons, `home`, `connect`, `disconnect`) for playtesting.
-   - `{command} logs --no-follow -n 100` is the game's log (without
-     `--no-follow` it follows it until stopped).
-   - `{command} stats --once --json`: fps, frame times, memory and drawn size.
+   - Use `--target console` with the playtest commands above to run them on the
+     TV. `check --board 2GB` or `--board 4GB` enforces a smaller board's budget.
    - `{command} pack <cart dir> -o dist/game.cmx` packs a cart and sibling
      `.cmx.json` manifest for distribution.
    - `{command} serve` serves the game, cover, content packs and `catalog.json`
@@ -4114,11 +4420,18 @@ def write_agents(d):
             new += "\n"
     else:
         new = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block
-    if new == text:
-        return path, False
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(new)
-    return path, True
+    if new != text:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(new)
+    # Claude Code imports project instructions via @path. Leave custom
+    # instructions and existing symlinks under the project's ownership.
+    claude = os.path.join(d, "CLAUDE.md")
+    try:
+        with open(claude, "x", encoding="utf-8") as f:
+            f.write("@AGENTS.md\n")
+    except FileExistsError:
+        pass
+    return path, new != text
 
 
 # ─── main ─────────────────────────────────────────────────────────────────
@@ -4163,16 +4476,16 @@ def main(argv=None):
     s.add_argument("--watch", action="append", help="files to watch, as a glob (** for any depth); repeat")
     s.add_argument("--force", action="store_true", help="write it again")
     s.add_argument("--agents", action="store_true",
-                   help="also write how a coding agent finds, pairs with and uses a console into AGENTS.md")
+                   help="write the simulator playtest loop in AGENTS.md and a CLAUDE.md import if missing")
     s.set_defaults(fn=cmd_init)
 
     # A legacy script copied without the checkout can still use prepacked carts.
-    if ARCHIVE or os.path.isfile(os.path.join(REPO, "console", "runner", "pack.py")):
+    full_kit = ARCHIVE or os.path.isfile(os.path.join(REPO, "console", "runner", "pack.py"))
+    if full_kit:
         dev_modules()
-        if sys.platform == "win32":
-            from sdk.host import WINDOWS_REQUIREMENT, windows_arch
-            if windows_arch() != "x86_64":
-                p.exit(1, f"{COMMAND}: {WINDOWS_REQUIREMENT}\n")
+        s = sub.add_parser("doctor", parents=[here], help="check local simulator and SDK readiness")
+        s.add_argument("--json", action="store_true", help="report all checks as JSON")
+        s.set_defaults(fn=cmd_doctor)
         import distribution
         distribution.register(sub, common, here)
         _, pack = runner_modules()
@@ -4189,6 +4502,9 @@ def main(argv=None):
     s.set_defaults(fn=cmd_down)
 
     s = sub.add_parser("dev", parents=[common], help="start the sim or paired TV and watch the project with logs and stats")
+    power = s.add_mutually_exclusive_group()
+    power.add_argument("--ephemeral", action="store_true", help="stop the simulator when leaving its dev session (keeps saves)")
+    power.add_argument("--idle-timeout", type=float, metavar="MINUTES", help="stop the idle simulator this many minutes after leaving")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--mode", help="simulator output size, WxH (default 1920x1080)")
     s.add_argument("--viewer-port", type=int, help="attach the paired TV button to a viewer on this loopback port")
@@ -4271,6 +4587,10 @@ def main(argv=None):
     s.set_defaults(fn=cmd_enroll)
 
     args = p.parse_args(argv)
+    if full_kit and sys.platform == "win32" and args.command != "doctor":
+        from sdk.host import WINDOWS_REQUIREMENT, windows_arch
+        if windows_arch() != "x86_64":
+            p.exit(1, f"{COMMAND}: {WINDOWS_REQUIREMENT}\n")
     args.target, args.console = getattr(args, "target", None), getattr(args, "console", None)
     try:
         if getattr(args, "dir", None):
@@ -4309,7 +4629,7 @@ def main(argv=None):
                     raise Fail(f"--bind must be the address on the route to the paired console ({route})")
                 return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
-        if args.command == "pack" or args.fn in (cmd_new, cmd_build, cmd_dev, cmd_check, cmd_init, cmd_find, cmd_pair, cmd_use, cmd_forget, cmd_enroll):
+        if args.command == "pack" or args.fn in (cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_check, cmd_init, cmd_find, cmd_pair, cmd_use, cmd_forget, cmd_enroll):
             return args.fn(args)
         project = find_project(".")
         target = make_target(args, project.cfg if project else {})

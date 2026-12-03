@@ -1,8 +1,9 @@
 """Native project, pairing and terminal behavior that can be checked offline."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,11 @@ class NativeCLI(unittest.TestCase):
         self.assertEqual(json.loads((project / "manifest.json").read_text())["name"], project.name)
         self.assertTrue((project / "cover.png").read_bytes().startswith(b"\x89PNG"))
         agents_text = (project / "AGENTS.md").read_text()
+        self.assertEqual((project / "CLAUDE.md").read_text(), "@AGENTS.md\n")
+        steps = ("up --target sim --no-open", "run --target sim", "input --pad", "screenshot -o",
+                 "check --json --target sim", "down --target sim", "find --json")
+        offsets = [agents_text.index("couchmix " + step) for step in steps]
+        self.assertEqual(offsets, sorted(offsets))
         for snippet in ("couchmix pair", "couchmix build", "couchmix check --json",
                         "couchmix screenshot -o frame.png --json", "couchmix input --pad 1",
                         "couchmix serve", "couchmix publish --repo OWNER/REPO"):
@@ -65,6 +71,61 @@ class NativeCLI(unittest.TestCase):
         r = subprocess.run(command, cwd=self.root, capture_output=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(main.read_text(), "developer edits")
+
+        (project / "CLAUDE.md").write_text("Project-specific guidance\n")
+        subprocess.run([sys.executable, "-I", app, "init", "--agents"], cwd=project,
+                       check=True, capture_output=True)
+        self.assertEqual((project / "CLAUDE.md").read_text(), "Project-specific guidance\n")
+
+    def test_doctor_checks_cold_and_ready_mac_without_booting_or_installing(self):
+        import msb_host
+        from sdk import toolchain
+        reference = "example.com/couchmix/dev-console@sha256:" + "a" * 64
+        cache = self.root / "SDK Cache"
+        with patch.dict(os.environ, COUCHMIX_CACHE_DIR=str(cache), MSB_HOME=str(self.root / "msb")), \
+                patch.object(msb_host, "_target", return_value="darwin-aarch64"), \
+                patch.object(msb_host, "find_msb", return_value=None) as find, \
+                patch.object(msb_host, "ensure_msb", side_effect=AssertionError("download")), \
+                patch.object(subprocess, "check_output", return_value=b"0\n") as sysctl, \
+                patch.object(self.cli.Sim, "image", return_value=reference), \
+                patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout="another/image\n")) as run, \
+                patch.object(toolchain, "compiler_pin", return_value=({"sha256": "compiler"}, "zig")), \
+                patch.object(toolchain, "_pin", return_value={"sha256": "sysroot"}):
+            def invoke(*args):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    code = self.cli.main(["doctor", *args])
+                return code, output.getvalue()
+
+            code, output = invoke("--json")
+            report = json.loads(output)
+            self.assertEqual(code, 1)
+            self.assertFalse(report["ok"])
+            checks = report["checks"]
+            self.assertEqual(set(checks), {"virtualization", "msb", "sdk_cache", "console_image", "disk"})
+            for name in ("virtualization", "msb", "sdk_cache", "console_image"):
+                self.assertFalse(checks[name]["ok"])
+            self.assertGreater(checks["disk"]["volumes"][0]["free_bytes"], 0)
+            self.assertFalse(cache.exists())
+            run.assert_not_called()
+            sysctl.return_value = b"1\n"
+            find.return_value = "/opt/couchmix/msb"
+            zig = cache / "compiler" / ("zig.exe" if os.name == "nt" else "zig")
+            zig.parent.mkdir(parents=True)
+            zig.touch(mode=0o755)
+            headers = cache / "sysroot/usr/include/SDL3"
+            headers.mkdir(parents=True)
+            (headers / "SDL.h").touch()
+            self.assertEqual(invoke("--json")[0], 1)  # cache contains a different image
+            run.return_value.stdout = reference + "\n"
+            code, output = invoke("--json")
+            self.assertEqual(code, 0)
+            self.assertTrue(json.loads(output)["ok"])
+            self.assertEqual(run.call_args.args[0], [find.return_value, "image", "list", "--quiet"])
+            code, human = invoke()
+            self.assertEqual(code, 0)
+            self.assertIn("Apple Silicon with Hypervisor.framework", human)
+            self.assertTrue(human.endswith("Local simulator checks passed.\n"))
 
     def test_pairing_and_discovery_show_the_installed_command(self):
         from test_pair import CLIENT_KEY, FakeConsole, ID
