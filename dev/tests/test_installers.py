@@ -14,6 +14,7 @@ import unittest
 import venv
 import zipapp
 import zipfile
+from unittest.mock import patch
 
 
 DEV = Path(__file__).resolve().parents[1]
@@ -399,20 +400,35 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         zshrc_before = "# existing zshrc\n"
         bashrc.write_text(bashrc_before)
         zshrc.write_text(zshrc_before)
+        (home / ".config/fish").mkdir(parents=True)
 
         env = dict(os.environ, HOME=str(home), SHELL="/bin/bash",
                    COUCHMIX_ARTIFACT_DIR=str(real_dist),
-                   XDG_DATA_HOME="", XDG_CONFIG_HOME="", XDG_CACHE_HOME="", XDG_STATE_HOME="",
+                   XDG_DATA_HOME="", XDG_CONFIG_HOME="", XDG_CACHE_HOME="", XDG_STATE_HOME="", ZDOTDIR="",
                    COUCHMIX_CACHE_DIR="", MSB_HOME=str(home / ".microsandbox"),
                    PATH=os.pathsep.join([str(Path(sys.executable).parent), os.defpath]))
 
-        subprocess.run(["sh", str(real_dist / "install.sh")], env=env, check=True, capture_output=True)
+        installer = ["sh", str(real_dist / "install.sh")]
+        subprocess.run(installer, env=env, check=True, capture_output=True)
+        profiles = {p: p.read_bytes() for p in (bashrc, zshrc, home / ".profile")}
+        subprocess.run(installer, env=env, check=True, capture_output=True)
+        self.assertEqual({p: p.read_bytes() for p in profiles}, profiles)
         cli = home / ".local/bin/couchmix"
         install_dir = home / ".local/share/couchmix"
         self.assertTrue(cli.is_file())
         self.assertTrue((install_dir / "couchmix.pyz").is_file())
         self.assertIn('export PATH="$HOME/.local/bin:$PATH"', bashrc.read_text())
         self.assertIn('export PATH="$HOME/.local/bin:$PATH"', zshrc.read_text())
+        completions = [home / ".local/share/bash-completion/completions/couchmix",
+                       install_dir / "completions/_couchmix", home / ".config/fish/completions/couchmix.fish"]
+        for path in completions:
+            self.assertTrue(path.is_file(), path)
+        subprocess.run(["sh", "-c", '. "$HOME/.profile"'], env=env, check=True, capture_output=True)
+        subprocess.run(["bash", "--norc", "-ic", '. "$HOME/.bashrc"; complete -p couchmix'],
+                       env=env, check=True, capture_output=True)
+        if shutil.which("zsh"):
+            subprocess.run(["zsh", "-f", "-ic", 'source "$HOME/.zshrc"; [[ "${_comps[couchmix]}" == "_couchmix" ]]'],
+                           env=env, check=True, capture_output=True)
 
         # Populate runtime directories (cache, paired config, state, standalone runtime marker).
         (install_dir / "python-3.13.18-x86_64-unknown-linux-gnu/bin").mkdir(parents=True)
@@ -454,5 +470,61 @@ function Invoke-WebRequest { throw 'Unexpected download' }
         self.assertFalse((home / ".config/couchmix-dev").exists())
         self.assertFalse((home / ".local/state/couchmix").exists())
         self.assertFalse(fish_path.exists())
+        for path in completions:
+            self.assertFalse(path.exists(), path)
+        self.assertNotIn("completion", (home / ".profile").read_text())
         self.assertEqual(bashrc.read_text(), bashrc_before)
         self.assertEqual(zshrc.read_text(), zshrc_before)
+
+    def test_windows_completion_preserves_unicode_profiles(self):
+        from sdk import completion
+        from sdk import uninstall
+        import codecs
+
+        appdata = self.root / "AppData/Local"
+        docs = self.root / "OneDrive/Documents"
+        profiles = [docs / shell / "profile.ps1" for shell in ("WindowsPowerShell", "PowerShell")]
+        original = codecs.BOM_UTF16_LE + "# café\r\n".encode("utf-16-le")
+        for profile in profiles:
+            profile.parent.mkdir(parents=True)
+            profile.write_bytes(original)
+        spec = completion.ParserSpec("couchmix")
+        with patch.dict(os.environ, LOCALAPPDATA=str(appdata)), patch.object(sys, "platform", "win32"), \
+                patch.object(completion, "powershell_profile_paths", return_value=profiles):
+            for _ in range(2):
+                completion.install_completions(spec)
+            script = appdata / "couchmix/completions/couchmix.ps1"
+            self.assertTrue(script.read_bytes().startswith(codecs.BOM_UTF8))
+            for profile in profiles:
+                self.assertEqual(profile.read_bytes().decode("utf-16").count(completion.POWERSHELL_COMPLETION_HOOK), 1)
+            plan = uninstall.UninstallPlan(install_dir=appdata / "couchmix")
+            plan.completion_files, plan.completion_hooks = completion.discover_installed_completions(plan.warnings)
+            with patch.object(uninstall, "_schedule_windows_self_delete"):
+                uninstall.execute_uninstall(plan)
+            for profile in profiles:
+                self.assertEqual(profile.read_bytes(), original)
+
+    def test_custom_shell_completion_file_survives_install_and_uninstall(self):
+        from sdk import completion
+        env = dict(HOME=str(self.root), USERPROFILE=str(self.root), SHELL="/bin/bash",
+                   XDG_DATA_HOME=str(self.root / "data"), XDG_CONFIG_HOME=str(self.root / "config"),
+                   ZDOTDIR=str(self.root))
+        with patch.dict(os.environ, env), patch.object(sys, "platform", "linux"):
+            path = completion.bash_completion_path()
+            path.parent.mkdir(parents=True)
+            path.write_text("# my bash completion\n")
+            completion.fish_completion_path().parent.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "existing completion file"):
+                completion.install_completions(completion.ParserSpec("couchmix"))
+            files, _ = completion.discover_installed_completions([])
+            self.assertNotIn(path, files)
+            self.assertIn(completion.fish_completion_path(), files)
+            self.assertEqual(path.read_text(), "# my bash completion\n")
+
+            # Symlinked .bash_profile -> .profile must not produce duplicate hooks.
+            profile = self.root / ".profile"
+            profile.write_text(completion.BASH_COMPLETION_HOOK + "\n")
+            (self.root / ".bash_profile").symlink_to(profile)
+            _, hooks = completion.discover_installed_completions([])
+            bash_hooks = [p for p, h in hooks if h == completion.BASH_COMPLETION_HOOK]
+            self.assertEqual(len(bash_hooks), 1)

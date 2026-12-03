@@ -130,6 +130,13 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr hwnd, uint m
                         [IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
                 }
             } finally { $key.Dispose() }
+            try {
+                & (Join-Path $dest 'couchmix.cmd') completion --install powershell
+                if ($LASTEXITCODE -ne 0) { throw "Exit code $LASTEXITCODE" }
+            } catch {
+                $global:LASTEXITCODE = 0
+                Write-Warning "PowerShell completion setup failed ($_). Run couchmix completion --install powershell to retry."
+            }
         }
         if (($env:Path -split ';') -notcontains $dest) { $env:Path = "${dest};$env:Path" }
         Write-Output "Installed Couchmix $tag at $dest"

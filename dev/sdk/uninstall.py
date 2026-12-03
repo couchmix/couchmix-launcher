@@ -15,7 +15,7 @@ import zipfile
 
 import cli_common
 import msb_host
-from . import toolchain
+from . import completion, toolchain
 
 PROFILE_PATH_LINE = 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH";; esac'
 SIM_OWNER_LABEL = "io.couchmix.dev-console"
@@ -35,6 +35,8 @@ class UninstallPlan:
     state_dirs: list = field(default_factory=list)
     shell_profiles: list = field(default_factory=list)
     fish_path_file: Path = None
+    completion_files: list = field(default_factory=list)
+    completion_hooks: list = field(default_factory=list)
     windows_path: bool = False
     msb: str = None
     msb_home: Path = None
@@ -567,6 +569,7 @@ def plan_uninstall(app):
         plan.windows_path = _has_windows_user_path(install_dir)
     else:
         plan.shell_profiles, plan.fish_path_file = _discover_unix_shell_paths()
+    plan.completion_files, plan.completion_hooks = completion.discover_installed_completions(plan.warnings)
     _discover_simulator(app_path, plan)
     return plan
 
@@ -603,6 +606,10 @@ def format_plan(plan):
         path_targets.append(str(plan.fish_path_file))
     if path_targets:
         lines.append(f"  Shell PATH:       {', '.join(path_targets)}")
+    for path in plan.completion_files:
+        lines.append(f"  Shell completion: {path}")
+    for path, _ in plan.completion_hooks:
+        lines.append(f"  Completion hook:  {path}")
     if plan.windows_path:
         lines.append(f"  User PATH:        remove {plan.install_dir}")
     for warning in plan.warnings:
@@ -813,6 +820,17 @@ def execute_uninstall(plan):
 
     # 3. Revert shell / User PATH edits made by the installer. Unwritable
     # profile files or registry errors warn rather than stranding the uninstall.
+    for path in plan.completion_files:
+        try:
+            if completion.is_installed_completion(path):
+                path.unlink()
+        except OSError as error:
+            result.warnings.append(f"Could not remove completion file {path}: {error}")
+    for profile, hook in plan.completion_hooks:
+        try:
+            completion.edit_profile_hook(profile, hook, remove=True)
+        except (ValueError, OSError) as error:
+            result.warnings.append(f"Could not update completion hook in {profile}: {error}")
     if _is_windows():
         if plan.windows_path:
             try:

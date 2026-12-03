@@ -60,7 +60,7 @@ class NativeCLI(unittest.TestCase):
         project = argparse.Namespace(cart=tree, tree=True, dir=self.temp.name, cfg={})
         expected = self.cli.cart_audit(project)
         hashes = self.cli.runner_modules()[1].PackHashes()
-        with patch.object(self.cli, "ARCHIVE", str(app)):
+        with patch.object(self.cli, "ARCHIVE", str(app)), patch.object(sys, "path", sys.path.copy()):
             archive, tmp = self.cli.pack_tree(tree, "demo.cmx", hashes=hashes, tick=lambda: None)
             self.addCleanup(shutil.rmtree, tmp, True)
             self.assertEqual(self.cli.cart_digest(archive), hashes.digest)
@@ -285,6 +285,40 @@ class NativeCLI(unittest.TestCase):
                 upgrade, "_release_stream", side_effect=[io.BytesIO(json.dumps(release).encode()), io.BytesIO(script)]):
             self.assertIn("1.0.0 to 1.1.0", upgrade.upgrade(installed))
         self.assertEqual((data / "wrapper").read_text(), "installed")
+
+    def test_completion_reads_paired_ids_and_unique_names(self):
+        config = self.root / "couchmix-dev"
+        config.mkdir()
+        store = config / "consoles.json"
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.root)):
+            def candidates():
+                with redirect_stdout(io.StringIO()) as output:
+                    self.cli.main(["completion", "--consoles"])
+                return dict(line.split("\t", 1) for line in output.getvalue().splitlines())
+
+            self.assertEqual(candidates(), {})
+            store.write_text("{")
+            self.assertEqual(candidates(), {})
+            store.write_text(json.dumps({"default": "aaaaaaaaaaaa", "consoles": {
+                "aaaaaaaaaaaa": {"name": "Living Room"}, "bbbbbbbbbbbb": {"name": "Den"},
+                "cccccccccccc": {"name": "DEN"}, "dddddddddddd": {"name": "bad\nname"},
+                "not-an-id": {"name": "Invalid"},
+            }}))
+            items = candidates()
+            self.assertEqual(set(items), {"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc",
+                                          "dddddddddddd", "Living Room"})
+            self.assertEqual(items["Living Room"], "aaaaaaaaaaaa (default)")
+
+    def test_zipapp_generates_completions_from_visible_parser_actions(self):
+        app = self.root / "couchmix.pyz"
+        subprocess.run([sys.executable, DEV / "build-zipapp.py", "-o", app], check=True)
+        for shell in ("bash", "zsh", "fish", "powershell"):
+            with self.subTest(shell=shell):
+                script = subprocess.check_output([sys.executable, "-I", app, "completion", shell],
+                                                 cwd=self.root, text=True)
+                for word in ("couchmix", "uninstall", "template", "sdl3", "board", "2GB", "4GB"):
+                    self.assertIn(word, script)
+                self.assertNotIn("--seconds", script)
 
     def test_grouped_help_and_first_dev_hint(self):
         with redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):

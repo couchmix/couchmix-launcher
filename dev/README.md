@@ -28,9 +28,22 @@ Use `couchmix --version` to identify the installed kit, `couchmix upgrade`
 to install the latest stable release from the same GitHub repository, and
 `couchmix uninstall` to remove the installed CLI, PATH entry, caches, local
 simulator resources, and paired console config (pass `-y` / `--yes` to skip
-confirmation). Run `couchmix doctor`
-from any directory to check host virtualization, the pinned microsandbox
-runtime, the SDK cache, the local console image, the viewer port (5901 by
+confirmation).
+
+The installers set up tab completion for detected shells. Open a new shell and
+type `couchmix ch` and press Tab to complete `check`. Type a space after
+`couchmix check --board` and press Tab to see the supported boards. `--console`, `use`, and `forget`
+also complete IDs and unique names from your locally paired consoles.
+
+Run `couchmix completion --install bash` to enable completion for a specific
+shell. Supported shell names are `bash`, `zsh`, `fish`, and `powershell`.
+For manual setup, `couchmix completion bash` (or another shell name) prints
+the script. From a checkout, use `dev/couchmix-dev completion SHELL` to
+generate a script for `couchmix-dev`. The installed CLI removes its completion
+files and profile entries during `couchmix uninstall`.
+
+Run `couchmix doctor` from any directory to check host virtualization, the pinned
+microsandbox runtime, the SDK cache, the local console image, the viewer port (5901 by
 default) and disk usage on the SDK and simulator volumes. Paths sharing a
 filesystem appear together. On Linux and macOS, doctor warns when the
 simulator volume runs below the 256 MiB reserve for cart installs. On macOS,

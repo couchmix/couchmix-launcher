@@ -251,6 +251,9 @@ install_couchmix() {
             ;;
     esac
 
+    if ! "$bin/couchmix" completion --install; then
+        echo 'Shell completion setup did not finish. Run couchmix completion --install to retry.' >&2
+    fi
     echo "Installed Couchmix $tag at $bin/couchmix"
     if [ "$need_path" = "1" ]; then
         echo 'To use couchmix in this terminal right now, run:'

@@ -1461,6 +1461,40 @@ def cmd_uninstall(args):
     return 0
 
 
+def cmd_completion(args, parser, commands):
+    from sdk import completion
+    if args.consoles or args.consoles_json:
+        if args.shell:
+            parser.error("the console lookup takes no shell name")
+        try:
+            store = load_consoles()
+        except Fail:
+            store = {"default": None, "consoles": {}}
+        candidates = list(completion.console_candidates(store))
+        if args.consoles_json:
+            # An ASCII transport preserves Unicode names across Windows code pages.
+            say(json.dumps({"candidates": candidates}))
+        else:
+            for value, description in candidates:
+                say(f"{value}\t{description}")
+        return 0
+    if not (args.shell or args.install):
+        parser.error("completion needs a shell name or --install")
+    spec = completion.introspect_parser(parser, commands, INPUT_ACTIONS)
+    if args.install:
+        try:
+            installed = completion.install_completions(spec, [args.shell] if args.shell else None)
+        except (OSError, ValueError) as e:
+            parser.exit(1, f"{COMMAND}: {e}\n")
+        if not installed:
+            say(f"No supported shell detected. Choose one with {COMMAND} completion --install SHELL.")
+        for shell, path in installed:
+            say(f"Installed {shell} completions in {path}")
+    else:
+        sys.stdout.write(completion.generate(spec, args.shell))
+    return 0
+
+
 def cmd_new(args):
     from pathlib import Path
     dev_modules()
@@ -2921,13 +2955,15 @@ print(json.dumps({"ok": True, "pad": pad, "actions": len(actions)}))
 """
 
 
+INPUT_ACTIONS = ("a", "b", "x", "y", "start", "back", "ls", "rs", "lb", "rb",
+                 "up", "down", "left", "right", "home", "connect", "disconnect")
+
+
 def cmd_input(args, target, project):
     actions = []
-    buttons = {"a", "b", "x", "y", "start", "back", "ls", "rs", "lb", "rb",
-               "up", "down", "left", "right", "home", "connect", "disconnect"}
     for value in args.actions:
         match = re.fullmatch(r"([a-z]+)(?::([0-9]{1,5})ms)?", value.lower())
-        if not match or match[1] not in buttons:
+        if not match or match[1] not in INPUT_ACTIONS:
             raise Fail(f"unknown input {value!r} (use A, right:500ms, home, connect or disconnect)")
         duration = int(match[2] or "100")
         if not 1 <= duration <= 60000 or match[2] and match[1] in ("connect", "disconnect"):
@@ -3314,7 +3350,7 @@ def load_consoles():
     out = {k: v for k, v in (raw or {}).items() if ID_RE.fullmatch(str(k)) and isinstance(v, dict)} \
         if isinstance(raw, dict) else {}
     default = data.get("default") if isinstance(data, dict) else None
-    return {"default": default if default in out else None, "consoles": out}
+    return {"default": default if isinstance(default, str) and default in out else None, "consoles": out}
 
 
 def save_consoles(store):
@@ -4439,7 +4475,7 @@ class Commands:
 
     def help_text(self):
         groups = [
-            ("Local dev", ("new", "dev", "build", "init", "doctor", "upgrade", "uninstall", "up", "down")),
+            ("Local dev", ("new", "dev", "build", "init", "doctor", "upgrade", "uninstall", "completion", "up", "down")),
             ("Playtest & inspect", ("run", "input", "screenshot", "logs", "stats", "check")),
             ("Hardware TV & publishing", ("find", "pair", "use", "forget", "push", "pack", "serve", "publish")),
         ]
@@ -4505,6 +4541,14 @@ def main(argv=None):
         s = sub.add_parser("uninstall", help="remove the installed Couchmix CLI and its local data")
         s.add_argument("-y", "--yes", action="store_true", help="skip the confirmation prompt")
         s.set_defaults(fn=cmd_uninstall)
+        from sdk import completion
+        s = sub.add_parser("completion", help="generate or install shell tab completions")
+        s.add_argument("shell", nargs="?", choices=completion.SHELLS)
+        operation = s.add_mutually_exclusive_group()
+        operation.add_argument("--install", action="store_true",
+                               help="install completions for this shell (default: detected shells)")
+        operation.add_argument("--consoles", action="store_true", help=argparse.SUPPRESS)
+        operation.add_argument("--consoles-json", action="store_true", help=argparse.SUPPRESS)
         import distribution
         distribution.register(sub, common, here)
         _, pack = runner_modules()
@@ -4613,6 +4657,8 @@ def main(argv=None):
 
     p.epilog = sub.help_text()
     args = p.parse_args(argv)
+    if args.command == "completion":
+        return cmd_completion(args, p, sub)
     if full_kit and sys.platform == "win32" and args.command not in ("doctor", "uninstall"):
         from sdk.host import WINDOWS_REQUIREMENT, windows_arch
         if windows_arch() != "x86_64":
