@@ -1,4 +1,4 @@
-"""Loopback links between a foreground dev session and its browser TV."""
+"""Send foreground dev session events and handle browser TV push requests."""
 from collections import deque
 from contextvars import copy_context
 import http.client
@@ -12,7 +12,7 @@ import threading
 
 class DevEvents:
     def __init__(self, port, post):
-        self.port, self.post = port, post
+        self.transport, self.post = port, post
         self.session = secrets.token_hex(16)
         self.lock = threading.Lock()
         self.lines = deque(maxlen=256)
@@ -26,7 +26,7 @@ class DevEvents:
         self.thread = threading.Thread(target=copy_context().run, args=(self.poll,), daemon=True)
 
     def __enter__(self):
-        if self.port is not None:
+        if self.transport is not None:
             self.thread.start()
         return self
 
@@ -37,7 +37,7 @@ class DevEvents:
         self.publish({"state": "idle"})
 
     def publish(self, event):
-        if self.port is None:
+        if self.transport is None:
             return
         with self.state_lock:
             state = event["state"]
@@ -45,11 +45,11 @@ class DevEvents:
             self.snapshot = [{"state": "idle"} if state == "reloaded" else event]
             if state == "building" and previous["state"] in ("crashed", "build_error"):
                 self.snapshot.insert(0, previous)
-            if self.post(self.port, "/_dev/build", event, self.session) is None:
+            if self.post(self.transport, "/_dev/build", event, self.session) is None:
                 self.dirty = True
 
     def append_log(self, line):
-        if self.port is not None:
+        if self.transport is not None:
             with self.lock:
                 self.lines.append(line[:1024])
                 self.line_count += 1
@@ -66,7 +66,7 @@ class DevEvents:
                 self.reload_requested = True
 
     def exchange(self):
-        reply = self.post(self.port, "/_dev/reload", {"follow": True}, self.session)
+        reply = self.post(self.transport, "/_dev/reload", {"follow": True}, self.session)
         if not isinstance(reply, dict):
             return
         self.accept_reload(reply)
@@ -74,7 +74,7 @@ class DevEvents:
             # Serialize recovery with foreground build events so an old
             # diagnostic cannot overwrite a newer successful reload.
             with self.state_lock:
-                restored = self.post(self.port, "/_dev/reload",
+                restored = self.post(self.transport, "/_dev/reload",
                                      {"follow": True, "snapshot": self.snapshot}, self.session)
                 if not isinstance(restored, dict):
                     return
@@ -94,7 +94,7 @@ class DevEvents:
             event = {"state": "log", "lines": lines[i:i + 32]}
             if "next_line" in reply:
                 event["start"] = cursor + i
-            if self.stop.is_set() or self.post(self.port, "/_dev/build", event, self.session) is None:
+            if self.stop.is_set() or self.post(self.transport, "/_dev/build", event, self.session) is None:
                 break
             self.sent_lines = cursor + i + len(event["lines"])
 

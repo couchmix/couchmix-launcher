@@ -44,6 +44,11 @@ class Simulator(unittest.TestCase):
         return {key: "1", key + ".image": ref, key + ".volume": self.sim.volume,
                 key + ".port": str(self.sim.port), key + ".mode": mode, key + ".storage": "ext4"}
 
+    def network_labels(self, bind="192.0.2.15", pair_port=17979, ssh_port=17922):
+        owner = self.sim.owner
+        return {owner + ".lan": "1", owner + ".lan_bind": bind,
+                owner + ".pair_port": str(pair_port), owner + ".ssh_port": str(ssh_port)}
+
     def test_ready_after_first_launcher_frame(self):
         with patch("http.client.HTTPConnection") as connection:
             response = connection.return_value.getresponse.return_value
@@ -76,6 +81,8 @@ class Simulator(unittest.TestCase):
         args = self.calls.call_args.args
         self.assertEqual(args[:2], ("create", REFERENCE))
         self.assertIn("127.0.0.1:6190:5901", args)
+        self.assertEqual(args.count("-p"), 1)
+        self.assertNotIn("COUCHMIX_DEV_LAN=1", args)
         mount = self.sim.volume + ":/home/couch/couchmix"
         self.assertIn(mount + (":kind=disk,size=8G" if self.sim.disk_state else ""), args)
         self.assertIn("/usr/local/bin/couchmix-init", args)
@@ -84,6 +91,111 @@ class Simulator(unittest.TestCase):
             "msb", "--local", "exec", "--stream", "-q", "--user", "couch", "-e", "HOME=/home/couch",
             "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
             self.sim.container, "--", "python3", "-u", "-c", "script", "arg"])
+
+    def test_lan_bind_publishes_pair_and_ssh_and_keeps_viewer_local(self):
+        with patch.dict(os.environ, COUCHMIX_DEV_PAIR_PORT="17979", COUCHMIX_DEV_SSH_PORT="17922"):
+            for addr, publish_addr in (("192.0.2.15", "192.0.2.15"), ("fd00::15", "[fd00::15]")):
+                with self.subTest(addr=addr):
+                    self.sim.up(lan_bind=addr)
+                    args = self.calls.call_args.args
+                    self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "-p"],
+                                     ["127.0.0.1:6190:5901", f"{publish_addr}:17979:17979", f"{publish_addr}:17922:17922"])
+                    for setting in ("LAN=1", "PAIR_PORT=17979", "SSH_PORT=17922"):
+                        self.assertIn("COUCHMIX_DEV_" + setting, args)
+                    for key, value in self.network_labels(addr).items():
+                        self.assertIn(key + "=" + value, args)
+
+    def test_invalid_lan_settings_preserve_guest(self):
+        self.record.return_value = "stopped", self.labels()
+        with self.assertRaisesRegex(cli.Fail, "--no-lan and --lan-bind"):
+            self.sim.up(lan=False, lan_bind="0.0.0.0")
+        with self.assertRaisesRegex(cli.Fail, "--lan-bind"):
+            self.sim.up(lan_bind="bad.example")
+        for port in ("bad", "65536", "0", "5901", "5902", "6190", "7922"):
+            with self.subTest(port=port), patch.dict(os.environ, COUCHMIX_DEV_PAIR_PORT=port), self.assertRaises(cli.Fail):
+                self.sim.up(lan=True)
+        for var in ("COUCHMIX_DEV_PAIR_PORT", "COUCHMIX_DEV_SSH_PORT"):
+            with self.subTest(var=var), patch.dict(os.environ, {var: "1023"}), self.assertRaisesRegex(cli.Fail, "1024"):
+                self.sim.up(lan=True)
+        self.calls.assert_not_called()
+
+    def test_network_changes_require_stop_and_reuse_named_volume(self):
+        for labels, flag, count in ((self.labels(), True, 3), (dict(self.labels(), **self.network_labels()), False, 1)):
+            with self.subTest(lan=flag):
+                self.calls.reset_mock()
+                self.record.return_value = "running", labels
+                with self.assertRaisesRegex(cli.Fail, "down --target sim"):
+                    self.sim.up(lan=flag)
+                self.calls.assert_not_called()
+                self.record.return_value = "stopped", labels
+                self.sim.up(lan=flag)
+                self.assertEqual([c.args[0] for c in self.calls.call_args_list], ["remove", "create"])
+                args = self.calls.call_args.args
+                self.assertEqual(args.count("-p"), count)
+                self.assertEqual(args[args.index("--mount-named") + 1].split(":")[0], self.sim.volume)
+                if flag:
+                    self.assertIn("0.0.0.0:7979:7979", args)
+                    self.assertIn("0.0.0.0:7922:7922", args)
+
+    def test_implicit_lan_reuses_configuration_even_across_interrupted_upgrade(self):
+        labels = dict(self.labels(), **self.network_labels())
+        self.record.return_value = "running", labels
+        with patch.dict(os.environ, COUCHMIX_DEV_SSH_PORT="7923"):
+            self.sim.ready(auto_start=True)
+            self.calls.assert_not_called()
+            with self.assertRaisesRegex(cli.Fail, "down --target sim"):
+                self.sim.up(lan=True)
+            self.sim.up()
+        self.assertTrue(self.sim.compatible(labels))
+        self.assertFalse(self.sim.compatible(dict(labels, **self.network_labels(ssh_port=7923))))
+        with self.assertRaisesRegex(cli.Fail, "down --target sim"):
+            self.sim.up(lan_bind="0.0.0.0")
+        cli.write_private(self.sim.recovery_path, json.dumps(("stopped", labels)))
+        self.record.return_value = None
+        self.sim.up()
+        args = self.calls.call_args.args
+        self.assertIn("192.0.2.15:17979:17979", args)
+        self.assertIn("192.0.2.15:17922:17922", args)
+
+    def test_explicit_lan_replaces_saved_custom_bind_and_ports(self):
+        labels = dict(self.labels(), **self.network_labels())
+        self.record.return_value = "stopped", labels
+        with patch.dict(os.environ):
+            os.environ.pop("COUCHMIX_DEV_PAIR_PORT", None)
+            os.environ.pop("COUCHMIX_DEV_SSH_PORT", None)
+            self.sim.up(lan=True)
+            args = self.calls.call_args.args
+            self.assertIn("0.0.0.0:7979:7979", args)
+            self.assertIn("0.0.0.0:7922:7922", args)
+            os.environ["COUCHMIX_DEV_SSH_PORT"] = "17923"
+            self.sim.up(lan_bind="192.0.2.24")
+            args = self.calls.call_args.args
+            self.assertIn("192.0.2.24:7979:7979", args)
+            self.assertIn("192.0.2.24:17923:17923", args)
+
+    def test_remote_up_reports_paired_sim_and_down_names_its_host(self):
+        cid = "123456789abc"
+        entry = dict(user="couch", key="key", addrs=["192.0.2.15"], sim=True, ssh_port=7922)
+        with patch.object(cli, "read_pins", return_value={cid: "hostkey"}):
+            remote = cli.PinnedConsole(cid, entry)
+        with patch.object(remote, "ready"), patch.object(cli, "Agent") as agent, redirect_stdout(io.StringIO()) as out:
+            agent.return_value.sup.return_value = {"state": "playing", "cart": "sample"}
+            cli.cmd_up(argparse.Namespace(), remote, None)
+        self.assertIn("playing sample (paired simulator)", out.getvalue())
+        self.assertNotIn("hardware", out.getvalue())
+        with self.assertRaisesRegex(cli.Fail, "down --target sim on its host"):
+            cli.cmd_down(argparse.Namespace(), remote, None)
+
+    def test_lan_command_prints_pairing_address_and_port(self):
+        with patch.object(cli, "make_target", return_value=self.sim), patch.object(cli, "local_ipv4s", return_value=["192.0.2.21"]), \
+                patch.dict(os.environ, COUCHMIX_DEV_PAIR_PORT="17979"), redirect_stdout(io.StringIO()) as out:
+            cli.main(["up", "--target", "sim", "--lan", "--no-open"])
+            self.assertIn("http://127.0.0.1:6190/", out.getvalue())
+            self.assertIn("pair --console 192.0.2.21 --port 17979", out.getvalue())
+            cli.main(["up", "--target", "sim", "--lan-bind", "192.0.2.40", "--no-open"])
+            self.assertIn("pair --console 192.0.2.40 --port 17979", out.getvalue())
+            cli.main(["up", "--target", "sim", "--no-lan", "--no-open"])
+            self.assertFalse(self.sim.lan)
 
     def test_preflight_rejects_mode_or_unsupported_host_without_install(self):
         with patch.object(self.sim, "_ensure_binary") as install:
@@ -279,6 +391,7 @@ class Simulator(unittest.TestCase):
     def test_failed_recreation_restores_previous_config_and_state(self):
         old_ref = REFERENCE.replace("1" * 64, "2" * 64)
         labels = self.labels(ref=old_ref, mode="1280x720")
+        labels.update(self.network_labels())
         labels[self.sim.owner + ".volume"] = "prior-volume"
         labels[self.sim.owner + ".port"] = "6191"
         for state in ("running", "stopped"):
@@ -295,12 +408,14 @@ class Simulator(unittest.TestCase):
                 with patch.object(cli.Sim, "run", side_effect=operation), \
                         patch.object(cli.Sim, "viewer_ready", return_value=True):
                     with self.assertRaisesRegex(cli.Fail, "could not create replacement"):
-                        self.sim.up()
+                        self.sim.up(lan=False)
                 expected = ["pull", "remove", "create"]
                 self.assertEqual([c[0] for c in calls], expected + (["stop"] if state == "stopped" else []))
                 restore = next(c for c in calls if c[0] == "create")
                 self.assertEqual(restore[1], old_ref)
                 self.assertIn("127.0.0.1:6191:5901", restore)
+                self.assertIn("192.0.2.15:17979:17979", restore)
+                self.assertIn("192.0.2.15:17922:17922", restore)
                 self.assertIn("COUCHMIX_DEV_MODE=1280x720", restore)
                 self.assertTrue(restore[restore.index("--mount-named") + 1].startswith("prior-volume:"))
                 self.assertFalse(Path(self.sim.recovery_path).exists())
@@ -534,7 +649,7 @@ class Simulator(unittest.TestCase):
     def test_install_msb_flag_remains_accepted(self):
         with patch.object(cli.Sim, "up") as up, patch.object(cli, "say"):
             cli.main(["up", "--target", "sim", "--install-msb", "--no-open"])
-            up.assert_called_once_with(None, progress=ANY)
+            up.assert_called_once_with(None, progress=ANY, lan=None, lan_bind=None)
 
 
 if __name__ == "__main__":

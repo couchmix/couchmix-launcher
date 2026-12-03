@@ -369,6 +369,16 @@ class Basics(Base):
         self.assertEqual(set(r["versions"]), {"runner", "launcher", "console", "system", "model", "os", "kernel", "labwc"})
         self.assertEqual(set(r) - {"ok", "reply_to", "versions"}, {"uptime_s", "temperature_c", "throttled"})
 
+    def test_simulator_pairing_arguments(self):
+        from unittest.mock import patch
+        keys = os.path.join(self.tmp, "authorized_keys")
+        with patch.object(service, "Service") as cls, patch.object(service.signal, "signal"):
+            self.assertEqual(service.main(["--devmode-sim", "--devmode-keys", keys,
+                                           "--devmode-ssh-port", "7922"]), 0)
+        args = cls.call_args.args[0]
+        self.assertTrue(args.devmode_sim)
+        self.assertEqual((args.devmode_keys, args.devmode_ssh_port), (keys, 7922))
+
     def test_send_from_the_command_line(self):
         import contextlib
         import io

@@ -66,6 +66,7 @@ class FakeConsole:
         self.tv_key, self.error, self.reply2, self.for_s = tv_key, error, reply2 or {}, for_s
         self.srv = socket.create_server(("127.0.0.1", 0))
         self.port = self.srv.getsockname()[1]
+        self.allow_fields = {}
         self.shown = []        # the codes the TV showed
         self.added = []        # the keys it took
         self.received = []     # every message, in order
@@ -135,7 +136,7 @@ class FakeConsole:
                 if answer == "allow":
                     self.added.append(s["key"])
                     s["outcome"] = {"ok": True, "added": True, "user": self.user, "host": "couchmix",
-                                    "id": self.cid, "fingerprint": fingerprint(s["key"])}
+                                    "id": self.cid, "fingerprint": fingerprint(s["key"]), **self.allow_fields}
                 else:
                     s["outcome"] = {"ok": False, "error": "declined" if answer == "decline" else "expired"}
             self.cv.notify_all()
@@ -257,6 +258,67 @@ class Pair(State):
         self.assertFalse(self.there("pairing.json"))
         for name in ("consoles.json", "known_hosts"):
             self.assertEqual(os.stat(os.path.join(self.state, name)).st_mode & 0o777, 0o600)
+
+    def test_simulator_pairing_uses_advertised_ssh_port(self):
+        self.con.reply2 = self.con.allow_fields = {"ssh_port": 7922, "sim": True}
+        self.assertEqual(self.start("--json")[0], 0)
+        self.assertIs(self.con.received[0]["supports_ssh_port"], True)
+        self.assertEqual(self.pair("--code", self.con.code)[0], 0)
+        tv = cd.PinnedConsole(ID, cd.load_consoles()["consoles"][ID])
+        self.assertTrue(tv.is_sim)
+        opts = tv.ssh_opts()
+        self.assertEqual(opts[opts.index("-p") + 1], "7922")
+        with mock.patch.object(cd, "port_open", return_value=True) as probe:
+            tv.reach()
+            probe.assert_called_once_with("127.0.0.1", 7922)
+            store = cd.load_consoles()
+            store["consoles"][ID]["addrs"].append("192.168.1.99")
+            cd.save_consoles(store)
+            with mock.patch.object(cd, "discover", side_effect=AssertionError("unexpected mDNS lookup")):
+                tv.refind()
+            probe.assert_called_with("192.168.1.99", 7922)
+
+    def test_simulator_repair_by_id_uses_remembered_port_unless_overridden(self):
+        self.con.reply2 = self.con.allow_fields = {"ssh_port": 7922, "sim": True}
+        self.assertEqual(self.start()[0], 0)
+        self.assertEqual(self.pair("--code", self.con.code)[0], 0)
+        with mock.patch.object(cd, "discover", side_effect=AssertionError("unexpected mDNS lookup")):
+            self.assertEqual(self.pair("--console", ID, "--key", self.pub)[0], 0)
+            self.assertEqual(json.loads(self.read("pairing.json"))["port"], self.con.port)
+            store = cd.load_consoles()
+            store["consoles"][ID]["port"] = 1
+            cd.save_consoles(store)
+            self.assertEqual(self.pair("--console", ID, "--port", str(self.con.port), "--key", self.pub)[0], 0)
+            tv = cd.PinnedConsole(ID, store["consoles"][ID])
+            with mock.patch.object(cd, "port_open", return_value=False), self.assertRaisesRegex(
+                    cd.Fail, "up --target sim --lan.*pairing command"):
+                tv.reach()
+
+    def test_invalid_pairing_ports_fail_before_key_creation_or_network_io(self):
+        with mock.patch.object(cd, "pair_key", side_effect=AssertionError("prepared a key")):
+            for port in ("0", "-1", "65536", "70000"):
+                with self.subTest(port=port):
+                    rc, out, _ = self.pair("--console", "127.0.0.1", "--port", port, "--json")
+                    self.assertEqual(rc, 1)
+                    self.assertIn("--port must be a port between 1 and 65535", json.loads(out)["error"])
+
+    def test_pair_refuses_changed_ssh_port(self):
+        self.con.reply2 = {"ssh_port": 7922, "sim": True}
+        self.con.allow_fields = {"ssh_port": 7923, "sim": True}
+        self.assertEqual(self.start()[0], 0)
+        rc, out, _ = self.pair("--code", self.con.code, "--json")
+        self.assertEqual(rc, 1)
+        self.assertIn("SSH port", json.loads(out)["error"])
+        self.assertFalse(cd.read_pins())
+        self.assertFalse(self.there("consoles.json"))
+
+    def test_invalid_transport_fields(self):
+        for fields in ({"ssh_port": 0}, {"ssh_port": 65536}, {"ssh_port": True},
+                       {"ssh_port": "7922"}, {"sim": 1}):
+            with self.subTest(fields=fields):
+                self.con.reply2 = fields
+                self.assertEqual(self.start("--json")[0], 1)
+                self.assertFalse(self.there("pairing.json"))
 
     def test_the_code_is_never_printed(self):
         rc, out, err = self.start()

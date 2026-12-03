@@ -198,7 +198,10 @@ def _serve(args, project, root, lan_grant, lan_token, sim=None):
     if sim is not None:
         import lan_serve
         (output / "catalog.json").write_bytes(_catalog_bytes(catalog, "http://127.0.0.1/catalog.json"))
-        sim.ready(auto_start=True, open_browser=True)
+        if sim.name == "console":
+            sim.ready()
+        else:
+            sim.ready(auto_start=True, open_browser=True)
         with lan_serve.sim_server(sim, output, lan_token, args.port) as (url, proc):
             print(_qr(url))
             print(url, flush=True)

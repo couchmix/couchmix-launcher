@@ -210,6 +210,55 @@ class DevBase(Base):
         return self.eventually(lambda: self.svc.devmode.listening == want) or self.svc.devmode.listening == want
 
 
+class LanSimulator(DevBase):
+    def setUp(self):
+        super().setUp()
+        self.listener = socket.socket()
+        self.addCleanup(self.listener.close)
+        self.listener.bind(("127.0.0.1", 0))
+        self.ssh_port = self.listener.getsockname()[1]
+
+    def args(self, dry_run=True):
+        a = super().args(dry_run)
+        a.devmode_sim, a.devmode_ssh_port = True, self.ssh_port
+        return a
+
+    def test_launcher_hears_when_ssh_starts_and_stops(self):
+        self.patch(devmode, "SIM_SSH_POLL_S", 0.05)
+        self.start()
+        self.assertEqual(self.c.call("devmode")["devmode"]["ssh"], "inactive")
+        self.listener.listen()
+        self.dev(lambda d: d["ssh"] == "active")
+        self.listener.close()
+        self.dev(lambda d: d["ssh"] == "inactive")
+
+    def test_pair_and_persist_without_systemctl(self):
+        self.listener.listen()
+        os.remove(self.helper_path)
+        self.start()
+        d = self.c.call("devmode")["devmode"]
+        self.assertEqual((d["available"], d["on"], d["locked"], d["ssh"], d["extras"], d["keys"]),
+                         (True, True, "sim", "active", "none", 0))
+        self.assertEqual(self.c.call("devmode", on=False)["error"], "locked")
+        self.assertTrue(self.c.call("devmode", on=True)["ok"])
+        pc, old = self.hello()
+        pc.close()
+        self.assertEqual(old["error"], "upgrade_cli")
+        self.assertIn("Update couchmix CLI", old["detail"])
+        pc, hello = self.hello(supports_ssh_port=True)
+        self.addCleanup(pc.close)
+        self.assertEqual((hello["sim"], hello["ssh_port"]), (True, self.ssh_port))
+        reveal = pc.ask({"reveal": NC.hex()})
+        self.assertEqual(self.pending()["peer"], "")
+        self.assertTrue(self.c.call("devmode_pair", accept=True)["ok"])
+        allowed = pc.ask({"pair_wait": reveal["session"]})
+        self.assertEqual((allowed["sim"], allowed["ssh_port"], allowed["added"]), (True, self.ssh_port, True))
+        self.assertEqual(self.c.call("devmode")["devmode"]["keys"], 1)
+        with open(self.keys) as keys:
+            self.assertEqual(keys.read(), ED + "\n")
+        self.assertFalse(any(cmd[0] == "systemctl" for _, cmd in self.ran))
+
+
 class OnAndOff(DevBase):
     def test_the_state_before_anything(self):
         self.start()

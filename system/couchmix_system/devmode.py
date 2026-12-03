@@ -27,6 +27,11 @@ each way:
      "host", "id", "fingerprint"} or {"ok": false, "error": "declined" |
      "expired" | "unknown_session"}. An outcome is kept KEPT_S.
 
+A LAN simulator advertises "sim": true and its nonstandard "ssh_port" in
+replies 2 and 5. For a nonstandard SSH port, message 1 must include
+"supports_ssh_port": true or the server returns "upgrade_cli". The simulator
+keeps its host key, machine ID and authorized_keys in ~/couchmix/dev-sim.
+
 The computer works out the same code and checks it against the one the
 person reads off the TV; only then does it pin the host key and tell them
 to choose Allow. Its nonce is committed to before it sees ours, so
@@ -60,7 +65,7 @@ here and in the helper, and pairing only adds a key.
 
 In the state ("devmode"):
   {"available": bool (the helper is installed), "on": bool, "locked": null |
-   "setup.sh" | "sudo group", "busy": null | "on" | "off", "how": null | "ui" |
+   "setup.sh" | "sudo group" | "sim", "busy": null | "on" | "off", "how": null | "ui" |
    "boot" | "default", "ssh": "active" | "inactive" | ... | null, "keys": n,
    "user", "host", "extras": "none" | "installing" | "installed" | "failed",
    "extras_error", "error": null | why the last on or off didn't work,
@@ -103,6 +108,7 @@ NAME_MAX = 40
 NETWORKS_S = 30.0  # the console's own networks read again at most this often (nearby)
 LISTEN_RETRY_S = (5.0, 60.0)  # a listener that couldn't bind, tried again
 LINE_MAX = devhelper.KEY_LINE_MAX + 512
+SIM_SSH_POLL_S = 15.0  # notice a simulator sshd restart without frequent pre-auth connections
 POLL_S = 2.0  # the state read again this often while something's under way
 JOB_S = 120.0  # systemctl start's wait for the helper (on and off; the extras go on after on)
 HELPER = "/usr/local/libexec/couchmix-devmode"
@@ -198,9 +204,10 @@ class Pairer:
     None; console_id() the id; changed() is news."""
 
     def __init__(self, sel, after, on_key, changed, log, user, host, refusal, console_id, port=PORT,
-                 host_key=HOST_KEY, clock=time.monotonic, bind="", nonce=secrets.token_bytes):
+                 host_key=HOST_KEY, clock=time.monotonic, bind="", nonce=secrets.token_bytes, ssh_port=22, sim=False):
         self.sel, self.after, self.on_key, self.changed, self.log = sel, after, on_key, changed, log
         self.user, self.host, self.refusal, self.console_id = user, host, refusal, console_id
+        self.ssh_port, self.sim = ssh_port, sim
         self.host_key, self.clock, self.bind, self.nonce = host_key, clock, bind, nonce
         self.want_port = self.port = port  # 0: any (tests), and port is the one it got
         self.wanted = False
@@ -228,7 +235,7 @@ class Pairer:
         p = self.pending
         return {"listening": self.listening, "port": self.port, "error": self.error,
                 "pending": {"code": p["code"], "fingerprint": p["key"].fingerprint(), "comment": p["key"].comment,
-                            "name": p["name"], "peer": p["peer"],
+                            "name": p["name"], "peer": "" if self.sim else p["peer"],
                             "for_s": max(0, math.ceil(p["until"] - self.clock()))} if p else None,
                 "last": self.last}
 
@@ -431,6 +438,15 @@ class Pairer:
         self.renew(s)
 
     # ── the messages ──
+    def connection_fields(self):
+        """Optional fields shared by the hello and the final approved result."""
+        fields = {}
+        if self.ssh_port != 22:
+            fields["ssh_port"] = self.ssh_port
+        if self.sim:
+            fields["sim"] = True
+        return fields
+
     def hello(self, c, msg):
         """Message 1: the computer's key and its commitment. The refusals
         that cost nothing first, then the try (counted), then the key."""
@@ -439,6 +455,10 @@ class Pairer:
         if why:
             self.log("devmode_pair_try", peer=peer, result=why)
             return {"ok": False, "error": why}
+        if self.ssh_port != 22 and msg.get("supports_ssh_port") is not True:
+            self.log("devmode_pair_try", peer=peer, result="upgrade_cli")
+            return {"ok": False, "error": "upgrade_cli",
+                    "detail": "Update couchmix CLI to pair with a simulator on a custom SSH port."}
         now = self.clock()
         if self.cooldown_until is not None and now < self.cooldown_until:
             self.log("devmode_pair_try", peer=peer, result="slow_down", cooldown=True)
@@ -474,7 +494,7 @@ class Pairer:
                       "id": cid, "ns": ns}
         self.log("devmode_pair_try", peer=peer, result="hello", fingerprint=key.fingerprint(), comment=key.comment)
         return {"ok": True, "id": cid, "host_key": f"{host.kind} {base64.b64encode(host.blob).decode()}",
-                "nonce": ns.hex(), "user": self.user}
+                "nonce": ns.hex(), "user": self.user, **self.connection_fields()}
 
     def read_host_key(self):
         """sshd's ed25519 host key (world-readable), or None: none yet, or
@@ -572,7 +592,7 @@ class Pairer:
                  name=p["name"], added=added)
         self.last = {"result": "added", "fingerprint": fp, "comment": key.comment, "added": added}
         self.settle(p["session"], {"ok": True, "added": added, "user": self.user, "host": self.host,
-                                   "id": self.console_id(), "fingerprint": fp})
+                                   "id": self.console_id(), "fingerprint": fp, **self.connection_fields()})
         self.changed()
         return True, None
 
@@ -603,9 +623,10 @@ class DevMode:
 
     def __init__(self, run, log, changed, sel, after, keys_path=None, paths=None, helper=HELPER, port=PORT,
                  host=None, user=None, groups=None, clock=time.monotonic, bind="", host_key=HOST_KEY,
-                 console_id=lambda: None, in_setup=lambda: False, nonce=secrets.token_bytes):
+                 console_id=lambda: None, in_setup=lambda: False, nonce=secrets.token_bytes, sim=False, ssh_port=22):
         self.run, self.log, self.changed = run, log, changed
         self.after = after
+        self.sim = sim
         self.paths = paths or devhelper.Paths()
         self.helper = helper
         self.user = user or pwd.getpwuid(os.getuid()).pw_name
@@ -619,13 +640,28 @@ class DevMode:
         self.error = None
         self.polling = False
         self.pairer = Pairer(sel, after, self.add_key, changed, log, self.user, self.host, self.refusal, console_id,
-                             port, host_key, clock, bind, nonce)
+                             port, host_key, clock, bind, nonce, ssh_port=ssh_port, sim=sim)
         self.thread = None
 
     # ── the state ──
     def read(self):
-        """Everything the state says, as it is now. Cheap: two files, one
-        systemctl is-active."""
+        """Read the current SSH service state and authorized key count."""
+        if self.sim:
+            try:
+                with socket.create_connection(("127.0.0.1", self.pairer.ssh_port), timeout=0.2):
+                    ssh = "active"
+            except OSError:
+                ssh = "inactive"
+            st = {"available": True, "on": True, "locked": "sim", "ssh": ssh,
+                  "keys": devhelper.count_keys(self.keys_path), "how": None,
+                  "extras": "none", "extras_error": None, "helper_error": None}
+        else:
+            st = self.read_hardware()
+        with self.lock:
+            self.status = st
+        return st
+
+    def read_hardware(self):
         s = devhelper.read_json(self.paths.state)
         why = devhelper.locked_why(self.user, self.paths, self.groups)
         available = os.path.exists(self.helper) or bool(why)
@@ -645,8 +681,6 @@ class DevMode:
               "helper_error": str(s["error"])[:300] if s.get("error") else None}
         if why:
             st["extras"], st["extras_error"] = "none", None  # setup.sh's, not developer mode's
-        with self.lock:
-            self.status = st
         return st
 
     def poll(self):
@@ -654,6 +688,12 @@ class DevMode:
         before = self.status
         if self.read() != before:
             self.changed()
+        self.schedule_poll()
+
+    def schedule_poll(self):
+        if not self.polling and (self.sim or self.status.get("extras") == "installing"):
+            self.polling = True
+            self.after(SIM_SSH_POLL_S if self.sim else POLL_S, self.poll)
 
     def sync(self):
         """On the loop, whenever the state may have moved: the pairing
@@ -676,15 +716,11 @@ class DevMode:
         return None
 
     def wire(self):
-        """The state's devmode. On the service's loop (publish), which is
-        also where the extras' install is followed: read again every
-        POLL_S while it goes."""
+        """Developer mode state for the launcher, including ongoing status updates."""
         with self.lock:
             st = dict(self.status)
             busy, error = self.busy, self.error
-        if st.get("extras") == "installing" and not self.polling:
-            self.polling = True
-            self.after(POLL_S, self.poll)
+        self.schedule_poll()
         return {**st, "busy": busy, "error": error, "user": self.user, "host": self.host,
                 "pair": self.pairer.wire()}
 

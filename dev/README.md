@@ -125,7 +125,7 @@ and copy it to the macOS clipboard, `t` to switch between
 the TV and the simulator, or `c` for the runtime checks. Press `o` to open
 the simulator's TV window, including after starting with `--no-open`. On a
 hardware TV, `o` opens the loopback viewer configured with `--viewer-port`.
-`q` or Ctrl-C in a simulator dev session asks the game to quit and waits for its
+`q` or Ctrl-C in a local simulator dev session asks the game to quit and waits for its
 final save. The simulator stays warm for 25 idle minutes by default on images that support idle shutdown. Run
 `couchmix down --target sim` to stop it. Use
 `couchmix dev --target sim --ephemeral` to also stop the VM on exit or when
@@ -136,14 +136,16 @@ that retains the simulator cancels the timer. Games, downloads and pack
 transfers pause an armed timer. A full idle interval starts when they finish. Leaving a
 browser TV open on the idle launcher lets the timer expire. Concurrent dev
 sessions keep the VM awake.
+A dev session on a paired LAN simulator clears its idle timer. Stop that
+simulator from its host with `couchmix down --target sim`.
 From another terminal, `couchmix input --pad 1 A right:500ms`
 exercises the input service on the selected console.
 
 Run `couchmix serve` in the project to try **Add a game**, updates and
 content packs on a running sim or a paired TV. Open the printed catalog
-URL in **Add a game** while the command is running. On a sim the CLI
-copies the staged files into the selected guest over msb and serves them
-on guest loopback. On hardware the paired SSH connection authorizes the
+URL in **Add a game** while the command is running. For a simulator the CLI
+copies the staged files into the guest over msb (local) or SSH (paired LAN)
+and serves them on guest loopback. On hardware the paired SSH connection authorizes the
 project's HTTP address and path for the session. Reusing the project and
 port keeps its catalog URL stable.
 
@@ -274,6 +276,24 @@ responds. The viewer and its regular metrics are accessible
 while the launcher loads. To view another development computer over SSH,
 forward port 5901 to your own loopback
 interface. The named volume survives stopped sandboxes and image upgrades.
+
+To develop on one computer and play on another computer's simulator, start
+the TV on the simulator host with `couchmix up --target sim --lan`. Run the
+printed `couchmix pair --console ADDRESS` command on the development computer.
+Enter the code shown on the TV, then choose **Allow** there. In your game
+directory, run `couchmix dev`. If the project already targets another device,
+use `couchmix dev --console ID` with the ID printed by pairing.
+
+The TV stays on host loopback. LAN mode publishes pairing on TCP 7979 and
+key-only SSH on TCP 7922. The CLI sends game updates and viewer events over
+SSH. On the simulator host, `couchmix up --target sim` reuses the saved
+LAN settings. To change them, run `couchmix down --target sim` there first.
+Starting with `--lan` uses all IPv4 interfaces and the default ports.
+Use `--lan-bind ADDRESS` to choose one interface, and set
+`COUCHMIX_DEV_PAIR_PORT` or `COUCHMIX_DEV_SSH_PORT` on that invocation
+to override either port. Starting with `--no-lan` disables LAN access.
+The named volume keeps the simulator identity and paired keys across restarts.
+
 Linux needs read/write access to KVM. macOS requires Apple Silicon and HVF.
 Windows x64 needs Windows Hypervisor Platform and a reboot after enabling it.
 Its persistent state lives on an 8 GiB ext4 named disk so the jail can use

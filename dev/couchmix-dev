@@ -6,7 +6,7 @@
                                        writes simulator instructions for agents
   couchmix-dev doctor [--json]         check the local simulator and SDK
   couchmix-dev --version               show the development kit version
-  couchmix-dev up [--no-open]          start the sim console and open the browser TV
+  couchmix-dev up [--lan] [--no-open]  start the sim, optionally accepting LAN pairing
   couchmix-dev down                    stop it (the running game saves first)
   couchmix-dev run [--watch] [--reset-save]
                                        build, copy the cart over, play it; with
@@ -60,7 +60,9 @@ Standard library only, Python 3.9 or later: macOS's own python3 runs it, as
 does Python on Linux or Windows x64. The standalone zipapp includes the cart
 packer. COUCHMIX_DEV_CONTAINER (couchmix-dev), COUCHMIX_DEV_VOLUME
 (couchmix-dev-state) and COUCHMIX_DEV_PORT (5901) select the local sandbox,
-persistent state volume and loopback viewer port. COUCHMIX_DEV_SSH holds extra ssh arguments for a hardware console
+persistent state volume and loopback viewer port. With up --lan, COUCHMIX_DEV_PAIR_PORT
+(7979) and COUCHMIX_DEV_SSH_PORT (7922) select the published pairing and SSH ports.
+COUCHMIX_DEV_SSH holds extra ssh arguments for a hardware console
 (say "-F ~/.ssh/couchmix_config").
 """
 
@@ -118,7 +120,7 @@ def dev_modules():
 
 dev_modules()
 from cli_common import Fail, NAME_MAX, acquire_file_lock, bootstrap_display, clean_text, say, state_dir, state_path, write_private
-from simulator import LocalSimulator
+from simulator import LocalSimulator, checked_port
 
 
 class GameEnded(Fail):
@@ -326,7 +328,7 @@ def check_console_host(host):
 
 
 class Console:
-    """A hardware console over ssh (Pi 5 or ROCK 5C), deployed via console/pi/deploy.sh."""
+    """A console reached over SSH, including a paired LAN simulator."""
     name = "console"
 
     def __init__(self, host):
@@ -382,6 +384,9 @@ class PinnedConsole(Console):
         user, key = entry.get("user"), entry.get("key")
         if not isinstance(user, str) or not USER_RE.fullmatch(user) or not isinstance(key, str) or not key:
             raise Fail(f"{state_path('consoles.json')}: {cid} is damaged: {COMMAND} forget {cid}, then pair")
+        transport = paired_transport(entry, f"{state_path('consoles.json')}: {cid}")
+        self.ssh_port = transport.get("ssh_port", 22)
+        self.is_sim = transport.get("sim", False)
         self.user, self.key = user, key
         self.addrs = clean_addrs(entry.get("addrs") or [])
         if not self.addrs:
@@ -425,6 +430,8 @@ class PinnedConsole(Console):
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                 "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
                 "-o", "ConnectTimeout=5"]
+        if self.ssh_port != 22:
+            opts += ["-p", str(self.ssh_port)]
         if not sys.stdin.isatty():
             opts += ["-o", "BatchMode=yes"]
         return opts
@@ -436,7 +443,7 @@ class PinnedConsole(Console):
         if self.reached and time.monotonic() - self.reached < 10:
             return
         try:
-            reachable = port_open(self.addr)
+            reachable = port_open(self.addr, self.ssh_port)
         except Fail as network_error:
             try:
                 self.refind()
@@ -448,14 +455,20 @@ class PinnedConsole(Console):
         self.reached = time.monotonic()
 
     def refind(self):
-        say(f"{COMMAND}: {self} doesn't answer; looking for it on this network", sys.stderr)
         store = load_consoles()
-        consoles, _, diagnostics = discover(seconds=1.5, want=self.id, store=store)
-        c = next((c for c in consoles if c["id"] == self.id), None)
-        if c and c["state"] != "dev":
-            raise Fail(f"{self.label}: {NEXT_SAY[c['next']].format(id=self.id, console='')}")
-        for a in (c["addrs"] if c else []):
-            if a != self.addr and port_open(a):
+        if self.is_sim:
+            # Simulator hosts do not advertise the guest over mDNS.
+            entry = store["consoles"].get(self.id, self.entry)
+            candidates = clean_addrs(entry.get("addrs") or [])
+        else:
+            say(f"{COMMAND}: {self} doesn't answer; looking for it on this network", sys.stderr)
+            consoles, _, diagnostics = discover(seconds=1.5, want=self.id, store=store)
+            c = next((c for c in consoles if c["id"] == self.id), None)
+            if c and c["state"] != "dev":
+                raise Fail(f"{self.label}: {NEXT_SAY[c['next']].format(id=self.id, console='')}")
+            candidates = c["addrs"] if c else []
+        for a in candidates:
+            if a != self.addr and port_open(a, self.ssh_port):
                 say(f"{COMMAND}: {self.label} is at {a} now", sys.stderr)
                 self.at(a)
                 e = store["consoles"].get(self.id)
@@ -463,6 +476,10 @@ class PinnedConsole(Console):
                     e["addrs"] = clean_addrs([a] + (e.get("addrs") or []))
                     save_consoles(store)
                 return
+        if self.is_sim:
+            raise Fail(f"can't reach the paired simulator {self.label} at {self.addr} on SSH port {self.ssh_port}. "
+                       f"Run {COMMAND} up --target sim --lan on the simulator host. "
+                       "If its address changed, use the pairing command printed there.")
         hint = ""
         if diagnostics:
             hint = " ".join(dict.fromkeys(e["hint"] for e in send_errors(diagnostics) if e["hint"]))
@@ -517,19 +534,27 @@ class Agent:
         # before ssh tries the address it had: each restart under a watch too.
         getattr(self.target, "reach", lambda: None)()
         try:
-            self.p = subprocess.Popen(self.target.python(AGENT), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            proc = subprocess.Popen(self.target.python(AGENT), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         except OSError as e:
             raise Fail(f"can't reach {self.target}: {e}")
-        self.closed = self.said_closed = False
-        self.pack_options = None
+        reader = threading.Thread(target=self.read, args=(proc,), daemon=True)
+        with self.wlock, self.cv:
+            self.p = proc
+            self.reader = reader
+            self.closed = self.said_closed = False
+            self.handshake_complete = False
+            self.pack_options = None
+            reader.start()
         # Recheck the remote bytes, including removals for covers this session managed.
         self.cover_signatures = dict.fromkeys(self.cover_signatures)
-        self.reader = threading.Thread(target=self.read, daemon=True)
-        self.reader.start()
         try:
             self.hello = self.op("hello", timeout=30)
             if getattr(self, "dev_session", None):
                 self.sup("status", dev_session=self.dev_session)
+            elif getattr(self, "retain_sim", False):
+                self.sup("status", retain_sim=True)
+            with self.cv:
+                self.handshake_complete = True
         except Fail:
             self.close()
             raise Fail(f"can't reach {self.target}")
@@ -541,13 +566,15 @@ class Agent:
             self.close()
             self.start()
 
-    def read(self):
-        for line in self.p.stdout:
+    def read(self, proc):
+        for line in proc.stdout:
             try:
                 m = json.loads(line)
             except ValueError:
                 continue
             with self.cv:
+                if proc is not self.p:
+                    break
                 if "sup" in m:
                     if m["sup"].get("reply_to") == "status" and m["sup"].get("ok"):
                         self.pack_options = pack_options_from_status(m["sup"])
@@ -555,45 +582,60 @@ class Agent:
                         self.pack_options = None
                     m["sup"]["t_recv"] = time.monotonic()
                     self.sup_msgs.append(m["sup"])
-                elif "r" in m:
-                    self.replies[m["r"]] = m
+                elif m.get("r") in self.replies:
+                    self.replies[m["r"]].update(m)
                 self.cv.notify_all()
+        proc.stdout.close()
         with self.cv:
-            self.closed = True
-            self.cv.notify_all()
+            if proc is self.p:
+                self.closed = True
+                self.cv.notify_all()
 
-    def op(self, name, data=None, timeout=30, src=None, **kw):
+    def op(self, name, data=None, timeout=30, src=None, interactive=True, **kw):
         """data, or the file at src, follows the message (send_bytes)."""
         with self.cv:
+            if self.closed:
+                raise Fail(f"lost touch with {self.target}")
+            if not interactive and not self.handshake_complete:
+                raise Fail(f"connecting to {self.target}")
+            # A viewer poll queued behind an upload belongs to this pipe,
+            # including if a reconnect finishes before it acquires wlock.
+            proc = self.p
             self.next_id += 1
             i = self.next_id
+            reply = self.replies[i] = {}
         msg = dict(kw, op=name, id=i)
         try:
             with self.wlock:
+                if self.closed or proc is not self.p:
+                    raise Fail(f"lost touch with {self.target}")
                 if data is None and src is None:
-                    self.p.stdin.write((json.dumps(msg) + "\n").encode())
-                elif self.poll_keys is None:
+                    proc.stdin.write((json.dumps(msg) + "\n").encode())
+                elif not interactive or self.poll_keys is None:
                     self.send_bytes(msg, data, src)
                 else:
                     self.interactive_upload(msg, data, src)
-                self.p.stdin.flush()
-        except OSError:
-            pass  # gone: said below
-        deadline = time.monotonic() + timeout
-        with self.cv:
-            while i not in self.replies:
-                left = deadline - time.monotonic()
-                if self.closed or left <= 0:
-                    raise Fail(f"lost touch with {self.target}" if self.closed
-                               else f"{self.target} didn't answer ({name})")
-                self.wait_for_io(left)
-            r = self.replies.pop(i)
-        if not r.get("ok"):
-            raise Fail(f"{self.target}: {r.get('error')}")
-        return r
+                proc.stdin.flush()
+            deadline = time.monotonic() + timeout
+            with self.cv:
+                while not reply:
+                    if self.closed or proc is not self.p:
+                        raise Fail(f"lost touch with {self.target}")
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise Fail(f"{self.target} didn't answer ({name})")
+                    self.wait_for_io(left, interactive)
+        except OSError as e:
+            raise Fail(f"lost touch with {self.target}: {e}") from e
+        finally:
+            with self.cv:
+                del self.replies[i]
+        if not reply.get("ok"):
+            raise Fail(f"{self.target}: {reply.get('error')}")
+        return reply
 
-    def wait_for_io(self, timeout):
-        if self.poll_keys is not None:
+    def wait_for_io(self, timeout, interactive=True):
+        if interactive and self.poll_keys is not None:
             self.poll_keys()
             timeout = min(timeout, .1)
         self.cv.wait(timeout)
@@ -624,7 +666,7 @@ class Agent:
             if writer.is_alive():
                 self.p.kill()
             writer.join()
-            self.abandon()
+            self._close_input_locked(abandoned=True)
             raise
         if errors:
             raise errors[0]
@@ -672,10 +714,10 @@ class Agent:
             except OSError as e:
                 if e.filename is None and isinstance(e, (BrokenPipeError, ConnectionError)):
                     raise  # the pipe: the far end is gone already
-                self.abandon()
+                self._close_input_locked(abandoned=True)
                 raise Fail(f"can't read {src}: {e}") from None
             except BaseException:
-                self.abandon()
+                self._close_input_locked(abandoned=True)
                 raise
             self.p.stdin.write((json.dumps({"sha256": h.hexdigest(), "keep": keep}) + "\n").encode())
         finally:
@@ -686,13 +728,21 @@ class Agent:
         """End the agent: its input is out of step (a put cut short). Its
         input ends here, so the far end finds the cart cut short, removes
         its temp file and goes; ensure() starts another."""
+        with self.wlock:
+            self._close_input_locked(abandoned=True)
+
+    def _close_input_locked(self, *, abandoned=False):
+        # Called under wlock, including by the upload worker while its
+        # parent holds wlock and waits for that worker to finish.
+        with self.cv:
+            self.closed = True
+            if abandoned:
+                self.said_closed = True
+            self.cv.notify_all()
         try:
             self.p.stdin.close()
         except OSError:
             pass
-        with self.cv:
-            self.closed = self.said_closed = True
-            self.cv.notify_all()
 
     def mark(self):
         with self.cv:
@@ -743,17 +793,15 @@ class Agent:
         return self.op("put", data=data, src=src, path=path, size=size, reserve=reserve, timeout=60 + size / 1e6)
 
     def close(self):
+        with self.wlock:
+            self._close_input_locked()
+            proc, reader = self.p, self.reader
         try:
-            self.p.stdin.close()
-        except OSError:
-            pass
-        try:
-            self.p.wait(timeout=5)
+            proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            self.p.kill()
-            self.p.wait()
-        self.reader.join(2)
-        self.p.stdout.close()
+            proc.kill()
+            proc.wait()
+        reader.join(2)
 
 
 def remote(target, script, *args):
@@ -1738,31 +1786,58 @@ def announce_sim_viewer(port, no_open=False, stream=None, *, keys=None):
         open_viewer(url, host_key=keys.get("host") if keys else None, focus=False)
 
 
+def announce_lan_pairing(bind, port):
+    addresses = [bind]
+    if bind == "0.0.0.0":
+        addresses = local_ipv4s() or ["<simulator-host-ip>"]
+    elif bind == "::":
+        try:
+            local = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6, socket.SOCK_STREAM)
+            addresses = [ip for ip in clean_addrs([a[4][0] for a in local]) if ip != "::1"]
+        except OSError:
+            addresses = []
+        addresses = addresses or ["<simulator-host-ipv6>"]
+    port_flag = f" --port {port}" if port != PAIR_PORT else ""
+    say("Pair from your development computer using any reachable address.")
+    for addr in addresses:
+        say(f"  {COMMAND} pair --console {addr}{port_flag}")
+
+
 def cmd_up(args, target, project):
+    lan, bind = getattr(args, "lan", None), getattr(args, "lan_bind", None)
     if isinstance(target, Console):
+        if lan is not None or bind is not None:
+            raise Fail(f"Run {COMMAND} up --target sim on the simulator host to configure LAN access.")
         target.ready()
         agent = Agent(target)
         try:
             st = agent.sup("status")
         finally:
             agent.close()
-        say(f"{target} is up: {st.get('state')}{' ' + st['cart'] if st.get('cart') else ''}"
-            " (a hardware console starts at boot; console/pi/deploy.sh updates it)")
+        status = f"{target} is up: {st.get('state')}{' ' + st['cart'] if st.get('cart') else ''}"
+        if getattr(target, "is_sim", False):
+            say(f"{status} (paired simulator)")
+        else:
+            say(status + " (a hardware console starts at boot; console/pi/deploy.sh updates it)")
         return
     dev_modules()
     from sdk.progress import BootstrapProgress
     with target.lifecycle(wait=True), BootstrapProgress(None) as progress:
         token = bootstrap_display.set(progress)
         try:
-            target.up(getattr(args, "mode", None), progress=progress)
+            target.up(getattr(args, "mode", None), progress=progress, lan=lan, lan_bind=bind)
             progress.done(2)
         finally:
             bootstrap_display.reset(token)
     announce_sim_viewer(target.port, getattr(args, "no_open", False), keys=getattr(target, "viewer_keys", None))
+    if target.lan:
+        announce_lan_pairing(target.lan_bind, target.pair_port)
 
 
 def cmd_down(args, target, project):
     if isinstance(target, Console):
+        if getattr(target, "is_sim", False):
+            raise Fail(f"Stop the paired simulator with {COMMAND} down --target sim on its host.")
         raise Fail("a hardware console isn't stopped from here")
     with target.lifecycle():
         target.down()
@@ -1809,7 +1884,7 @@ def dev_target(args, project):
         if not sys.stdin.isatty():
             raise Fail(f"pair the TV first with couchmix pair --console {c['id']}")
         pair_begin(argparse.Namespace(console=c["id"], key=None, name=None, json=False,
-                                      port=PAIR_PORT, no_wait=False))
+                                      port=None, no_wait=False))
     return console_for(c["id"], load_consoles())
 
 
@@ -2188,6 +2263,9 @@ def finish_dev_sim(args, target, project, agent):
 def dev_agent(args, target, project):
     with closing(Agent(target)) as agent:
         if not isinstance(target, Sim):
+            if isinstance(target, Console) and (getattr(target, "is_sim", False) or agent.hello.get("viewer")):
+                agent.retain_sim = True
+                agent.sup("status", retain_sim=True)
             yield agent
             return
         agent.dev_session = secrets.token_hex(16)
@@ -2218,10 +2296,34 @@ def dev_agent(args, target, project):
                 say_quiet(message, sys.stderr)
 
 
+def agent_viewer_post(agent, endpoint, payload, session):
+    if agent.closed:
+        return None
+    # The TV's editor runs on the simulator host. Source paths and line
+    # numbers are useful there, but editor links refer to the build machine.
+    if "editor_url" in payload:
+        payload = {k: v for k, v in payload.items() if k != "editor_url"}
+    elif "snapshot" in payload:
+        payload = dict(payload, snapshot=[{k: v for k, v in event.items() if k != "editor_url"}
+                                          for event in payload["snapshot"]])
+    try:
+        return agent.op("viewer_post", endpoint=endpoint, payload=payload, session=session,
+                        timeout=2.0, interactive=False).get("reply")
+    except (Fail, OSError, ValueError):
+        return None
+
+
+def dev_events(agent, target, port, keys):
+    from viewer_push import DevEvents
+    if port is None and isinstance(target, Console) and agent.hello.get("viewer"):
+        return DevEvents(agent, agent_viewer_post)
+    post = partial(viewer_post, host_key=keys["host"]) if keys else viewer_post
+    return DevEvents(port, post)
+
+
 def dev_session(args, project, target, captures, progress=None, first_build=None):
     from terminal_ui import Terminal, LiveLog
     from watcher import BuildWatch
-    from viewer_push import DevEvents
 
     def scan():
         return project.scan(captures)
@@ -2230,11 +2332,10 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
     keys = getattr(target, "viewer_keys", {})
     if port is not None and isinstance(target, Console):
         keys = read_viewer_keys(target)
-    post = partial(viewer_post, host_key=keys["host"]) if keys else viewer_post
     with dev_agent(args, target, project) as agent, cancel_bootstrap_on_error(progress, first_build), \
             closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
             Terminal() as terminal, viewer_attachment(args, project, target) as viewer, \
-            project_watcher(project) as watcher, DevEvents(port, post) as events:
+            project_watcher(project) as watcher, dev_events(agent, target, port, keys) as events:
         announce_tv = isinstance(target, Sim)
         url = viewer_url(port, keys) if port is not None else None
         open_hint = "  o TV" if url else ""
@@ -3966,6 +4067,21 @@ def pair_reply(f, where):
     return r
 
 
+def paired_transport(message, where):
+    port = message.get("ssh_port", 22)
+    sim = message.get("sim", False)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise Fail(f"{where}: invalid SSH port")
+    if not isinstance(sim, bool):
+        raise Fail(f"{where}: invalid simulator flag")
+    fields = {}
+    if port != 22:
+        fields["ssh_port"] = port
+    if sim:
+        fields["sim"] = True
+    return fields
+
+
 def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
     """Messages 1 to 4 with the console at addr: what the TV now asks
     about, {"id", "host_key", "user", "session", "for_s", "code"}, code
@@ -3975,7 +4091,8 @@ def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
     where = f"{addr} port {port}"
     with socket.create_connection((addr, port), timeout=timeout) as s:
         f = s.makefile("rb")
-        pair_line(s, {"pair": 1, "key": key, "commit": pair_commit(nc), "name": name})
+        pair_line(s, {"pair": 1, "key": key, "commit": pair_commit(nc), "name": name,
+                      "supports_ssh_port": True})
         r = pair_reply(f, where)
         if r.get("ok") is not True:
             raise pair_error(r)
@@ -3988,6 +4105,7 @@ def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
             raise Fail(f"{where} answered without a nonce")
         if not isinstance(user, str) or not USER_RE.fullmatch(user):
             raise Fail(f"{where} answered with a user that can't be one")
+        transport = paired_transport(r, where)
         host_key = check_host_key(r.get("host_key"))
         pair_line(s, {"reveal": nc.hex()})
         r = pair_reply(f, where)
@@ -3998,7 +4116,8 @@ def pair_exchange(addr, port, key, name, want=None, timeout=10.0):
                 or not isinstance(for_s, int) or isinstance(for_s, bool) or not 0 < for_s <= 3600:
             raise Fail(f"{where} didn't put the prompt on the TV")
     code = pair_code(key_blob(key), key_blob(host_key), cid, nc, bytes.fromhex(ns))
-    return {"id": cid, "host_key": host_key, "user": user, "session": session, "for_s": for_s, "code": code}
+    return {"id": cid, "host_key": host_key, "user": user, "session": session,
+            "for_s": for_s, "code": code, **transport}
 
 
 def pair_wait(addr, port, session, wait_s):
@@ -4017,23 +4136,26 @@ def pick_console(which, port, store):
     if which:
         cid = which if ID_RE.fullmatch(which) else remembered(which, store)
         if not cid:
-            return {"id": None, "name": which, "addrs": resolve_ips(which), "port": port}
-        consoles, _, _ = discover(want=cid, store=store)
-        c = next((c for c in consoles if c["id"] == cid), None)
+            return {"id": None, "name": which, "addrs": resolve_ips(which), "port": port or PAIR_PORT}
+        e = store["consoles"].get(cid)
+        c = None
+        if not (e and e.get("sim")):
+            consoles, _, _ = discover(want=cid, store=store)
+            c = next((c for c in consoles if c["id"] == cid), None)
         if c is None:
-            e = store["consoles"].get(cid)
             if e and clean_addrs(e.get("addrs") or []):
-                return {"id": cid, "name": clean_text(e.get("name") or cid), "port": port,
+                return {"id": cid, "name": clean_text(e.get("name") or cid),
+                        "port": port or checked_port(e.get("port", PAIR_PORT), "remembered pairing port"),
                         "addrs": clean_addrs(e["addrs"])}
             raise Fail(f"console {cid} didn't answer on this network ({COMMAND} find)")
         if c["next"] in ("verify", "finish_setup", "turn_on_developer_mode"):
             raise Fail(f"{c['name']}: {NEXT_SAY[c['next']].format(id=cid, console='')}")
-        return {"id": cid, "name": c["name"], "addrs": c["addrs"], "port": c["port"]}
+        return {"id": cid, "name": c["name"], "addrs": c["addrs"], "port": port or c["port"]}
     consoles, _, report = discover(store=store)
     ready = [c for c in consoles if c["next"] == "pair"]
     if len(ready) == 1:
         return {"id": ready[0]["id"], "name": ready[0]["name"], "addrs": ready[0]["addrs"],
-                "port": ready[0]["port"]}
+                "port": port or ready[0]["port"]}
     if not consoles:
         raise Fail(find_hint(consoles, report, send_errors(report), store))
     lines = "\n".join(f"  {c['id']}  {c['name']}  {', '.join(c['addrs'])}: "
@@ -4131,6 +4253,8 @@ def pair_key(path):
 
 def cmd_pair(args):
     try:
+        if args.port is not None:
+            checked_port(args.port, "--port")
         if args.finish:
             return pair_allow(args, load_pairing() or pair_none())
         if args.code is not None:
@@ -4175,7 +4299,7 @@ def pair_begin(args):
          "addrs": c["addrs"], "port": c["port"], "host_key": st["host_key"], "user": st["user"],
          "session": st["session"], "salt": salt.hex(), "code_sha256": code_hash(salt, st["code"]),
          "key": priv, "pub": pub, "fingerprint": key_fingerprint(key), "expires": time.time() + st["for_s"],
-         "matched": False}
+         "matched": False, **paired_transport(st, addr)}
     write_private(state_path("pairing.json"), json.dumps(p, indent=2) + "\n")
     if sys.stdin.isatty() and not args.json:
         say(f"{p['name']} ({p['id']}) is asking on its TV whether to allow this computer, and shows a "
@@ -4244,6 +4368,14 @@ def pair_allow(args, p):
             unpin(p["id"])
             drop_pairing()
         raise pair_error(r)
+    try:
+        transport = paired_transport(p, state_path("pairing.json"))
+        if paired_transport(r, p["addr"]) != transport:
+            raise Fail("the console changed its SSH port or simulator flag during pairing")
+    except Fail:
+        unpin(p["id"])
+        drop_pairing()
+        raise
     fp = r.get("fingerprint")
     if r.get("id", p["id"]) != p["id"] or (fp is not None and fp != p.get("fingerprint")):
         unpin(p["id"])
@@ -4254,7 +4386,7 @@ def pair_allow(args, p):
     store = load_consoles()
     store["consoles"][p["id"]] = {"name": clean_text(p["name"]) or p["id"], "user": user,
                                   "addrs": clean_addrs([p["addr"]] + list(p.get("addrs") or [])),
-                                  "port": int(p["port"]), "key": p["key"], "paired_at": int(time.time())}
+                                  "port": int(p["port"]), "key": p["key"], "paired_at": int(time.time()), **transport}
     if not store["default"]:
         store["default"] = p["id"]
     save_consoles(store)
@@ -4304,8 +4436,12 @@ def cmd_forget(args):
         store["default"] = None
     save_consoles(store)
     unpin(cid)
-    say(f"forgot {gone.get('name') or cid} ({cid}); on the console, turning developer mode off and on "
-        "takes this computer's key away")
+    if gone.get("sim"):
+        say(f"forgot {gone.get('name') or cid} ({cid}). To revoke this computer's key, remove its "
+            "entry from ~/couchmix/dev-sim/authorized_keys inside the simulator.")
+    else:
+        say(f"forgot {gone.get('name') or cid} ({cid}); on the console, turning developer mode off and on "
+            "takes this computer's key away")
     return 0
 
 
@@ -4546,6 +4682,9 @@ def main(argv=None):
         s.set_defaults(fn=cmd_pack)
 
     s = sub.add_parser("up", parents=[common], help="start the sim console")
+    s.add_argument("--lan", action=argparse.BooleanOptionalAction, default=None,
+                   help="publish simulator pairing and SSH on the LAN (default off on first start)")
+    s.add_argument("--lan-bind", metavar="ADDR", help="bind pairing and SSH to this IP address (implies --lan)")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--mode", help="the output, WxH (default 1920x1080, the Pi's)")
     s.set_defaults(fn=cmd_up)
@@ -4623,7 +4762,7 @@ def main(argv=None):
     s.add_argument("--finish", action="store_true", help="wait for Allow on the TV, after --code --no-wait")
     s.add_argument("--json", action="store_true", help="as JSON, for a program (or a coding agent)")
     s.add_argument("--name", help="what the TV calls this computer (default: its host name)")
-    s.add_argument("--port", type=int, default=PAIR_PORT, help=argparse.SUPPRESS)
+    s.add_argument("--port", type=int, help="override the pairing port (default 7979 for a new address)")
     s.set_defaults(fn=cmd_pair)
 
     s = sub.add_parser("use", parents=[here], help="make a paired console the default (and this project's)")
@@ -4670,13 +4809,16 @@ def main(argv=None):
                 try:
                     token = lan_serve.project_token(project.dir, state_dir())
                     if kind == "sim" or (kind is None and not which):
+                        tv = Sim()
+                    else:
+                        cid = remembered(which, store)
+                        if not cid:
+                            raise Fail("LAN publisher access requires a paired console; run couchmix pair first")
+                        tv = PinnedConsole(cid, store["consoles"][cid])
+                    if tv.name == "sim" or tv.is_sim:
                         if args.bind not in (None, "127.0.0.1"):
-                            raise Fail("--target sim serves on the guest's loopback address (127.0.0.1)")
-                        return distribution.run(args, project, lan_token=token, sim=Sim())
-                    cid = remembered(which, store)
-                    if not cid:
-                        raise Fail("LAN publisher access requires a paired console; run couchmix pair first")
-                    tv = PinnedConsole(cid, store["consoles"][cid])
+                            raise Fail("a simulator serves on the guest's loopback address (127.0.0.1)")
+                        return distribution.run(args, project, lan_token=token, sim=tv)
                     route = lan_serve.routed_address(tv)
                 except (OSError, ValueError) as e:
                     raise Fail(f"could not set up this publisher: {e}") from e

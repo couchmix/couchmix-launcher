@@ -25,6 +25,11 @@ account = pwd.getpwnam("couch")
 state = Path(account.pw_dir, "couchmix")
 state.mkdir(exist_ok=True)
 os.chown(state, account.pw_uid, account.pw_gid)
+if os.environ.get("COUCHMIX_DEV_LAN") == "1":
+    # OpenSSH checks ownership and mode all the way up to the home directory.
+    for path in (Path(account.pw_dir), state):
+        path.chmod(path.stat().st_mode & ~0o022)
+    subprocess.run(["install", "-d", "-m", "0755", "/run/sshd"], check=True)
 subprocess.run(["install", "-d", "-g", "input", "-m", "2755", "/dev/couchmix-pads"], check=True)
 subprocess.run(["/usr/lib/systemd/systemd-udevd", "--daemon", "--resolve-names=early"], check=True)
 subprocess.run(["udevadm", "trigger", "--action=add", "--subsystem-match=misc", "--sysname-match=uinput"], check=True)
@@ -46,8 +51,9 @@ if os.uname().machine == "x86_64":
 
 env = dict(PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
            HOME=account.pw_dir, USER=account.pw_name, LOGNAME=account.pw_name)
-if "COUCHMIX_DEV_MODE" in os.environ:
-    env["COUCHMIX_DEV_MODE"] = os.environ["COUCHMIX_DEV_MODE"]
+for key in ("COUCHMIX_DEV_MODE", "COUCHMIX_DEV_LAN", "COUCHMIX_DEV_PAIR_PORT", "COUCHMIX_DEV_SSH_PORT"):
+    if key in os.environ:
+        env[key] = os.environ[key]
 child = subprocess.Popen(["/home/couch/couchmix-dev/start"], cwd=account.pw_dir, env=env,
                          user=account.pw_uid, group=account.pw_gid,
                          extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),

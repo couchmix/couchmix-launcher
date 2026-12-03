@@ -1,5 +1,8 @@
 """Viewer launch coordination and compiler feedback, without starting a VM."""
 import asyncio
+from contextlib import closing
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +11,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from test_tool import load_tool
+from test_tool import Here, load_tool
 
 try:
     from aiohttp.test_utils import TestClient, TestServer
@@ -177,6 +180,84 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         self.origin = str(self.client.make_url("/")).rstrip("/")
         self.headers = {"X-Couchmix-Host": self.keys["host"]}
+
+    @unittest.skipUnless(os.name == "posix", "uses local guest Python transport")
+    async def test_guest_agent_relays_remote_dev_session_to_its_own_viewer(self):
+        cli = load_tool()
+        cli.dev_modules()
+        port = self.client.port
+
+        class Guest(Here, cli.Console):
+            def python(self, script, *args):
+                # Redirect the guest's fixed loopback endpoint to this isolated viewer.
+                fixture = f"""import http.client
+connect = http.client.HTTPConnection
+def viewer_connection(host, port, *, timeout):
+    assert (host, port) == ("127.0.0.1", 5901)
+    return connect(host, {port}, timeout=timeout)
+http.client.HTTPConnection = viewer_connection
+"""
+                return super().python(fixture + script, *args)
+
+        target = Guest(str(self.root))
+        with closing(cli.Agent(target)) as agent:
+            self.assertFalse(agent.hello["viewer"])
+            key_file = self.root / "couchmix/.viewer-keys"
+            key_file.parent.mkdir()
+            key_file.write_bytes(self.key_file.read_bytes())
+            agent.hello = agent.op("hello")
+            self.assertTrue(agent.hello["viewer"])
+            events = cli.dev_events(agent, target, None, {})
+            agent.poll_keys = lambda: self.fail("viewer polled the user's keyboard")
+            async def post(endpoint, payload, session=None):
+                return await asyncio.to_thread(events.post, events.transport, endpoint, payload,
+                                               session or events.session)
+            for invalid in ({"endpoint": "/api/stats"}, {"payload": "x"}, {"session": ""}, {"session": "x" * 129}):
+                fields = dict(endpoint="/_dev/build", payload={}, session="test")
+                fields.update(invalid)
+                with self.assertRaisesRegex(cli.Fail, "invalid viewer event"):
+                    await asyncio.to_thread(agent.op, "viewer_post", interactive=False, **fields)
+            self.assertEqual(await post("/_dev/build", {"state": "building"}), {})
+            self.assertIsNone(await post("/_dev/reload", {}, "another-session"))
+            # Replace the viewer's key during a live session. The next request
+            # must retry with the current key without returning it to the host.
+            self.keys["host"] = "a" * 64
+            key_file.write_text(json.dumps(self.keys))
+            error = {"state": "build_error", "message": "bad expression", "file": "src/game.c",
+                     "line": 42, "editor_url": "vscode://file/home/dev/src/game.c:42"}
+            await asyncio.to_thread(events.publish, error)
+            self.assertFalse(events.dirty)
+            crash = dict(error, state="crashed", message="segmentation fault")
+            agent.p.kill()
+            agent.reader.join(2)
+            self.assertTrue(agent.closed)
+            await asyncio.to_thread(events.publish, crash)
+            self.assertTrue(events.dirty)
+            events.append_log("from game")
+            agent.poll_keys = None
+            agent.ensure()
+            await asyncio.to_thread(events.exchange)
+            self.assertFalse(events.dirty)
+            async with self.client.ws_connect("/ws/dev", origin=self.origin, protocols=self.protocols) as ws:
+                self.assertEqual(await ws.receive_json(timeout=2), {"state": "log", "lines": ["from game"]})
+                self.assertEqual(await ws.receive_json(timeout=2), {k: v for k, v in crash.items() if k != "editor_url"})
+                await asyncio.to_thread(events.publish, error)
+                self.assertEqual(await ws.receive_json(timeout=2), {k: v for k, v in error.items() if k != "editor_url"})
+                async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as tab:
+                    token = (await tab.receive_json())["token"]
+                    response = await self.client.post("/api/reload", headers={"Origin": self.origin,
+                                                                              "X-Couchmix-Viewer": token})
+                    self.assertEqual(response.status, 200)
+                    await asyncio.to_thread(events.exchange)
+                    self.assertTrue(events.take_reload())
+                success = {"state": "reloaded", "duration_s": .45}
+                await asyncio.to_thread(events.publish, success)
+                self.assertEqual(await ws.receive_json(timeout=2), success)
+                await asyncio.to_thread(events.__exit__, None, None, None)
+                self.assertEqual(await ws.receive_json(timeout=2), {"state": "idle"})
+            await self.client.close()
+            self.assertIsNone(await post("/_dev/reload", {}))
+            self.assertFalse(agent.closed)
 
     async def test_open_claim_and_viewer_disconnect(self):
         async def claim():
@@ -360,7 +441,7 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
         replacement = TestClient(TestServer(application(self.root, self.rfb_port, self.root / "sock", key_file=self.key_file)))
         await replacement.start_server()
         self.addAsyncCleanup(replacement.close)
-        host.port = replacement.port
+        host.transport = replacement.port
         await verify_recovery(replacement)
 
     async def test_log_retry_is_idempotent_and_reload_toast_is_live_only(self):

@@ -47,7 +47,7 @@ def project_token(directory, state):
 def routed_address(target):
     target.reach()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect((target.addr, 22))
+        sock.connect((target.addr, getattr(target, "ssh_port", 22)))
         return sock.getsockname()[0]
 
 

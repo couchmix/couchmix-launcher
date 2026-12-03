@@ -161,11 +161,11 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         identity, _ = key("client")
         user = getpass.getuser()
         (settings / "known_hosts").write_text(" ".join(["couchmix-" + CID, *public]) + "\n")
-        (settings / "consoles.json").write_text(json.dumps({"default": CID, "consoles": {
-            CID: {"user": user, "name": "Fixture TV", "key": str(identity), "addrs": ["127.0.0.1"]}}}))
         with socket.socket() as pick:
             pick.bind(("127.0.0.1", 0))
             port = pick.getsockname()[1]
+        (settings / "consoles.json").write_text(json.dumps({"default": CID, "consoles": {
+            CID: {"user": user, "name": "Fixture TV", "key": str(identity), "ssh_port": port, "addrs": ["127.0.0.1"]}}}))
         force = root / "console-login"
         force.write_text("#!/bin/sh\nexport HOME=" + shlex.quote(str(home)) +
                          "\nexport COUCHMIX_SOCKET=" + shlex.quote(str(home / "sup.sock")) +
@@ -197,8 +197,7 @@ ForceCommand {force}
             "name": "sample", "cart": "game.cmx", "watch": ["trigger"]}))
         client_log = open(root / "cli.log", "wb")
         self.addCleanup(client_log.close)
-        env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config %x ${HOME}"),
-                   COUCHMIX_DEV_SSH=f"-F {os.devnull} -p {port}", VIEWER_TEST_SSH_PORT=str(port))
+        env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config %x ${HOME}"))
         viewer_port = str(self.client.make_url("/").port)
         proc = subprocess.Popen([sys.executable, __file__, "--drive", "--target", "console",
                                  "--console", CID, "--viewer-port", viewer_port],
@@ -266,9 +265,5 @@ ForceCommand {force}
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--drive"]:
         cli = load_tool()
-        # The fixture listens on an ephemeral port. All remaining commands
-        # are the unmodified CLI and real OpenSSH with a pinned host key.
-        open_port = cli.port_open
-        cli.port_open = lambda addr: open_port(addr, int(os.environ["VIEWER_TEST_SSH_PORT"]))
         sys.exit(cli.main(["dev", *sys.argv[2:]]))
     unittest.main()

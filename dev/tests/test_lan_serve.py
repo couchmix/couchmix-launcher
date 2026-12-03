@@ -50,6 +50,14 @@ class LANServe(unittest.TestCase):
                 distribution._serve(SimpleNamespace(port=0), project, Path(tmp), None, "a" * 32, sim)
         sim.ready.assert_not_called()
 
+    def test_routed_address_uses_selected_ssh_port(self):
+        target = SimpleNamespace(addr="192.0.2.10", ssh_port=7922, reach=mock.Mock())
+        with mock.patch.object(socket, "socket") as create:
+            sock = create.return_value.__enter__.return_value
+            sock.getsockname.return_value = ("192.0.2.20", 43123)
+            self.assertEqual(lan_serve.routed_address(target), "192.0.2.20")
+            sock.connect.assert_called_once_with(("192.0.2.10", 7922))
+
     def test_serve_target_selection(self):
         cli = load_tool()
         project = SimpleNamespace(cfg={"target": "sim"}, dir="project")
@@ -61,6 +69,8 @@ class LANServe(unittest.TestCase):
                 mock.patch.object(lan_serve, "routed_address", return_value="192.168.2.2"), \
                 mock.patch.object(lan_serve, "project_token", return_value="test-token"), \
                 mock.patch.object(distribution, "run", return_value=0) as run:
+            sim.return_value.name = "sim"
+            pinned.return_value.is_sim = False
             self.assertEqual(cli.main(["serve"]), 0)
             consoles.assert_not_called()
             self.assertEqual(run.call_args.kwargs, {"lan_token": "test-token", "sim": sim.return_value})
@@ -76,6 +86,10 @@ class LANServe(unittest.TestCase):
             self.assertEqual(cli.main(["--target", "sim", "serve"]), 0)
             self.assertEqual(run.call_args.kwargs, {"lan_token": "test-token", "sim": sim.return_value})
             pinned.assert_called_once()
+
+            pinned.return_value.is_sim = True
+            self.assertEqual(cli.main(["serve", "--console", "second"]), 0)
+            self.assertEqual(run.call_args.kwargs, {"lan_token": "test-token", "sim": pinned.return_value})
 
             project.cfg.clear()
             store["default"] = None

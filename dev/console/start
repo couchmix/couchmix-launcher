@@ -74,8 +74,60 @@ service supervisor env COUCHMIX_DEV_START_PID="$$" python3 "$HOME/couchmix-conso
   --no-scope --dev-backtraces --drain-on-stop --runner-arg=--fullscreen
 supervisor_service=$!
 service input python3 "$HOME/couchmix-console/input/couchmix_input.py"
+set --
+if [ "${COUCHMIX_DEV_LAN:-}" = 1 ]; then
+  # Persist the console ID and SSH keys in the named state volume.
+  set -e
+  sim=$STATE/dev-sim
+  install -d -m 0700 "$sim"
+  if [ ! -s "$sim/machine-id" ]; then
+    tr -d '-' < /proc/sys/kernel/random/uuid > "$sim/machine-id.new"
+    mv "$sim/machine-id.new" "$sim/machine-id"
+  fi
+  host_key=$sim/ssh_host_ed25519_key
+  if [ ! -s "$host_key" ]; then
+    # Publish the private key only after generation completes. A VM stopped
+    # during first boot can then finish initializing this identity on restart.
+    rm -f "$host_key.new" "$host_key.new.pub"
+    ssh-keygen -q -t ed25519 -N '' -f "$host_key.new"
+    mv "$host_key.new.pub" "$host_key.pub"
+    mv "$host_key.new" "$host_key"
+  fi
+  chmod 0600 "$host_key"
+  if [ ! -s "$host_key.pub" ]; then
+    ssh-keygen -y -f "$host_key" > "$host_key.pub.new"
+    mv "$host_key.pub.new" "$host_key.pub"
+  fi
+  (umask 077 && touch "$sim/authorized_keys")
+  chmod 0600 "$sim/authorized_keys"
+  ssh_port=${COUCHMIX_DEV_SSH_PORT:-7922}
+  config=$XDG_RUNTIME_DIR/sshd_config
+  cat > "$config" <<EOF
+Port $ssh_port
+ListenAddress 0.0.0.0
+ListenAddress ::
+HostKey $host_key
+PidFile $XDG_RUNTIME_DIR/sshd.pid
+AuthorizedKeysFile $sim/authorized_keys
+UsePAM no
+StrictModes yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers couch
+DisableForwarding yes
+PermitTunnel no
+SetEnv XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR WAYLAND_DISPLAY=$WAYLAND_DISPLAY
+EOF
+  /usr/sbin/sshd -t -f "$config"
+  service sshd /usr/sbin/sshd -D -e -f "$config"
+  set -- --machine-id "$sim/machine-id" --devmode-sim --devmode-keys "$sim/authorized_keys" \
+    --devmode-host-key "$host_key.pub" --devmode-port "${COUCHMIX_DEV_PAIR_PORT:-7979}" --devmode-ssh-port "$ssh_port"
+  set +e
+fi
 service system env PATH="$HOME/couchmix-system/sim/bin:$PATH" PYTHONPATH="$HOME/couchmix-system" \
-  python3 -m couchmix_system --power-dry-run --runner-stamp "$HOME/couchmix-runner.stamp"
+  python3 -m couchmix_system --power-dry-run --runner-stamp "$HOME/couchmix-runner.stamp" "$@"
 service launcher env PYTHONPATH="$HOME/couchmix-launcher" QT_QPA_PLATFORM=wayland \
   QT_WAYLAND_DISABLE_WINDOWDECORATION=1 python3 -m couchmix_launcher
 

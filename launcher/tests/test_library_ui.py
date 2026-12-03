@@ -163,7 +163,7 @@ class Actions(unittest.TestCase):
         self.assertEqual(cmds, {"Play": "play", "Check for updates": "check_update",
                                 "Delete": "remove", "Clear save data": "clear_save"})
         self.assertEqual(dict(lib.actions({"state": "failed"}))["Retry"], "download")
-        self.assertEqual(sorted(lib.CONFIRM), ["clear_save", "discard_download", "remove"])
+        self.assertEqual(sorted(lib.CONFIRM), ["clear_save", "discard_download", "remove", "unfollow_catalog"])
         title, body, yes = lib.CONFIRM["remove"]
         self.assertEqual((title.format(name="Alpha"), yes), ("Delete Alpha?", "Delete"))
         self.assertIn("save data is kept", body)

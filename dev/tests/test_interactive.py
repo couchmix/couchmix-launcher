@@ -29,7 +29,7 @@ def drive():
                 "addrs": ["127.0.0.1"], "next": "pair"}
     other = dict(selected, id="aabbccddeeff", name="Other TV")
     cli.discover = lambda **kwargs: ([other, selected], [], cli.new_report())
-    cli.port_open = lambda addr: addr == "127.0.0.1"
+    cli.port_open = lambda addr, port: addr == "127.0.0.1"
     target = HereWithSup(home)
     def transport(self, script, *args):
         if script == cli.CAPTURE:
@@ -282,6 +282,134 @@ while not (state / "finish").exists():
                 agent.put(stage, data=b"cart", reserve=0)
                 self.assertTrue((Path(tmp) / "couchmix" / stage).exists())
             self.assertFalse((Path(tmp) / "couchmix" / stage).exists())
+
+    def test_remote_dev_retains_sim_on_connect_and_reconnect(self):
+        cli = load_tool()
+        class Remote(HereWithSup, cli.Console):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(FakeSupervisor(tmp)) as supervisor:
+            keys = Path(tmp) / "couchmix/.viewer-keys"
+            keys.parent.mkdir()
+            remote = Remote(tmp)
+            for paired, viewer, should_retain in ((True, False, True), (False, True, True), (False, False, False)):
+                with self.subTest(paired=paired, viewer=viewer), patch.object(
+                        supervisor, "handle", wraps=supervisor.handle) as handle:
+                    remote.is_sim = paired
+                    if viewer:
+                        keys.touch()
+                    else:
+                        keys.unlink(missing_ok=True)
+                    with cli.dev_agent(argparse.Namespace(), remote, Mock()) as agent:
+                        agent.p.kill()
+                        agent.reader.join(2)
+                        agent.ensure()
+                    requests = [call.args[1] for call in handle.call_args_list]
+                    self.assertEqual(requests, [{"cmd": "status", "retain_sim": True}] * (2 if should_retain else 0))
+
+    def test_background_agent_request_waits_for_upload(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        cli = load_tool()
+        reading, resume = threading.Event(), threading.Event()
+        data = b"cart" * 4096
+        class StalledCart:
+            def read(self, size):
+                reading.set()
+                if not resume.wait(3):
+                    raise TimeoutError("fixture upload stalled")
+                return data
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(cli.Agent(Here(tmp))) as agent, \
+                ThreadPoolExecutor(1) as pool:
+            def poll_viewer():
+                self.assertTrue(reading.wait(2))
+                resume.set()
+                return cli.agent_viewer_post(agent, "/_dev/reload", {}, "test")
+            post = pool.submit(poll_viewer)
+            agent.poll_keys = lambda: self.assertIs(threading.current_thread(), threading.main_thread())
+            self.assertTrue(agent.op("put", data=StalledCart(), path="carts/demo.cmx",
+                                     size=len(data), reserve=0)["ok"])
+            self.assertIsNone(post.result(timeout=3))
+            self.assertEqual((Path(tmp) / "couchmix/carts/demo.cmx").read_bytes(), data)
+
+    def test_queued_request_cannot_cross_an_abandoned_upload_and_reconnect(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import io
+        import threading
+        cli = load_tool()
+        queued, release = threading.Event(), threading.Event()
+        lock = threading.Lock()
+        class WriterLock:
+            def __enter__(self):
+                if threading.current_thread().name.startswith("viewer"):
+                    queued.set()
+                    if not release.wait(4):
+                        raise AssertionError("viewer did not resume")
+                if not lock.acquire(timeout=2):
+                    raise AssertionError("upload worker tried to acquire its parent's writer lock")
+            def __exit__(self, *args):
+                lock.release()
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(cli.Agent(Here(tmp))) as agent, \
+                ThreadPoolExecutor(1, thread_name_prefix="viewer") as pool:
+            previous = agent.p
+            agent.wlock = WriterLock()
+            queued_reply = pool.submit(agent.op, "hello", interactive=False)
+            try:
+                self.assertTrue(queued.wait(2))
+                agent.poll_keys = lambda: None
+                with self.assertRaisesRegex(cli.Fail, "got shorter"):
+                    agent.op("put", path="carts/demo.cmx", data=io.BytesIO(), size=1)
+                self.assertTrue(agent.closed)
+                agent.ensure()
+            finally:
+                release.set()
+            with self.assertRaisesRegex(cli.Fail, "lost touch"):
+                queued_reply.result(timeout=2)
+            # A final status and EOF from a retired process must not update
+            # the new connection's caches or disconnect its reader.
+            mark = agent.mark()
+            previous.stdout = io.BytesIO(b'{"sup":{"event":"disconnected"}}\n')
+            agent.read(previous)
+            self.assertEqual(agent.mark(), mark)
+            self.assertTrue(agent.op("hello")["ok"])
+            self.assertFalse(agent.replies)
+
+    def test_background_requests_wait_for_reconnect_hello_and_retention(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        cli = load_tool()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(cli.Agent(Here(tmp))) as agent, \
+                ThreadPoolExecutor(1) as pool:
+            agent.retain_sim = True
+            agent.abandon()
+            hello, retained = threading.Event(), threading.Event()
+            allow_hello, allow_retain = threading.Event(), threading.Event()
+            op = agent.op
+            def pause_hello(name, **kw):
+                hello.set()
+                self.assertTrue(allow_hello.wait(3))
+                return op(name, **kw)
+            def pause_retain(cmd, *, retain_sim):
+                self.assertEqual((cmd, retain_sim), ("status", True))
+                retained.set()
+                self.assertTrue(allow_retain.wait(3))
+            with patch.object(agent, "op", pause_hello), patch.object(agent, "sup", pause_retain):
+                reconnect = pool.submit(agent.ensure)
+                try:
+                    self.assertTrue(hello.wait(2))
+                    with self.assertRaisesRegex(cli.Fail, "connecting"):
+                        op("hello", interactive=False)
+                    allow_hello.set()
+                    self.assertTrue(retained.wait(2))
+                    with self.assertRaisesRegex(cli.Fail, "connecting"):
+                        op("hello", interactive=False)
+                finally:
+                    allow_hello.set()
+                    allow_retain.set()
+                reconnect.result(timeout=3)
+            self.assertTrue(op("hello", interactive=False)["ok"])
 
     def test_cancel_stalled_dev_screenshot_removes_partial_file(self):
         cli = load_tool()

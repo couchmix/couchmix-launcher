@@ -53,7 +53,7 @@ ERRORS = {"failed": "That didn't work. Try again in a moment.",
           "timeout": "That took too long. Try again in a moment.",
           "not_installed": NOT_INSTALLED,
           "not_allowed": "The console's system doesn't allow it here.",
-          "locked": "Developer mode stays on here: this console was set up by setup.sh.",
+          "locked": "Developer mode stays on for this console.",
           "busy": "Still working on the last change. Try again in a moment.",
           "port_busy": "Something else is using the port it listens on, so computers can't pair.",
           "not_on": "Developer mode isn't on."}
@@ -334,6 +334,10 @@ class DevModeScreen:
             v["line"] = OFF_LINE
         else:
             v["line"], v["command"] = READY_LINE, READY_COMMAND
+            if d.get("locked") == "sim":
+                v["command"] = "couchmix pair --console <simulator-host>"
+                if pair.get("port") and pair["port"] != 7979:
+                    v["command"] += f" --port {pair['port']}"
             v["rows"] = self.dev_rows()
         if err and st in ("off", "on"):
             v["note"], v["tone"] = ERRORS.get(err, ERRORS["failed"]), "bad"
@@ -347,10 +351,13 @@ class DevModeScreen:
     def dev_rows(self):
         d = self.dev
         up = d.get("ssh") in ("active", None)
-        # On goes without saying here (the title and Ready say it), but
-        # not that it's setup.sh's.
-        rows = [{"label": "Developer mode", "detail": "On, set up by setup.sh", "tone": ""}] if d.get("locked") else []
-        rows += [{"label": "SSH", "detail": f"{d['user']}@{self.dev_ssh_host()}" if up else "Not running",
+        rows = []
+        sim = d.get("locked") == "sim"
+        if d.get("locked"):
+            detail = "On (simulator LAN)" if sim else "On, set up by setup.sh"
+            rows.append({"label": "Developer mode", "detail": detail, "tone": ""})
+        ssh = "Ready" if sim else f"{d['user']}@{self.dev_ssh_host()}"
+        rows += [{"label": "SSH", "detail": ssh if up else "Not running",
                   "tone": "" if up else "coral"},
                  {"label": "Keys", "detail": str(d["keys"]) if d.get("keys") else "None yet",
                   "tone": "" if d.get("keys") else "muted"}]

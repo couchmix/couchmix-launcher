@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from functools import partial
 import hashlib
 import importlib.resources
+import ipaddress
 import json
 import os
 import re
@@ -11,6 +12,26 @@ import sys
 import time
 
 from cli_common import Fail, acquire_file_lock, clean_text, say, state_dir, state_path, write_private
+
+
+def checked_port(value, name):
+    try:
+        port = int(value)
+        if not 1 <= port <= 65535:
+            raise ValueError
+        return port
+    except (TypeError, ValueError):
+        raise Fail(f"{name} must be a port between 1 and 65535") from None
+
+
+def bind_address(value):
+    try:
+        addr = ipaddress.ip_address(value)
+        if addr.is_multicast or "%" in str(addr):
+            raise ValueError
+        return str(addr)
+    except ValueError:
+        raise Fail("--lan-bind must be a local IP address such as 192.168.1.10 or 0.0.0.0") from None
 
 
 def sim_resources():
@@ -46,12 +67,9 @@ class LocalSimulator:
         for value in (container, volume):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value):
                 raise Fail("the simulator sandbox and volume names must be simple names")
-        try:
-            self.port = int(os.environ.get("COUCHMIX_DEV_PORT", 5901) if port is None else port)
-            if not 1 <= self.port <= 65535:
-                raise ValueError
-        except ValueError:
-            raise Fail("COUCHMIX_DEV_PORT must be a port between 1 and 65535") from None
+        self.port = checked_port(os.environ.get("COUCHMIX_DEV_PORT", 5901) if port is None else port,
+                                 "COUCHMIX_DEV_PORT")
+        self.lan = None  # An observer accepts the running guest's network configuration.
         # Windows directory-backed shares report zero free bytes to statvfs.
         # ext4 supplies the POSIX modes, hardlinks and durable renames used
         # for validated installs inside the guest.
@@ -169,16 +187,50 @@ class LocalSimulator:
                        "kit, or set COUCHMIX_DEV_IMAGE to the exact OCI digest for a development build.")
         return reference
 
+    def configure_lan(self, labels, lan=None, bind=None):
+        # Plain up, automatic starts and rollback inherit the saved configuration.
+        # An explicit --lan or --lan-bind specifies a fresh set of LAN options.
+        if bind is not None:
+            lan = True
+        self.lan = labels.get(self.owner + ".lan") == "1" if lan is None else lan
+        if not self.lan:
+            return
+        if lan is None:
+            self.lan_bind = bind_address(labels.get(self.owner + ".lan_bind", "0.0.0.0"))
+            pair = labels.get(self.owner + ".pair_port", 7979)
+            ssh = labels.get(self.owner + ".ssh_port", 7922)
+        else:
+            self.lan_bind = bind or "0.0.0.0"
+            pair = os.environ.get("COUCHMIX_DEV_PAIR_PORT", 7979)
+            ssh = os.environ.get("COUCHMIX_DEV_SSH_PORT", 7922)
+        self.pair_port = checked_port(pair, "COUCHMIX_DEV_PAIR_PORT")
+        self.ssh_port = checked_port(ssh, "COUCHMIX_DEV_SSH_PORT")
+        if min(self.pair_port, self.ssh_port) < 1024:
+            raise Fail("the simulator's unprivileged pairing and SSH services need ports 1024 or higher")
+        if len({self.pair_port, self.ssh_port, 5901, 5902}) != 4:
+            raise Fail("pairing and SSH need distinct ports, separate from the guest TV ports (5901 and 5902)")
+        if self.lan_bind in ("0.0.0.0", "::", "127.0.0.1") and self.port in (self.pair_port, self.ssh_port):
+            raise Fail("the host viewer port conflicts with the requested LAN ports")
+
+    def lan_labels(self):
+        if not self.lan:
+            return {}
+        return {self.owner + ".lan": "1", self.owner + ".lan_bind": self.lan_bind,
+                self.owner + ".pair_port": str(self.pair_port), self.owner + ".ssh_port": str(self.ssh_port)}
+
     def compatible(self, labels, mode=None, image=None):
+        if self.lan is not None and self.lan != (labels.get(self.owner + ".lan") == "1"):
+            return False
         return (labels.get(self.owner + ".image") == (image or self.image())
                 and labels.get(self.owner + ".volume") == self.volume
                 and labels.get(self.owner + ".port") == str(self.port)
+                and all(labels.get(k) == v for k, v in self.lan_labels().items())
                 and (not self.disk_state or labels.get(self.owner + ".storage") == "ext4")
                 and (mode is None or labels.get(self.owner + ".mode") == mode))
 
     def create(self, image, mode, attached, progress=None):
         labels = {self.owner: "1", self.owner + ".image": image, self.owner + ".volume": self.volume,
-                  self.owner + ".port": str(self.port), self.owner + ".mode": mode}
+                  self.owner + ".port": str(self.port), self.owner + ".mode": mode, **self.lan_labels()}
         mount = self.volume + ":/home/couch/couchmix"
         if self.disk_state:
             labels[self.owner + ".storage"] = "ext4"
@@ -194,6 +246,13 @@ class LocalSimulator:
         settings = ["--name", self.container, "-c", cpus, "-m", memory, "--mount-named", mount,
                     "-p", f"127.0.0.1:{self.port}:5901", "--init", "/usr/local/bin/couchmix-init",
                     "--init-env", "COUCHMIX_DEV_MODE=" + mode, *flags]
+        if self.lan:
+            bind = f"[{self.lan_bind}]" if ":" in self.lan_bind else self.lan_bind
+            settings += ["-p", f"{bind}:{self.pair_port}:{self.pair_port}",
+                         "-p", f"{bind}:{self.ssh_port}:{self.ssh_port}",
+                         "--init-env", "COUCHMIX_DEV_LAN=1",
+                         "--init-env", f"COUCHMIX_DEV_PAIR_PORT={self.pair_port}",
+                         "--init-env", f"COUCHMIX_DEV_SSH_PORT={self.ssh_port}"]
         if attached:
             if progress:
                 progress.update(2, "Starting simulator")
@@ -228,7 +287,11 @@ class LocalSimulator:
             raise Fail(issue)
         return image
 
-    def up(self, mode=None, progress=None, *, image=None, require_viewer=True):
+    def up(self, mode=None, progress=None, *, image=None, require_viewer=True, lan=None, lan_bind=None):
+        if lan_bind is not None:
+            if lan is False:
+                raise Fail("--no-lan and --lan-bind cannot be combined")
+            lan_bind = bind_address(lan_bind)
         if image is None:
             image = self.preflight(mode)
         if progress:
@@ -242,13 +305,15 @@ class LocalSimulator:
         attached = self.disk_state and os.environ.get("COUCHMIX_SIM_ATTACHED") == "1"
         if record and record[0] not in ("running", "stopped"):
             raise Fail(f"{self} is {record[0]}; inspect it with msb --local inspect {self.container}")
+        previous = self.previous_config()
+        saved = record or previous
+        self.configure_lan(saved[1] if saved else {}, lan, lan_bind)
         switch_owner = (self.disk_state and record and record[0] == "stopped"
                         and (record[1].get(self.owner + ".attached") == "1") != attached)
         replace = record and (not self.compatible(record[1], mode, image) or switch_owner)
         if replace and record[0] == "running":
             raise Fail(f"{self} is running with a different image or settings. "
                        f"Stop it with {self.command_name} down --target sim before changing its configuration.")
-        previous = self.previous_config()
         if previous and previous == record:
             # Nothing was removed, or rollback finished before Ctrl-C.
             self.forget_recovery()
@@ -329,6 +394,7 @@ class LocalSimulator:
         if not re.fullmatch(self.image_pattern, image) or not re.fullmatch(self.mode_pattern, mode):
             raise Fail("the former guest's image or display setting is invalid")
         old = type(self)(container=self.container, volume=labels[self.owner + ".volume"], port=labels[self.owner + ".port"])
+        old.configure_lan(labels)
         old.disk_state = labels.get(self.owner + ".storage") == "ext4"
         old.binary = self.binary
         current = self.record()

@@ -287,6 +287,15 @@ class Screen(DevBase):
         self.assertEqual((c.screen, c.confirm), ("settings", None))
         self.assertEqual([m for m in self.sent("devmode") if m.get("on") is False], [])
 
+    def test_lan_simulator(self):
+        self.to_screen(on=True, locked="sim", pair={**listening(), "port": 7989})
+        v = self.view()
+        self.assertEqual(v["rows"][0]["detail"], "On (simulator LAN)")
+        self.assertEqual(v["buttons"], ["Done"])
+        self.assertEqual(v["command"], "couchmix pair --console <simulator-host> --port 7989")
+        self.asking(name="Halo", peer="")
+        self.assertEqual((self.dialog()["who"], self.dialog()["from"]), ("Halo", "me@mac"))
+
     def test_not_on_this_console(self):
         c = self.to_screen(available=False)
         v = self.view()

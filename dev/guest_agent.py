@@ -1,6 +1,8 @@
-import atexit, ctypes, errno, hashlib, json, os, re, shutil, socket, sys, threading, time
+import atexit, ctypes, errno, hashlib, http.client, json, os, re, shutil, socket, sys, threading, time
+from functools import lru_cache
 
 CM = os.path.expanduser("~/couchmix")
+VIEWER_KEYS = os.path.join(CM, ".viewer-keys")
 RUN = re.compile(r"^(\d+)-(.+)\.(log|frames)$")
 lock = threading.Lock()
 
@@ -414,6 +416,41 @@ def op_tail(m):
     return {"ok": True, "run": run, "text": "\n".join(lines[-int(m.get("lines", 20)):])}
 
 
+@lru_cache(maxsize=1)
+def viewer_host_key():
+    with open(VIEWER_KEYS, encoding="utf-8") as stream:
+        keys = json.load(stream)
+    key = keys.get("host") if isinstance(keys, dict) else None
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise ValueError("invalid viewer host key")
+    return key
+
+
+def op_viewer_post(m):
+    endpoint, payload, session = m.get("endpoint"), m.get("payload"), m.get("session")
+    if (endpoint not in ("/_dev/build", "/_dev/reload") or not isinstance(payload, dict)
+            or not isinstance(session, str) or not re.fullmatch(r"[!-~]{1,128}", session)):
+        raise ValueError("invalid viewer event")
+    for _ in range(2):
+        client = http.client.HTTPConnection("127.0.0.1", 5901, timeout=0.4)
+        try:
+            headers = {"Content-Type": "application/json", "X-Couchmix-Dev": "1",
+                       "X-Couchmix-Host": viewer_host_key(), "X-Couchmix-Session": session}
+            client.request("POST", endpoint, json.dumps(payload), headers)
+            response = client.getresponse()
+            if response.status == 401:
+                viewer_host_key.cache_clear()
+                continue
+            if response.status == 200:
+                return {"ok": True, "reply": json.loads(response.read(256))}
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        finally:
+            client.close()
+        break
+    return {"ok": True, "reply": None}
+
+
 def main():
     sup = Sup()
     stages = set()
@@ -450,7 +487,9 @@ def main():
                     r = {"ok": False, "error": "no supervisor at %s (%s)" % (sock_path(), e)}
             elif op == "hello":
                 r = {"ok": True, "home": os.path.expanduser("~"), "socket": sock_path(),
-                     "python": sys.version.split()[0]}
+                     "python": sys.version.split()[0], "viewer": os.path.isfile(VIEWER_KEYS)}
+            elif op == "viewer_post":
+                r = op_viewer_post(m)
             elif op == "aside":
                 r = op_aside(m)
             elif op == "space":
