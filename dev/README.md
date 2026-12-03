@@ -193,12 +193,12 @@ release. For private testing, an OCI archive can be imported into the pinned
 microsandbox installation under the immutable reference printed by the image
 build. A published kit pulls that index from GHCR on first sim launch.
 
-For public distribution, set the Actions repository variable
-`COUCHMIX_RELEASE_REPOSITORY` to an existing public GitHub `OWNER/REPO`.
-The source repository is currently private. Both installers and the CLI
-embed the selected repository's versioned release URLs. Publishing checks
-that the destination is public before creating a draft. For a separate
-destination, set the Actions secret `COUCHMIX_RELEASE_TOKEN` to a token
+Public releases publish to `couchmix/couchmix-launcher` by default. To publish
+to a separate public GitHub repository instead, set the Actions repository
+variable `COUCHMIX_RELEASE_REPOSITORY` to an existing public `OWNER/REPO`. Both
+installers and the CLI embed the selected repository's versioned release URLs.
+Publishing checks that the destination is public before creating a draft. For a
+separate destination, set the Actions secret `COUCHMIX_RELEASE_TOKEN` to a token
 with **Contents: write** on that repository. The source tag triggers the
 workflow and GitHub creates the matching release tag in the artifacts
 repository. A release into the source repository uses its existing tag.
