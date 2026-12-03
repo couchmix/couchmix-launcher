@@ -89,7 +89,7 @@ def verify(name, port):
             """)
             page.goto(f"http://127.0.0.1:{port}/")
             page.locator("summary").click()
-            page.wait_for_function("document.querySelector('#pads').textContent.endsWith('1')", timeout=8000)
+            page.wait_for_function("document.querySelector('#pads').textContent === '1 controller'", timeout=8000)
             call("launch", cart=CART)
             try:
                 until("jailed SDL3 cart running", lambda: call("status")["state"], "running")
@@ -106,7 +106,7 @@ def verify(name, port):
                 until("supervisor paused on pad disconnect", lambda: call("status")["state"], "paused")
                 page.evaluate("window.testPad.buttons = []")
                 page.locator("#pad-toggle").click()
-                page.wait_for_function("document.querySelector('#pads').textContent.endsWith('1')")
+                page.wait_for_function("document.querySelector('#pads').textContent === '1 controller'")
                 call("resume")
                 until("SDL3 resumed with neutral controller", pixel, (245, 148, 65))
                 page.evaluate("window.testPad.buttons = [{pressed:true}]")

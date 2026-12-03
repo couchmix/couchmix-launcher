@@ -242,11 +242,12 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
         async with async_playwright() as p:
             browser = await p.chromium.launch(executable_path=os.getenv("COUCHMIX_TEST_CHROMIUM"))
             try:
-                page = await browser.new_page()
+                context = await browser.new_context()
+                page = await context.new_page()
                 # Tap a channel splitter into the actual graph in parallel with
                 # the browser's speaker destination. Read FFT peaks from rendered
                 # samples, downstream of the viewer's PCM conversion/scheduling.
-                await page.add_init_script("""
+                await context.add_init_script("""
                     const connect = AudioNode.prototype.connect;
                     AudioNode.prototype.connect = function(dest, ...args) {
                         const result = connect.call(this, dest, ...args);
@@ -274,17 +275,48 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                     };
                 """)
                 await page.goto(str(viewer.make_url("/")))
+                await page.wait_for_function("!document.querySelector('#toolbar').inert")
                 button = page.locator("#audio")
-                self.assertEqual(await button.text_content(), "Enable audio")
+                self.assertEqual(await button.get_attribute("aria-label"), "Enable audio")
+                self.assertEqual(await button.get_attribute("aria-pressed"), "false")
                 self.assertIsNone(await page.evaluate("window.probe?.ctx.state"))
-                await page.locator("summary").click()
+                await button.click()
                 await page.wait_for_function("""() => {
                     const [left, right] = window.probe?.peaks() || [0, 0];
                     return Math.abs(left - 440) < 10 && Math.abs(right - 660) < 10;
                 }""", timeout=5000)
-                self.assertEqual(await button.text_content(), "Mute audio")
+                self.assertEqual(await button.get_attribute("aria-label"), "Mute audio")
+                self.assertEqual(await button.get_attribute("aria-pressed"), "true")
                 await button.click()
                 await page.wait_for_function("window.probe.ctx.state === 'closed'")
                 self.assertEqual(await button.get_attribute("aria-pressed"), "false")
+                # A fresh document should stay silent on its first gesture if
+                # the developer muted the previous one.
+                await page.reload()
+                await page.wait_for_function("document.querySelector('#audio')?.getAttribute('aria-label') === 'Unmute audio'")
+                await page.keyboard.press("j")
+                self.assertIsNone(await page.evaluate("window.probe?.ctx.state"))
+                await button.click()
+                await page.wait_for_function("window.probe?.ctx.state === 'running'", timeout=5000)
+                # Model browsers that only resume WebAudio in the synchronous
+                # click handler. Takeover must arm the context before the
+                # viewer WebSocket asynchronously grants ownership.
+                second = await context.new_page()
+                await second.add_init_script("""
+                    let clicking = false;
+                    window.addEventListener('click', () => { clicking = true; }, true);
+                    window.addEventListener('click', () => { clicking = false; });
+                    const resume = AudioContext.prototype.resume;
+                    AudioContext.prototype.resume = function () {
+                        if (!clicking) return new Promise(() => {});
+                        window.resumedFromClick = true;
+                        return resume.call(this);
+                    };
+                """)
+                await second.goto(str(viewer.make_url("/")))
+                await second.locator("#takeover").click()
+                self.assertTrue(await second.evaluate("window.resumedFromClick"))
+                await second.wait_for_function("window.probe?.ctx.state === 'running'", timeout=5000)
+                await page.wait_for_function("window.probe.ctx.state === 'closed'")
             finally:
                 await browser.close()

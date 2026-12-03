@@ -1,397 +1,345 @@
 import RFB from "/novnc/core/rfb.js";
+import {createInput} from "./input.js";
 
 const el = id => document.getElementById(id);
-const status = el("status");
-const endpoint = name => new URL("/ws/" + name, location.href).href.replace(/^http/, "ws");
-el("overscan").onchange = e => { el("safe").hidden = !e.target.checked; };
+const icons = {
+    home: "M3 10.5 12 3l9 7.5M5.5 9v11h5v-6h3v6h5V9",
+    reload: "M20 10a8 8 0 1 0-1.8 7.7M20 4v6h-6",
+    reset: "M4 8h16M9 8V5h6v3M6 8l1 12h10l1-12M10 11v6m4-6v6",
+    sound: "M3 9h4l5-4v14l-5-4H3zM15 8c3 2 3 6 0 8m3-11c5 4 5 10 0 14",
+    pad: "M7.5 7h9A4.5 4.5 0 0 1 21 11.5v1.8a3.7 3.7 0 0 1-6.7 2.2L13.3 14h-2.6l-1 1.5A3.7 3.7 0 0 1 3 13.3v-1.8A4.5 4.5 0 0 1 7.5 7zM8 9.8v3.4M6.3 11.5h3.4M15.5 10.5h.01M17.5 12.5h.01",
+    camera: "M3 8h4l2-3h6l2 3h4v11H3zM15.5 13a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0z",
+    overscan: "M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 8h8v8H8z",
+    terminal: "M3 5h18v14H3zM6 9l3 3-3 3m6 0h4",
+    expand: "M4 9V4h5m6 0h5v5M4 15v5h5m11-5v5h-5",
+    sliders: "M4 8h4m4 0h8M4 16h9m4 0h3M8 5v6m8 2v6",
+    close: "M6 6l12 12M18 6 6 18",
+};
+for (const button of document.querySelectorAll("[data-icon]")) {
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + icons[button.dataset.icon] + '"/></svg>';
+}
+
+for (const [id, label] of [["home", "Home"], ["reload", "Reload"], ["logs", "Logs"]]) {
+    const caption = document.createElement("span");
+    caption.className = "caption";
+    caption.textContent = label;
+    el(id).append(caption);
+}
 
 const toolbar = el("toolbar");
-let hideToolbar;
+let toolbarTimer;
 function showToolbar() {
     toolbar.classList.remove("quiet");
-    clearTimeout(hideToolbar);
-    hideToolbar = setTimeout(() => toolbar.classList.add("quiet"), 2500);
+    clearTimeout(toolbarTimer);
+    toolbarTimer = setTimeout(() => toolbar.classList.add("quiet"), 2500);
 }
 document.addEventListener("pointermove", showToolbar, {passive: true});
 document.addEventListener("pointerdown", showToolbar, {passive: true});
+toolbar.addEventListener("focusin", showToolbar);
+el("display").addEventListener("pointerdown", () => { el("hud").open = false; });
 showToolbar();
 
+let viewerToken = null;
 let rfb;
-function connectDisplay() {
-    rfb = new RFB(el("display"), endpoint("video"));
-    rfb.scaleViewport = true;
-    rfb.addEventListener("connect", () => {
-        status.textContent = "";
-        if (!toolbar.contains(document.activeElement)) rfb.focus();
+let retryVideo;
+const focusGame = () => rfb?.focus();
+function endpoint(name) {
+    const url = new URL("/ws/" + name, location.href);
+    url.protocol = "ws:";
+    if (viewerToken && ["video", "audio", "pads"].includes(name)) url.searchParams.set("viewer", viewerToken);
+    return url.href;
+}
+let connectionMessage = el("status").textContent;
+let toastTimer;
+function connectionStatus(message) {
+    connectionMessage = message;
+    if (!toastTimer) el("status").textContent = message;
+}
+function toast(message, duration = 3200) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+    el("status").textContent = message || connectionMessage;
+    if (message) toastTimer = setTimeout(() => {
+        toastTimer = null;
+        el("status").textContent = connectionMessage;
+    }, duration);
+}
+const input = createInput({endpoint, toast});
+
+function connectVideo() {
+    if (!viewerToken) return;
+    const display = rfb = new RFB(el("display"), endpoint("video"));
+    display.scaleViewport = true;
+    display.compressionLevel = 1;
+    display.qualityLevel = 9;
+    display.addEventListener("connect", () => {
+        if (rfb !== display) return;
+        connectionStatus("");
+        focusGame();
     });
-    rfb.addEventListener("disconnect", () => {
-        status.textContent = "Display disconnected. Reconnecting…";
-        setTimeout(connectDisplay, 1500);
+    display.addEventListener("disconnect", () => {
+        if (rfb !== display) return;
+        rfb = null;
+        connectionStatus("Display disconnected. Reconnecting…");
+        retryVideo = setTimeout(connectVideo, 1500);
     });
 }
-connectDisplay();
 
-function connectBuildEvents() {
-    const ws = new WebSocket(endpoint("dev"));
+function setViewer(token, standby) {
+    toolbar.inert = !token;
+    toolbar.hidden = standby;
+    el("standby").hidden = !standby;
+    el("glance").hidden = standby;
+    if (!token) {
+        input.setActive(false);
+        el("glance").textContent = "Connecting…";
+        el("glance").classList.remove("live");
+        el("metrics").textContent = "";
+        displayMode(null);
+    }
+    if (viewerToken === token) return;
+    viewerToken = token;
+    clearTimeout(retryVideo);
+    const previous = rfb;
+    rfb = null;
+    previous?.disconnect();
+    if (token) {
+        input.setActive(true);
+        showToolbar();
+        connectVideo();
+        refreshStats();
+    } else {
+        el("hud").open = false;
+        showLogs(false);
+    }
+}
+function connectViewer() {
+    const ws = new WebSocket(endpoint("viewer"));
+    ws.onmessage = ({data}) => {
+        const state = JSON.parse(data);
+        setViewer(state.active ? state.token : null, !state.active);
+        if (!state.active) {
+            connectionStatus("");
+            toast("");
+        }
+    };
+    el("takeover").onclick = () => {
+        if (ws.readyState === WebSocket.OPEN) {
+            input.prepareTakeover();
+            ws.send(JSON.stringify({takeover: true}));
+        }
+    };
+    ws.onclose = () => {
+        setViewer(null, false);
+        connectionStatus("Connecting to console…");
+        toast("");
+        setTimeout(connectViewer, 1200);
+    };
+}
+
+// A pointer-operated HUD action hands the keyboard back to noVNC. Keyboard
+// navigation within the toolbar and log drawer keeps its normal focus order.
+document.addEventListener("click", event => {
+    if (event.detail && event.target.closest("button,summary") && !event.target.closest("#standby")) {
+        focusGame();
+    }
+});
+el("pad-slot").addEventListener("change", focusGame);
+
+let lines = [];
+function renderLogs() {
+    const log = el("log-lines");
+    const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 12;
+    log.textContent = lines.length ? lines.join("\n") : "Waiting for output…";
+    if (atEnd) log.scrollTop = log.scrollHeight;
+}
+function showLogs(open) {
+    el("drawer").hidden = !open;
+    el("logs").setAttribute("aria-expanded", String(open));
+    if (open) {
+        renderLogs();
+        el("log-lines").scrollTop = el("log-lines").scrollHeight;
+    }
+}
+el("logs").onclick = () => showLogs(el("drawer").hidden);
+el("close-logs").onclick = () => { showLogs(false); focusGame(); };
+
+let pillTimer;
+function buildEvent(event) {
     const pill = el("build-state");
     const card = el("build-error");
-    let hidePill;
-    ws.onmessage = ({data}) => {
-        const event = JSON.parse(data);
-        clearTimeout(hidePill);
-        pill.hidden = true;
-        switch (event.state) {
-            case "building":
+    if (event.state === "log") {
+        lines.push(...event.lines);
+        lines = lines.slice(-300);
+        if (!el("drawer").hidden) renderLogs();
+        return;
+    }
+    clearTimeout(pillTimer);
+    pill.hidden = true;
+    switch (event.state) {
+        case "history_reset":
+            lines = [];
+            renderLogs();
+            card.hidden = true;
+            break;
+        case "building":
+            pill.textContent = "Building…";
+            pill.hidden = false;
+            break;
+        case "reloaded":
+            card.hidden = true;
+            pill.textContent = "Reloaded in " + event.duration_s.toFixed(1) + "s";
+            pill.hidden = false;
+            pillTimer = setTimeout(() => { pill.hidden = true; }, 2400);
+            break;
+        case "build_error":
+        case "crashed":
+            el("error-title").textContent = event.state === "crashed" ? "Game crashed" : "Build failed";
+            el("error-location").textContent = [event.file, event.line].filter(Boolean).join(":");
+            el("error-message").textContent = event.message;
+            el("error-snippet").textContent = event.snippet || "";
+            card.hidden = false;
+            if (event.building) {
                 pill.textContent = "Building…";
                 pill.hidden = false;
-                break;
-            case "reloaded":
-                card.hidden = true;
-                pill.textContent = typeof event.duration_s === "number"
-                    ? `Reloaded in ${event.duration_s.toFixed(1)}s` : "Reloaded";
-                pill.hidden = false;
-                hidePill = setTimeout(() => { pill.hidden = true; }, 2400);
-                break;
-            case "build_error":
-                el("error-location").textContent = [event.file, event.line].filter(Boolean).join(":");
-                el("error-message").textContent = event.message || "Check the dev terminal for details.";
-                el("error-snippet").textContent = event.snippet || "";
-                card.hidden = false;
-                break;
-            default:
-                card.hidden = true;
-        }
-    };
-    ws.onclose = () => {
-        clearTimeout(hidePill);
-        pill.hidden = true;
-        setTimeout(connectBuildEvents, 1500);
-    };
-}
-el("dismiss-error").onclick = () => {
-    el("build-error").hidden = true;
-    rfb?.focus();
-};
-connectBuildEvents();
-
-const names = ["a","b","x","y","lb","rb",null,null,"back","start","ls","rs","up","down","left","right","guide"];
-const keyboardButtons = {
-    ArrowUp:"up", KeyW:"up", ArrowDown:"down", KeyS:"down", ArrowLeft:"left", KeyA:"left",
-    ArrowRight:"right", KeyD:"right", KeyZ:"a", Space:"a", KeyX:"b", KeyC:"x", KeyV:"y",
-    Enter:"start", Escape:"guide",
-};
-const neutralAxes = [0,0,0,0,0,0];
-const keyboardPad = Symbol("keyboard");
-const disconnected = new Set();
-let keyboardEnabled = false;
-function updatePadToggle() {
-    el("pad-toggle").textContent = disconnected.has(Number(el("pad-slot").value)) ? "Reconnect" : "Disconnect";
-}
-el("pad-slot").onchange = updatePadToggle;
-el("pad-toggle").onclick = () => {
-    const slot = Number(el("pad-slot").value);
-    if (disconnected.has(slot)) disconnected.delete(slot);
-    else disconnected.add(slot);
-    updatePadToggle();
-};
-
-function connectPads() {
-    const ws = new WebSocket(endpoint("pads"));
-    const states = new Map();
-    const heldKeys = new Set();
-    let frame;
-    let padPressed = false;
-    function slotFor(device) {
-        if (!states.has(device)) {
-            const used = new Set(Array.from(states.values(), state => state.slot));
-            const slot = [1,2,3,4].find(n => !used.has(n));
-            if (!slot) return null;
-            states.set(device, {slot, report:null});
-        }
-        return states.get(device);
-    }
-    function sendState(device, buttons, axes) {
-        if (ws.readyState !== WebSocket.OPEN) return;
-        const state = slotFor(device);
-        if (!state) return;
-        if (disconnected.has(state.slot)) {
-            if (state.report) ws.send(JSON.stringify({op:"disconnect", pad:state.slot}));
-            state.report = null;
-            return;
-        }
-        const report = JSON.stringify({op:"state", pad:state.slot, buttons, axes});
-        if (state.report !== report && ws.bufferedAmount < 16384) {
-            ws.send(report);
-            state.report = report;
-        }
-    }
-    function remove(device) {
-        const state = states.get(device);
-        if (state?.report && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({op:"disconnect", pad:state.slot}));
-        states.delete(device);
-    }
-    function reportKeyboard() {
-        if (keyboardEnabled && ws.readyState === WebSocket.OPEN) {
-            sendState(keyboardPad, [...new Set(Array.from(heldKeys, code => keyboardButtons[code]))], neutralAxes);
-        }
-    }
-    function releaseKeyboard() {
-        heldKeys.clear();
-        reportKeyboard();
-    }
-    function keyboardInput(event) {
-        if (!keyboardEnabled || !keyboardButtons[event.code]) return;
-        if (event.type === "keydown") {
-            if (event.metaKey || event.altKey || event.ctrlKey || event.isComposing ||
-                    !(el("display").contains(event.target) || event.target === document.body)) return;
-            heldKeys.add(event.code);
-        } else if (!heldKeys.delete(event.code)) return;
-        // Intercept mapped keys before noVNC sends them to the guest a second time.
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        reportKeyboard();
-    }
-    el("keyboard").onclick = () => {
-        if (!keyboardEnabled && !slotFor(keyboardPad)) {
-            status.textContent = "Unplug a controller to make room for the keyboard pad.";
-            return;
-        }
-        keyboardEnabled = !keyboardEnabled;
-        el("keyboard").setAttribute("aria-pressed", String(keyboardEnabled));
-        heldKeys.clear();
-        if (!keyboardEnabled) remove(keyboardPad);
-        else reportKeyboard();
-        status.textContent = "";
-        rfb?.focus();
-    };
-    function neutralizeHiddenPads() {
-        if (!document.hidden || ws.readyState !== WebSocket.OPEN) return;
-        heldKeys.clear();
-        for (const state of states.values()) {
-            if (!state.report) continue;
-            const neutral = JSON.stringify({op:"state", pad:state.slot, buttons:[], axes:neutralAxes});
-            if (state.report !== neutral) ws.send(neutral);
-            state.report = neutral;
-        }
-    }
-    function scan() {
-        frame = requestAnimationFrame(scan);
-        if (document.hidden) return;
-        let unmapped = 0, pressed = false;
-        const pads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
-        // Free departed slots before assigning new devices in the same frame.
-        for (const device of states.keys()) {
-            if (device !== keyboardPad && !pads.some(gp => gp.index === device && gp.mapping === "standard")) remove(device);
-        }
-        reportKeyboard();
-        for (const gp of pads) {
-            pressed ||= gp.buttons.some(button => button?.pressed);
-            if (gp.mapping !== "standard") {
-                unmapped++;
-                continue;
             }
-            const buttons = names.filter((n,i) => n && gp.buttons[i]?.pressed);
-            const axes = [0,1,2,3].map(i => Math.round(Math.max(-1, Math.min(1, gp.axes[i] || 0)) * 32767));
-            for (const i of [6,7]) axes.push(Math.round(Math.max(0, Math.min(1, gp.buttons[i]?.value || 0)) * 32767));
-            sendState(gp.index, buttons, axes);
-        }
-        if (pressed && !padPressed) unlockAudio();
-        padPressed = pressed;
-        const connected = Array.from(states.values()).filter(state => state.report).length;
-        let label = "Connected gamepads: " + connected;
-        if (states.get(keyboardPad)?.report) label += " · Keyboard on pad " + states.get(keyboardPad).slot;
-        if (unmapped) label += " · Unsupported controller mapping (" + unmapped + ")";
-        if (el("pads").textContent !== label) el("pads").textContent = label;
-    }
-    ws.onopen = () => {
-        document.addEventListener("visibilitychange", neutralizeHiddenPads);
-        window.addEventListener("blur", releaseKeyboard);
-        el("display").addEventListener("focusout", releaseKeyboard);
-        window.addEventListener("keydown", keyboardInput, true);
-        window.addEventListener("keyup", keyboardInput, true);
-        frame = requestAnimationFrame(scan);
-    };
-    ws.onmessage = e => { status.textContent = JSON.parse(e.data).error; };
-    ws.onclose = () => {
-        cancelAnimationFrame(frame);
-        document.removeEventListener("visibilitychange", neutralizeHiddenPads);
-        window.removeEventListener("blur", releaseKeyboard);
-        el("display").removeEventListener("focusout", releaseKeyboard);
-        window.removeEventListener("keydown", keyboardInput, true);
-        window.removeEventListener("keyup", keyboardInput, true);
-        setTimeout(connectPads,1500);
-    };
-}
-connectPads();
-
-async function control(name, params = {}) {
-    try {
-        const response = await fetch("/api/" + name, {
-            method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(params)
-        });
-        if (!response.ok) {
-            const problem = await response.json().catch(() => ({}));
-            throw new Error(problem.error || response.statusText);
-        }
-        status.textContent = "";
-    } catch (err) {
-        status.textContent = err.message;
+            break;
+        case "idle":
+            card.hidden = true;
+            break;
     }
 }
-el("home").onclick = () => control("home");
-el("reset").onclick = () => control("reset-save");
-el("resolution").onchange = e => control("display", {mode:e.target.value});
+function connectBuildEvents() {
+    const ws = new WebSocket(endpoint("dev"));
+    ws.onopen = () => { lines = []; renderLogs(); };
+    ws.onmessage = ({data}) => buildEvent(JSON.parse(data));
+    ws.onclose = () => { el("build-state").hidden = true; setTimeout(connectBuildEvents, 1200); };
+}
+el("dismiss-error").onclick = () => { el("build-error").hidden = true; focusGame(); };
 
-const screenshot = el("screenshot");
-screenshot.onclick = async () => {
-    screenshot.disabled = true;
+async function api(name, params) {
+    const options = {cache: "no-store"};
+    if (params !== undefined) {
+        options.method = "POST";
+        options.headers = {"Content-Type": "application/json", "X-Couchmix-Viewer": viewerToken};
+        if (params !== null) options.body = JSON.stringify(params);
+    }
+    const response = await fetch("/api/" + name, options);
+    if (!response.ok) {
+        const problem = await response.json().catch(() => ({}));
+        throw new Error(problem.error || response.statusText);
+    }
+    return response;
+}
+async function action(button, callback) {
+    button.disabled = true;
     try {
-        const response = await fetch("/api/screenshot", {cache:"no-store"});
-        if (!response.ok) {
-            const problem = await response.json().catch(() => ({}));
-            throw new Error(problem.error || response.statusText);
-        }
-        const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "couchmix.png";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        status.textContent = "";
-    } catch (err) {
-        status.textContent = err.message;
+        await callback();
+    } catch (error) {
+        toast(error.message, 6500);
     } finally {
-        screenshot.disabled = false;
+        button.disabled = false;
     }
+}
+for (const [id, name, success] of [
+    ["home", "home", ""], ["reset", "reset-save", "Save reset"], ["reload", "reload", "Reload requested"],
+]) {
+    el(id).onclick = () => action(el(id), async () => { await api(name, {}); toast(success); });
+}
+el("overscan").onclick = () => {
+    el("safe").hidden = !el("safe").hidden;
+    el("overscan").setAttribute("aria-pressed", String(!el("safe").hidden));
 };
+el("fullscreen").onclick = () => action(el("fullscreen"), async () => {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+});
+document.addEventListener("fullscreenchange", () => {
+    el("fullscreen").setAttribute("aria-pressed", String(Boolean(document.fullscreenElement)));
+});
+if (!document.fullscreenEnabled) el("fullscreen").hidden = true;
 
-const pushTV = el("push-tv");
+const resolution = el("resolution");
+let changingMode = false;
+function displayMode(mode) {
+    const height = /^\d+x(\d+)$/.exec(mode)?.[1];
+    resolution.textContent = mode === "3840x2160" ? "4K" : height ? height + "p" : "···";
+    resolution.disabled = !height;
+    resolution.dataset.next = mode === "1920x1080" ? "4k" : "1080p";
+    resolution.setAttribute("aria-label", resolution.dataset.next === "4k" ? "Switch to 4K" : "Switch to 1080p");
+}
+resolution.onclick = () => action(resolution, async () => {
+    changingMode = true;
+    try {
+        const mode = resolution.dataset.next;
+        const reply = await (await api("display", {mode})).json();
+        displayMode(reply.mode);
+    } finally {
+        changingMode = false;
+    }
+});
+
+async function capture() {
+    return (await api("screenshot")).blob();
+}
+el("screenshot").onclick = () => action(el("screenshot"), async () => {
+    const url = URL.createObjectURL(await capture());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "couchmix.png";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("Screenshot downloaded");
+});
+if (window.ClipboardItem && navigator.clipboard?.write) {
+    el("copy").onclick = () => action(el("copy"), async () => {
+        // Start the clipboard write during the gesture, before the capture arrives.
+        await navigator.clipboard.write([new ClipboardItem({"image/png": capture()})]);
+        toast("Screenshot copied");
+    });
+} else el("copy").hidden = true;
+
 function showTVPush(state) {
-    pushTV.hidden = state === "offline";
-    pushTV.disabled = state === "pushing";
+    el("push-tv").hidden = state === "offline";
+    el("push-tv").disabled = state === "pushing";
     el("push-result").textContent = {pushing:"Pushing…", pushed:"Pushed", failed:"Push failed. Check the dev terminal."}[state] || "";
 }
-pushTV.onclick = async () => {
+el("push-tv").onclick = async () => {
     showTVPush("pushing");
-    try {
-        const r = await fetch("/api/push-tv", {method:"POST"});
-        showTVPush(r.ok ? (await r.json()).state : "failed");
-    } catch {
-        showTVPush("offline");
-    }
+    try { showTVPush((await (await api("push-tv", null)).json()).state); }
+    catch (error) { showTVPush("failed"); toast(error.message); }
 };
 
-let fetchingStats = false;
+let statsOwner = null;
 async function refreshStats() {
-    if (fetchingStats || document.hidden || !el("hud").open) return;
-    fetchingStats = true;
+    if (!viewerToken || statsOwner === viewerToken || document.hidden) return;
+    const owner = statsOwner = viewerToken;
     try {
-        const tv = await fetch("/api/push-tv", {cache:"no-store"});
-        showTVPush(tv.ok ? (await tv.json()).state : "offline");
+        const s = await (await api("stats")).json();
+        if (owner !== viewerToken) return;
+        const fps = s.fps == null ? null : Math.round(s.fps);
+        const memory = s.memory?.current;
+        const glance = [fps === null ? null : fps + " fps", memory == null ? null : Math.round(memory / 1e6) + " MB"];
+        el("glance").textContent = glance.filter(Boolean).join(" · ") || s.state || "Console ready";
+        el("glance").classList.toggle("live", s.state === "running");
+        el("metrics").textContent = [s.state, fps === null ? null : fps + " FPS",
+            s.p99_ms == null ? null : s.p99_ms.toFixed(1) + " ms p99",
+            memory == null ? null : Math.round(memory / 1048576) + " MiB", s.screen?.mode].filter(Boolean).join(" · ");
+        if (!changingMode) displayMode(s.screen?.mode);
     } catch {
-        showTVPush("offline");
-    }
-    try {
-        const response = await fetch("/api/stats", {cache:"no-store"});
-        if (!response.ok) throw new Error();
-        const s = await response.json();
-        const fields = [s.state];
-        if (s.fps != null) fields.push(s.fps.toFixed(1) + " FPS");
-        if (s.p99_ms != null) fields.push(s.p99_ms.toFixed(1) + " ms p99");
-        if (s.memory?.current != null) fields.push(Math.round(s.memory.current / 1048576) + " MiB");
-        if (s.screen?.mode) {
-            fields.push(s.screen.mode);
-            const modes = {"3840x2160":"4k", "1920x1080":"1080p"};
-            el("resolution").value = modes[s.screen.mode] || "";
-        }
-        el("metrics").textContent = fields.filter(Boolean).join(" · ");
-    } catch {
+        if (owner !== viewerToken) return;
+        el("glance").textContent = "Stats unavailable";
+        el("glance").classList.remove("live");
         el("metrics").textContent = "Game statistics unavailable";
     } finally {
-        fetchingStats = false;
+        if (statsOwner === owner) statsOwner = null;
+    }
+    if (el("hud").open && viewerToken) {
+        try { showTVPush((await (await api("push-tv")).json()).state); }
+        catch { showTVPush("offline"); }
     }
 }
 el("hud").ontoggle = refreshStats;
 setInterval(refreshStats, 1000);
-
-let audioSession;
-async function stopAudio(session) {
-    if (!session || session !== audioSession) return;
-    audioSession = null;
-    clearTimeout(session.retry);
-    session.ws?.close();
-    el("audio").setAttribute("aria-pressed", "false");
-    el("audio").textContent = "Enable audio";
-    await session.ctx.close().catch(() => {});
-}
-function connectAudio(session) {
-    if (session !== audioSession) return;
-    const ws = new WebSocket(endpoint("audio"));
-    session.ws = ws;
-    ws.binaryType = "arraybuffer";
-    el("audio").setAttribute("aria-pressed", "true");
-    el("audio").textContent = "Mute audio";
-    ws.onopen = () => {
-        if (audioSession === session) session.next = 0;
-    };
-    ws.onmessage = ({data}) => {
-        if (audioSession !== session || !data.byteLength || data.byteLength % 4) return;
-        const ctx = session.ctx;
-        if (session.next - ctx.currentTime > .15) return;
-        const frames = data.byteLength / 4;
-        const pcm = new DataView(data);
-        const buffer = ctx.createBuffer(2, frames, 48000);
-        for (let ch = 0; ch < 2; ch++) {
-            const out = buffer.getChannelData(ch);
-            for (let i = 0; i < frames; i++) out[i] = pcm.getInt16(i * 4 + ch * 2, true) / 32768;
-        }
-        const source = ctx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(ctx.destination);
-        if (session.next < ctx.currentTime) session.next = ctx.currentTime + .025;
-        source.start(session.next);
-        session.next += buffer.duration;
-    };
-    ws.onclose = () => {
-        if (session !== audioSession) return;
-        el("audio").textContent = "Reconnecting audio…";
-        session.retry = setTimeout(() => connectAudio(session), 1000);
-    };
-}
-
-let muted = false;
-function unlockAudio() {
-    if (muted || audioSession?.ctx.state === "running") return;
-    let session = audioSession;
-    try {
-        if (!session) {
-            session = {ctx:new AudioContext({latencyHint:"interactive"}), next:0};
-            audioSession = session;
-        }
-        // Some browsers leave resume() pending after a gamepad press. Retry
-        // on the next trusted DOM gesture, using the same AudioContext.
-        session.ctx.resume().then(() => {
-            if (session === audioSession && !session.ws && session.ctx.state === "running") {
-                connectAudio(session);
-            }
-        }).catch(() => {
-            if (session === audioSession && !session.ws) stopAudio(session);
-        });
-    } catch (err) {
-        status.textContent = err.message;
-    }
-}
-function gestureAudio(event) {
-    if (!event.target.closest?.("#audio")) unlockAudio();
-}
-window.addEventListener("click", gestureAudio, true);
-window.addEventListener("keydown", gestureAudio, true);
-el("audio").onclick = () => {
-    if (el("audio").getAttribute("aria-pressed") === "true") {
-        muted = true;
-        stopAudio(audioSession);
-    } else {
-        muted = false;
-        unlockAudio();
-    }
-};
+connectBuildEvents();
+connectViewer();

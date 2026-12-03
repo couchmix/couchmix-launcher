@@ -109,6 +109,10 @@ class Fail(Exception):
     """Something to tell the developer, then stop."""
 
 
+class GameEnded(Fail):
+    """The cart terminated before producing a frame."""
+
+
 bootstrap_display = ContextVar("bootstrap_display", default=None)
 
 
@@ -1258,6 +1262,7 @@ class Agent:
         self.wlock = threading.Lock()
         self.replies = {}
         self.sup_msgs = []
+        self.reported_termination = None
         self.next_id = 0
         self.start()
 
@@ -1567,7 +1572,8 @@ def play(agent, cart):
     if e.get("event") == "terminated":
         tail = agent.op("tail", lines=15)
         log = f"\n-- the end of {tail['run']}:\n{tail['text']}" if tail.get("text") else ""
-        raise Fail(f"{cart} ended before its first frame: {refusal(e)}{log}")
+        agent.reported_termination = e
+        raise GameEnded(f"{cart} ended before its first frame: {refusal(e)}{log}")
     return "restarted" if restarted else "launched", e["t_recv"] - t0
 
 
@@ -2297,11 +2303,18 @@ def settle_edits(watcher, scan, snapshot):
     return snapshot
 
 
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def log_text(line, limit):
+    return "".join(c for c in ANSI_ESCAPE.sub("", line).expandtabs() if c.isprintable())[:limit]
+
+
 def build_diagnostic(output, directory=None):
     # Pull the first primary compiler diagnostic out of command echoes and
     # cascading errors. Clang and GCC put the location before the error;
     # rustc puts it after, on a line starting with an arrow.
-    lines = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output).splitlines()
+    lines = ANSI_ESCAPE.sub("", output).splitlines()
     event = {"state": "build_error"}
     for i, line in enumerate(lines):
         match = re.match(r"^(.+?):([1-9]\d{0,8})(?::\d+)?:\s*(?:fatal )?error:\s*(.*)", line)
@@ -2334,20 +2347,6 @@ def build_diagnostic(output, directory=None):
         useful = [clean_text(line, 2048) for line in lines if line.strip() and not line.startswith("(exit ")]
         event["message"] = "\n".join(line for line in useful[-8:] if line)[:2048] or "Build failed."
     return event
-
-
-@contextmanager
-def dev_build_events(port):
-    session = secrets.token_hex(16)
-
-    def publish(event):
-        if port is not None:
-            viewer_post(port, "/_dev/build", event, session)
-
-    try:
-        yield publish
-    finally:
-        publish({"state": "idle"})
 
 
 def finish_dev_game(cleanup, project, agent, status):
@@ -2421,15 +2420,16 @@ def dev_agent(args, target, project):
 
 def dev_session(args, project, target, captures, progress=None, sdk_future=None):
     from terminal_ui import Terminal, LiveLog
+    from viewer_push import DevEvents
 
     def scan():
         return project.scan(captures)
 
+    port = viewer_port(args, target)
     with dev_agent(args, target, project) as agent, cancel_bootstrap_on_error(progress, sdk_future), \
             closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
             Terminal() as terminal, viewer_attachment(args, project, target) as viewer, \
-            project_watcher(project) as watcher, dev_build_events(viewer_port(args, target)) as publish:
-        port = viewer_port(args, target)
+            project_watcher(project) as watcher, DevEvents(port, viewer_post) as events:
         open_hint = "   o open TV" if port is not None else ""
         controls = f"r rebuild   s reset save   h Home   p screenshot{open_hint}   t switch target   c check   Ctrl-C stop"
         if progress is None:
@@ -2440,10 +2440,15 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
         previous_writes = set()
         update = 0.0
 
-        def refresh():
+        def show_log(line):
+            line = log_text(line, 8192)
+            say(terminal.style(line, "log"))
+            events.append_log(line)
+
+        def refresh(building=False):
             nonlocal update, mark
-            logs.drain(lambda line: say(terminal.style(clean_text(line, 8192), "log")))
-            mark = report(agent, project, mark)
+            logs.drain(show_log)
+            mark = report(agent, project, mark, events.publish, building=building)
             now = time.monotonic()
             if now >= update:
                 if not agent.closed and logs.proc.poll() is not None:
@@ -2461,6 +2466,8 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
 
         while True:
             key = terminal.key()
+            reload_requested = events.take_reload()
+            rebuild_requested = reload_requested or key in ("r", "s")
             refresh()
             if viewer:
                 viewer.service()
@@ -2470,14 +2477,14 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
             t_change = None
             if base is not None and current != base:
                 t_change = time.monotonic()
-                if key not in ("r", "s"):
+                if not rebuild_requested:
                     current = settle_edits(watcher, scan, current)
-            if key in ("r", "s") or current != base:
+            if rebuild_requested or current != base:
                 reset = reset or key == "s"
                 if project.build_cmd and progress is None:
                     say(f"Building {project.name} for {target}...")
                 started = time.monotonic()
-                publish({"state": "building"})
+                events.publish({"state": "building"})
                 build = None
                 if sdk_future is not None:
                     # Await setup under the dev-session claim so Ctrl-C honors the
@@ -2490,7 +2497,9 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
                 if build is None:
                     if progress is not None:
                         progress.start(4, "Building" if project.build_cmd else "Launching")
-                    build = project.build(tick=refresh)
+                    build = project.build(tick=lambda: refresh(building=True))
+                for line in build[1].splitlines()[-128:]:
+                    events.append_log(log_text(line, 1024))
                 watcher.clear()
                 after = scan()
                 writes = set(changed(current, after))
@@ -2515,7 +2524,8 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
                 messages = []
                 ok, last, reset = cycle(agent, project, last, reset, args.verbose, t_change=t_change,
                                        build=build, viewer=viewer, terminal=terminal,
-                                       emit=messages.append if progress is not None else say)
+                                       emit=messages.append if progress is not None else say,
+                                       publish=events.publish, force=reload_requested)
                 if progress is not None:
                     if ok:
                         progress.done(4, "Playing")
@@ -2533,11 +2543,9 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
                         say(f"Couchmix TV is ready at {url}")
                         if not args.no_open:
                             open_viewer(url)
-                    publish({"state": "reloaded", "duration_s": round(time.monotonic() - started, 3)})
-                elif build[0]:
-                    publish({"state": "build_error", "message": "Couldn't load the cart. See the dev terminal for details."})
-                else:
-                    publish(build_diagnostic(build[1], project.dir))
+                    events.publish({"state": "reloaded", "duration_s": round(time.monotonic() - started, 3)})
+                elif not build[0]:
+                    events.publish(build_diagnostic(build[1], project.dir))
             try:
                 if key == "h":
                     reply = agent.sup("home")
@@ -2593,8 +2601,21 @@ def cmd_run(args, target, project):
         agent.close()
 
 
+def cycle_failure(error, last, reset_save, keeps, publish, emit):
+    emit(f"{stamp()} {error}{keeps}")
+    if publish:
+        lines = str(error).splitlines()
+        message = clean_text(lines[0], 2048) if lines else ""
+        event = {"state": "crashed" if isinstance(error, GameEnded) else "build_error",
+                 "message": message or "Cart failed to load."}
+        if len(lines) > 1:
+            event["snippet"] = "\n".join(log_text(line, 1024) for line in lines[1:][-15:])[-1024:]
+        publish(event)
+    return False, last, reset_save
+
+
 def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, build=None, viewer=None,
-          terminal=None, emit=None):
+          terminal=None, emit=None, publish=None, force=False):
     """Builds (or takes build, a build's result), and if that works copies
     the cart over and puts it in front (a restart if it's running: the
     save is written first). A failed build leaves the game alone. Says
@@ -2619,11 +2640,10 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
         hashes = runner_modules()[1].PackHashes() if options else None
         src, tmp = project.packed(hashes=hashes, **options)
     except Fail as e:
-        emit(f"{stamp()} {e}{keeps}")
-        return False, last, reset_save
+        return cycle_failure(e, last, reset_save, keeps, publish, emit)
     try:
         result = send(agent, project, src, last, reset_save, built, keeps, t_change, bool(options), terminal,
-                      hashes=hashes, emit=emit)
+                      hashes=hashes, emit=emit, publish=publish, force=force)
         if viewer and result[0]:
             try:
                 if viewer.remember(src, tmp, result[1]):
@@ -2801,18 +2821,17 @@ def install_cart(agent, name, src, digest=None, delta=False, hashes=None):
 
 
 def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=False, terminal=None,
-         hashes=None, emit=None):
+         hashes=None, emit=None, publish=None, force=False):
     """The rest of cycle, with src the cart to send: the project's .cmx,
     or its tree packed into one."""
     emit = emit or say
     try:
         digest = hashes.digest if hashes is not None else cart_digest(src)
     except OSError as e:  # gone since the build looked (something else makes it)
-        emit(f"{stamp()} can't read the cart: {e}{keeps}")
-        return False, last, reset_save
+        return cycle_failure(f"can't read the cart: {e}", last, reset_save, keeps, publish, emit)
     try:
         agent.ensure()
-        if digest == last and not reset_save:
+        if digest == last and not (reset_save or force):
             st = agent.sup("status")
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
                 timing = terminal.style(built, "timing") if terminal else built
@@ -2822,16 +2841,14 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=Fa
         digest = installed["sha256"]
         agent.sup("carts_changed")
     except Fail as e:
-        emit(f"{stamp()} {e}{keeps}")
-        return False, last, reset_save
+        return cycle_failure(e, last, reset_save, keeps, publish, emit)
     try:
         if reset_save:
             save_aside(agent, project.save)
             reset_save = False
         how, start = play(agent, project.console_cart)
     except Fail as e:
-        emit(f"{stamp()} {e}")
-        return False, None, reset_save
+        return cycle_failure(e, None, reset_save, "", publish, emit)
     after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
     timing = f"{built}first frame {start:.2f} s later{after}"
     if terminal:
@@ -2900,16 +2917,31 @@ def watch(agent, project, last, base=None, reset_save=False, verbose=False):
             mark = agent.mark()
 
 
-def report(agent, project, mark):
+def report(agent, project, mark, publish=None, *, building=False):
     """Says when the game ends by itself while we watch (a crash, a hang),
     or the console goes."""
     news, mark = agent.news(mark)
+    crash = None
     for m in news:
-        if m.get("event") == "terminated" and m.get("cart") == project.console_cart \
-                and m.get("reason") not in ("quit", "exited"):
-            say(f"{stamp()} {project.console_cart} ended: {clean_text(refusal(m), 512)}")
+        if m is agent.reported_termination:
+            # play() already reported this launch failure with the run log.
+            agent.reported_termination = None
+            continue
+        if m.get("cart") == project.console_cart and m.get("event") == "terminated":
+            if m.get("reason") not in ("quit", "exited", "cancelled"):
+                crash = f"{project.console_cart} ended: {clean_text(refusal(m), 512)}"
+                say(f"{stamp()} {crash}")
+        elif m.get("cart") == project.console_cart and m.get("event") == "state" and m.get("state") == "running":
+            # A subsequent successful launch supersedes an older crash
+            # received while the CLI was busy installing the cart.
+            crash = None
         elif m.get("event") == "disconnected":
             say(f"{stamp()} lost the supervisor; still watching")
+    if crash and publish:
+        event = {"state": "crashed", "message": crash}
+        if building:
+            event["building"] = True
+        publish(event)
     if agent.closed and not agent.said_closed:
         agent.said_closed = True
         say(f"{stamp()} lost touch with {agent.target}; still watching")

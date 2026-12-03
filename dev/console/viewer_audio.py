@@ -3,6 +3,8 @@ import asyncio
 
 from aiohttp import WSMsgType, web
 
+from viewer_session import SESSION
+
 
 # The supported guest architectures are little-endian. 480 stereo s16 frames
 # occupy 10 ms, independent of the quantum chosen by the PipeWire graph.
@@ -62,21 +64,25 @@ async def audio(request):
         raise web.HTTPServiceUnavailable(text="PipeWire capture could not start.")
 
     tasks = []
+    session = request.app.get(SESSION)
     try:
         await ws.prepare(request)
         send = asyncio.create_task(_write_pcm(proc.stdout, ws))
         receive = asyncio.create_task(ws.receive())
         tasks.extend((send, receive))
+        if session is not None:
+            tasks.append(asyncio.create_task(session.revoked.wait()))
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         code, reason = 1000, b""
         if send in done:
             code, reason = send.result()
-        elif receive.result().type in (WSMsgType.TEXT, WSMsgType.BINARY):
+        elif receive in done and receive.result().type in (WSMsgType.TEXT, WSMsgType.BINARY):
             code, reason = 1003, b"Audio accepts no application messages"
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await _stop_capture(proc)
-    await ws.close(code=code, message=reason)
+    if code != 1000 and not (session and session.revoked.is_set()):
+        await ws.close(code=code, message=reason)
     return ws

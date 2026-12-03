@@ -1,8 +1,11 @@
 """Loopback coordination between the developer CLI and browser TV."""
 import asyncio
+from collections import deque
+import json
+import secrets
 import time
 
-from aiohttp import web
+from aiohttp import WSMsgType, web
 
 
 async def finish_on_eof(*streams):
@@ -19,21 +22,131 @@ async def finish_on_eof(*streams):
 
 class ViewerSession:
     def __init__(self):
-        self.displays = 0
+        self.tabs = {}
+        self.active = None
+        self.token = None
+        self.streams = set()
+        self.revoked = asyncio.Event()
+        self.tab_lock = asyncio.Lock()
         self.open_until = 0.0
-        self.owner = None
+        self.publisher = None
+        self.needs_snapshot = False
+        self.next_line = 0
         self.latest = {"state": "idle"}
+        self.error = None
+        self.logs = deque(maxlen=200)
         self.listeners = set()
+        self.reload_until = 0.0
+        self.reload_requested = False
 
     async def status(self, request):
-        return web.json_response({"connected": self.displays > 0}, headers={"Cache-Control": "no-store"})
+        return web.json_response({"connected": bool(self.tabs)}, headers={"Cache-Control": "no-store"})
 
     async def claim(self, request):
-        # Cover the time between launching a browser and its RFB handshake.
-        claimed = not self.displays and time.monotonic() >= self.open_until
+        # Cover the time between launching a browser and its first connection.
+        claimed = not self.tabs and time.monotonic() >= self.open_until
         if claimed:
             self.open_until = time.monotonic() + 8
         return web.json_response({"open": claimed})
+
+    async def activate(self, tab):
+        # Invalidate the old token first and wait for streams to release the
+        # console input socket and audio monitor before granting a new one.
+        previous, self.active, self.token = self.active, None, None
+        if previous in self.tabs:
+            self.tabs[previous].put_nowait({"active": False})
+        self.revoked.set()
+        await asyncio.gather(*self.streams, return_exceptions=True)
+        if tab is not None:
+            self.revoked = asyncio.Event()
+            self.active, self.token = tab, secrets.token_hex(24)
+            self.tabs[tab].put_nowait({"active": True, "token": self.token})
+
+    async def viewer(self, request):
+        ws = web.WebSocketResponse(max_msg_size=256, heartbeat=15)
+        await ws.prepare(request)
+        updates = asyncio.Queue()
+        try:
+            async with self.tab_lock:
+                self.tabs[ws] = updates
+                self.open_until = 0
+                if self.active is None:
+                    await self.activate(ws)
+                else:
+                    updates.put_nowait({"active": False})
+
+            async def notify():
+                while True:
+                    await ws.send_json(await updates.get())
+
+            async def receive():
+                async for message in ws:
+                    try:
+                        takeover = message.type == WSMsgType.TEXT and json.loads(message.data) == {"takeover": True}
+                    except (ValueError, RecursionError):
+                        takeover = False
+                    if not takeover:
+                        await ws.close(code=1008)
+                        return
+                    async with self.tab_lock:
+                        if self.active is not ws:
+                            await self.activate(ws)
+
+            await finish_on_eof(receive(), notify())
+        finally:
+            async with self.tab_lock:
+                self.tabs.pop(ws, None)
+                if self.active is ws:
+                    await self.activate(next(iter(self.tabs), None))
+        return ws
+
+    async def owned(self, request, handler):
+        stream = request.path.startswith("/ws/")
+        token = request.query.get("viewer") if stream else request.headers.get("X-Couchmix-Viewer")
+        if not token or token != self.token:
+            return web.json_response({"error": "Take over this TV to use its controls."}, status=409)
+        if not stream:
+            return await handler(request)
+        # Let each bridge return its prepared response after releasing the
+        # guest resource. aiohttp then performs the normal close handshake.
+        task = asyncio.create_task(handler(request))
+        self.streams.add(task)
+        try:
+            return await task
+        finally:
+            self.streams.discard(task)
+
+    def replay(self):
+        lines = list(self.logs)
+        for start in range(0, len(lines), 32):
+            yield {"state": "log", "lines": lines[start:start + 32]}
+        if self.error and self.latest["state"] == "building":
+            yield self.error
+        yield self.latest
+
+    def broadcast(self, events, reset=False):
+        for queue in self.listeners:
+            if queue.qsize() + len(events) > queue.maxsize or reset:
+                # Replace the stalled tab's backlog with current bounded history.
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait({"state": "history_reset"})
+                for event in self.replay():
+                    queue.put_nowait(event)
+            else:
+                for event in events:
+                    queue.put_nowait(event)
+
+    def set_publisher(self, publisher):
+        reset = bool(self.logs or self.error or self.latest["state"] != "idle")
+        self.publisher = publisher
+        self.next_line = 0
+        self.logs.clear()
+        self.latest = {"state": "idle"}
+        self.error = None
+        self.reload_requested = False
+        self.needs_snapshot = True
+        return reset
 
     async def publish(self, request):
         try:
@@ -42,22 +155,86 @@ class ViewerSession:
             raise web.HTTPBadRequest()
         if not valid_event(data):
             raise web.HTTPBadRequest()
-        owner = request.headers.get("X-Couchmix-Session")
-        if data["state"] != "building" and owner != self.owner:
-            return web.Response(status=409)
-        self.owner = owner
-        self.latest = data
-        for queue in self.listeners:
-            if queue.full():
-                queue.get_nowait()
-            queue.put_nowait(data)
+        publisher = request.headers.get("X-Couchmix-Session")
+        state = data["state"]
+        if not publisher or (state != "building" and publisher != self.publisher):
+            raise web.HTTPConflict()
+        reset = self.set_publisher(publisher) if publisher != self.publisher else False
+        self.reload_until = time.monotonic() + 5
+        if state == "log":
+            # A lost HTTP acknowledgement can cause a batch to be retried.
+            start = data.get("start", self.next_line)
+            lines = data["lines"][max(0, self.next_line - start):]
+            self.next_line = max(self.next_line, start + len(data["lines"]))
+            self.logs.extend(lines)
+            if lines:
+                self.broadcast([{"state": "log", "lines": lines}])
+            return web.json_response({})
+
+        if state != "building":
+            self.needs_snapshot = False
+        # A successful reload is a live notification. A new tab needs only
+        # the persistent status and diagnostic, even if it connects much later.
+        self.latest = {"state": "idle"} if state == "reloaded" else data
+        if state in ("crashed", "build_error"):
+            self.error = data
+        elif state != "building":
+            self.error = None
+        if state == "idle":
+            self.publisher = None
+            self.reload_requested = False
+            self.reload_until = 0
+        self.broadcast([data], reset)
         return web.json_response({})
+
+    async def reload(self, request):
+        if time.monotonic() >= self.reload_until:
+            return web.json_response({"error": "Start couchmix dev to reload the project."}, status=409)
+        self.reload_requested = True
+        return web.json_response({"ok": True})
+
+    async def poll_reload(self, request):
+        try:
+            data = await request.json() if request.can_read_body else {}
+        except (ValueError, UnicodeError, RecursionError):
+            raise web.HTTPBadRequest()
+        if not isinstance(data, dict) or set(data) - {"follow", "snapshot"}:
+            raise web.HTTPBadRequest()
+        snapshot = data.get("snapshot")
+        if snapshot is not None and not valid_snapshot(snapshot):
+            raise web.HTTPBadRequest()
+        publisher = request.headers.get("X-Couchmix-Session")
+        now = time.monotonic()
+        if not publisher or (publisher != self.publisher and now < self.reload_until):
+            raise web.HTTPConflict()
+        reset = self.set_publisher(publisher) if publisher != self.publisher else False
+        self.reload_until = now + 5
+        events = []
+        if snapshot is not None:
+            latest = snapshot[-1]
+            first = snapshot[0]
+            error = first if first["state"] in ("crashed", "build_error") else None
+            if (latest, error) != (self.latest, self.error):
+                events = snapshot
+                if self.error and latest["state"] == "building" and error is None:
+                    events = [{"state": "idle"}, latest]
+                self.latest, self.error = latest, error
+            self.needs_snapshot = False
+        self.broadcast(events, reset)
+        requested, self.reload_requested = self.reload_requested, False
+        result = {"reload": requested}
+        if data.get("follow") is True:
+            result["next_line"] = self.next_line
+            if self.needs_snapshot:
+                result["sync"] = True
+        return web.json_response(result)
 
     async def subscribe(self, request):
         ws = web.WebSocketResponse(max_msg_size=1024)
         await ws.prepare(request)
-        queue = asyncio.Queue(maxsize=4)
-        queue.put_nowait(self.latest)
+        queue = asyncio.Queue(maxsize=64)
+        for event in self.replay():
+            queue.put_nowait(event)
         self.listeners.add(queue)
 
         async def deliver():
@@ -86,13 +263,32 @@ def valid_event(data):
         duration = data.get("duration_s")
         return (set(data) == {"state", "duration_s"} and type(duration) in (int, float)
                 and 0 <= duration < 1e12)
-    if state == "build_error":
-        return (set(data) <= {"state", "message", "file", "line", "snippet"}
+    if state == "log":
+        lines = data.get("lines")
+        return (set(data) <= {"state", "lines", "start"}
+                and type(data.get("start", 0)) is int and 0 <= data.get("start", 0) < 2**63
+                and isinstance(lines, list) and 0 < len(lines) <= 32
+                and all(isinstance(line, str) and len(line) <= 1024 for line in lines))
+    if state in ("build_error", "crashed"):
+        fields = {"state", "message", "file", "line", "snippet"}
+        if state == "crashed" and data.get("building") is True:
+            fields.add("building")
+        return (set(data) <= fields
                 and isinstance(data.get("message"), str) and 0 < len(data["message"]) <= 2048
                 and all(isinstance(data.get(key, ""), str) and len(data.get(key, "")) <= 1024
                         for key in ("file", "snippet"))
                 and ("line" not in data or (type(data["line"]) is int and data["line"] > 0)))
     return False
+
+
+def valid_snapshot(events):
+    if not isinstance(events, list) or len(events) not in (1, 2):
+        return False
+    if not all(valid_event(event) and event["state"] in ("idle", "building", "crashed", "build_error")
+               for event in events):
+        return False
+    return (len(events) == 1 or
+            (events[0]["state"] in ("crashed", "build_error") and events[1]["state"] == "building"))
 
 
 SESSION = web.AppKey("viewer_session", ViewerSession)
@@ -101,6 +297,9 @@ SESSION = web.AppKey("viewer_session", ViewerSession)
 def register(app):
     session = app[SESSION] = ViewerSession()
     app.router.add_get("/api/viewer", session.status)
+    app.router.add_get("/ws/viewer", session.viewer)
     app.router.add_post("/_dev/open", session.claim)
     app.router.add_post("/_dev/build", session.publish)
+    app.router.add_post("/_dev/reload", session.poll_reload)
+    app.router.add_post("/api/reload", session.reload)
     app.router.add_get("/ws/dev", session.subscribe)

@@ -6,9 +6,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 try:
-    from aiohttp import WSServerHandshakeError
+    from aiohttp import WSMsgType, WSServerHandshakeError
     from aiohttp.test_utils import TestClient, TestServer
 except ImportError:
     TestClient = None
@@ -49,14 +50,29 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
         rfb = await asyncio.start_server(display, "127.0.0.1", 0)
         self.addAsyncCleanup(rfb.wait_closed)
         self.addCleanup(rfb.close)
+
+        async def close_unused_displays():
+            # Takeover and automatic promotion can open additional RFB peers
+            # after the one-frame fixture has completed its handshake.
+            while not self.rfb_client.empty():
+                _, writer = self.rfb_client.get_nowait()
+                writer.close()
+                await writer.wait_closed()
+
+        self.addAsyncCleanup(close_unused_displays)
         app = application(self.novnc, rfb.sockets[0].getsockname()[1], self.sock)
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.origin = str(self.client.make_url("/")).rstrip("/")
 
+    async def own_viewer(self):
+        tab = await self.client.ws_connect("/ws/viewer", origin=self.origin)
+        self.addAsyncCleanup(tab.close)
+        return (await tab.receive_json())["token"]
+
     async def test_binary_display_bridge(self):
-        async with self.client.ws_connect("/ws/video", origin=self.origin, protocols=["binary"]) as ws:
+        async with self.client.ws_connect("/ws/video?viewer=" + await self.own_viewer(), origin=self.origin, protocols=["binary"]) as ws:
             reader, writer = await asyncio.wait_for(self.rfb_client.get(), 2)
             data = bytes(range(256))
             writer.write(data)
@@ -66,11 +82,27 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
+    async def test_viewer_fonts(self):
+        import viewer_server
+        root = self.sock.parent
+        with patch.object(Path, "home", return_value=root):
+            for weight in ("SemiBold", "Bold"):
+                name = f"Figtree-{weight}.ttf"
+                response = await self.client.get("/fonts/" + name)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.read(), (viewer_server.WEB.parents[2] / "launcher/fonts" / name).read_bytes())
+            with patch.object(viewer_server, "WEB", root / "dev/console/viewer"):
+                self.assertEqual((await self.client.get("/fonts/Figtree-Bold.ttf")).status, 404)
+                font = root / "couchmix-launcher/fonts/Figtree-Bold.ttf"
+                font.parent.mkdir(parents=True)
+                font.write_bytes(b"guest font")
+                self.assertEqual(await (await self.client.get("/fonts/Figtree-Bold.ttf")).read(), b"guest font")
+
     async def test_origin_and_input_ownership(self):
         for origin in ("http://example.org", None):
             with self.assertRaises(WSServerHandshakeError):
                 await self.client.ws_connect("/ws/pads", origin=origin)
-        async with self.client.ws_connect("/ws/pads", origin=self.origin) as ws:
+        async with self.client.ws_connect("/ws/pads?viewer=" + await self.own_viewer(), origin=self.origin) as ws:
             await ws.send_json({"pad": 2, "op": "state", "buttons": ["guide"]})
             self.assertEqual(await asyncio.wait_for(self.reports.get(), 2),
                              {"cmd":"dev_input","pad":2,"op":"state","buttons":["guide"]})
@@ -78,13 +110,60 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
             await ws.receive(timeout=2)
         self.assertIsNone(await asyncio.wait_for(self.reports.get(), 2))
 
+    async def test_takeover_releases_pressed_pad_before_next_owner(self):
+        first = await self.own_viewer()
+        async with self.client.ws_connect("/ws/pads?viewer=" + first, origin=self.origin) as pad:
+            await pad.send_json({"pad": 1, "op": "state", "buttons": ["a"]})
+            self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["a"])
+            async with self.client.ws_connect("/ws/viewer", origin=self.origin) as tab:
+                self.assertEqual(await tab.receive_json(), {"active": False})
+                await tab.send_json({"takeover": True})
+                second = (await tab.receive_json(timeout=2))["token"]
+                self.assertIsNone(await asyncio.wait_for(self.reports.get(), 2))
+                closed = await pad.receive(timeout=2)
+                self.assertEqual((closed.type, closed.data), (WSMsgType.CLOSE, 1000))
+                async with self.client.ws_connect("/ws/pads?viewer=" + second, origin=self.origin) as replacement:
+                    await replacement.send_json({"pad": 1, "op": "state", "buttons": ["start"]})
+                    self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["start"])
+
+    async def test_takeover_notifies_previous_tab_during_audio_cleanup(self):
+        import viewer_audio
+        stopping, release = asyncio.Event(), asyncio.Event()
+        stop_capture = viewer_audio._stop_capture
+
+        async def delayed_stop(proc):
+            stopping.set()
+            try:
+                await release.wait()
+            finally:
+                await stop_capture(proc)
+
+        producer = (sys.executable, "-c", "import time; time.sleep(60)")
+        with patch.object(viewer_audio, "CAPTURE", producer), patch.object(viewer_audio, "_stop_capture", delayed_stop):
+            async with self.client.ws_connect("/ws/viewer", origin=self.origin) as first:
+                owner = (await first.receive_json(timeout=2))["token"]
+                async with self.client.ws_connect("/ws/audio?viewer=" + owner, origin=self.origin) as audio, \
+                        self.client.ws_connect("/ws/viewer", origin=self.origin) as second:
+                    self.assertEqual(await second.receive_json(timeout=2), {"active": False})
+                    await second.send_json({"takeover": True})
+                    try:
+                        await asyncio.wait_for(stopping.wait(), 2)
+                        self.assertEqual(await first.receive_json(timeout=2), {"active": False})
+                    finally:
+                        release.set()
+                    self.assertTrue((await second.receive_json(timeout=2))["active"])
+                    closed = await audio.receive(timeout=2)
+                    self.assertEqual((closed.type, closed.data), (WSMsgType.CLOSE, 1000))
+
     @unittest.skipUnless(os.environ.get("COUCHMIX_TEST_NOVNC"), "requires noVNC and Chromium")
     async def test_browser_displays_rfb_frame_and_routes_controller(self):
         from playwright.async_api import async_playwright
         import struct
+        video_ready = asyncio.Event()
         async def send_frame():
             r, w = await self.rfb_client.get()
             try:
+                await video_ready.wait()
                 w.write(b"RFB 003.008\n")
                 self.assertEqual(await r.readexactly(12), b"RFB 003.008\n")
                 w.write(b"\x01\x01")
@@ -116,8 +195,9 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
         async with async_playwright() as p:
             browser = await p.chromium.launch(executable_path=os.getenv("COUCHMIX_TEST_CHROMIUM"))
             try:
-                page = await browser.new_page()
-                await page.add_init_script("""window.fixturePads = [];
+                context = await browser.new_context()
+                page = await context.new_page()
+                await page.add_init_script("""window.fixturePads = [{index:0, mapping:'standard', buttons:[], axes:[]}];
                     Object.defineProperty(navigator, 'getGamepads', {value: () => window.fixturePads});
                     const resume = AudioContext.prototype.resume;
                     AudioContext.prototype.resume = function () {
@@ -127,26 +207,42 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 stats = {"state":"running", "fps":60.0, "p99_ms":17.1,
                          "memory":{"current":8 * 1048576}, "screen":{"mode":"1920x1080"}}
                 await page.route("**/api/stats", lambda route: route.fulfill(json=stats))
+                async def switch_display(route):
+                    mode = route.request.post_data_json["mode"]
+                    stats["screen"]["mode"] = {"1080p": "1920x1080", "4k": "3840x2160"}[mode]
+                    await route.fulfill(json={"mode": stats["screen"]["mode"]})
+                await page.route("**/api/display", switch_display)
                 await page.route("**/api/home", lambda route: route.fulfill(json={"ok":True}))
                 await page.route("**/api/reset-save", lambda route: route.fulfill(
                     status=409, json={"error":"An active dev cart is required."}))
                 async def build_event(state, **fields):
-                    response = await self.client.post("/_dev/build", headers={"X-Couchmix-Dev": "1"},
+                    response = await self.client.post("/_dev/build", headers={"X-Couchmix-Dev": "1",
+                                                      "X-Couchmix-Session": "browser-test"},
                                                       json={"state": state, **fields})
                     self.assertEqual(response.status, 200, await response.text())
 
+                await build_event("building")
                 diagnostic = dict(file="src/main.c", line=12, message="expected expression",
                                   snippet="SDL_Log(<broken>);")
                 await build_event("build_error", **diagnostic)
+                unavailable = self.sock.with_name("starting-input.sock")
+                self.sock.rename(unavailable)
                 await page.goto(self.origin)
+                await page.wait_for_function("document.querySelector('#pads').textContent === '0 controllers'")
+                self.assertNotIn("connected", await page.locator("#status").text_content())
+                unavailable.rename(self.sock)
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 4))["pad"], 1)
+                video_ready.set()
                 await page.wait_for_function("""() => {
                     const c = document.querySelector('canvas');
                     return c?.width === 16 && c.getContext('2d').getImageData(0,0,1,1).data[1] === 77;
                 }""", timeout=6000)
+                self.assertEqual(await page.locator("#status").text_content(), "Player 1 connected")
                 self.assertTrue(await page.evaluate("document.activeElement === document.querySelector('canvas')"))
                 # A gamepad alone requests audio. With autoplay blocked, the first
                 # keyboard gesture resumes that same context without a sound-panel visit.
                 await page.evaluate("fixturePads = [{index:0, mapping:'', buttons:[{pressed:true}]}]")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["op"], "disconnect")
                 await page.wait_for_function("window.audioContext !== undefined")
                 await page.keyboard.press("j")
                 await page.wait_for_function("window.audioContext.state === 'running'")
@@ -163,11 +259,45 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await build_event("reloaded", duration_s=.4)
                 await page.wait_for_function("document.querySelector('#build-state').textContent === 'Reloaded in 0.4s'")
                 self.assertTrue(await page.locator("#build-error").is_hidden())
+                await build_event("log", lines=["hello from SDL", "<literal game output>"])
+                await build_event("building")
+                await build_event("crashed", message="Game exited with signal 11", building=True)
+                await page.locator("#build-error").wait_for()
+                self.assertEqual(await page.locator("#error-title").inner_text(), "Game crashed")
+                self.assertTrue(await page.locator("#build-state").is_visible())
+                self.assertEqual(await page.locator("#build-state").inner_text(), "Building…")
+                await page.locator("#logs").click()
+                await page.wait_for_function("document.querySelector('#log-lines').textContent.includes('<literal game output>')")
+                await page.set_viewport_size({"width": 320, "height": 640})
+                await page.locator("summary").click()
+                panel = await page.locator(".panel").bounding_box()
+                self.assertGreaterEqual(panel["x"], 0)
+                self.assertLessEqual(panel["x"] + panel["width"], 320)
+                await page.locator("summary").click()
+                # The error's dismiss control stays clickable above the open drawer.
+                await page.locator("#dismiss-error").click(timeout=2500)
+                await page.set_viewport_size({"width": 1280, "height": 720})
+                await page.locator("#close-logs").click()
+                await build_event("building")
+                await build_event("reloaded", duration_s=.2)
+                await page.locator("#build-error").wait_for(state="hidden")
+                self.assertEqual(await page.locator("#glance").inner_text(), "60 fps · 8 MB")
+                await page.get_by_role("button", name="Switch to 4K").click()
+                await page.get_by_role("button", name="Switch to 1080p").click()
+                await page.get_by_role("button", name="Switch to 4K").wait_for()
+                self.assertTrue(await page.evaluate("document.activeElement === document.querySelector('canvas')"))
+                host = {"X-Couchmix-Dev": "1", "X-Couchmix-Session": "browser-test"}
+                await self.client.post("/_dev/reload", headers=host)
+                await page.locator("#reload").click()
+                await page.wait_for_function("document.querySelector('#status').textContent === 'Reload requested'")
+                polled = await self.client.post("/_dev/reload", headers=host)
+                self.assertEqual(await polled.json(), {"reload": True})
                 await page.evaluate("""window.fixturePads = [{index:2, mapping:'standard',
                     buttons:[{pressed:true},{},{},{},{},{},{value:1.01},{value:-.01}], axes:[-1,0,0,0]}]""")
                 state = await asyncio.wait_for(self.reports.get(), 2)
                 self.assertEqual((state["pad"], state["buttons"], state["axes"][0]), (1, ["a"], -32767))
                 self.assertEqual(state["axes"][4:], [32767, 0])
+                self.assertEqual(await page.locator("#status").text_content(), "Player 1 connected")
                 # The virtual pad takes the free slot beside the physical pad.
                 await page.locator("#keyboard").click()
                 self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["pad"], 2)
@@ -182,6 +312,40 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await page.locator("summary").focus()
                 self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], [])
                 await page.keyboard.up("Space")
+                await page.locator("summary").click()
+                await page.locator("#split-keyboard").click()
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["pad"], 3)
+                for key, slot, button in [("Tab", 2, "back"), ("w", 2, "up"),
+                                          ("ArrowDown", 3, "down"), ("i", 3, "a"),
+                                          ("ShiftRight", 3, "start")]:
+                    await page.keyboard.down(key)
+                    state = await asyncio.wait_for(self.reports.get(), 2)
+                    self.assertEqual((state["pad"], state["buttons"]), (slot, [button]))
+                    await page.keyboard.up(key)
+                    self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], [])
+                await page.keyboard.down("ShiftRight")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["start"])
+                await page.keyboard.down("Tab")
+                state = await asyncio.wait_for(self.reports.get(), 2)
+                self.assertEqual((state["pad"], state["buttons"]), (2, ["back"]))
+                self.assertTrue(await page.evaluate("document.activeElement === document.querySelector('canvas')"))
+                for key, slot in [("Tab", 2), ("ShiftRight", 3)]:
+                    await page.keyboard.up(key)
+                    state = await asyncio.wait_for(self.reports.get(), 2)
+                    self.assertEqual((state["pad"], state["buttons"]), (slot, []))
+
+                await page.locator("#fullscreen").click()
+                await page.wait_for_function("!!document.fullscreenElement")
+                await page.keyboard.press("Escape")
+                await page.evaluate("document.fullscreenElement && document.exitFullscreen()")
+                await page.keyboard.down("z")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["a"])
+                await page.keyboard.up("z")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], [])
+                await page.locator("#split-keyboard").click()
+                self.assertEqual(await asyncio.wait_for(self.reports.get(), 2),
+                                 {"cmd": "dev_input", "op": "disconnect", "pad": 3})
+                await page.locator("summary").click()
                 await page.locator("#keyboard").click()
                 self.assertEqual(await asyncio.wait_for(self.reports.get(), 2),
                                  {"cmd": "dev_input", "op": "disconnect", "pad": 2})
@@ -254,7 +418,7 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await page.evaluate("window.fixturePads=[]")
                 self.assertEqual(await asyncio.wait_for(self.reports.get(),2),
                                  {"cmd":"dev_input","op":"disconnect","pad":1})
-                await page.locator("#overscan").check()
+                await page.locator("#overscan").click()
                 self.assertTrue(await page.locator("#safe").is_visible())
                 # Observe the samples delivered to the browser audio graph.
                 # The separate PipeWire integration test exercises the real monitor.
@@ -283,6 +447,24 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                     await page.keyboard.press("j")
                     self.assertEqual(await page.evaluate("audioContext.state"), "closed")
 
+                second = await page.context.new_page()
+                await second.goto(self.origin)
+                await second.locator("#standby").wait_for()
+                self.assertEqual(await second.locator("#display canvas").count(), 0)
+                await second.locator("#takeover").click()
+                await page.locator("#standby").wait_for()
+                await second.locator("#standby").wait_for(state="hidden")
+                self.assertTrue(await page.locator("#toolbar").is_hidden())
+                await second.close()
+                await page.wait_for_function("document.querySelector('#glance').classList.contains('live')")
+                from viewer_session import SESSION
+                await self.client.server.app[SESSION].active.close()
+                await page.wait_for_function("""() => {
+                    const pill = document.querySelector('#glance');
+                    return !pill.hidden && !pill.classList.contains('live') && pill.textContent === 'Connecting…';
+                }""")
+
             finally:
+                video_ready.set()
                 await browser.close()
                 await asyncio.wait_for(fixture, 5)

@@ -284,18 +284,30 @@ supported Chromium browser is installed. Other browsers open the TV at its
 loopback URL. Repeating the command reuses a connected TV. Use `--no-open`
 for an agent session.
 
-The TV focuses the game when video connects. A click, keypress or controller
-press requests stereo audio. Browsers that require a click can use the sound
-button in the top bar. **Keyboard pad** turns arrows or WASD into D-pad
-input, Z or Space into A, X into B, C into X, V into Y, Enter into Start and
-Esc into Home. It shares the four controller slots with physical gamepads.
+The TV targets 60 fps and focuses the game on connect and after toolbar
+clicks. Move the pointer to reveal the floating controls. The performance
+pill shows measured game FPS and memory while the controls are tucked away.
+If another tab owns the TV, **Take over here** moves video, audio, and
+controller input to this window.
 
-During `couchmix dev`, the TV shows build progress, reload time and compiler
-errors. A failed build leaves the previous game playable. Dismiss the error
-card to keep playing or save a fix to clear it after a successful reload.
-Open **Dev HUD** to inspect frame timing and memory, change display mode,
-capture a screenshot, disconnect a controller or send Home. **Reset save**
-restarts the active development cart with a fresh save.
+A click, keypress, or controller button requests stereo audio. Browsers
+with stricter autoplay settings may require a click or keypress. The sound
+button remembers mute across reloads. **Virtual gamepad** maps WASD or
+arrows to the D-pad, Z / X / C / V to A / B / X / Y, Space to A, Enter to
+Start, Tab to Back, and Esc to Home. In fullscreen, Esc exits fullscreen.
+**Split keyboard for two players**
+in the Dev HUD assigns the arrows to P2, with I / O / P / [ as face
+buttons, Right Shift for Start and Backspace for Back. Physical and keyboard
+controllers share four player slots.
+
+During `couchmix dev`, the TV shows build progress, reload duration, compiler
+diagnostics and game crashes. Dismiss the error to keep using the TV, or
+save a fix to clear it on the next successful reload. **Logs** opens the
+session's live output. The toolbar also offers Home, Reload, Reset save,
+PNG download, 1080p/4K switching, overscan guides and fullscreen. The Dev
+HUD has screenshot copy in browsers with clipboard support, frame timing,
+and individual controller disconnect/reconnect. **Reset save** restarts
+the active development cart with a fresh save.
 
 To test the viewer in a running Linux console session, start
 `dev/console/start-audio` as the console user in its private

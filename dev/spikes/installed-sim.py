@@ -191,7 +191,7 @@ def verify(cli, browser_url, browser_binary, work):
         page.add_init_script(BROWSER_PROBE)
         page.goto(browser_url)
         page.locator("summary").click()
-        page.wait_for_function("document.querySelector('#pads').textContent.endsWith('1')")
+        page.wait_for_function("document.querySelector('#pads').textContent === '1 controller'")
         page.wait_for_function("document.querySelector('#status').textContent === ''")
         return page
 
@@ -231,15 +231,15 @@ def verify(cli, browser_url, browser_binary, work):
             page.wait_for_function("window.hasColor([240,240,24])")
             receipt["independent_sdl_gamepads"] = 4
             page.evaluate("for (const pad of window.pads) pad.buttons = []")
-            page.locator("#overscan").check()
+            page.locator("#overscan").click()
             if not page.locator("#safe").is_visible():
                 raise RuntimeError("overscan did not become visible")
             page.wait_for_function("document.querySelector('#metrics').textContent.includes('FPS')")
             receipt["hud"] = page.locator("#metrics").inner_text()
-            page.locator("#resolution").select_option("4k")
+            page.get_by_role("button", name="Switch to 4K", exact=True).click()
             page.wait_for_function("document.querySelector('#display canvas')?.width === 3840")
             receipt["video_4k"] = page.locator("#display canvas").evaluate("c => [c.width, c.height]")
-            page.locator("#resolution").select_option("1080p")
+            page.get_by_role("button", name="Switch to 1080p", exact=True).click()
             page.wait_for_function("document.querySelector('#display canvas')?.width === 1920")
             png = page.request.get(browser_url.rstrip("/") + "/api/screenshot").body()
             if png[:8] != bytes.fromhex("89504e470d0a1a0a") or struct.unpack_from(">II", png, 16) != (1920, 1080):

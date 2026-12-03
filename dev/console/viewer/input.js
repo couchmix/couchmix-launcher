@@ -1,0 +1,336 @@
+// Keys are physical locations so the virtual controller layout also works on
+// non-US keyboards. Arrows mirror WASD unless a second keyboard player joins.
+const firstPlayer = {
+    KeyW: 'up', KeyS: 'down', KeyA: 'left', KeyD: 'right',
+    KeyZ: 'a', Space: 'a', KeyX: 'b', KeyC: 'x', KeyV: 'y',
+    Enter: 'start', Tab: 'back', Escape: 'guide',
+};
+const arrows = {ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right'};
+const secondPlayer = {...arrows, KeyI: 'a', KeyO: 'b', KeyP: 'x', BracketLeft: 'y',
+    ShiftRight: 'start', Backspace: 'back'};
+const solo = {...firstPlayer, ...arrows};
+const buttonNames = ['a', 'b', 'x', 'y', 'lb', 'rb', null, null, 'back', 'start',
+    'ls', 'rs', 'up', 'down', 'left', 'right', 'guide'];
+const neutralAxes = [0, 0, 0, 0, 0, 0];
+const keyboardOne = Symbol('keyboard pad');
+const keyboardTwo = Symbol('split pad');
+const muteKey = 'couchmix.tv.muted';
+const el = id => document.getElementById(id);
+
+function readMuted() {
+    try { return localStorage.getItem(muteKey) === 'true'; }
+    catch { return false; }
+}
+
+function playPCM(session, data) {
+    if (!data.byteLength || data.byteLength % 4) return;
+    const ctx = session.ctx;
+    if (ctx.state !== 'running' || session.next - ctx.currentTime > .15) return;
+    const frames = data.byteLength / 4;
+    const pcm = new DataView(data);
+    const buffer = ctx.createBuffer(2, frames, 48000);
+    for (let ch = 0; ch < 2; ch++) {
+        const channel = buffer.getChannelData(ch);
+        for (let i = 0; i < frames; i++) channel[i] = pcm.getInt16(i * 4 + ch * 2, true) / 32768;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    if (session.next < ctx.currentTime) session.next = ctx.currentTime + .025;
+    source.start(session.next);
+    session.next += buffer.duration;
+}
+
+function audioControl(endpoint, toast) {
+    const button = el('audio');
+    let active = false;
+    let muted = readMuted();
+    let interacted = false;
+    let session = null;
+    function showMute() {
+        const enabled = active && !muted && session?.ctx.state === 'running';
+        button.setAttribute('aria-pressed', String(enabled));
+        button.dataset.muted = String(!enabled);
+        button.setAttribute('aria-label', enabled ? 'Mute audio' : muted ? 'Unmute audio' : 'Enable audio');
+    }
+    function stop() {
+        if (!session) return;
+        const old = session;
+        session = null;
+        clearTimeout(old.retry);
+        old.ws?.close();
+        old.ctx.close().catch(() => {});
+        showMute();
+    }
+    function connect(current) {
+        if (session !== current) return;
+        const ws = current.ws = new WebSocket(endpoint('audio'));
+        ws.binaryType = 'arraybuffer';
+        current.next = 0;
+        ws.onmessage = ({data}) => { if (session === current) playPCM(current, data); };
+        ws.onclose = () => {
+            if (session === current) current.retry = setTimeout(() => connect(current), 1000);
+        };
+    }
+    function syncAudio() {
+        showMute();
+        if (active && session?.ctx.state === 'running' && !session.ws) connect(session);
+    }
+    function resume() {
+        if (muted) return;
+        try {
+            if (!session) {
+                session = {ctx: new AudioContext({latencyHint: 'interactive'}), next: 0};
+                session.ctx.addEventListener('statechange', syncAudio);
+            }
+            const current = session;
+            // A gamepad press can leave resume pending under browser autoplay
+            // policy. A later DOM gesture retries on the same context.
+            current.ctx.resume().then(() => {
+                if (session === current) syncAudio();
+            }).catch(() => { if (session === current && !current.ws) stop(); });
+        } catch (error) { toast(error.message); }
+    }
+    function unlock() {
+        if (active && session?.ctx.state !== 'running') resume();
+    }
+    function gesture(event) {
+        if (!event.isTrusted || button.contains(event.target)) return;
+        interacted = true;
+        unlock();
+    }
+    for (const type of ['pointerdown', 'click', 'keydown']) window.addEventListener(type, gesture, true);
+    button.addEventListener('click', () => {
+        if (!active) return;
+        interacted = true;
+        const turnOff = !muted && session?.ctx.state === 'running';
+        if (muted !== turnOff) {
+            muted = turnOff;
+            try { localStorage.setItem(muteKey, String(muted)); } catch { /* Private storage can be unavailable. */ }
+        }
+        if (muted) stop();
+        else unlock();
+        showMute();
+    });
+    window.addEventListener('storage', event => {
+        if (event.key !== muteKey && event.key !== null) return;
+        muted = readMuted();
+        showMute();
+        if (muted) stop();
+        else if (interacted) unlock();
+    });
+    showMute();
+    return {
+        unlock,
+        // Safari needs resume() in the takeover click's synchronous stack.
+        // The new tab opens its capture stream only after it owns the viewer.
+        prepareTakeover: resume,
+        setActive(value) {
+            active = value;
+            if (!active) stop();
+            else if (session || interacted) unlock();
+            syncAudio();
+        },
+    };
+}
+
+export function createInput({endpoint, toast}) {
+    const audio = audioControl(endpoint, toast);
+    const display = el('display');
+    const keyboard = el('keyboard');
+    const splitButton = el('split-keyboard');
+    const pads = el('pads');
+    const selector = el('pad-slot');
+    const toggle = el('pad-toggle');
+    const slots = new Map();
+    const disconnected = new Set();
+    const held = new Set();
+    let virtual = false, split = false, active = false, padPressed = false;
+    let ws = null, retry, frame;
+
+    function assign(device) {
+        if (!slots.has(device)) {
+            const used = new Set(Array.from(slots.values(), state => state.slot));
+            const slot = [1, 2, 3, 4].find(n => !used.has(n));
+            if (!slot) return null;
+            slots.set(device, {slot, report: null});
+        }
+        return slots.get(device);
+    }
+    function disconnect(state) {
+        if (state?.report && ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({op: 'disconnect', pad: state.slot}));
+        }
+        if (state) state.report = null;
+    }
+    function remove(device) {
+        disconnect(slots.get(device));
+        slots.delete(device);
+    }
+    function send(device, buttons, axes) {
+        const state = assign(device);
+        if (!state || ws?.readyState !== WebSocket.OPEN) return;
+        if (disconnected.has(state.slot)) { disconnect(state); return; }
+        const report = JSON.stringify({op: 'state', pad: state.slot, buttons, axes});
+        if (state.report !== report && ws.bufferedAmount < 16384) {
+            ws.send(report);
+            if (!state.report && typeof device === 'number') toast(`Player ${state.slot} connected`);
+            state.report = report;
+        }
+    }
+    function keys(mapping) {
+        return [...new Set(Array.from(held, code => mapping[code]).filter(Boolean))];
+    }
+    function reportKeyboard() {
+        if (virtual) send(keyboardOne, keys(split ? firstPlayer : solo), neutralAxes);
+        if (split) send(keyboardTwo, keys(secondPlayer), neutralAxes);
+    }
+    function releaseKeyboard() {
+        if (held.size) { held.clear(); reportKeyboard(); }
+    }
+    function keyInput(event) {
+        if (!active || !virtual || !(solo[event.code] || (split && secondPlayer[event.code]))) return;
+        if (event.type === 'keydown') {
+            if (event.isComposing || event.metaKey || event.altKey || event.ctrlKey ||
+                !(display.contains(event.target) || event.target === document.body)) return;
+            // Let the browser move focus without giving noVNC the chance to
+            // consume Shift+Tab on its canvas.
+            if ((event.code === 'Tab' && event.shiftKey && !(split && held.has('ShiftRight'))) ||
+                (event.code === 'Escape' && document.fullscreenElement)) {
+                event.stopImmediatePropagation();
+                return;
+            }
+            held.add(event.code);
+        } else if (!held.delete(event.code)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation(); // The same key must not reach noVNC.
+        reportKeyboard();
+    }
+    window.addEventListener('keydown', keyInput, true);
+    window.addEventListener('keyup', keyInput, true);
+    window.addEventListener('blur', releaseKeyboard);
+    display.addEventListener('focusout', releaseKeyboard);
+    document.addEventListener('fullscreenchange', releaseKeyboard);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && active) {
+            held.clear();
+            for (const device of slots.keys()) send(device, [], neutralAxes);
+        }
+    });
+
+    function showKeyboard() {
+        keyboard.setAttribute('aria-pressed', String(virtual));
+        if (splitButton) {
+            splitButton.setAttribute('aria-pressed', String(split));
+            splitButton.disabled = !virtual;
+        }
+    }
+    keyboard.addEventListener('click', () => {
+        if (!active) return;
+        if (!virtual && !assign(keyboardOne)) {
+            toast('Unplug a controller to make room for the keyboard pad.');
+            return;
+        }
+        held.clear();
+        virtual = !virtual;
+        if (virtual) reportKeyboard();
+        else {
+            split = false;
+            remove(keyboardTwo);
+            remove(keyboardOne);
+        }
+        showKeyboard();
+    });
+    splitButton?.addEventListener('click', () => {
+        if (!active || !virtual) return;
+        if (!split && !assign(keyboardTwo)) {
+            toast('Unplug a controller to make room for a second keyboard player.');
+            return;
+        }
+        held.clear();
+        split = !split;
+        if (!split) remove(keyboardTwo);
+        reportKeyboard();
+        showKeyboard();
+    });
+    function showSlotToggle() {
+        toggle.textContent = disconnected.has(Number(selector.value)) ? 'Reconnect' : 'Disconnect';
+    }
+    selector.addEventListener('change', showSlotToggle);
+    toggle.addEventListener('click', () => {
+        if (!active) return;
+        const slot = Number(selector.value);
+        if (disconnected.has(slot)) disconnected.delete(slot);
+        else disconnected.add(slot);
+        showSlotToggle();
+    });
+
+    function scan() {
+        frame = requestAnimationFrame(scan);
+        if (document.hidden) return;
+        const gamepads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+        for (const device of slots.keys()) {
+            if (typeof device === 'number' && !gamepads.some(p => p.index === device && p.mapping === 'standard')) remove(device);
+        }
+        reportKeyboard();
+        let pressed = false, unmapped = 0;
+        for (const pad of gamepads) {
+            pressed ||= pad.buttons?.some(button => button?.pressed);
+            if (pad.mapping !== 'standard') { unmapped++; continue; }
+            const buttons = buttonNames.filter((name, i) => name && pad.buttons[i]?.pressed);
+            const axes = [0, 1, 2, 3].map(i => Math.round(Math.max(-1, Math.min(1, pad.axes[i] || 0)) * 32767));
+            for (const i of [6, 7]) axes.push(Math.round(Math.max(0, Math.min(1, pad.buttons[i]?.value || 0)) * 32767));
+            send(pad.index, buttons, axes);
+        }
+        if (pressed && !padPressed) audio.unlock();
+        padPressed = pressed;
+        const connected = Array.from(slots.values()).filter(state => state.report).length;
+        const labels = [`${connected} ${connected === 1 ? 'controller' : 'controllers'}`];
+        if (virtual) labels.push(`Keyboard on player ${slots.get(keyboardOne)?.slot}`);
+        if (split) labels.push(`Split keys on player ${slots.get(keyboardTwo)?.slot}`);
+        if (unmapped) labels.push(`Unsupported controller mapping (${unmapped})`);
+        const label = labels.join(' · ');
+        if (pads.textContent !== label) pads.textContent = label;
+    }
+    function connect() {
+        const connection = ws = new WebSocket(endpoint('pads'));
+        connection.onmessage = ({data}) => {
+            if (ws === connection) toast(JSON.parse(data).error);
+        };
+        connection.onclose = () => {
+            if (ws !== connection) return;
+            ws = null;
+            held.clear();
+            for (const state of slots.values()) state.report = null;
+            retry = setTimeout(connect, 1500);
+        };
+    }
+    showKeyboard();
+    showSlotToggle();
+    return {
+        prepareTakeover: audio.prepareTakeover,
+        setActive(value) {
+            audio.setActive(value);
+            if (active === value) return;
+            active = value;
+            if (active) {
+                connect();
+                frame = requestAnimationFrame(scan);
+            } else {
+                cancelAnimationFrame(frame);
+                clearTimeout(retry);
+                held.clear();
+                slots.clear();
+                disconnected.clear();
+                padPressed = false;
+                virtual = split = false;
+                showKeyboard();
+                showSlotToggle();
+                const old = ws;
+                ws = null;
+                old?.close(); // The guest releases every slot owned by this stream.
+                pads.textContent = '';
+            }
+        },
+    };
+}

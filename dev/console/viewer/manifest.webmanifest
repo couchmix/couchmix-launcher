@@ -1,0 +1,15 @@
+{
+  "name": "Couchmix TV",
+  "short_name": "Couchmix TV",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#171c24",
+  "background_color": "#0b1018",
+  "icons": [
+    {"src": "/tv/tv-icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/tv/tv-icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "/tv/tv-icon.svg", "sizes": "any", "type": "image/svg+xml"}
+  ]
+}

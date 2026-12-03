@@ -43,8 +43,12 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         self.origin = str(self.client.make_url("/")).rstrip("/")
 
+        tab = await self.client.ws_connect("/ws/viewer", origin=self.origin)
+        self.addAsyncCleanup(tab.close)
+        self.control_headers = {"Origin": self.origin, "X-Couchmix-Viewer": (await tab.receive_json())["token"]}
+
     async def push(self):
-        return await self.client.post("/api/push-tv", headers={"Origin": self.origin})
+        return await self.client.post("/api/push-tv", headers=self.control_headers)
 
     async def test_click_during_rebuild_pushes_latest_successful_snapshot(self):
         from viewer_push import Attachment
@@ -84,7 +88,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post("/_dev/tv", headers={"X-Couchmix-Dev": "f" * 64},
                                                 json={"close": True})).status, 409)
         self.assertEqual((await self.client.post("/api/push-tv", headers={"Origin": "http://stranger.example"})).status, 403)
-        self.assertEqual((await self.client.post("/api/push-tv", headers={"Origin": self.origin},
+        self.assertEqual((await self.client.post("/api/push-tv", headers=self.control_headers,
                                                 json={"host": "other"})).status, 400)
         self.assertEqual(await (await self.push()).json(), {"state": "pushing"})
         self.assertEqual((await self.push()).status, 409)

@@ -29,7 +29,7 @@ async def loopback_origin(request, handler):
         allowed = False
     if not allowed:
         raise web.HTTPForbidden()
-    if request.path in ("/_dev/build", "/_dev/open"):
+    if request.path in ("/_dev/build", "/_dev/open", "/_dev/reload"):
         if ("Origin" in request.headers or request.headers.get("X-Couchmix-Dev") != "1"
                 or any(key.lower().startswith("sec-fetch-") for key in request.headers)):
             raise web.HTTPForbidden()
@@ -37,6 +37,9 @@ async def loopback_origin(request, handler):
     protected = request.path.startswith("/ws/") or (request.method == "POST" and request.path != "/_dev/tv")
     if protected and request.headers.get("Origin") != "http://" + request.host:
         raise web.HTTPForbidden()
+    if request.path in ("/ws/pads", "/ws/audio", "/ws/video") or (
+            request.method == "POST" and request.path.startswith("/api/")):
+        return await request.app[SESSION].owned(request, handler)
     return await handler(request)
 
 
@@ -61,13 +64,7 @@ async def video(request):
 
     try:
         await ws.prepare(request)
-        session = request.app[SESSION]
-        session.displays += 1
-        session.open_until = 0
-        try:
-            await finish_on_eof(from_screen(), from_browser())
-        finally:
-            session.displays -= 1
+        await finish_on_eof(from_screen(), from_browser(), request.app[SESSION].revoked.wait())
     finally:
         writer.close()
         await writer.wait_closed()
@@ -105,7 +102,7 @@ async def pads(request):
 
     try:
         await ws.prepare(request)
-        await finish_on_eof(replies(), reports())
+        await finish_on_eof(replies(), reports(), request.app[SESSION].revoked.wait())
     finally:
         # couchmix-input releases all slots owned by this connection at EOF.
         writer.close()
@@ -125,6 +122,15 @@ def application(novnc, rfb_port, input_socket, cli_path=DEFAULT_CLI):
     async def index(request):
         return web.FileResponse(WEB / "index.html")
 
+    async def font(request):
+        name = request.match_info["name"]
+        for directory in (Path.home() / "couchmix-launcher/fonts", WEB.parents[2] / "launcher/fonts"):
+            source = directory / name
+            if source.is_file():
+                return web.FileResponse(source)
+        raise web.HTTPNotFound()
+
+    app.router.add_get(r"/fonts/{name:Figtree-(?:SemiBold|Bold)\.ttf}", font)
     app.router.add_get("/", index)
     app.router.add_static("/tv", WEB)
     for part in ("core", "vendor"):

@@ -1147,6 +1147,33 @@ class Cycle(unittest.TestCase):
         self.assertEqual(self.sup.played[-1], b"v2, fixed")
         self.assertEqual(self.sup.cmds[-1], "launch", "launched again: nothing was running")
 
+    def test_viewer_reload_restarts_unchanged_bytes_and_reports_crashes(self):
+        project = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json", "v1")
+        agent = self.agent()
+        ok, digest, _ = cmdev.cycle(agent, project, None)
+        self.assertTrue(ok)
+        events = []
+        self.assertEqual(cmdev.cycle(agent, project, digest, force=True, publish=events.append),
+                         (True, digest, False))
+        self.assertEqual(self.sup.played, [b"v1", b"v1"])
+        mark = agent.mark()
+        self.sup.crash()
+        self.assertIsNotNone(agent.wait(lambda m: m.get("event") == "terminated", mark, 2))
+        mark = cmdev.report(agent, project, mark, events.append, building=True)
+        self.assertEqual(events, [{"state": "crashed", "message": "g.cmx ended: crashed (SIGSEGV)",
+                                   "building": True}])
+
+        with mock.patch.object(self.sup, "start", self.sup.crash):
+            self.assertEqual(cmdev.cycle(agent, project, digest, force=True, publish=events.append),
+                             (False, None, False))
+        self.assertEqual(events[-1], {"state": "crashed",
+                                      "message": "g.cmx ended before its first frame: crashed (SIGSEGV)"})
+        lines = list(self.lines)
+        event_count = len(events)
+        cmdev.report(agent, project, mark, events.append)
+        self.assertEqual(self.lines, lines)
+        self.assertEqual(len(events), event_count)
+
 
 class PreparationWait(unittest.TestCase):
     def test_only_an_acknowledged_preparation_gets_the_separate_wait(self):

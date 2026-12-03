@@ -62,7 +62,7 @@ export WAYLAND_DISPLAY=wayland-0
 wlr-randr --output HEADLESS-1 --custom-mode "$MODE@60Hz" || echo "couchmix-dev: couldn't set $MODE"
 
 # wayvnc accepts only in-guest connections. msb publishes the HTTP viewer.
-service wayvnc wayvnc 127.0.0.1 5902
+service wayvnc wayvnc -f 60 127.0.0.1 5902
 service audio env -u DBUS_SESSION_BUS_ADDRESS "$HOME/couchmix-dev/start-audio"
 for _ in $(seq 100); do
   [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && break

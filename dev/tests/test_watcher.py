@@ -191,7 +191,8 @@ class FileWatcherTests(unittest.TestCase):
                 mock.patch.object(terminal_ui, "LiveLog"), self.assertRaises(KeyboardInterrupt):
             cli.dev_session(mock.Mock(verbose=False, viewer_port=5999), project, mock.Mock(), set())
         self.assertEqual(built, [{"a.c": 0, "b.c": 0}, {"a.c": 1, "b.c": 1}])
-        events = [call.args[2] for call in post.call_args_list]
+        events = [call.args[2] for call in post.call_args_list
+                  if call.args[1] == "/_dev/build" and call.args[2]["state"] != "log"]
         self.assertEqual([e["state"] for e in events], ["building", "build_error", "building", "reloaded", "idle"])
         self.assertEqual((events[1]["file"], events[1]["line"]), ("a.c", 2))
 
