@@ -60,21 +60,24 @@ window.hasColor = rgb => {
     return matching >= 4;
 };
 // probe.c draws 4 rows x 14 cells in 320x180 logical space:
-// cell (pad, button) sits at (16 + button*20, 20 + pad*30), size 16x20, gold (255, 200, 40) when pressed.
-window.cellLit = (pad, button) => {
+// cell (pad, button) sits at (16 + button*20, 20 + pad*30), size 16x20:
+// disconnected (30, 30, 40), connected unpressed (60, 60, 80), pressed gold (255, 200, 40).
+window.cellColor = (pad, button, rgb, tolerance) => {
     const data = window.sampleCanvas();
     if (!data) return false;
     const x0 = 8 + button * 10, y0 = 10 + pad * 15;
     let matching = 0;
-    for (let y = y0; y < y0 + 10; ++y) {
-        for (let x = x0; x < x0 + 8; ++x) {
+    for (let y = y0 + 1; y < y0 + 9; ++y) {
+        for (let x = x0 + 1; x < x0 + 7; ++x) {
             const offset = (y * 160 + x) * 4;
-            if ([255, 200, 40].every((value, channel) => Math.abs(value - data[offset + channel]) < 25))
+            if (rgb.every((value, channel) => Math.abs(value - data[offset + channel]) < tolerance))
                 ++matching;
         }
     }
     return matching >= 4;
 };
+window.cellLit = (pad, button) => window.cellColor(pad, button, [255, 200, 40], 25);
+window.padConnected = pad => window.cellColor(pad, 0, [60, 60, 80], 14);
 """
 
 
@@ -231,10 +234,15 @@ def verify(cli, browser_url, browser_binary, work, cart_path=None):
                     "previous => ({stereo_buffers:audioBlocks - previous, peak})", before))
                 page.locator("#audio").click()
                 page.wait_for_function("document.querySelector('#audio').getAttribute('aria-pressed') === 'false'")
+            page.wait_for_function("window.padConnected(0)")
             page.evaluate("window.pad.buttons = [{pressed:true, value:1}]")
             page.wait_for_function("window.cellLit(0, 0)")
-            page.evaluate("""for (const index of [2,5,8])
-                window.pads.push({index, mapping:"standard", buttons:[], axes:[0,0,0,0]})""")
+            for slot, index in enumerate((2, 5, 8), start=1):
+                page.evaluate(
+                    "index => window.pads.push({index, mapping:'standard', buttons:[], axes:[0,0,0,0]})",
+                    index,
+                )
+                page.wait_for_function("slot => window.padConnected(slot)", arg=slot)
             page.wait_for_function("document.querySelector('#pads').textContent === '4 controllers'")
             page.evaluate("""for (let i = 1; i < 4; ++i)
                 window.pads[i].buttons[i] = {pressed:true, value:1}""")
