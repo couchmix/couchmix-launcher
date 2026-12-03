@@ -28,6 +28,45 @@ CID = "aabbccddeeff"
 SSHD = shutil.which("sshd") or ("/usr/sbin/sshd" if Path("/usr/sbin/sshd").exists() else None)
 
 
+class CoverSnapshotTests(unittest.TestCase):
+    def test_cover_only_edits_and_removals_reach_the_next_push(self):
+        cli = load_tool()
+        cli.dev_modules()
+        from viewer_push import Attachment
+
+        for tree in (True, False):
+            with self.subTest(tree=tree), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                pushed = []
+
+                def deploy(src, digest, manage_missing_cover):
+                    cover = cli._local_cover_for_cart(src, src + ".json")
+                    pushed.append((Path(cover[1]).read_bytes() if cover else None, manage_missing_cover))
+
+                host = Attachment(5901, deploy, lambda: True, cli.cart_digest, cli._local_cover_for_cart, str)
+                png = b"\x89PNG\r\n\x1a\n"
+                for i, art in enumerate((None, png + b"1", png + b"2", None)):
+                    directory = root / str(i) if tree else root
+                    directory.mkdir(exist_ok=True)
+                    src = directory / "demo.cmx"
+                    src.write_bytes(b"game")
+                    Path(str(src) + ".json").write_text('{"cover":"art.png"}')
+                    cover = directory / "art.png"
+                    if art:
+                        cover.write_bytes(art)
+                    elif cover.exists():
+                        cover.unlink()
+                    sha = cli.cart_digest(str(src))
+                    self.assertEqual(host.remember(str(src), str(directory) if tree else None, sha), tree)
+                    if not tree and art:
+                        cover.write_bytes(png + b"live changes after the successful build")
+                    host.pending = host.offer
+                    host.service()
+                self.assertEqual(pushed, [(None, tree), (png + b"1", True), (png + b"2", True), (None, True)])
+                if not tree:
+                    shutil.rmtree(host.directory)
+
+
 @unittest.skipUnless(TestClient, "requires guest aiohttp")
 class AttachmentTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -68,7 +107,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await response.json(), {"push": offer})
         host.pending = offer
         host.service()
-        deploy.assert_called_once_with("second.cmx", "two")
+        deploy.assert_called_once_with("second.cmx", "two", True)
         await self.client.post("/_dev/tv", headers=headers, json={"offer": host.offer, "result": host.result})
         self.assertEqual(await (await self.client.get("/api/push-tv")).json(), {"state": "pushed"})
 

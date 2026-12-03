@@ -153,6 +153,23 @@ class FileWatcherTests(unittest.TestCase):
             with cli.project_watcher(ext_proj) as w:
                 self.assertEqual(w.backend, "poll")
 
+    def test_fsevents_settles_one_batch_interval_after_the_last_edit(self):
+        services, system = mock.Mock(), mock.Mock()
+        services.CFStringCreateWithCString.return_value = 1
+        with mock.patch.object(watcher.ctypes, "CDLL", side_effect=[services, system]):
+            native = watcher._FSEventsBackend(".", lambda: None)
+            native.close()
+        latency, flags = services.FSEventStreamCreate.call_args.args[-2:]
+        self.assertEqual(latency, 0.02)
+        self.assertFalse(flags & 0x02, "NoDefer delivers the first event before coalescing")
+        cli = load_tool()
+        w = mock.Mock(backend="fsevents")
+        final = {"a.c": 1, "b.c": 1}
+        scan = mock.Mock(side_effect=[final, final])
+        with mock.patch.object(cli.time, "sleep") as sleep:
+            self.assertEqual(cli.settle_edits(w, scan, {"a.c": 1}), final)
+        self.assertEqual(sleep.call_args_list, [mock.call(0.02), mock.call(0.02)])
+
     def test_dev_builds_once_after_a_multi_file_save(self):
         cli = load_tool()
         cli.dev_modules()

@@ -47,14 +47,27 @@ pinned host key under `~/.config/couchmix-dev/`. Use `--console ID` if several
 TVs are available.
 
 The SDL3 starter supports a gamepad or keyboard, Home pause and resume,
-and saving on quit. Edit its files under `src/`. Its Python build script
-compiles changed C and C++ sources in parallel into `build/cart`. Editing a
-header rebuilds the affected objects. Editing only the manifest or cover
-skips the compiler and linker. The development loop uses a 50 ms settle
-window to group editor saves, streams game logs, and reports the time from
-detecting an edit to the first frame. The CLI packs a directory cart locally
-on each rebuild. Simulators and paired TVs with delta sync request only the
-file contents missing from their install.
+and saving on quit. Put C and C++ sources in `src/` and game resources in
+`assets/`. The dev loop watches both directories. The starter mirrors assets
+into `build/cart/assets/`, including renames and deletions. Dotfiles, OS
+metadata, and files excluded by the watcher's Git ignore rules stay out of
+the cartridge. Asset, manifest and cover edits skip compilation and linking
+when the code is up to date.
+
+The starter compiles changed sources in parallel and links the math library.
+`couchmix dev` and `couchmix run` (including `--watch`) use `-O1 -g`.
+For smaller uploads over Wi-Fi, set `COUCHMIX_DEV_DEBUG=line-tables`
+to keep source file and line information for stack traces. Release builds
+use `-O2`. Each profile keeps its own object files, so switching back can
+reuse previously compiled sources. Custom builds can read
+`COUCHMIX_BUILD_PROFILE` (`dev` or `release`) from their environment.
+
+On macOS, FSEvents batches saves for 20 ms before delivery, then the dev
+loop checks for another 20 ms of quiet. Other backends use a 50 ms quiet
+interval. The loop streams game logs and reports
+the time from detecting an edit to the first frame. The CLI packs a directory
+cart locally on each rebuild. Simulators and paired TVs with delta sync
+request only the file contents missing from their install.
 The terminal HUD shows frame times, memory and resolution.
 
 ```sh
@@ -64,6 +77,14 @@ couchmix check --target console --json
 couchmix screenshot --target console -o frame.png
 couchmix pack build/cart -o dist/my-game.cmx
 ```
+
+For an unmodified SDL3 starter, `pack` finds the project from the input cart
+path and builds it for release, including when invoked from the project's
+parent directory. Use `--no-build` to archive exactly the prepared tree.
+For a custom builder, `pack` archives its existing output by default.
+`pack --build` runs the configured build with the managed release toolchain
+first and accepts the same repeatable `--bundle-from DIR` option as
+`couchmix build`.
 
 Both check modes run the project's configured build before auditing its cart.
 The runtime check reports the game's observed peak in bytes. It compares that

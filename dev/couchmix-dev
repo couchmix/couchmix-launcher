@@ -1264,6 +1264,7 @@ class Agent:
         self.sup_msgs = []
         self.reported_termination = None
         self.next_id = 0
+        self.cover_signatures = {}
         self.start()
 
     def start(self):
@@ -1275,6 +1276,9 @@ class Agent:
         except OSError as e:
             raise Fail(f"can't reach {self.target}: {e}")
         self.closed = self.said_closed = False
+        self.pack_options = None
+        # Recheck the remote bytes, including removals for covers this session managed.
+        self.cover_signatures = dict.fromkeys(self.cover_signatures)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
         try:
@@ -1300,6 +1304,10 @@ class Agent:
                 continue
             with self.cv:
                 if "sup" in m:
+                    if m["sup"].get("reply_to") == "status" and m["sup"].get("ok"):
+                        self.pack_options = pack_options_from_status(m["sup"])
+                    elif m["sup"].get("event") == "disconnected":
+                        self.pack_options = None
                     m["sup"]["t_recv"] = time.monotonic()
                     self.sup_msgs.append(m["sup"])
                 elif "r" in m:
@@ -1608,6 +1616,9 @@ class Project:
         except (OSError, ValueError) as e:
             raise Fail(f"{path}: {e}")
         c = self.cfg
+        if (not isinstance(c, dict) or not isinstance(c.get("name") or "", str)
+                or not isinstance(c.get("cart", ""), str)):
+            raise Fail(f"{path}: expected a project object with a cart path and optional name")
         self.name = clean_name(c.get("name") or os.path.basename(self.dir))
         self.build_cmd = c.get("build") or ""
         if not c.get("cart"):
@@ -1624,7 +1635,7 @@ class Project:
     def there(self):
         return os.path.isdir(self.cart) if self.tree else os.path.isfile(self.cart)
 
-    def build(self, managed=False, bundle_from=(), tick=None):
+    def build(self, managed=False, bundle_from=(), tick=None, profile="release", command=None):
         """(ok, output, seconds). With no build command, whether the cart
         is there: something else makes it, and may not have yet."""
         rel = os.path.relpath(self.cart, self.dir)
@@ -1647,8 +1658,9 @@ class Project:
                 env.update(self._sdk_env)
             except (OSError, RuntimeError, ValueError) as e:
                 return False, str(e), time.monotonic() - t
+        env["COUCHMIX_BUILD_PROFILE"] = profile
         env["PWD"] = self.dir
-        command = self.build_cmd
+        command = self.build_cmd if command is None else command
         # Windows embeddable Python has no python3.exe on PATH. Use the
         # interpreter that is running the CLI for the standard build script.
         if command in ("python build.py", "python3 build.py"):
@@ -1802,6 +1814,97 @@ def cmd_build(args):
     say(f"Built {project.cart}" if project.build_cmd else f"Checked {project.cart}")
 
 
+def same_tree(first, second):
+    try:
+        return os.path.samefile(first, second)
+    except OSError:  # The release build can create its output tree.
+        return os.path.normcase(os.path.realpath(first)) == os.path.normcase(os.path.realpath(second))
+
+
+def pack_project(src):
+    """Look up the project that produces this tree, including an out-of-tree cart from -C."""
+    from pathlib import Path
+    tree = Path(src).resolve()
+    for directory in (tree, Path.cwd()):
+        try:
+            project = find_project(directory)
+        except Fail:
+            continue  # A prepared tree can be packed independently of adjacent project metadata.
+        if project and project.tree and same_tree(project.cart, tree):
+            return project
+
+
+def starter_pack_sources(project):
+    """Recognize the unmodified scaffold before selecting the kit's own builder."""
+    from pathlib import Path
+    root = Path(project.dir)
+    if (project.build_cmd not in ("python build.py", "python3 build.py") or project.cfg.get("toolchain") != "couchmix-1"
+            or not same_tree(project.cart, root / "build/cart")):
+        return {}
+    templates = importlib.resources.files("templates")
+    sources = {"build.py": templates.joinpath("sdl3").joinpath("build.py").read_bytes(),
+               "project_files.py": templates.joinpath("project_files.py").read_bytes()}
+    try:
+        for name, content in sources.items():
+            path = root / name
+            if not path.is_file():
+                return {}
+            with path.open("rb") as f:
+                if f.read(len(content) * 2 + 1).replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n"):
+                    return {}
+    except OSError:
+        return {}
+    return sources
+
+
+def check_pack_build_directory(directory):
+    """An automatic starter build writes beneath build/. Never follow output links."""
+    import stat
+    try:
+        pending = [directory] if os.path.lexists(directory) else []
+        while pending:
+            path = pending.pop()
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) & 0x20000000:
+                raise Fail(f"cannot automatically build through {path}. Use --no-build to pack the prepared tree.")
+            if stat.S_ISDIR(info.st_mode):
+                pending.extend(path.iterdir())
+    except OSError as e:
+        raise Fail(f"cannot inspect {directory}: {e}") from e
+
+
+def cmd_pack(args):
+    """Pack prepared trees and build the stock SDL3 starter for release."""
+    from pathlib import Path
+    _, pack = runner_modules()
+    if args.bundle_from and args.build is not True:
+        raise Fail("--bundle-from requires --build")
+    if args.build is False:
+        return pack.run(args)
+    project = pack_project(args.src)
+    if args.build:
+        if project is None:
+            raise Fail(f"no project produces the cart tree {args.src}")
+        ok, output, _ = project.build(managed=True, bundle_from=args.bundle_from)
+    else:
+        sources = starter_pack_sources(project) if project else {}
+        if not sources:
+            return pack.run(args)
+        check_pack_build_directory(Path(project.dir) / "build")
+        # Packing a tree does not opt into executing a project's Python. Run
+        # the kit's copies outside the project with isolated imports.
+        with tempfile.TemporaryDirectory(prefix="couchmix-build-") as staging:
+            for name, content in sources.items():
+                (Path(staging) / name).write_bytes(content)
+            command = [sys.executable, "-I", str(Path(staging) / "build.py"), "--project-dir", project.dir]
+            ok, output, _ = project.build(managed=True, command=command)
+    if not ok:
+        raise Fail(output.strip())
+    if output.strip():
+        say(output.rstrip())
+    return pack.run(args)
+
+
 def cmd_doctor(args):
     from pathlib import Path
     dev_modules()
@@ -1903,7 +2006,8 @@ def cmd_doctor(args):
 def cmd_new(args):
     from pathlib import Path
     dev_modules()
-    template = importlib.resources.files("templates").joinpath(args.template)
+    templates = importlib.resources.files("templates")
+    template = templates.joinpath(args.template)
     dest = Path(args.name).absolute()
     if dest.exists():
         raise Fail(f"{dest} already exists")
@@ -1912,6 +2016,8 @@ def cmd_new(args):
     with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
         work = Path(staging) / dest.name
         (work / "src").mkdir(parents=True)
+        (work / "assets").mkdir()
+        (work / "project_files.py").write_bytes(templates.joinpath("project_files.py").read_bytes())
         for rel in ("src/main.c", "build.py", "cover.png"):
             source = template
             for part in rel.split("/"):
@@ -1920,12 +2026,13 @@ def cmd_new(args):
         manifest = {"couchmix": 1, "name": dest.name, "version": "0.1.0", "release": 1,
                     "runtime": "couchmix-1", "exec": ["bin/game"], "players": 1, "cover": "cover.png"}
         (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        (work / ".gitignore").write_text("/build/\n", encoding="utf-8")
+        (work / ".gitignore").write_text("/build/\n/__pycache__/\n", encoding="utf-8")
         old = os.getcwd()
         try:
             os.chdir(work)
             cmd_init(argparse.Namespace(name=dest.name, cart="build/cart", build="python3 build.py",
-                                        watch=["src/**/*", "build.py", "manifest.json", "cover.png"],
+                                        watch=["src/**/*", "assets/**/*", "build.py", "project_files.py",
+                                               "manifest.json", "cover.png"],
                                         toolchain="couchmix-1", target=args.target, console=args.console,
                                         agents=True, force=False), quiet=True)
         finally:
@@ -1954,8 +2061,12 @@ def cmd_init(args, project=None, quiet=False):
         watch = args.watch
     elif not args.build:
         watch = default_watch(cart)  # built elsewhere: the cart is what changes
+    elif os.path.isdir(os.path.join(d, "src")):
+        watch = ["src/**/*"]
+        if os.path.isdir(os.path.join(d, "assets")):
+            watch.append("assets/**/*")
     else:
-        watch = ["src/**/*"] if os.path.isdir(os.path.join(d, "src")) else ["**/*"]
+        watch = ["**/*"]
     cfg = {"name": name, "build": args.build or "", "cart": cart, "watch": watch}
     if getattr(args, "toolchain", None):
         cfg["toolchain"] = args.toolchain
@@ -2179,7 +2290,7 @@ def viewer_attachment(args, project, target):
         except (Fail, OSError):
             return False
 
-    def deploy(src, digest):
+    def deploy(src, digest, manage_missing_cover):
         # Reload the same pairing before each click. Forgetting or replacing
         # it during the session revokes the original destination.
         try:
@@ -2188,7 +2299,8 @@ def viewer_attachment(args, project, target):
                 raise Fail("The selected TV pairing changed. Restart couchmix dev.")
             with closing(Agent(PinnedConsole(cid, entry))) as tv:
                 delta = project.tree and bool(delta_pack_options(tv))
-                install_cart(tv, project.console_cart, src, digest=digest, delta=delta)
+                install_cart(tv, project.console_cart, src, digest=digest, delta=delta,
+                             manage_missing_cover=manage_missing_cover)
                 tv.sup("carts_changed")
         except Fail as error:
             raise RuntimeError(str(error)) from error
@@ -2292,9 +2404,11 @@ def project_watcher(project):
 
 
 def settle_edits(watcher, scan, snapshot):
-    """Wait for a quiet 50 ms between saves, bounded so a busy editor can still build."""
-    for _ in range(10):
-        time.sleep(0.05)
+    """Wait for a quiet interval between saves, bounded so a busy editor can still build."""
+    from watcher import FSEVENTS_LATENCY
+    quiet_interval = FSEVENTS_LATENCY if watcher.backend == "fsevents" else 0.05
+    for _ in range(round(0.5 / quiet_interval)):
+        time.sleep(quiet_interval)
         watcher.clear()
         again = scan()
         if again == snapshot:
@@ -2497,7 +2611,7 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
                 if build is None:
                     if progress is not None:
                         progress.start(4, "Building" if project.build_cmd else "Launching")
-                    build = project.build(tick=lambda: refresh(building=True))
+                    build = project.build(tick=lambda: refresh(building=True), profile="dev")
                 for line in build[1].splitlines()[-128:]:
                     events.append_log(log_text(line, 1024))
                 watcher.clear()
@@ -2623,7 +2737,7 @@ def cycle(agent, project, last, reset_save=False, verbose=False, t_change=None, 
     None, whether reset_save is still to do: it waits for a cycle that
     gets as far as the launch)."""
     emit = emit or say
-    ok, out, took = build or project.build()
+    ok, out, took = build or project.build(profile="dev")
     keeps = "; the game keeps running" if last else ""
     if not ok:
         if project.build_cmd:
@@ -2698,34 +2812,48 @@ def _local_cover_for_cart(src, manifest_src):
     return None
 
 
-def delta_pack_options(agent):
-    """Select a stored ZIP layout the target supervisor can reconstruct."""
-    agent.ensure()
-    status = agent.sup("status")
+def pack_options_from_status(status):
     limit = status.get("dev_delta_max_bytes")
     if status.get("dev_delta_v1") is True and type(limit) is int and limit > 0:
         return {"stored_limit": limit, "large_first": status.get("dev_delta_large_first") is True}
     return {}
 
 
-def sync_cover(agent, name, src, delta):
+def delta_pack_options(agent):
+    """Use the current supervisor connection's advertised ZIP layout."""
+    agent.ensure()
+    options = agent.pack_options
+    if options is None:
+        return pack_options_from_status(agent.sup("status"))
+    return options
+
+
+def sync_cover(agent, name, src, delta, reused=False, manage_missing_cover=False):
+    """Reconcile the external cover, returning whether the shelf needs a refresh."""
     cover = _local_cover_for_cart(src, src + ".json")
-    remove_exts = [".jpg", ".png"]
-    if cover is not None:
-        ext, path = cover
-        dest = f"carts/.covers/{name}{ext}"
-        try:
-            if not (delta and agent.op("matches", path=dest, size=os.path.getsize(path),
-                                       sha256=file_digest(path))["matches"]):
-                agent.put(dest, src=path)
-        except (Fail, OSError):
-            return
-        remove_exts.remove(ext)
-    for ext in remove_exts:
-        try:
-            agent.op("rm", path=f"carts/.covers/{name}{ext}")
-        except Fail:
-            pass
+    signatures = agent.cover_signatures
+    if reused and cover is None and not manage_missing_cover and name not in signatures:
+        # A prepacked cart can be distributed without its external artwork.
+        return False
+    try:
+        signature = (cover[0], file_digest(cover[1])) if cover else ()
+        if signatures.get(name) == signature:
+            return False
+        # A partial update must be reconciled even if the user reverts the edit.
+        signatures[name] = None
+        if cover:
+            ext, path = cover
+            dest = f"carts/.covers/{name}{ext}"
+            if not ((delta or reused) and agent.op("matches", path=dest, size=os.path.getsize(path),
+                                                   sha256=signature[1])["matches"]):
+                signature = (ext, agent.put(dest, src=path)["sha256"])
+        for ext in (".jpg", ".png"):
+            if not cover or ext != cover[0]:
+                agent.op("rm", path=f"carts/.covers/{name}{ext}")
+    except (Fail, OSError):
+        return False
+    signatures[name] = signature
+    return True
 
 
 def remove_stage(agent, name):
@@ -2792,7 +2920,7 @@ def upload_archive(agent, name, src, wait):
         remove_stage(agent, staged_manifest)
 
 
-def install_cart(agent, name, src, digest=None, delta=False, hashes=None):
+def install_cart(agent, name, src, digest=None, delta=False, hashes=None, manage_missing_cover=False):
     """Check for an installed cart, then stage and prepare the bytes the console needs."""
     try:
         size = os.path.getsize(src)
@@ -2814,8 +2942,7 @@ def install_cart(agent, name, src, digest=None, delta=False, hashes=None):
         uploaded = True
     if not r.get("ok") or not r.get("ready"):
         raise Fail(f"{name} was refused: {refusal(r)}")
-    if uploaded:
-        sync_cover(agent, name, src, delta)
+    sync_cover(agent, name, src, delta, reused=not uploaded, manage_missing_cover=manage_missing_cover)
     return {"sha256": r.get("sha256") or digest, "reused": bool(r.get("reused")),
             "uploaded": uploaded, "took_s": r.get("took_s")}
 
@@ -2834,10 +2961,14 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=Fa
         if digest == last and not (reset_save or force):
             st = agent.sup("status")
             if st.get("cart") == project.console_cart and st.get("state") != "idle":
+                # The external artwork can change while both cart digests stay the same.
+                if sync_cover(agent, project.console_cart, src, delta, reused=True, manage_missing_cover=project.tree):
+                    agent.sup("carts_changed")
                 timing = terminal.style(built, "timing") if terminal else built
                 emit(f"{stamp()} {timing}the same cart, so the game carries on")
                 return True, last, False
-        installed = install_cart(agent, project.console_cart, src, digest=digest, delta=delta, hashes=hashes)
+        installed = install_cart(agent, project.console_cart, src, digest=digest, delta=delta, hashes=hashes,
+                                 manage_missing_cover=project.tree)
         digest = installed["sha256"]
         agent.sup("carts_changed")
     except Fail as e:
@@ -2898,7 +3029,7 @@ def watch(agent, project, last, base=None, reset_save=False, verbose=False):
                 continue
             what = changed(base, snap)
             say(f"{stamp()} {', '.join(what[:3])}{' and more' if len(what) > 3 else ''} changed")
-            build = project.build()
+            build = project.build(profile="dev")
             watcher.clear()
             after = project.scan(outputs)
             during = changed(snap, after)
@@ -2966,7 +3097,7 @@ def cmd_push(args, target, project):
             size = os.path.getsize(src)
         except OSError as e:
             raise Fail(str(e))
-        installed = install_cart(agent, name, src, delta=bool(options), hashes=hashes)
+        installed = install_cart(agent, name, src, delta=bool(options), hashes=hashes, manage_missing_cover=tree)
         agent.sup("carts_changed")
         if not installed["uploaded"] and installed["reused"]:
             note = " (already installed)"
@@ -3202,7 +3333,8 @@ def check_runtime(agent, project, report, board=None):
     hashes = runner_modules()[1].PackHashes() if options else None
     source, temp = project.packed(hashes=hashes, **options)
     try:
-        install_cart(agent, project.console_cart, source, delta=bool(options), hashes=hashes)
+        install_cart(agent, project.console_cart, source, delta=bool(options), hashes=hashes,
+                     manage_missing_cover=project.tree)
     finally:
         if temp:
             shutil.rmtree(temp, True)
@@ -4678,7 +4810,14 @@ def main(argv=None):
         _, pack = runner_modules()
         s = sub.add_parser("pack", parents=[here], help="pack a cart for distribution")
         pack.add_arguments(s)
-        s.set_defaults(fn=pack.run)
+        mode = s.add_mutually_exclusive_group()
+        mode.add_argument("--build", action="store_true", default=None,
+                          help="run the project's build with the managed release toolchain before packing")
+        mode.add_argument("--no-build", dest="build", action="store_false",
+                          help="pack the prepared tree as it is, including for the SDL3 starter")
+        s.add_argument("--bundle-from", action="append", default=[], metavar="DIR",
+                       help="with --build, copy required additional shared libraries from DIR; repeatable")
+        s.set_defaults(fn=cmd_pack)
 
     s = sub.add_parser("up", parents=[common], help="start the sim console")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
@@ -4816,7 +4955,8 @@ def main(argv=None):
                     raise Fail(f"--bind must be the address on the route to the paired console ({route})")
                 return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
-        if args.command == "pack" or args.fn in (cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_check, cmd_init, cmd_find, cmd_pair, cmd_use, cmd_forget, cmd_enroll):
+        if args.fn in (cmd_pack, cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_check, cmd_init, cmd_find,
+                       cmd_pair, cmd_use, cmd_forget, cmd_enroll):
             return args.fn(args)
         project = find_project(".")
         target = make_target(args, project.cfg if project else {})

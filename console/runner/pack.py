@@ -305,6 +305,13 @@ def pack(src, out, *, manifest_path=None, cart_url=None, release=None, compress=
     return m
 
 
+def positive_release(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("release must be a positive integer")
+    return number
+
+
 def add_arguments(p):
     p.add_argument("src", help="the tree: manifest.json (or --manifest) and the program it names")
     p.add_argument("-o", "--output", required=True, help="the .cmx to write (also writes <output>.json)")
@@ -312,14 +319,11 @@ def add_arguments(p):
                    help="manifest JSON file to read instead of <src>/manifest.json")
     p.add_argument("--cart-url",
                    help="URL to record in cart.url (default: output basename)")
-    p.add_argument("--release", type=int, default=None,
+    p.add_argument("--release", type=positive_release, default=None,
                    help="positive integer release number for monotonic update protection")
 
 
 def run(a):
-    if a.release is not None and a.release < 1:
-        print("couchmix-pack: --release must be a positive integer", file=sys.stderr)
-        return 1
     try:
         m = pack(a.src, a.output, manifest_path=a.manifest_path,
                  cart_url=a.cart_url, release=a.release)

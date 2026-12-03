@@ -52,6 +52,8 @@ class NativeCLI(unittest.TestCase):
                                 check=True, capture_output=True, text=True)
         self.assertIn("cd my-game && couchmix dev", simple.stdout)
         cfg = json.loads((project / "couchmix-dev.json").read_text())
+        self.assertIn("assets/**/*", cfg["watch"])
+        self.assertTrue((project / "assets").is_dir())
         self.assertEqual(cfg["build"], "python3 build.py")
         self.assertEqual(cfg["toolchain"], "couchmix-1")
         self.assertEqual(json.loads((project / "manifest.json").read_text())["name"], project.name)

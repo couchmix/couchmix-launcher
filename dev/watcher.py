@@ -16,6 +16,8 @@ import sys
 import threading
 import time
 
+FSEVENTS_LATENCY = 0.02
+
 
 class _PollBackend:
     name = "poll"
@@ -188,7 +190,6 @@ class _FSEventsBackend:
     name = "fsevents"
     _kCFStringEncodingUTF8 = 0x08000100
     _kFSEventStreamEventIdSinceNow = 0xFFFFFFFFFFFFFFFF
-    _kFSEventStreamCreateFlagNoDefer = 0x02
     _kFSEventStreamCreateFlagFileEvents = 0x10
     _CALLBACK = ctypes.CFUNCTYPE(
         None,
@@ -259,8 +260,9 @@ class _FSEventsBackend:
                 None,
                 cf_array,
                 self._kFSEventStreamEventIdSinceNow,
-                0.02,
-                self._kFSEventStreamCreateFlagNoDefer | self._kFSEventStreamCreateFlagFileEvents,
+                FSEVENTS_LATENCY,
+                # Defer the first event as well so a save burst can arrive as a batch.
+                self._kFSEventStreamCreateFlagFileEvents,
             )
             if not stream:
                 raise OSError("FSEventStreamCreate failed")

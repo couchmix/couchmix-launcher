@@ -364,7 +364,7 @@ time.sleep(30)
             def wait(self, timeout): pass
 
         project = argparse.Namespace(name="demo", dir=".", cfg={}, build_cmd=None, scan=lambda captures: {},
-                                     build=lambda tick=None: (True, "", 0.0))
+                                     build=Mock(return_value=(True, "", 0.0)))
         args = argparse.Namespace(target=None, console=None, verbose=False, viewer_port=None, no_open=True)
         discovered = {"id": ID, "name": "Living room", "port": 7979, "addrs": ["127.0.0.1"], "next": "ready"}
         entry = {"name": "Living room", "user": "couchmix", "addrs": ["127.0.0.1"], "port": 7979,
@@ -391,6 +391,7 @@ time.sleep(30)
                 patch.object(terminal_ui, "Terminal", return_value=FakeTerminal()), \
                 patch.object(terminal_ui, "LiveLog", return_value=FakeLogs()):
             peer = cli.dev_session(args, project, sim, set())
+        self.assertEqual(project.build.call_args.kwargs["profile"], "dev")
         discover.assert_called_once()
         self.assertIsInstance(peer, cli.PinnedConsole)
         self.assertEqual(peer.id, ID)

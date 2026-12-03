@@ -110,6 +110,7 @@ class Attachment:
         self.deploy, self.digest, self.local_cover, self.log = deploy, digest, local_cover, log
         self.paired = paired
         self.source = self.directory = self.sha = None
+        self.manage_missing_cover = False
         self.token = secrets.token_hex(32)
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -131,23 +132,25 @@ class Attachment:
     def remember(self, src, directory, sha):
         """Own the packer's private output until a newer successful build.
         A project can rewrite its own prepacked file, so copy and verify it."""
-        if self.stop.is_set() or self.sha == sha:
+        if self.stop.is_set():
             return False
         owned = directory is not None
-        if not owned:
+        if owned:
+            # The private tree pack includes the current artwork, even when
+            # the archive and manifest are byte-identical to the last build.
+            self.manage_missing_cover = True
+        elif self.sha == sha:
+            self.refresh_cover(src, self.source)
+            return False
+        else:
             directory = tempfile.mkdtemp(prefix="couchmix-viewer-")
             try:
                 snapshot = os.path.join(directory, os.path.basename(src))
                 shutil.copyfile(src, snapshot)
                 shutil.copyfile(src + ".json", snapshot + ".json")
-                cover = self.local_cover(src, src + ".json")
-                if cover:
-                    root = os.path.realpath(os.path.dirname(src))
-                    dest = os.path.join(directory, os.path.relpath(cover[1], root))
-                    os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    shutil.copyfile(cover[1], dest)
                 if self.digest(snapshot) != sha:
                     raise OSError("The built cart changed while copying it.")
+                self.refresh_cover(src, snapshot)
                 src = snapshot
             except BaseException:
                 shutil.rmtree(directory, ignore_errors=True)
@@ -162,13 +165,31 @@ class Attachment:
                 self.offer = secrets.token_hex(16)
         return owned
 
+    def refresh_cover(self, src, snapshot):
+        # Use the verified snapshot manifest to locate the live artwork. A
+        # prepacked cart can arrive without a cover that lives only on the TV.
+        cover = self.local_cover(src, snapshot + ".json")
+        if not cover:
+            previous = self.local_cover(snapshot, snapshot + ".json")
+            if previous:
+                os.unlink(previous[1])
+            return
+        root = os.path.realpath(os.path.dirname(src))
+        dest = os.path.join(os.path.dirname(snapshot), os.path.relpath(cover[1], root))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(snapshot)) as stage:
+            staged = os.path.join(stage, "cover")
+            shutil.copyfile(cover[1], staged)
+            os.replace(staged, dest)
+        self.manage_missing_cover = True
+
     def service(self):
         with self.lock:
             request = self.pending
         if not request:
             return
         try:
-            self.deploy(self.source, self.sha)
+            self.deploy(self.source, self.sha, self.manage_missing_cover)
         except (OSError, RuntimeError, ValueError) as error:
             self.log(str(error))
             ok = False

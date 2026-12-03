@@ -111,7 +111,7 @@ class SmokeTest(unittest.TestCase):
             self.fail(cmd)
         agent.op.side_effect = operation
         agent.target.python.return_value = ["transport", "test-sigterm"]
-        project = mock.Mock(console_cart="dev.cmx")
+        project = mock.Mock(console_cart="dev.cmx", tree=False)
         project.packed.return_value = ("cart.cmx", None)
         with mock.patch.object(cmdev, "install_cart"), mock.patch.object(cmdev, "play", return_value=("launched", 1)), \
              mock.patch.object(cmdev.time, "sleep"), mock.patch.object(cmdev.subprocess, "run") as remote:

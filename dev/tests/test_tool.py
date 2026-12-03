@@ -30,6 +30,7 @@ import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import socket
@@ -158,6 +159,10 @@ class Offline(unittest.TestCase):
         self.assertEqual(scratch.config(d), {"name": "My-Game", "build": "make",
                                              "cart": "out/game", "watch": ["src/**/*"]})
         self.assertIn("run packs it into My-Game.cmx each time", r.stdout)
+        os.mkdir(os.path.join(d, "assets"))
+        r = self.tool("init", "--build", "make", "--cart", "out/game", "--force", cwd=d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(scratch.config(d)["watch"], ["src/**/*", "assets/**/*"])
         r = self.tool("init", "--build", "make", cwd=d)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--force", r.stderr)
@@ -270,7 +275,7 @@ class Offline(unittest.TestCase):
         with open(os.path.join(tree, "asset"), "wb") as f:
             f.write(b"edited after packing")
 
-        agent = mock.Mock()
+        agent = mock.Mock(cover_signatures={})
         agent.sup.side_effect = [
             {"ok": True, "need_upload": True, "delta_v1": True},
             {"ok": True, "missing": [asset_sha]},
@@ -315,6 +320,72 @@ class Offline(unittest.TestCase):
             self.assertEqual(archive.getinfo("bin/game").compress_type, zipfile.ZIP_DEFLATED)
             self.assertEqual(archive.read("bin/game"), elf())
         self.assertTrue(os.path.isfile(output + ".json"))
+
+    def test_pack_preserves_custom_outputs_and_explicitly_rebuilds_with_managed_sdk(self):
+        root = Path(self.dir) / "game"
+        tree = Path(make_tree(root / "build/cart"))
+        (root / cmdev.PROJECT_FILE).write_text(json.dumps({"cart": "build/cart", "build": "python3 build.py"}))
+        (root / "build.py").write_text("from pathlib import Path\nimport os\n"
+                                      "Path('build/cart/profile').write_text(os.environ['COUCHMIX_BUILD_PROFILE']"
+                                      " + os.environ['SDK_MARK'])")
+        (tree / "profile").write_text("already bundled")
+        output = Path(self.dir) / "game.cmx"
+        (Path(self.dir) / cmdev.PROJECT_FILE).write_text("{")
+        for cwd in (root, self.dir):
+            result = self.tool("pack", tree, "-o", output, cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.read("profile"), b"already bundled")
+        with mock.patch.object(cmdev, "sdk_module") as sdk, contextlib.redirect_stdout(io.StringIO()):
+            sdk.return_value.build_environment.return_value = {"SDK_MARK": " managed"}
+            self.assertEqual(cmdev.main(["pack", str(tree), "-o", str(output), "--build",
+                                         "--bundle-from", "vendor"]), 0)
+            sdk.return_value.audit_tree.assert_called_once_with(str(tree), bundle_from=["vendor"])
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(archive.read("profile"), b"release managed")
+        standalone = make_tree(Path(self.dir) / "standalone")
+        self.assertEqual(self.tool("pack", standalone, "-o", output).returncode, 0)
+
+    def test_pack_selects_isolated_starter_build_from_outside_project(self):
+        root = Path(self.dir) / "game"
+        self.assertEqual(self.tool("new", root).returncode, 0)
+        tree = Path(make_tree(root / "build/cart"))
+        output = Path(self.dir) / "game.cmx"
+        builder = root / "build.py"
+        builder.write_bytes(builder.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        (root / "json.py").write_text("raise SystemExit('imported project-local JSON')\n")
+        cli = ["pack", str(tree), "-o", str(output)]
+        with mock.patch.object(cmdev.Project, "build", autospec=True) as build, contextlib.redirect_stdout(io.StringIO()):
+            def check_builder(project, *, command, managed):
+                self.assertTrue(managed)
+                self.assertEqual(command[:2], [sys.executable, "-I"])
+                self.assertNotEqual(Path(command[2]).parent, root)
+                self.assertEqual(command[3:], ["--project-dir", str(root)])
+                env = os.environ.copy()
+                env.pop("COUCHMIX_CC_ARGV", None)
+                result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+                # The staged script imports its own modules and reaches the compiler lookup.
+                self.assertIn("COUCHMIX_CC_ARGV", result.stderr)
+                self.assertNotIn("project-local JSON", result.stderr)
+                return True, "", 0
+            build.side_effect = check_builder
+            self.assertEqual(cmdev.main(cli + ["--no-build"]), 0)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cmdev.main(cli + ["--release", "0"])
+            build.assert_not_called()
+            self.assertEqual(cmdev.main(cli), 0)
+            self.assertEqual(build.call_count, 1)
+            if os.name == "posix":
+                symlink = root / "build/obj/untrusted"
+                symlink.parent.mkdir(exist_ok=True)
+                symlink.symlink_to(self.dir, target_is_directory=True)
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    cmdev.main(cli)
+                self.assertEqual(build.call_count, 1)
+                symlink.unlink()
+            (root / "project_files.py").write_text("raise SystemExit('custom helper')\n")
+            self.assertEqual(cmdev.main(cli), 0)
+            self.assertEqual(build.call_count, 1)
 
     def test_a_tree_the_console_would_refuse_isnt_packed(self):
         cases = [("empty-payload", dict(program=b""), "bad_exec"),
@@ -1019,6 +1090,30 @@ class Cycle(unittest.TestCase):
                 cmdev.upload_delta(agent, "reef.cmx", src, cmdev.cart_digest(src), 10)
         self.assertEqual(os.listdir(self.sup.carts), [])
 
+    def test_directory_cart_negotiates_delta_once_per_supervisor_connection(self):
+        agent = self.agent()
+        send = self.sup.send
+
+        def advertise(c, msg):
+            if msg.get("reply_to") == "status":
+                msg.update(dev_delta_v1=True, dev_delta_max_bytes=8192, dev_delta_large_first=True)
+            send(c, msg)
+
+        with mock.patch.object(self.sup, "send", advertise):
+            for _ in range(2):
+                self.assertEqual(cmdev.delta_pack_options(agent), {"stored_limit": 8192, "large_first": True})
+        self.assertEqual(self.sup.cmds, ["status"])
+        mark = agent.mark()
+        self.sup.clients[-1].shutdown(socket.SHUT_RDWR)
+        self.assertIsNotNone(agent.wait(lambda m: m.get("event") == "disconnected", mark, 5))
+        for _ in range(2):
+            self.assertEqual(cmdev.delta_pack_options(agent), {})
+        self.assertEqual(self.sup.cmds, ["status", "status"])
+        agent.abandon()
+        with mock.patch.object(self.sup, "send", advertise):
+            self.assertEqual(cmdev.delta_pack_options(agent), {"stored_limit": 8192, "large_first": True})
+        self.assertEqual(self.sup.cmds, ["status"] * 3)
+
     def test_delta_sends_external_cover_once_and_updates_it_after_an_edit(self):
         tree = make_tree(os.path.join(self.dir, "reef"),
                          manifest={"couchmix": 1, "exec": ["bin/game"], "cover": "art.png"},
@@ -1026,14 +1121,48 @@ class Cycle(unittest.TestCase):
         src, tmp = cmdev.pack_tree(tree, "reef.cmx", stored_limit=1 << 20)
         self.addCleanup(shutil.rmtree, tmp)
         agent = self.agent()
-        with mock.patch.object(agent, "put", wraps=agent.put) as put:
+        with mock.patch.object(agent, "put", wraps=agent.put) as put, \
+                mock.patch.object(agent, "op", wraps=agent.op) as op:
             cmdev.sync_cover(agent, "reef.cmx", src, True)
+            op.reset_mock()
             cmdev.sync_cover(agent, "reef.cmx", src, True)
+            op.assert_not_called()
             self.assertEqual(put.call_count, 1)
             with open(os.path.join(tmp, "art.png"), "ab") as f:
                 f.write(b"2")
             cmdev.sync_cover(agent, "reef.cmx", src, True)
             self.assertEqual(put.call_count, 2)
+
+    def test_cover_only_edits_reach_the_shelf_while_the_game_keeps_running(self):
+        png = b"\x89PNG\r\n\x1a\n"
+        tree = make_tree(os.path.join(self.dir, "cart"),
+                         manifest={"couchmix": 1, "exec": ["bin/game"], "cover": "art.png"},
+                         files=[("art.png", png + b"1")])
+        project = self.project("", "good", "cart")
+        agent = self.agent()
+        ok, last, _ = cmdev.cycle(agent, project, None)
+        self.assertTrue(ok)
+        dest = os.path.join(self.sup.carts, ".covers", project.console_cart + ".png")
+        with open(os.path.join(tree, "art.png"), "wb") as f:
+            f.write(png + b"2")
+        self.assertEqual(cmdev.cycle(agent, project, last), (True, last, False))
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), png + b"2")
+        os.unlink(os.path.join(tree, "art.png"))
+        # A different client that only has the archive and manifest can reuse it.
+        src, tmp = project.packed()
+        self.addCleanup(shutil.rmtree, tmp)
+        cmdev.install_cart(self.agent(), project.console_cart, src)
+        self.assertTrue(os.path.isfile(dest))
+        # Reconnect the session that managed the artwork before noticing its
+        # deletion. This also reconciles prepacked input on that connection.
+        agent.abandon()
+        agent.ensure()
+        cmdev.install_cart(agent, project.console_cart, src)
+        self.assertFalse(os.path.exists(dest))
+        self.assertEqual(cmdev.cycle(agent, project, last), (True, last, False))
+        self.assertFalse(os.path.exists(dest))
+        self.assertEqual(self.sup.runs, 1)
 
     def test_prepacked_cover_must_stay_beside_its_cart(self):
         directory = os.path.join(self.dir, "packaged")
@@ -1130,7 +1259,8 @@ class Cycle(unittest.TestCase):
     def test_an_edit_saved_during_the_first_build_is_built(self):
         # The first build sees v1, and src/x changes before it ends, as if
         # saved meanwhile; the watch must build that too.
-        p = self.project("cp src/x g.cmx && printf '{}' > g.cmx.json && if [ ! -e .edited ]; then touch .edited; "
+        p = self.project('test "$COUCHMIX_BUILD_PROFILE" = dev && cp src/x g.cmx && '
+                         "printf '{}' > g.cmx.json && if [ ! -e .edited ]; then touch .edited; "
                          "echo 'good, edited' > src/x; fi", "good v1")
         self.watch(p)
         self.wait_until(lambda: len(self.sup.played) == 2)
