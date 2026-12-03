@@ -2,6 +2,9 @@
 
 import hashlib
 import os
+import re
+import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -11,6 +14,48 @@ STAT_BYTES = 4096
 WAIT_BYTES = 128
 SAMPLE_SECONDS = 0.25
 FRESH_NS = 1_000_000_000
+
+
+def symbolize_crash(game, bwrap):
+    """Read this run's last crash marker and resolve it against its still-pinned cart."""
+    from runner.jail import seccomp_filter_fd
+
+    try:
+        with open(game.log_path, "rb") as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 8192))
+            matches = re.findall(rb"^couchmix-backtrace:((?: [a-f0-9]{16}){1,25})$", log.read(8192), re.M)
+    except OSError:
+        return []
+    if not matches:
+        return []
+    addresses = matches[-1].decode("ascii").split()[:16]
+    frames = [{"address": hex(int(offset, 16))} for offset in addresses]
+    # Debug sections are cart input. Give the native decoder just the exact
+    # executable it needs, with the game's syscall restrictions and no network.
+    # Bound memory, runtime and output independently of the contents of DWARF.
+    try:
+        with os.fdopen(seccomp_filter_fd(), "rb") as policy, tempfile.TemporaryFile() as output:
+            command = [bwrap, "--unshare-all", "--unshare-user", "--die-with-parent", "--disable-userns", "--clearenv",
+                       "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib"]
+            if os.path.isdir("/usr/lib64"):
+                command += ["--symlink", "usr/lib64", "/lib64"]
+            command += ["--ro-bind", os.path.join(game.tree, game.man.program), "/game",
+                        "--remount-ro", "/", "--seccomp", str(policy.fileno()), "--",
+                        "/usr/bin/prlimit", "--as=536870912", "--cpu=2", "--fsize=65536", "--",
+                        "/usr/bin/addr2line", "-f", "-C", "-e", "/game", *addresses]
+            subprocess.run(command, pass_fds=(policy.fileno(),), stdin=subprocess.DEVNULL,
+                           stdout=output, stderr=subprocess.DEVNULL, timeout=3, check=True)
+            output.seek(0)
+            lines = output.read(65536).decode("utf-8", "replace").splitlines()
+            for frame, function, location in zip(frames, lines[::2], lines[1::2]):
+                if function != "??":
+                    frame["function"] = function[:160]
+                match = re.fullmatch(r"(.+):([1-9][0-9]{0,8})(?: \(discriminator [0-9]+\))?", location)
+                if match:
+                    frame.update(file=match[1][:512], line=int(match[2]))
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass  # A stripped executable, old image or decoder failure still has PCs.
+    return frames
 
 
 def process_stat(pid, proc="/proc"):

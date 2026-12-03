@@ -378,7 +378,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from library import dev_archive, dev_delta, dev_install, store, validate  # noqa: E402
 from runner import jail as cartjail, manifest as cartmanifest  # noqa: E402
 from runner.saves import SaveWatch, cache_over  # noqa: E402
-from runner.diagnostics import ThreadSampler, launcher_identity, process_stat  # noqa: E402
+from runner.diagnostics import ThreadSampler, launcher_identity, process_stat, symbolize_crash  # noqa: E402
 
 CATALOG_COMMANDS = ("follow_catalog", "catalogs", "catalog", "refresh_catalog", "unfollow_catalog")
 LIBRARY_COMMANDS = ("add", "library", "game", "download", "check_update", "update",
@@ -2046,6 +2046,8 @@ class Supervisor:
         for kv in self.args.game_env:
             k, _, v = kv.partition("=")
             extra_env[k] = v
+        if not gid and getattr(self.args, "dev_backtraces", False):
+            extra_env["COUCHMIX_DEV_TRACE"] = "1"
         if getattr(self, "vram_budget", 0) > 0:
             extra_env.setdefault("COUCHMIX_VRAM_BUDGET", str(self.vram_budget))
         jail_kwargs = {
@@ -2972,6 +2974,9 @@ class Supervisor:
         self.read_oom_kills(game)
         self.read_mem_peak(game)
         self.read_tasks(game, ended=True)
+        if (getattr(self.args, "dev_backtraces", False) and not game.game_id
+                and not game.kill_reason and cartjail.exit_reason(rc)[0]):
+            game.crash_frames = symbolize_crash(game, self.args.bwrap)
         self.finish_game_scope(game, rc)
 
     def drain_game_on_stop(self):
@@ -3113,7 +3118,9 @@ class Supervisor:
             self.write_pidfile()
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
                             "reason": reason, "detail": detail, "launch_id": game.launch_id,
-                            "memory_peak": game.mem_peak})
+                            "memory_peak": game.mem_peak,
+                            **({"backtrace": game.crash_frames} if reason == "crashed"
+                               and getattr(game, "crash_frames", None) else {})})
             if game.game_id is None and not self.library.closing:
                 threading.Thread(
                     target=dev_install.retire_pending,
@@ -4274,6 +4281,7 @@ def arg_parser():
                    help="where dev carts are unpacked to run (default: dev-trees beside --carts)")
     p.add_argument("--runner-arg", action="append", default=[], choices=["--fullscreen"],
                    help="--runner-arg=--fullscreen: games' SDL2 windows fullscreen")
+    p.add_argument("--dev-backtraces", action="store_true", help="symbolize developer cart crashes in the simulator")
     p.add_argument("--game-env", action="append", default=[], help="KEY=VALUE for the game")
     p.add_argument("--video-driver", default="wayland" if os.environ.get("WAYLAND_DISPLAY") else "",
                    help="SDL video driver for games (default: wayland when WAYLAND_DISPLAY is set)")

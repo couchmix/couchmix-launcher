@@ -45,7 +45,6 @@ function audioControl(endpoint, toast) {
     const button = el('audio');
     let active = false;
     let muted = readMuted();
-    let interacted = false;
     let session = null;
     function showMute() {
         const enabled = active && !muted && session?.ctx.state === 'running';
@@ -96,13 +95,11 @@ function audioControl(endpoint, toast) {
     }
     function gesture(event) {
         if (!event.isTrusted || button.contains(event.target)) return;
-        interacted = true;
         unlock();
     }
     for (const type of ['pointerdown', 'click', 'keydown']) window.addEventListener(type, gesture, true);
     button.addEventListener('click', () => {
         if (!active) return;
-        interacted = true;
         const turnOff = !muted && session?.ctx.state === 'running';
         if (muted !== turnOff) {
             muted = turnOff;
@@ -117,7 +114,7 @@ function audioControl(endpoint, toast) {
         muted = readMuted();
         showMute();
         if (muted) stop();
-        else if (interacted) unlock();
+        else unlock();
     });
     showMute();
     return {
@@ -128,7 +125,7 @@ function audioControl(endpoint, toast) {
         setActive(value) {
             active = value;
             if (!active) stop();
-            else if (session || interacted) unlock();
+            else unlock();
             syncAudio();
         },
     };
@@ -138,6 +135,7 @@ export function createInput({endpoint, toast}) {
     const audio = audioControl(endpoint, toast);
     const display = el('display');
     const keyboard = el('keyboard');
+    const keyboardMode = el('keyboard-mode');
     const splitButton = el('split-keyboard');
     const pads = el('pads');
     const selector = el('pad-slot');
@@ -146,6 +144,7 @@ export function createInput({endpoint, toast}) {
     const disconnected = new Set();
     const held = new Set();
     let virtual = false, split = false, active = false, padPressed = false;
+    let hinted = false;
     let ws = null, retry, frame;
 
     function assign(device) {
@@ -175,6 +174,10 @@ export function createInput({endpoint, toast}) {
         if (state.report !== report && ws.bufferedAmount < 16384) {
             ws.send(report);
             if (!state.report && typeof device === 'number') toast(`Player ${state.slot} connected`);
+            if (!hinted && device === keyboardOne && keyboardMode.value === 'auto') {
+                hinted = true;
+                toast('WASD or arrows move · Space is A · Esc is Home', 2000);
+            }
             state.report = report;
         }
     }
@@ -225,14 +228,15 @@ export function createInput({endpoint, toast}) {
             splitButton.disabled = !virtual;
         }
     }
-    keyboard.addEventListener('click', () => {
-        if (!active) return;
-        if (!virtual && !assign(keyboardOne)) {
+    function setVirtual(enabled) {
+        if (enabled === virtual) return;
+        if (enabled && !assign(keyboardOne)) {
+            keyboardMode.value = 'off';
             toast('Unplug a controller to make room for the keyboard pad.');
             return;
         }
         held.clear();
-        virtual = !virtual;
+        virtual = enabled;
         if (virtual) reportKeyboard();
         else {
             split = false;
@@ -240,6 +244,21 @@ export function createInput({endpoint, toast}) {
             remove(keyboardOne);
         }
         showKeyboard();
+    }
+    keyboard.addEventListener('click', () => {
+        if (!active) return;
+        keyboardMode.value = virtual ? 'off' : 'on';
+        setVirtual(!virtual);
+    });
+    keyboardMode.addEventListener('change', () => {
+        if (active && keyboardMode.value !== 'auto') setVirtual(keyboardMode.value === 'on');
+        if (active && keyboardMode.value === 'auto' && split) {
+            held.clear();
+            split = false;
+            remove(keyboardTwo);
+            reportKeyboard();
+            showKeyboard();
+        }
     });
     splitButton?.addEventListener('click', () => {
         if (!active || !virtual) return;
@@ -249,6 +268,7 @@ export function createInput({endpoint, toast}) {
         }
         held.clear();
         split = !split;
+        if (split) keyboardMode.value = 'on';
         if (!split) remove(keyboardTwo);
         reportKeyboard();
         showKeyboard();
@@ -269,14 +289,38 @@ export function createInput({endpoint, toast}) {
         frame = requestAnimationFrame(scan);
         if (document.hidden) return;
         const gamepads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
+        const supported = gamepads.filter(pad => pad.mapping === 'standard');
         for (const device of slots.keys()) {
-            if (typeof device === 'number' && !gamepads.some(p => p.index === device && p.mapping === 'standard')) remove(device);
+            if (typeof device === 'number' && !supported.some(p => p.index === device)) remove(device);
+        }
+        if (keyboardMode.value === 'auto') {
+            if (!supported.length) setVirtual(true);
+            else if (virtual) {
+                const claimed = supported.find(pad => pad.buttons.some(button => button?.pressed))
+                    || supported.find(pad => slots.has(pad.index)); // Switching from manual co-op.
+                const state = slots.get(keyboardOne);
+                if (!state || state.slot !== 1) setVirtual(false);
+                else if (claimed) {
+                    // Keep the same SDL device. Disconnecting P1 here would pause
+                    // the game; release keyboard buttons before the first pad report.
+                    releaseKeyboard();
+                    remove(claimed.index);
+                    slots.delete(keyboardOne);
+                    slots.set(claimed.index, state);
+                    virtual = false;
+                    showKeyboard();
+                    if (state.report) toast('Player 1 connected');
+                }
+            }
         }
         reportKeyboard();
         let pressed = false, unmapped = 0;
         for (const pad of gamepads) {
             pressed ||= pad.buttons?.some(button => button?.pressed);
             if (pad.mapping !== 'standard') { unmapped++; continue; }
+            // While the keyboard owns P1 in Auto, the first physical button
+            // chooses P1 even if several idle controllers are already visible.
+            if (virtual && keyboardMode.value === 'auto') continue;
             const buttons = buttonNames.filter((name, i) => name && pad.buttons[i]?.pressed);
             const axes = [0, 1, 2, 3].map(i => Math.round(Math.max(-1, Math.min(1, pad.axes[i] || 0)) * 32767));
             for (const i of [6, 7]) axes.push(Math.round(Math.max(0, Math.min(1, pad.buttons[i]?.value || 0)) * 32767));
@@ -324,6 +368,7 @@ export function createInput({endpoint, toast}) {
                 disconnected.clear();
                 padPressed = false;
                 virtual = split = false;
+                keyboardMode.value = 'auto';
                 showKeyboard();
                 showSlotToggle();
                 const old = ws;

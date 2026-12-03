@@ -139,6 +139,9 @@ def _resolve_msb(*, install_if_missing, progress=None):
                 continue
             break
         else:
+            if managed.parent.exists():
+                raise RuntimeError(f"The cached microsandbox executable is missing or does not report msb {VERSION}. "
+                                   f"Move {managed.parent} aside and run couchmix doctor --install.")
             if not install_if_missing:
                 return None
             name = "microsandbox-" + target + suffix

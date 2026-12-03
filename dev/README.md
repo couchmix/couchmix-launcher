@@ -24,7 +24,8 @@ couchmix dev
 Use `couchmix init --agents` to refresh the Couchmix section in an existing
 project. Existing `CLAUDE.md` files keep their project-specific instructions.
 
-Use `couchmix --version` to identify the installed kit. Run `couchmix doctor`
+Use `couchmix --version` to identify the installed kit and `couchmix upgrade`
+to install the latest stable release from the same GitHub repository. Run `couchmix doctor`
 from any directory to check host virtualization, the pinned microsandbox
 runtime, the SDK cache, the local console image, the viewer port (5901 by
 default) and disk usage on the SDK and simulator volumes. Paths sharing a
@@ -33,13 +34,16 @@ simulator volume runs below the 256 MiB reserve for cart installs. On macOS,
 doctor also reports whether the CLI runs natively on Apple Silicon or under Rosetta.
 Each failed check includes diagnostic details. `couchmix doctor --json`
 returns one object with an `ok` boolean and per-check results. Both formats
-exit 0 when ready and 1 when a check fails. A fresh machine reports missing
-caches until the first `build` and `up --target sim` fetch them. Doctor runs
-locally without starting a VM or downloading those assets.
+exit 0 when the host is ready and 1 when a check fails. On a fresh host,
+`ON FIRST USE` (JSON `"status": "pending"`) identifies downloads that the
+first session will perform automatically. Run `couchmix doctor --install`
+to cache the runtime, toolchain, sysroot and image before working offline.
+Both modes leave the VM powered as they found it.
 
 With no TV configured, `couchmix dev` selects the local browser simulator
 without probing the LAN. On first run the simulator runtime and console image
-download alongside the starter's Arm64 toolchain and sysroot. The terminal
+download alongside the starter's Arm64 toolchain and sysroot. Compilation
+starts as soon as the SDK is ready, while the simulator continues booting. The terminal
 shows transfer rates and build progress. The TV opens when the game produces
 its first frame. Later runs reuse the cached downloads.
 
@@ -75,7 +79,13 @@ cart locally on each rebuild. Simulators and paired TVs with delta sync
 request only the file contents missing from their install.
 The terminal keeps two lines below the scrolling game logs. The first shows
 FPS, frame time, memory, resolution and the TV URL when a viewer is available.
-The second lists hotkeys, including `q` to end the session.
+The second lists hotkeys, including `q` to end the session. A newline in
+game stdout appears in the terminal and the TV’s Logs drawer as soon as
+the game prints it. For a fatal signal, the simulator resolves the game’s
+stack frames against the executable from that launch. The terminal and
+TV crash card show source locations when debug information is available.
+Custom C and C++ builds can keep frame pointers with
+`-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer`.
 
 ```sh
 couchmix build
@@ -106,17 +116,18 @@ largest reference budget (3,584 MiB). Use `couchmix check --board 2GB` or
 `--board 4GB` to require a fit on a smaller board as well.
 
 While the dev loop is running, press `r` to rebuild, `s` to reset the
-save and relaunch, `h` for Home, `p` for a screenshot, `t` to switch between
+save and relaunch, `h` for Home, `p` to save a PNG in `build/screenshots/`
+and copy it to the macOS clipboard, `t` to switch between
 the TV and the simulator, or `c` for the runtime checks. Press `o` to open
 the simulator's TV window, including after starting with `--no-open`. On a
 hardware TV, `o` opens the loopback viewer configured with `--viewer-port`.
 `q` or Ctrl-C in a simulator dev session asks the game to quit and waits for its
-final save. The simulator stays warm for the next build. Run
+final save. The simulator stays warm for 25 idle minutes by default on images that support idle shutdown. Run
 `couchmix down --target sim` to stop it. Use
 `couchmix dev --target sim --ephemeral` to also stop the VM on exit or when
 switching away from the simulator. The named volume keeps carts, saves and logs.
-For a warm restart window, use `couchmix dev --target sim --idle-timeout 15`.
-The simulator powers off after 15 idle minutes. Using another CLI command
+To change the warm restart window, use `couchmix dev --target sim --idle-timeout 15`.
+Set the timeout to 0 to keep the simulator running indefinitely. Using another CLI command
 that targets the simulator or launching a game cancels the timer. Leaving a
 browser TV open on the idle launcher lets the timer expire. Concurrent dev
 sessions keep the VM awake.
@@ -316,9 +327,10 @@ the kit. [Per-host board results](spikes/NATIVE-CARTS.md)
 
 ### Browser TV in the guest
 
-On macOS, `up` and `dev` open a standalone 1280×720 TV window when a
-supported Chromium browser is installed. Other browsers open the TV at its
-loopback URL. Repeating the command reuses a connected TV. Use `--no-open`
+On macOS, `up` and `dev` open a standalone 1280×720 TV window when
+Chrome, Brave, or Edge is installed. The TV uses a dedicated browser profile for
+window placement and audio autoplay. Press `o` to bring the TV forward.
+Other browsers open the TV at its loopback URL. Repeating the command reuses a connected TV. Use `--no-open`
 for an agent session.
 
 The TV targets 60 fps and focuses the game on connect and after toolbar
@@ -327,9 +339,12 @@ pill shows measured game FPS and memory while the controls are tucked away.
 If another tab owns the TV, **Take over here** moves video, audio, and
 controller input to this window.
 
-A click, keypress, or controller button requests stereo audio. Browsers
-with stricter autoplay settings may require a click or keypress. The sound
-button remembers mute across reloads. **Virtual gamepad** maps WASD or
+The TV requests stereo audio on connection. Browsers with stricter autoplay
+settings may require a click or keypress. The sound button remembers mute
+across reloads. **Virtual gamepad** defaults to Auto. Without a controller,
+the keyboard plays as P1. Press a button on a newly connected controller to
+take over P1. Choose On in the Dev HUD to use the keyboard alongside a
+controller, or Off for raw keyboard input. The virtual gamepad maps WASD or
 arrows to the D-pad, Z / X / C / V to A / B / X / Y, Space to A, Enter to
 Start, Tab to Back, and Esc to Home. In fullscreen, Esc exits fullscreen.
 **Split keyboard for two players**
@@ -338,9 +353,12 @@ buttons, Right Shift for Start and Backspace for Back. Physical and keyboard
 controllers share four player slots.
 
 During `couchmix dev`, the TV shows build progress, reload duration, compiler
-diagnostics and game crashes. Dismiss the error to keep using the TV, or
-save a fix to clear it on the next successful reload. **Logs** opens the
-session's live output. The toolbar also offers Home, Reload, Reset save,
+diagnostics and game crashes. Click a project source location on the error
+card to open it in VS Code. Couchmix opens Cursor when it detects a Cursor
+terminal or a Mac with only Cursor installed. **Copy error** copies the
+diagnostic and its snippet or stack. Dismiss the error to keep using the TV,
+or save a fix to clear it on the next successful reload. **Logs** shows the
+session's live output, and **Copy logs** copies it. The toolbar also offers Home, Reload, Reset save,
 PNG download, 1080p/4K switching, overscan guides and fullscreen. The Dev
 HUD has screenshot copy in browsers with clipboard support, frame timing,
 and individual controller disconnect/reconnect. **Reset save** restarts

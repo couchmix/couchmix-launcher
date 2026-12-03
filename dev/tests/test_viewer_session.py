@@ -1,6 +1,7 @@
 """Viewer launch coordination and compiler feedback, without starting a VM."""
 import asyncio
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -50,12 +51,26 @@ class HostViewer(unittest.TestCase):
 
     def test_active_viewer_skips_browser_launch(self):
         cli = load_tool()
-        with patch.object(cli, "viewer_post", return_value={"open": False}) as post, \
+        with patch.object(sys, "platform", "linux"), patch.object(cli, "viewer_post", return_value={"open": False}) as post, \
                 patch("webbrowser.open") as browser, patch.object(cli, "mac_tv_window") as mac:
             self.assertTrue(cli.open_viewer("http://127.0.0.1:5933/"))
         post.assert_called_once_with(5933, "/_dev/open", {})
         browser.assert_not_called()
         mac.assert_not_called()
+
+    def test_mac_open_raises_existing_tv_process_without_opening_a_second_window(self):
+        cli = load_tool()
+        url = "http://127.0.0.1:5995/"
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(cli, "viewer_post", return_value={"open": False, "connected": True}), \
+                patch("os.readlink", return_value="my-mac-5432"), patch("subprocess.run") as activate, \
+                patch("subprocess.Popen") as launch, patch("webbrowser.open") as browser:
+            self.assertTrue(cli.open_viewer(url))
+            self.assertEqual(activate.call_args.args[0][0], "/usr/bin/osascript")
+            self.assertEqual(activate.call_args.args[0][-3:], ["5432", url, "1"])
+            self.assertEqual(activate.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            launch.assert_not_called()
+            browser.assert_not_called()
 
     def test_mac_app_launch_and_default_fallback(self):
         cli = load_tool()
@@ -66,11 +81,46 @@ class HostViewer(unittest.TestCase):
             self.assertTrue(cli.open_viewer(url))
             self.assertEqual(launch.call_args.args[0], [
                 "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-                "--app=" + url, "--window-size=1280,720"])
+                "--user-data-dir=" + str(Path.home() / "Library/Caches/couchmix/tv-profile"),
+                "--app=" + url, "--window-size=1280,720", "--no-first-run", "--no-default-browser-check",
+                "--autoplay-policy=no-user-gesture-required"])
             browser.assert_not_called()
             launch.side_effect = OSError()
             self.assertTrue(cli.open_viewer(url))
             browser.assert_called_once_with(url, new=0, autoraise=True)
+
+    def test_older_viewer_still_receives_diagnostics_and_reconnect_snapshots(self):
+        import json
+        from unittest.mock import Mock
+        cli = load_tool()
+        event = {"state": "build_error", "message": "missing expression", "editor_url": "vscode://file/game.c:1"}
+        legacy = {"state": "build_error", "message": "missing expression"}
+        for endpoint, payload, fallback in (
+                ("/_dev/build", event, legacy),
+                ("/_dev/build", {"state": "reloading"}, {"state": "building"}),
+                ("/_dev/reload", {"follow": True, "snapshot": [event, {"state": "reloading"}]},
+                 {"follow": True, "snapshot": [legacy, {"state": "building"}]})):
+            client = Mock()
+            client.getresponse.side_effect = [Mock(status=400), Mock(status=200, read=lambda n: b"{}")]
+            with patch("http.client.HTTPConnection", return_value=client):
+                self.assertEqual(cli.viewer_post(5901, endpoint, payload, "session"), {})
+            self.assertEqual(json.loads(client.request.call_args.args[2]), fallback)
+
+    def test_error_and_crash_link_only_existing_project_sources(self):
+        cli = load_tool()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "game #1.c"
+            source.touch()
+            with patch.dict("os.environ", {"TERM_PROGRAM": "cursor"}):
+                error = cli.build_diagnostic(f"{source}:12: error: expected expression", directory)
+                trace = cli.crash_diagnostic([{"file": str(source), "line": 12, "function": "main"}], directory)
+            self.assertEqual(trace["editor_url"], error["editor_url"])
+            self.assertTrue(trace["editor_url"].startswith("cursor://file/"))
+            self.assertTrue(trace["editor_url"].endswith("game%20%231.c:12"))
+            self.assertEqual(trace["snippet"], "game #1.c:12 in main")
+            self.assertNotIn("editor_url", cli.source_location(__file__, 1, root))
+            self.assertNotIn("editor_url", cli.source_location("missing.c", 1, root))
 
     def test_compiler_location_and_fallback(self):
         cli = load_tool()
@@ -127,6 +177,7 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await tab.receive_json())["active"])
             self.assertEqual(await status(), {"connected": True})
             self.assertEqual(await claim(), {"open": False})
+            self.assertEqual(await tab.receive_json(timeout=2), {"focus": True})
         for _ in range(100):
             if not (await status())["connected"]:
                 break

@@ -22,9 +22,19 @@ from viewer_push import Attachment
 
 
 class DevBootstrap(unittest.TestCase):
-    def test_sdk_and_image_overlap(self):
+    def test_sdk_and_first_compile_overlap_guest_boot(self):
         sim = cli.Sim()
-        project = Namespace(cfg={"toolchain": "couchmix-1"}, build_cmd="make", _sdk_env=None)
+        project = Mock(cfg={"toolchain": "couchmix-1"}, build_cmd="make", _sdk_env=None)
+        built = threading.Event()
+
+        def compile(*, tick, profile):
+            self.assertEqual(profile, "dev")
+            self.assertEqual(project._sdk_env["CC"], "prepared")
+            built.set()
+            return (True, "compiled", .12)
+
+        project.build.side_effect = compile
+        project.scan.return_value = {"main.c": (0, 10)}
         sdk_started = threading.Event()
         display = BootstrapProgress("demo", io.StringIO())
 
@@ -45,8 +55,12 @@ class DevBootstrap(unittest.TestCase):
             def image(*args, **kwargs):
                 self.assertTrue(sdk_started.wait(3))
                 mark.touch()
+                self.assertTrue(built.wait(5), "compilation waited for the VM")
+
+            render_update = display.update
 
             def update(step, *event):
+                render_update(step, *event)
                 if step == 3:
                     sdk_started.set()
 
@@ -57,8 +71,72 @@ class DevBootstrap(unittest.TestCase):
                     patch.object(sim, "wait_ready"), patch.object(msb_host, "ensure_msb", return_value="runtime"), \
                     patch.object(bootstrap, "prepare", sdk), patch.object(display, "update", side_effect=update):
                 with cli.prepare_dev_sim(Namespace(mode=None), sim, project, display) as future:
-                    self.assertEqual(future.result()["CC"], "prepared")
-                self.assertEqual([row.status for row in display.steps], ["done", "done", "done", "pending"])
+                    self.assertEqual(future.result(), (True, "compiled", .12))
+                    self.assertEqual(future.snapshot, {"main.c": (0, 10)})
+                self.assertEqual([row.status for row in display.steps], ["done", "done", "done", "active"])
+
+    def test_failed_boot_cancels_an_in_flight_build(self):
+        sim = Mock()
+        sim.lifecycle.return_value = nullcontext()
+        setup = Mock()
+        setup.result.return_value = {"CC": "prepared"}
+        project = Mock(cfg={"toolchain": "couchmix-1"}, build_cmd="make")
+        started = threading.Event()
+        stopped = threading.Event()
+
+        def compile(*, tick, profile):
+            started.set()
+            try:
+                while True:
+                    tick()
+                    time.sleep(.01)
+            finally:
+                stopped.set()
+
+        def boot(*args, **kwargs):
+            self.assertTrue(started.wait(3))
+            raise cli.Fail("boot failed")
+
+        project.build.side_effect = compile
+        sim.up.side_effect = boot
+        with patch.object(bootstrap, "prepare", return_value=nullcontext(setup)), \
+                self.assertRaisesRegex(cli.Fail, "boot failed"):
+            with cli.prepare_dev_sim(Namespace(mode=None), sim, project, Mock()):
+                self.fail("guest was never ready")
+        self.assertTrue(stopped.is_set())
+        setup.cancel.assert_called_once_with()
+
+    def test_edit_after_early_compile_rebuilds_in_watch_loop(self):
+        sim = cli.Sim()
+        project = Mock(build_cmd="make", name="demo")
+        project.scan.return_value = {"main.c": (2, 10)}
+        project.build.return_value = (True, "edited", 0.0)
+        compiled = Mock(snapshot={"main.c": (1, 10)})
+        compiled.result.return_value = (True, "first", 0.0)
+        logs = Mock()
+        logs.proc.poll.return_value = None
+        watcher = Mock()
+        builds = []
+
+        def cycle(*args, build, **kwargs):
+            builds.append(build[1])
+            if len(builds) == 2:
+                raise cli.DevQuit()
+            return True, None, False
+
+        with BootstrapProgress("demo", io.StringIO()) as display, \
+                patch.object(cli, "dev_agent", return_value=nullcontext(Mock())), \
+                patch.object(sim, "python"), patch.object(cli, "report", return_value=0), \
+                patch.object(terminal_ui, "Terminal", return_value=nullcontext(Mock(tty=False))), \
+                patch.object(terminal_ui, "LiveLog", return_value=logs), \
+                patch.object(cli, "project_watcher", return_value=nullcontext(watcher)), \
+                patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
+                patch.object(cli, "viewer_post"), patch.object(cli, "cycle", side_effect=cycle), \
+                patch.object(cli, "announce_sim_viewer"), redirect_stdout(io.StringIO()), \
+                self.assertRaises(cli.DevQuit):
+            cli.dev_session(Namespace(no_open=True, verbose=False, viewer_port=None), project, sim, set(), display, compiled)
+        self.assertEqual(builds, ["first", "edited"])
+        project.build.assert_called_once()
 
     def test_failed_preflight_never_starts_sdk(self):
         sim = cli.Sim()
@@ -157,8 +235,8 @@ class DevBootstrap(unittest.TestCase):
                 project = Mock(build_cmd="build", name="demo")
                 project.scan.return_value = {}
                 project.build.return_value = (True, "", 0.0)
-                sdk_future = Mock()
-                sdk_future.result.side_effect = RuntimeError("\x1b[2JSDK download failed")
+                first_build = Mock(snapshot={})
+                first_build.result.side_effect = RuntimeError("\x1b[2JSDK download failed")
                 terminal = Mock(tty=True)
                 keys = []
                 terminal.key.side_effect = lambda: keys.pop() if keys else ""
@@ -193,7 +271,7 @@ class DevBootstrap(unittest.TestCase):
                             side_effect=lambda url: self.assertEqual(cycles, [False, True])) as browser, \
                         self.assertRaises(KeyboardInterrupt):
                     cli.dev_session(Namespace(no_open=no_open, verbose=False, viewer_port=None),
-                                    project, sim, set(), display, sdk_future)
+                                    project, sim, set(), display, first_build)
                 output = stream.getvalue()
                 self.assertLess(output.index("Edit to retry"), output.index("\x1b[31m"))
                 self.assertNotIn("Building & launching demo  Building", output)

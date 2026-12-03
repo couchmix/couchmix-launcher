@@ -1,6 +1,10 @@
 """Keep process evidence bounded and independent of kill deadlines."""
 
 import json
+import os
+import select
+import shutil
+import subprocess
 import signal
 import tempfile
 import threading
@@ -10,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_library_supervisor import load_supervisor
-from runner import diagnostics, saves
+from runner import diagnostics, jail, saves
 
 
 def game():
@@ -49,6 +53,48 @@ def threads(truncated=False):
         "sampled_threads": 1,
         "truncated": truncated,
     }
+
+
+@unittest.skipUnless(jail.seccomp and all(shutil.which(tool) for tool in ("cc", "addr2line", "bwrap")),
+                     "needs a Linux compiler, binutils, bubblewrap and python3-seccomp")
+class CrashTrace(unittest.TestCase):
+    def test_live_stdout_and_symbolized_fault_keep_the_original_signal(self):
+        if subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"],
+                          capture_output=True).returncode:
+            self.skipTest("requires a working user namespace")
+        runner = Path(__file__).resolve().parents[1] / "runner"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "game.c"
+            source.write_text(
+                "#include <stdio.h>\n#include <sys/resource.h>\n"
+                "volatile int *invalid;\n"
+                "__attribute__((noinline)) int draw(void) { volatile int delta = 0; return *invalid + delta; }\n"
+                "int main(void) { struct rlimit core = {0, 0}; setrlimit(RLIMIT_CORE, &core);\n"
+                '    puts("ready"); getchar(); fclose(stderr); return draw(); }\n'
+            )
+            subprocess.run(["cc", "-g", "-O1", "-fno-omit-frame-pointer", "-fPIE", "-pie",
+                            str(source), "-o", str(root / "game")], check=True)
+            shim = root / "shim.so"
+            subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-fvisibility=hidden", str(runner / "shim.c"),
+                            str(runner / "shim_pulse.c"), "-ldl", "-lpthread", "-o", str(shim)], check=True)
+            env = dict(os.environ, LD_PRELOAD=str(shim), COUCHMIX_DEV_TRACE="1")
+            log = root / "run.log"
+            with log.open("ab") as stream, subprocess.Popen(
+                    [root / "game"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stream, env=env) as process:
+                try:
+                    self.assertTrue(select.select([process.stdout], [], [], 2)[0], "stdout stayed buffered")
+                    self.assertEqual(process.stdout.readline(), b"ready\n")
+                    process.communicate(b"\n", timeout=3)
+                finally:
+                    process.kill()
+            output = log.read_bytes()
+            self.assertEqual(process.returncode, -signal.SIGSEGV, output)
+            cart = types.SimpleNamespace(log_path=log, tree=directory, man=types.SimpleNamespace(program="game"))
+            frames = diagnostics.symbolize_crash(cart, "bwrap")
+            self.assertEqual([(frame.get("function"), frame.get("line")) for frame in frames[:2]],
+                             [("draw", 4), ("main", 6)], (output, frames))
+            self.assertEqual(frames[0]["file"], str(source))
 
 
 class SnapshotTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-/* Move with the D-pad or arrows. Press A or Space to change color.
+/* Move with the D-pad, WASD or arrows. Press A or Space to change color.
  * Home is handled by the console at each SDL present or event pump.
  */
 #include <SDL3/SDL.h>
@@ -67,10 +67,10 @@ int main(void)
                 color ^= 1;
         }
         const bool *keys = SDL_GetKeyboardState(NULL);
-        int left = keys[SDL_SCANCODE_LEFT] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT));
-        int right = keys[SDL_SCANCODE_RIGHT] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT));
-        int up = keys[SDL_SCANCODE_UP] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP));
-        int down = keys[SDL_SCANCODE_DOWN] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN));
+        int left = keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_A] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT));
+        int right = keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_D] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT));
+        int up = keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_W] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP));
+        int down = keys[SDL_SCANCODE_DOWN] || keys[SDL_SCANCODE_S] || (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN));
         player.x = SDL_clamp(player.x + 2 * (right - left), 0, 300);
         player.y = SDL_clamp(player.y + 2 * (down - up), 0, 160);
         SDL_SetRenderDrawColor(renderer, 19, 26, 46, 255);

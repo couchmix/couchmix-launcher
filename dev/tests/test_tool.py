@@ -870,10 +870,10 @@ class FakeSupervisor:
     def carts_changed(self):
         self.broadcast({"event": "carts_changed"})
 
-    def crash(self):
+    def crash(self, backtrace=None):
         with self.lock:
             self.broadcast({"event": "terminated", "cart": self.cart, "reason": "crashed",
-                            "detail": "SIGSEGV"})
+                            "detail": "SIGSEGV", **({"backtrace": backtrace} if backtrace else {})})
             self.cart = None
             self.set_state("idle")
 
@@ -1301,18 +1301,24 @@ class Cycle(unittest.TestCase):
         self.assertEqual(cmdev.cycle(agent, project, digest, force=True, publish=events.append),
                          (True, digest, False))
         self.assertEqual(self.sup.played, [b"v1", b"v1"])
+        self.assertEqual(events, [{"state": "reloading"}])
+        events.clear()
+        frames = [{"file": "src/game.c", "line": 12, "function": "draw"},
+                  {"file": "src/game.c", "line": 47, "function": "main"}]
+        stack = "src/game.c:12 in draw\nsrc/game.c:47 in main"
         mark = agent.mark()
-        self.sup.crash()
+        self.sup.crash(frames)
         self.assertIsNotNone(agent.wait(lambda m: m.get("event") == "terminated", mark, 2))
         mark = cmdev.report(agent, project, mark, events.append, building=True)
         self.assertEqual(events, [{"state": "crashed", "message": "g.cmx ended: crashed (SIGSEGV)",
-                                   "building": True}])
+                                   "building": True, "file": "src/game.c", "line": 12, "snippet": stack}])
+        self.assertTrue(self.lines[-1].endswith(stack))
 
-        with mock.patch.object(self.sup, "start", self.sup.crash):
+        with mock.patch.object(self.sup, "start", lambda: self.sup.crash(frames)):
             self.assertEqual(cmdev.cycle(agent, project, digest, force=True, publish=events.append),
                              (False, None, False))
-        self.assertEqual(events[-1], {"state": "crashed",
-                                      "message": "g.cmx ended before its first frame: crashed (SIGSEGV)"})
+        self.assertEqual(events[-1], {"state": "crashed", "file": "src/game.c", "line": 12,
+                                      "snippet": stack, "message": "g.cmx ended before its first frame: crashed (SIGSEGV)"})
         lines = list(self.lines)
         event_count = len(events)
         cmdev.report(agent, project, mark, events.append)

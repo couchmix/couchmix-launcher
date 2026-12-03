@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 import errno
+import hashlib
 import io
 import json
 import os
@@ -156,8 +157,10 @@ class NativeCLI(unittest.TestCase):
             self.assertEqual(set(checks), {"mac_host", "virtualization", "msb", "sdk_cache", "console_image",
                                            "viewer_port", "disk"})
             self.assertTrue(checks["mac_host"]["rosetta_active"])
-            for name in ("virtualization", "msb", "sdk_cache", "console_image"):
-                self.assertFalse(checks[name]["ok"])
+            self.assertFalse(checks["virtualization"]["ok"])
+            for name in ("msb", "sdk_cache", "console_image"):
+                self.assertTrue(checks[name]["ok"])
+                self.assertEqual(checks[name]["status"], "pending")
             self.assertGreater(checks["disk"]["volumes"][0]["free_bytes"], 0)
             self.assertEqual([v["paths"] for v in checks["disk"]["volumes"]], [[str(cache), str(self.root / "msb")]])
             with patch.object(shutil, "disk_usage", return_value=Mock(used=1024**3, free=self.cli.RESERVE)):
@@ -168,6 +171,9 @@ class NativeCLI(unittest.TestCase):
             run.assert_not_called()
             sysctl.return_value = b"1\n"
             machine.return_value = "arm64"
+            code, human = invoke()
+            self.assertEqual(code, 0)
+            self.assertEqual(human.count("ON FIRST USE"), 3)
             find.return_value = "/opt/couchmix/msb"
             zig = cache / "compiler" / ("zig.exe" if os.name == "nt" else "zig")
             zig.parent.mkdir(parents=True)
@@ -175,7 +181,9 @@ class NativeCLI(unittest.TestCase):
             headers = cache / "sysroot/usr/include/SDL3"
             headers.mkdir(parents=True)
             (headers / "SDL.h").touch()
-            self.assertEqual(invoke("--json")[0], 1)  # cache contains a different image
+            code, output = invoke("--json")
+            self.assertEqual(code, 0)  # an unseen image downloads automatically
+            self.assertEqual(json.loads(output)["checks"]["console_image"]["status"], "pending")
             run.return_value.stdout = reference + "\n"
             code, output = invoke("--json")
             self.assertEqual(code, 0)
@@ -186,6 +194,90 @@ class NativeCLI(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("Apple Silicon with Hypervisor.framework", human)
             self.assertTrue(human.endswith("Local simulator checks passed.\n"))
+
+    def test_doctor_install_prewarms_without_booting(self):
+        import msb_host
+        from sdk import toolchain
+        reference = "example.com/game@sha256:" + "a" * 64
+        with patch.dict(os.environ, COUCHMIX_CACHE_DIR=str(self.root / "empty")), patch.object(sys, "platform", "linux"), \
+                patch.object(socket, "socket"), patch.object(msb_host, "_target", return_value="linux-aarch64"), \
+                patch.object(msb_host, "ensure_msb", return_value="/pinned/msb"), \
+                patch.object(toolchain, "build_environment") as sdk, \
+                patch.object(self.cli.Sim, "image", return_value=reference), \
+                patch.object(self.cli.Sim, "up", side_effect=AssertionError("boot")), \
+                patch.object(self.cli.Sim, "run") as pull, \
+                patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout="")) as images, \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.cli.main(["doctor", "--install", "--json"]), 0)
+            self.assertTrue(json.loads(out.getvalue())["ok"])
+            sdk.assert_called_once_with()
+            pull.assert_called_once_with("pull", "--quiet", reference, timeout=1800)
+
+            # Warm archives can still lack the generated host helper and wrappers.
+            cache = toolchain._cache()
+            compiler = cache / toolchain.compiler_pin()[0]["sha256"] / ("zig.exe" if os.name == "nt" else "zig")
+            compiler.parent.mkdir(parents=True)
+            compiler.touch(mode=0o755)
+            header = cache / toolchain._pin("sysroot.json")["sha256"] / "usr/include/SDL3/SDL.h"
+            header.parent.mkdir(parents=True)
+            header.touch()
+            images.return_value.stdout = reference + "\n"
+            sdk.reset_mock()
+            pull.reset_mock()
+            self.assertEqual(self.cli.main(["doctor", "--install", "--json"]), 0)
+            sdk.assert_called_once_with()
+            pull.assert_not_called()
+
+    def test_upgrade_verifies_and_atomically_replaces_the_installed_archive(self):
+        from sdk import upgrade
+        repo = "example/kit"
+        installed = self.root / "couchmix.pyz"
+
+        def archive(version):
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w") as app:
+                app.writestr("sdk/kit-version.txt", version)
+                url = f"https://github.com/{repo}/releases/download/v{version}/sysroot.tar.zst"
+                app.writestr("sdk/sysroot.json", json.dumps({"url": url}))
+            return output.getvalue()
+
+        original = archive("1.0.0")
+        updated = archive("1.1.0")
+        installed.write_bytes(original)
+        release = {"tag_name": "v1.1.0", "assets": [
+            {"name": "couchmix.pyz", "digest": "sha256:" + hashlib.sha256(updated).hexdigest()}]}
+        api = f"https://api.github.com/repos/{repo}/releases/latest"
+        url = f"https://github.com/{repo}/releases/download/v1.1.0/couchmix.pyz"
+        responses = {api: json.dumps(release).encode(), url: b"interrupted download"}
+        with patch.object(upgrade, "_release_stream", side_effect=lambda address: io.BytesIO(responses[address])) as fetch:
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                upgrade.upgrade(installed)
+            self.assertEqual(installed.read_bytes(), original)
+            responses[url] = updated
+            self.assertIn("1.0.0 to 1.1.0", upgrade.upgrade(installed))
+            self.assertEqual(installed.read_bytes(), updated)
+            fetch.reset_mock()
+            self.assertIn("up to date", upgrade.upgrade(installed))
+            fetch.assert_called_once_with(api)
+            newer_candidate = archive("1.2.0-rc.1")
+            installed.write_bytes(newer_candidate)
+            self.assertIn("up to date", upgrade.upgrade(installed))
+            self.assertEqual(installed.read_bytes(), newer_candidate)
+            for broken in (b"[]", b'{"tag_name": null}', b'{"tag_name": "v2.0.0", "assets": null}'):
+                responses[api] = broken
+                with self.assertRaises(ValueError):
+                    upgrade.upgrade(installed)
+
+    def test_grouped_help_and_first_dev_hint(self):
+        with redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+            self.cli.main(["--help"])
+        help_text = output.getvalue()
+        for heading in ("Local dev", "Playtest & inspect", "Hardware TV & publishing"):
+            self.assertIn(heading, help_text)
+        self.assertIn("upgrade", help_text)
+        outside = subprocess.run([sys.executable, TOOL, "dev"], cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(outside.returncode, 0)
+        self.assertIn("new my-game && cd my-game && couchmix-dev dev", outside.stderr)
 
     def test_doctor_distinguishes_occupied_viewer_port_from_running_sim(self):
         import msb_host
@@ -444,6 +536,18 @@ class NativeCLI(unittest.TestCase):
             keyboard.getwch.return_value = "\x03"
             with self.assertRaises(KeyboardInterrupt):
                 term.key()
+
+    def test_clean_mac_uses_ignore_rules_without_running_apple_git(self):
+        from templates import project_files
+        (self.root / ".gitignore").write_text("*.o\n")
+        project_files.mac_developer_tools_available.cache_clear()
+        self.addCleanup(project_files.mac_developer_tools_available.cache_clear)
+        with patch.object(sys, "platform", "darwin"), patch.object(os, "get_exec_path", return_value=["/usr/bin"]), \
+                patch.object(shutil, "which", return_value="/usr/bin/git"), \
+                patch.object(subprocess, "run", return_value=Mock(returncode=1)) as run:
+            filt = terminal_ui.WatchFilter(self.root)
+            self.assertEqual(filt.apply({"main.c": 1, "main.o": 1}), {"main.c": 1})
+            self.assertEqual([c.args[0] for c in run.call_args_list], [["/usr/bin/xcode-select", "-p"]])
 
     def test_watch_ignores_build_and_nested_patterns(self):
         (self.root / "src").mkdir()

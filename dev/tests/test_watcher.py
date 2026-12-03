@@ -175,7 +175,7 @@ class FileWatcherTests(unittest.TestCase):
         cli.dev_modules()
         import terminal_ui
 
-        project = mock.Mock(build_cmd="build")
+        project = mock.Mock(build_cmd="build", dir=os.getcwd())
         files = {"a.c": 0, "b.c": 0}
         project.scan.side_effect = lambda captures: files.copy()
         built = []

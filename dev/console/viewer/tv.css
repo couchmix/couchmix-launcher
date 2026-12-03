@@ -24,6 +24,7 @@
 body { margin: 0; height: 100dvh; overflow: hidden; display: grid; place-items: center; background: radial-gradient(ellipse at 20% 0%, #25323c, transparent 65%), #0b1018; }
 main { width: min(100vw, 177.77778dvh); aspect-ratio: 16/9; background: #090d13; position: relative; overflow: hidden; }
 #display { width: 100%; height: 100%; }
+#held-frame { position: fixed; pointer-events: none; }
 #safe { position: absolute; inset: 5%; border: 1px dashed white; box-shadow: 0 0 0 100vmax rgb(10 14 21 / 28%); pointer-events: none; }
 .glass, #toolbar {
     background: linear-gradient(140deg, rgb(50 60 74 / 92%), rgb(26 33 43 / 94%));
@@ -76,6 +77,9 @@ h2 { margin: 0; font-size: 1.25rem; letter-spacing: -.025em; }
 #build-error { position: fixed; z-index: 3; left: .85rem; bottom: 6.6rem; max-width: min(42rem, calc(100vw - 1.7rem)); min-width: min(24rem, calc(100vw - 1.7rem)); max-height: 55dvh; overflow: auto; border-top: 2px solid #ffa78f; }
 #error-title { color: #ffc2ae; }
 #error-location:not(:empty) { display: block; color: var(--muted); margin-top: .5rem; }
+.heading h2 { margin-right: auto; }
+#error-location[href] { color: var(--mint); }
+#error-location { overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
 #error-message { margin: .4rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #error-snippet, #log-lines { margin: .8rem 0 0; padding: .8rem; background: #131a23; border-radius: .6rem; font: .85rem/1.6 ui-monospace, monospace; overflow: auto; }
 #error-snippet:empty { display: none; }

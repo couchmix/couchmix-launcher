@@ -91,6 +91,7 @@ function setViewer(token, standby) {
     el("standby").hidden = !standby;
     el("glance").hidden = standby;
     if (!token) {
+        releaseFrame();
         input.setActive(false);
         el("glance").textContent = "Connecting…";
         el("glance").classList.remove("live");
@@ -109,6 +110,7 @@ function setViewer(token, standby) {
         connectVideo();
         refreshStats();
     } else {
+        releaseFrame();
         el("hud").open = false;
         showLogs(false);
     }
@@ -117,6 +119,11 @@ function connectViewer() {
     const ws = new WebSocket(endpoint("viewer"));
     ws.onmessage = ({data}) => {
         const state = JSON.parse(data);
+        if (state.focus) {
+            window.focus();
+            focusGame();
+            return;
+        }
         setViewer(state.active ? state.token : null, !state.active);
         if (!state.active) {
             connectionStatus("");
@@ -145,6 +152,7 @@ document.addEventListener("click", event => {
     }
 });
 el("pad-slot").addEventListener("change", focusGame);
+el("keyboard-mode").addEventListener("change", focusGame);
 
 let lines = [];
 function renderLogs() {
@@ -164,6 +172,30 @@ function showLogs(open) {
 el("logs").onclick = () => showLogs(el("drawer").hidden);
 el("close-logs").onclick = () => { showLogs(false); focusGame(); };
 
+let frameTimer;
+function releaseFrame() {
+    clearTimeout(frameTimer);
+    el("held-frame")?.remove();
+}
+window.addEventListener("resize", releaseFrame);
+function holdFrame() {
+    releaseFrame();
+    const source = el("display").querySelector("canvas");
+    if (!source?.width || !source.height || !rfb) return;
+    const frame = document.createElement("canvas");
+    frame.id = "held-frame";
+    frame.setAttribute("aria-hidden", "true");
+    frame.width = source.width;
+    frame.height = source.height;
+    frame.getContext("2d").drawImage(source, 0, 0);
+    const rect = source.getBoundingClientRect();
+    Object.assign(frame.style, {left: rect.left + "px", top: rect.top + "px",
+                                width: rect.width + "px", height: rect.height + "px"});
+    el("display").append(frame);
+    // Release even if the host disappears halfway through replacing a cart.
+    frameTimer = setTimeout(releaseFrame, 8000);
+}
+
 let pillTimer;
 function buildEvent(event) {
     const pill = el("build-state");
@@ -174,6 +206,7 @@ function buildEvent(event) {
         if (!el("drawer").hidden) renderLogs();
         return;
     }
+    if (event.state !== "reloading" && event.state !== "reloaded") releaseFrame();
     clearTimeout(pillTimer);
     pill.hidden = true;
     switch (event.state) {
@@ -186,7 +219,16 @@ function buildEvent(event) {
             pill.textContent = "Building…";
             pill.hidden = false;
             break;
+        case "reloading":
+            holdFrame();
+            pill.textContent = "Reloading…";
+            pill.hidden = false;
+            break;
         case "reloaded":
+            // The supervisor observed the new frame. Allow its RFB update
+            // to arrive over the separate video stream before uncovering it.
+            clearTimeout(frameTimer);
+            frameTimer = setTimeout(releaseFrame, 150);
             card.hidden = true;
             pill.textContent = "Reloaded in " + event.duration_s.toFixed(1) + "s";
             pill.hidden = false;
@@ -196,6 +238,13 @@ function buildEvent(event) {
         case "crashed":
             el("error-title").textContent = event.state === "crashed" ? "Game crashed" : "Build failed";
             el("error-location").textContent = [event.file, event.line].filter(Boolean).join(":");
+            if (/^(?:vscode|cursor):\/\/file\//.test(event.editor_url || "")) {
+                el("error-location").href = event.editor_url;
+                el("error-location").title = "Open in editor";
+            } else {
+                el("error-location").removeAttribute("href");
+                el("error-location").removeAttribute("title");
+            }
             el("error-message").textContent = event.message;
             el("error-snippet").textContent = event.snippet || "";
             card.hidden = false;
@@ -213,9 +262,21 @@ function connectBuildEvents() {
     const ws = new WebSocket(endpoint("dev"));
     ws.onopen = () => { lines = []; renderLogs(); };
     ws.onmessage = ({data}) => buildEvent(JSON.parse(data));
-    ws.onclose = () => { el("build-state").hidden = true; setTimeout(connectBuildEvents, 1200); };
+    ws.onclose = () => { releaseFrame(); el("build-state").hidden = true; setTimeout(connectBuildEvents, 1200); };
 }
 el("dismiss-error").onclick = () => { el("build-error").hidden = true; focusGame(); };
+
+for (const [id, read, message] of [
+    ["copy-error", () => ["error-title", "error-location", "error-message", "error-snippet"]
+        .map(id => el(id).textContent).filter(Boolean).join("\n"), "Error copied"],
+    ["copy-logs", () => lines.join("\n"), "Logs copied"],
+]) {
+    if (!navigator.clipboard?.writeText) el(id).hidden = true;
+    else el(id).onclick = () => action(el(id), async () => {
+        await navigator.clipboard.writeText(read());
+        toast(message);
+    });
+}
 
 async function api(name, params) {
     const options = {cache: "no-store"};

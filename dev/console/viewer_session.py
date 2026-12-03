@@ -47,7 +47,12 @@ class ViewerSession:
         claimed = not self.tabs and time.monotonic() >= self.open_until
         if claimed:
             self.open_until = time.monotonic() + 8
-        return web.json_response({"open": claimed})
+        elif self.active in self.tabs:
+            self.tabs[self.active].put_nowait({"focus": True})
+        reply = {"open": claimed}
+        if request.query.get("focus") == "1":
+            reply["connected"] = self.active is not None
+        return web.json_response(reply)
 
     async def activate(self, tab):
         # Invalidate the old token first and wait for streams to release the
@@ -257,7 +262,7 @@ def valid_event(data):
     if not isinstance(data, dict):
         return False
     state = data.get("state")
-    if state in ("building", "idle"):
+    if state in ("building", "reloading", "idle"):
         return len(data) == 1
     if state == "reloaded":
         duration = data.get("duration_s")
@@ -270,10 +275,13 @@ def valid_event(data):
                 and isinstance(lines, list) and 0 < len(lines) <= 32
                 and all(isinstance(line, str) and len(line) <= 1024 for line in lines))
     if state in ("build_error", "crashed"):
-        fields = {"state", "message", "file", "line", "snippet"}
+        fields = {"state", "message", "file", "line", "snippet", "editor_url"}
         if state == "crashed" and data.get("building") is True:
             fields.add("building")
+        url = data.get("editor_url")
         return (set(data) <= fields
+                and ("editor_url" not in data or (isinstance(url, str) and len(url) <= 4096
+                     and url.startswith(("vscode://file/", "cursor://file/"))))
                 and isinstance(data.get("message"), str) and 0 < len(data["message"]) <= 2048
                 and all(isinstance(data.get(key, ""), str) and len(data.get(key, "")) <= 1024
                         for key in ("file", "snippet"))
@@ -284,7 +292,7 @@ def valid_event(data):
 def valid_snapshot(events):
     if not isinstance(events, list) or len(events) not in (1, 2):
         return False
-    if not all(valid_event(event) and event["state"] in ("idle", "building", "crashed", "build_error")
+    if not all(valid_event(event) and event["state"] in ("idle", "building", "reloading", "crashed", "build_error")
                for event in events):
         return False
     return (len(events) == 1 or

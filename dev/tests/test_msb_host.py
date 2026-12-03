@@ -110,6 +110,16 @@ class Bootstrap(unittest.TestCase):
             self.assertNotEqual(host.ensure_msb(), str(self.source))
         self.assertIn("0.8.4-rc.1", self.source.read_text())
 
+    def test_incomplete_or_obsolete_pinned_cache_is_a_blocker(self):
+        managed = self.cache / "microsandbox" / self.pin / "msb"
+        managed.parent.mkdir(parents=True)
+        for present in (False, True):
+            if present:
+                managed.write_text('#!/bin/sh\necho "msb 0.7.0"\n')
+                managed.chmod(0o755)
+            with self.subTest(present=present), self.assertRaisesRegex(RuntimeError, "Move .* aside"):
+                host.find_msb()
+
     def test_version_warnings_and_broken_external_runtime(self):
         with patch.object(host.shutil, "which", return_value=str(self.source)):
             self.source.write_text('#!/bin/sh\necho warning >&2\nif test "$1" = --version; then echo "msb 0.8.4"; fi\n')

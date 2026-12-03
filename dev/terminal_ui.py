@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from templates.project_files import visible_files
+from templates.project_files import host_git, visible_files
 
 
 def run_build(command, tick, *, timeout=None, **options):
@@ -244,7 +244,7 @@ class WatchFilter:
             self.git_metadata.update((gitdir / "index", common / "info/exclude", common / "config"))
             break
         self.git_metadata.add(Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git/ignore")
-        git = shutil.which("git")
+        git = host_git(root)
         if git:
             configured = subprocess.run([git, "-C", str(root), "config", "--path", "--get", "core.excludesFile"],
                                         capture_output=True)

@@ -258,5 +258,6 @@ install_couchmix() {
         fi
         echo 'New terminals will find couchmix automatically.'
     fi
+    echo '  couchmix new my-game && cd my-game && couchmix dev'
 }
 install_couchmix

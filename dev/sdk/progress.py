@@ -19,7 +19,9 @@ class _Step:
     detail: str = "Waiting"
     received: int = None
     total: int = None
-    started: float = 0.0
+    started: float = None
+    phase_started: float = 0.0
+    finished: float = None
 
 
 # msb 0.8.4's indicatif display prints one line per layer. Layer sizes are
@@ -71,6 +73,13 @@ class BootstrapProgress:
     def __init__(self, game=None, stream=None):
         self.stream = stream if stream is not None else sys.stderr
         self.tty = self.stream.isatty() and os.environ.get("TERM") != "dumb"
+        self.color = self.tty and not os.environ.get("NO_COLOR")
+        self.unicode = self.tty
+        if self.unicode:
+            try:
+                "⠋✓━╸─".encode(getattr(self.stream, "encoding", None) or "ascii")
+            except UnicodeEncodeError:
+                self.unicode = False
         self.steps = [_Step("Simulator runtime"), _Step("Console image")]
         if game is not None:
             self.steps.extend([_Step("Arm64 toolchain & sysroot"), _Step(f"Building & launching {game}")])
@@ -159,9 +168,14 @@ class BootstrapProgress:
             if self.stop.is_set():
                 return
             step = self.steps[number - 1]
+            now = time.monotonic()
             changed = (status, detail) != (step.status, step.detail)
+            if status == "active" and step.status != "active":
+                step.started, step.finished = now, None
+            elif step.status == "active" and status != "active":
+                step.finished = now
             if changed or (received is not None and step.received is None):
-                step.started = time.monotonic()
+                step.phase_started = now
             step.status, step.detail = status, detail
             step.received, step.total = received, total
             if changed and not self.tty:
@@ -169,12 +183,30 @@ class BootstrapProgress:
 
     def _line(self, number, width, now):
         step = self.steps[number - 1]
-        spinner = "|/-\\"[int(now / .12) % 4]
-        icon = {"active": spinner, "done": "+", "failed": "!", "pending": " "}[step.status]
+        frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" if self.unicode else "|/-\\"
+        icon = {"active": frames[int(now / .12) % len(frames)], "done": "✓" if self.unicode else "+",
+                "failed": "!", "pending": " "}[step.status]
         prefix = f"{icon} [{number}/{len(self.steps)}] {step.label}  "
         if step.received is None:
-            return (prefix + step.detail)[:width]
-        speed = step.received / max(now - step.started, .001) / 1_000_000
+            timing = ""
+            if step.started is not None:
+                end = step.finished if step.finished is not None else now
+                timing = f"  {end - step.started:.1f}s"
+            detail = step.detail + timing
+        else:
+            detail = self._meter(step, width - len(prefix), now)
+            prefix = prefix[:max(0, width - len(detail))]
+        prefix = prefix[:width]
+        detail = detail[:width - len(prefix)]
+        if self.color:
+            if step.status == "done" and prefix:
+                prefix = "\033[32m" + prefix[0] + "\033[0m" + prefix[1:]
+            if detail and step.status != "failed":
+                detail = "\033[2m" + detail + "\033[0m"
+        return prefix + detail
+
+    def _meter(self, step, width, now):
+        speed = step.received / max(now - step.phase_started, .001) / 1_000_000
         rate = f"{speed:.1f} MB/s"
         stats = f"{step.received / 1_000_000:.1f} MB  {rate}"
         percent = f" {min(step.received / step.total, 1):.0%}" if step.total else ""
@@ -182,23 +214,27 @@ class BootstrapProgress:
         # remaining columns for detail and the bar. Dropping a long phase
         # label gives its columns back to the meter.
         detail = step.detail + "  "
-        budget = width - len(prefix + percent + stats) - 4  # brackets + spacing
+        budget = width - len(percent + stats) - 4  # brackets + spacing
         if budget < 4:
             stats = rate
-            budget = width - len(prefix + percent + stats) - 4
+            budget = width - len(percent + stats) - 4
         if budget < len(detail) + 4:
             detail = ""
         bar_length = min(16, max(4, budget - len(detail)))
         if step.total:
             ratio = min(step.received / step.total, 1)
             filled = int(ratio * bar_length)
-            bar = "#" * filled + "-" * (bar_length - filled)
+            if self.unicode:
+                tip = "╸" if ratio * bar_length - filled >= .5 else ""
+                bar = "━" * filled + tip + "─" * (bar_length - filled - len(tip))
+            else:
+                bar = "#" * filled + "-" * (bar_length - filled)
         else:
             position = int(now / .12) % bar_length
-            bar = " " * position + ">" + " " * (bar_length - position - 1)
-        stats = f"[{bar}]{percent}  {stats}"
-        prefix = prefix[:max(0, width - len(stats))]
-        return (prefix + detail + stats)[:width]
+            track, head = ("─", "╸") if self.unicode else (" ", ">")
+            bar = track * position + head + track * (bar_length - position - 1)
+        meter = bar if self.unicode else f"[{bar}]"
+        return f"{detail}{meter}{percent}  {stats}"
 
     def _draw(self):
         try:

@@ -30,7 +30,7 @@ headers = [p.relative_to(source_dir).as_posix() for p in files if p.suffix not i
 diagnostics_lock = threading.Lock()
 profile = "dev" if os.environ.get("COUCHMIX_BUILD_PROFILE") == "dev" else "release"
 debug_flag = "-gline-tables-only" if os.environ.get("COUCHMIX_DEV_DEBUG") == "line-tables" else "-g"
-compile_flags = ["-O1", debug_flag] if profile == "dev" else ["-O2"]
+compile_flags = ["-O1", debug_flag, "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer"] if profile == "dev" else ["-O2"]
 
 
 def header_paths(depfile):

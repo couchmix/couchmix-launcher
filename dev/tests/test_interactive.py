@@ -176,7 +176,7 @@ while not (state / "finish").exists():
             count = len(builds.read_text().splitlines())
             shutil.copyfile(Path(TOOL).parent / "templates/sdl3/cover.png", home / "capture.png")
             key(b"p")
-            wait(lambda: any(project.glob("screenshot-*.png")))
+            wait(lambda: any(project.glob("build/screenshots/screenshot-*.png")))
             with (runs / "1-demo.log").open("a") as stream:
                 print("last remote log", file=stream)
             wait(lambda: b"last remote log" in data)
@@ -331,7 +331,8 @@ while not (state / "finish").exists():
         cli = load_tool()
         sim = Mock(spec=cli.Sim)
         sim.lifecycle.return_value = contextlib.nullcontext()
-        for delay, ephemeral, accepted in [(None, True, True), (None, True, False), (15, False, True)]:
+        for delay, ephemeral, accepted in [(None, True, True), (None, True, False),
+                                           (None, False, True), (15, False, True)]:
             with self.subTest(delay=delay, ephemeral=ephemeral, accepted=accepted):
                 sim.reset_mock()
                 with patch.object(cli, "Agent") as make_agent:
@@ -341,7 +342,24 @@ while not (state / "finish").exists():
                     with self.assertRaises(KeyboardInterrupt), cli.dev_agent(args, sim, Mock()):
                         raise KeyboardInterrupt
                 self.assertEqual(sim.down.call_count, int(ephemeral and accepted))
-                self.assertEqual(make_agent.return_value.sup.call_args.kwargs["seconds"], (delay or 0) * 60)
+                self.assertEqual(make_agent.return_value.sup.call_args.kwargs["seconds"], 0 if ephemeral else (delay or 25) * 60)
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "terminal hangup is a POSIX signal")
+    def test_terminal_hangup_arms_default_idle_shutdown(self):
+        import errno
+        cli = load_tool()
+        sim = Mock(spec=cli.Sim)
+        original = signal.getsignal(signal.SIGHUP)
+        with patch.object(cli, "Agent") as make_agent, \
+                patch.object(cli, "say", side_effect=OSError(errno.EIO, "Input/output error")):
+            make_agent.return_value.sup.side_effect = [
+                {"sim_idle_stop": True}, {"sim_idle_stop": True}, {"ok": True, "accepted": True}]
+            with self.assertRaises(KeyboardInterrupt), cli.dev_agent(argparse.Namespace(), sim, Mock()):
+                signal.raise_signal(signal.SIGHUP)
+            call = make_agent.return_value.sup.call_args
+            self.assertEqual(call.args, ("sim_idle_stop",))
+            self.assertEqual(call.kwargs["seconds"], 25 * 60)
+        self.assertEqual(signal.getsignal(signal.SIGHUP), original)
 
     def test_runtime_check_retains_simulator_before_build(self):
         cli = load_tool()

@@ -220,6 +220,7 @@ EXPORT void couchmix_test_clamp_memory_properties2(struct vk_physical_device_mem
 }
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <link.h>
 #include <poll.h>
 #include <pthread.h>
@@ -228,6 +229,8 @@ EXPORT void couchmix_test_clamp_memory_properties2(struct vk_physical_device_mem
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <ucontext.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -355,11 +358,13 @@ static pthread_t presenting_thread;
 static _Atomic int have_presenting_thread;
 static struct { uintptr_t begin, end; } game_text[16];
 static int game_text_count;
+static uintptr_t game_load_bias;
 
 static int executable_text(struct dl_phdr_info *info, size_t size, void *data)
 {
     if (info->dlpi_name && *info->dlpi_name)
         return 0;
+    game_load_bias = info->dlpi_addr;
     for (int i = 0; i < info->dlpi_phnum && game_text_count < 16; i++) {
         const ElfW(Phdr) *p = &info->dlpi_phdr[i];
         if (p->p_type != PT_LOAD || !(p->p_flags & PF_X))
@@ -369,6 +374,103 @@ static int executable_text(struct dl_phdr_info *info, size_t size, void *data)
     }
     return 1;
 }
+
+#if defined(__aarch64__) || defined(__x86_64__)
+static int crash_log_fd = -1;
+
+/* Collect executable-relative PCs only. Source lookup runs after exit against
+ * this launch's ELF, outside the handler and the supervisor's main loop. */
+static char *append_game_pc(char *out, uintptr_t pc)
+{
+    for (int i = 0; i < game_text_count; ++i) {
+        if (pc < game_text[i].begin || pc >= game_text[i].end)
+            continue;
+        uintptr_t offset = pc - game_load_bias;
+        *out++ = ' ';
+        for (int shift = (int)sizeof(offset) * 8 - 4; shift >= 0; shift -= 4)
+            *out++ = "0123456789abcdef"[(offset >> shift) & 15];
+        break;
+    }
+    return out;
+}
+
+static void crash_trace(int signum, siginfo_t *info, void *context)
+{
+    ucontext_t *ctx = context;
+#if defined(__aarch64__)
+    uintptr_t pc = ctx->uc_mcontext.pc, fp = ctx->uc_mcontext.regs[29], sp = ctx->uc_mcontext.sp;
+    uintptr_t lr = ctx->uc_mcontext.regs[30];
+#else
+    uintptr_t pc = ctx->uc_mcontext.gregs[REG_RIP], fp = ctx->uc_mcontext.gregs[REG_RBP];
+    uintptr_t sp = ctx->uc_mcontext.gregs[REG_RSP];
+#endif
+    char line[512] = "\ncouchmix-backtrace:";
+    char *start = line + sizeof("\ncouchmix-backtrace:") - 1;
+    char *end = append_game_pc(start, pc);
+#if defined(__aarch64__)
+    uintptr_t recorded_lr = 0;
+    if (end == start && lr) {
+        end = append_game_pc(end, lr - 1);
+        if (end > start)
+            recorded_lr = lr;
+    }
+#endif
+    /* The kernel validates the source address on write. A corrupt frame or
+     * a module without frame pointers ends the walk without another fault. */
+    int fds[2];
+    if (pipe(fds) == 0) {
+        for (int i = 0; i < 24 && fp && fp >= sp && fp - sp < (32u << 20) &&
+                                fp % sizeof(uintptr_t) == 0; ++i) {
+            uintptr_t frame[2];
+            if (write(fds[1], (const void *)fp, sizeof frame) != sizeof frame ||
+                read(fds[0], frame, sizeof frame) != sizeof frame)
+                break;
+            if (frame[1]
+#if defined(__aarch64__)
+                && !(i == 0 && frame[1] == recorded_lr)
+#endif
+            )
+                end = append_game_pc(end, frame[1] - 1);  /* the calling instruction */
+            if (frame[0] <= fp)
+                break;
+            fp = frame[0];
+        }
+        close(fds[0]);
+        close(fds[1]);
+    }
+    if (end > start) {
+        *end++ = '\n';
+        (void)!write(crash_log_fd, line, (size_t)(end - line));
+    }
+    /* SA_RESETHAND restored the default disposition. Redeliver even for
+     * raise(SIGABRT), where returning would otherwise resume the game. */
+    raise(signum);
+}
+
+static void install_crash_trace(void)
+{
+    /* The supervisor appends to a regular run log. Keep that descriptor if
+     * the game closes stderr or redirects it into a pipe with no reader. */
+    struct stat status;
+    if (fstat(STDERR_FILENO, &status) < 0 || !S_ISREG(status.st_mode))
+        return;
+    crash_log_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+    if (crash_log_fd < 0)
+        return;
+    static char emergency_stack[64 * 1024];
+    stack_t previous, emergency = {.ss_sp = emergency_stack, .ss_size = sizeof emergency_stack};
+    if (sigaltstack(NULL, &previous) == 0 && (previous.ss_flags & SS_DISABLE))
+        sigaltstack(&emergency, NULL);
+    int fatal[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+    struct sigaction action = {.sa_sigaction = crash_trace, .sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK};
+    sigemptyset(&action.sa_mask);
+    for (size_t i = 0; i < sizeof fatal / sizeof fatal[0]; ++i) {
+        struct sigaction existing;
+        if (sigaction(fatal[i], NULL, &existing) == 0 && existing.sa_handler == SIG_DFL)
+            sigaction(fatal[i], &action, NULL);
+    }
+}
+#endif
 
 static int main_loop_caller(void *caller)
 {
@@ -449,6 +551,8 @@ __attribute__((constructor)) static void shim_init(void)
     main_thread = pthread_self();
     atomic_store(&have_main_thread, 1);
     int fd = (int)envnum("COUCHMIX_HEARTBEAT_FD", -1);
+    if (fd >= 0 || envnum("COUCHMIX_DEV_TRACE", 0))
+        setvbuf(stdout, NULL, _IOLBF, 0);
     atomic_store(&hb_fd, fd);
     atomic_store(&raw_clock_enabled, fd >= 0);
     cm_pulse_enable(fd >= 0);
@@ -459,6 +563,10 @@ __attribute__((constructor)) static void shim_init(void)
     app_id = aid && *aid ? strdup(aid) : NULL;
     hide_cursor = envnum("COUCHMIX_HIDE_CURSOR", 0) == 1;
     dl_iterate_phdr(executable_text, NULL);
+#if defined(__aarch64__) || defined(__x86_64__)
+    if (envnum("COUCHMIX_DEV_TRACE", 0))
+        install_crash_trace();
+#endif
     hide_scale = envnum("COUCHMIX_HIDE_SCALE", 0) == 1;
     hide_shader_cache = envnum("COUCHMIX_HIDE_SHADER_CACHE", 0) == 1;
     vram_budget = parse_vram_budget(getenv("COUCHMIX_VRAM_BUDGET"));

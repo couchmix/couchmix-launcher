@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sdk.progress import BootstrapProgress, run_image
+from sdk.progress import BootstrapProgress, plain_text, run_image
 
 
 class BootstrapDisplay(unittest.TestCase):
@@ -38,7 +38,7 @@ class BootstrapDisplay(unittest.TestCase):
         frame = "  ⠋ Pulling   console    " + half + "    layer 2/2  ━━━╌   1.00 MiB/2.00 MiB  downloading"
         for line in (half, frame, frame):
             self.assertTrue(progress.image_line(line))
-        progress.steps[1].started = 5
+        progress.steps[1].phase_started = 5
         line = progress._line(2, 79, now=6)
         self.assertIn("50%", line)
         self.assertIn("2.1 MB/s", line)
@@ -65,6 +65,28 @@ class BootstrapDisplay(unittest.TestCase):
         self.assertRegex(line, r"\[#{8}-{8}\] 50%")
         self.assertIn("12.0 MB/s", line)
         self.assertLessEqual(len(line), 79)
+
+    def test_interactive_glyphs_color_and_elapsed_time(self):
+        for encoding, no_color in (("utf-8", ""), ("utf-8", "1"), ("ascii", "")):
+            stream = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+            with self.subTest(encoding=encoding, no_color=no_color), \
+                    patch.object(stream, "isatty", return_value=True), \
+                    patch.dict(os.environ, TERM="xterm-256color", NO_COLOR=no_color), \
+                    patch("sdk.progress.time.monotonic", side_effect=[10, 12, 15]):
+                progress = BootstrapProgress("demo", stream)
+                progress.start(3, "Preparing SDK")
+                progress.update(3, "Download", 5_500_000, 10_000_000)
+                meter = progress._line(3, 79, now=13)
+                self.assertIn("5.5 MB/s", meter)
+                self.assertIn("━" if encoding == "utf-8" else "#", meter)
+                self.assertLessEqual(len(plain_text(meter)), 79)
+                progress.done(3)
+                done = progress._line(3, 79, now=99)
+                self.assertIn("Ready  5.0s", plain_text(done))
+                self.assertEqual(plain_text(done)[0], "✓" if encoding == "utf-8" else "+")
+                self.assertEqual("\033[32m" in done, not no_color)
+                self.assertEqual("\033[2m" in done, not no_color)
+                done.encode(encoding)
 
     def test_two_step_up_and_console_mode_restoration(self):
         with patch.object(ctypes, "windll", create=True) as win32:

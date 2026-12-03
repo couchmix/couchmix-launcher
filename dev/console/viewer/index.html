@@ -41,6 +41,9 @@
                     <div><select id="pad-slot" aria-label="Player slot"><option value="1">P1</option><option value="2">P2</option><option value="3">P3</option><option value="4">P4</option></select>
                     <button id="pad-toggle">Disconnect</button></div>
                 </div>
+                <label class="settings-row">Virtual gamepad
+                    <select id="keyboard-mode"><option value="auto">Auto</option><option value="on">On</option><option value="off">Off</option></select>
+                </label>
                 <button id="split-keyboard" aria-pressed="false">Split keyboard for two players</button>
                 <p id="key-map">WASD or arrows move. Z / X / C / V are the face buttons, Space is A, Enter is Start, Tab is Back, and Esc is Home outside fullscreen. In split mode, P2 uses arrows, I / O / P / [, Right Shift and Backspace.</p>
                 <button id="copy">Copy screenshot</button>
@@ -51,7 +54,7 @@
 </header>
 <output id="glance" class="glass" aria-label="Game performance">Connecting…</output>
 <section id="drawer" class="glass" aria-labelledby="logs-title" hidden>
-    <div class="heading"><h2 id="logs-title">Session logs</h2><button id="close-logs" data-icon="close" aria-label="Close logs"></button></div>
+    <div class="heading"><h2 id="logs-title">Session logs</h2><button id="copy-logs">Copy logs</button><button id="close-logs" data-icon="close" aria-label="Close logs"></button></div>
     <pre id="log-lines" tabindex="0">Waiting for output…</pre>
 </section>
 <div class="feedback">
@@ -59,8 +62,8 @@
     <output role="status" id="build-state" class="glass" hidden></output>
 </div>
 <section id="build-error" class="glass" aria-labelledby="error-title" hidden>
-    <div class="heading"><h2 id="error-title">Build failed</h2><button id="dismiss-error" data-icon="close" aria-label="Dismiss error"></button></div>
-    <div role="alert"><code id="error-location"></code><p id="error-message"></p><pre id="error-snippet"></pre></div>
+    <div class="heading"><h2 id="error-title">Build failed</h2><button id="copy-error">Copy error</button><button id="dismiss-error" data-icon="close" aria-label="Dismiss error"></button></div>
+    <div role="alert"><a id="error-location"></a><p id="error-message"></p><pre id="error-snippet"></pre></div>
 </section>
 <section id="standby" class="glass" hidden>
     <img src="/tv/tv-icon.svg" alt="">

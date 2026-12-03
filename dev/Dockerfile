@@ -32,7 +32,7 @@ RUN bash -ec '. /build/packages.sh; arch=$(dpkg --print-architecture); \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         "${PKGS_RUNTIME[@]/%/:arm64}" "${qt[@]}" libsdl2-2.0-0:$arch libgl1-mesa-dri:$arch \
         labwc wlr-randr wlrctl grim wtype wayvnc python3-aiohttp python3-seccomp python3-dbus-fast \
-        dbus-daemon pipewire pipewire-bin pipewire-pulse wireplumber udev bubblewrap ca-certificates curl procps; \
+        dbus-daemon pipewire pipewire-bin pipewire-pulse wireplumber udev bubblewrap binutils ca-certificates curl procps; \
     rm -rf /var/lib/apt/lists/* /build; \
     useradd -m -G input couch; mkdir -p /home/couch/couchmix; chown couch:couch /home/couch/couchmix'
 COPY --from=guest-build /out/ /usr/local/

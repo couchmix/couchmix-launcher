@@ -67,6 +67,7 @@ persistent state volume and loopback viewer port. COUCHMIX_DEV_SSH holds extra s
 import argparse
 import base64
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import ContextVar
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from functools import partial
@@ -105,6 +106,7 @@ LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
 PREPARE_WAIT = 120.0  # only an acknowledged new dev archive's preparation
 RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
 POLL = 0.2          # seconds between looks at the watched files
+CRASH_MARKER = re.compile(r"^couchmix-backtrace:(?: [0-9a-f]{16}){1,25}$")
 
 
 class Fail(Exception):
@@ -113,6 +115,10 @@ class Fail(Exception):
 
 class GameEnded(Fail):
     """The cart terminated before producing a frame."""
+
+    def __init__(self, message, backtrace=None):
+        super().__init__(message)
+        self.backtrace = backtrace
 
 
 bootstrap_display = ContextVar("bootstrap_display", default=None)
@@ -1183,10 +1189,10 @@ class Sim:
     def down(self):
         record = self.record()
         if not record or record[0] == "stopped":
-            say(f"{self} isn't up")
+            say_quiet(f"{self} isn't up")
             return
         self.stop()
-        say(f"Stopped {self}. Carts, saves and logs stay in the {self.volume} volume.")
+        say_quiet(f"Stopped {self}. Carts, saves and logs stay in the {self.volume} volume.")
 
 
 def check_console_host(host):
@@ -1755,9 +1761,12 @@ def play(agent, cart):
         raise Fail(f"{cart} was refused: {refusal(e)}")
     if e.get("event") == "terminated":
         tail = agent.op("tail", lines=15)
-        log = f"\n-- the end of {tail['run']}:\n{tail['text']}" if tail.get("text") else ""
+        text = tail.get("text") or ""
+        if e.get("backtrace"):
+            text = "\n".join(line for line in text.splitlines() if not CRASH_MARKER.fullmatch(line)).strip()
+        log = f"\n-- the end of {tail['run']}:\n{text}" if text else ""
         agent.reported_termination = e
-        raise GameEnded(f"{cart} ended before its first frame: {refusal(e)}{log}")
+        raise GameEnded(f"{cart} ended before its first frame: {refusal(e)}{log}", e.get("backtrace"))
     return "restarted" if restarted else "launched", e["t_recv"] - t0
 
 
@@ -2110,6 +2119,7 @@ def cmd_pack(args):
 
 def cmd_doctor(args):
     import platform
+    import tarfile
     from pathlib import Path
     dev_modules()
     import msb_host
@@ -2121,7 +2131,8 @@ def cmd_doctor(args):
         try:
             result = probe()
             checks[name] = {"ok": True, **(result if isinstance(result, dict) else {"detail": result})}
-        except (Fail, RuntimeError, OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+        except (Fail, RuntimeError, OSError, KeyError, ValueError, tarfile.TarError, zipfile.BadZipFile,
+                subprocess.SubprocessError) as error:
             checks[name] = {"ok": False, "detail": str(error)}
 
     def mac_host():
@@ -2152,9 +2163,9 @@ def cmd_doctor(args):
 
     def runtime():
         nonlocal binary
-        binary = msb_host.find_msb()
+        binary = msb_host.ensure_msb() if install else msb_host.find_msb()
         if not binary:
-            raise Fail(f"No usable msb {msb_host.VERSION}. Run {COMMAND} up --target sim --no-open to install it.")
+            return {"status": "pending", "detail": f"msb {msb_host.VERSION} downloads on the first simulator run."}
         return f"msb {msb_host.VERSION} at {binary}"
 
     def sdk_cache():
@@ -2171,15 +2182,23 @@ def cmd_doctor(args):
         if missing:
             names = " and ".join(name for name, _ in missing)
             incomplete = ", ".join(str(path) for _, path in missing if path.exists())
-            repair = f" Move the incomplete cache aside ({incomplete})." if incomplete else ""
-            raise Fail(f"{names} missing from {cache}.{repair} Run {COMMAND} build in your project.")
+            if incomplete:
+                raise Fail(f"Move the incomplete cache aside ({incomplete}), then run {COMMAND} doctor --install.")
+            if not install:
+                return {"status": "pending", "detail": f"First managed build downloads {names}."}
+        if install:
+            # The archives can be warm while generated compiler and pkg-config
+            # wrappers are still missing. Materialize the complete SDK offline.
+            toolchain.build_environment()
         return f"Pinned Zig and couchmix-1 sysroot at {cache}"
 
     def console_image():
         sim = Sim()
         reference = sim.image()
         if not binary:
-            raise Fail(f"Cannot inspect the local cache for {reference} until msb is ready.")
+            if install:
+                raise Fail("The simulator runtime must be ready to fetch the console image.")
+            return {"status": "pending", "detail": "Image cache will be checked on the first simulator run."}
         # msb 0.8.4 rejects the global --local flag for image subcommands.
         images = subprocess.run([binary, "image", "list", "--quiet"], capture_output=True,
                                 stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
@@ -2187,7 +2206,11 @@ def cmd_doctor(args):
         if images.returncode:
             raise Fail(f"Cannot read the msb image cache: {clean_text(images.stderr, 512)}")
         if reference not in {line.strip() for line in images.stdout.splitlines()}:
-            raise Fail(f"{reference} is uncached. Run {COMMAND} up --target sim --no-open to fetch it.")
+            if install:
+                sim.binary = binary
+                sim.run("pull", "--quiet", reference, timeout=1800)
+            else:
+                return {"status": "pending", "detail": f"{reference} downloads on the first simulator run."}
         return f"Cached {reference}"
 
     def viewer_port():
@@ -2254,18 +2277,35 @@ def cmd_doctor(args):
 
     if sys.platform == "darwin":
         check("mac_host", mac_host)
-    for name, probe in (("virtualization", virtualization), ("msb", runtime), ("sdk_cache", sdk_cache),
-                        ("console_image", console_image), ("viewer_port", viewer_port), ("disk", disk)):
-        check(name, probe)
+    check("virtualization", virtualization)
+    check("disk", disk)
+    install = args.install and all(item["ok"] for item in checks.values())
+    check("msb", runtime)
+    check("viewer_port", viewer_port)
+    check("sdk_cache", sdk_cache)
+    check("console_image", console_image)
     ok = all(item["ok"] for item in checks.values())
     if args.json:
         say(json.dumps({"ok": ok, "checks": checks}))
     else:
         for name, item in checks.items():
-            result = "WARN" if item.get("warnings") else "PASS" if item["ok"] else "FAIL"
+            result = ("ON FIRST USE" if item.get("status") == "pending" else
+                      "WARN" if item.get("warnings") else "PASS" if item["ok"] else "FAIL")
             say(f"  {result}  {name.replace('_', ' ')}  {item['detail']}")
         say("Local simulator checks passed." if ok else "Local simulator checks failed.")
     return 0 if ok else 1
+
+
+def cmd_upgrade(args):
+    from http.client import HTTPException
+    from pathlib import Path
+    if not ARCHIVE:
+        raise Fail("Upgrade a release kit with couchmix upgrade. Update this checkout through Git.")
+    from sdk.upgrade import upgrade
+    try:
+        say(upgrade(Path(ARCHIVE)))
+    except (HTTPException, OSError, ValueError, TypeError, RuntimeError, KeyError, zipfile.BadZipFile) as error:
+        raise Fail(f"Could not upgrade Couchmix: {error}") from error
 
 
 def cmd_new(args):
@@ -2381,21 +2421,82 @@ def viewer_post(port, endpoint, payload, session=None):
         response = client.getresponse()
         if response.status == 200:
             return json.loads(response.read(256))
+        if response.status == 400 and isinstance(payload, dict):
+            # Older images reject new event fields and states. Preserve
+            # the build indicator and diagnostic text, including on reconnect.
+            def legacy_event(event):
+                if event["state"] == "reloading":
+                    return {"state": "building"}
+                return {key: value for key, value in event.items() if key != "editor_url"}
+
+            if endpoint == "/_dev/build":
+                legacy = legacy_event(payload)
+            elif endpoint == "/_dev/reload" and "snapshot" in payload:
+                legacy = dict(payload, snapshot=[legacy_event(e) for e in payload["snapshot"]])
+            else:
+                return None
+            if legacy != payload:
+                return viewer_post(port, endpoint, legacy, session)
     except (OSError, ValueError, http.client.HTTPException):
         pass
     finally:
         client.close()
 
 
+def mac_tv_profile():
+    return os.path.expanduser("~/Library/Caches/couchmix/tv-profile")
+
+
+def raise_mac_tv(url, connected):
+    # Activate the dedicated Chromium instance without launching another
+    # window or requesting Accessibility / Apple Events permissions.
+    try:
+        lock = os.readlink(os.path.join(mac_tv_profile(), "SingletonLock"))
+        pid = int(lock.rsplit("-", 1)[-1])
+    except (OSError, ValueError):
+        if not connected:
+            return
+        pid = 0
+    try:
+        script = """ObjC.import('AppKit');
+function run(args) {
+    const pid = Number(args[0]);
+    const connected = args[2] === '1';
+    if (pid) {
+        const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+        if (app && ['com.google.Chrome','com.brave.Browser','com.microsoft.edgemac']
+                   .includes(ObjC.unwrap(app.bundleIdentifier))) {
+            app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps);
+            return;
+        }
+    }
+    if (!connected) return;
+    const workspace = $.NSWorkspace.sharedWorkspace;
+    const bundleUrl = workspace.URLForApplicationToOpenURL($.NSURL.URLWithString(args[1]));
+    if (!bundleUrl) return;
+    const bundle = $.NSBundle.bundleWithURL(bundleUrl);
+    if (!bundle || !bundle.bundleIdentifier) return;
+    const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundle.bundleIdentifier);
+    if (apps.count) apps.objectAtIndex(0).activateWithOptions($.NSApplicationActivateIgnoringOtherApps);
+}"""
+        subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script, str(pid), url,
+                        "1" if connected else "0"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+
+
 def mac_tv_window(url):
     browsers = (("Google Chrome", "Google Chrome"), ("Brave Browser", "Brave Browser"),
-                ("Microsoft Edge", "Microsoft Edge"), ("Arc", "Arc"))
+                ("Microsoft Edge", "Microsoft Edge"))
     for app, binary in browsers:
         for root in ("/Applications", os.path.expanduser("~/Applications")):
             executable = os.path.join(root, app + ".app", "Contents", "MacOS", binary)
             if os.access(executable, os.X_OK):
                 try:
-                    subprocess.Popen([executable, "--app=" + url, "--window-size=1280,720"],
+                    subprocess.Popen([executable, "--user-data-dir=" + mac_tv_profile(),
+                                      "--app=" + url, "--window-size=1280,720", "--no-first-run",
+                                      "--no-default-browser-check", "--autoplay-policy=no-user-gesture-required"],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=True)
                     return True
@@ -2408,7 +2509,11 @@ def open_viewer(url):
     import webbrowser
     from urllib.parse import urlsplit
     port = urlsplit(url).port
-    if port is not None and viewer_post(port, "/_dev/open", {}) == {"open": False}:
+    claim = "/_dev/open?focus=1" if sys.platform == "darwin" else "/_dev/open"
+    reply = viewer_post(port, claim, {}) if port is not None else None
+    if isinstance(reply, dict) and reply.get("open") is False:
+        if sys.platform == "darwin":
+            raise_mac_tv(url, reply.get("connected") is True)
         return True
     if sys.platform == "darwin" and mac_tv_window(url):
         return True
@@ -2585,9 +2690,10 @@ def cmd_dev(args):
     dev_modules()
     project = find_project(".")
     if not project:
-        raise Fail(f"no {PROJECT_FILE} here or above")
-    if args.idle_timeout is not None and not (args.idle_timeout > 0 and math.isfinite(args.idle_timeout * 60)):
-        raise Fail("--idle-timeout must be a positive, finite number of minutes")
+        raise Fail(f"No {PROJECT_FILE} here or above. Open your game directory and run {COMMAND} dev, "
+                   f"or start a new game with:\n  {COMMAND} new my-game && cd my-game && {COMMAND} dev")
+    if args.idle_timeout is not None and not (args.idle_timeout >= 0 and math.isfinite(args.idle_timeout * 60)):
+        raise Fail("--idle-timeout must be a nonnegative, finite number of minutes")
     target = dev_target(args, project)
     captures = set()
     try:
@@ -2596,8 +2702,8 @@ def cmd_dev(args):
             with BootstrapProgress(project.name) as progress:
                 token = bootstrap_display.set(progress)
                 try:
-                    with prepare_dev_sim(args, target, project, progress) as sdk_future:
-                        target = dev_session(args, project, target, captures, progress, sdk_future)
+                    with prepare_dev_sim(args, target, project, progress) as first_build:
+                        target = dev_session(args, project, target, captures, progress, first_build)
                 finally:
                     bootstrap_display.reset(token)
         else:
@@ -2606,6 +2712,42 @@ def cmd_dev(args):
             target = dev_session(args, project, target, captures)
     except DevQuit:
         return
+
+
+class FirstBuild:
+    """Compile while the VM boots and join the same build in the dev session."""
+    def __init__(self, setup, project, progress):
+        self.setup = setup
+        # Preserve the pre-build snapshot: a save during boot must be seen by
+        # the normal watch loop, including when the compiler finished first.
+        self.snapshot = project.scan()
+        self.stopping = threading.Event()
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.future = self.pool.submit(self._build, project, progress)
+
+    def _check_cancel(self):
+        if self.stopping.is_set():
+            raise DevQuit()
+
+    def _build(self, project, progress):
+        project._sdk_env = self.setup.result(tick=self._check_cancel)
+        self._check_cancel()
+        progress.start(4, "Building")
+        build = project.build(tick=self._check_cancel, profile="dev")
+        if build[0]:
+            progress.update(4, "Waiting to launch")
+        return build
+
+    def result(self, tick=None):
+        while not wait([self.future], timeout=.1).done:
+            if tick is not None:
+                tick()
+        return self.future.result()
+
+    def cancel(self):
+        self.stopping.set()
+        self.pool.shutdown(wait=True)
+        self.setup.cancel()
 
 
 @contextmanager
@@ -2617,15 +2759,17 @@ def prepare_dev_sim(args, target, project, progress):
             if project.build_cmd and project.cfg.get("toolchain") == "couchmix-1":
                 try:
                     setup = cleanup.enter_context(prepare(progress))
+                    build = FirstBuild(setup, project, progress)
+                    cleanup.callback(build.cancel)
                 except OSError as error:
                     progress.fail(3, "SDK setup failed")
                     raise Fail(f"could not start SDK preparation: {error}") from error
             else:
-                setup = None
+                build = None
                 progress.done(3, "Project supplies its own build")
             target.up(args.mode, progress=progress, image=image)
             progress.done(2)
-        yield setup
+        yield build
 
 
 @contextmanager
@@ -2700,6 +2844,63 @@ def log_text(line, limit):
     return "".join(c for c in ANSI_ESCAPE.sub("", line).expandtabs() if c.isprintable())[:limit]
 
 
+def diagnostic_editor():
+    # Cursor also exports TERM_PROGRAM=vscode in its integrated terminal.
+    env = os.environ
+    if (env.get("TERM_PROGRAM", "").lower() == "cursor" or env.get("CURSOR_TRACE_ID")
+            or "cursor" in env.get("__CFBundleIdentifier", "").lower()
+            or "cursor.app/" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()):
+        return "cursor"
+    if sys.platform == "darwin" and env.get("TERM_PROGRAM", "").lower() != "vscode":
+        from pathlib import Path
+        applications = (Path("/Applications"), Path.home() / "Applications")
+        if (any((root / "Cursor.app").is_dir() for root in applications)
+                and not any((root / "Visual Studio Code.app").is_dir() for root in applications)):
+            return "cursor"
+    return "vscode"
+
+
+def source_location(path, line, directory):
+    from pathlib import Path
+    from urllib.parse import quote
+    location = {"file": clean_text(path, 1024), "line": line}
+    if not directory:
+        return location
+    try:
+        root = Path(directory).resolve()
+        source = (root / path).resolve()
+        location["file"] = clean_text(source.relative_to(root).as_posix(), 1024)
+        if source.is_file():
+            url = f"{diagnostic_editor()}://file/{quote(source.as_posix().lstrip('/'), safe='/:')}:{line}"
+            if len(url) <= 4096:
+                location["editor_url"] = url
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return location
+
+
+def crash_diagnostic(backtrace, directory):
+    if not isinstance(backtrace, list):
+        return {}
+    fields, stack = {}, []
+    for frame in backtrace[:16]:
+        if not isinstance(frame, dict):
+            continue
+        file, line = frame.get("file"), frame.get("line")
+        label = clean_text(frame.get("address", ""), 20)
+        if isinstance(file, str) and file and type(line) is int and 0 < line < 10**9:
+            location = source_location(file, line, directory)
+            label = f"{location['file']}:{line}"
+            if not fields or ("editor_url" not in fields and "editor_url" in location):
+                fields = location
+        function = clean_text(frame.get("function", ""), 160)
+        if label:
+            stack.append(label + (" in " + function if function else ""))
+    if stack:
+        fields["snippet"] = "\n".join(stack)[:1024]
+    return fields
+
+
 def build_diagnostic(output, directory=None):
     # Pull the first primary compiler diagnostic out of command echoes and
     # cascading errors. Clang and GCC put the location before the error;
@@ -2719,14 +2920,7 @@ def build_diagnostic(output, directory=None):
             i += 1
         else:
             continue
-        if directory and os.path.isabs(path):
-            try:
-                relative = os.path.relpath(path, directory)
-                if relative != ".." and not relative.startswith(".." + os.sep):
-                    path = relative
-            except ValueError:
-                pass  # Source and project may live on different Windows drives.
-        event.update(file=clean_text(path, 1024), line=int(number), message=clean_text(message, 2048))
+        event.update(source_location(path, int(number), directory), message=clean_text(message, 2048))
         for j in range(i + 1, min(i + 4, len(lines))):
             if (re.match(r"^\s*\d+\s*\|", lines[j])
                     or (j + 1 < len(lines) and "^" in lines[j + 1] and lines[j].strip() != "|")):
@@ -2737,6 +2931,14 @@ def build_diagnostic(output, directory=None):
         useful = [clean_text(line, 2048) for line in lines if line.strip() and not line.startswith("(exit ")]
         event["message"] = "\n".join(line for line in useful[-8:] if line)[:2048] or "Build failed."
     return event
+
+
+def say_quiet(msg, stream=None):
+    """Best-effort terminal output while unwinding after SIGHUP or a closed pipe."""
+    try:
+        say(msg, stream)
+    except OSError:
+        pass
 
 
 def finish_dev_game(cleanup, project, agent, status):
@@ -2754,7 +2956,7 @@ def finish_dev_game(cleanup, project, agent, status):
     if not reply.get("ok"):
         raise Fail(refusal(reply))
     wait_idle(cleanup, mark, max(15, reply.get("within_s", 0) + 2))
-    say(f"Stopped {project.console_cart} on {agent.target}.")
+    say_quiet(f"Stopped {project.console_cart} on {agent.target}.")
 
 
 def finish_dev_sim(args, target, project, agent):
@@ -2767,24 +2969,26 @@ def finish_dev_sim(args, target, project, agent):
         status = cleanup.sup("status")
         if agent.dev_launch_attempted:
             finish_dev_game(cleanup, project, agent, status)
+        if delay is None and not immediate and status.get("sim_idle_stop"):
+            delay = 25
         if not (immediate or delay):
             if agent.dev_launch_attempted:
                 status = cleanup.sup("status")
             if status.get("state") == "idle":
-                say(f"Simulator is idling for fast restarts. Run {COMMAND} down --target sim to stop it.")
+                say_quiet(f"Simulator is idling for fast restarts. Run {COMMAND} down --target sim to stop it.")
             else:
-                say("Simulator is in use. Keeping it running.")
+                say_quiet("Simulator is in use. Keeping it running.")
             return
         with target.lifecycle(wait=True) if immediate else nullcontext():
             reply = cleanup.sup("sim_idle_stop", dev_session=agent.dev_session, seconds=(delay or 0) * 60)
             if not reply.get("ok"):
                 raise Fail(refusal(reply))
             if not reply.get("accepted"):
-                say("Simulator is in use. Keeping it running.")
+                say_quiet("Simulator is in use. Keeping it running.")
                 return
             if delay:
-                say(f"Simulator is idling for fast restarts and will stop after {delay:g} idle minutes. "
-                    f"Run {COMMAND} down --target sim to stop it now.")
+                say_quiet(f"Simulator is idling for fast restarts and will stop after {delay:g} idle minutes. "
+                          f"Run {COMMAND} down --target sim to stop it now.")
                 return
             target.down()
 
@@ -2801,12 +3005,20 @@ def dev_agent(args, target, project):
         status = agent.sup("status", dev_session=agent.dev_session)
         if (getattr(args, "idle_timeout", None) or getattr(args, "ephemeral", False)) and not status.get("sim_idle_stop"):
             raise Fail("automatic VM shutdown requires an updated simulator image")
+        # Closing a macOS terminal window sends SIGHUP. Unwind through the
+        # same save and idle-stop path as Ctrl-C.
+        import signal
+        old_hup = None
+        if hasattr(signal, "SIGHUP") and threading.current_thread() is threading.main_thread():
+            old_hup = signal.signal(signal.SIGHUP, signal.default_int_handler)
         target.active_dev_session = True
         try:
             yield agent
         finally:
             exiting = sys.exc_info()[1]
             target.active_dev_session = False
+            if old_hup is not None:
+                signal.signal(signal.SIGHUP, old_hup)
             try:
                 finish_dev_sim(args, target, project, agent)
             except (Fail, OSError) as error:
@@ -2820,10 +3032,10 @@ def dev_agent(args, target, project):
                 message = f"Could not confirm simulator cleanup: {error}. {hint}"
                 if exiting is None or isinstance(exiting, DevQuit):
                     raise Fail(message) from error
-                say(message, sys.stderr)
+                say_quiet(message, sys.stderr)
 
 
-def dev_session(args, project, target, captures, progress=None, sdk_future=None):
+def dev_session(args, project, target, captures, progress=None, first_build=None):
     from terminal_ui import Terminal, LiveLog
     from viewer_push import DevEvents
 
@@ -2831,7 +3043,7 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
         return project.scan(captures)
 
     port = viewer_port(args, target)
-    with dev_agent(args, target, project) as agent, cancel_bootstrap_on_error(progress, sdk_future), \
+    with dev_agent(args, target, project) as agent, cancel_bootstrap_on_error(progress, first_build), \
             closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
             Terminal() as terminal, viewer_attachment(args, project, target) as viewer, \
             project_watcher(project) as watcher, DevEvents(port, viewer_post) as events:
@@ -2866,6 +3078,8 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
 
         def show_log(line):
             line = log_text(line, 8192)
+            if CRASH_MARKER.fullmatch(line):
+                return  # The termination event renders these PCs with source locations.
             say(terminal.style(line, "log"))
             events.append_log(line)
 
@@ -2900,7 +3114,7 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
                 viewer.service()
             if base is None or current is None or watcher.changed():
                 watcher.clear()
-                current = scan()
+                current = first_build.snapshot if first_build is not None else scan()
             t_change = None
             if base is not None and current != base:
                 t_change = time.monotonic()
@@ -2913,14 +3127,12 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
                 started = time.monotonic()
                 events.publish({"state": "building"})
                 build = None
-                if sdk_future is not None:
-                    # Await setup under the dev-session claim so Ctrl-C honors the
-                    # selected simulator shutdown mode, even during a cold download.
+                if first_build is not None:
                     try:
-                        project._sdk_env = sdk_future.result(tick=poll_keys if terminal.tty else None)
+                        build = first_build.result(tick=lambda: refresh(building=True))
                     except RuntimeError as error:
                         build = (False, str(error), time.monotonic() - started)
-                    sdk_future = None
+                    first_build = None
                 if build is None:
                     if progress is not None:
                         progress.start(4, "Building" if project.build_cmd else "Launching")
@@ -2979,9 +3191,14 @@ def dev_session(args, project, target, captures, progress=None, sdk_future=None)
                         raise Fail(refusal(reply))
                 elif key == "p":
                     filename = f"screenshot-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1000000000:09d}.png"
+                    directory = os.path.join(project.dir, "build", "screenshots")
+                    os.makedirs(directory, exist_ok=True)
+                    filename = os.path.join(directory, filename)
                     capture_frame(target, filename, tick=agent.poll_keys)
                     captures.add(os.path.relpath(filename, project.dir).replace(os.sep, "/"))
                     say(filename)
+                    if sys.platform == "darwin":
+                        copy_mac_screenshot(filename)
                 elif key == "o":
                     if port is None:
                         raise Fail("use --viewer-port with a local SSH forward to the TV viewer")
@@ -3033,8 +3250,9 @@ def cmd_run(args, target, project):
         agent.close()
 
 
-def cycle_failure(error, last, reset_save, keeps, publish, emit):
-    emit(f"{stamp()} {error}{keeps}")
+def cycle_failure(error, last, reset_save, keeps, publish, emit, directory=None):
+    trace = crash_diagnostic(getattr(error, "backtrace", None), directory)
+    emit(f"{stamp()} {error}{keeps}" + ("\n" + trace["snippet"] if trace else ""))
     if publish:
         lines = str(error).splitlines()
         message = clean_text(lines[0], 2048) if lines else ""
@@ -3042,6 +3260,7 @@ def cycle_failure(error, last, reset_save, keeps, publish, emit):
                  "message": message or "Cart failed to load."}
         if len(lines) > 1:
             event["snippet"] = "\n".join(log_text(line, 1024) for line in lines[1:][-15:])[-1024:]
+        event.update(trace)
         publish(event)
     return False, last, reset_save
 
@@ -3292,12 +3511,14 @@ def send(agent, project, src, last, reset_save, built, keeps, t_change, delta=Fa
     except Fail as e:
         return cycle_failure(e, last, reset_save, keeps, publish, emit)
     try:
+        if last and publish:
+            publish({"state": "reloading"})
         if reset_save:
             save_aside(agent, project.save)
             reset_save = False
         how, start = play(agent, project.console_cart)
     except Fail as e:
-        return cycle_failure(e, None, reset_save, "", publish, emit)
+        return cycle_failure(e, None, reset_save, "", publish, emit, project.dir)
     after = f", {time.monotonic() - t_change:.2f} s after the change" if t_change else ""
     timing = f"{built}first frame {start:.2f} s later{after}"
     if terminal:
@@ -3380,8 +3601,10 @@ def report(agent, project, mark, publish=None, *, building=False):
             continue
         if m.get("cart") == project.console_cart and m.get("event") == "terminated":
             if m.get("reason") not in ("quit", "exited", "cancelled"):
-                crash = f"{project.console_cart} ended: {clean_text(refusal(m), 512)}"
-                say(f"{stamp()} {crash}")
+                message = f"{project.console_cart} ended: {clean_text(refusal(m), 512)}"
+                crash = {"state": "crashed", "message": message,
+                         **crash_diagnostic(m.get("backtrace"), project.dir)}
+                say(f"{stamp()} {message}" + ("\n" + crash["snippet"] if "snippet" in crash else ""))
         elif m.get("cart") == project.console_cart and m.get("event") == "state" and m.get("state") == "running":
             # A subsequent successful launch supersedes an older crash
             # received while the CLI was busy installing the cart.
@@ -3389,10 +3612,9 @@ def report(agent, project, mark, publish=None, *, building=False):
         elif m.get("event") == "disconnected":
             say(f"{stamp()} lost the supervisor; still watching")
     if crash and publish:
-        event = {"state": "crashed", "message": crash}
         if building:
-            event["building"] = True
-        publish(event)
+            crash["building"] = True
+        publish(crash)
     if agent.closed and not agent.said_closed:
         agent.said_closed = True
         say(f"{stamp()} lost touch with {agent.target}; still watching")
@@ -3520,6 +3742,19 @@ if p.returncode:
         pass
     sys.exit(p.stderr.decode("utf-8", "replace").strip() or "grim failed")
 """
+
+
+def copy_mac_screenshot(path):
+    script = """on run argv
+        set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)
+    end run"""
+    try:
+        result = subprocess.run(["/usr/bin/osascript", "-e", script, path], timeout=3,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        copied = result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        copied = False
+    say("Screenshot copied to clipboard." if copied else "Screenshot saved. Clipboard unavailable.")
 
 
 def capture_frame(target, path, *, tick=None):
@@ -5100,6 +5335,21 @@ def write_agents(d):
 # ─── main ─────────────────────────────────────────────────────────────────
 
 
+class CommandHelp(argparse.RawDescriptionHelpFormatter):
+    def _format_action(self, action):
+        if not isinstance(action, argparse._SubParsersAction):
+            return super()._format_action(action)
+        groups = [
+            ("Local dev", ("new", "dev", "build", "init", "doctor", "upgrade", "up", "down")),
+            ("Playtest & inspect", ("run", "input", "screenshot", "logs", "stats", "check")),
+            ("Hardware TV & publishing", ("find", "pair", "use", "forget", "push", "pack", "serve", "publish")),
+        ]
+        commands = {command.dest: command.help for command in action._get_subactions()}
+        return "\n".join(
+            f"  {label}\n" + "".join(f"    {name:12} {commands[name]}\n" for name in names if name in commands)
+            for label, names in groups)
+
+
 def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--target", choices=["sim", "console"], default=argparse.SUPPRESS,
@@ -5116,12 +5366,11 @@ def main(argv=None):
     here.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS, help="run as if from DIR")
     p = argparse.ArgumentParser(prog=COMMAND, parents=[common],
                                 description="Develop games for Couchmix Launcher." if ARCHIVE else __doc__.split("\n")[0],
-                                formatter_class=argparse.RawDescriptionHelpFormatter,
-                                epilog=None if ARCHIVE else __doc__.split("\n\n")[1])
+                                formatter_class=CommandHelp)
     version = (importlib.resources.files("sdk").joinpath("kit-version.txt").read_text(encoding="utf-8").strip()
                if ARCHIVE else "development")
     p.add_argument("--version", action="version", version=f"%(prog)s {version}")
-    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    sub = p.add_subparsers(title="Commands", dest="command", required=True, metavar="COMMAND")
 
     s = sub.add_parser("new", parents=[common], help="create an SDL3 game project")
     s.add_argument("name")
@@ -5151,7 +5400,10 @@ def main(argv=None):
         dev_modules()
         s = sub.add_parser("doctor", parents=[here], help="check local simulator and SDK readiness")
         s.add_argument("--json", action="store_true", help="report all checks as JSON")
+        s.add_argument("--install", action="store_true", help="download missing runtime, image and SDK for offline development")
         s.set_defaults(fn=cmd_doctor)
+        s = sub.add_parser("upgrade", help="install the latest Couchmix development kit")
+        s.set_defaults(fn=cmd_upgrade)
         import distribution
         distribution.register(sub, common, here)
         _, pack = runner_modules()
@@ -5177,7 +5429,7 @@ def main(argv=None):
     s = sub.add_parser("dev", parents=[common], help="start the sim or paired TV and watch the project with logs and stats")
     power = s.add_mutually_exclusive_group()
     power.add_argument("--ephemeral", action="store_true", help="stop the simulator when leaving its dev session (keeps saves)")
-    power.add_argument("--idle-timeout", type=float, metavar="MINUTES", help="stop the idle simulator this many minutes after leaving")
+    power.add_argument("--idle-timeout", type=float, metavar="MINUTES", help="stop the idle simulator this many minutes after leaving (default: 25, 0 keeps it running)")
     s.add_argument("--no-open", action="store_true", help="leave the browser closed")
     s.add_argument("--mode", help="simulator output size, WxH (default 1920x1080)")
     s.add_argument("--viewer-port", type=int, help="attach the paired TV button to a viewer on this loopback port")
@@ -5300,7 +5552,7 @@ def main(argv=None):
                     raise Fail(f"--bind must be the address on the route to the paired console ({route})")
                 return distribution.run(args, project, lambda url: lan_serve.grant(tv, url), token)
             return distribution.run(args, project)
-        if args.fn in (cmd_pack, cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_check, cmd_init, cmd_find,
+        if args.fn in (cmd_pack, cmd_new, cmd_build, cmd_dev, cmd_doctor, cmd_upgrade, cmd_check, cmd_init, cmd_find,
                        cmd_pair, cmd_use, cmd_forget, cmd_enroll):
             return args.fn(args)
         project = find_project(".")

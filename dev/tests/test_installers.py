@@ -84,6 +84,7 @@ class Installers(unittest.TestCase):
         for _ in range(2):
             run = subprocess.run(installer, env=env, check=True, capture_output=True, text=True)
             self.assertIn('export PATH="$HOME/.local/bin:$PATH"', run.stdout)
+            self.assertIn("couchmix new my-game && cd my-game && couchmix dev", run.stdout)
         cli = self.root / ".local/bin/couchmix"
         stored = self.root / ".local/share/couchmix/couchmix.pyz"
         self.assertEqual(stored.read_bytes(), self.app.read_bytes())

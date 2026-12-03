@@ -3,6 +3,32 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def mac_developer_tools_available():
+    try:
+        return subprocess.run(["/usr/bin/xcode-select", "-p"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
+
+
+def host_git(root):
+    # Only use a host installation. Windows which("git") may search the
+    # current directory before PATH when a cart is packed from outside it.
+    executable = "git.exe" if os.name == "nt" else "git"
+    project = Path(root).resolve()
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if directory.is_absolute() and not directory.resolve().is_relative_to(project):
+            git = shutil.which(str(directory / executable))
+            if git and (sys.platform != "darwin" or os.path.realpath(git) != "/usr/bin/git"
+                        or mac_developer_tools_available()):
+                return git
+    return None
 
 
 def visible_files(root, snapshot):
@@ -11,17 +37,7 @@ def visible_files(root, snapshot):
                 if not (key.startswith("assets/") and key.rsplit("/", 1)[-1].casefold() in ("thumbs.db", "desktop.ini"))}
     if not snapshot:
         return snapshot
-    # Only use a host installation. Windows which("git") may search the
-    # current directory before PATH when a cart is packed from outside it.
-    executable = "git.exe" if os.name == "nt" else "git"
-    project = Path(root).resolve()
-    git = None
-    for entry in os.get_exec_path():
-        directory = Path(entry)
-        if directory.is_absolute() and not directory.resolve().is_relative_to(project):
-            git = shutil.which(str(directory / executable))
-            if git:
-                break
+    git = host_git(root)
     if git:
         # Even on stdin Git interprets a leading colon as pathspec syntax.
         data = b"\0".join(b"./" + os.fsencode(key) for key in snapshot) + b"\0"
@@ -34,7 +50,6 @@ def visible_files(root, snapshot):
     import fnmatch
     import glob
     import re
-    from functools import lru_cache
 
     def match_path(pattern, parts):
         # A whole ** component spans directories, while ordinary globs match
