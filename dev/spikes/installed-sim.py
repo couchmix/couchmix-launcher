@@ -18,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
@@ -152,6 +153,9 @@ def candidate_reference(cli, archive, expected, repository):
 
 def verify(cli, browser_url, browser_binary, work):
     from playwright.sync_api import sync_playwright
+    address = urllib.parse.urlsplit(browser_url)
+    if address.scheme != "http" or address.hostname not in ("127.0.0.1", "localhost", "::1") or address.username:
+        raise ValueError("--browser-url must point at the loopback viewer or a local SSH forward")
     project = work / ("viewer-" + uuid.uuid4().hex[:12])
     cli = str(Path(cli).resolve())
     receipt = {"cli_sha256": hashlib.sha256(installed_app(cli).read_bytes()).hexdigest()}
@@ -196,7 +200,10 @@ def verify(cli, browser_url, browser_binary, work):
         return page
 
     try:
-        run("up", "--target", "sim", "--no-open")
+        ready = run("up", "--target", "sim", "--no-open")
+        key = re.search(r"#access=([0-9a-f]{64})", ready)
+        if key:
+            browser_url = browser_url.split("#", 1)[0] + key.group(0)
         with urllib.request.urlopen(browser_url, timeout=5) as response:
             if response.status != 200 or b"<html" not in response.read(4096).lower():
                 raise RuntimeError("the simulator viewer did not serve its HTML page")
@@ -241,7 +248,9 @@ def verify(cli, browser_url, browser_binary, work):
             receipt["video_4k"] = page.locator("#display canvas").evaluate("c => [c.width, c.height]")
             page.get_by_role("button", name="Switch to 1080p", exact=True).click()
             page.wait_for_function("document.querySelector('#display canvas')?.width === 1920")
-            png = page.request.get(browser_url.rstrip("/") + "/api/screenshot").body()
+            with page.expect_download() as capture:
+                page.locator("#screenshot").click()
+            png = Path(capture.value.path()).read_bytes()
             if png[:8] != bytes.fromhex("89504e470d0a1a0a") or struct.unpack_from(">II", png, 16) != (1920, 1080):
                 raise RuntimeError("invalid 1080p compositor capture")
             receipt["screenshot_sha256"] = hashlib.sha256(png).hexdigest()

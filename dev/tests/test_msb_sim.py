@@ -55,6 +55,22 @@ class Simulator(unittest.TestCase):
             response.read.return_value = b'{"state":"idle"}'
             self.assertTrue(cli.Sim.viewer_ready(self.sim))
 
+    def test_ready_reads_keys_over_sim_transport(self):
+        keys = {"host": "a" * 64, "browser": "b" * 64}
+        challenge = Mock(status=401, getheader=lambda name: "Couchmix-Viewer")
+        ready = Mock(status=200, read=lambda n: b'{"state":"idle"}')
+        with patch("http.client.HTTPConnection") as connection, patch("subprocess.run") as read:
+            read.return_value = Mock(returncode=0, stdout=json.dumps(keys).encode())
+            connection.return_value.getresponse.side_effect = [challenge, ready, ready]
+            self.assertTrue(cli.Sim.viewer_ready(self.sim))
+            self.assertTrue(cli.Sim.viewer_ready(self.sim))
+            read.assert_called_once()
+            self.assertIn(self.sim.container, read.call_args.args[0])
+            headers = connection.return_value.request.call_args.kwargs["headers"]
+            self.assertEqual(headers["X-Couchmix-Host"], keys["host"])
+            self.assertEqual(cli.viewer_url(self.sim.port, self.sim.viewer_keys),
+                             f"http://127.0.0.1:{self.sim.port}/#access=" + keys["browser"])
+
     def test_new_guest_and_binary_safe_transport(self):
         self.sim.up("1280x720")
         args = self.calls.call_args.args
@@ -228,30 +244,33 @@ class Simulator(unittest.TestCase):
             self.assertEqual([call.args[0] for call in self.calls.call_args_list], action)
             self.calls.reset_mock()
 
-    def test_reconfigure_flushes_running_guest_and_reuses_volume_and_display(self):
-        for state, ref, requested_mode in (("running", "old", None), ("stopped", "old", None),
-                                           ("running", REFERENCE, "3840x2160")):
-            with self.subTest(state=state, ref=ref, requested_mode=requested_mode):
+    def test_reconfigure_reuses_stopped_guests_volume_and_display(self):
+        for ref, requested_mode in (("old", None), (REFERENCE, "3840x2160")):
+            with self.subTest(ref=ref, requested_mode=requested_mode):
                 self.calls.reset_mock()
-                self.record.return_value = state, self.labels(ref=ref, mode="1280x720")
+                self.record.return_value = "stopped", self.labels(ref=ref, mode="1280x720")
                 self.sim.up(requested_mode)
                 operations = [call.args[0] for call in self.calls.call_args_list]
-                self.assertEqual(operations, (["pull"] if ref != REFERENCE else [])
-                                 + (["stop"] if state == "running" else []) + ["remove", "create"])
+                self.assertEqual(operations, (["pull"] if ref != REFERENCE else []) + ["remove", "create"])
                 args = self.calls.call_args.args
                 self.assertIn("COUCHMIX_DEV_MODE=" + (requested_mode or "1280x720"), args)
                 mount = args[args.index("--mount-named") + 1]
                 self.assertEqual(mount.split(":")[0], self.sim.volume)
 
-    def test_reconfigure_leaves_guest_intact_when_graceful_stop_fails(self):
-        self.record.return_value = "running", self.labels(ref="old")
-        self.calls.side_effect = [None, cli.Fail("shutdown deadline")]
-        with self.assertRaisesRegex(cli.Fail, "shutdown deadline"):
-            self.sim.ready(auto_start=True)
-        self.assertEqual([call.args[0] for call in self.calls.call_args_list], ["pull", "stop"])
+    def test_configuration_change_requires_an_explicit_stop(self):
+        for adjustments, mode in (({".image": "old"}, None), ({}, "1280x720"), ({".port": "6191"}, None),
+                                  ({".volume": "other"}, None)):
+            with self.subTest(adjustments=adjustments, mode=mode):
+                labels = self.labels()
+                labels.update((self.sim.owner + key, value) for key, value in adjustments.items())
+                self.record.return_value = "running", labels
+                with self.assertRaisesRegex(cli.Fail, "down --target sim"):
+                    self.sim.up(mode)
+                self.calls.assert_not_called()
+                self.assertFalse(Path(self.sim.recovery_path).exists())
 
-    def test_pull_failure_keeps_the_running_sandbox(self):
-        self.record.return_value = "running", self.labels(ref="old")
+    def test_pull_failure_keeps_the_stopped_sandbox(self):
+        self.record.return_value = "stopped", self.labels(ref="old")
         self.calls.side_effect = cli.Fail("unavailable image")
         with self.assertRaisesRegex(cli.Fail, "unavailable image"):
             self.sim.ready(auto_start=True)
@@ -264,7 +283,9 @@ class Simulator(unittest.TestCase):
         labels[self.sim.owner + ".port"] = "6191"
         for state in ("running", "stopped"):
             with self.subTest(state=state):
-                self.record.side_effect = [(state, labels), None]
+                self.record.side_effect = [("stopped", labels), None]
+                if state == "running":
+                    cli.write_private(self.sim.recovery_path, json.dumps((state, labels)))
                 calls = []
                 def operation(*args, **kwargs):
                     if args[:2] == ("create", REFERENCE):
@@ -275,7 +296,7 @@ class Simulator(unittest.TestCase):
                         patch.object(cli.Sim, "viewer_ready", return_value=True):
                     with self.assertRaisesRegex(cli.Fail, "could not create replacement"):
                         self.sim.up()
-                expected = ["pull"] + (["stop"] if state == "running" else []) + ["remove", "create"]
+                expected = ["pull", "remove", "create"]
                 self.assertEqual([c[0] for c in calls], expected + (["stop"] if state == "stopped" else []))
                 restore = next(c for c in calls if c[0] == "create")
                 self.assertEqual(restore[1], old_ref)
@@ -285,8 +306,8 @@ class Simulator(unittest.TestCase):
                 self.assertFalse(Path(self.sim.recovery_path).exists())
 
     def test_interrupted_recreate_retries_with_former_mode(self):
-        self.record.return_value = "running", self.labels(mode="1280x720", ref="old")
-        self.calls.side_effect = [None, None, None, KeyboardInterrupt()]
+        self.record.return_value = "stopped", self.labels(mode="1280x720", ref="old")
+        self.calls.side_effect = [None, None, KeyboardInterrupt()]
         with self.assertRaises(KeyboardInterrupt):
             self.sim.up()
         self.record.return_value = None
@@ -304,7 +325,7 @@ class Simulator(unittest.TestCase):
                 patch.object(self.sim, "restore_previous") as rollback:
             with self.assertRaisesRegex(cli.Fail, "viewer not ready"):
                 self.sim.ready(auto_start=True)
-            rollback.assert_called_once_with(previous, REFERENCE, "1280x720")
+            rollback.assert_not_called()
             self.assertTrue(Path(self.sim.recovery_path).exists())
         self.sim.ready(auto_start=True)
         self.assertFalse(Path(self.sim.recovery_path).exists())
@@ -334,7 +355,7 @@ class Simulator(unittest.TestCase):
 
     def test_mac_guest_creation_failure_reports_hvf_after_doctor_succeeded(self):
         result = subprocess.CompletedProcess([], 1, "", "build_microvm: Internal(Vm(VmSetup(VmCreate)))")
-        with patch.object(cli.sys, "platform", "darwin"), patch.object(cli.subprocess, "run", return_value=result):
+        with patch.object(cli.sys, "platform", "darwin"), patch("sdk.progress.run_image", return_value=result):
             for operation in ("create", "start"):
                 with self.subTest(operation), self.assertRaisesRegex(cli.Fail, "HVF.*nested virtualization"):
                     cli.Sim.run(self.sim, operation, self.sim.container)
@@ -343,7 +364,7 @@ class Simulator(unittest.TestCase):
 
     def test_win32_access_denied_explains_job_contained_start(self):
         result = subprocess.CompletedProcess([], 1, "Access is denied. (os error 5)", "")
-        with patch.object(cli.sys, "platform", "win32"), patch.object(cli.subprocess, "run", return_value=result):
+        with patch.object(cli.sys, "platform", "win32"), patch("sdk.progress.run_image", return_value=result):
             for operation in ("create", "start"):
                 with self.subTest(operation), self.assertRaisesRegex(cli.Fail, "os error 5.*COUCHMIX_SIM_ATTACHED"):
                     cli.Sim.run(self.sim, operation, self.sim.container)
@@ -355,9 +376,10 @@ class Simulator(unittest.TestCase):
     def test_image_failure_keeps_diagnostics_after_partial_redraws(self):
         result = subprocess.CompletedProcess([], 1, "x" * 2400 + "\nregistry refused the pull",
                                              "y" * 4000 + "\n401 Unauthorized")
-        with patch("sdk.progress.run_image", return_value=result):
+        with patch("sdk.progress.run_image", return_value=result) as runner:
             with self.assertRaises(cli.Fail) as failure:
                 cli.Sim.run(self.sim, "pull", REFERENCE, progress=Mock())
+            self.assertEqual(runner.call_args.kwargs["env"]["MSB_BACKEND"], "local")
         self.assertIn("registry refused the pull", str(failure.exception))
         self.assertIn("401 Unauthorized", str(failure.exception))
         self.assertLess(len(str(failure.exception)), 1700)
@@ -380,6 +402,11 @@ class Simulator(unittest.TestCase):
                 self.fail("two lifecycle commands acquired the same lock")
         with other.lifecycle():
             pass
+
+    def test_observation_fails_promptly_during_boot(self):
+        with self.sim.lifecycle(), self.assertRaisesRegex(cli.Fail, "in progress"):
+            self.sim.ready()
+        self.record.assert_not_called()
 
     def test_concurrent_automatic_caller_waits_then_reuses_guest(self):
         entering = threading.Event()
@@ -427,6 +454,21 @@ class Simulator(unittest.TestCase):
                 cli.dev_target(args, project)
             discover.assert_called_once()
 
+    def test_default_dev_discovers_a_tv_when_host_cannot_run_the_simulator(self):
+        self.host_issue.return_value = "KVM unavailable"
+        args = argparse.Namespace(console=None, target=None)
+        project = argparse.Namespace(cfg={})
+        store = {"consoles": {}, "default": None}
+        discovered = {"id": "a" * 32, "next": "pair"}
+        with patch.object(cli, "load_consoles", return_value=store), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+                patch.object(cli, "discover", return_value=([discovered], [], {})) as discover, \
+                patch.object(cli.sys.stdin, "isatty", return_value=False):
+            with self.assertRaisesRegex(cli.Fail, "pair --console " + discovered["id"]):
+                cli.dev_target(args, project)
+            args.target = "sim"
+            self.assertIsInstance(cli.dev_target(args, project), cli.Sim)
+            discover.assert_called_once()
+
     def test_down_skips_install_while_ready_auto_installs(self):
         cli.dev_modules()
         import msb_host
@@ -468,7 +510,8 @@ class Simulator(unittest.TestCase):
         cart = Path(self.tmp.name, "game.cmx")
         cart.touch()
         cart.with_suffix(".cmx.json").write_text("{}")
-        project = argparse.Namespace(dir=self.tmp.name, name="game", cfg={}, build_cmd=None, cart=str(cart))
+        project = argparse.Namespace(dir=self.tmp.name, name="game", cfg={}, build_cmd=None, cart=str(cart),
+                                     build_lock=nullcontext)
         installed = {"uploaded": True, "reused": False, "took_s": None}
         # Run each command with an empty msb catalog and a stubbed guest workload.
         for args in (["run"], ["check", "--json"], ["push", str(cart)], ["serve"]):

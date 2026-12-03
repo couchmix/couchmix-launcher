@@ -233,14 +233,15 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                          "requires PipeWire, noVNC, and Chromium")
     async def test_web_audio_plays_guest_stereo_after_click(self):
         from playwright.async_api import async_playwright
-        from viewer_server import application
+        from viewer_server import application, KEYS
         await self.start_private_audio()
-        app = application(Path(os.environ["COUCHMIX_TEST_NOVNC"]), 0, self.root / "input.sock")
+        app = application(Path(os.environ["COUCHMIX_TEST_NOVNC"]), 0, self.root / "input.sock", key_file=self.root / ".viewer-keys")
         viewer = TestClient(TestServer(app))
         await viewer.start_server()
         self.addAsyncCleanup(viewer.close)
         async with async_playwright() as p:
-            browser = await p.chromium.launch(executable_path=os.getenv("COUCHMIX_TEST_CHROMIUM"))
+            browser = await p.chromium.launch(executable_path=os.getenv("COUCHMIX_TEST_CHROMIUM"),
+                                              args=["--autoplay-policy=document-user-activation-required"])
             try:
                 context = await browser.new_context()
                 page = await context.new_page()
@@ -274,12 +275,14 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                         return result;
                     };
                 """)
-                await page.goto(str(viewer.make_url("/")))
+                await page.goto(str(viewer.make_url("/")) + "#access=" + app[KEYS]["browser"])
                 await page.wait_for_function("!document.querySelector('#toolbar').inert")
                 button = page.locator("#audio")
-                self.assertEqual(await button.get_attribute("aria-label"), "Enable audio")
+                # Some Chromium builds allow localhost autoplay. Exercise a
+                # real unmute gesture there too, then check rendered samples.
+                if await button.get_attribute("aria-pressed") == "true":
+                    await button.click()
                 self.assertEqual(await button.get_attribute("aria-pressed"), "false")
-                self.assertIsNone(await page.evaluate("window.probe?.ctx.state"))
                 await button.click()
                 await page.wait_for_function("""() => {
                     const [left, right] = window.probe?.peaks() || [0, 0];
@@ -313,10 +316,27 @@ class MonitorAudio(unittest.IsolatedAsyncioTestCase):
                         return resume.call(this);
                     };
                 """)
-                await second.goto(str(viewer.make_url("/")))
+                await second.goto(str(viewer.make_url("/")) + "#access=" + app[KEYS]["browser"])
                 await second.locator("#takeover").click()
                 self.assertTrue(await second.evaluate("window.resumedFromClick"))
                 await second.wait_for_function("window.probe?.ctx.state === 'running'", timeout=5000)
                 await page.wait_for_function("window.probe.ctx.state === 'closed'")
+                # A reconnect without another click keeps the already unlocked
+                # context and opens a fresh capture stream with its new token.
+                from viewer_session import SESSION
+                old_owner = app[SESSION].token
+                await second.evaluate("window.unlocked = window.probe.ctx")
+                await app[SESSION].active.close()
+                await second.wait_for_function("!document.querySelector('#toolbar').inert && window.probe.ctx === window.unlocked")
+                for _ in range(100):
+                    if app[SESSION].token and app[SESSION].token != old_owner:
+                        break
+                    await asyncio.sleep(.05)
+                self.assertTrue(app[SESSION].token and app[SESSION].token != old_owner)
+                await second.wait_for_function("""() => {
+                    const [left, right] = window.probe.peaks();
+                    return window.unlocked === window.probe.ctx && window.unlocked.state === 'running'
+                        && Math.abs(left - 440) < 10 && Math.abs(right - 660) < 10;
+                }""", timeout=5000)
             finally:
                 await browser.close()

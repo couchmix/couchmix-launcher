@@ -1013,6 +1013,7 @@ class Supervisor:
         self.shutdown_marker = os.path.join(args.runtime_dir, "stopping") if args.drain_on_stop else None
         self.sim_start_pid = int(os.environ.get("COUCHMIX_DEV_START_PID") or "0") if args.drain_on_stop else 0
         self.last_dev_session = None
+        self.sim_idle_timeout = None
         self.sim_idle_deadline = None
         self.deferred_saves = weakref.WeakSet()
         self.pack_listener = None
@@ -1065,33 +1066,36 @@ class Supervisor:
     def running_game_id(self):
         return self.game.game_id if self.game else None
 
-    def can_stop_sim(self, session=None):
+    def sim_work_idle(self):
         return (self.state == "idle" and not self.game and not self.dev_prepares
-                and not self.library.dl and not self.library.packs.transfer and not self.library.packs.retiring
-                and not any(c.dev_session and c.dev_session != session for c in self.clients))
+                and not self.library.dl and not self.library.packs.transfer and not self.library.packs.retiring)
 
     def arm_idle_stop(self, session, seconds):
         if (self.sim_start_pid <= 1 or type(seconds) not in (int, float)
                 or not 0 <= seconds <= sys.float_info.max or not isinstance(session, str)):
             return {"ok": False, "error": "invalid simulator idle shutdown request"}
-        if session != self.last_dev_session or not self.can_stop_sim(session):
+        if (session != self.last_dev_session or any(c.dev_session and c.dev_session != session for c in self.clients)
+                or (not seconds and not self.sim_work_idle())):
             return {"ok": True, "accepted": False}
         # Zero requests immediate host-side 'msb stop' under the lifecycle
         # lock. A positive delay lives in this guest boot only.
         if seconds:
-            self.sim_idle_deadline = time.monotonic() + seconds
+            self.sim_idle_timeout = seconds
+            self.sim_idle_deadline = time.monotonic() + seconds if self.sim_work_idle() else None
             for client in self.clients:
                 if client.dev_session == session:
                     client.dev_session = None
         return {"ok": True, "accepted": True}
 
     def check_idle_stop(self):
-        if self.sim_idle_deadline is None:
+        if self.sim_idle_timeout is None:
             return
-        if not self.can_stop_sim():
+        if not self.sim_work_idle() or any(c.dev_session for c in self.clients):
             self.sim_idle_deadline = None
+        elif self.sim_idle_deadline is None:
+            self.sim_idle_deadline = time.monotonic() + self.sim_idle_timeout
         elif time.monotonic() >= self.sim_idle_deadline:
-            self.sim_idle_deadline = None
+            self.sim_idle_deadline = self.sim_idle_timeout = None
             # The simulator start shell owns this supervisor. Its TERM trap
             # drains saves, then PID 1 checkpoints the disk and powers off.
             try:
@@ -3119,6 +3123,7 @@ class Supervisor:
             self.broadcast({"event": "terminated", "cart": rec["cart"], "game": game.game_id,
                             "reason": reason, "detail": detail, "launch_id": game.launch_id,
                             "memory_peak": game.mem_peak,
+                            **({"run": game.stem} if game.game_id is None and game.stem else {}),
                             **({"backtrace": game.crash_frames} if reason == "crashed"
                                and getattr(game, "crash_frames", None) else {})})
             if game.game_id is None and not self.library.closing:
@@ -3952,7 +3957,6 @@ class Supervisor:
                 staged_delta=msg.get("staged_delta"),
             )
         if cmd == "launch":
-            self.sim_idle_deadline = None
             session = msg.get("dev_session")
             if session is not None and (msg.get("game") or not isinstance(session, str)
                                         or not re.fullmatch(r"[0-9a-f]{32}", session)):
@@ -3960,7 +3964,9 @@ class Supervisor:
             reply = self.launch(msg.get("cart", ""), game=msg.get("game"), conn=conn,
                                 async_prepare=msg.get("async_prepare") is True, dev_session=session)
             if self.sim_start_pid > 1 and (reply is None or reply.get("ok")):
+                self.sim_idle_deadline = None
                 if session:
+                    self.sim_idle_timeout = None
                     conn.dev_session = self.last_dev_session = session
                 else:
                     self.last_dev_session = None
@@ -4008,9 +4014,9 @@ class Supervisor:
             session = msg.get("dev_session")
             if self.sim_start_pid > 1 and isinstance(session, str) and re.fullmatch(r"[0-9a-f]{32}", session):
                 conn.dev_session = self.last_dev_session = session
-                self.sim_idle_deadline = None
+                self.sim_idle_deadline = self.sim_idle_timeout = None
             elif msg.get("retain_sim") is True:
-                self.sim_idle_deadline = self.last_dev_session = None
+                self.sim_idle_deadline = self.sim_idle_timeout = self.last_dev_session = None
             if msg.get("makes_pads") is True:
                 conn.makes_pads = True
             g = self.game

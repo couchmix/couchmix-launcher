@@ -31,6 +31,18 @@ def host_git(root):
     return None
 
 
+def project_git_env(root, environ=None):
+    # A home-directory dotfiles repository describes the home checkout, not
+    # every fresh game underneath it. Nested repositories keep their own rules.
+    env = (os.environ if environ is None else environ).copy()
+    home = Path.home().resolve()
+    if home in Path(root).resolve().parents:
+        ceilings = env.get("GIT_CEILING_DIRECTORIES", "")
+        if str(home) not in ceilings.split(os.pathsep):
+            env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(filter(None, (ceilings, str(home))))
+    return env
+
+
 def visible_files(root, snapshot):
     """Apply Git's own ignore rules, including nested files and negations."""
     snapshot = {key: value for key, value in snapshot.items()
@@ -42,7 +54,7 @@ def visible_files(root, snapshot):
         # Even on stdin Git interprets a leading colon as pathspec syntax.
         data = b"\0".join(b"./" + os.fsencode(key) for key in snapshot) + b"\0"
         result = subprocess.run([git, "-c", "core.fsmonitor=false", "-C", root, "check-ignore", "-z", "--stdin"],
-                                input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=project_git_env(root))
         if result.returncode in (0, 1):
             excluded = {os.fsdecode(key[2:]) for key in result.stdout.split(b"\0") if key}
             return {k: v for k, v in snapshot.items() if k not in excluded}

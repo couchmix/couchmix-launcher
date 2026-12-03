@@ -93,7 +93,7 @@ def _reusable(base, target, borrower, stack):
         for name, sha in receipt.get("content_sha256", {}).items():
             size, mode, _, _ = receipt["required"][name]
             names[(sha, size, stat.S_IMODE(mode))] = (
-                name, receipt["required"][name], receipt.get("content_crc32", {}).get(name))
+                name, receipt.get("content_crc32", {}).get(name))
         return root, names
     except (OSError, ValueError, KeyError, TypeError):
         return None, {}
@@ -129,60 +129,48 @@ def _register_existing_entry(archive, out, info, offset, end_offset, size, crc32
     out.seek(end_offset)
 
 
-def _link_from_prior(parent, leaf, source, target, before, sha, mode, size):
-    """Hardlink a verified prior file under F_RDLCK so ctime changes stay cached."""
-    with dev_archive.hold_read_lease(source.fileno()) as intact:
-        leased = intact() and dev_archive.inode_identity(os.fstat(source.fileno())) == dev_archive.inode_identity(before)
-        os.link(leaf, target, src_dir_fd=parent, follow_symlinks=False)
-        after = os.fstat(source.fileno())
-        if not os.path.samestat(after, os.stat(target, follow_symlinks=False)):
-            raise ValueError(f"{leaf}: installed source was replaced")
-        if leased and intact() and after.st_size == size and after.st_mtime_ns == before.st_mtime_ns and stat.S_IMODE(after.st_mode) == mode:
-            dev_archive.record_verified_inode(after, sha)
-            return after, True
-        return after, False
-
-
-def _write_entry(stage, prior, prior_name, prior_mode, prior_fp, prior_crc, path, info, item,
+def _write_entry(stage, prior, prior_name, prior_mode, prior_crc, path, info, item,
                  archive, out, archive_hash, progress,
-                 prefix_entry=None, prefix_hash=None, previous_size=0):
+                 prefix_entry=None, prefix_hash=None, previous_size=0, reserve_copy=None):
     target = os.path.join(path, info.filename)
     sha, size, mode = _identity(item)
     source_dir, source_name = (prior, prior_name) if prior_name else (stage, sha)
-    with dev_install.regular_at(source_dir, source_name) as (parent, leaf, source):
+    with dev_install.regular_at(source_dir, source_name) as (parent, leaf, source), contextlib.ExitStack() as stack:
+        same_mode = prior_name is not None and prior_mode == mode
+        intact = stack.enter_context(dev_archive.hold_read_lease(source.fileno())) if same_mode else None
+        link = same_mode and intact()
         before = os.fstat(source.fileno())
         if before.st_size != size or (prior_name and stat.S_IMODE(before.st_mode) != prior_mode):
             raise ValueError(f"{info.filename}: source size or mode changed")
-        link = prior_mode == mode
-        fp_matches = (
-            prior_name is not None
-            and [before.st_size, before.st_mode, before.st_mtime_ns, before.st_ctime_ns] == prior_fp
-        )
+        # Reuse a hash checkpoint only for an inode version whose actual
+        # bytes this process verified. After restart the first pass hashes it.
+        verified = link and dev_archive.is_verified_inode(dev_archive.inode_identity(before), sha)
+        if link:
+            os.link(leaf, target, src_dir_fd=parent, follow_symlinks=False)
+            after = os.fstat(source.fileno())
+            if not os.path.samestat(after, os.stat(target, follow_symlinks=False)):
+                raise ValueError(f"{leaf}: installed source was replaced")
+            verified = (verified and intact() and
+                        (before.st_size, before.st_mode, before.st_mtime_ns) ==
+                        (after.st_size, after.st_mode, after.st_mtime_ns))
+            if verified:
+                dev_archive.record_verified_inode(after, sha)
+            before = after
+        elif same_mode and reserve_copy is not None:
+            reserve_copy(size)
 
         # Fast path A: verified unmodified spare prefix + saved SHA-256 state.
         # Reads 0 bytes from prior, 0 bytes from spare, and hashes 0 bytes.
-        if prefix_entry is not None and prefix_hash is not None and link and fp_matches:
-            after, leased = _link_from_prior(parent, leaf, source, target, before, sha, mode, size)
-            if leased:
-                _register_existing_entry(
-                    archive, out, info, prefix_entry.offset, prefix_entry.end_offset,
-                    size, prefix_entry.crc32, prefix_entry.zip64,
-                )
-                return (
-                    [after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns],
-                    prefix_hash.copy(),
-                    prefix_entry,
-                    prefix_entry.end_offset - prefix_entry.offset,
-                    0,
-                )
-            # Without a kernel read lease (e.g. a non-lease filesystem or
-            # concurrent writer), unlink and fall through to content hashing.
-            os.unlink(target)
-            before = os.fstat(source.fileno())
+        if prefix_entry is not None and prefix_hash is not None and verified:
+            _register_existing_entry(
+                archive, out, info, prefix_entry.offset, prefix_entry.end_offset,
+                size, prefix_entry.crc32, prefix_entry.zip64,
+            )
+            return (list(dev_archive.inode_identity(before)[2:]), prefix_hash.copy(),
+                    prefix_entry, prefix_entry.end_offset - prefix_entry.offset, 0)
 
-        # Fast path B: single-pass spare verification (works even after a
-        # supervisor restart when no in-memory hash checkpoint exists).
-        if link and fp_matches and prior_crc is not None and previous_size > 0:
+        # Fast path B: verify an existing spare member without a prefix checkpoint.
+        if verified and prior_crc is not None and previous_size > 0:
             zip64 = (size >= (1 << 31)) or (size * 1.05 > zipfile.ZIP64_LIMIT)
             header = copy.copy(info)
             header.CRC = prior_crc
@@ -206,82 +194,55 @@ def _write_entry(stage, prior, prior_name, prior_mode, prior_fp, prior_crc, path
                     h.update(chunk)
                     cand_hash.update(chunk)
                     pos += len(chunk)
-                if pos == end_offset and h.hexdigest() == sha:
-                    after, leased = _link_from_prior(parent, leaf, source, target, before, sha, mode, size)
-                    if leased:
-                        _register_existing_entry(
-                            archive, out, info, offset, end_offset, size, prior_crc, zip64,
-                        )
-                        rec = EntryRecord(offset, end_offset, info.filename, sha, size, mode, prior_crc, zip64)
-                        return (
-                            [after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns],
-                            cand_hash,
-                            rec,
-                            end_offset - offset,
-                            size,
-                        )
-                    os.unlink(target)
-                    before = os.fstat(source.fileno())
+                if pos == end_offset and h.hexdigest() == sha and intact():
+                    _register_existing_entry(archive, out, info, offset, end_offset, size, prior_crc, zip64)
+                    rec = EntryRecord(offset, end_offset, info.filename, sha, size, mode, prior_crc, zip64)
+                    return list(dev_archive.inode_identity(before)[2:]), cand_hash, rec, end_offset - offset, size
 
-        with contextlib.ExitStack() as stack:
-            copy_file = None
-            if link:
-                # Check the held committed file before creating a link, and
-                # hash through the held fd after link() changes its ctime.
-                if [before.st_size, before.st_mode, before.st_mtime_ns, before.st_ctime_ns] != prior_fp:
-                    h = hashlib.sha256()
-                    while chunk := source.read(validate.MiB):
-                        progress()
-                        h.update(chunk)
-                    if h.hexdigest() != sha:
-                        raise ValueError(f"{info.filename}: installed source digest changed")
-                    source.seek(0)
-                before, _ = _link_from_prior(parent, leaf, source, target, before, sha, mode, size)
-            else:
-                copy_file = stack.enter_context(open(target, "xb"))
-
-            h = hashlib.sha256()
-            zip64 = False
-            with archive.open(info, "w", force_zip64=size >= (1 << 31)) as member:
-                # zipfile patches CRC/size in the local header on close. For
-                # borrowed content its previously validated CRC lets us hash the
-                # final header and data in order while reading the source once.
-                zip64 = len(info.FileHeader(False)) != out.tell() - info.header_offset
+        copy_file = None if link else stack.enter_context(open(target, "xb"))
+        h = hashlib.sha256()
+        zip64 = False
+        with archive.open(info, "w", force_zip64=size >= (1 << 31)) as member:
+            # zipfile patches CRC/size in the local header on close. For
+            # borrowed content its previously validated CRC lets us hash the
+            # final header and data in order while reading the source once.
+            zip64 = len(info.FileHeader(False)) != out.tell() - info.header_offset
+            if prior_crc is not None:
+                header = copy.copy(info)
+                header.CRC = prior_crc
+                header.compress_size = size
+                archive_hash.update(header.FileHeader(zip64))
+            left = size
+            while left:
+                progress()
+                chunk = source.read(min(validate.MiB, left))
+                if not chunk:
+                    raise ValueError(f"{info.filename}: truncated blob")
+                h.update(chunk)
+                member.write(chunk)
                 if prior_crc is not None:
-                    header = copy.copy(info)
-                    header.CRC = prior_crc
-                    header.compress_size = size
-                    archive_hash.update(header.FileHeader(zip64))
-                left = size
-                while left:
-                    progress()
-                    chunk = source.read(min(validate.MiB, left))
-                    if not chunk:
-                        raise ValueError(f"{info.filename}: truncated blob")
-                    h.update(chunk)
-                    member.write(chunk)
-                    if prior_crc is not None:
-                        archive_hash.update(chunk)
-                    if copy_file is not None:
-                        copy_file.write(chunk)
-                    left -= len(chunk)
-            end_offset = out.tell()
-            if prior_crc is None:
-                _hash_range(out, info.header_offset, end_offset, archive_hash, progress)
-            elif info.CRC != prior_crc:
-                raise ValueError(f"{info.filename}: installed CRC changed")
-            after = os.fstat(source.fileno())
-            if (before.st_ctime_ns != after.st_ctime_ns or h.hexdigest() != sha
-                    or after.st_size != size or (prior_name and stat.S_IMODE(after.st_mode) != prior_mode)):
-                raise ValueError(f"{info.filename}: blob changed or SHA-256 mismatch")
-            if copy_file is not None:
-                copy_file.flush()
-                os.fchmod(copy_file.fileno(), mode)
-                os.fsync(copy_file.fileno())
-                after = os.fstat(copy_file.fileno())
-            rec = EntryRecord(info.header_offset, end_offset, info.filename, sha, size, mode, info.CRC, zip64)
-            return ([after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns],
-                    archive_hash, rec, 0, size)
+                    archive_hash.update(chunk)
+                if copy_file is not None:
+                    copy_file.write(chunk)
+                left -= len(chunk)
+        end_offset = out.tell()
+        if prior_crc is None:
+            _hash_range(out, info.header_offset, end_offset, archive_hash, progress)
+        elif info.CRC != prior_crc:
+            raise ValueError(f"{info.filename}: installed CRC changed")
+        after = os.fstat(source.fileno())
+        if (before.st_ctime_ns != after.st_ctime_ns or h.hexdigest() != sha
+                or after.st_size != size or (prior_name and stat.S_IMODE(after.st_mode) != prior_mode)):
+            raise ValueError(f"{info.filename}: blob changed or SHA-256 mismatch")
+        if copy_file is not None:
+            copy_file.flush()
+            os.fchmod(copy_file.fileno(), mode)
+            os.fsync(copy_file.fileno())
+            after = os.fstat(copy_file.fileno())
+        dev_archive.record_verified_inode(after, sha)
+        rec = EntryRecord(info.header_offset, end_offset, info.filename, sha, size, mode, info.CRC, zip64)
+        return ([after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns],
+                archive_hash, rec, 0, size)
 
 
 def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, borrower,
@@ -323,7 +284,7 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
         sha, size, mode = _identity(item)
         match = reusable.get((sha, size, mode))
         source, prior_mode = (match, mode) if match else by_content.get((sha, size), (None, None))
-        sources[name] = (source[0], prior_mode, source[1], source[2]) if source else (None,) * 4
+        sources[name] = (source[0], prior_mode, source[1]) if source else (None,) * 3
         if source is None:
             missing.add(sha)
         if prior_mode != mode:
@@ -340,11 +301,24 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
     root = os.path.join(fresh, "root")
     archive_bytes = minimum + len(files) * 64 + 128 + len(sidecar)
     tree_bytes = copied + 4096 * (len(files) + len(dirs) + 1)
-    if os.stat(base).st_dev == os.stat(carts_dir).st_dev:
+    shared_volume = os.stat(base).st_dev == os.stat(carts_dir).st_dev
+    if shared_volume:
         tree_bytes += archive_bytes
     def enough_space():
         return (shutil.disk_usage(base).free >= reserve + tree_bytes
                 and shutil.disk_usage(carts_dir).free >= reserve + archive_bytes)
+
+    def reserve_copy(size):
+        nonlocal copied
+        free = shutil.disk_usage(base).free
+        # Keep room for the unfinished archive on a shared filesystem and
+        # the remaining planned private copies as well as this fallback copy.
+        remaining = max(0, copied - copied_so_far)
+        allocated = os.fstat(out.fileno()).st_blocks * 512
+        archive_remaining = max(0, archive_bytes - allocated) if shared_volume else 0
+        if free < reserve + remaining + size + archive_remaining:
+            raise OSError("not enough storage to copy the developer cart without file leases")
+        copied += size
 
     if not enough_space():
         dev_archive.discard_spare(carts_dir)
@@ -354,6 +328,7 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
         directory = os.path.join(root, name)
         os.mkdir(directory, 0o755)
         os.chmod(directory, 0o755)
+    copied_so_far = 0
     fingerprints = {}
     archive_hash = hashlib.sha256()
     crcs = {}
@@ -374,7 +349,7 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
                 prefix_hash = None
                 if prefix_intact and idx < len(spare_plan.entries):
                     cand = spare_plan.entries[idx]
-                    prior_name, _, _, prior_crc = sources[name]
+                    prior_name, _, prior_crc = sources[name]
                     if (prior_name is not None and prior_crc is not None
                             and cand.offset == out.tell()
                             and cand.filename == name
@@ -389,14 +364,17 @@ def prepare(stack, base, target, stage_path, expected_sha256, caps, reserve, bor
                         prefix_intact = False
                 else:
                     prefix_intact = False
+                previous_copied = copied
                 fp, archive_hash, rec, reused, hashed = _write_entry(
                     stage, prior, *sources[name], root, info, item, archive, out, archive_hash, progress,
-                    prefix_entry, prefix_hash, writer.previous_size)
+                    prefix_entry, prefix_hash, writer.previous_size, reserve_copy)
+                if sources[name][1] != item["mode"] or copied > previous_copied:
+                    copied_so_far += item["size"]
                 fingerprints[name] = fp
                 crcs[name] = info.CRC
                 reused_bytes += reused
                 hashed_bytes += hashed
-                if reused == 0 and sources[name][3] is None:
+                if reused == 0 and sources[name][2] is None:
                     read_for_hash += out.tell() - info.header_offset
                 if len(new_entries) < MAX_HASH_CHECKPOINTS:
                     new_entries.append(rec)

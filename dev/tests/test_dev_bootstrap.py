@@ -108,7 +108,7 @@ class DevBootstrap(unittest.TestCase):
 
     def test_edit_after_early_compile_rebuilds_in_watch_loop(self):
         sim = cli.Sim()
-        project = Mock(build_cmd="make", name="demo")
+        project = Mock(build_cmd="make", name="demo", created_outputs=None)
         project.scan.return_value = {"main.c": (2, 10)}
         project.build.return_value = (True, "edited", 0.0)
         compiled = Mock(snapshot={"main.c": (1, 10)})
@@ -232,7 +232,7 @@ class DevBootstrap(unittest.TestCase):
             with self.subTest(no_open=no_open):
                 sim = cli.Sim()
                 cycles = []
-                project = Mock(build_cmd="build", name="demo")
+                project = Mock(build_cmd="build", name="demo", created_outputs=None)
                 project.scan.return_value = {}
                 project.build.return_value = (True, "", 0.0)
                 first_build = Mock(snapshot={})
@@ -268,7 +268,7 @@ class DevBootstrap(unittest.TestCase):
                         patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
                         patch.object(cli, "viewer_post"), patch.object(cli, "cycle", side_effect=cycle), \
                         patch.object(cli, "open_viewer",
-                            side_effect=lambda url: self.assertEqual(cycles, [False, True])) as browser, \
+                            side_effect=lambda url, **kwargs: self.assertEqual(cycles, [False, True])) as browser, \
                         self.assertRaises(KeyboardInterrupt):
                     cli.dev_session(Namespace(no_open=no_open, verbose=False, viewer_port=None),
                                     project, sim, set(), display, first_build)

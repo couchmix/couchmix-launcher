@@ -13,7 +13,7 @@ import time
 from templates.project_files import host_git, visible_files
 
 
-def run_build(command, tick, *, timeout=None, **options):
+def run_build(command, tick, *, timeout=None, interrupt_grace=1, **options):
     """Poll interactive controls while a cancellable subprocess runs."""
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
              else {"start_new_session": True})
@@ -35,10 +35,13 @@ def run_build(command, tick, *, timeout=None, **options):
                     proc.send_signal(signal.CTRL_BREAK_EVENT)
                 else:
                     os.killpg(proc.pid, signal.SIGINT)
-                proc.communicate(timeout=1)
+                proc.communicate(timeout=interrupt_grace)
             except (OSError, subprocess.TimeoutExpired):
                 if os.name == "nt":
-                    subprocess.run(["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+                    taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
+                    subprocess.run([taskkill, "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+                    if proc.poll() is None:
+                        proc.kill()
                 else:
                     try:
                         os.killpg(proc.pid, signal.SIGKILL)
@@ -228,7 +231,10 @@ class WatchFilter:
         self.visible = ()
         self.dependencies = ()
         self.git_metadata = set()
+        home = Path.home().resolve()
         for directory in (self.root, *self.root.parents):
+            if directory == home and directory != self.root:
+                break
             self.git_metadata.add(directory / ".gitignore")
             marker = directory / ".git"
             if not marker.exists():

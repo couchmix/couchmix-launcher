@@ -39,6 +39,24 @@ toolbar.addEventListener("focusin", showToolbar);
 el("display").addEventListener("pointerdown", () => { el("hud").open = false; });
 showToolbar();
 
+// The CLI opens this tab with a browser-only key in the URL fragment.
+const link = new URLSearchParams(location.hash.slice(1));
+let access = link.get("access"), resume = null;
+async function authorize() {
+    if (link.has("launch")) {
+        const response = await fetch("/api/login", {
+            method: "POST", headers: {"X-Couchmix-Launch": link.get("launch")}, cache: "no-store",
+        });
+        if (response.ok) access = (await response.json()).access;
+    }
+    try {
+        if (access) sessionStorage.setItem("couchmix.tv.access", access);
+        access = sessionStorage.getItem("couchmix.tv.access");
+        resume = sessionStorage.getItem("couchmix.tv.resume");
+        if (access && location.hash) history.replaceState(null, "", location.pathname + location.search);
+    } catch { /* With storage disabled, keep the manual link usable across refreshes. */ }
+    return /^[0-9a-f]{64}$/.test(access || "");
+}
 let viewerToken = null;
 let rfb;
 let retryVideo;
@@ -47,6 +65,7 @@ function endpoint(name) {
     const url = new URL("/ws/" + name, location.href);
     url.protocol = "ws:";
     if (viewerToken && ["video", "audio", "pads"].includes(name)) url.searchParams.set("viewer", viewerToken);
+    if (name === "viewer" && resume) url.searchParams.set("resume", resume);
     return url.href;
 }
 let connectionMessage = el("status").textContent;
@@ -92,7 +111,7 @@ function setViewer(token, standby) {
     el("glance").hidden = standby;
     if (!token) {
         releaseFrame();
-        input.setActive(false);
+        input.setActive(false, !standby);
         el("glance").textContent = "Connecting…";
         el("glance").classList.remove("live");
         el("metrics").textContent = "";
@@ -116,13 +135,17 @@ function setViewer(token, standby) {
     }
 }
 function connectViewer() {
-    const ws = new WebSocket(endpoint("viewer"));
+    const ws = new WebSocket(endpoint("viewer"), ["couchmix", access]);
     ws.onmessage = ({data}) => {
         const state = JSON.parse(data);
         if (state.focus) {
             window.focus();
             focusGame();
             return;
+        }
+        if (state.active && state.resume) {
+            resume = state.resume;
+            try { sessionStorage.setItem("couchmix.tv.resume", resume); } catch { /* Optional. */ }
         }
         setViewer(state.active ? state.token : null, !state.active);
         if (!state.active) {
@@ -246,7 +269,7 @@ function buildEvent(event) {
                 el("error-location").removeAttribute("title");
             }
             el("error-message").textContent = event.message;
-            el("error-snippet").textContent = event.snippet || "";
+            el("error-snippet").textContent = [event.snippet, event.log_tail].filter(Boolean).join("\n\n");
             card.hidden = false;
             if (event.building) {
                 pill.textContent = "Building…";
@@ -259,7 +282,7 @@ function buildEvent(event) {
     }
 }
 function connectBuildEvents() {
-    const ws = new WebSocket(endpoint("dev"));
+    const ws = new WebSocket(endpoint("dev"), ["couchmix", access]);
     ws.onopen = () => { lines = []; renderLogs(); };
     ws.onmessage = ({data}) => buildEvent(JSON.parse(data));
     ws.onclose = () => { releaseFrame(); el("build-state").hidden = true; setTimeout(connectBuildEvents, 1200); };
@@ -279,7 +302,7 @@ for (const [id, read, message] of [
 }
 
 async function api(name, params) {
-    const options = {cache: "no-store"};
+    const options = {cache: "no-store", headers: {"X-Couchmix-Viewer": viewerToken}};
     if (params !== undefined) {
         options.method = "POST";
         options.headers = {"Content-Type": "application/json", "X-Couchmix-Viewer": viewerToken};
@@ -402,5 +425,9 @@ async function refreshStats() {
 }
 el("hud").ontoggle = refreshStats;
 setInterval(refreshStats, 1000);
-connectBuildEvents();
-connectViewer();
+if (await authorize().catch(() => false)) {
+    connectBuildEvents();
+    connectViewer();
+} else {
+    connectionStatus("Open the TV link from your Couchmix terminal.");
+}

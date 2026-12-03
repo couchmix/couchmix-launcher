@@ -17,8 +17,8 @@ def build(output, sysroot_pin=None, image_pin=None):
                              ("library", ("__init__.py", "catalog.py", "dev_publisher.py", "urls.py", "validate.py"))):
         for name in modules:
             files[f"{package}/{name}"] = DEV.parent / "console" / package / name
-    for name in ("distribution.py", "terminal_ui.py", "msb_host.py", "lan_serve.py", "viewer_push.py", "watcher.py",
-                 "build_tasks.py"):
+    for name in ("guest_agent.py", "cli_common.py", "simulator.py", "distribution.py", "terminal_ui.py",
+                 "msb_host.py", "lan_serve.py", "viewer_push.py", "watcher.py", "build_tasks.py"):
         files[name] = DEV / name
     for source in (DEV / "templates").rglob("*"):
         if source.is_file() and "__pycache__" not in source.parts:

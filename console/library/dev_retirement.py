@@ -291,9 +291,9 @@ def _unlink_shared_verified(trash):
                     before = os.fstat(fd)
                     if not stat.S_ISREG(before.st_mode) or before.st_nlink <= 1:
                         continue
-                    fp = [before.st_size, before.st_mode, before.st_mtime_ns, before.st_ctime_ns]
-                    if fp != expected and not dev_archive.is_verified_inode(
-                            dev_archive.inode_identity(before), digest):
+                    # Only carry forward a digest proven for this exact inode.
+                    # Stat-only legacy receipts cannot seed the content cache.
+                    if not dev_archive.is_verified_inode(dev_archive.inode_identity(before), digest):
                         continue
                     with dev_archive.hold_read_lease(fd) as intact:
                         if not intact() or dev_archive.inode_identity(os.fstat(fd)) != dev_archive.inode_identity(before):

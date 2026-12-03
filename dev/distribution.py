@@ -17,6 +17,8 @@ import tempfile
 from urllib.parse import quote, urljoin, urlsplit
 import zipfile
 
+from cli_common import acquire_file_lock
+
 
 def register(sub, common, here):
     serve = sub.add_parser("serve", parents=[common], help="serve the game catalog and content packs on a sim or paired TV")
@@ -180,7 +182,7 @@ def _qr(url):
     return "\n".join(rows)
 
 
-def _serve(args, project, obj, root, lan_grant, lan_token, sim=None):
+def _serve(args, project, root, lan_grant, lan_token, sim=None):
     if (lan_grant is None and sim is None) != (lan_token is None):
         raise ValueError("a console LAN grant needs its project token")
     output = root
@@ -189,7 +191,9 @@ def _serve(args, project, obj, root, lan_grant, lan_token, sim=None):
             raise ValueError("invalid project LAN token")
         output = root / "cmx" / lan_token
         output.mkdir(parents=True)
-    _stage(project, output, obj, int(obj.get("release") or 1))
+    with project.build_lock():
+        _, obj = _build(project)
+        _stage(project, output, obj, int(obj.get("release") or 1))
     catalog = _catalog(None, project.name + ".cmx.json", obj.get("name") or project.name)
     if sim is not None:
         import lan_serve
@@ -442,16 +446,8 @@ def _publish_lock(repo, project):
     root = Path(state) / "couchmix/publish" / key
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (root / "lock").open("a+b") as lock:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise ValueError("another publish is running from this checkout") from None
+        if not acquire_file_lock(lock):
+            raise ValueError("another publish is running from this checkout")
         yield root
 
 
@@ -499,14 +495,18 @@ def _published_catalog(repo, previous, tmp):
 
 def _prepare(repo, project, owner, previous, remote, local, tmp):
     from runner import manifest, pack
-    path, obj = _build(project)
-    source = Path(project.dir) / "manifest.json"
-    source_copy = (project.tree and source != path and source.is_file()
-                   and pack._load_manifest_obj(str(source.parent), source) == obj)
+    seed = tmp / "game"
+    seed.mkdir()
+    with project.build_lock():
+        path, obj = _build(project)
+        source = Path(project.dir) / "manifest.json"
+        source_copy = (project.tree and source != path and source.is_file()
+                       and pack._load_manifest_obj(str(source.parent), source) == obj)
+        local_release = manifest.Manifest(obj).release or 0
+        _stage(project, seed, obj, local_release or 1)
     state = {"name": obj.get("name") or project.name, "manifest": str(path.resolve()), "source_copy": source_copy}
     stable = project.name + ".cmx.json"
     catalog = _merge_catalogs(repo, remote, local, stable, state["name"])
-    local_release = manifest.Manifest(obj).release or 0
     last = local_release
     if previous and any(asset["name"] == stable for asset in previous["assets"]):
         old = manifest.read_file(_download(repo, previous, stable, tmp))
@@ -523,9 +523,6 @@ def _prepare(repo, project, owner, previous, remote, local, tmp):
     work = pending / "batch"
     output = work / "files"
     output.mkdir(parents=True)
-    seed = tmp / "game"
-    seed.mkdir()
-    _stage(project, seed, obj, local_release or 1)
     _release_assets(seed, output, project.name, number,
                     f"https://github.com/{repo}/releases/download/{tag}/")
     _carry_manifests(repo, previous, catalog, stable, output)
@@ -581,14 +578,15 @@ def _publish(args, project):
             paths = [Path(state["manifest"])]
             if state["source_copy"]:
                 paths.append(Path(project.dir) / "manifest.json")
-            for path in paths:
-                if not path.exists():
-                    continue
-                current = pack._load_manifest_obj(str(path.parent), path)
-                if (manifest.Manifest(current).release or 0) < attempt["number"]:
-                    original = manifest.read_file(path)
-                    original["release"] = attempt["number"]
-                    _save_bytes(path, _json(original))
+            with project.build_lock():
+                for path in paths:
+                    if not path.exists():
+                        continue
+                    current = pack._load_manifest_obj(str(path.parent), path)
+                    if (manifest.Manifest(current).release or 0) < attempt["number"]:
+                        original = manifest.read_file(path)
+                        original["release"] = attempt["number"]
+                        _save_bytes(path, _json(original))
             pending.rename(tmp / "finished")
             _sync_directory(root)
     print(repo)
@@ -604,9 +602,8 @@ def run(args, project, lan_grant=None, lan_token=None, sim=None):
         else:
             if not 0 <= args.port <= 65535:
                 raise ValueError("--port must be in the range 0 to 65535")
-            _, obj = _build(project)
             with tempfile.TemporaryDirectory(prefix="couchmix-dist-") as tmp:
-                _serve(args, project, obj, Path(tmp), lan_grant, lan_token, sim)
+                _serve(args, project, Path(tmp), lan_grant, lan_token, sim)
         return 0
     except (OSError, ValueError, manifest.Refused, zipfile.BadZipFile) as e:
         message = "".join(c if c.isprintable() or c == "\n" else "?" for c in str(e))

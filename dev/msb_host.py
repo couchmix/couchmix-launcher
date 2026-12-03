@@ -75,9 +75,24 @@ def _target():
     return target
 
 
+def virtualization():
+    target = _target()
+    if target.startswith("darwin-"):
+        try:
+            hv = subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.hv_support"],
+                                         stderr=subprocess.STDOUT, timeout=5)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError("Could not confirm Hypervisor.framework (HVF) support. Use an Apple Silicon Mac "
+                               "with hardware virtualization available or deploy with --target console.") from error
+        if hv.strip() != b"1":
+            raise RuntimeError("HVF is unavailable. Use an Apple Silicon host with hardware virtualization.")
+        return "Apple Silicon with Hypervisor.framework (HVF)"
+    return target + (" with KVM" if target.startswith("linux-") else " with Windows Hypervisor Platform")
+
+
 def sim_host_issue():
     try:
-        _target()
+        virtualization()
     except RuntimeError as error:
         return str(error)
     return None

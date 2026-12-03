@@ -377,6 +377,10 @@ static int executable_text(struct dl_phdr_info *info, size_t size, void *data)
 
 #if defined(__aarch64__) || defined(__x86_64__)
 static int crash_log_fd = -1;
+/* Precompute the executable identity before installing the signal handlers.
+ * A launcher can exec another ELF inside the same cart. */
+static char crash_prefix[2200];
+static size_t crash_prefix_len;
 
 /* Collect executable-relative PCs only. Source lookup runs after exit against
  * this launch's ELF, outside the handler and the supervisor's main loop. */
@@ -404,8 +408,9 @@ static void crash_trace(int signum, siginfo_t *info, void *context)
     uintptr_t pc = ctx->uc_mcontext.gregs[REG_RIP], fp = ctx->uc_mcontext.gregs[REG_RBP];
     uintptr_t sp = ctx->uc_mcontext.gregs[REG_RSP];
 #endif
-    char line[512] = "\ncouchmix-backtrace:";
-    char *start = line + sizeof("\ncouchmix-backtrace:") - 1;
+    char line[sizeof crash_prefix + 512];
+    memcpy(line, crash_prefix, crash_prefix_len);
+    char *start = line + crash_prefix_len;
     char *end = append_game_pc(start, pc);
 #if defined(__aarch64__)
     uintptr_t recorded_lr = 0;
@@ -457,6 +462,29 @@ static void install_crash_trace(void)
     crash_log_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
     if (crash_log_fd < 0)
         return;
+    char executable[1024];
+    ssize_t length = readlink("/proc/self/exe", executable, sizeof executable);
+    /* Linux-user QEMU translates open("/proc/self/exe") to the guest
+     * ELF. stat on that magic link can instead identify the emulator. */
+    int binary_fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (binary_fd >= 0 && fstat(binary_fd, &status) == 0) {
+        crash_prefix_len = snprintf(crash_prefix, sizeof crash_prefix,
+                                    "\ncouchmix-executable: %llx %llx ",
+                                    (unsigned long long)status.st_dev,
+                                    (unsigned long long)status.st_ino);
+        if (length > 5 && length < (ssize_t)sizeof executable && !memcmp(executable, "/app/", 5)) {
+            for (ssize_t i = 5; i < length; ++i) {
+                unsigned char byte = (unsigned char)executable[i];
+                crash_prefix[crash_prefix_len++] = "0123456789abcdef"[byte >> 4];
+                crash_prefix[crash_prefix_len++] = "0123456789abcdef"[byte & 15];
+            }
+        }
+    }
+    if (binary_fd >= 0)
+        close(binary_fd);
+    static const char marker[] = "\ncouchmix-backtrace:";
+    memcpy(crash_prefix + crash_prefix_len, marker, sizeof marker - 1);
+    crash_prefix_len += sizeof marker - 1;
     static char emergency_stack[64 * 1024];
     stack_t previous, emergency = {.ss_sp = emergency_stack, .ss_size = sizeof emergency_stack};
     if (sigaltstack(NULL, &previous) == 0 && (previous.ss_flags & SS_DISABLE))
@@ -551,7 +579,7 @@ __attribute__((constructor)) static void shim_init(void)
     main_thread = pthread_self();
     atomic_store(&have_main_thread, 1);
     int fd = (int)envnum("COUCHMIX_HEARTBEAT_FD", -1);
-    if (fd >= 0 || envnum("COUCHMIX_DEV_TRACE", 0))
+    if (envnum("COUCHMIX_DEV_TRACE", 0))
         setvbuf(stdout, NULL, _IOLBF, 0);
     atomic_store(&hb_fd, fd);
     atomic_store(&raw_clock_enabled, fd >= 0);

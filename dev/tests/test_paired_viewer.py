@@ -70,19 +70,21 @@ class CoverSnapshotTests(unittest.TestCase):
 @unittest.skipUnless(TestClient, "requires guest aiohttp")
 class AttachmentTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from viewer_server import application
+        from viewer_server import application, KEYS
         tmp = tempfile.TemporaryDirectory(dir=Path.home(), prefix=".couchmix-viewer-test-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for name in ("core", "vendor"):
             (self.root / name).mkdir()
-        app = application(self.root, 1, self.root / "input.sock")
+        app = application(self.root, 1, self.root / "input.sock", key_file=self.root / "tv/couchmix/.viewer-keys")
+        self.host_header = {"X-Couchmix-Host": app[KEYS]["host"]}
+        self.protocols = ("couchmix", app[KEYS]["browser"])
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.origin = str(self.client.make_url("/")).rstrip("/")
 
-        tab = await self.client.ws_connect("/ws/viewer", origin=self.origin)
+        tab = await self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols)
         self.addAsyncCleanup(tab.close)
         self.control_headers = {"Origin": self.origin, "X-Couchmix-Viewer": (await tab.receive_json())["token"]}
 
@@ -97,7 +99,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         for name in ("first", "second"):
             (self.root / name).mkdir()
         host.remember("first.cmx", str(self.root / "first"), "one")
-        headers = {"X-Couchmix-Dev": host.token}
+        headers = {**self.host_header, "X-Couchmix-Dev": host.token}
         offer = host.offer
         await self.client.post("/_dev/tv", headers=headers, json={"offer": offer, "result": None})
         self.assertEqual((await self.push()).status, 200)
@@ -109,7 +111,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         host.service()
         deploy.assert_called_once_with("second.cmx", "two", True)
         await self.client.post("/_dev/tv", headers=headers, json={"offer": host.offer, "result": host.result})
-        self.assertEqual(await (await self.client.get("/api/push-tv")).json(), {"state": "pushed"})
+        self.assertEqual(await (await self.client.get("/api/push-tv", headers=self.control_headers)).json(), {"state": "pushed"})
 
     async def test_session_ownership_origin_and_expiry(self):
         from unittest.mock import patch
@@ -119,12 +121,12 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post("/_dev/tv", json=state, headers={
                 "X-Couchmix-Dev": token, **headers})
             self.assertEqual(response.status, 403)
-        self.assertEqual((await self.client.post("/_dev/tv", json=state)).status, 403)
+        self.assertEqual((await self.client.post("/_dev/tv", json=state)).status, 401)
         self.assertEqual((await self.push()).status, 409)
-        host = {"X-Couchmix-Dev": token}
+        host = {**self.host_header, "X-Couchmix-Dev": token}
         r = await self.client.post("/_dev/tv", json=state, headers=host)
         self.assertEqual(await r.json(), {"push": None})
-        self.assertEqual((await self.client.post("/_dev/tv", headers={"X-Couchmix-Dev": "f" * 64},
+        self.assertEqual((await self.client.post("/_dev/tv", headers={**self.host_header, "X-Couchmix-Dev": "f" * 64},
                                                 json={"close": True})).status, 409)
         self.assertEqual((await self.client.post("/api/push-tv", headers={"Origin": "http://stranger.example"})).status, 403)
         self.assertEqual((await self.client.post("/api/push-tv", headers=self.control_headers,
@@ -135,7 +137,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
             r = await self.client.post("/_dev/tv", json=state, headers=host)
             self.assertEqual(await r.json(), {"push": offer})
         with patch("viewer_paired_tv.time", monotonic=lambda: time.monotonic() + 5):
-            self.assertEqual(await (await self.client.get("/api/push-tv")).json(), {"state": "offline"})
+            self.assertEqual(await (await self.client.get("/api/push-tv", headers=self.control_headers)).json(), {"state": "offline"})
         r = await self.client.post("/_dev/tv", json=state, headers=host)
         self.assertEqual(await r.json(), {"push": None})
 
@@ -205,7 +207,7 @@ ForceCommand {force}
 
         async def wait_state(state):
             for _ in range(150):
-                reply = await self.client.get("/api/push-tv")
+                reply = await self.client.get("/api/push-tv", headers=self.control_headers)
                 if (await reply.json())["state"] == state:
                     return
                 if proc.poll() is not None and state != "offline":

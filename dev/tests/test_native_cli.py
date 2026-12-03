@@ -202,7 +202,7 @@ class NativeCLI(unittest.TestCase):
         with patch.dict(os.environ, COUCHMIX_CACHE_DIR=str(self.root / "empty")), patch.object(sys, "platform", "linux"), \
                 patch.object(socket, "socket"), patch.object(msb_host, "_target", return_value="linux-aarch64"), \
                 patch.object(msb_host, "ensure_msb", return_value="/pinned/msb"), \
-                patch.object(toolchain, "build_environment") as sdk, \
+                patch.object(self.cli, "build_sdk_environment") as sdk, \
                 patch.object(self.cli.Sim, "image", return_value=reference), \
                 patch.object(self.cli.Sim, "up", side_effect=AssertionError("boot")), \
                 patch.object(self.cli.Sim, "run") as pull, \
@@ -210,8 +210,8 @@ class NativeCLI(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(self.cli.main(["doctor", "--install", "--json"]), 0)
             self.assertTrue(json.loads(out.getvalue())["ok"])
-            sdk.assert_called_once_with()
-            pull.assert_called_once_with("pull", "--quiet", reference, timeout=1800)
+            sdk.assert_called_once()
+            pull.assert_called_once_with("pull", reference, timeout=1800, progress=sdk.call_args.args[1])
 
             # Warm archives can still lack the generated host helper and wrappers.
             cache = toolchain._cache()
@@ -225,7 +225,7 @@ class NativeCLI(unittest.TestCase):
             sdk.reset_mock()
             pull.reset_mock()
             self.assertEqual(self.cli.main(["doctor", "--install", "--json"]), 0)
-            sdk.assert_called_once_with()
+            sdk.assert_called_once()
             pull.assert_not_called()
 
     def test_upgrade_verifies_and_atomically_replaces_the_installed_archive(self):
@@ -267,6 +267,24 @@ class NativeCLI(unittest.TestCase):
                 responses[api] = broken
                 with self.assertRaises(ValueError):
                     upgrade.upgrade(installed)
+
+    @unittest.skipUnless(os.name == "posix", "Unix release installer")
+    def test_upgrade_managed_install_uses_verified_platform_installer(self):
+        from sdk import upgrade
+        data = self.root / "data"
+        installed = data / "couchmix" / "couchmix.pyz"
+        installed.parent.mkdir(parents=True)
+        with zipfile.ZipFile(installed, "w") as archive:
+            archive.writestr("sdk/kit-version.txt", "1.0.0")
+            archive.writestr("sdk/sysroot.json", json.dumps({
+                "url": "https://github.com/example/kit/releases/download/v1.0.0/sysroot.tar.zst"}))
+        script = b'#!/bin/sh\nprintf installed > "$XDG_DATA_HOME/wrapper"\n'
+        release = {"tag_name": "v1.1.0", "assets": [
+            {"name": "install.sh", "digest": "sha256:" + hashlib.sha256(script).hexdigest()}]}
+        with patch.dict(os.environ, XDG_DATA_HOME=str(data)), patch.object(
+                upgrade, "_release_stream", side_effect=[io.BytesIO(json.dumps(release).encode()), io.BytesIO(script)]):
+            self.assertIn("1.0.0 to 1.1.0", upgrade.upgrade(installed))
+        self.assertEqual((data / "wrapper").read_text(), "installed")
 
     def test_grouped_help_and_first_dev_hint(self):
         with redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
@@ -548,6 +566,17 @@ class NativeCLI(unittest.TestCase):
             filt = terminal_ui.WatchFilter(self.root)
             self.assertEqual(filt.apply({"main.c": 1, "main.o": 1}), {"main.c": 1})
             self.assertEqual([c.args[0] for c in run.call_args_list], [["/usr/bin/xcode-select", "-p"]])
+
+    @unittest.skipUnless(shutil.which("git"), "requires Git")
+    def test_scaffold_under_a_dotfiles_repository_uses_project_ignores(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        (self.root / ".gitignore").write_text("*\n")
+        project = self.root / "game"
+        project.mkdir()
+        (project / ".gitignore").write_text("*.tmp\n")
+        with patch.object(Path, "home", return_value=self.root):
+            self.assertEqual(terminal_ui.WatchFilter(project).apply({"assets/tile.png": 1, "tile.tmp": 2}),
+                             {"assets/tile.png": 1})
 
     def test_watch_ignores_build_and_nested_patterns(self):
         (self.root / "src").mkdir()

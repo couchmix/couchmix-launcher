@@ -190,6 +190,26 @@ class DeltaFiles(unittest.TestCase):
         self.assertEqual(snapshots, {path: dev_install.fingerprint(path) for path in snapshots})
         self.assertEqual(Path(dev_install.checked_install(self.trees, legacy.parent.name)[1]), legacy)
 
+    def test_delta_without_leases_hashes_once_without_linking_the_prior_install(self):
+        with contextlib.ExitStack() as stack:
+            _, _, cold = self.candidate(stack)
+            old = self.install(cold)
+        asset = old / "data/level"
+        before = dev_install.fingerprint(asset)
+        (self.src / "new-file").write_bytes(b"new")
+        self.package()
+        table = json.loads((self.stage / "files.json").read_text())
+        size = sum(item["size"] for item in table.values())
+        with mock.patch.object(dev_archive, "hold_read_lease",
+                               side_effect=lambda fd: contextlib.nullcontext(lambda: False)), contextlib.ExitStack() as stack:
+            archive, _, warm = self.candidate(stack)
+            self.assertEqual(Path(archive).read_bytes(), self.target.read_bytes())
+            self.assertEqual(warm.source_bytes_hashed, size)
+            self.assertEqual(warm.copied_bytes, size)
+            self.assertFalse(asset.samefile(Path(warm.root) / "data/level"))
+        self.assertEqual(dev_install.fingerprint(asset), before)
+        self.assertFalse(dev_archive.is_verified_inode((-1,), None))
+
     def test_duplicate_content_links_and_unlinks_preserve_both_tree_receipts(self):
         with contextlib.ExitStack() as stack:
             _, _, cold = self.candidate(stack)

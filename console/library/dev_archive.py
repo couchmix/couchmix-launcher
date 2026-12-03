@@ -40,7 +40,7 @@ def record_verified_inode(st, digest):
 def is_verified_inode(identity, digest):
     with _plans_lock:
         found = _verified_inodes.get(identity)
-        if found == digest:
+        if found is not None and found == digest:
             _verified_inodes.move_to_end(identity)
             return True
         return False

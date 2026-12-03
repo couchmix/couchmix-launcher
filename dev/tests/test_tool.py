@@ -264,8 +264,7 @@ class Offline(unittest.TestCase):
             json.dump({"build": "python3 build.py", "cart": "game.cmx", "toolchain": "couchmix-1"}, f)
         with open(os.path.join(self.dir, "build.py"), "w") as f:
             f.write("from pathlib import Path\nimport os\nPath('game.cmx').write_text(os.environ['SDK_MARK'])")
-        with mock.patch.object(cmdev, "sdk_module") as sdk:
-            environment = sdk.return_value.build_environment
+        with mock.patch.object(cmdev, "build_sdk_environment") as environment, mock.patch.object(cmdev, "cart_audit"):
             environment.side_effect = [OSError("offline"), {"SDK_MARK": "one"}, {"SDK_MARK": "two"}]
             project = cmdev.Project(path)
             self.assertFalse(project.build()[0])
@@ -348,11 +347,14 @@ class Offline(unittest.TestCase):
         (Path(self.dir) / cmdev.PROJECT_FILE).write_text("{")
         for cwd in (root, self.dir):
             result = self.tool("pack", tree, "-o", output, cwd=cwd)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--build", result.stderr)
+            result = self.tool("pack", tree, "-o", output, "--no-build", cwd=cwd)
             self.assertEqual(result.returncode, 0, result.stderr)
             with zipfile.ZipFile(output) as archive:
                 self.assertEqual(archive.read("profile"), b"already bundled")
-        with mock.patch.object(cmdev, "sdk_module") as sdk, contextlib.redirect_stdout(io.StringIO()):
-            sdk.return_value.build_environment.return_value = {"SDK_MARK": " managed"}
+        with mock.patch.object(cmdev, "sdk_module") as sdk, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(cmdev, "build_sdk_environment", return_value={"SDK_MARK": " managed"}):
             self.assertEqual(cmdev.main(["pack", str(tree), "-o", str(output), "--build",
                                          "--bundle-from", "vendor"]), 0)
             sdk.return_value.audit_tree.assert_called_once_with(str(tree), bundle_from=["vendor"])
@@ -360,6 +362,21 @@ class Offline(unittest.TestCase):
             self.assertEqual(archive.read("profile"), b"release managed")
         standalone = make_tree(Path(self.dir) / "standalone")
         self.assertEqual(self.tool("pack", standalone, "-o", output).returncode, 0)
+
+    def test_stock_release_link_strips_debug_and_preserves_dev_symbols(self):
+        root = Path(self.dir) / "game"
+        self.assertEqual(self.tool("new", root).returncode, 0)
+        make_tree(root / "build/cart")
+        project = cmdev.Project(str(root / cmdev.PROJECT_FILE))
+        sdk = {"COUCHMIX_LDFLAGS_ARGV": '["-Wl,--as-needed"]'}
+        result = subprocess.CompletedProcess([], 0, stdout=b"")
+        with mock.patch.object(cmdev, "build_sdk_environment", return_value=sdk), \
+                mock.patch.object(cmdev, "run_process", return_value=result) as run, mock.patch.object(cmdev, "cart_audit"):
+            for profile in ("release", "dev"):
+                self.assertTrue(project.build(profile=profile)[0])
+                flags = json.loads(run.call_args.kwargs["env"]["COUCHMIX_LDFLAGS_ARGV"])
+                self.assertIn("-Wl,--as-needed", flags)
+                self.assertEqual("-Wl,--strip-debug" in flags, profile == "release")
 
     def test_pack_selects_isolated_starter_build_from_outside_project(self):
         root = Path(self.dir) / "game"
@@ -399,7 +416,8 @@ class Offline(unittest.TestCase):
                 self.assertEqual(build.call_count, 1)
                 symlink.unlink()
             (root / "project_files.py").write_text("raise SystemExit('custom helper')\n")
-            self.assertEqual(cmdev.main(cli), 0)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cmdev.main(cli)
             self.assertEqual(build.call_count, 1)
 
     def test_a_tree_the_console_would_refuse_isnt_packed(self):
@@ -870,10 +888,11 @@ class FakeSupervisor:
     def carts_changed(self):
         self.broadcast({"event": "carts_changed"})
 
-    def crash(self, backtrace=None):
+    def crash(self, backtrace=None, run=None):
         with self.lock:
             self.broadcast({"event": "terminated", "cart": self.cart, "reason": "crashed",
-                            "detail": "SIGSEGV", **({"backtrace": backtrace} if backtrace else {})})
+                            "detail": "SIGSEGV", **({"run": run} if run else {}),
+                            **({"backtrace": backtrace} if backtrace else {})})
             self.cart = None
             self.set_state("idle")
 
@@ -1307,18 +1326,24 @@ class Cycle(unittest.TestCase):
                   {"file": "src/game.c", "line": 47, "function": "main"}]
         stack = "src/game.c:12 in draw\nsrc/game.c:47 in main"
         mark = agent.mark()
-        self.sup.crash(frames)
+        run_dir = Path(self.home) / "couchmix/results/runs"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "000002-g.log").write_text("renderer failed\n")
+        (run_dir / "000003-g.log").write_text("texture is missing\n")
+        self.sup.crash(frames, run="000002-g")
         self.assertIsNotNone(agent.wait(lambda m: m.get("event") == "terminated", mark, 2))
         mark = cmdev.report(agent, project, mark, events.append, building=True)
         self.assertEqual(events, [{"state": "crashed", "message": "g.cmx ended: crashed (SIGSEGV)",
-                                   "building": True, "file": "src/game.c", "line": 12, "snippet": stack}])
+                                   "building": True, "file": "src/game.c", "line": 12, "snippet": stack,
+                                   "log_tail": "-- the end of 000002-g.log:\nrenderer failed"}])
         self.assertTrue(self.lines[-1].endswith(stack))
 
         with mock.patch.object(self.sup, "start", lambda: self.sup.crash(frames)):
             self.assertEqual(cmdev.cycle(agent, project, digest, force=True, publish=events.append),
                              (False, None, False))
         self.assertEqual(events[-1], {"state": "crashed", "file": "src/game.c", "line": 12,
-                                      "snippet": stack, "message": "g.cmx ended before its first frame: crashed (SIGSEGV)"})
+                                      "snippet": stack, "log_tail": "-- the end of 000003-g.log:\ntexture is missing",
+                                      "message": "g.cmx ended before its first frame: crashed (SIGSEGV)"})
         lines = list(self.lines)
         event_count = len(events)
         cmdev.report(agent, project, mark, events.append)

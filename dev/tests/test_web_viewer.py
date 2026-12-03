@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "console"))
 @unittest.skipUnless(TestClient, "requires the guest's aiohttp package")
 class Viewer(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from viewer_server import application
+        from viewer_server import application, KEYS
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -29,7 +29,9 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
             (root / name).mkdir()
         self.reports = asyncio.Queue()
 
+        self.input_clients = asyncio.Queue()
         async def input_client(reader, writer):
+            self.input_clients.put_nowait(writer)
             try:
                 while line := await reader.readline():
                     self.reports.put_nowait(json.loads(line))
@@ -60,14 +62,16 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await writer.wait_closed()
 
         self.addAsyncCleanup(close_unused_displays)
-        app = application(self.novnc, rfb.sockets[0].getsockname()[1], self.sock)
+        app = application(self.novnc, rfb.sockets[0].getsockname()[1], self.sock, key_file=root / ".viewer-keys")
+        self.keys = app[KEYS]
+        self.protocols = ("couchmix", self.keys["browser"])
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.origin = str(self.client.make_url("/")).rstrip("/")
 
     async def own_viewer(self):
-        tab = await self.client.ws_connect("/ws/viewer", origin=self.origin)
+        tab = await self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols)
         self.addAsyncCleanup(tab.close)
         return (await tab.receive_json())["token"]
 
@@ -110,12 +114,25 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
             await ws.receive(timeout=2)
         self.assertIsNone(await asyncio.wait_for(self.reports.get(), 2))
 
+    async def test_pads_recovers_after_invalid_guest_events(self):
+        url = "/ws/pads?viewer=" + await self.own_viewer()
+        async with self.client.ws_connect(url, origin=self.origin) as pad:
+            writer = await asyncio.wait_for(self.input_clients.get(), 2)
+            writer.write(b"[" * 1100 + b"]" * 1100 + b"\n")
+            writer.write(b"x" * 100000)
+            await writer.drain()
+            writer.write(b'y' * 100000 + b'\n{"reply_to":"dev_input","error":"slot busy"}\n')
+            await writer.drain()
+            self.assertEqual(await pad.receive_json(timeout=2), {"error": "slot busy"})
+            await pad.send_str("[" * 1200 + "]" * 1200)
+            self.assertEqual((await pad.receive(timeout=2)).data, 1007)
+
     async def test_takeover_releases_pressed_pad_before_next_owner(self):
         first = await self.own_viewer()
         async with self.client.ws_connect("/ws/pads?viewer=" + first, origin=self.origin) as pad:
             await pad.send_json({"pad": 1, "op": "state", "buttons": ["a"]})
             self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["a"])
-            async with self.client.ws_connect("/ws/viewer", origin=self.origin) as tab:
+            async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as tab:
                 self.assertEqual(await tab.receive_json(), {"active": False})
                 await tab.send_json({"takeover": True})
                 second = (await tab.receive_json(timeout=2))["token"]
@@ -140,10 +157,10 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
 
         producer = (sys.executable, "-c", "import time; time.sleep(60)")
         with patch.object(viewer_audio, "CAPTURE", producer), patch.object(viewer_audio, "_stop_capture", delayed_stop):
-            async with self.client.ws_connect("/ws/viewer", origin=self.origin) as first:
+            async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as first:
                 owner = (await first.receive_json(timeout=2))["token"]
                 async with self.client.ws_connect("/ws/audio?viewer=" + owner, origin=self.origin) as audio, \
-                        self.client.ws_connect("/ws/viewer", origin=self.origin) as second:
+                        self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as second:
                     self.assertEqual(await second.receive_json(timeout=2), {"active": False})
                     await second.send_json({"takeover": True})
                     try:
@@ -177,7 +194,9 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                     };
                 """)
                 with patch.object(viewer_audio, "CAPTURE", [sys.executable, "-c", producer]):
-                    await page.goto(self.origin)
+                    launched = await self.client.post("/_dev/open?launch=1",
+                                                      headers={"X-Couchmix-Host": self.keys["host"]})
+                    await page.goto(self.origin + "/#launch=" + (await launched.json())["launch"])
                     state = await asyncio.wait_for(self.reports.get(), 3)
                     self.assertEqual((state["pad"], state["buttons"]), (1, []))
                     await page.wait_for_function("window.audioStarted === true", timeout=3000)
@@ -251,7 +270,7 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await page.route("**/api/reset-save", lambda route: route.fulfill(
                     status=409, json={"error":"An active dev cart is required."}))
                 async def build_event(state, **fields):
-                    response = await self.client.post("/_dev/build", headers={"X-Couchmix-Dev": "1",
+                    response = await self.client.post("/_dev/build", headers={"X-Couchmix-Host": self.keys["host"],
                                                       "X-Couchmix-Session": "browser-test"},
                                                       json={"state": state, **fields})
                     self.assertEqual(response.status, 200, await response.text())
@@ -263,7 +282,7 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await build_event("build_error", **diagnostic)
                 unavailable = self.sock.with_name("starting-input.sock")
                 self.sock.rename(unavailable)
-                await page.goto(self.origin)
+                await page.goto(self.origin + "/#access=" + self.keys["browser"])
                 await page.wait_for_function("document.querySelector('#pads').textContent === '0 controllers'")
                 self.assertNotIn("connected", await page.locator("#status").text_content())
                 unavailable.rename(self.sock)
@@ -338,7 +357,7 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await page.get_by_role("button", name="Switch to 1080p").click()
                 await page.get_by_role("button", name="Switch to 4K").wait_for()
                 self.assertTrue(await page.evaluate("document.activeElement === document.querySelector('canvas')"))
-                host = {"X-Couchmix-Dev": "1", "X-Couchmix-Session": "browser-test"}
+                host = {"X-Couchmix-Host": self.keys["host"], "X-Couchmix-Session": "browser-test"}
                 await self.client.post("/_dev/reload", headers=host)
                 await page.locator("#reload").click()
                 await page.wait_for_function("document.querySelector('#status').textContent === 'Reload requested'")
@@ -439,7 +458,7 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 await page.wait_for_function("document.querySelector('#metrics').textContent.includes('17.1 ms p99')")
                 self.assertIn("8 MiB", await page.locator("#metrics").inner_text())
                 self.assertTrue(await page.locator("#push-tv").is_hidden())
-                host = {"X-Couchmix-Dev": "c" * 64}
+                host = {"X-Couchmix-Dev": "c" * 64, "X-Couchmix-Host": self.keys["host"]}
                 offer = {"offer": "d" * 32, "result": None}
                 await self.client.post("/_dev/tv", json=offer, headers=host)
                 await page.locator("#push-tv").click(timeout=3500)
@@ -471,6 +490,13 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["op"], "disconnect")
                 await page.locator("#pad-toggle").click()
                 self.assertEqual((await asyncio.wait_for(self.reports.get(),2))["buttons"], ["a"])
+                await page.evaluate("window.dispatchEvent(new Event('blur'))")
+                neutral = await asyncio.wait_for(self.reports.get(), 2)
+                self.assertEqual((neutral["buttons"], neutral["axes"]), ([], [0] * 6))
+                await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                self.assertTrue(self.reports.empty())
+                await page.evaluate("window.dispatchEvent(new Event('focus'))")
+                self.assertEqual((await asyncio.wait_for(self.reports.get(), 2))["buttons"], ["a"])
                 await page.evaluate("""Object.defineProperty(document, 'hidden', {value:true, configurable:true});
                     document.dispatchEvent(new Event('visibilitychange'));""")
                 hidden = await asyncio.wait_for(self.reports.get(),2)
@@ -511,7 +537,7 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await page.evaluate("audioContext.state"), "closed")
 
                 second = await page.context.new_page()
-                await second.goto(self.origin)
+                await second.goto(self.origin + "/#access=" + self.keys["browser"])
                 await second.locator("#standby").wait_for()
                 self.assertEqual(await second.locator("#display canvas").count(), 0)
                 await second.locator("#takeover").click()
@@ -520,6 +546,7 @@ class Viewer(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await page.locator("#toolbar").is_hidden())
                 await second.close()
                 await page.wait_for_function("document.querySelector('#glance').classList.contains('live')")
+                self.assertEqual(await page.locator("#keyboard-mode").input_value(), "off")
                 from viewer_session import SESSION
                 await self.client.server.app[SESSION].active.close()
                 await page.wait_for_function("""() => {

@@ -142,7 +142,7 @@ class Installers(unittest.TestCase):
             'case "$url" in\n'
             '  */couchmix.pyz) cp "$FIXTURE" "$out";;\n'
             '  *cpython-3.13.18%2B20261201-aarch64-apple-darwin-install_only_stripped.tar.gz)\n'
-            '    if [ -n "${CORRUPT_PY:-}" ]; then echo corrupt > "$out"; else cp "$PY_FIXTURE" "$out"; fi;;\n'
+            '    cp "$PY_FIXTURE" "$out"; if [ -n "${CORRUPT_PY:-}" ]; then printf "\\0" >> "$out"; fi;;\n'
             '  *) echo "unexpected url: $url" >&2; exit 1;;\n'
             'esac\n'
         )
@@ -161,11 +161,16 @@ class Installers(unittest.TestCase):
                    COUCHMIX_ARTIFACT_DIR="", XDG_DATA_HOME="",
                    PATH=os.pathsep.join([str(tools), "/usr/bin", "/bin"]))
 
-        # Corrupt Python archive must fail SHA-256 verification and not install couchmix.
-        bad = subprocess.run(["sh", str(script)], env=dict(env, CORRUPT_PY="1"), capture_output=True)
-        self.assertNotEqual(bad.returncode, 0)
-        self.assertIn(b"SHA-256", bad.stderr)
-        self.assertFalse((home / ".local/bin/couchmix").exists())
+        # The mismatched archive is still extractable. Bash normally clears
+        # errexit inside command substitution, so the verifier must propagate
+        # its own failure before extracting or running the interpreter.
+        for shell in ("sh", "bash"):
+            if shutil.which(shell):
+                bad = subprocess.run([shell, str(script)], env=dict(env, CORRUPT_PY="1"), capture_output=True)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn(b"SHA-256", bad.stderr)
+                self.assertFalse((home / ".local/bin/couchmix").exists())
+                self.assertIn("exit 99", (runtime / "bin/python3").read_text())
 
         # Valid download installs standalone Python and runs the CLI through it.
         ok = subprocess.run(["sh", str(script)], env=env, check=True, capture_output=True, text=True)

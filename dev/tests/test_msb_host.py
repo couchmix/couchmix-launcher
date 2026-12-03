@@ -34,6 +34,11 @@ class HostChecks(unittest.TestCase):
                     host.find_msb()
                 download.assert_not_called()
 
+    def test_dev_host_preflight_detects_unavailable_mac_virtualization(self):
+        with patch.object(host, "_target", return_value="darwin-aarch64"), \
+                patch.object(host.subprocess, "check_output", return_value=b"0"):
+            self.assertIn("HVF is unavailable", host.sim_host_issue())
+
     def test_missing_windows_arch_query_cannot_admit_emulated_python(self):
         import ctypes
         with patch.object(ctypes, "windll", None, create=True), \

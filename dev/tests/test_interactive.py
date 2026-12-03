@@ -301,18 +301,21 @@ while not (state / "finish").exists():
             root = Path(tmp)
             sdk = root / "sdk"
             sdk.mkdir()
-            shutil.copyfile(Path(TOOL).parent / "build_tasks.py", root / "build_tasks.py")
+            from sdk import bootstrap
+            shutil.copyfile(bootstrap.__file__, sdk / "bootstrap.py")
+            shutil.copyfile(Path(TOOL).parent / "sdk/host.py", sdk / "host.py")
             (sdk / "__init__.py").touch()
             started = root / "started"
             (sdk / "toolchain.py").write_text(
                 "from pathlib import Path\nimport time\n"
-                "def build_environment():\n"
+                "def build_environment(**kwargs):\n"
                 f"    Path({str(started)!r}).touch()\n"
                 "    time.sleep(30)\n")
             def quit_when_started():
                 if started.exists():
                     raise cli.DevQuit()
-            with patch.object(cli, "ARCHIVE", tmp), self.assertRaises(cli.DevQuit):
+            with patch.object(bootstrap, "__file__", str(sdk / "bootstrap.py")), \
+                    patch.dict(os.environ, COUCHMIX_CACHE_DIR=tmp), self.assertRaises(cli.DevQuit):
                 cli.build_sdk_environment(quit_when_started)
 
     def test_exit_before_first_launch_reports_sim_state_without_quitting_another_cart(self):
@@ -354,8 +357,12 @@ while not (state / "finish").exists():
                 patch.object(cli, "say", side_effect=OSError(errno.EIO, "Input/output error")):
             make_agent.return_value.sup.side_effect = [
                 {"sim_idle_stop": True}, {"sim_idle_stop": True}, {"ok": True, "accepted": True}]
-            with self.assertRaises(KeyboardInterrupt), cli.dev_agent(argparse.Namespace(), sim, Mock()):
-                signal.raise_signal(signal.SIGHUP)
+            def session(args):
+                with cli.dev_agent(args, sim, Mock()):
+                    signal.raise_signal(signal.SIGHUP)
+            with patch.object(cli, "cmd_dev", session), self.assertRaises(SystemExit) as stopped:
+                cli.main(["dev"])
+            self.assertEqual(stopped.exception.code, 130)
             call = make_agent.return_value.sup.call_args
             self.assertEqual(call.args, ("sim_idle_stop",))
             self.assertEqual(call.kwargs["seconds"], 25 * 60)
@@ -412,7 +419,7 @@ time.sleep(30)
 
     def test_default_and_explicit_sim_do_not_probe_the_lan(self):
         cli = load_tool()
-        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+        with patch("msb_host.sim_host_issue", return_value=None), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
                 patch.object(cli, "load_consoles", return_value={"default": None, "consoles": {}}), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
             for target_flag in (None, "sim"):
@@ -506,7 +513,7 @@ time.sleep(30)
             def mark_dirty(self): pass
             def wait(self, timeout): pass
 
-        project = argparse.Namespace(name="demo", dir=".", cfg={}, build_cmd=None, scan=lambda captures: {},
+        project = argparse.Namespace(name="demo", dir=".", cfg={}, build_cmd=None, created_outputs=None, scan=lambda captures: {},
                                      build=Mock(return_value=(True, "", 0.0)))
         args = argparse.Namespace(target=None, console=None, verbose=False, viewer_port=None, no_open=True)
         discovered = {"id": ID, "name": "Living room", "port": 7979, "addrs": ["127.0.0.1"], "next": "ready"}
@@ -514,7 +521,7 @@ time.sleep(30)
                  "key": "/tmp/id_ed25519", "paired_at": 1}
         store_empty = {"default": None, "consoles": {}}
         store_paired = {"default": ID, "consoles": {ID: entry}}
-        with patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
+        with patch("msb_host.sim_host_issue", return_value=None), patch.dict(os.environ, COUCHMIX_CONSOLE=""), \
                 patch.object(cli, "load_consoles", return_value=store_empty), \
                 patch.object(cli, "discover", side_effect=AssertionError("unexpected LAN discovery")):
             sim = cli.dev_target(args, project)

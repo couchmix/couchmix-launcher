@@ -21,14 +21,24 @@ async def finish_on_eof(*streams):
 
 
 class ViewerSession:
-    def __init__(self):
+    def __init__(self, owner_file):
+        self.owner_file = owner_file
+        try:
+            self.resume = owner_file.read_text().strip()
+        except FileNotFoundError:
+            self.resume = None
+        self.preferred_resume = self.resume
+        self.promotion = None
         self.tabs = {}
         self.active = None
+        self.rejoining = None
         self.token = None
         self.streams = set()
         self.revoked = asyncio.Event()
         self.tab_lock = asyncio.Lock()
         self.open_until = 0.0
+        self.launch_ticket = None
+        self.launch_expires = 0.0
         self.publisher = None
         self.needs_snapshot = False
         self.next_line = 0
@@ -47,38 +57,82 @@ class ViewerSession:
         claimed = not self.tabs and time.monotonic() >= self.open_until
         if claimed:
             self.open_until = time.monotonic() + 8
-        elif self.active in self.tabs:
-            self.tabs[self.active].put_nowait({"focus": True})
+        elif request.query.get("focus") == "1" and self.active in self.tabs:
+            self.tabs[self.active].put_nowait({"active": True, "token": self.token, "focus": True})
         reply = {"open": claimed}
+        if claimed and request.query.get("launch") == "1":
+            self.launch_ticket = secrets.token_hex(32)
+            self.launch_expires = time.monotonic() + 60
+            reply["launch"] = self.launch_ticket
         if request.query.get("focus") == "1":
             reply["connected"] = self.active is not None
         return web.json_response(reply)
 
-    async def activate(self, tab):
+    async def activate(self, tab, *, provisional=False):
         # Invalidate the old token first and wait for streams to release the
         # console input socket and audio monitor before granting a new one.
+        if self.promotion is not None and self.promotion is not asyncio.current_task():
+            self.promotion.cancel()
+        self.promotion = None
         previous, self.active, self.token = self.active, None, None
         if previous in self.tabs:
             self.tabs[previous].put_nowait({"active": False})
         self.revoked.set()
         await asyncio.gather(*self.streams, return_exceptions=True)
         if tab is not None:
+            self.rejoining = None
             self.revoked = asyncio.Event()
             self.active, self.token = tab, secrets.token_hex(24)
-            self.tabs[tab].put_nowait({"active": True, "token": self.token})
+            self.resume = secrets.token_hex(24)
+            if not provisional:
+                self.preferred_resume = self.resume
+                self.owner_file.write_text(self.resume)
+            self.tabs[tab].put_nowait({"active": True, "token": self.token, "resume": self.resume})
+
+    def await_owner(self):
+        if not self.tabs or self.promotion:
+            return
+
+        async def promote():
+            await asyncio.sleep(2)
+            async with self.tab_lock:
+                self.promotion = None
+                if self.active is None and self.tabs:
+                    await self.activate(next(iter(self.tabs)), provisional=True)
+
+        self.promotion = asyncio.create_task(promote())
+
+    async def cleanup(self, app):
+        if self.promotion:
+            self.promotion.cancel()
+            await asyncio.gather(self.promotion, return_exceptions=True)
 
     async def viewer(self, request):
-        ws = web.WebSocketResponse(max_msg_size=256, heartbeat=15)
+        ws = web.WebSocketResponse(max_msg_size=256, heartbeat=15, protocols=("couchmix",))
         await ws.prepare(request)
         updates = asyncio.Queue()
         try:
             async with self.tab_lock:
                 self.tabs[ws] = updates
                 self.open_until = 0
-                if self.active is None:
+                resume = request.query.get("resume")
+                returning = resume and resume == self.resume
+                provisional = self.resume != self.preferred_resume
+                if provisional and resume and resume == self.preferred_resume:
+                    # A sleeping background tab may reconnect many seconds
+                    # before the owner. Automatic promotion cannot supersede
+                    # the saved preference. An explicit takeover always can.
                     await self.activate(ws)
+                elif self.active is None and (returning or not self.resume):
+                    await self.activate(ws, provisional=bool(returning and provisional))
                 else:
+                    if returning:
+                        # A reload can overlap the old socket, and a duplicated
+                        # tab can inherit sessionStorage. Keep the live owner.
+                        self.rejoining = ws
                     updates.put_nowait({"active": False})
+                    if self.active is None:
+                        self.await_owner()
 
             async def notify():
                 while True:
@@ -101,8 +155,12 @@ class ViewerSession:
         finally:
             async with self.tab_lock:
                 self.tabs.pop(ws, None)
+                if self.rejoining is ws:
+                    self.rejoining = None
                 if self.active is ws:
-                    await self.activate(next(iter(self.tabs), None))
+                    await self.activate(self.rejoining, provisional=self.resume != self.preferred_resume)
+                    if self.active is None:
+                        self.await_owner()
         return ws
 
     async def owned(self, request, handler):
@@ -235,7 +293,7 @@ class ViewerSession:
         return web.json_response(result)
 
     async def subscribe(self, request):
-        ws = web.WebSocketResponse(max_msg_size=1024)
+        ws = web.WebSocketResponse(max_msg_size=1024, protocols=("couchmix",))
         await ws.prepare(request)
         queue = asyncio.Queue(maxsize=64)
         for event in self.replay():
@@ -276,6 +334,8 @@ def valid_event(data):
                 and all(isinstance(line, str) and len(line) <= 1024 for line in lines))
     if state in ("build_error", "crashed"):
         fields = {"state", "message", "file", "line", "snippet", "editor_url"}
+        if state == "crashed":
+            fields.add("log_tail")
         if state == "crashed" and data.get("building") is True:
             fields.add("building")
         url = data.get("editor_url")
@@ -284,7 +344,7 @@ def valid_event(data):
                      and url.startswith(("vscode://file/", "cursor://file/"))))
                 and isinstance(data.get("message"), str) and 0 < len(data["message"]) <= 2048
                 and all(isinstance(data.get(key, ""), str) and len(data.get(key, "")) <= 1024
-                        for key in ("file", "snippet"))
+                        for key in ("file", "snippet", "log_tail"))
                 and ("line" not in data or (type(data["line"]) is int and data["line"] > 0)))
     return False
 
@@ -302,8 +362,9 @@ def valid_snapshot(events):
 SESSION = web.AppKey("viewer_session", ViewerSession)
 
 
-def register(app):
-    session = app[SESSION] = ViewerSession()
+def register(app, owner_file):
+    session = app[SESSION] = ViewerSession(owner_file)
+    app.on_cleanup.append(session.cleanup)
     app.router.add_get("/api/viewer", session.status)
     app.router.add_get("/ws/viewer", session.viewer)
     app.router.add_post("/_dev/open", session.claim)

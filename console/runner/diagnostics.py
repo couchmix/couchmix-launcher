@@ -1,8 +1,10 @@
 """Bound process evidence without putting proc reads on a deadline path."""
 
+from contextlib import ExitStack
 import hashlib
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import threading
@@ -23,27 +25,49 @@ def symbolize_crash(game, bwrap):
     try:
         with open(game.log_path, "rb") as log:
             log.seek(max(0, os.fstat(log.fileno()).st_size - 8192))
-            matches = re.findall(rb"^couchmix-backtrace:((?: [a-f0-9]{16}){1,25})$", log.read(8192), re.M)
+            matches = re.findall(rb"(?:^couchmix-executable: ([a-f0-9]{1,16}) ([a-f0-9]{1,16}) ([a-f0-9]{0,2048})\n)?"
+                                 rb"^couchmix-backtrace:((?: [a-f0-9]{16}){1,25})$", log.read(8192), re.M)
     except OSError:
         return []
     if not matches:
         return []
-    addresses = matches[-1].decode("ascii").split()[:16]
+    device, inode, encoded, offsets = matches[-1]
+    addresses = offsets.decode("ascii").split()[:16]
     frames = [{"address": hex(int(offset, 16))} for offset in addresses]
     # Debug sections are cart input. Give the native decoder just the exact
     # executable it needs, with the game's syscall restrictions and no network.
     # Bound memory, runtime and output independently of the contents of DWARF.
     try:
-        with os.fdopen(seccomp_filter_fd(), "rb") as policy, tempfile.TemporaryFile() as output:
+        # Pin the leaf through directory descriptors. Treat every marker in
+        # the game-controlled log as untrusted, including the reported path.
+        if not device or not inode:
+            return frames
+        relative = os.fsdecode(bytes.fromhex(encoded.decode())) if encoded else game.man.program
+        parts = relative.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            return frames
+        with ExitStack() as stack:
+            directory = os.open(game.tree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, directory)
+            for part in parts[:-1]:
+                directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                stack.callback(os.close, directory)
+            binary = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            stack.callback(os.close, binary)
+            identity = os.fstat(binary)
+            if not stat.S_ISREG(identity.st_mode) or (identity.st_dev, identity.st_ino) != (int(device, 16), int(inode, 16)):
+                return frames
+            policy = stack.enter_context(os.fdopen(seccomp_filter_fd(), "rb"))
+            output = stack.enter_context(tempfile.TemporaryFile())
             command = [bwrap, "--unshare-all", "--unshare-user", "--die-with-parent", "--disable-userns", "--clearenv",
                        "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib"]
             if os.path.isdir("/usr/lib64"):
                 command += ["--symlink", "usr/lib64", "/lib64"]
-            command += ["--ro-bind", os.path.join(game.tree, game.man.program), "/game",
+            command += ["--ro-bind", f"/proc/self/fd/{binary}", "/game",
                         "--remount-ro", "/", "--seccomp", str(policy.fileno()), "--",
                         "/usr/bin/prlimit", "--as=536870912", "--cpu=2", "--fsize=65536", "--",
                         "/usr/bin/addr2line", "-f", "-C", "-e", "/game", *addresses]
-            subprocess.run(command, pass_fds=(policy.fileno(),), stdin=subprocess.DEVNULL,
+            subprocess.run(command, pass_fds=(policy.fileno(), binary), stdin=subprocess.DEVNULL,
                            stdout=output, stderr=subprocess.DEVNULL, timeout=3, check=True)
             output.seek(0)
             lines = output.read(65536).decode("utf-8", "replace").splitlines()
@@ -53,7 +77,7 @@ def symbolize_crash(game, bwrap):
                 match = re.fullmatch(r"(.+):([1-9][0-9]{0,8})(?: \(discriminator [0-9]+\))?", location)
                 if match:
                     frame.update(file=match[1][:512], line=int(match[2]))
-    except (OSError, RuntimeError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         pass  # A stripped executable, old image or decoder failure still has PCs.
     return frames
 

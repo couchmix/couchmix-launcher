@@ -9,9 +9,7 @@ def main():
     operation = sys.argv[2]
     args = json.loads(sys.argv[3])
     try:
-        if operation == "sdk":
-            result = toolchain.build_environment()
-        elif operation == "audit-tree":
+        if operation == "audit-tree":
             result = toolchain.audit_tree(**args)
         elif operation == "audit-archive":
             result = toolchain.audit_archive(**args)

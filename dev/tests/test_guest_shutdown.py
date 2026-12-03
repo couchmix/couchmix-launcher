@@ -1,4 +1,5 @@
 """Run with COUCHMIX_TEST_CONSOLE_OCI pointing to a built console OCI archive."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -62,7 +63,13 @@ class GuestShutdown(unittest.TestCase):
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/stats?ready=1", timeout=2):
+                    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/stats?ready=1")
+                    try:
+                        keys = msb("exec", "shutdown", "--", "cat", "/home/couch/couchmix/.viewer-keys", check=False)
+                        request.add_header("X-Couchmix-Host", json.loads(keys)["host"])
+                    except ValueError:
+                        pass  # Older fixture images predate viewer authentication.
+                    with urllib.request.urlopen(request, timeout=2):
                         break
                 except OSError:
                     time.sleep(.25)

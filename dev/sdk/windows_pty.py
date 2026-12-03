@@ -61,7 +61,7 @@ def _api():
     return kernel
 
 
-def run(command, timeout, consume):
+def run(command, timeout, consume, *, env=None):
     """Run a noninteractive command with its own console. Return its exit code.
 
     A dedicated reader drains even during ClosePseudoConsole, which can block
@@ -123,8 +123,14 @@ def run(command, timeout, consume):
             startup.lpAttributeList = ctypes.addressof(attributes)
             process = _ProcessInfo()
             args = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))
-            if not kernel.CreateProcessW(None, args, None, None, False, 0x00080000,
-                                         None, None, ctypes.byref(startup), ctypes.byref(process)):
+            environment = None
+            flags = 0x00080000  # EXTENDED_STARTUPINFO_PRESENT
+            if env is not None:
+                block = "\0".join(f"{key}={value}" for key, value in sorted(env.items(), key=lambda pair: pair[0].upper()))
+                environment = ctypes.create_unicode_buffer(block + "\0")
+                flags |= 0x400  # CREATE_UNICODE_ENVIRONMENT
+            if not kernel.CreateProcessW(None, args, None, None, False, flags,
+                                         environment, None, ctypes.byref(startup), ctypes.byref(process)):
                 raise ctypes.WinError(ctypes.get_last_error())
             stack.callback(kernel.CloseHandle, process.process)
             kernel.CloseHandle(process.thread)
@@ -147,8 +153,14 @@ def run(command, timeout, consume):
             if not kernel.GetExitCodeProcess(process.process, ctypes.byref(code)):
                 raise ctypes.WinError(ctypes.get_last_error())
         except BaseException:
-            kernel.TerminateProcess(process.process, 1)
-            kernel.WaitForSingleObject(process.process, 5000)
+            # Ctrl-C in the CLI console does not reach msb's pseudoconsole.
+            try:
+                os.write(input_write, b"\x03")
+            except OSError:
+                pass
+            if kernel.WaitForSingleObject(process.process, 5000) != 0:
+                kernel.TerminateProcess(process.process, 1)
+                kernel.WaitForSingleObject(process.process, 5000)
             raise
     if failure:
         raise failure[0]

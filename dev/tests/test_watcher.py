@@ -20,6 +20,59 @@ from test_tool import load_tool  # noqa: E402
 
 
 class FileWatcherTests(unittest.TestCase):
+    def test_each_edit_to_the_same_input_during_successive_builds_is_kept(self):
+        native = mock.Mock(backend="inotify")
+        files = {"main.c": 1}
+        inputs = watcher.BuildWatch(native, files.copy, created_outputs=set())
+        with mock.patch.object(watcher.time, "sleep"):
+            for version in range(1, 5):
+                self.assertTrue(inputs.pending()[0])
+                self.assertEqual(inputs.current, {"main.c": version})
+                files["main.c"] += 1
+                inputs.complete()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs native inotify")
+    def test_recreated_directory_after_move_is_watched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project"
+            src = root / "src"
+            src.mkdir(parents=True)
+            with watcher.FileWatcher(root) as w:
+                src.rename(Path(tmp) / "trash")
+                src.mkdir()
+                # Wait for the worker to install the new inode's watch.
+                deadline = time.monotonic() + 1
+                while time.monotonic() < deadline:
+                    w.clear()
+                    (src / "probe").touch()
+                    if w.wait(0.05):
+                        break
+                time.sleep(0.05)
+                w.clear()
+                (src / "probe").write_text("saved")
+                self.assertTrue(w.wait(0.5))
+                self.assertEqual(w.backend, "inotify")
+
+    @unittest.skipUnless(os.name == "posix", "requires symlink support")
+    def test_external_symlink_edits_trigger_reconciliation(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(watcher, "RECONCILE_INTERVAL", 0.04):
+            root = Path(tmp) / "project"
+            assets = Path(tmp) / "assets"
+            root.mkdir()
+            assets.mkdir()
+            (root / "assets").symlink_to(assets)
+            with watcher.FileWatcher(root) as w:
+                w.clear()
+                (assets / "level").write_text("updated")
+                self.assertTrue(w.wait(0.5))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs native inotify")
+    def test_broken_native_event_stream_switches_to_poll(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(watcher.select, "select", side_effect=OSError):
+            with watcher.FileWatcher(tmp) as w:
+                self.assertTrue(w.wait(1))
+                self.assertEqual(w.backend, "poll")
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "inotify backend is Linux-only")
     def test_inotify_detects_edits_deletes_renames_and_new_subdirs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -162,12 +215,12 @@ class FileWatcherTests(unittest.TestCase):
         latency, flags = services.FSEventStreamCreate.call_args.args[-2:]
         self.assertEqual(latency, 0.02)
         self.assertFalse(flags & 0x02, "NoDefer delivers the first event before coalescing")
-        cli = load_tool()
+        system.dispatch_sync_f.assert_called_once()
         w = mock.Mock(backend="fsevents")
         final = {"a.c": 1, "b.c": 1}
         scan = mock.Mock(side_effect=[final, final])
-        with mock.patch.object(cli.time, "sleep") as sleep:
-            self.assertEqual(cli.settle_edits(w, scan, {"a.c": 1}), final)
+        with mock.patch.object(watcher.time, "sleep") as sleep:
+            self.assertEqual(watcher.settle_edits(w, scan, {"a.c": 1}), final)
         self.assertEqual(sleep.call_args_list, [mock.call(0.02), mock.call(0.02)])
 
     def test_dev_builds_once_after_a_multi_file_save(self):
@@ -175,7 +228,7 @@ class FileWatcherTests(unittest.TestCase):
         cli.dev_modules()
         import terminal_ui
 
-        project = mock.Mock(build_cmd="build", dir=os.getcwd())
+        project = mock.Mock(build_cmd="build", dir=os.getcwd(), created_outputs=None)
         files = {"a.c": 0, "b.c": 0}
         project.scan.side_effect = lambda captures: files.copy()
         built = []
@@ -206,7 +259,8 @@ class FileWatcherTests(unittest.TestCase):
                 mock.patch.object(cli, "viewer_attachment", return_value=nullcontext()), \
                 mock.patch.object(terminal_ui, "Terminal", return_value=nullcontext(mock.Mock(tty=False))), \
                 mock.patch.object(terminal_ui, "LiveLog"), self.assertRaises(KeyboardInterrupt):
-            cli.dev_session(mock.Mock(verbose=False, viewer_port=5999), project, mock.Mock(), set())
+            target = mock.Mock(viewer_keys={"host": "a" * 64, "browser": "b" * 64})
+            cli.dev_session(mock.Mock(verbose=False, viewer_port=5999), project, target, set())
         self.assertEqual(built, [{"a.c": 0, "b.c": 0}, {"a.c": 1, "b.c": 1}])
         events = [call.args[2] for call in post.call_args_list
                   if call.args[1] == "/_dev/build" and call.args[2]["state"] != "log"]

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tempfile
 import zipfile
 
@@ -37,20 +38,40 @@ def upgrade(app):
     assets = release.get("assets")
     if not isinstance(assets, list):
         raise ValueError(f"{tag} release has no asset list")
-    asset = next((entry for entry in assets if isinstance(entry, dict) and entry.get("name") == "couchmix.pyz"), {})
+    if os.name == "nt":
+        managed = Path(os.environ["LOCALAPPDATA"]) / "couchmix" / "couchmix.pyz"
+        installer = "install.ps1"
+    else:
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        managed = data / "couchmix" / "couchmix.pyz"
+        installer = "install.sh"
+    # A portable zipapp can live anywhere. Only the managed installation
+    # owns the platform wrapper and the installer's versioned Python runtime.
+    name = installer if app == managed.resolve() else "couchmix.pyz"
+    asset = next((entry for entry in assets if isinstance(entry, dict) and entry.get("name") == name), {})
     digest = asset.get("digest") or ""
     if not isinstance(digest, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
-        raise ValueError(f"{tag} has no verified couchmix.pyz asset")
-    url = f"https://github.com/{repository}/releases/download/{tag}/couchmix.pyz"
+        raise ValueError(f"{tag} has no verified {name} asset")
+    url = f"https://github.com/{repository}/releases/download/{tag}/{name}"
     with tempfile.TemporaryDirectory(dir=app.parent) as work:
-        staged = Path(work) / "couchmix.pyz"
+        staged = Path(work) / name
         checksum = hashlib.sha256()
         with _release_stream(url) as response, staged.open("wb") as dest:
             for chunk in iter(lambda: response.read(1 << 20), b""):
                 checksum.update(chunk)
                 dest.write(chunk)
         if "sha256:" + checksum.hexdigest() != digest:
-            raise ValueError(f"SHA-256 mismatch for {tag} couchmix.pyz")
+            raise ValueError(f"SHA-256 mismatch for {tag} {name}")
+        if name == installer:
+            if os.name == "nt":
+                powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+                command = [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", staged]
+            else:
+                command = ["/bin/sh", staged]
+            result = subprocess.run(command)
+            if result.returncode:
+                raise RuntimeError(f"{name} exited with status {result.returncode}")
+            return f"Upgraded Couchmix from {current} to {latest[1]}."
         with zipfile.ZipFile(staged) as archive:
             if archive.read("sdk/kit-version.txt").decode("ascii").strip() != latest[1]:
                 raise ValueError(f"downloaded kit version does not match {tag}")

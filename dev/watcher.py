@@ -17,6 +17,66 @@ import threading
 import time
 
 FSEVENTS_LATENCY = 0.02
+# Native subtree streams do not report external symlink target changes.
+RECONCILE_INTERVAL = 2.0
+
+
+class BuildWatch:
+    """Track the input snapshot used by the compiler across edit/build races."""
+    def __init__(self, watcher, scan, base=None, created_outputs=None):
+        self.watcher = watcher
+        self.scan = scan
+        self.base = base
+        self.current = None
+        self.created_outputs = created_outputs
+        self.new_files = set()
+
+    def pending(self, manual=False, initial=None):
+        if initial is not None or self.current is None or self.watcher.changed():
+            self.watcher.clear()
+            self.current = initial if initial is not None else self.scan()
+        detection = None
+        if self.base is not None and self.current != self.base:
+            detection = time.monotonic()
+            if not manual:
+                self.current = settle_edits(self.watcher, self.scan, self.current)
+        return manual or self.current != self.base, detection
+
+    def complete(self):
+        # A watched input may be saved during any number of consecutive builds.
+        self.base = self.current.copy()
+        self.watcher.clear()
+        self.current = self.scan()
+        if self.created_outputs is not None:
+            # With the legacy catch-all glob, a new file rewritten by the
+            # next build is a likely generator output. Keep watching it for
+            # edits between builds. Existing inputs and source trees always
+            # get another build when the developer saves during compilation.
+            self.created_outputs.update(path for path in self.new_files & self.current.keys()
+                                        if self.current[path] != self.base.get(path))
+            self.new_files = {
+                path for path in self.current.keys() - self.base.keys()
+                if not path.startswith(("src/", "assets/"))
+                and not path.lower().endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".rs", ".zig"))
+            }
+            self.created_outputs.intersection_update(self.current)
+            for path in self.created_outputs:
+                self.base[path] = self.current[path]
+        if self.current != self.base:
+            self.watcher.mark_dirty()
+
+
+def settle_edits(watcher, scan, snapshot):
+    """Debounce editor saves without starving builds when the editor stays busy."""
+    interval = FSEVENTS_LATENCY if watcher.backend == "fsevents" else 0.05
+    for _ in range(round(0.5 / interval)):
+        time.sleep(interval)
+        watcher.clear()
+        again = scan()
+        if again == snapshot:
+            break
+        snapshot = again
+    return snapshot
 
 
 class _PollBackend:
@@ -58,12 +118,13 @@ class _InotifyBackend:
         libc.inotify_init1.restype = ctypes.c_int
         libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
         libc.inotify_add_watch.restype = ctypes.c_int
+        libc.inotify_rm_watch.argtypes = [ctypes.c_int, ctypes.c_int]
+        libc.inotify_rm_watch.restype = ctypes.c_int
         self._libc = libc
         self._root = os.path.abspath(root)
         self._on_change = on_change
         self._on_overflow_fallback = on_overflow_fallback
         self._wd_to_path = {}
-        self._path_to_wd = {}
         self._closed = False
         fd = libc.inotify_init1(self._IN_NONBLOCK | self._IN_CLOEXEC)
         if fd < 0:
@@ -82,19 +143,13 @@ class _InotifyBackend:
         self._thread.start()
 
     def _add_dir(self, path):
-        if path in self._path_to_wd:
-            return
         wd = self._libc.inotify_add_watch(self._fd, os.fsencode(path), self._MASK)
         if wd < 0:
             err = ctypes.get_errno()
             if err in (errno.ENOENT, errno.ENOTDIR, errno.EACCES):
                 return
             raise OSError(err, os.strerror(err))
-        old = self._wd_to_path.get(wd)
-        if old is not None and old != path:
-            self._path_to_wd.pop(old, None)
         self._wd_to_path[wd] = path
-        self._path_to_wd[path] = wd
 
     def _add_tree(self, top):
         self._add_dir(top)
@@ -109,6 +164,13 @@ class _InotifyBackend:
                 self._add_dir(full)
 
     def _run(self):
+        try:
+            self._read_events()
+        finally:
+            if not self._closed:
+                self._on_overflow_fallback()
+
+    def _read_events(self):
         while not self._closed:
             try:
                 readable, _, _ = select.select([self._fd, self._wake_r], [], [])
@@ -135,30 +197,32 @@ class _InotifyBackend:
                 raw_name = data[pos:pos + length]
                 pos += length
                 if mask & self._IN_Q_OVERFLOW:
+                    return  # The queue lost directory moves. Reconcile by polling.
+                if mask & self._IN_IGNORED:
+                    self._wd_to_path.pop(wd, None)
+                    continue
+                parent = self._wd_to_path.get(wd)
+                if parent == self._root and mask & (self._IN_DELETE_SELF | self._IN_MOVE_SELF):
+                    return
+                if not parent or not mask & self._IN_ISDIR:
+                    continue
+                name = os.fsdecode(raw_name.rstrip(b"\0"))
+                if not name:
+                    continue
+                sub = os.path.join(parent, name)
+                if mask & self._IN_MOVED_FROM:
+                    # Watches follow inodes even outside the project. Detach the
+                    # old subtree before accepting a new directory at this path.
+                    for child_wd, path in list(self._wd_to_path.items()):
+                        if path == sub or path.startswith(sub + os.sep):
+                            self._libc.inotify_rm_watch(self._fd, child_wd)
+                            self._wd_to_path.pop(child_wd, None)
+                if mask & (self._IN_CREATE | self._IN_MOVED_TO) and not os.path.islink(sub):
                     try:
-                        self._add_tree(self._root)
+                        self._add_tree(sub)
                     except OSError:
-                        self._on_overflow_fallback()
                         return
                     self._on_change()
-                    continue
-                if mask & self._IN_IGNORED:
-                    gone = self._wd_to_path.pop(wd, None)
-                    if gone is not None and self._path_to_wd.get(gone) == wd:
-                        del self._path_to_wd[gone]
-                    continue
-                if (mask & self._IN_ISDIR) and (mask & (self._IN_CREATE | self._IN_MOVED_TO)):
-                    name = os.fsdecode(raw_name.rstrip(b"\0"))
-                    parent = self._wd_to_path.get(wd)
-                    if parent and name:
-                        sub = os.path.join(parent, name)
-                        if not os.path.islink(sub):
-                            try:
-                                self._add_tree(sub)
-                            except OSError:
-                                self._on_overflow_fallback()
-                                return
-                            self._on_change()
 
     def _close_fds(self):
         for attr in ("_fd", "_wake_r", "_wake_w"):
@@ -180,7 +244,7 @@ class _InotifyBackend:
             except OSError:
                 pass
         if hasattr(self, "_thread"):
-            self._thread.join(timeout=2.0)
+            self._thread.join()
         self._close_fds()
 
 
@@ -230,6 +294,9 @@ class _FSEventsBackend:
 
         libsystem.dispatch_queue_create.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
         libsystem.dispatch_queue_create.restype = ctypes.c_void_p
+        self._dispatch_callback = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+        libsystem.dispatch_sync_f.argtypes = [ctypes.c_void_p, ctypes.c_void_p, self._dispatch_callback]
+        libsystem.dispatch_sync_f.restype = None
         libsystem.dispatch_release.argtypes = [ctypes.c_void_p]
         libsystem.dispatch_release.restype = None
 
@@ -290,6 +357,9 @@ class _FSEventsBackend:
         if self._stream:
             self._cs.FSEventStreamStop(self._stream)
             self._cs.FSEventStreamInvalidate(self._stream)
+            # Invalidation ends delivery. Drain callbacks already running on
+            # our serial queue before releasing the stream and ctypes callback.
+            self._libsystem.dispatch_sync_f(self._queue, None, self._dispatch_callback(lambda _: None))
             self._cs.FSEventStreamRelease(self._stream)
             self._stream = None
         if self._queue:
@@ -311,7 +381,7 @@ class _Win32Backend:
     _WAIT_OBJECT_0 = 0x00000000
     _INFINITE = 0xFFFFFFFF
 
-    def __init__(self, root, on_change):
+    def __init__(self, root, on_change, on_failure):
         from ctypes import wintypes
 
         class OVERLAPPED(ctypes.Structure):
@@ -357,6 +427,7 @@ class _Win32Backend:
         self._wintypes = wintypes
         self._OVERLAPPED = OVERLAPPED
         self._on_change = on_change
+        self._on_failure = on_failure
         self._closed = False
         invalid = wintypes.HANDLE(-1).value
         handle = k32.CreateFileW(
@@ -380,6 +451,13 @@ class _Win32Backend:
         self._thread.start()
 
     def _run(self):
+        try:
+            self._read_events()
+        finally:
+            if not self._closed:
+                self._on_failure()
+
+    def _read_events(self):
         buf = ctypes.create_string_buffer(65536)
         handles = (self._wintypes.HANDLE * 2)(self._io_event, self._stop_event)
         nbytes = self._wintypes.DWORD()
@@ -418,7 +496,7 @@ class _Win32Backend:
         if self._stop_event:
             self._k32.SetEvent(self._stop_event)
         if hasattr(self, "_thread"):
-            self._thread.join(timeout=2.0)
+            self._thread.join()
         self._close_handles()
 
 
@@ -443,6 +521,7 @@ class FileWatcher:
         self._force_poll = bool(force_poll)
         self._extra_paths = tuple(os.path.abspath(os.fspath(p)) for p in extra_paths)
         self._extra_interval = extra_interval
+        self._reconcile = time.monotonic() + RECONCILE_INTERVAL
         self._extra_next = 0.0
         self._extra_stamps = self._stat_extra() if self._extra_paths else ()
         self._backend_obj = self._open_backend()
@@ -457,7 +536,7 @@ class FileWatcher:
             if sys.platform.startswith("linux"):
                 return _InotifyBackend(self.root, self._dirty.set, self._enter_poll_fallback)
             if sys.platform == "win32":
-                return _Win32Backend(self.root, self._dirty.set)
+                return _Win32Backend(self.root, self._dirty.set, self._enter_poll_fallback)
         except (OSError, AttributeError, ValueError):
             pass
         return _PollBackend()
@@ -499,6 +578,7 @@ class FileWatcher:
 
     def clear(self):
         self._dirty.clear()
+        self._reconcile = time.monotonic() + RECONCILE_INTERVAL
         if self._extra_paths:
             self._extra_stamps = self._stat_extra()
             self._extra_next = time.monotonic() + self._extra_interval
@@ -506,7 +586,7 @@ class FileWatcher:
     def changed(self):
         if self.backend == "poll":
             return True
-        if self._dirty.is_set():
+        if self._dirty.is_set() or time.monotonic() >= self._reconcile:
             return True
         return self._check_extra()
 
@@ -515,9 +595,8 @@ class FileWatcher:
             if timeout > 0:
                 time.sleep(timeout)
             return True
-        if self._dirty.wait(timeout):
-            return True
-        return self._check_extra()
+        self._dirty.wait(min(timeout, max(0, self._reconcile - time.monotonic())))
+        return self.changed()
 
     def close(self):
         self._backend_obj.close()

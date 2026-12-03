@@ -4,6 +4,7 @@ import os
 import ctypes
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 import unittest
 from unittest.mock import patch
@@ -131,6 +132,24 @@ class BootstrapDisplay(unittest.TestCase):
         self.assertEqual(progress.steps[1].received, 1 << 20)
         with self.assertRaises(subprocess.TimeoutExpired):
             run_image([sys.executable, "-c", "import time; time.sleep(10)"], .1, progress)
+
+    def test_interrupt_allows_image_process_to_clean_up(self):
+        progress = BootstrapProgress("demo", io.StringIO())
+        progress.tty = True
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "cleaned"
+            script = (
+                "import signal, sys, time\nfrom pathlib import Path\n"
+                "def clean(*_):\n    time.sleep(.3)\n    Path(sys.argv[1]).touch()\n    sys.exit(130)\n"
+                "signal.signal(signal.SIGINT, clean)\n"
+                "if hasattr(signal, 'SIGBREAK'): signal.signal(signal.SIGBREAK, clean)\n"
+                "print('image started', file=sys.stderr, flush=True)\n"
+                "time.sleep(30)"
+            )
+            # A deadline goes through the same interrupt-and-reap path as Ctrl-C.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_image([sys.executable, "-c", script, str(marker)], 1, progress)
+            self.assertTrue(marker.exists())
 
     @unittest.skipUnless(os.name == "nt", "Win32 ConPTY")
     def test_conpty_produces_telemetry_and_failure_diagnostic(self):

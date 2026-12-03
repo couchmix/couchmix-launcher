@@ -3,11 +3,13 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from . import toolchain
 from .host import diagnostic
@@ -54,7 +56,8 @@ class Preparation:
                     if not isinstance(msg, dict):
                         continue
                     if "progress" in msg:
-                        self.progress.update(3, *msg["progress"])
+                        if self.progress is not None:
+                            self.progress.update(3, *msg["progress"])
                     elif "environment" in msg:
                         self.environment = dict(os.environ, **msg["environment"])
                     elif "error" in msg:
@@ -65,7 +68,7 @@ class Preparation:
             self.environment = None
         finally:
             try:
-                if not self.cancelled:
+                if not self.cancelled and self.progress is not None:
                     if self.process.returncode == 0 and self.environment is not None:
                         self.progress.done(3)
                     else:
@@ -91,6 +94,8 @@ class Preparation:
         if self.process.poll() is None:
             self.cancelled = True
             if os.name == "nt":
+                # Terminate the tree while its worker PID still owns helpers.
+                # Signalling the worker first can orphan a decoder on Windows.
                 taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
                 subprocess.run([taskkill, "/PID", str(self.process.pid), "/T", "/F"],
                                stdin=subprocess.DEVNULL, capture_output=True)
@@ -106,11 +111,13 @@ class Preparation:
 
 
 @contextmanager
-def prepare(progress):
-    progress.start(3, "Preparing SDK")
+def prepare(progress=None):
+    if progress is not None:
+        progress.start(3, "Preparing SDK")
     cache = toolchain._cache()
     cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=cache) as staging:
+    staging = tempfile.mkdtemp(dir=cache)
+    try:
         # __file__ resolves beneath dev/ in a checkout and beneath the CLI
         # archive in a release. This also works with isolated embedded Python.
         code = ("import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
@@ -121,6 +128,22 @@ def prepare(progress):
             yield setup
         finally:
             setup.cancel()
+    finally:
+        original = sys.exc_info()[1]
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                shutil.rmtree(staging)
+                break
+            except PermissionError as error:
+                # TerminateProcess returns before Windows releases image handles.
+                if os.name == "nt" and time.monotonic() < deadline:
+                    time.sleep(.1)
+                    continue
+                if original is None:
+                    raise
+                print(f"Could not remove SDK staging directory {staging}: {error}", file=sys.stderr)
+                break
 
 
 if __name__ == "__main__":

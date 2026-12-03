@@ -59,6 +59,33 @@ def threads(truncated=False):
                      "needs a Linux compiler, binutils, bubblewrap and python3-seccomp")
 class CrashTrace(unittest.TestCase):
     def test_live_stdout_and_symbolized_fault_keep_the_original_signal(self):
+        flags = ["-mno-omit-leaf-frame-pointer"] if os.uname().machine == "aarch64" else []
+        self.check_trace("cc", "env LD_PRELOAD=/app/shim.so", flags)
+
+    def test_heartbeat_alone_preserves_pipe_buffering(self):
+        runner = Path(__file__).resolve().parents[1] / "runner"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shim = root / "shim.so"
+            subprocess.run(["cc", "-shared", "-fPIC", str(runner / "shim.c"), str(runner / "shim_pulse.c"),
+                            "-ldl", "-lpthread", "-o", shim], check=True)
+            probe = root / "buffering"
+            program = "#include <stdio.h>\n#include <stdio_ext.h>\nint main(void) { puts(\"ready\"); return !!__flbf(stdout); }"
+            subprocess.run(["cc", "-x", "c", "-", "-o", probe], input=program, text=True, check=True)
+            with open(os.devnull, "w") as heartbeat:
+                env = dict(os.environ, LD_PRELOAD=str(shim), COUCHMIX_DEV_TRACE="0",
+                           COUCHMIX_HEARTBEAT_FD=str(heartbeat.fileno()))
+                result = subprocess.run([probe], env=env, pass_fds=(heartbeat.fileno(),), capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("qemu-aarch64") and shutil.which("aarch64-linux-gnu-gcc") and
+                         Path("/usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1").exists(),
+                         "needs QEMU user mode and an Arm64 cross-toolchain")
+    def test_arm64_wrapper_and_frame_chain_under_emulation(self):
+        self.check_trace("aarch64-linux-gnu-gcc", "qemu-aarch64 -L /usr/aarch64-linux-gnu -E LD_PRELOAD=/app/shim.so",
+                         ["-mno-omit-leaf-frame-pointer"])
+
+    def check_trace(self, compiler, launcher, flags=()):
         if subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"],
                           capture_output=True).returncode:
             self.skipTest("requires a working user namespace")
@@ -73,24 +100,31 @@ class CrashTrace(unittest.TestCase):
                 "int main(void) { struct rlimit core = {0, 0}; setrlimit(RLIMIT_CORE, &core);\n"
                 '    puts("ready"); getchar(); fclose(stderr); return draw(); }\n'
             )
-            subprocess.run(["cc", "-g", "-O1", "-fno-omit-frame-pointer", "-fPIE", "-pie",
+            subprocess.run([compiler, "-g", "-O1", "-fno-omit-frame-pointer", *flags, "-fPIE", "-pie",
                             str(source), "-o", str(root / "game")], check=True)
             shim = root / "shim.so"
-            subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-fvisibility=hidden", str(runner / "shim.c"),
+            subprocess.run([compiler, "-O2", "-shared", "-fPIC", "-fvisibility=hidden", str(runner / "shim.c"),
                             str(runner / "shim_pulse.c"), "-ldl", "-lpthread", "-o", str(shim)], check=True)
-            env = dict(os.environ, LD_PRELOAD=str(shim), COUCHMIX_DEV_TRACE="1")
+            # The manifest can launch a wrapper that execs the game's ELF.
+            wrapper = root / "launch"
+            wrapper.write_text(f"#!/bin/sh\nexec {launcher} /app/game\n")
+            wrapper.chmod(0o755)
+            command = ["bwrap", "--unshare-all", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+                       "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", directory, "/app",
+                       "--proc", "/proc", "--setenv",
+                       "COUCHMIX_DEV_TRACE", "1", "--", "/app/launch"]
             log = root / "run.log"
             with log.open("ab") as stream, subprocess.Popen(
-                    [root / "game"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stream, env=env) as process:
+                    command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stream) as process:
                 try:
                     self.assertTrue(select.select([process.stdout], [], [], 2)[0], "stdout stayed buffered")
-                    self.assertEqual(process.stdout.readline(), b"ready\n")
+                    self.assertEqual(process.stdout.readline(), b"ready\n", log.read_bytes())
                     process.communicate(b"\n", timeout=3)
                 finally:
                     process.kill()
             output = log.read_bytes()
-            self.assertEqual(process.returncode, -signal.SIGSEGV, output)
-            cart = types.SimpleNamespace(log_path=log, tree=directory, man=types.SimpleNamespace(program="game"))
+            self.assertIn(process.returncode, (-signal.SIGSEGV, 128 + signal.SIGSEGV), output)
+            cart = types.SimpleNamespace(log_path=log, tree=directory, man=types.SimpleNamespace(program="launch"))
             frames = diagnostics.symbolize_crash(cart, "bwrap")
             self.assertEqual([(frame.get("function"), frame.get("line")) for frame in frames[:2]],
                              [("draw", 4), ("main", 6)], (output, frames))

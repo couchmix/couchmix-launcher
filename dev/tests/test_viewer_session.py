@@ -54,7 +54,7 @@ class HostViewer(unittest.TestCase):
         with patch.object(sys, "platform", "linux"), patch.object(cli, "viewer_post", return_value={"open": False}) as post, \
                 patch("webbrowser.open") as browser, patch.object(cli, "mac_tv_window") as mac:
             self.assertTrue(cli.open_viewer("http://127.0.0.1:5933/"))
-        post.assert_called_once_with(5933, "/_dev/open", {})
+        post.assert_called_once_with(5933, "/_dev/open?focus=1", {})
         browser.assert_not_called()
         mac.assert_not_called()
 
@@ -106,6 +106,16 @@ class HostViewer(unittest.TestCase):
                 self.assertEqual(cli.viewer_post(5901, endpoint, payload, "session"), {})
             self.assertEqual(json.loads(client.request.call_args.args[2]), fallback)
 
+    def test_current_viewer_rejects_bad_event_without_legacy_retry(self):
+        from unittest.mock import Mock
+        cli = load_tool()
+        client = Mock()
+        client.getresponse.return_value.status = 400
+        event = {"state": "crashed", "message": "", "editor_url": "vscode://file/game.c:1"}
+        with patch("http.client.HTTPConnection", return_value=client):
+            self.assertIsNone(cli.viewer_post(5901, "/_dev/build", event, "session", host_key="a" * 64))
+        client.request.assert_called_once()
+
     def test_error_and_crash_link_only_existing_project_sources(self):
         cli = load_tool()
         with tempfile.TemporaryDirectory() as directory:
@@ -141,7 +151,7 @@ class HostViewer(unittest.TestCase):
 @unittest.skipUnless(TestClient, "requires the guest's aiohttp")
 class GuestViewer(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from viewer_server import application
+        from viewer_server import application, KEYS
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -158,32 +168,90 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(lambda: [w.close() for w in writers])
         self.rfb_port = server.sockets[0].getsockname()[1]
         self.root = root
-        self.client = TestClient(TestServer(application(root, self.rfb_port, root / "sock")))
+        self.key_file = root / ".viewer-keys"
+        app = application(root, self.rfb_port, root / "sock", key_file=self.key_file)
+        self.keys = app[KEYS]
+        self.protocols = ("couchmix", self.keys["browser"])
+        self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.origin = str(self.client.make_url("/")).rstrip("/")
-        self.headers = {"X-Couchmix-Dev": "1"}
+        self.headers = {"X-Couchmix-Host": self.keys["host"]}
 
     async def test_open_claim_and_viewer_disconnect(self):
         async def claim():
             return await (await self.client.post("/_dev/open", headers=self.headers)).json()
 
         async def status():
-            return await (await self.client.get("/api/viewer")).json()
+            return await (await self.client.get("/api/viewer", headers={"X-Couchmix-Access": self.keys["browser"]})).json()
 
         self.assertEqual(await claim(), {"open": True})
         self.assertEqual(await claim(), {"open": False})
-        async with self.client.ws_connect("/ws/viewer", origin=self.origin) as tab:
+        async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as tab:
             self.assertTrue((await tab.receive_json())["active"])
             self.assertEqual(await status(), {"connected": True})
             self.assertEqual(await claim(), {"open": False})
-            self.assertEqual(await tab.receive_json(timeout=2), {"focus": True})
+            with self.assertRaises(asyncio.TimeoutError):
+                await tab.receive_json(timeout=.05)
+            await self.client.post("/_dev/open?focus=1", headers=self.headers)
+            focused = await tab.receive_json(timeout=2)
+            self.assertTrue(focused["focus"] and focused["active"] and focused["token"])
         for _ in range(100):
             if not (await status())["connected"]:
                 break
             await asyncio.sleep(.01)
         self.assertEqual(await status(), {"connected": False})
         self.assertEqual(await claim(), {"open": True})
+
+    async def test_host_and_browser_have_separate_authority(self):
+        from aiohttp import WSServerHandshakeError
+        for key in (None, self.keys["host"]):
+            with self.assertRaises(WSServerHandshakeError):
+                await self.client.ws_connect("/ws/viewer", origin=self.origin,
+                                             protocols=("couchmix", key) if key else ())
+        for headers in ({"X-Couchmix-Dev": "1"}, {"X-Couchmix-Host": self.keys["browser"]}):
+            self.assertEqual((await self.client.post("/_dev/open", headers=headers)).status, 401)
+
+    async def test_browser_launch_ticket_is_single_use(self):
+        response = await self.client.post("/_dev/open?launch=1", headers=self.headers)
+        ticket = (await response.json())["launch"]
+        headers = {"X-Couchmix-Launch": ticket, "Origin": self.origin}
+        response = await self.client.post("/api/login", headers=headers)
+        self.assertEqual(await response.json(), {"access": self.keys["browser"]})
+        self.assertEqual((await self.client.post("/api/login", headers=headers)).status, 403)
+
+    async def test_active_tab_resumes_before_standby_promotion(self):
+        tab = await self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols)
+        first = await tab.receive_json()
+        async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as standby:
+            self.assertFalse((await standby.receive_json())["active"])
+            await tab.close()
+            path = "/ws/viewer?resume=" + first["resume"]
+            async with self.client.ws_connect(path, origin=self.origin, protocols=self.protocols) as refreshed:
+                restored = await refreshed.receive_json(timeout=1)
+                self.assertTrue(restored["active"])
+                self.assertNotEqual(restored["token"], first["token"])
+                self.assertNotEqual(restored["resume"], first["resume"])
+
+    async def test_guest_restart_restores_owner_after_background_tab_arrives(self):
+        from viewer_server import application
+        async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as tab:
+            resume = (await tab.receive_json())["resume"]
+            async with self.client.ws_connect("/ws/viewer?resume=" + resume, origin=self.origin,
+                                              protocols=self.protocols) as duplicate:
+                self.assertFalse((await duplicate.receive_json())["active"])
+        app = application(self.root, self.rfb_port, self.root / "sock", key_file=self.key_file)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        origin = str(client.make_url("/")).rstrip("/")
+        async with client.ws_connect("/ws/viewer", origin=origin, protocols=self.protocols) as background:
+            self.assertFalse((await background.receive_json())["active"])
+            self.assertTrue((await background.receive_json(timeout=4))["active"])
+            async with client.ws_connect("/ws/viewer?resume=" + resume, origin=origin,
+                                         protocols=self.protocols) as owner:
+                self.assertTrue((await owner.receive_json(timeout=1))["active"])
+                self.assertFalse((await background.receive_json(timeout=1))["active"])
 
     async def test_publish_replay_and_close(self):
         headers = dict(self.headers, **{"X-Couchmix-Session": "session"})
@@ -193,13 +261,13 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await publish(error, Origin=self.origin), 403)
         self.assertEqual(await publish({"state": "bogus"}), 400)
-        async with self.client.ws_connect("/ws/dev", origin=self.origin) as ws:
+        async with self.client.ws_connect("/ws/dev", origin=self.origin, protocols=self.protocols) as ws:
             self.assertEqual(await ws.receive_json(timeout=2), {"state": "idle"})
             self.assertEqual(await publish({"state": "building"}), 200)
             self.assertEqual(await ws.receive_json(timeout=2), {"state": "building"})
             self.assertEqual(await publish(error), 200)
             self.assertEqual(await ws.receive_json(timeout=2), error)
-        async with self.client.ws_connect("/ws/dev", origin=self.origin) as ws:
+        async with self.client.ws_connect("/ws/dev", origin=self.origin, protocols=self.protocols) as ws:
             self.assertEqual(await ws.receive_json(timeout=2), error)
             self.assertEqual(await publish({"state": "idle"}, **{"X-Couchmix-Session": "old"}), 409)
             self.assertEqual(await publish({"state": "idle"}), 200)
@@ -207,11 +275,11 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
 
     async def test_takeover_releases_streams_and_invalidates_previous_token(self):
         from aiohttp import WSServerHandshakeError, WSMsgType
-        async with self.client.ws_connect("/ws/viewer", origin=self.origin) as first:
+        async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as first:
             owner = await first.receive_json()
             self.assertTrue(owner["active"])
             video = await self.client.ws_connect("/ws/video?viewer=" + owner["token"], origin=self.origin)
-            async with self.client.ws_connect("/ws/viewer", origin=self.origin) as second:
+            async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as second:
                 self.assertEqual(await second.receive_json(), {"active": False})
                 await second.send_json({"takeover": True})
                 self.assertEqual(await first.receive_json(timeout=2), {"active": False})
@@ -229,13 +297,13 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(res.status, 409)
                 async with self.client.ws_connect("/ws/video?viewer=" + new["token"], origin=self.origin):
                     pass
-            restored = await first.receive_json(timeout=2)
+            restored = await first.receive_json(timeout=4)
             self.assertTrue(restored["active"])
             self.assertNotEqual(restored["token"], owner["token"])
 
     async def test_reload_from_active_tab_reaches_only_live_host(self):
         host = dict(self.headers, **{"X-Couchmix-Session": "foreground"})
-        async with self.client.ws_connect("/ws/viewer", origin=self.origin) as tab:
+        async with self.client.ws_connect("/ws/viewer", origin=self.origin, protocols=self.protocols) as tab:
             controls = {"Origin": self.origin, "X-Couchmix-Viewer": (await tab.receive_json())["token"]}
             self.assertEqual((await self.client.post("/api/reload", headers=controls)).status, 409)
             await self.client.post("/_dev/build", json={"state": "building"}, headers=host)
@@ -255,7 +323,7 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.post("/api/reload", headers=controls)).status, 409)
 
     async def test_host_recovers_after_late_forward_and_guest_restart(self):
-        from viewer_server import application
+        from viewer_server import application, KEYS
         cli = load_tool()
         cli.dev_modules()
         from viewer_push import DevEvents
@@ -266,25 +334,30 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
         host.publish({"state": "building"})
         host.publish(crash)
         host.append_log("game output")
-        host.post = cli.viewer_post
+        from functools import partial
+        host.post = partial(cli.viewer_post, host_key=self.keys["host"])
 
         async def verify_recovery(client):
             await asyncio.to_thread(host.exchange)
             origin = str(client.make_url("/")).rstrip("/")
-            async with client.ws_connect("/ws/viewer", origin=origin) as tab:
-                token = (await tab.receive_json(timeout=2))["token"]
+            async with client.ws_connect("/ws/viewer", origin=origin, protocols=self.protocols) as tab:
+                owner = await tab.receive_json(timeout=2)
+                if not owner["active"]:
+                    await tab.send_json({"takeover": True})
+                    owner = await tab.receive_json(timeout=2)
+                token = owner["token"]
                 response = await client.post("/api/reload", headers={"Origin": origin, "X-Couchmix-Viewer": token})
                 self.assertEqual(response.status, 200)
                 await asyncio.to_thread(host.exchange)
                 self.assertTrue(host.take_reload())
-            async with client.ws_connect("/ws/dev", origin=origin) as ws:
+            async with client.ws_connect("/ws/dev", origin=origin, protocols=self.protocols) as ws:
                 self.assertEqual(await ws.receive_json(timeout=2), {"state": "log", "lines": ["game output"]})
                 self.assertEqual(await ws.receive_json(timeout=2), crash)
 
         await verify_recovery(self.client)
         # The same host has already sent all of its events. The replacement
         # guest must request its current diagnostic and recent log history.
-        replacement = TestClient(TestServer(application(self.root, self.rfb_port, self.root / "sock")))
+        replacement = TestClient(TestServer(application(self.root, self.rfb_port, self.root / "sock", key_file=self.key_file)))
         await replacement.start_server()
         self.addAsyncCleanup(replacement.close)
         host.port = replacement.port
@@ -296,14 +369,14 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
         async def post(event):
             self.assertEqual((await self.client.post("/_dev/build", headers=host, json=event)).status, 200)
         await post({"state": "building"})
-        async with self.client.ws_connect("/ws/dev", origin=self.origin) as ws:
+        async with self.client.ws_connect("/ws/dev", origin=self.origin, protocols=self.protocols) as ws:
             self.assertEqual(await ws.receive_json(timeout=2), {"state": "building"})
             await post({"state": "log", "start": 4, "lines": ["line 4", "line 5"]})
             await post({"state": "log", "start": 4, "lines": ["line 4", "line 5"]})
             self.assertEqual(await ws.receive_json(timeout=2), {"state": "log", "lines": ["line 4", "line 5"]})
             await post(clean)
             self.assertEqual(await ws.receive_json(timeout=2), clean)
-        async with self.client.ws_connect("/ws/dev", origin=self.origin) as ws:
+        async with self.client.ws_connect("/ws/dev", origin=self.origin, protocols=self.protocols) as ws:
             self.assertEqual(await ws.receive_json(timeout=2), {"state": "log", "lines": ["line 4", "line 5"]})
             self.assertEqual(await ws.receive_json(timeout=2), {"state": "idle"})
 
@@ -319,7 +392,7 @@ class GuestViewer(unittest.IsolatedAsyncioTestCase):
         for i in range(0, 224, 32):
             self.assertEqual(await post({"state": "log", "lines": list(map(str, range(i, i + 32)))}), 200)
         self.assertEqual(await post({"state": "building"}), 200)
-        async with self.client.ws_connect("/ws/dev", origin=self.origin) as dev:
+        async with self.client.ws_connect("/ws/dev", origin=self.origin, protocols=self.protocols) as dev:
             lines = []
             while (event := await dev.receive_json(timeout=2))["state"] == "log":
                 lines.extend(event["lines"])

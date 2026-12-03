@@ -114,6 +114,30 @@ class Distribution(unittest.TestCase):
         self.project = self.cli.find_project(self.root)
         self.publishing = SimpleNamespace(command="publish", repo=None)
 
+    def test_publish_freezes_release_while_dev_waits_for_the_same_cart(self):
+        remote = GitHub()
+        dev_project = self.cli.find_project(self.root)
+        profile = self.tree / "profile"
+        blocked = threading.Event()
+        staged = distribution._stage
+        thread = threading.Thread(target=lambda: dev_project.build(profile="dev", tick=blocked.set))
+        def build(project, managed, bundle_from, tick, build_profile, command):
+            profile.write_text(build_profile)
+            return True, "", 0
+        def stage(*args):
+            thread.start()
+            self.assertTrue(blocked.wait(2), "concurrent dev build bypassed release staging")
+            staged(*args)
+        with patch.object(self.cli.Project, "_build", build), patch.object(distribution, "_stage", stage), \
+                patch.object(distribution, "_gh", remote.gh):
+            self.assertEqual(self.publish(), 0)
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(profile.read_text(), "dev")
+        candidate = remote.releases[remote.latest]["assets"]["game-r2.cmx"]
+        with zipfile.ZipFile(io.BytesIO(candidate)) as archive:
+            self.assertEqual(archive.read("profile"), b"release")
+
     def test_live_http_catalog_cart_cover_pack_and_private_address_policy(self):
         from library import catalog, fetch
         from runner import manifest

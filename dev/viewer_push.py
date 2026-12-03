@@ -105,7 +105,8 @@ class DevEvents:
 
 
 class Attachment:
-    def __init__(self, port, deploy, paired, digest, local_cover, log):
+    def __init__(self, port, deploy, paired, digest, local_cover, log, *, host_key=None):
+        self.host_key = host_key
         self.port = port
         self.deploy, self.digest, self.local_cover, self.log = deploy, digest, local_cover, log
         self.paired = paired
@@ -206,8 +207,10 @@ class Attachment:
         # The only data a viewer can send back is the host's own offer.
         client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
         try:
-            client.request("POST", "/_dev/tv", json.dumps(state), headers={
-                "Content-Type": "application/json", "X-Couchmix-Dev": self.token})
+            headers = {"Content-Type": "application/json", "X-Couchmix-Dev": self.token}
+            if self.host_key:
+                headers["X-Couchmix-Host"] = self.host_key
+            client.request("POST", "/_dev/tv", json.dumps(state), headers=headers)
             response = client.getresponse()
             payload = response.read(257)
             if response.status == 200 and len(payload) <= 256:

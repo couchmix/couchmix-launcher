@@ -25,11 +25,11 @@ couchmix_download_checked() {
     expected=$3
     name=$4
     if [ -n "${COUCHMIX_ARTIFACT_DIR:-}" ] && [ -f "$COUCHMIX_ARTIFACT_DIR/$name" ]; then
-        cp "$COUCHMIX_ARTIFACT_DIR/$name" "$dest"
+        cp "$COUCHMIX_ARTIFACT_DIR/$name" "$dest" || return 1
     else
-        curl -fsSL --proto '=https' --proto-redir '=https' "$url" -o "$dest"
+        curl -fsSL --proto '=https' --proto-redir '=https' "$url" -o "$dest" || return 1
     fi
-    actual=$(couchmix_sha256 "$dest")
+    actual=$(couchmix_sha256 "$dest") || return 1
     if [ "$actual" != "$expected" ]; then
         echo "Couchmix download failed SHA-256 verification for $name." >&2
         return 1
@@ -122,9 +122,9 @@ couchmix_standalone_python() {
     py_name="cpython-${py_ver}+${py_rel}-${py_target}-install_only_stripped.tar.gz"
     py_url="https://github.com/astral-sh/python-build-standalone/releases/download/${py_rel}/cpython-${py_ver}%2B${py_rel}-${py_target}-install_only_stripped.tar.gz"
     echo "Installing standalone Python ${py_ver} (${py_target})..." >&2
-    couchmix_download_checked "$py_url" "$stage/$py_name" "$py_sha" "$py_name"
-    mkdir -p "$stage/py-extract"
-    tar -xzf "$stage/$py_name" -C "$stage/py-extract"
+    couchmix_download_checked "$py_url" "$stage/$py_name" "$py_sha" "$py_name" || return 1
+    mkdir -p "$stage/py-extract" || return 1
+    tar -xzf "$stage/$py_name" -C "$stage/py-extract" || return 1
     if [ ! -x "$stage/py-extract/python/bin/python3" ]; then
         echo 'Standalone Python archive did not contain python/bin/python3.' >&2
         return 1
@@ -133,11 +133,11 @@ couchmix_standalone_python() {
         echo 'Standalone Python could not run on this host (glibc is required on Linux). Install Python 3.9+ with your system package manager and re-run install.sh.' >&2
         return 1
     fi
-    printf '%s' "$py_sha" > "$stage/py-extract/python/.couchmix-archive-sha256"
+    printf '%s' "$py_sha" > "$stage/py-extract/python/.couchmix-archive-sha256" || return 1
     if [ -e "$runtime_dir" ]; then
-        mv "$runtime_dir" "$stage/old-runtime"
+        mv "$runtime_dir" "$stage/old-runtime" || return 1
     fi
-    mv "$stage/py-extract/python" "$runtime_dir"
+    mv "$stage/py-extract/python" "$runtime_dir" || return 1
     printf '%s\n' "$runtime_dir/bin/python3"
 }
 
@@ -175,6 +175,9 @@ install_couchmix() {
         if [ -n "$tmp_wrapper" ]; then rm -f "$tmp_wrapper"; fi
     }
     trap couchmix_cleanup EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     stage=$(mktemp -d "$data/.stage.XXXXXX")
     app_url="https://github.com/@COUCHMIX_REPOSITORY@/releases/download/$tag/couchmix.pyz"

@@ -811,6 +811,20 @@ class SimIdleStop(Base):
         self.assertTrue(second.call("sim_idle_stop", seconds=.2, dev_session=next_session)["accepted"])
         self.assertEqual(self.start_shell.wait(timeout=4), -signal.SIGTERM)
 
+    def test_launcher_game_pauses_armed_timeout_and_idle_restarts_it(self):
+        self.dev_cart()
+        session = "c" * 32
+        self.c.call("status", dev_session=session)
+        self.assertTrue(self.c.call("sim_idle_stop", seconds=.6, dev_session=session)["accepted"])
+        mark = self.c.mark()
+        self.assertTrue(self.c.call("launch", cart="probe.cmx", async_prepare=True)["ok"])
+        self.assertIsNotNone(self.c.wait_event("state", mark, 5, state="running"))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.start_shell.wait(timeout=1.5)
+        self.assertTrue(self.c.call("quit")["ok"])
+        self.assertEqual(self.ended(mark)["reason"], "quit")
+        self.assertEqual(self.start_shell.wait(timeout=5), -signal.SIGTERM)
+
     def test_last_remaining_dev_session_can_request_shutdown(self):
         first, newest = "a" * 32, "b" * 32
         self.c.call("status", dev_session=first)

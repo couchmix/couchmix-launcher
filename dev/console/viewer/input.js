@@ -122,9 +122,15 @@ function audioControl(endpoint, toast) {
         // Safari needs resume() in the takeover click's synchronous stack.
         // The new tab opens its capture stream only after it owns the viewer.
         prepareTakeover: resume,
-        setActive(value) {
+        setActive(value, reconnecting) {
             active = value;
-            if (!active) stop();
+            if (!active && reconnecting && session) {
+                // Keep Safari's gesture-unlocked context across a guest restart.
+                clearTimeout(session.retry);
+                const ws = session.ws;
+                session.ws = null;
+                if (ws) { ws.onclose = null; ws.onmessage = null; ws.close(); }
+            } else if (!active) stop();
             else unlock();
             syncAudio();
         },
@@ -142,6 +148,13 @@ export function createInput({endpoint, toast}) {
     const toggle = el('pad-toggle');
     const slots = new Map();
     const disconnected = new Set();
+    try {
+        const preference = sessionStorage.getItem('couchmix.tv.keyboard');
+        if (['on', 'off', 'auto'].includes(preference)) keyboardMode.value = preference;
+    } catch { /* Optional. */ }
+    function rememberMode() {
+        try { sessionStorage.setItem('couchmix.tv.keyboard', keyboardMode.value); } catch { /* Optional. */ }
+    }
     const held = new Set();
     let virtual = false, split = false, active = false, padPressed = false;
     let hinted = false;
@@ -166,12 +179,12 @@ export function createInput({endpoint, toast}) {
         disconnect(slots.get(device));
         slots.delete(device);
     }
-    function send(device, buttons, axes) {
+    function send(device, buttons, axes, release = false) {
         const state = assign(device);
         if (!state || ws?.readyState !== WebSocket.OPEN) return;
         if (disconnected.has(state.slot)) { disconnect(state); return; }
         const report = JSON.stringify({op: 'state', pad: state.slot, buttons, axes});
-        if (state.report !== report && ws.bufferedAmount < 16384) {
+        if (state.report !== report && (release || ws.bufferedAmount < 16384)) {
             ws.send(report);
             if (!state.report && typeof device === 'number') toast(`Player ${state.slot} connected`);
             if (!hinted && device === keyboardOne && keyboardMode.value === 'auto') {
@@ -211,14 +224,20 @@ export function createInput({endpoint, toast}) {
     }
     window.addEventListener('keydown', keyInput, true);
     window.addEventListener('keyup', keyInput, true);
-    window.addEventListener('blur', releaseKeyboard);
+    let focused = document.hasFocus();
+    function releaseControllers() {
+        held.clear();
+        padPressed = false;
+        if (active) for (const [device, state] of slots) {
+            if (state.report) send(device, [], neutralAxes, true);
+        }
+    }
+    window.addEventListener('blur', () => { focused = false; releaseControllers(); });
+    window.addEventListener('focus', () => { focused = true; });
     display.addEventListener('focusout', releaseKeyboard);
     document.addEventListener('fullscreenchange', releaseKeyboard);
     document.addEventListener('visibilitychange', () => {
-        if (document.hidden && active) {
-            held.clear();
-            for (const device of slots.keys()) send(device, [], neutralAxes);
-        }
+        if (document.hidden) releaseControllers();
     });
 
     function showKeyboard() {
@@ -249,8 +268,10 @@ export function createInput({endpoint, toast}) {
         if (!active) return;
         keyboardMode.value = virtual ? 'off' : 'on';
         setVirtual(!virtual);
+        rememberMode();
     });
     keyboardMode.addEventListener('change', () => {
+        rememberMode();
         if (active && keyboardMode.value !== 'auto') setVirtual(keyboardMode.value === 'on');
         if (active && keyboardMode.value === 'auto' && split) {
             held.clear();
@@ -268,7 +289,7 @@ export function createInput({endpoint, toast}) {
         }
         held.clear();
         split = !split;
-        if (split) keyboardMode.value = 'on';
+        if (split) { keyboardMode.value = 'on'; rememberMode(); }
         if (!split) remove(keyboardTwo);
         reportKeyboard();
         showKeyboard();
@@ -287,7 +308,7 @@ export function createInput({endpoint, toast}) {
 
     function scan() {
         frame = requestAnimationFrame(scan);
-        if (document.hidden) return;
+        if (document.hidden || !focused) return;
         const gamepads = Array.from(navigator.getGamepads?.() || []).filter(Boolean);
         const supported = gamepads.filter(pad => pad.mapping === 'standard');
         for (const device of slots.keys()) {
@@ -353,11 +374,12 @@ export function createInput({endpoint, toast}) {
     showSlotToggle();
     return {
         prepareTakeover: audio.prepareTakeover,
-        setActive(value) {
-            audio.setActive(value);
+        setActive(value, reconnecting = false) {
+            audio.setActive(value, reconnecting);
             if (active === value) return;
             active = value;
             if (active) {
+                if (keyboardMode.value === 'on') setVirtual(true);
                 connect();
                 frame = requestAnimationFrame(scan);
             } else {
@@ -368,7 +390,6 @@ export function createInput({endpoint, toast}) {
                 disconnected.clear();
                 padPressed = false;
                 virtual = split = false;
-                keyboardMode.value = 'auto';
                 showKeyboard();
                 showSlotToggle();
                 const old = ws;

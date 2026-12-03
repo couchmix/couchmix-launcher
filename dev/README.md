@@ -41,7 +41,8 @@ to cache the runtime, toolchain, sysroot and image before working offline.
 Both modes leave the VM powered as they found it.
 
 With no TV configured, `couchmix dev` selects the local browser simulator
-without probing the LAN. On first run the simulator runtime and console image
+on hosts with supported virtualization. On other hosts it looks for a hardware TV
+and offers to pair. On first run the simulator runtime and console image
 download alongside the starter's Arm64 toolchain and sysroot. Compilation
 starts as soon as the SDK is ready, while the simulator continues booting. The terminal
 shows transfer rates and build progress. The TV opens when the game produces
@@ -61,13 +62,15 @@ and saving on quit. Put C and C++ sources in `src/` and game resources in
 into `build/cart/assets/`, including renames and deletions. Dotfiles, OS
 metadata, and files excluded by the watcher's Git ignore rules stay out of
 the cartridge. Asset, manifest and cover edits skip compilation and linking
-when the code is up to date.
+when the code is up to date. For custom builds, keep generated files outside
+the configured watch globs or list them in the project’s `.gitignore`. Saves
+to watched inputs during a build trigger a follow-up build.
 
 The starter compiles changed sources in parallel and links the math library.
 `couchmix dev` and `couchmix run` (including `--watch`) use `-O1 -g`.
 For smaller uploads over Wi-Fi, set `COUCHMIX_DEV_DEBUG=line-tables`
 to keep source file and line information for stack traces. Release builds
-use `-O2`. Each profile keeps its own object files, so switching back can
+use `-O2`, and the stock starter strips debug sections when linking the release binary. Each profile keeps its own object files, so switching back can
 reuse previously compiled sources. Custom builds can read
 `COUCHMIX_BUILD_PROFILE` (`dev` or `release`) from their environment.
 
@@ -84,7 +87,8 @@ game stdout appears in the terminal and the TV’s Logs drawer as soon as
 the game prints it. For a fatal signal, the simulator resolves the game’s
 stack frames against the executable from that launch. The terminal and
 TV crash card show source locations when debug information is available.
-Custom C and C++ builds can keep frame pointers with
+Projects created with an older SDL3 starter can add these flags to the dev profile in
+`build.py` and rebuild to see callers in the stack. Custom C and C++ builds can also keep frame pointers with
 `-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer`.
 
 ```sh
@@ -98,7 +102,7 @@ couchmix pack build/cart -o dist/my-game.cmx
 For an unmodified SDL3 starter, `pack` finds the project from the input cart
 path and builds it for release, including when invoked from the project's
 parent directory. Use `--no-build` to archive exactly the prepared tree.
-For a custom builder, `pack` archives its existing output by default.
+For a custom builder, choose `--build` or `--no-build` explicitly.
 `pack --build` runs the configured build with the managed release toolchain
 first and accepts the same repeatable `--bundle-from DIR` option as
 `couchmix build`.
@@ -128,7 +132,8 @@ final save. The simulator stays warm for 25 idle minutes by default on images th
 switching away from the simulator. The named volume keeps carts, saves and logs.
 To change the warm restart window, use `couchmix dev --target sim --idle-timeout 15`.
 Set the timeout to 0 to keep the simulator running indefinitely. Using another CLI command
-that targets the simulator or launching a game cancels the timer. Leaving a
+that retains the simulator cancels the timer. Games, downloads and pack
+transfers pause an armed timer. A full idle interval starts when they finish. Leaving a
 browser TV open on the idle launcher lets the timer expire. Concurrent dev
 sessions keep the VM awake.
 From another terminal, `couchmix input --pad 1 A right:500ms`
@@ -244,14 +249,15 @@ audited dependencies. The C++ probe uses iostream and SDL3.
 
 ### Local simulator
 
-With a full release kit, `couchmix dev` starts the simulator by default when no
-TV is paired or configured. Select it explicitly with
+With a full release kit on a virtualization-capable host, `couchmix dev` starts
+the simulator by default when no TV is paired or configured. Select it explicitly with
 `couchmix dev --target sim`. When targeting the simulator, `run`, runtime
 `check`, `push` and project `serve` also start it on demand. On an interactive
 terminal, `run`, `push --launch` and `serve` open the TV when they start a
 guest. Logs, stats, input and screenshots operate on the running guest.
-An image upgrade downloads the replacement before stopping the simulator.
-Upgrades and explicit changes of `--mode` preserve the named volume.
+To change the image, viewer port or display mode of a running simulator,
+stop it first with `couchmix down --target sim`. The next launch downloads
+any new image before replacing the stopped sandbox and reuses its named volume.
 The simulator reuses a working copy of the pinned
 microsandbox runtime or installs it automatically into the Couchmix cache. Use the following
 commands for an unattended start and a save-preserving shutdown.
@@ -261,7 +267,7 @@ couchmix up --target sim --no-open
 couchmix down --target sim
 ```
 
-The browser TV listens at `http://127.0.0.1:5901/`.
+Open the TV link printed by `couchmix up` or `couchmix dev`. The link includes a browser access key and uses loopback port 5901 by default.
 `couchmix up` shows progress for the simulator runtime and console image,
 then returns when the launcher displays its first frame and the supervisor
 responds. The viewer and its regular metrics are accessible
@@ -371,7 +377,7 @@ To test the viewer in a running Linux console session, start
 with the same Wayland and runtime environment as the supervisor and
 `couchmix-input`. The guest needs aiohttp, PipeWire with its PulseAudio
 server, WirePlumber, the PipeWire CLI utilities, D-Bus, grim and wlr-randr.
-Open `http://127.0.0.1:5901` or forward that port over SSH.
+Open the link printed by the viewer in your terminal. For an SSH forward, use the forwarded loopback port and keep the access fragment from the link.
 
 To attach a viewer that is already running, start the dev session in the game
 project with `couchmix dev --console ID --viewer-port 5901`. Use the local

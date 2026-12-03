@@ -66,11 +66,10 @@ persistent state volume and loopback viewer port. COUCHMIX_DEV_SSH holds extra s
 
 import argparse
 import base64
+from functools import partial
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextvars import ContextVar
 from contextlib import ExitStack, closing, contextmanager, nullcontext
-from functools import partial
 import errno
 import glob
 import hashlib
@@ -106,11 +105,20 @@ LAUNCH_WAIT = 25.0  # the supervisor's launch deadline (15 s) and some
 PREPARE_WAIT = 120.0  # only an acknowledged new dev archive's preparation
 RESERVE = 256 << 20  # what a cart pushed must leave free: the supervisor's --download-reserve
 POLL = 0.2          # seconds between looks at the watched files
-CRASH_MARKER = re.compile(r"^couchmix-backtrace:(?: [0-9a-f]{16}){1,25}$")
+CRASH_MARKER = re.compile(r"^(?:couchmix-backtrace:(?: [0-9a-f]{16}){1,25}|couchmix-executable: [0-9a-f]+ [0-9a-f]+ [0-9a-f]*)$")
 
 
-class Fail(Exception):
-    """Something to tell the developer, then stop."""
+def dev_modules():
+    # runpy temporarily puts a zipapp on sys.path. Embedded CLI callers can
+    # still need its bundled helpers after run_path has returned.
+    directory = os.path.abspath(ARCHIVE) if ARCHIVE else os.path.dirname(os.path.realpath(__file__))
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+
+
+dev_modules()
+from cli_common import Fail, NAME_MAX, acquire_file_lock, bootstrap_display, clean_text, say, state_dir, state_path, write_private
+from simulator import LocalSimulator
 
 
 class GameEnded(Fail):
@@ -119,17 +127,6 @@ class GameEnded(Fail):
     def __init__(self, message, backtrace=None):
         super().__init__(message)
         self.backtrace = backtrace
-
-
-bootstrap_display = ContextVar("bootstrap_display", default=None)
-
-
-def say(msg, stream=None):
-    display = bootstrap_display.get()
-    if display is not None and display.tty and not display.closed and (stream or sys.stdout).isatty():
-        display.log(msg)
-        return
-    print(msg, file=stream or sys.stdout, flush=True)
 
 
 def stamp():
@@ -149,508 +146,12 @@ def stamp():
 # still stands by it (the file didn't change while it was read). Every
 # supervisor message is passed on as {"sup": ...}, and every op is
 # answered with {"r": id, "ok": ...}.
-AGENT = r'''
-import atexit, ctypes, errno, hashlib, json, os, re, shutil, socket, sys, threading, time
-
-CM = os.path.expanduser("~/couchmix")
-RUN = re.compile(r"^(\d+)-(.+)\.(log|frames)$")
-lock = threading.Lock()
-
-
-def _load_sync_file_range():
-    if sys.platform != "linux":
-        return None
-    try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        fn = libc.sync_file_range
-        fn.argtypes = [ctypes.c_int, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint]
-        fn.restype = ctypes.c_int
-        return fn
-    except (OSError, AttributeError):
-        return None
-
-
-_sync_file_range_raw = _load_sync_file_range()
-
-
-def _writeback_fd(fd, offset=0, nbytes=0, wait=False):
-    fn = _sync_file_range_raw
-    if fn is None:
-        return False
-    if fn(fd, offset, nbytes, 1 if wait else 2) == 0:
-        return True
-    err = ctypes.get_errno()
-    if err in (errno.ENOSYS, errno.EINVAL, errno.ESPIPE, errno.EOPNOTSUPP):
-        return False
-    raise OSError(err, os.strerror(err))
-
-
-def emit(msg):
-    line = json.dumps(msg) + "\n"
-    with lock:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-
-
-def sock_path():
-    rt = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
-    return os.environ.get("COUCHMIX_SOCKET") or os.path.join(rt, "couchmix.sock")
-
-
-def inside(rel):
-    p = os.path.normpath(os.path.join(CM, rel.replace("\\", "/")))
-    if not p.startswith(CM + os.sep):
-        raise ValueError("%s is outside ~/couchmix" % rel)
-    return p
-
-
-class Sup:
-    def __init__(self):
-        self.s = None
-
-    def send(self, msg):
-        if self.s is None:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.connect(sock_path())
-            self.s = s
-            threading.Thread(target=self.read, args=(s,), daemon=True).start()
-        self.s.sendall((json.dumps(msg) + "\n").encode())
-
-    def read(self, s):
-        for line in s.makefile("rb"):
-            try:
-                emit({"sup": json.loads(line)})
-            except ValueError:
-                pass
-        if self.s is s:
-            self.s = None
-        emit({"sup": {"event": "disconnected"}})
-
-
-def newest_run(kind):
-    try:
-        names = os.listdir(os.path.join(CM, "results", "runs"))
-    except OSError:
-        return None
-    runs = [(int(m.group(1)), n) for n in names for m in [RUN.match(n)] if m and m.group(3) == kind]
-    return max(runs)[1] if runs else None
-
-
-def pct(xs, p):
-    xs = sorted(xs)
-    return xs[min(len(xs) - 1, max(0, int(round(p / 100.0 * (len(xs) - 1)))))]
-
-
-def family(pid, proc="/proc"):
-    """pid and every process under it: the jail's and the game's."""
-    kids = {}
-    for name in os.listdir(proc):
-        if not name.isdigit():
-            continue
-        try:
-            with open("%s/%s/stat" % (proc, name)) as f:
-                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        kids.setdefault(ppid, []).append(int(name))
-    out, todo = [], [pid]
-    while todo:
-        p = todo.pop()
-        if p in out:  # a pid reused while /proc was read
-            continue
-        out.append(p)
-        todo.extend(kids.get(p, ()))
-    return out
-
-
-def game_memory(pid, proc="/proc", cgroot="/sys/fs/cgroup"):
-    """The game's memory. In a scope of its own (the Pi), the scope's
-    memory.current, which is what MemoryMax holds it to; without one (the
-    sim runs --no-scope), the resident set of pid (the jail) and the
-    processes under it (the game)."""
-    if not pid:
-        return None
-    rel = ""
-    try:
-        with open("%s/%d/cgroup" % (proc, pid)) as f:
-            rel = next((l[3:].strip() for l in f if l.startswith("0::")), "")
-    except OSError:
-        return None
-    if "/couchmix-game-" in rel:
-        def num(name):
-            try:
-                with open(os.path.join(cgroot + rel, name)) as f:
-                    v = f.read().split()[0]
-                return None if v == "max" else int(v)
-            except (OSError, ValueError, IndexError):
-                return None
-        cur = num("memory.current")
-        if cur is not None:
-            return {"source": "scope", "current": cur, "peak": num("memory.peak"), "max": num("memory.max")}
-    total, seen = {"VmRSS": 0, "VmHWM": 0}, False
-    for p in family(pid, proc):
-        try:
-            with open("%s/%d/status" % (proc, p)) as f:
-                st = dict(l.split(":", 1) for l in f if ":" in l)
-            for k in total:
-                total[k] += int(st[k].split()[0]) * 1024 if k in st else 0
-            seen = True
-        except (OSError, ValueError):
-            continue
-    return {"source": "rss", "current": total["VmRSS"], "peak": total["VmHWM"]} if seen else None
-
-
-def frame_times(path, since, through):
-    """The game's frame times (CLOCK_MONOTONIC seconds) in the sample window,
-    from the end of a run's .frames ("frame us" a line)."""
-    with open(path, "rb") as f:
-        f.seek(0, 2)
-        size = f.tell()
-        start = max(0, size - 256 * 1024)
-        f.seek(start)
-        lines = f.read().split(b"\n")
-    if start:
-        lines = lines[1:]  # cut through
-    out = []
-    for line in lines:
-        p = line.split()
-        if len(p) == 2 and len(p[1]) <= 20 and p[1].isdigit():
-            t = int(p[1]) / 1e6
-            if since <= t <= through:
-                out.append(t)
-    return sorted(out)
-
-
-def screen_now(path=None, timeout=1.0):
-    """The first output's mode and scale, as couchmix-system says them on
-    connect: {"mode": "3840x2160", "scale": 2.0}, or None without it."""
-    if path is None:
-        path = os.path.join(os.path.dirname(sock_path()), "couchmix-system.sock")
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(timeout)
-            s.connect(path)
-            for line in s.makefile("rb"):
-                msg = json.loads(line)
-                if msg.get("event") != "system":
-                    continue
-                o = ((msg.get("display") or {}).get("outputs") or [None])[0]
-                if not o or not o.get("mode"):
-                    return None
-                return {"mode": "%dx%d" % (o["mode"]["width"], o["mode"]["height"]),
-                        "scale": float(o.get("scale") or 1.0)}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    return None
-
-
-def op_stats(m):
-    window = float(m.get("window") or 5.0)
-    run = newest_run("frames")
-    out = {"ok": True, "run": run, "window": window, "memory": game_memory(m.get("pid")),
-           "screen": screen_now()}
-    if not run:
-        return out
-    now = time.monotonic()
-    ts = frame_times(os.path.join(CM, "results", "runs", run), now - window, now)
-    out["frames"] = len(ts)
-    if ts:
-        out["last_frame_age"] = now - ts[-1]
-    if ts and ts[-1] > ts[0]:
-        dts = [b - a for a, b in zip(ts, ts[1:])]
-        out["fps"] = (len(ts) - 1) / (ts[-1] - ts[0])
-        out["p50_ms"] = pct(dts, 50) * 1000
-        out["p99_ms"] = pct(dts, 99) * 1000
-        out["max_ms"] = max(dts) * 1000
-    return out
-
-
-def qa_transition(m, events, since, proc="/proc", timeout=3):
-    """Wait for the shim's actual pause/resume, or a kernel stop and continue.
-    The supervisor changes its menu state before the cart sees either command."""
-    deadline = time.monotonic() + timeout
-    wanted = m["phase"]
-    fallback = False
-    stream = events
-    try:
-        while True:
-            with open("%s/%d/stat" % (proc, m["pid"])) as stat:
-                fields = stat.read().rsplit(")", 1)[1].split()
-            if int(fields[19]) != m["ticks"] or fields[0] in ("X", "Z"):
-                raise ValueError("the tested game exited or was replaced")
-            if wanted == "continue" and fields[0] not in ("T", "t"):
-                return "sigstop"
-            lines = stream.readlines(256 * 1024)
-            for line in lines:
-                if not line.endswith(b"\n"):
-                    stream.seek(-len(line), os.SEEK_CUR)
-                    break
-                event = json.loads(line)
-                if event.get("t", 0) < since:
-                    continue
-                kind = event.get("kind")
-                if ((wanted == "pause" and kind == "runner_suspended")
-                        or (wanted == "resume" and kind == "runner_resumed")):
-                    return "cooperative"
-                if wanted == "pause" and kind == "pause_fallback" and event.get("cart") == m["cart"]:
-                    fallback = True
-            if fallback and fields[0] in ("T", "t"):
-                return "sigstop"
-            if time.monotonic() >= deadline:
-                raise ValueError("no game acknowledgement for " + wanted)
-            # The supervisor rotates the log using rename. Finish the original
-            # descriptor first, then follow its replacement from byte zero.
-            opened = os.fstat(stream.fileno())
-            if lines and lines[-1].endswith(b"\n") and stream.tell() < opened.st_size:
-                continue
-            try:
-                active = os.stat(events.name)
-            except FileNotFoundError:
-                active = None
-            if active and active.st_ino != opened.st_ino:
-                if stream is not events:
-                    stream.close()
-                stream = open(events.name, "rb")
-            else:
-                time.sleep(.05)
-    finally:
-        if stream is not events:
-            stream.close()
-
-
-TMP = ".couchmix-dev-tmp"
-
-
-class Desync(Exception):
-    """A put that ended before its bytes did: what's still coming can't be
-    told from commands, so the agent says why and ends."""
-
-
-def free_at(d):
-    st = os.statvfs(d)
-    return st.f_bavail * st.f_frsize
-
-
-def op_space(m):
-    """What's free where path is going, the size of what's there now, and
-    of a put's temp file left there (the next put to path reuses it)."""
-    path = inside(m["path"])
-    d = os.path.dirname(path)
-    while not os.path.isdir(d):
-        d = os.path.dirname(d)
-    sizes = []
-    for p in (path, path + TMP):
-        try:
-            sizes.append(os.path.getsize(p))
-        except OSError:
-            sizes.append(0)
-    return {"ok": True, "free": free_at(d), "there": sizes[0], "tmp": sizes[1]}
-
-
-def op_matches(m):
-    path = inside(m["path"])
-    if not os.path.isfile(path) or os.path.islink(path) or os.path.getsize(path) != m["size"]:
-        return {"ok": True, "matches": False}
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        while chunk := f.read(1 << 20):
-            digest.update(chunk)
-    return {"ok": True, "matches": digest.hexdigest() == m["sha256"]}
-
-
-def op_put(m, inp):
-    """The bytes into path + TMP, then renamed over path if the sender's
-    closing line has the same hash and still stands by them. Whatever
-    else happens the temp file goes: an ssh connection dropped mid-push
-    left gigabytes of it. Free space is checked as it's written, every
-    4 MiB, against reserve (the console's own downloads keep the same):
-    a push alongside a download filled the card to 0."""
-    path = inside(m["path"])
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + TMP
-    left = int(m["size"])
-    reserve = int(m.get("reserve") or 0)
-    h = hashlib.sha256()
-    # Stream dirty pages to disk every 4 MiB with a 16 MiB writeback window
-    # (no mid-stream journal barriers on Linux; fdatasync fallback elsewhere)
-    # so a running game's save fsync never stalls behind hundreds of MiB.
-    sync = getattr(os, "fdatasync", os.fsync)
-    use_writeback = _sync_file_range_raw is not None
-    written = kicked = waited = since = 0
-    try:
-        with open(tmp, "wb") as f:
-            while left:
-                chunk = inp.read(min(left, 1 << 20))
-                if not chunk:
-                    raise Desync("the cart was cut short")
-                f.write(chunk)
-                h.update(chunk)
-                n = len(chunk)
-                left -= n
-                written += n
-                since += n
-                if since >= 4 << 20:
-                    f.flush()
-                    if use_writeback:
-                        if _writeback_fd(f.fileno(), kicked, written - kicked, False):
-                            kicked = written
-                            if kicked - waited >= 16 << 20:
-                                span = kicked - (4 << 20) - waited
-                                if span > 0:
-                                    _writeback_fd(f.fileno(), waited, span, True)
-                                    waited += span
-                        else:
-                            use_writeback = False
-                            sync(f.fileno())
-                    else:
-                        sync(f.fileno())
-                    since = 0
-                    free = free_at(os.path.dirname(path))
-                    if free < reserve:
-                        raise Desync("the console's free space went under the %d MiB it keeps (%d MiB "
-                                     "is free) while the cart was sent" % (reserve >> 20, free >> 20))
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            end = json.loads(inp.readline() or b"null")
-        except ValueError:
-            end = None
-        if not isinstance(end, dict) or end.get("sha256") != h.hexdigest() or not end.get("keep"):
-            raise ValueError("the cart changed while it was sent; nothing was replaced")
-        # A rename: the supervisor never reads half a cart, and one still
-        # unpacking the old cart keeps its file.
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    return {"ok": True, "sha256": h.hexdigest()}
-
-
-def remove(path):
-    """A file, or a directory and everything in it."""
-    if os.path.isdir(path) and not os.path.islink(path):
-        shutil.rmtree(path)
-    elif os.path.lexists(path):
-        os.remove(path)
-
-
-def op_aside(m):
-    """path (a save: a directory, or a file) to path.reset, in place of
-    what was kept there before."""
-    path = inside(m["path"])
-    if not os.path.lexists(path):
-        return {"ok": True, "moved": False}
-    remove(path + ".reset")
-    os.replace(path, path + ".reset")
-    return {"ok": True, "moved": True, "to": m["path"] + ".reset"}
-
-
-def op_tail(m):
-    run = newest_run("log")
-    if not run:
-        return {"ok": True, "run": None, "text": ""}
-    with open(os.path.join(CM, "results", "runs", run), "rb") as f:
-        f.seek(0, 2)
-        f.seek(max(0, f.tell() - 64 * 1024))
-        lines = f.read().decode("utf-8", "replace").splitlines()
-    return {"ok": True, "run": run, "text": "\n".join(lines[-int(m.get("lines", 20)):])}
-
-
-def main():
-    sup = Sup()
-    stages = set()
-    qa_events = None
-
-    @atexit.register
-    def clean_stages():
-        for path in stages:
-            try:
-                remove(path)
-            except OSError:
-                pass
-
-    inp = sys.stdin.buffer
-    while True:
-        line = inp.readline()
-        if not line:
-            return
-        try:
-            m = json.loads(line)
-        except ValueError:
-            continue
-        op = m.get("op")
-        try:
-            if op == "put":
-                if re.fullmatch(r"carts/\.push-[0-9a-f]{16}\.cmx(?:\.json)?\.tmp", m["path"]):
-                    stages.add(inside(m["path"]))
-                r = op_put(m, inp)
-            elif op == "sup":
-                try:
-                    sup.send(m["msg"])
-                    r = {"ok": True}
-                except OSError as e:
-                    r = {"ok": False, "error": "no supervisor at %s (%s)" % (sock_path(), e)}
-            elif op == "hello":
-                r = {"ok": True, "home": os.path.expanduser("~"), "socket": sock_path(),
-                     "python": sys.version.split()[0]}
-            elif op == "aside":
-                r = op_aside(m)
-            elif op == "space":
-                r = op_space(m)
-            elif op == "matches":
-                r = op_matches(m)
-            elif op == "delta_stage":
-                if not re.fullmatch(r"\.push-[0-9a-f]{16}\.delta\.tmp", m["stage"]):
-                    raise ValueError("invalid delta staging name")
-                carts = inside("carts")
-                os.makedirs(carts, exist_ok=True)
-                path = os.path.join(carts, m["stage"])
-                os.mkdir(path, mode=0o700)
-                stages.add(path)
-                r = {"ok": True}
-            elif op == "rm":
-                path = inside(m["path"])
-                remove(path)
-                stages.discard(path)
-                r = {"ok": True}
-            elif op == "memory":
-                r = {"ok": True, "memory": game_memory(m.get("pid"))}
-            elif op == "qa_mark":
-                if qa_events is not None:
-                    qa_events.close()
-                qa_events = open(inside("results/events.jsonl"), "rb")
-                qa_events.seek(0, 2)
-                qa_since = time.monotonic()
-                r = {"ok": True}
-            elif op == "qa_transition":
-                if qa_events is None:
-                    raise ValueError("missing lifecycle checkpoint")
-                try:
-                    r = {"ok": True, "mode": qa_transition(m, qa_events, qa_since)}
-                finally:
-                    qa_events.close()
-                    qa_events = None
-            elif op == "stats":
-                r = op_stats(m)
-            elif op == "tail":
-                r = op_tail(m)
-            else:
-                r = {"ok": False, "error": "unknown op %r" % op}
-        except Desync as e:
-            emit({"ok": False, "error": str(e), "r": m.get("id")})
-            return
-        except Exception as e:
-            r = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
-        r["r"] = m.get("id")
-        emit(r)
-
-
-if __name__ == "__main__":
-    main()
-'''
+if ARCHIVE:
+    with zipfile.ZipFile(ARCHIVE) as _kit:
+        AGENT = _kit.read("guest_agent.py").decode("utf-8")
+else:
+    with open(os.path.join(os.path.dirname(__file__), "guest_agent.py"), encoding="utf-8") as _guest:
+        AGENT = _guest.read()
 
 # The game's log: the newest run's, then each newer run's as it starts.
 # Ends when its stdin does: a remote process may continue after the
@@ -722,183 +223,14 @@ while follow:
 # ─── Targets ──────────────────────────────────────────────────────────────
 
 
-def sim_resources():
-    cpus = min(os.cpu_count() or 1, 4)
-    memory = 4096
-    if sys.platform.startswith("linux"):
-        # Leave memory for the host compositor and build tools, including on
-        # small arm64 boards. Respect a container memory limit if one is set.
-        from pathlib import Path
-        try:
-            free_kib = re.search(r"^MemAvailable:\s*(\d+) kB$", Path("/proc/meminfo").read_text(), re.M)
-            available = int(free_kib[1]) * 1024
-            cgroup = Path("/sys/fs/cgroup")
-            limit = (cgroup / "memory.max").read_text().strip() if (cgroup / "memory.max").is_file() else "max"
-            if limit != "max":
-                available = min(available, int(limit) - int((cgroup / "memory.current").read_text()))
-            memory = max(640, min(memory, (available // (2 * 64 * 1024 ** 2)) * 64))
-            cpus = min(cpus, max(1, memory // 640))
-        except (OSError, ValueError, TypeError):
-            pass
-    return str(cpus), f"{memory}M"
-
-
-class Sim:
-    """The pinned console image under a local microsandbox with a persistent named volume."""
-    name = "sim"
-    owner = "io.couchmix.dev-console"
-    mode_pattern = r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}"
-    image_pattern = r"[a-z0-9][a-z0-9.:_-]*(?:/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}"
+class Sim(LocalSimulator):
+    command_name = COMMAND
 
     def __init__(self, *, container=CONTAINER, volume=VOLUME, port=None):
-        self.container, self.volume = container, volume
-        for value in (container, volume):
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value):
-                raise Fail("the simulator sandbox and volume names must be simple names")
-        try:
-            self.port = int(os.environ.get("COUCHMIX_DEV_PORT", 5901) if port is None else port)
-            if not 1 <= self.port <= 65535:
-                raise ValueError
-        except ValueError:
-            raise Fail("COUCHMIX_DEV_PORT must be a port between 1 and 65535") from None
-        # Windows directory-backed shares report zero free bytes to statvfs.
-        # ext4 supplies the POSIX modes, hardlinks and durable renames used
-        # for validated installs inside the guest.
-        self.disk_state = sys.platform == "win32"
-        self.binary = None
-
-    @property
-    def recovery_path(self):
-        catalog = os.path.realpath(os.environ.get("MSB_HOME") or os.path.expanduser("~/.microsandbox"))
-        key = hashlib.sha256(os.fsencode(catalog) + b"\0" + self.container.encode()).hexdigest()[:24]
-        return state_path(f"sim-{key}.previous.json")
-
-    def __str__(self):
-        return f"the sim ({self.container})"
-
-    @contextmanager
-    def lifecycle(self, *, wait=False):
-        # An advisory lock serializes a stopped guest's remove/create with
-        # another CLI's up/down. The OS releases it if the developer exits.
-        directory = state_dir()
-        os.makedirs(directory, exist_ok=True, mode=0o700)
-        key = hashlib.sha256(self.container.encode()).hexdigest()[:24]
-        with open(os.path.join(directory, "sim-" + key + ".lock"), "a+b") as lock:
-            while True:
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-                        lock.seek(0)
-                        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                    else:
-                        import fcntl
-                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-                    break
-                except OSError as error:
-                    if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                        raise Fail(f"could not lock {self}: {error}") from error
-                    if not wait:
-                        raise Fail(f"another operation on {self} is in progress") from error
-                    # Windows LK_LOCK has a ten-second limit, shorter than a cold boot.
-                    time.sleep(.1)
-            yield
-
-    def _ensure_binary(self, *, optional=False, progress=None):
-        if self.binary is None:
-            dev_modules()
-            from msb_host import ensure_msb, find_msb
-            try:
-                options = {"progress": partial(progress.update, 1)} if progress else {}
-                self.binary = find_msb() if optional else ensure_msb(**options)
-            except RuntimeError as error:
-                raise Fail(str(error)) from error
-        return self.binary
-
-    def command(self, *args):
-        # Image pulls always target the local cache. msb accepts --local
-        # only on operations that can address a remote sandbox context.
-        context = [] if args[0] == "pull" else ["--local"]
-        return [self._ensure_binary(), *context, *args]
-
-    def python(self, script, *args):
-        return self.command("exec", "--stream", "-q", "--user", "couch", "-e", "HOME=/home/couch",
-                            "-e", "XDG_RUNTIME_DIR=/tmp/xdg", "-e", "WAYLAND_DISPLAY=wayland-0",
-                            self.container, "--", "python3", "-u", "-c", script, *args)
-
-    def run(self, *args, timeout=60, progress=None):
-        try:
-            if progress is not None:
-                from sdk.progress import run_image
-                result = run_image(self.command(*args), timeout, progress)
-            else:
-                result = subprocess.run(self.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
-                                        encoding="utf-8", errors="replace", timeout=timeout,
-                                        env=dict(os.environ, MSB_BACKEND="local") if args[0] == "pull" else None)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise Fail(f"msb {args[0]} failed for {self}: {error}") from error
-        if result.returncode:
-            if (sys.platform == "darwin" and args[0] in ("create", "start")
-                    and "VmSetup(VmCreate)" in (result.stderr + result.stdout)):
-                raise Fail("macOS Hypervisor.framework (HVF) could not create the local simulator VM. "
-                           "Use an Apple Silicon host with hardware virtualization available to this process. "
-                           "A hosted Mac VM may lack nested virtualization even when msb doctor succeeds. "
-                           "Hardware deployment is available with --target console.")
-            if progress:
-                # msb can put the failure summary on stdout and its cause on
-                # stderr. An unrecognized progress redraw can precede either.
-                messages = [text for text in (result.stdout, result.stderr) if text.strip()]
-                limit = 1600 // max(1, len(messages))
-                detail = "\n".join(clean_text(line, limit) for text in messages
-                                   for line in text[-limit:].splitlines() if line.strip())
-            else:
-                detail = clean_text(result.stderr or result.stdout, 1600)
-            if (sys.platform == "win32" and args[0] in ("create", "start")
-                    and re.search(r"\bos error 5\b", result.stderr + result.stdout, re.I)):
-                detail += (" Windows may prevent detached startup inside a job. "
-                           "In PowerShell, set $env:COUCHMIX_SIM_ATTACHED='1' and retry in this session.")
-            raise Fail(f"msb {args[0]} failed for {self} (exit {result.returncode}): {detail}")
-        return result.stdout
-
-    def record(self):
-        # A missing sandbox is normal on first use. Transport/catalog errors must
-        # remain errors, and a coincidentally named foreign guest stays untouched.
-        if self._ensure_binary(optional=True) is None:
-            return None
-        try:
-            records = json.loads(self.run("list", "--format", "json"))
-            if not any(record["name"] == self.container for record in records):
-                return None
-            record = json.loads(self.run("inspect", "--format", "json", self.container))
-            labels = record["config"].get("labels", {})
-            if labels.get(self.owner) != "1":
-                raise Fail(f"microsandbox name {self.container} is already in use by another sandbox")
-            return record["status"].lower(), labels
-        except (ValueError, AttributeError, KeyError, TypeError) as error:
-            raise Fail(f"could not read microsandbox state for {self}") from error
-
-    def image(self):
-        dev_modules()
-        try:
-            pin = json.loads(importlib.resources.files("sdk").joinpath("dev-console.json").read_bytes())
-            reference = pin["reference"]
-        except FileNotFoundError:
-            reference = os.environ.get("COUCHMIX_DEV_IMAGE", "")
-        except (KeyError, ValueError, TypeError) as error:
-            raise Fail("invalid dev-console image pin in this CLI") from error
-        if not isinstance(reference, str) or not re.fullmatch(self.image_pattern, reference):
-            raise Fail("the local simulator needs a digest-pinned dev-console image. Install a full release "
-                       "kit, or set COUCHMIX_DEV_IMAGE to the exact OCI digest for a development build.")
-        return reference
-
-    def compatible(self, labels, mode=None, image=None):
-        return (labels.get(self.owner + ".image") == (image or self.image())
-                and labels.get(self.owner + ".volume") == self.volume
-                and labels.get(self.owner + ".port") == str(self.port)
-                and (not self.disk_state or labels.get(self.owner + ".storage") == "ext4")
-                and (mode is None or labels.get(self.owner + ".mode") == mode))
+        super().__init__(container=container, volume=volume, port=port)
 
     def ready(self, *, auto_start=False, open_browser=False):
-        with self.lifecycle(wait=True):
+        with self.lifecycle(wait=auto_start):
             if auto_start:
                 started = self.up(require_viewer=False)
             else:
@@ -907,7 +239,8 @@ class Sim:
                     raise Fail(f"the sim console isn't up: {COMMAND} up --target sim")
                 labels = record[1]
                 if labels.get(self.owner + ".volume") != self.volume or labels.get(self.owner + ".port") != str(self.port):
-                    raise Fail(f"the running simulator uses a different volume or viewer port: {COMMAND} up --target sim")
+                    raise Fail(f"the running simulator uses a different volume or viewer port. "
+                               f"Stop it with {COMMAND} down --target sim before changing its configuration.")
                 if not getattr(self, "active_dev_session", False):
                     # Claim retention before an exiting --ephemeral session
                     # can issue its idle-stop check under this same lock.
@@ -915,7 +248,8 @@ class Sim:
                 return
         if started:
             interactive = sys.stdin.isatty() and sys.stdout.isatty()
-            announce_sim_viewer(self.port, no_open=not (open_browser and interactive), stream=sys.stderr)
+            announce_sim_viewer(self.port, no_open=not (open_browser and interactive), stream=sys.stderr,
+                                keys=getattr(self, "viewer_keys", None))
 
     def retain_if_running(self):
         # Hold off an idle shutdown while a runtime check builds locally. Leave
@@ -928,250 +262,25 @@ class Sim:
         except (Fail, OSError):
             pass  # Runtime readiness reports the error if the build succeeds.
 
-    def create(self, image, mode, attached, progress=None):
-        labels = {self.owner: "1", self.owner + ".image": image, self.owner + ".volume": self.volume,
-                  self.owner + ".port": str(self.port), self.owner + ".mode": mode}
-        mount = self.volume + ":/home/couch/couchmix"
-        if self.disk_state:
-            labels[self.owner + ".storage"] = "ext4"
-            mount += ":kind=disk,size=8G"
-        if attached:
-            labels[self.owner + ".attached"] = "1"
-        flags = [flag for key, value in labels.items() for flag in ("--label", key + "=" + value)]
-        if progress and not attached:
-            progress.update(2, "Pulling image")
-        elif not progress:
-            say(f"Starting {self} from {image}. The first launch downloads the image.", sys.stderr)
-        cpus, memory = sim_resources()
-        settings = ["--name", self.container, "-c", cpus, "-m", memory, "--mount-named", mount,
-                    "-p", f"127.0.0.1:{self.port}:5901", "--init", "/usr/local/bin/couchmix-init",
-                    "--init-env", "COUCHMIX_DEV_MODE=" + mode, *flags]
-        if attached:
-            if progress:
-                progress.update(2, "Starting simulator")
-            return self.attached_run(*settings, "--entrypoint", "/bin/sleep", image, "--", "infinity")
-        self.run("create", image, *settings, timeout=1800, progress=progress)
-
-    def boot(self, image, mode, attached, *, existing=False, progress=None):
-        if not existing:
-            owner = self.create(image, mode, attached, progress)
-        elif attached:
-            owner = self.attached_run("--name", self.container, "--", "infinity")
-        else:
-            owner = None
-            self.run("start", self.container, timeout=120)
-        try:
-            if progress:
-                progress.update(2, "Waiting for the TV")
-            self.wait_ready(owner, mode, image)
-        except BaseException:
-            if owner is not None and owner.poll() is None:
-                self.abort_attached(owner, mode, image)
-            raise
-
-    def preflight(self, mode):
-        """Validate the requested console and host before either setup task downloads."""
-        dev_modules()
-        from msb_host import sim_host_issue
-        if mode is not None and not re.fullmatch(self.mode_pattern, mode):
-            raise Fail("--mode must be a display size such as 1920x1080")
-        image = self.image()
-        issue = sim_host_issue()
-        if issue:
-            raise Fail(issue)
-        return image
-
-    def up(self, mode=None, progress=None, *, image=None, require_viewer=True):
-        if image is None:
-            image = self.preflight(mode)
-        if progress:
-            progress.start(1, "Checking runtime")
-        self._ensure_binary(progress=progress)
-        if progress:
-            progress.done(1)
-            progress.start(2, "Checking console")
-        record = self.record()
-        # Hosted Windows jobs prohibit msb's detached CREATE_BREAKAWAY_FROM_JOB.
-        attached = self.disk_state and os.environ.get("COUCHMIX_SIM_ATTACHED") == "1"
-        if record and record[0] not in ("running", "stopped"):
-            raise Fail(f"{self} is {record[0]}; inspect it with msb --local inspect {self.container}")
-        switch_owner = (self.disk_state and record and record[0] == "stopped"
-                        and (record[1].get(self.owner + ".attached") == "1") != attached)
-        previous = self.previous_config()
-        if previous and previous == record:
-            # Nothing was removed, or rollback finished before Ctrl-C.
-            self.forget_recovery()
-            previous = None
-        replace = record and (not self.compatible(record[1], mode, image) or switch_owner)
-        # An attached owner keeps its log pipes after up exits. Pull first to
-        # stream transfer progress, and always stage a new image before removal.
-        if (replace and record[1].get(self.owner + ".image") != image
-                or progress and attached and (not record or replace)):
-            if progress:
-                progress.update(2, "Pulling image")
-                self.run("pull", image, timeout=1800, progress=progress)
-            else:
-                say(f"Preparing the replacement image for {self}.", sys.stderr)
-                self.run("pull", "--quiet", image, timeout=1800)
-        if replace:
-            if previous is None:
-                previous = record
-                # A later invocation can complete or roll back the transaction
-                # even if this process dies after removal or during startup.
-                write_private(self.recovery_path, json.dumps(previous))
-            if record[0] == "running":
-                say(f"Saving and stopping {self} to update its image or settings.", sys.stderr)
-                self.stop()
-            self.run("remove", self.container)
-            record = None
-        elif record and record[0] == "running" and previous is None:
-            if require_viewer:
-                if progress:
-                    progress.update(2, "Waiting for the TV")
-                self.wait_ready(None, mode, image)
-            elif not getattr(self, "active_dev_session", False):
-                # Retain under the lock so a concurrent --ephemeral exit sees
-                # our claim. Headless commands still work if the viewer is down.
-                self.viewer_ready()
-            return False
-        if record:
-            mode = mode or record[1].get(self.owner + ".mode")
-        if previous and mode is None:
-            saved_mode = previous[1].get(self.owner + ".mode")
-            if isinstance(saved_mode, str) and re.fullmatch(self.mode_pattern, saved_mode):
-                mode = saved_mode
-        mode = mode or "1920x1080"
-        started = record is None or record[0] == "stopped"
-        try:
-            if started:
-                self.boot(image, mode, attached, existing=record is not None, progress=progress)
-            else:
-                # A previous creator was interrupted after registering this VM.
-                # Only a ready candidate can commit a pending replacement.
-                self.wait_ready(None, mode, image)
-        except (Fail, OSError) as error:
-            if previous:
-                try:
-                    self.restore_previous(previous, image, mode)
-                except (Fail, OSError, TypeError, ValueError, KeyError) as recovery:
-                    raise Fail(f"{error}. Could not restore the previous simulator: {recovery}. "
-                               f"Its configuration is saved at {self.recovery_path}.") from error
-            raise
-        if previous:
-            self.forget_recovery()
-        return started
-
-    def previous_config(self):
-        try:
-            with open(self.recovery_path, encoding="utf-8") as stream:
-                state, labels = json.load(stream)
-            if state not in ("running", "stopped") or not isinstance(labels, dict) or labels.get(self.owner) != "1":
-                raise ValueError("invalid simulator configuration")
-            return state, labels
-        except FileNotFoundError:
-            return None
-        except (OSError, TypeError, ValueError) as error:
-            raise Fail(f"could not read {self.recovery_path}: {error}") from error
-
-    def restore_previous(self, previous, failed_image, failed_mode):
-        state, labels = previous
-        image = labels[self.owner + ".image"]
-        mode = labels[self.owner + ".mode"]
-        if not re.fullmatch(self.image_pattern, image) or not re.fullmatch(self.mode_pattern, mode):
-            raise Fail("the former guest's image or display setting is invalid")
-        old = Sim(container=self.container, volume=labels[self.owner + ".volume"], port=labels[self.owner + ".port"])
-        old.disk_state = labels.get(self.owner + ".storage") == "ext4"
-        old.binary = self.binary
-        current = self.record()
-        if current:
-            if current[0] not in ("running", "stopped") or not self.compatible(current[1], failed_mode, failed_image):
-                raise Fail("the sandbox changed during the replacement")
-            if current[0] == "running":
-                self.stop()
-            self.run("remove", self.container)
-        old.boot(image, mode, labels.get(self.owner + ".attached") == "1")
-        if state == "stopped":
-            old.stop()
-        self.forget_recovery()
-        say(f"Restored the previous simulator configuration ({mode}, {state}).", sys.stderr)
-
-    def forget_recovery(self):
-        try:
-            os.unlink(self.recovery_path)
-        except FileNotFoundError:
-            pass
-
-    def wait_ready(self, owner, mode, image=None):
-        deadline = time.monotonic() + (1800 if owner else 60)
-        while time.monotonic() < deadline:
-            if owner and (status := owner.poll()) is not None:
-                log = self.attached_log()
-                try:
-                    with open(log, "rb") as source:
-                        source.seek(max(0, os.fstat(source.fileno()).st_size - 2048))
-                        detail = clean_text(source.read().decode("utf-8", "replace"), 2048)
-                except OSError:
-                    detail = ""
-                raise Fail(f"attached msb run exited {status} before the console was ready. "
-                           f"Owner log: {log}" + (f"\n{detail}" if detail else ""))
-            if self.viewer_ready():
-                if owner:
-                    # The attached launch returns a process handle before the VM
-                    # exists. An unrelated listener cannot establish guest ownership.
-                    current = self.record()
-                    if not current or current[0] != "running":
-                        time.sleep(.25)
-                        continue
-                    if current[1].get(self.owner + ".attached") != "1" or not self.compatible(current[1], mode, image):
-                        raise Fail("the attached simulator configuration differs from the requested guest")
-                return
-            time.sleep(.25)
-        raise Fail(f"the console did not become ready before the startup deadline. Inspect its boot log with "
-                   f"msb --local logs --source system {self.container}")
-
-    def abort_attached(self, owner, mode, image=None):
-        try:
-            current = self.record()
-            if (current and current[0] == "running" and current[1].get(self.owner + ".attached") == "1"
-                    and self.compatible(current[1], mode, image)):
-                # Give the guest its normal save flush before reaping its owner.
-                self.stop()
-                owner.wait(timeout=10)
-        except (Fail, OSError, subprocess.TimeoutExpired) as error:
-            say(f"Could not finish attached simulator shutdown: {error}", sys.stderr)
-        finally:
-            if owner.poll() is None:
-                owner.terminate()
-                try:
-                    owner.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    owner.kill()
-                    owner.wait()
-
-    def attached_log(self):
-        return os.path.abspath(state_path("msb-" + self.container + ".log"))
-
-    def attached_run(self, *args):
-        # Redirect all handles: up returns on readiness while the owner continues
-        # until a separate down stops PID 1. Inherited pipes would keep callers blocked.
-        log = self.attached_log()
-        say(f"Attached microsandbox owner log: {log}", sys.stderr)
-        # Windows holds an open handle to every process's working directory.
-        # The owner outlives up, so keep it in our state directory and preserve
-        # the location of a catalog supplied relative to the caller's cwd.
-        env = os.environ.copy()
-        if env.get("MSB_HOME"):
-            env["MSB_HOME"] = os.path.abspath(env["MSB_HOME"])
-        with open(log, "wb") as stream:
-            return subprocess.Popen(self.command("run", "--no-stdin", *args), stdin=subprocess.DEVNULL,
-                                    stdout=stream, stderr=subprocess.STDOUT, cwd=os.path.dirname(log), env=env)
-
     def viewer_ready(self):
         import http.client
         client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
         try:
-            client.request("GET", "/api/stats?ready=1", headers={"X-Couchmix-Dev": "1"})
+            headers = {"X-Couchmix-Dev": "1"}
+            if keys := getattr(self, "viewer_keys", None):
+                headers["X-Couchmix-Host"] = keys["host"]
+            client.request("GET", "/api/stats?ready=1", headers=headers)
             response = client.getresponse()
+            if response.status == 401 and response.getheader("WWW-Authenticate") == "Couchmix-Viewer":
+                # The secret travels from the guest over msb, never over an
+                # unauthenticated HTTP endpoint. Retry for this running boot.
+                keys = read_viewer_keys(self)
+                if not keys:
+                    return False
+                client.close()
+                headers["X-Couchmix-Host"] = keys["host"]
+                client.request("GET", "/api/stats?ready=1", headers=headers)
+                response = client.getresponse()
             if response.status == 200:
                 data = json.loads(response.read(65536))
                 return isinstance(data, dict) and isinstance(data.get("state"), str)
@@ -1180,11 +289,6 @@ class Sim:
         finally:
             client.close()
         return False
-
-    def stop(self):
-        # PID 1 drains the supervisor and flushes the volume. Propagate a
-        # deadline failure to the caller so a later stop can await completion.
-        self.run("stop", "-t", "30", self.container, timeout=40)
 
     def down(self):
         record = self.record()
@@ -1760,14 +864,21 @@ def play(agent, cart):
     if e.get("event") == "rejected":
         raise Fail(f"{cart} was refused: {refusal(e)}")
     if e.get("event") == "terminated":
-        tail = agent.op("tail", lines=15)
-        text = tail.get("text") or ""
-        if e.get("backtrace"):
-            text = "\n".join(line for line in text.splitlines() if not CRASH_MARKER.fullmatch(line)).strip()
-        log = f"\n-- the end of {tail['run']}:\n{text}" if text else ""
+        log = crash_log_tail(agent, e)
         agent.reported_termination = e
-        raise GameEnded(f"{cart} ended before its first frame: {refusal(e)}{log}", e.get("backtrace"))
+        raise GameEnded(f"{cart} ended before its first frame: {refusal(e)}" + ("\n" + log if log else ""),
+                        e.get("backtrace"))
     return "restarted" if restarted else "launched", e["t_recv"] - t0
+
+
+def crash_log_tail(agent, event):
+    try:
+        tail = agent.op("tail", lines=15, **({"run": event["run"]} if event.get("run") else {}))
+    except (Fail, OSError):
+        return ""
+    text = "\n".join(log_text(line, 1024) for line in (tail.get("text") or "").splitlines()
+                     if not CRASH_MARKER.fullmatch(line))
+    return f"-- the end of {tail['run']}:\n{text}" if text else ""
 
 
 def refusal(r):
@@ -1794,6 +905,7 @@ class Project:
         self.path = path
         self.watch_filter = None
         self._sdk_env = None
+        self._build_lock = threading.local()
         self.dir = os.path.dirname(path)
         try:
             with open(path) as f:
@@ -1814,13 +926,44 @@ class Project:
             raise Fail(f"{path}: the cart {c['cart']} is a file but not a {CART_EXT}: a cart is a {CART_EXT}, "
                        "or a directory with a manifest.json")
         self.watch = c.get("watch") or (default_watch(c["cart"]) if not self.build_cmd else ["**/*"])
+        self.created_outputs = set() if self.build_cmd and self.watch == ["**/*"] else None
+        if self.created_outputs is not None and not self.tree:
+            self.created_outputs.add(os.path.relpath(self.cart + ".json", self.dir).replace(os.sep, "/"))
         self.console_cart = self.name + CART_EXT
         self.save = f"dev-{self.name}"  # a directory in the active profile's saves
 
     def there(self):
         return os.path.isdir(self.cart) if self.tree else os.path.isfile(self.cart)
 
+    @contextmanager
+    def build_lock(self, tick=None):
+        """Serialize CLI writes to the same cart until release staging finishes."""
+        if getattr(self._build_lock, "held", False):
+            yield
+            return
+        from pathlib import Path
+        cart = os.path.normcase(os.path.realpath(self.cart))
+        key = hashlib.sha256(os.fsencode(cart)).hexdigest()
+        state = os.environ.get("XDG_STATE_HOME") or os.environ.get("LOCALAPPDATA") or Path.home() / ".local/state"
+        directory = Path(state) / "couchmix" / "build-locks"
+        with ExitStack() as cleanup:
+            try:
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                lock = cleanup.enter_context((directory / key).open("a+b"))
+                acquire_file_lock(lock, wait=True, tick=tick)
+            except OSError as error:
+                raise Fail(f"could not lock the build for {self.cart}: {error}") from error
+            self._build_lock.held = True
+            try:
+                yield
+            finally:
+                self._build_lock.held = False
+
     def build(self, managed=False, bundle_from=(), tick=None, profile="release", command=None):
+        with self.build_lock(tick):
+            return self._build(managed, bundle_from, tick, profile, command)
+
+    def _build(self, managed, bundle_from, tick, profile, command):
         """(ok, output, seconds). With no build command, whether the cart
         is there: something else makes it, and may not have yet."""
         rel = os.path.relpath(self.cart, self.dir)
@@ -1843,6 +986,17 @@ class Project:
                 env.update(self._sdk_env)
             except (OSError, RuntimeError, ValueError) as e:
                 return False, str(e), time.monotonic() - t
+        if self.cfg.get("toolchain") == "couchmix-1" and self.build_cmd in ("python build.py", "python3 build.py"):
+            # Starters copy their helper when scaffolded. Give older copies the
+            # same Git discovery boundary as the current watcher and builder.
+            dev_modules()
+            from templates.project_files import project_git_env
+            env = project_git_env(self.dir, env)
+        if profile == "release" and (command is not None or starter_pack_sources(self)):
+            # Zig can emit DWARF even when a stock starter compiles with -O2.
+            # Put the policy in the linker recipe so older starters relink too.
+            flags = json.loads(env.get("COUCHMIX_LDFLAGS_ARGV", "[]"))
+            env["COUCHMIX_LDFLAGS_ARGV"] = json.dumps([*flags, "-Wl,--strip-debug"])
         env["COUCHMIX_BUILD_PROFILE"] = profile
         env["PWD"] = self.dir
         command = self.build_cmd if command is None else command
@@ -1975,13 +1129,6 @@ def changed(a, b):
 # ─── Commands ─────────────────────────────────────────────────────────────
 
 
-def dev_modules():
-    if not ARCHIVE:
-        directory = os.path.dirname(os.path.realpath(__file__))
-        if directory not in sys.path:
-            sys.path.insert(0, directory)
-
-
 def sdk_module():
     dev_modules()
     # The SDK uses the same cart validator as the packer.
@@ -2010,8 +1157,11 @@ def run_build_task(operation, tick, **args):
     return json.loads(result.stdout)
 
 
-def build_sdk_environment(tick):
-    return sdk_module().build_environment() if tick is None else run_build_task("sdk", tick)
+def build_sdk_environment(tick, progress=None):
+    dev_modules()
+    from sdk.bootstrap import prepare
+    with prepare(progress) as setup:
+        return setup.result(tick=tick)
 
 
 def cmd_build(args):
@@ -2056,17 +1206,28 @@ def starter_pack_sources(project):
     templates = importlib.resources.files("templates")
     sources = {"build.py": templates.joinpath("sdl3").joinpath("build.py").read_bytes(),
                "project_files.py": templates.joinpath("project_files.py").read_bytes()}
+    # These scaffold revisions predate the home-repository ignore fix.
+    # Recognize only complete, known pairs and always execute the kit copies.
+    previous = {
+        ("c79dacaefb527ad1f6c5626eec281e0f35f8bc4d66e703a21212e09b89f529b2",
+         "29155e4e390981e9412645051d8d466ef9a199e9809c6b125bef6f591fdec8aa"),
+        ("b2d624ad8cad99ab65bc9f67e6c0ac01d0dc57e6e0fc3241c6fde8edb7473117",
+         "e2d9343b18559e0a7fe6ebabada30f7422f6235dc82fe88e21f42f89f4d5edf7"),
+    }
+    local = {}
     try:
         for name, content in sources.items():
             path = root / name
             if not path.is_file():
                 return {}
             with path.open("rb") as f:
-                if f.read(len(content) * 2 + 1).replace(b"\r\n", b"\n") != content.replace(b"\r\n", b"\n"):
-                    return {}
+                local[name] = f.read(len(content) * 2 + 1).replace(b"\r\n", b"\n")
     except OSError:
         return {}
-    return sources
+    if all(local[name] == content.replace(b"\r\n", b"\n") for name, content in sources.items()):
+        return sources
+    digests = tuple(hashlib.sha256(local[name]).hexdigest() for name in ("build.py", "project_files.py"))
+    return sources if digests in previous else {}
 
 
 def check_pack_build_directory(directory):
@@ -2094,27 +1255,33 @@ def cmd_pack(args):
     if args.build is False:
         return pack.run(args)
     project = pack_project(args.src)
-    if args.build:
-        if project is None:
+    if project is None:
+        if args.build:
             raise Fail(f"no project produces the cart tree {args.src}")
-        ok, output, _ = project.build(managed=True, bundle_from=args.bundle_from)
-    else:
-        sources = starter_pack_sources(project) if project else {}
-        if not sources:
-            return pack.run(args)
-        check_pack_build_directory(Path(project.dir) / "build")
-        # Packing a tree does not opt into executing a project's Python. Run
-        # the kit's copies outside the project with isolated imports.
-        with tempfile.TemporaryDirectory(prefix="couchmix-build-") as staging:
-            for name, content in sources.items():
-                (Path(staging) / name).write_bytes(content)
-            command = [sys.executable, "-I", str(Path(staging) / "build.py"), "--project-dir", project.dir]
-            ok, output, _ = project.build(managed=True, command=command)
-    if not ok:
-        raise Fail(output.strip())
-    if output.strip():
-        say(output.rstrip())
-    return pack.run(args)
+        return pack.run(args)
+    with project.build_lock():
+        if args.build:
+            ok, output, _ = project.build(managed=True, bundle_from=args.bundle_from)
+        else:
+            sources = starter_pack_sources(project)
+            if not sources:
+                if project.build_cmd:
+                    raise Fail("This cart has a custom builder. Use --build for a release build "
+                               "or --no-build to pack the prepared tree.")
+                return pack.run(args)
+            check_pack_build_directory(Path(project.dir) / "build")
+            # Packing a tree does not opt into executing a project's Python. Run
+            # the kit's copies outside the project with isolated imports.
+            with tempfile.TemporaryDirectory(prefix="couchmix-build-") as staging:
+                for name, content in sources.items():
+                    (Path(staging) / name).write_bytes(content)
+                command = [sys.executable, "-I", str(Path(staging) / "build.py"), "--project-dir", project.dir]
+                ok, output, _ = project.build(managed=True, command=command)
+        if not ok:
+            raise Fail(output.strip())
+        if output.strip():
+            say(output.rstrip())
+        return pack.run(args)
 
 
 def cmd_doctor(args):
@@ -2145,25 +1312,11 @@ def cmd_doctor(args):
                                                else "this Python process runs natively on ARM64"),
                 "process_arch": machine, "rosetta_active": translated}
 
-    def virtualization():
-        target = msb_host._target()
-        if target.startswith("darwin-"):
-            try:
-                hv = subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.hv_support"],
-                                             stderr=subprocess.STDOUT, timeout=5)
-            except (OSError, subprocess.SubprocessError) as error:
-                raise Fail("Could not confirm Hypervisor.framework (HVF) support. Use an Apple Silicon Mac "
-                           "with hardware virtualization available or deploy with --target console.") from error
-            if hv.strip() != b"1":
-                raise Fail("HVF is unavailable. Use an Apple Silicon host with hardware virtualization.")
-            return "Apple Silicon with Hypervisor.framework (HVF)"
-        return target + (" with KVM" if target.startswith("linux-") else " with Windows Hypervisor Platform")
-
     binary = None
 
     def runtime():
         nonlocal binary
-        binary = msb_host.ensure_msb() if install else msb_host.find_msb()
+        binary = msb_host.ensure_msb(progress=partial(progress.update, 1)) if install else msb_host.find_msb()
         if not binary:
             return {"status": "pending", "detail": f"msb {msb_host.VERSION} downloads on the first simulator run."}
         return f"msb {msb_host.VERSION} at {binary}"
@@ -2189,7 +1342,7 @@ def cmd_doctor(args):
         if install:
             # The archives can be warm while generated compiler and pkg-config
             # wrappers are still missing. Materialize the complete SDK offline.
-            toolchain.build_environment()
+            build_sdk_environment(None, progress)
         return f"Pinned Zig and couchmix-1 sysroot at {cache}"
 
     def console_image():
@@ -2208,7 +1361,7 @@ def cmd_doctor(args):
         if reference not in {line.strip() for line in images.stdout.splitlines()}:
             if install:
                 sim.binary = binary
-                sim.run("pull", "--quiet", reference, timeout=1800)
+                sim.run("pull", reference, timeout=1800, progress=progress)
             else:
                 return {"status": "pending", "detail": f"{reference} downloads on the first simulator run."}
         return f"Cached {reference}"
@@ -2277,13 +1430,23 @@ def cmd_doctor(args):
 
     if sys.platform == "darwin":
         check("mac_host", mac_host)
-    check("virtualization", virtualization)
+    check("virtualization", msb_host.virtualization)
     check("disk", disk)
     install = args.install and all(item["ok"] for item in checks.values())
-    check("msb", runtime)
-    check("viewer_port", viewer_port)
-    check("sdk_cache", sdk_cache)
-    check("console_image", console_image)
+    from sdk.progress import BootstrapProgress
+    with BootstrapProgress(sdk=True) if install else nullcontext() as progress:
+        if progress:
+            progress.start(1, "Checking runtime")
+        check("msb", runtime)
+        if progress:
+            (progress.done if checks["msb"]["ok"] else progress.fail)(1, checks["msb"]["detail"])
+        check("viewer_port", viewer_port)
+        check("sdk_cache", sdk_cache)
+        if progress:
+            progress.start(2, "Checking image")
+        check("console_image", console_image)
+        if progress:
+            (progress.done if checks["console_image"]["ok"] else progress.fail)(2, checks["console_image"]["detail"])
     ok = all(item["ok"] for item in checks.values())
     if args.json:
         say(json.dumps({"ok": ok, "checks": checks}))
@@ -2409,11 +1572,32 @@ def init_agents(d):
         say(f"wrote {claude}")
 
 
-def viewer_post(port, endpoint, payload, session=None):
+def read_viewer_keys(target):
+    script = 'from pathlib import Path; print((Path.home() / "couchmix/.viewer-keys").read_text())'
+    try:
+        result = subprocess.run(target.python(script), stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
+        keys = json.loads(result.stdout) if result.returncode == 0 else {}
+        if isinstance(keys, dict) and all(isinstance(keys.get(k), str) and re.fullmatch("[0-9a-f]{64}", keys[k])
+                                          for k in ("host", "browser")):
+            target.viewer_keys = keys
+            return keys
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return {}
+
+
+def viewer_url(port, keys):
+    url = f"http://127.0.0.1:{port}/"
+    return url + "#access=" + keys["browser"] if keys else url
+
+
+def viewer_post(port, endpoint, payload, session=None, *, host_key=None):
     """Optional host-to-guest UI events. Older images and closed forwards are OK."""
     import http.client
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
     headers = {"X-Couchmix-Dev": "1", "Content-Type": "application/json"}
+    if host_key:
+        headers["X-Couchmix-Host"] = host_key
     if session:
         headers["X-Couchmix-Session"] = session
     try:
@@ -2421,13 +1605,19 @@ def viewer_post(port, endpoint, payload, session=None):
         response = client.getresponse()
         if response.status == 200:
             return json.loads(response.read(256))
-        if response.status == 400 and isinstance(payload, dict):
+        if response.status == 400 and not host_key and isinstance(payload, dict):
             # Older images reject new event fields and states. Preserve
             # the build indicator and diagnostic text, including on reconnect.
             def legacy_event(event):
-                if event["state"] == "reloading":
+                if event == {"state": "reloading"}:
                     return {"state": "building"}
-                return {key: value for key, value in event.items() if key != "editor_url"}
+                if (event.get("state") in ("crashed", "build_error") and
+                        str(event.get("editor_url", "")).startswith(("vscode://file/", "cursor://file/"))):
+                    event = {key: value for key, value in event.items() if key != "editor_url"}
+                if event.get("state") == "crashed" and "log_tail" in event:
+                    event = dict(event)
+                    event["snippet"] = "\n".join(filter(None, (event.get("snippet"), event.pop("log_tail"))))[:1024]
+                return event
 
             if endpoint == "/_dev/build":
                 legacy = legacy_event(payload)
@@ -2505,16 +1695,26 @@ def mac_tv_window(url):
     return False
 
 
-def open_viewer(url):
+def open_viewer(url, *, host_key=None, focus=True):
     import webbrowser
     from urllib.parse import urlsplit
     port = urlsplit(url).port
-    claim = "/_dev/open?focus=1" if sys.platform == "darwin" else "/_dev/open"
-    reply = viewer_post(port, claim, {}) if port is not None else None
+    claim = "/_dev/open?focus=1" if focus else "/_dev/open"
+    if host_key:
+        claim += ("&" if "?" in claim else "?") + "launch=1"
+    headers = {"host_key": host_key} if host_key else {}
+    reply = viewer_post(port, claim, {}, **headers) if port is not None else None
     if isinstance(reply, dict) and reply.get("open") is False:
-        if sys.platform == "darwin":
-            raise_mac_tv(url, reply.get("connected") is True)
+        if focus and sys.platform == "darwin":
+            raise_mac_tv(url.split("#", 1)[0], reply.get("connected") is True)
         return True
+    if host_key:
+        # Browser launchers can leave their command lines visible to other
+        # users. Give them a single-use ticket instead of the persistent key.
+        ticket = reply.get("launch") if isinstance(reply, dict) else None
+        if not isinstance(ticket, str) or not re.fullmatch("[0-9a-f]{64}", ticket):
+            return False
+        url = url.split("#", 1)[0] + "#launch=" + ticket
     if sys.platform == "darwin" and mac_tv_window(url):
         return True
     if os.name != "posix" or sys.platform == "darwin":
@@ -2531,11 +1731,11 @@ def open_viewer(url):
     return browser.open(url, new=0, autoraise=True)
 
 
-def announce_sim_viewer(port, no_open=False, stream=None):
-    url = f"http://127.0.0.1:{port}/"
+def announce_sim_viewer(port, no_open=False, stream=None, *, keys=None):
+    url = viewer_url(port, keys)
     say(f"Couchmix TV is ready at {url}", stream)
     if not no_open:
-        open_viewer(url)
+        open_viewer(url, host_key=keys.get("host") if keys else None, focus=False)
 
 
 def cmd_up(args, target, project):
@@ -2558,7 +1758,7 @@ def cmd_up(args, target, project):
             progress.done(2)
         finally:
             bootstrap_display.reset(token)
-    announce_sim_viewer(target.port, getattr(args, "no_open", False))
+    announce_sim_viewer(target.port, getattr(args, "no_open", False), keys=getattr(target, "viewer_keys", None))
 
 
 def cmd_down(args, target, project):
@@ -2577,7 +1777,11 @@ def dev_target(args, project):
         raise Fail(f"target {kind!r} in {PROJECT_FILE}: sim or console")
     which = args.console or os.environ.get("COUCHMIX_CONSOLE") or project.cfg.get("console") or store["default"]
     if not kind and not which:
-        return Sim()
+        from msb_host import sim_host_issue
+        issue = sim_host_issue()
+        if not issue:
+            return Sim()
+        say(f"{issue} Looking for a hardware console.", sys.stderr)
     if which and (not ID_RE.fullmatch(which) or which in store["consoles"]):
         return console_for(which, store)
     consoles, _, report = discover(want=which, store=store)
@@ -2679,7 +1883,8 @@ def viewer_attachment(args, project, target):
         except Fail as error:
             raise RuntimeError(str(error)) from error
 
-    return Attachment(port, deploy, paired, cart_digest, _local_cover_for_cart, lambda text: say(clean_text(text, 1024)))
+    return Attachment(port, deploy, paired, cart_digest, _local_cover_for_cart, lambda text: say(clean_text(text, 1024)),
+                      host_key=getattr(target, "viewer_keys", {}).get("host"))
 
 
 class DevQuit(Exception):
@@ -2821,20 +2026,6 @@ def project_watcher(project):
                 if ap != root_abs and not ap.startswith(prefix):
                     extra.append(ap)
     return FileWatcher(root_abs, extra_paths=extra, force_poll=external)
-
-
-def settle_edits(watcher, scan, snapshot):
-    """Wait for a quiet interval between saves, bounded so a busy editor can still build."""
-    from watcher import FSEVENTS_LATENCY
-    quiet_interval = FSEVENTS_LATENCY if watcher.backend == "fsevents" else 0.05
-    for _ in range(round(0.5 / quiet_interval)):
-        time.sleep(quiet_interval)
-        watcher.clear()
-        again = scan()
-        if again == snapshot:
-            break
-        snapshot = again
-    return snapshot
 
 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -3005,20 +2196,12 @@ def dev_agent(args, target, project):
         status = agent.sup("status", dev_session=agent.dev_session)
         if (getattr(args, "idle_timeout", None) or getattr(args, "ephemeral", False)) and not status.get("sim_idle_stop"):
             raise Fail("automatic VM shutdown requires an updated simulator image")
-        # Closing a macOS terminal window sends SIGHUP. Unwind through the
-        # same save and idle-stop path as Ctrl-C.
-        import signal
-        old_hup = None
-        if hasattr(signal, "SIGHUP") and threading.current_thread() is threading.main_thread():
-            old_hup = signal.signal(signal.SIGHUP, signal.default_int_handler)
         target.active_dev_session = True
         try:
             yield agent
         finally:
             exiting = sys.exc_info()[1]
             target.active_dev_session = False
-            if old_hup is not None:
-                signal.signal(signal.SIGHUP, old_hup)
             try:
                 finish_dev_sim(args, target, project, agent)
             except (Fail, OSError) as error:
@@ -3037,26 +2220,30 @@ def dev_agent(args, target, project):
 
 def dev_session(args, project, target, captures, progress=None, first_build=None):
     from terminal_ui import Terminal, LiveLog
+    from watcher import BuildWatch
     from viewer_push import DevEvents
 
     def scan():
         return project.scan(captures)
 
     port = viewer_port(args, target)
+    keys = getattr(target, "viewer_keys", {})
+    if port is not None and isinstance(target, Console):
+        keys = read_viewer_keys(target)
+    post = partial(viewer_post, host_key=keys["host"]) if keys else viewer_post
     with dev_agent(args, target, project) as agent, cancel_bootstrap_on_error(progress, first_build), \
             closing(LiveLog(target.python(FOLLOW, "6", "1"))) as logs, \
             Terminal() as terminal, viewer_attachment(args, project, target) as viewer, \
-            project_watcher(project) as watcher, DevEvents(port, viewer_post) as events:
+            project_watcher(project) as watcher, DevEvents(port, post) as events:
         announce_tv = isinstance(target, Sim)
-        url = f"http://127.0.0.1:{port}/" if port is not None else None
+        url = viewer_url(port, keys) if port is not None else None
         open_hint = "  o TV" if url else ""
         hotkeys = f"q quit  r rebuild  s reset save  h Home  p screenshot{open_hint}  t target  c check"
         if progress is None and terminal.tty and not terminal.hud("Connecting", hotkeys, url):
             say(hotkeys)
         pending_keys = deque()
-        last, reset, base, mark = None, False, None, agent.mark()
-        current = None
-        previous_writes = set()
+        last, reset, mark = None, False, agent.mark()
+        inputs = BuildWatch(watcher, scan, created_outputs=project.created_outputs)
         update = 0.0
 
         def poll_keys():
@@ -3112,15 +2299,8 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
             rebuild_requested = reload_requested or key in ("r", "s")
             if viewer:
                 viewer.service()
-            if base is None or current is None or watcher.changed():
-                watcher.clear()
-                current = first_build.snapshot if first_build is not None else scan()
-            t_change = None
-            if base is not None and current != base:
-                t_change = time.monotonic()
-                if not rebuild_requested:
-                    current = settle_edits(watcher, scan, current)
-            if rebuild_requested or current != base:
+            rebuild, t_change = inputs.pending(rebuild_requested, first_build.snapshot if first_build is not None else None)
+            if rebuild:
                 reset = reset or key == "s"
                 if project.build_cmd and progress is None:
                     say(f"Building {project.name} for {target}...")
@@ -3139,22 +2319,7 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                     build = project.build(tick=lambda: refresh(building=True), profile="dev")
                 for line in build[1].splitlines()[-128:]:
                     events.append_log(log_text(line, 1024))
-                watcher.clear()
-                after = scan()
-                writes = set(changed(current, after))
-                # A first edit during a build always triggers another build.
-                # Accept repeated build writes as the new baseline, while
-                # continuing to watch those paths for subsequent editor saves.
-                base = current
-                for path in previous_writes & writes:
-                    if path in after:
-                        base[path] = after[path]
-                    else:
-                        base.pop(path, None)
-                previous_writes = writes
-                current = after
-                if current != base:
-                    watcher.mark_dirty()
+                inputs.complete()
                 if progress is not None:
                     from sdk.progress import plain_text
                     build = (build[0], plain_text(build[1]), build[2])
@@ -3180,7 +2345,7 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                 if ok:
                     if announce_tv:
                         announce_tv = False
-                        announce_sim_viewer(target.port, args.no_open)
+                        announce_sim_viewer(target.port, args.no_open, keys=keys)
                     events.publish({"state": "reloaded", "duration_s": round(time.monotonic() - started, 3)})
                 elif not build[0]:
                     events.publish(build_diagnostic(build[1], project.dir))
@@ -3202,7 +2367,7 @@ def dev_session(args, project, target, captures, progress=None, first_build=None
                 elif key == "o":
                     if port is None:
                         raise Fail("use --viewer-port with a local SSH forward to the TV viewer")
-                    if not open_viewer(url):
+                    if not open_viewer(url, host_key=keys.get("host")):
                         raise Fail(f"open {url} in your browser")
                 elif key == "t":
                     switch_args = argparse.Namespace(**vars(args))
@@ -3259,7 +2424,8 @@ def cycle_failure(error, last, reset_save, keeps, publish, emit, directory=None)
         event = {"state": "crashed" if isinstance(error, GameEnded) else "build_error",
                  "message": message or "Cart failed to load."}
         if len(lines) > 1:
-            event["snippet"] = "\n".join(log_text(line, 1024) for line in lines[1:][-15:])[-1024:]
+            field = "log_tail" if isinstance(error, GameEnded) else "snippet"
+            event[field] = "\n".join(log_text(line, 1024) for line in lines[1:][-15:])[-1024:]
         event.update(trace)
         publish(event)
     return False, last, reset_save
@@ -3545,46 +2711,28 @@ def watch(agent, project, last, base=None, reset_save=False, verbose=False):
     """Watches project files (native OS watcher with polling fallback), and
     runs a cycle on each change. base is the watched files as the last build
     began (default: as they are now), and reset_save a --reset-save still to do."""
+    dev_modules()
+    from watcher import BuildWatch
     mark = agent.mark()
-    outputs = set()      # watched files the build itself writes
-    during_last = None
     with project_watcher(project) as watcher:
+        inputs = BuildWatch(watcher, project.scan, base, project.created_outputs)
         if base is None:
             watcher.clear()
-            base = project.scan()
+            inputs.base = project.scan()
         else:
-            watcher.mark_dirty()
-        say(f"watching {', '.join(project.watch)} ({len(base)} files); ^C to stop")
+            inputs.current = base
+            inputs.complete()
+        say(f"watching {', '.join(project.watch)} ({len(inputs.base)} files); ^C to stop")
         while True:
             watcher.wait(POLL)
             mark = report(agent, project, mark)
-            if not watcher.changed():
+            rebuild, t_change = inputs.pending()
+            if not rebuild:
                 continue
-            watcher.clear()
-            snap = project.scan(outputs)
-            if snap == base:
-                continue
-            t_change = time.monotonic()
-            snap = settle_edits(watcher, lambda: project.scan(outputs), snap)
-            if snap == base:
-                continue
-            what = changed(base, snap)
+            what = changed(inputs.base, inputs.current)
             say(f"{stamp()} {', '.join(what[:3])}{' and more' if len(what) > 3 else ''} changed")
             build = project.build(profile="dev")
-            watcher.clear()
-            after = project.scan(outputs)
-            during = changed(snap, after)
-            if during and during == during_last:
-                # The build changed them again: it writes them. Stop watching
-                # those, or every build starts the next.
-                outputs.update(during)
-                say(f"not watching {', '.join(during)} any more: the build writes it")
-                watcher.clear()
-                snap = project.scan(outputs)
-            during_last = during
-            base = snap  # an edit made during the build starts another
-            if any(path not in outputs for path in during):
-                watcher.mark_dirty()
+            inputs.complete()
             _, last, reset_save = cycle(agent, project, last, reset_save, verbose, t_change, build)
             mark = agent.mark()
 
@@ -3593,7 +2741,7 @@ def report(agent, project, mark, publish=None, *, building=False):
     """Says when the game ends by itself while we watch (a crash, a hang),
     or the console goes."""
     news, mark = agent.news(mark)
-    crash = None
+    crash = termination = None
     for m in news:
         if m is agent.reported_termination:
             # play() already reported this launch failure with the run log.
@@ -3602,6 +2750,7 @@ def report(agent, project, mark, publish=None, *, building=False):
         if m.get("cart") == project.console_cart and m.get("event") == "terminated":
             if m.get("reason") not in ("quit", "exited", "cancelled"):
                 message = f"{project.console_cart} ended: {clean_text(refusal(m), 512)}"
+                termination = m
                 crash = {"state": "crashed", "message": message,
                          **crash_diagnostic(m.get("backtrace"), project.dir)}
                 say(f"{stamp()} {message}" + ("\n" + crash["snippet"] if "snippet" in crash else ""))
@@ -3612,6 +2761,10 @@ def report(agent, project, mark, publish=None, *, building=False):
         elif m.get("event") == "disconnected":
             say(f"{stamp()} lost the supervisor; still watching")
     if crash and publish:
+        if termination.get("run") and not agent.closed:
+            tail = crash_log_tail(agent, termination)
+            if tail:
+                crash["log_tail"] = tail[-1024:]
         if building:
             crash["building"] = True
         publish(crash)
@@ -4124,7 +3277,6 @@ HOST_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,252}")
 HEX32, HEX64 = re.compile(r"[0-9a-f]{32}"), re.compile(r"[0-9a-f]{64}")
 LINE_MAX = 16384    # the most a pairing reply line may be
 SWEEP_MAX = 4096    # the most addresses --subnet sweeps
-NAME_MAX = 63
 KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
 DEFAULT_KEYS = ()  # Explicit defaults take precedence over the managed pairing key.
 PAIR_ERRORS = {
@@ -4167,12 +3319,6 @@ NEXT_SAY = {
 }
 
 
-def clean_text(s, cap=NAME_MAX):
-    """Network text fit to print: no control or format characters (no
-    terminal escapes, no right-to-left overrides), stripped, capped."""
-    return "".join(c for c in str(s) if c.isprintable()).strip()[:cap]
-
-
 def clean_addrs(addrs):
     """IP literals parsed with ipaddress, IPv4 first, without link-local
     IPv6 (useless without the zone, which an address from the network
@@ -4199,34 +3345,6 @@ def is_ipv4(a):
 
 
 # ─── What's remembered ────────────────────────────────────────────────────
-
-
-def state_dir():
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "couchmix-dev")
-
-
-def state_path(name):
-    return os.path.join(state_dir(), name)
-
-
-def write_private(path, text):
-    """text into path, readable by this user only, all or nothing."""
-    d = os.path.dirname(path)
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix="." + os.path.basename(path) + ".")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
 
 
 def load_consoles():
@@ -5335,19 +4453,28 @@ def write_agents(d):
 # ─── main ─────────────────────────────────────────────────────────────────
 
 
-class CommandHelp(argparse.RawDescriptionHelpFormatter):
-    def _format_action(self, action):
-        if not isinstance(action, argparse._SubParsersAction):
-            return super()._format_action(action)
+class Commands:
+    """Register each command once and build the grouped help from its description."""
+    def __init__(self, parser):
+        self.subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+        self.descriptions = {}
+
+    def add_parser(self, name, *, help=None, **kwargs):
+        if help is not None:
+            self.descriptions[name] = help
+        return self.subparsers.add_parser(name, **kwargs)
+
+    def help_text(self):
         groups = [
             ("Local dev", ("new", "dev", "build", "init", "doctor", "upgrade", "up", "down")),
             ("Playtest & inspect", ("run", "input", "screenshot", "logs", "stats", "check")),
             ("Hardware TV & publishing", ("find", "pair", "use", "forget", "push", "pack", "serve", "publish")),
         ]
-        commands = {command.dest: command.help for command in action._get_subactions()}
-        return "\n".join(
-            f"  {label}\n" + "".join(f"    {name:12} {commands[name]}\n" for name in names if name in commands)
-            for label, names in groups)
+        grouped = {name for _, names in groups for name in names}
+        groups.append(("Other commands", [name for name in self.descriptions if name not in grouped]))
+        return "\n\n".join(label + "\n" + "\n".join(
+            f"  {name:12} {self.descriptions[name]}" for name in names if name in self.descriptions)
+            for label, names in groups if any(name in self.descriptions for name in names))
 
 
 def main(argv=None):
@@ -5366,11 +4493,11 @@ def main(argv=None):
     here.add_argument("-C", dest="dir", metavar="DIR", default=argparse.SUPPRESS, help="run as if from DIR")
     p = argparse.ArgumentParser(prog=COMMAND, parents=[common],
                                 description="Develop games for Couchmix Launcher." if ARCHIVE else __doc__.split("\n")[0],
-                                formatter_class=CommandHelp)
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     version = (importlib.resources.files("sdk").joinpath("kit-version.txt").read_text(encoding="utf-8").strip()
                if ARCHIVE else "development")
     p.add_argument("--version", action="version", version=f"%(prog)s {version}")
-    sub = p.add_subparsers(title="Commands", dest="command", required=True, metavar="COMMAND")
+    sub = Commands(p)
 
     s = sub.add_parser("new", parents=[common], help="create an SDL3 game project")
     s.add_argument("name")
@@ -5394,7 +4521,7 @@ def main(argv=None):
                    help="write the simulator playtest loop in AGENTS.md and a CLAUDE.md import if missing")
     s.set_defaults(fn=cmd_init)
 
-    # A legacy script copied without the checkout can still use prepacked carts.
+    # The development tools can deploy prepacked carts without the packer sources.
     full_kit = ARCHIVE or os.path.isfile(os.path.join(REPO, "console", "runner", "pack.py"))
     if full_kit:
         dev_modules()
@@ -5511,13 +4638,22 @@ def main(argv=None):
     s.add_argument("rest", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_enroll)
 
+    p.epilog = sub.help_text()
     args = p.parse_args(argv)
     if full_kit and sys.platform == "win32" and args.command != "doctor":
         from sdk.host import WINDOWS_REQUIREMENT, windows_arch
         if windows_arch() != "x86_64":
             p.exit(1, f"{COMMAND}: {WINDOWS_REQUIREMENT}\n")
     args.target, args.console = getattr(args, "target", None), getattr(args, "console", None)
+    # Terminal close and service shutdown must unwind bootstrap, worker, and
+    # session contexts just as an interactive interrupt does.
+    import signal
+    handlers = {}
     try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (getattr(signal, "SIGHUP", None), signal.SIGTERM):
+                if sig is not None:
+                    handlers[sig] = signal.signal(sig, signal.default_int_handler)
         if getattr(args, "dir", None):
             os.chdir(args.dir)
         if args.command in ("serve", "publish"):
@@ -5566,6 +4702,9 @@ def main(argv=None):
         if args.command == "run":
             say(f"\nstopped; the game is still running on the {args.target}")
         sys.exit(130)
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

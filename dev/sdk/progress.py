@@ -5,6 +5,7 @@ import errno
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -70,7 +71,7 @@ def plain_text(line):
 class BootstrapProgress:
     """A fixed-row checklist. Workers update state, one timer paints the TTY."""
 
-    def __init__(self, game=None, stream=None):
+    def __init__(self, game=None, stream=None, *, sdk=False):
         self.stream = stream if stream is not None else sys.stderr
         self.tty = self.stream.isatty() and os.environ.get("TERM") != "dumb"
         self.color = self.tty and not os.environ.get("NO_COLOR")
@@ -81,8 +82,10 @@ class BootstrapProgress:
             except UnicodeEncodeError:
                 self.unicode = False
         self.steps = [_Step("Simulator runtime"), _Step("Console image")]
+        if sdk or game is not None:
+            self.steps.append(_Step("Arm64 toolchain & sysroot"))
         if game is not None:
-            self.steps.extend([_Step("Arm64 toolchain & sysroot"), _Step(f"Building & launching {game}")])
+            self.steps.append(_Step(f"Building & launching {game}"))
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.thread = None
@@ -311,11 +314,16 @@ class BootstrapProgress:
         return True
 
 
-def run_image(command, timeout, progress):
+def run_image(command, timeout, progress, *, env=None):
     """Give msb its own stderr terminal to enable its per-layer pull telemetry."""
-    if not progress.tty:
-        return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
+    def captured():
+        from terminal_ui import run_build
+        return run_build(command, lambda: None, timeout=timeout, interrupt_grace=5, env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         encoding="utf-8", errors="replace")
+
+    if progress is None or not progress.tty:
+        return captured()
 
     errors = deque(maxlen=64)
     pending = b""
@@ -339,12 +347,11 @@ def run_image(command, timeout, progress):
         # Only interactive image operations take this path (all JSON queries
         # retain their separate ordinary pipes).
         try:
-            code = windows_pty.run(command, timeout, write)
+            code = windows_pty.run(command, timeout, write, env=env)
         except windows_pty.Unavailable:
             # Older WHP hosts can run the simulator without ConPTY. The
             # checklist animates while msb runs with ordinary captured pipes.
-            return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                  encoding="utf-8", errors="replace", timeout=timeout)
+            return captured()
         if pending:
             consume(pending)
         return subprocess.CompletedProcess(command, code, "", "\n".join(errors))
@@ -362,7 +369,7 @@ def run_image(command, timeout, progress):
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 180, 0, 0))
         with tempfile.TemporaryFile() as stdout, subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=slave) as proc:
+                command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=slave, env=env, start_new_session=True) as proc:
             try:
                 os.close(slave)
                 slave = None
@@ -387,7 +394,20 @@ def run_image(command, timeout, progress):
                     consume(pending)
                 proc.wait(timeout=max(0, deadline - time.monotonic()))
             except BaseException:
-                proc.kill()
+                proc.send_signal(signal.SIGINT)
+                # Drain redraws while msb rolls back its interrupted start.
+                grace = time.monotonic() + 5
+                while proc.poll() is None and time.monotonic() < grace:
+                    if select.select([master], [], [], .1)[0]:
+                        try:
+                            os.read(master, 16384)
+                        except OSError:
+                            break
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=max(0, grace - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
                 raise
             stdout.seek(0)
             return subprocess.CompletedProcess(command, proc.returncode, stdout.read().decode("utf-8", "replace"),
