@@ -1612,12 +1612,8 @@ def cmd_init(args, project=None, quiet=False):
 
 
 def init_agents(d):
-    claude = os.path.join(d, "CLAUDE.md")
-    had_claude = os.path.lexists(claude)
     path, changed = write_agents(d)
     say(f"{'wrote' if changed else 'already up to date:'} {path}")
-    if not had_claude and os.path.isfile(claude):
-        say(f"wrote {claude}")
 
 
 def read_viewer_keys(target):
@@ -4575,14 +4571,6 @@ def write_agents(d):
     if new != text:
         with open(path, "w", encoding="utf-8") as f:
             f.write(new)
-    # Claude Code imports project instructions via @path. Leave custom
-    # instructions and existing symlinks under the project's ownership.
-    claude = os.path.join(d, "CLAUDE.md")
-    try:
-        with open(claude, "x", encoding="utf-8") as f:
-            f.write("@AGENTS.md\n")
-    except FileExistsError:
-        pass
     return path, new != text
 
 
@@ -4654,7 +4642,7 @@ def main(argv=None):
     s.add_argument("--watch", action="append", help="files to watch, as a glob (** for any depth); repeat")
     s.add_argument("--force", action="store_true", help="write it again")
     s.add_argument("--agents", action="store_true",
-                   help="write the simulator playtest loop in AGENTS.md and a CLAUDE.md import if missing")
+                   help="write the simulator playtest loop in AGENTS.md")
     s.set_defaults(fn=cmd_init)
 
     # The development tools can deploy prepacked carts without the packer sources.

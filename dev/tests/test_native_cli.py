@@ -107,7 +107,7 @@ class NativeCLI(unittest.TestCase):
         self.assertEqual(json.loads((project / "manifest.json").read_text())["name"], project.name)
         self.assertTrue((project / "cover.png").read_bytes().startswith(b"\x89PNG"))
         agents_text = (project / "AGENTS.md").read_text()
-        self.assertEqual((project / "CLAUDE.md").read_text(), "@AGENTS.md\n")
+        self.assertFalse((project / "CLAUDE.md").exists())
         steps = ("up --target sim --no-open", "run --target sim", "input --pad", "screenshot -o",
                  "check --json --target sim", "down --target sim", "find --json")
         offsets = [agents_text.index("couchmix " + step) for step in steps]

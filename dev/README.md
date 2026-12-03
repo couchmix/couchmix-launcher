@@ -21,9 +21,9 @@ couchmix dev
 ```
 
 `couchmix new` gives coding agents a headless simulator playtest sequence in
-`AGENTS.md` and gives Claude Code a `CLAUDE.md` import of those instructions.
+`AGENTS.md`.
 Use `couchmix init --agents` to refresh the Couchmix section in an existing
-project. Existing `CLAUDE.md` files keep their project-specific instructions.
+project.
 
 Use `couchmix --version` to identify the installed kit and `couchmix upgrade`
 to install the latest stable release from the same GitHub repository. Run `couchmix doctor`
