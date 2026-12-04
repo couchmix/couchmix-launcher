@@ -445,7 +445,7 @@ def check_system(img, repo, family):
          "WirePlumber capture disabled (50-couchmix-no-capture.conf, root's 0644)"),
         ("/etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf",
          "console/pi/pipewire/50-couchmix-no-record.conf",
-         "pipewire-pulse record streams blocked (50-couchmix-no-record.conf, root's 0644)"),
+         "pipewire-pulse record streams and module loading blocked (50-couchmix-no-record.conf, root's 0644)"),
     ):
         try:
             st = os.stat(img.p(audio_path))

@@ -1,13 +1,16 @@
 #!/bin/sh
 # Starts PipeWire and WirePlumber with two null sinks named like the Pi 5's
 # HDMI sinks (vc4-hdmi-0 and -1, the second the default), runs check.py
-# against them, starts PipeWire again, and runs its second half. See the
+# against them, starts PipeWire again, and runs its second half. When the
+# repo's 50-couchmix-no-record.conf is mounted at /repo (or provided via
+# COUCHMIX_PIPEWIRE_CONF), also starts pipewire-pulse and verifies playback
+# succeeds while module loading and record streams are blocked. See the
 # Dockerfile here. Null sinks have no ALSA route: they take a volume only
 # once they've played something, so each plays a moment of tone first.
 set -e
-export XDG_RUNTIME_DIR=/tmp/xdg PYTHONDONTWRITEBYTECODE=1
-mkdir -p $XDG_RUNTIME_DIR && chmod 700 $XDG_RUNTIME_DIR
-dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus --fork --nopidfile > /dev/null
+export XDG_RUNTIME_DIR=/tmp/xdg XDG_CONFIG_HOME=/tmp/xdg-config PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" && chmod 700 "$XDG_RUNTIME_DIR"
+dbus-daemon --session --address="unix:path=$XDG_RUNTIME_DIR/bus" --fork --nopidfile > /dev/null
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 HERE=$(dirname "$0")
 python3 "$HERE/check.py" tone /tmp/tone.wav
@@ -28,8 +31,61 @@ start() {
   wpctl set-default "$(python3 "$HERE/check.py" id vc4-hdmi-1)"
 }
 
+check_pulse_hardening() {
+  conf="${COUCHMIX_PIPEWIRE_CONF:-/repo/console/pi/pipewire/50-couchmix-no-record.conf}"
+  if [ ! -r "$conf" ]; then
+    echo "skip pulse-hardening: $conf not readable"
+    return 0
+  fi
+
+  install -D -m 644 "$conf" "$XDG_CONFIG_HOME/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf"
+  pipewire-pulse > /tmp/pipewire-pulse.log 2>&1 &
+
+  pulse_sock="$XDG_RUNTIME_DIR/pulse/native"
+  i=0
+  while [ ! -S "$pulse_sock" ]; do
+    i=$((i + 1))
+    if [ "$i" -ge 50 ]; then
+      echo "FAIL pipewire-pulse socket $pulse_sock did not appear"
+      cat /tmp/pipewire-pulse.log || true
+      exit 1
+    fi
+    sleep 0.2
+  done
+
+  export PULSE_SERVER="unix:$pulse_sock"
+
+  paplay /tmp/tone.wav
+  echo "ok   paplay playback on pulse/native succeeded"
+
+  for mod in module-null-sink module-native-protocol-tcp; do
+    if pactl load-module "$mod" >/dev/null 2>&1; then
+      echo "FAIL pactl load-module $mod unexpectedly succeeded"
+      exit 1
+    fi
+    echo "ok   pactl load-module $mod blocked"
+  done
+
+  for target in "" "alsa_output.platform-107c706400.hdmi.hdmi-stereo.monitor"; do
+    set +e
+    if [ -n "$target" ]; then
+      err=$(timeout 5 parec --device="$target" --raw /dev/null 2>&1)
+    else
+      err=$(timeout 5 parec --raw /dev/null 2>&1)
+    fi
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]; then
+      echo "FAIL parec record stream (${target:-default}) not blocked (rc=$rc): $err"
+      exit 1
+    fi
+    echo "ok   parec record stream (${target:-default}) blocked (rc=$rc)"
+  done
+}
+
 start
 python3 "$HERE/check.py" first  # ends by stopping PipeWire
 sleep 1
 start
 python3 "$HERE/check.py" after_restart
+check_pulse_hardening

@@ -29,7 +29,7 @@ sudo tee /etc/udev/rules.d/63-couchmix-switch-hidraw.rules <7fa3eef8fa97>
 sudo udevadm control --reload
 sudo udevadm trigger --action=change --subsystem-match=hidraw
 sudo install -D -o root -g root -m 644 ~/couchmix-console/pi/wireplumber/50-couchmix-no-capture.conf /etc/wireplumber/wireplumber.conf.d/50-couchmix-no-capture.conf <5457e7a66941>
-sudo install -D -o root -g root -m 644 ~/couchmix-console/pi/pipewire/50-couchmix-no-record.conf /etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf <b368ffc33e12>
+sudo install -D -o root -g root -m 644 ~/couchmix-console/pi/pipewire/50-couchmix-no-record.conf /etc/pipewire/pipewire-pulse.conf.d/50-couchmix-no-record.conf <9065b3e8a4e3>
 systemctl --user try-restart wireplumber.service pipewire-pulse.service
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-network.rules <0b59ed6e4d57>
 sudo install -o root -g polkitd -m 640 TMP /etc/polkit-1/rules.d/50-couchmix-timedate.rules <ad3e20e1d2d7>
