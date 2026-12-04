@@ -3174,6 +3174,10 @@ class Supervisor:
         )
         if sig == signal.SIGTERM and game.term_at is None:
             game.term_at = time.monotonic()
+            if game.suspended and not game.sigstop_fallback:
+                # The shim leaves a cooperative pause for quit without sending R.
+                # Give loads during shutdown their usual time after the pause.
+                game.frame_beat = game.term_at
         # A game closed already is closing: a second quit (the power button
         # during Close game) lets it
         # finish. Its window may be down while it saves, and wlrctl, finding

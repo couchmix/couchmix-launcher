@@ -1186,6 +1186,22 @@ class CoopPauseFallbackUnit(unittest.TestCase):
         self.assertEqual(self.signals, [signal.SIGUSR2])
         self.sup.mute_rumble.assert_not_called()
 
+    def test_quit_after_long_cooperative_pause_allows_load_on_exit(self):
+        with (mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now),
+              mock.patch.object(self.mod, "later") as later,
+              mock.patch.object(self.sup, "close_window", return_value=False)):
+            self.sup.home()
+            self.send_heartbeat("S 120 500000\n")
+            self.now += 60
+            reply = self.sup.quit()
+            self.assertEqual(reply["within_s"], self.sup.args.load_deadline + self.sup.args.save_sync_wait)
+            self.now += 2
+            self.sup.load_progress(self.game, 1, 500001, 1, 10)
+            self.now += 1  # the ordinary quit grace has elapsed
+            self.sup._quit_timeout(self.game)
+            later.assert_called_with(2, self.sup._quit_timeout, self.game)
+            self.assertNotIn(signal.SIGKILL, self.signals)
+
     def test_in_flight_s_arriving_after_sigstop_fallback_keeps_state_consistent(self):
         with mock.patch.object(self.mod.time, "monotonic", side_effect=lambda: self.now):
             self.sup.home()
