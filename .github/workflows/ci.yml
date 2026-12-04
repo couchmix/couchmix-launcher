@@ -21,13 +21,44 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install build and Python test dependencies
+      - name: Build Debian Trixie CI image
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc make libc6-dev python3-seccomp python3-evdev
-          /usr/bin/python3 -c "import seccomp, evdev"
-      - name: Run test suites with sanitizers
-        run: /usr/bin/python3 ./test --sanitize
+          docker build -t couchmix-ci-trixie \
+            --build-arg CI_UID="$(id -u)" \
+            --build-arg CI_GID="$(id -g)" \
+            - <<'EOF'
+          FROM debian:trixie
+          ARG CI_UID=1000
+          ARG CI_GID=1000
+          ENV DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              gcc make libc6-dev binutils python3 python3-seccomp python3-evdev \
+              libwayland-client0 fdisk gdisk dosfstools git openssh-client \
+              dash bash rsync iproute2 ca-certificates procps psmisc bubblewrap \
+            && rm -rf /var/lib/apt/lists/*
+          RUN (getent group "$CI_GID" >/dev/null || groupadd -g "$CI_GID" ci) \
+            && (getent passwd "$CI_UID" >/dev/null || useradd -m -d /home/ci -u "$CI_UID" -g "$CI_GID" -s /bin/bash ci)
+          EOF
+      - name: Verify Trixie toolchain and run test suites with sanitizers
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
+            --security-opt systempaths=unconfined \
+            -v "$PWD":/repo \
+            -w /repo \
+            -e HOME=/home/ci \
+            -e USER=ci \
+            -e TMPDIR=/tmp \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            couchmix-ci-trixie \
+            bash -ec '
+              export USER="$(id -un)"
+              /usr/bin/python3 -c "import seccomp, evdev"
+              readelf -rW /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 | grep -q "JUMP_SLOT.*wl_proxy_marshal_array_flags"
+              /usr/bin/python3 ./test --sanitize
+            '
 
   launcher-qt:
     runs-on: ubuntu-24.04

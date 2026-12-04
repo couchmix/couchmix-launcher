@@ -29,7 +29,9 @@ read -r start size < <(part 1)
 gap=$((MIB * 2048))
 truncate -s +"${MIB}M" "$IMG"
 sgdisk -e "$IMG" > /dev/null
-echo "+$gap," | sfdisk -q --no-reread --no-tell-kernel --move-data=/dev/null -N 1 "$IMG"
+move_tmp=$(mktemp -d)
+trap 'rm -rf "$move_tmp"' EXIT
+echo "+$gap," | sfdisk -q --no-reread --no-tell-kernel --move-data="$move_tmp/move" -N 1 "$IMG"
 # Zero the vacated sectors before formatting: sfdisk --move-data leaves the
 # old rootfs blocks behind, and mkfs.fat only overwrites its headers.
 dd if=/dev/zero of="$IMG" bs=512 seek="$start" count="$gap" conv=notrunc status=none
