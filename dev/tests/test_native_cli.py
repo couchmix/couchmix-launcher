@@ -35,17 +35,6 @@ class NativeCLI(unittest.TestCase):
             self.assertIn("running  60.0 fps  p99 17.3 ms\033", out.getvalue())
             self.assertIn("q quit  r rebuild  p screenshot\0338", out.getvalue())
 
-    def test_windows_arm_host_rejected_before_init(self):
-        with tempfile.TemporaryDirectory() as root:
-            cli = load_tool()
-            project = Path(root) / "unused"
-            project.mkdir()
-            with patch.object(sys, "platform", "win32"), patch("kit.host.windows_arch", return_value="aarch64"), \
-                    self.assertRaises(SystemExit) as err, patch("sys.stderr"):
-                cli.main(["-C", str(project), "init"])
-            self.assertEqual(err.exception.code, 1)
-            self.assertFalse((project / "couchmix-dev.json").exists())
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

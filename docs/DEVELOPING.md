@@ -193,7 +193,8 @@ controllers. Running a cart needs a console: a Pi 5 or ROCK 5C with the
 Couchmix image, paired with your computer.
 
 Install the standalone development kit on Apple Silicon macOS, Linux (x64 or
-ARM64), or Windows x64. To start from scratch, make a new game and play it:
+ARM64), or Windows (x64 or ARM64). To start from scratch, make a new game and
+play it:
 
 ```sh
 couchmix new my-game

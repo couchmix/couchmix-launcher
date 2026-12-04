@@ -1483,8 +1483,6 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             return self.close_all()
         elif action == "confirm":
             return self.choose(items[i][0])
-        elif action == "rb" and self.has_library:
-            return self.open_add()
         elif action == "start":
             return self.open_options(items[i][0], "all")
         if j != i:

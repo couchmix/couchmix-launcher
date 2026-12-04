@@ -41,7 +41,7 @@ It comes in two tiers:
   boot    at boot, from couchmix-devmode-boot.service, for the files on
           the card's boot partition (/boot/firmware on Raspberry Pi OS;
           on the ROCK 5C the image's own FAT partition, COUCHMIX, at
-          /boot/couchmix-card, or else /boot itself), each taken once:
+          /boot/couchmix-card), each taken once:
             couchmix-wifi.json   {"ssid", "psk", "hidden"}: a Wi-Fi
                                  network, a NetworkManager connection
                                  (a keyfile: the password on no command
@@ -326,9 +326,8 @@ class Paths:
         # The card's boot partition: /boot/firmware on Raspberry Pi OS. On
         # Armbian (the ROCK 5C) /boot is ext4, which a computer can't
         # write: the image adds a FAT partition, COUCHMIX, mounted at
-        # /boot/couchmix-card (image/card-part.sh). /boot itself last, for
-        # a console set up by setup.sh on Armbian's own image.
-        self.boot_dirs = (j("boot", "firmware"), j("boot", "couchmix-card"), j("boot"))
+        # /boot/couchmix-card (image/card-part.sh).
+        self.boot_dirs = (j("boot", "firmware"), j("boot", "couchmix-card"))
         self.nm_connections = j("etc", "NetworkManager", "system-connections")
         # sshd -t wants its privilege separation directory, which ssh.service
         # makes only as it starts: on a console where SSH never ran, it's not there.

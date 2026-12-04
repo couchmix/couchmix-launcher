@@ -1,4 +1,4 @@
-name: Windows x64 embedded Python
+name: Windows embedded Python
 on:
   workflow_call:
   workflow_dispatch:
@@ -14,7 +14,13 @@ permissions:
 
 jobs:
   embedded:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2025, arch: x64}
+          - {os: windows-11-arm, arch: arm64}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -35,10 +41,10 @@ jobs:
           github-token: ${{ github.token }}
       - name: Install and smoke-test without a system Python on PATH
         shell: pwsh
-        run: ./dev/tests/windows-embedded.ps1 -Kit kit -Receipt embedded.json
+        run: ./dev/tests/windows-embedded.ps1 -Kit kit -Arch ${{ matrix.arch }} -Receipt embedded.json
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-x64-embedded
+          name: windows-${{ matrix.arch }}-embedded
           overwrite: true
           path: embedded.json
           if-no-files-found: error

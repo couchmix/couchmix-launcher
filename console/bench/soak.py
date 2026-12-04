@@ -124,7 +124,6 @@ SERVICES = [("supervisor", "couchmix-supervisor.service", r"couchmix_supervisor\
             ("system", "couchmix-system.service", r"couchmix_system"),
             ("bt", "couchmix-bt.service", r"couchmix_bt\.py"),
             ("labwc", None, "comm:labwc"),
-            ("xwayland", None, "comm:Xwayland"),
             ("pipewire", None, "comm:pipewire"),
             ("pipewire-pulse", None, "comm:pipewire-pulse"),
             ("wireplumber", None, "comm:wireplumber")]

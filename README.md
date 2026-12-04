@@ -20,7 +20,7 @@ launcher even when a game stops responding.
 
 ## Getting started
 
-- Install the development kit on Apple Silicon macOS, Linux (x64 or ARM64), or Windows x64. Playtest in your engine on the desktop; `couchmix dev` runs it on your TV (a Pi 5 or ROCK 5C). [Development kit guide](dev/README.md)
+- Install the development kit on Apple Silicon macOS, Linux (x64 or ARM64), or Windows (x64 or ARM64). Playtest in your engine on the desktop; `couchmix dev` runs it on your TV (a Pi 5 or ROCK 5C). [Development kit guide](dev/README.md)
 - [First run on a TV](dev/README.md#first-run-on-a-tv): flash the image, `couchmix prepare-card`, boot, `couchmix dev`.
 - [Build and flash the console SD card image](image/README.md) (`pi5` or `rock5c`).
 - [Set up a development Pi 5](console/README.md#on-a-pi-5) or [Radxa ROCK 5C](console/README.md#on-a-radxa-rock-5c).

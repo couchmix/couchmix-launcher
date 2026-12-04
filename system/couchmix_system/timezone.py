@@ -136,18 +136,15 @@ def zone_of_link(target, zoneinfo=ZONEINFO):
 
 
 def said_zone(body):
-    """The zone an answer names: GeoJS's JSON's "timezone", or the whole
-    answer when it's text (a service answering with the zone alone). None
-    when there's none."""
+    """The zone an answer names: GeoJS's JSON's "timezone". None when
+    there's none, or the answer isn't a JSON object."""
     if not isinstance(body, str):
         return None
-    said = body
-    if body.lstrip()[:1] in ("{", "["):
-        try:
-            d = json.loads(body)
-        except ValueError:
-            return None
-        said = d.get("timezone") if isinstance(d, dict) else None
+    try:
+        d = json.loads(body)
+    except ValueError:
+        return None
+    said = d.get("timezone") if isinstance(d, dict) else None
     return said.strip() if isinstance(said, str) else None
 
 
@@ -166,7 +163,7 @@ def lookup(url=LOOKUP_URL, timeout=LOOKUP_S):
         else:
             return None, "bad_url"
         try:
-            c.request("GET", u.path or "/", headers={"Accept": "application/json, text/plain",
+            c.request("GET", u.path or "/", headers={"Accept": "application/json",
                                                      "Connection": "close"})
             r = c.getresponse()
             body = r.read(ANSWER_MAX)
@@ -246,13 +243,11 @@ class TimeZone:
         return self.kept is None and self.failures >= LOOKS and self.auto()
 
     def read(self):
-        """The zone in use: /etc/localtime's, else Debian's /etc/timezone."""
+        """The zone in use: the one /etc/localtime links to."""
         try:
             z = zone_of_link(os.readlink(self.localtime), self.zoneinfo)
         except OSError:
-            z = None
-        if not z:
-            z = (read_text(os.path.join(os.path.dirname(self.localtime), "timezone")) or "").strip() or None
+            return None
         return z if z and ZONE.fullmatch(z) else None
 
     # ── what's kept: the marker's failures, and how the zone was set ──

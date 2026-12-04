@@ -1,9 +1,9 @@
-# Run by labwc once it is up. Hand the Wayland and Xwayland sockets to the
-# systemd user manager, then start the console. labwc imports the same
-# variables itself (and updates D-Bus's activation environment, which
+# Run by labwc once it is up. Hand the Wayland socket to the systemd user
+# manager, then start the console. labwc imports the same variables
+# itself (and updates D-Bus's activation environment, which
 # nothing of ours uses), but in the background: this import is the one
 # couchmix.target is sure to start after.
-systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
 # The output mode is couchmix-system's (part of couchmix.target): it picks
 # one for whatever TV is connected, before the launcher's first frame, and
 # again when the TV changes. The TV's preferred mode can be a poor fit for

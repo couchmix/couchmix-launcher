@@ -16,18 +16,14 @@ Documentation=file:///usr/local/libexec/couchmix-devmode
 # overwritten and removed, so it runs once.
 ConditionPathExists=|/boot/firmware/couchmix-dev.pub
 ConditionPathExists=|/boot/couchmix-card/couchmix-dev.pub
-ConditionPathExists=|/boot/couchmix-dev.pub
 ConditionPathExists=|/boot/firmware/couchmix-system-dev
 ConditionPathExists=|/boot/couchmix-card/couchmix-system-dev
-ConditionPathExists=|/boot/couchmix-system-dev
 ConditionPathExists=|/boot/firmware/couchmix-dev.secret
 ConditionPathExists=|/boot/couchmix-card/couchmix-dev.secret
-ConditionPathExists=|/boot/couchmix-dev.secret
 ConditionPathExists=|/boot/firmware/couchmix-wifi.json
 ConditionPathExists=|/boot/couchmix-card/couchmix-wifi.json
-ConditionPathExists=|/boot/couchmix-wifi.json
 ConditionPathExists=|!/var/lib/couchmix-devmode/state.json
-# Wait for local filesystems (/boot/firmware or /boot, /var; the ROCK 5C
+# Wait for local filesystems (/boot/firmware, /var; the ROCK 5C
 # image's /boot/couchmix-card, nofail, puts itself before this in its fstab
 # line, image/customize.sh) and the SSH host keys sshd will serve:
 # Raspberry Pi OS makes them on a card's first boot

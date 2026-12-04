@@ -191,6 +191,24 @@ class Installers(unittest.TestCase):
         self.assertNotIn("Installing standalone Python", rerun.stderr)
         self.assertEqual(subprocess.check_output([cli], env=env), b"Couchmix fixture\n")
 
+    @unittest.skipUnless(os.name == "posix" and sys.platform != "darwin", "requires sh off macOS")
+    def test_unix_intel_mac_rejected_before_download(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "uname").write_text('#!/bin/sh\nif [ "${1:-}" = "-m" ]; then echo x86_64; else echo Darwin; fi\n')
+        (tools / "curl").write_text('#!/bin/sh\necho unexpected download >&2\nexit 1\n')
+        for tool in tools.iterdir():
+            tool.chmod(0o755)
+        home = self.root / "intel mac"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), COUCHMIX_ARTIFACT_DIR="", XDG_DATA_HOME="",
+                   PATH=os.pathsep.join([str(tools), "/usr/bin", "/bin"]))
+        result = subprocess.run(["sh", str(self.dist / "install.sh")], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Couchmix on macOS requires Apple Silicon.", result.stderr)
+        self.assertNotIn("unexpected download", result.stderr)
+        self.assertFalse((home / ".local").exists())
+
     @unittest.skipUnless(os.name == "posix", "requires sh")
     def test_unix_venv_unwraps_base_python_and_quotes_home(self):
         home = self.root / "dev's home"
@@ -376,24 +394,43 @@ finally {
         self.assertEqual((dst / runtime / "python.exe").read_text(), "fixture embedded runtime")
 
     @unittest.skipUnless(POWERSHELL, "requires Windows PowerShell or pwsh")
-    def test_arm64_rejected_before_install_in_native_and_emulated_powershell(self):
-        script = self.dist / "install.ps1"
+    def test_arm64_embedded_python_in_native_and_emulated_powershell(self):
+        archive = self.root / "fixture.zip"
+        with zipfile.ZipFile(archive, "w") as f:
+            f.writestr("python.exe", "fixture arm64 runtime")
+        pin = "7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614"
+        script = self.root / "pinned.ps1"
+        contents = (self.dist / "install.ps1").read_text()
+        self.assertIn(pin, contents)
+        script.write_text(contents.replace(pin, hashlib.sha256(archive.read_bytes()).hexdigest()))
         harness = WINDOWS_API + r"""
-function Get-Command { throw 'Unexpected Python lookup' }
-function Invoke-WebRequest { throw 'Unexpected download' }
-& $env:SCRIPT_FIXTURE
+$ErrorActionPreference = 'Stop'
+$userPathBefore = [Environment]::GetEnvironmentVariable('Path', 'User')
+function Get-Command {}
+function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
+    if ($Uri -eq 'https://github.com/couchmix/couchmix-launcher/releases/download/v1.2.3/couchmix.pyz') {
+        Copy-Item $env:FIXTURE $OutFile
+    } elseif ($Uri -eq 'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-arm64.zip') {
+        Copy-Item $env:ZIP_FIXTURE $OutFile
+    } else { throw "unexpected URL $Uri" }
+}
+try { & $env:SCRIPT_FIXTURE }
+finally { [Environment]::SetEnvironmentVariable('Path', $userPathBefore, 'User') }
 """
+        # An emulated x64 PowerShell still gets the native ARM64 runtime.
         for shell, machine in (("ARM64", 0), ("AMD64", 0x8664)):
             with self.subTest(shell=shell):
-                env = dict(os.environ, LOCALAPPDATA=str(self.root), SCRIPT_FIXTURE=str(script),
+                local = self.root / shell
+                env = dict(os.environ, LOCALAPPDATA=str(local), SCRIPT_FIXTURE=str(script), FIXTURE=str(self.app),
+                           ZIP_FIXTURE=str(archive), COUCHMIX_ARTIFACT_DIR="",
                            FIXTURE_MACHINE=str(0xaa64), FIXTURE_PROCESS=str(machine),
                            PROCESSOR_ARCHITECTURE=shell, PROCESSOR_ARCHITEW6432="")
                 result = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", harness],
                                         env=env, text=True, capture_output=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Windows requires an x64 (AMD64) host", result.stderr)
-                self.assertIn("ARM64", result.stderr)
-                self.assertFalse((self.root / "couchmix").exists())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                dst = local / "couchmix"
+                self.assertIn('"%~dp0python-3.13.17-arm64\\python.exe"', (dst / "couchmix.cmd").read_text())
+                self.assertEqual((dst / "python-3.13.17-arm64/python.exe").read_text(), "fixture arm64 runtime")
 
     @unittest.skipUnless(os.name == "posix", "requires sh")
     def test_unix_install_then_builtin_uninstall_end_to_end(self):

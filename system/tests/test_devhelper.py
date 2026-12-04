@@ -599,54 +599,39 @@ class Boot(HelperBase):
             self.helper().boot()
         self.assertTrue(self.exists(self.boot_key + ".used"), "never again at every boot")
 
-    def test_boot_key_under_boot_without_firmware_mount(self):
-        """Armbian / ROCK 5C keeps boot files directly under /boot rather
-        than /boot/firmware."""
-        alt = os.path.join(self.root, "boot", "couchmix-dev.pub")
-        os.makedirs(os.path.dirname(alt), exist_ok=True)
-        with open(alt, "w") as f:
-            f.write(ED + "\n")
-        self.assertEqual(self.helper().boot(), "on")
-        with open(self.keys()) as f:
-            self.assertEqual(f.read(), ED + "\n")
-        self.assertFalse(self.exists(alt))
-        self.assertTrue(self.exists(alt + ".used"))
-        self.assertEqual(self.state()["how"], "boot")
-
     def test_boot_key_on_the_rock5c_images_card_partition(self):
         """The ROCK 5C image's own FAT partition (image/card-part.sh),
         mounted at /boot/couchmix-card: Armbian's /boot is ext4, which a
-        computer can't write. Looked in before /boot itself."""
-        self.assertEqual(Paths("/").boot_dirs, ("/boot/firmware", "/boot/couchmix-card", "/boot"))
+        computer can't write."""
+        self.assertEqual(Paths("/").boot_dirs, ("/boot/firmware", "/boot/couchmix-card"))
         card = os.path.join(self.root, "boot", "couchmix-card", "couchmix-dev.pub")
         os.makedirs(os.path.dirname(card), exist_ok=True)
         with open(card, "w") as f:
             f.write(ED + "\n")
-        with open(os.path.join(self.root, "boot", "couchmix-dev.pub"), "w") as f:
-            f.write("not a public key\n")
         self.assertEqual(self.helper().boot(), "on")
         with open(self.keys()) as f:
             self.assertEqual(f.read(), ED + "\n")
         self.assertTrue(self.exists(card + ".used"))
         self.assertFalse(self.exists(card))
+        self.assertEqual(self.state()["how"], "boot")
 
-    def test_bad_boot_key_under_boot_is_renamed_bad(self):
+    def test_a_file_in_boot_itself_is_not_the_cards(self):
+        """Only the two card directories: /boot itself, ext4 on Armbian,
+        isn't one."""
         alt = os.path.join(self.root, "boot", "couchmix-dev.pub")
         os.makedirs(os.path.dirname(alt), exist_ok=True)
         with open(alt, "w") as f:
-            f.write("not a public key\n")
-        with self.assertRaises(Failed):
-            self.helper().boot()
-        self.assertFalse(self.exists(alt))
-        self.assertTrue(self.exists(alt + ".bad"))
+            f.write(ED + "\n")
+        self.assertIsNone(self.paths.boot_file(devhelper.CARD_KEY))
 
     def test_boot_unit_accepts_both_key_paths_without_requiring_firmware_mount(self):
         unit = os.path.join(os.path.dirname(HERE), "devmode", "couchmix-devmode-boot.service")
         with open(unit) as f:
             text = f.read()
         for name in ("couchmix-dev.pub", "couchmix-system-dev", "couchmix-dev.secret", "couchmix-wifi.json"):
-            for d in ("/boot/firmware", "/boot/couchmix-card", "/boot"):
+            for d in ("/boot/firmware", "/boot/couchmix-card"):
                 self.assertIn(f"ConditionPathExists=|{d}/{name}\n", text)
+            self.assertNotIn(f"ConditionPathExists=|/boot/{name}\n", text)
         self.assertIn("Before=NetworkManager.service ssh.service\n", text,
                       "it reads the card's Wi-Fi network and sets up SSH before either starts")
         self.assertIn("After=local-fs.target", text)
@@ -788,11 +773,11 @@ class SystemAccess(CardBase):
         st = self.helper().status()
         self.assertEqual((st["system"], st["system_how"]), (True, "card"))
 
-    def test_under_boot_too(self):
-        self.card("couchmix-system-dev", where=("boot",))
+    def test_on_the_rock5c_card_partition_too(self):
+        self.card("couchmix-system-dev", where=("boot", "couchmix-card"))
         self.assertEqual(self.helper().boot(), "on")
         self.assertTrue(self.state()["system"])
-        self.assertEqual(self.boot_files(("boot",)), ["couchmix-system-dev.used"])
+        self.assertEqual(self.boot_files(("boot", "couchmix-card")), ["couchmix-system-dev.used"])
 
     def test_with_a_key(self):
         self.card("couchmix-dev.pub", (ED + "\n").encode())
@@ -1059,12 +1044,12 @@ class CardWifi(CardBase):
                                  net["ssid"].encode())
                 self.assertTrue(check(kf), kf)
 
-    def test_under_boot_too_and_whatever_developer_mode_is(self):
+    def test_on_the_rock5c_card_partition_too_and_whatever_developer_mode_is(self):
         self.helper().save({"on": False, "extras": {"state": "none"}})
-        self.put(WIFI, where=("boot",))
+        self.put(WIFI, where=("boot", "couchmix-card"))
         self.assertEqual(self.helper().boot(), "left as it is")
         self.assertEqual(len(self.conns()), 1)
-        self.assertEqual(self.boot_files(("boot",)), [])
+        self.assertEqual(self.boot_files(("boot", "couchmix-card")), [])
 
     def test_the_same_network_again_replaces_it(self):
         self.put(WIFI)

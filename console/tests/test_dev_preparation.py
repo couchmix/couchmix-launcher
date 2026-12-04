@@ -647,7 +647,7 @@ mod.main()
             def __str__(self):
                 return "test-console"
 
-            def ready(self):
+            def reach(self):
                 pass
 
             def python(self, script, *args):

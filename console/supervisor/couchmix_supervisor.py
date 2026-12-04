@@ -1820,8 +1820,8 @@ class Supervisor:
         r, w = os.pipe()
         ctl_r, ctl_w = os.pipe()
         env = dict(os.environ)
-        # Explicit, because SDL2 prefers X11 whenever DISPLAY is set and
-        # labwc exports one for Xwayland (not in the jail anyway).
+        # Explicit, so SDL2 goes to Wayland without trying X11 first: the
+        # jail has no X server to reach.
         if self.args.video_driver:
             env["SDL_VIDEODRIVER"] = self.args.video_driver
         extra_env = {}

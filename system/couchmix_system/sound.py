@@ -15,10 +15,11 @@ like a desktop's volume slider). The settings are the truth: whenever the
 sink comes back (PipeWire restarted, the TV turned on), they're put back on
 it, and a volume something else set is put back too.
 
-Each step of the volume plays a short tick (tick.wav, made by make_tick.py)
-on the HDMI sink with pw-play, so it's heard at the new level. At most one
-every TICK_EVERY_S, and none while the last is still playing: holding left
-or right repeats a step every 80 ms, and the ticks mustn't stack.
+Each step of the volume plays a short tick (tick.wav: 40 ms of a 1.4 kHz
+tone at about -10 dBFS, so it sits under a game's sound) on the HDMI sink
+with pw-play, so it's heard at the new level. At most one every
+TICK_EVERY_S, and none while the last is still playing: holding left or
+right repeats a step every 80 ms, and the ticks mustn't stack.
 """
 
 import json

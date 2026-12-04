@@ -5,24 +5,6 @@
     $tag = '@COUCHMIX_TAG@'
     $digest = '@COUCHMIX_SHA256@'
     if ($tag.StartsWith('@')) { throw 'Download install.ps1 from a versioned Couchmix release.' }
-    # Environment variables and GetNativeSystemInfo can report x64 inside an
-    # emulated PowerShell. Ask Windows for the native machine before downloading.
-    if (!('Couchmix.NativeHost' -as [type])) {
-        Add-Type -Namespace Couchmix -Name NativeHost -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("kernel32.dll")]
-public static extern bool IsWow64Process2(System.IntPtr process, out ushort processMachine, out ushort nativeMachine);
-'@
-    }
-    [uint16]$processMachine = 0
-    [uint16]$nativeMachine = 0
-    try {
-        $identified = [Couchmix.NativeHost]::IsWow64Process2([IntPtr](-1), [ref]$processMachine, [ref]$nativeMachine)
-    } catch { $identified = $false }
-    if (!$identified) { throw 'Could not verify the native Windows architecture. Couchmix requires Windows x64.' }
-    if ($nativeMachine -ne 0x8664) {
-        $machine = if ($nativeMachine -eq 0xaa64) { 'ARM64' } else { '0x{0:X4}' -f $nativeMachine }
-        throw "Couchmix on Windows requires an x64 (AMD64) host. Detected $machine."
-    }
     $dest = Join-Path $env:LOCALAPPDATA 'couchmix'
     $stage = Join-Path $dest ([guid]::NewGuid().ToString('N'))
     function Download-Checked($url, $file, $sha) {
@@ -75,15 +57,37 @@ public static extern bool IsWow64Process2(System.IntPtr process, out ushort proc
             }
         }
         if (!$launcher) {
-            $hash = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
-            $runtime = 'python-3.13.17-amd64'
+            # Environment variables and GetNativeSystemInfo can report x64 inside an
+            # emulated PowerShell. Ask Windows for the native machine to pick the runtime.
+            if (!('Couchmix.NativeHost' -as [type])) {
+                Add-Type -Namespace Couchmix -Name NativeHost -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool IsWow64Process2(System.IntPtr process, out ushort processMachine, out ushort nativeMachine);
+'@
+            }
+            [uint16]$processMachine = 0
+            [uint16]$nativeMachine = 0
+            try {
+                $identified = [Couchmix.NativeHost]::IsWow64Process2([IntPtr](-1), [ref]$processMachine, [ref]$nativeMachine)
+            } catch { $identified = $false }
+            if (!$identified) { throw 'Could not identify the native Windows architecture. Install 64-bit Python 3.9 or newer and re-run install.ps1.' }
+            if ($nativeMachine -eq 0x8664) {
+                $arch = 'amd64'
+                $hash = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
+            } elseif ($nativeMachine -eq 0xaa64) {
+                $arch = 'arm64'
+                $hash = '7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614'
+            } else {
+                throw ("Couchmix needs 64-bit Python 3.9 or newer (no embedded runtime for machine 0x{0:X4})." -f $nativeMachine)
+            }
+            $runtime = "python-3.13.17-$arch"
             $runtimeDir = Join-Path $dest $runtime
             $complete = Join-Path $runtimeDir '.couchmix-archive-sha256'
             if (!(Test-Path -LiteralPath (Join-Path $runtimeDir 'python.exe') -PathType Leaf) -or
                 !(Test-Path -LiteralPath $complete -PathType Leaf) -or
                 [IO.File]::ReadAllText($complete) -ne $hash) {
                 $archive = Join-Path $stage 'python.zip'
-                Download-Checked 'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip' $archive $hash
+                Download-Checked "https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-$arch.zip" $archive $hash
                 $extracted = Join-Path $stage 'embedded'
                 Expand-Archive -LiteralPath $archive -DestinationPath $extracted
                 [IO.File]::WriteAllText((Join-Path $extracted '.couchmix-archive-sha256'), $hash)

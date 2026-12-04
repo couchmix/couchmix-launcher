@@ -38,7 +38,6 @@ couchmix_download_checked() {
 
 couchmix_find_python() (
     os_name=$1
-    native_arch=$2
     clt_ready=1
     if [ "$os_name" = "Darwin" ]; then
         if ! xcode-select -p >/dev/null 2>&1; then
@@ -47,7 +46,7 @@ couchmix_find_python() (
     fi
     probe='import os, platform, ssl, sys, zipfile
 assert sys.version_info >= (3, 9)
-if sys.platform == "darwin" and sys.argv[1] == "arm64":
+if sys.platform == "darwin":
     assert platform.machine() == "arm64"
 base = getattr(sys, "_base_executable", "") or sys.executable
 # Python 3.9 can report the copied executable inside a temporary venv.
@@ -75,7 +74,7 @@ print(base)'
                 esac
             fi
         fi
-        base=$("$cand" -I -c "$probe" "$native_arch" 2>/dev/null || true)
+        base=$("$cand" -I -c "$probe" 2>/dev/null || true)
         if [ -n "$base" ] && [ -x "$base" ] && [ ! -d "$base" ]; then
             if [ "$os_name" = "Darwin" ] && [ "$clt_ready" = "0" ]; then
                 case "$base" in
@@ -100,9 +99,6 @@ couchmix_standalone_python() {
         Darwin:arm64|Darwin:aarch64)
             py_target='aarch64-apple-darwin'
             py_sha='268742d897c489ab565f7d6d00079ddf27cf5960abae4901dfb9abe51a774474';;
-        Darwin:x86_64)
-            py_target='x86_64-apple-darwin'
-            py_sha='da5273ffab2c8ea9dcade58c3f9fbf9df8cc43c7838b7d1e65b0a00b8c2e4e06';;
         Linux:x86_64|Linux:amd64)
             py_target='x86_64-unknown-linux-gnu'
             py_sha='6b9a3ca15bd1a14613d89ad374d7bd2e020e7a5ac7df2ad0159fd10d8605a182';;
@@ -159,8 +155,12 @@ install_couchmix() {
     os_name=$(uname -s)
     native_arch=$(uname -m)
     if [ "$os_name" = "Darwin" ] && [ "$native_arch" = "x86_64" ]; then
+        # A Rosetta shell reports x86_64 on Apple Silicon.
         if [ "$(/usr/sbin/sysctl -in hw.optional.arm64 2>/dev/null || true)" = "1" ]; then
             native_arch='arm64'
+        else
+            echo 'Couchmix on macOS requires Apple Silicon.' >&2
+            exit 1
         fi
     fi
 
@@ -185,7 +185,7 @@ install_couchmix() {
     couchmix_download_checked "$app_url" "$stage/couchmix.pyz" "$sha" 'couchmix.pyz'
     chmod 644 "$stage/couchmix.pyz"
 
-    python_bin=$(couchmix_find_python "$os_name" "$native_arch" || true)
+    python_bin=$(couchmix_find_python "$os_name" || true)
     if [ -z "$python_bin" ]; then
         python_bin=$(couchmix_standalone_python "$os_name" "$native_arch" "$data" "$stage")
     fi

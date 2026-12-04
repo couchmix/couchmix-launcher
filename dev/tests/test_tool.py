@@ -159,7 +159,7 @@ class Offline(unittest.TestCase):
                 cmdev.cmd_push(argparse.Namespace(cart=path, launch=False), target, None)
         with self.assertRaises(FileNotFoundError):
             cmdev.capture_frame(target, os.path.join(self.dir, "absent", "frame.png"))
-        target.ready.assert_not_called()
+        target.reach.assert_not_called()
 
     def test_remote_log_strips_controls_and_preserves_text_layout(self):
         target = mock.Mock()
@@ -820,7 +820,7 @@ class HereWithSup(Here):
         return ["sh", "-c", 'cd "$0" && exec "$@"', self.home, "env", f"HOME={self.home}",
                 "COUCHMIX_SOCKET=sup.sock", sys.executable, "-c", script, *args]
 
-    def ready(self):
+    def reach(self):
         pass
 
 
@@ -1380,7 +1380,7 @@ class Consoles(unittest.TestCase):
                 mock.patch.object(cmdev.socket, "create_connection", side_effect=OSError(cmdev.errno.EHOSTUNREACH, "unreachable")), \
                 mock.patch.object(cmdev, "discover", return_value=([], [], cmdev.new_report())), \
                 mock.patch.object(cmdev, "say"), self.assertRaisesRegex(cmdev.Fail, "Privacy_LocalNetwork"):
-            self.target().ready()
+            self.target().reach()
 
     def test_no_pin_no_ssh(self):
         self.remember(ID_A, "Couchmix aaaa", ["192.168.1.10"], default=True)
@@ -1398,8 +1398,8 @@ class Consoles(unittest.TestCase):
         with mock.patch.object(cmdev, "port_open", lambda a, *k, **kw: a == "192.168.1.99"), \
                 mock.patch.object(cmdev, "discover", return_value=([seen], ["multicast"], None)) as d, \
                 mock.patch.object(cmdev, "say"):
-            t.ready()
-            t.ready()  # once: it answered just now
+            t.reach()
+            t.reach()  # once: it answered just now
         self.assertEqual(d.call_count, 1)
         self.assertEqual(d.call_args.kwargs["want"], ID_A)
         self.assertEqual(t.host, "couchmix@192.168.1.99")
@@ -1415,13 +1415,13 @@ class Consoles(unittest.TestCase):
             with self.subTest(said=said), mock.patch.object(cmdev, "port_open", return_value=False), \
                     mock.patch.object(cmdev, "discover", return_value=(seen, [], None)), \
                     mock.patch.object(cmdev, "say"), self.assertRaises(cmdev.Fail) as e:
-                self.target().ready()
+                self.target().reach()
             self.assertIn(said, str(e.exception))
         self.assertEqual(cmdev.load_consoles()["consoles"][ID_A]["addrs"], ["192.168.1.10"])
 
     def test_a_plain_console_isnt_looked_for(self):
         with mock.patch.object(cmdev, "port_open", side_effect=AssertionError("no probe")):
-            self.target(console="me@pi.local").ready()
+            self.target(console="me@pi.local").reach()
 
     def run_tool(self, *args, cwd):
         out, err = io.StringIO(), io.StringIO()

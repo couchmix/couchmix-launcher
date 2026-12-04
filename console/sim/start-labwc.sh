@@ -14,8 +14,6 @@ for _ in $(seq 1 50); do
 done
 export WAYLAND_DISPLAY=wayland-0
 export SDL_VIDEODRIVER=wayland
-# labwc starts Xwayland on :0 lazily, for comparing GL carts on X11.
-export DISPLAY=:0
 # No sound server in the container.
 export SDL_AUDIODRIVER=dummy
 echo "labwc up: WAYLAND_DISPLAY=$WAYLAND_DISPLAY"

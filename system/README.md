@@ -13,7 +13,6 @@ power menu talk to it over `$XDG_RUNTIME_DIR/couchmix-system.sock`.
 | `couchmix_system/scanout.py` | Read-only atomic KMS plane queries through libdrm (`vc4` on Pi 5, `rockchip` VOP2 on ROCK 5C), without root or DRM master. |
 | `couchmix_system/edid.py` | The mode the kernel command line's `video=` makes up for a TV that doesn't list it, told apart by the TV's EDID, so it's never picked. |
 | `couchmix_system/sound.py` | Which sink is the HDMI one (`vc4-hdmi-0`/`1` on Pi 5, `rockchiphdmi0`/`rockchip-hdmi0`/`hdmi0-sound` on ROCK 5C), and volume and mute through `wpctl`, behind an interface tests fake. Each volume step plays `tick.wav` on the HDMI sink with `pw-play`, at most one every 0.12 s. |
-| `couchmix_system/make_tick.py` | Makes `tick.wav`, the volume step's sound (`python3 -m couchmix_system.make_tick`, from system/). |
 | `couchmix_system/settings.py` | `~/couchmix/settings.json`, written atomically on a thread of its own. |
 | `couchmix_system/info.py` | Versions, board `model` (`/proc/device-tree/model`), uptime, temperature, throttling (`vcgencmd` on Pi 5; `None` when absent on ROCK 5C), and the console's id (`console_id`: 12 hex characters hashed from `/etc/machine-id`, which itself never leaves the console). |
 | `couchmix_system/network.py` | Wi-Fi and Ethernet through NetworkManager's `nmcli`: the network in use and what's nearby, joining (the network in use kept until the new one works, and brought back if it doesn't), forgetting. And the console's `addresses` (`ip -o addr`: IPv4 first, then global and unique local IPv6; no loopback, link-local or temporary ones), read with the rest. |
@@ -252,8 +251,7 @@ How it works:
 - **The card's files:** on its boot partition (`/boot/firmware` on Pi 5;
   on ROCK 5C, whose Armbian `/boot` is ext4 that a computer can't write,
   the image's own FAT partition, `COUCHMIX`, mounted at
-  `/boot/couchmix-card`; `/boot` itself last, for a console set up by
-  setup.sh on Armbian's image), which the image marks with `couchmix-boot.txt`
+  `/boot/couchmix-card`), which the image marks with `couchmix-boot.txt`
   (first line `couchmix-boot 1`) so the dev kit's `couchmix prepare-card`
   can find it on a computer. At boot `couchmix-devmode-boot.service`
   (before NetworkManager) takes each once:

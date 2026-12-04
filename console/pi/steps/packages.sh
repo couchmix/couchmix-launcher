@@ -14,14 +14,14 @@ PKGS_RUNTIME=(
   # to PulseAudio.
   libopenal1 libpipewire-0.3-0t64 libdecor-0-0 libwayland-egl1 libasound2t64 libpulse0 libxkbcommon0
   # What GLFW links on Linux (and engines built on it): X11 even on
-  # Wayland, and OpenGL ES 1 beside 2. The console has the X11 ones
-  # through Xwayland; libgles1 nothing else brings.
+  # Wayland, and OpenGL ES 1 beside 2. Listed for themselves: carts
+  # count on them, whatever else pulls them in.
   libx11-6 libxext6 libxi6 libgles1
 )
 # What the console runs on. The image has these.
 PKGS_CONSOLE=(
   ca-certificates rsync iproute2
-  labwc xwayland wlrctl wlr-randr wlopm grim
+  labwc wlrctl wlr-randr wlopm grim
   python3 python3-evdev python3-dbus-fast fonts-dejavu-core
   pipewire pipewire-pulse wireplumber pipewire-bin
   bluez

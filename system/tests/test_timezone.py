@@ -176,8 +176,8 @@ class Parsing(unittest.TestCase):
     def test_what_an_answer_says(self):
         self.assertEqual(tz.said_zone(geojs()), "America/Los_Angeles")
         self.assertEqual(tz.said_zone(geojs(" Asia/Tokyo ")), "Asia/Tokyo")
-        self.assertEqual(tz.said_zone("Europe/London"), "Europe/London", "a service answering with the zone alone")
-        for none in (geojs(None), json.dumps({"ip": "203.0.113.7"}), "[1, 2]", "{not json", '{"timezone": 7}', None):
+        for none in (geojs(None), json.dumps({"ip": "203.0.113.7"}), "[1, 2]", "{not json", '{"timezone": 7}', None,
+                     "Europe/London", '"Europe/London"'):
             self.assertIsNone(tz.said_zone(none), repr(none))
 
     def test_the_zone_in_use(self):
@@ -194,10 +194,8 @@ class Parsing(unittest.TestCase):
                          {"zone": "Etc/UTC", "region": "", "city": "UTC", "country": ""}, "in no region")
         os.remove(td.localtime)
         with open(td.localtime, "wb") as f:
-            f.write(b"TZif2")  # a copy, not a link: Debian's /etc/timezone says
-        with open(os.path.join(self.tmp, "timezone"), "w") as f:
-            f.write("Asia/Tokyo\n")
-        self.assertEqual(t.read(), "Asia/Tokyo")
+            f.write(b"TZif2")  # a copy, not a link: not known
+        self.assertIsNone(t.read())
 
     def test_the_lookup_is_https(self):
         self.assertTrue(tz.LOOKUP_URL.startswith("https://"), tz.LOOKUP_URL)
@@ -222,7 +220,7 @@ class Server:
                 outer.seen.append({"method": "GET", "path": self.path, "headers": dict(self.headers),
                                    "body": self.rfile.read(n) if n else b""})
                 self.send_response(outer.status)
-                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(outer.body)
 
@@ -372,7 +370,7 @@ class Flow(unittest.TestCase):
         online or not, and nothing is asked of anyone."""
         self.td.point("America/Los_Angeles")
         t = self.make(marked=False)
-        self.answers = [("Asia/Tokyo", None)]
+        self.answers = [(geojs("Asia/Tokyo"), None)]
         t.start()
         for _ in range(5):
             self.clock.t += 3600
@@ -408,7 +406,7 @@ class Flow(unittest.TestCase):
         errors = [f["error"] for k, f in self.logs if k == "time_zone_look_failed"]
         self.assertEqual(errors, ["lookup_failed", "lookup_failed", "bad_answer", "bad_answer"])
         self.assertEqual([f.get("answer") for k, f in self.logs if k == "time_zone_look_failed"][2:],
-                         ["Mars/Olympus", "<html>"], "only what it said the zone was")
+                         ["Mars/Olympus", None], "only what it said the zone was")
 
     def test_not_for_ever(self):
         """A service that never answers is asked LOOKS times, no more:
@@ -540,7 +538,7 @@ class Flow(unittest.TestCase):
         self.assertEqual((st["zone"], st["city"], st["country"], st["how"], st["auto"]),
                          ("America/Indiana/Knox", "Knox, Indiana", "United States", "chosen", False))
         self.is_online = True
-        self.answers = [("Asia/Tokyo", None)]
+        self.answers = [(geojs("Asia/Tokyo"), None)]
         self.assertFalse(t.poke(), "chosen: never looked up")
         self.assertEqual(self.asked, 0)
         self.assertTrue(t.choose("Europe/Amsterdam")[0], "and chosen again whenever")
@@ -553,7 +551,7 @@ class Flow(unittest.TestCase):
         def slow():
             gate.wait(5)
             self.asked += 1
-            return "Asia/Tokyo", None
+            return geojs("Asia/Tokyo"), None
         t.fetch = slow
         t.start()
         self.assertTrue(t.poke())
@@ -596,7 +594,7 @@ class OverTheSocket(unittest.TestCase):
         self.td = Timedated(self.tmp, root)
         self.marker = os.path.join(self.tmp, "time-zone-auto")
         open(self.marker, "w").close()
-        self.server = Server(b"America/New_York\n")
+        self.server = Server(geojs("America/New_York").encode())
         self.addCleanup(self.server.close)
         args = types.SimpleNamespace(
             listen=os.path.join(self.tmp, "system.sock"), socket=os.path.join(self.tmp, "sup.sock"),

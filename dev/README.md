@@ -8,7 +8,7 @@ Playtest in your engine on the desktop; `couchmix dev` runs the cart on
 your TV. Bring your own engine or toolchain (such as Godot, LÖVE, Defold,
 Cargo, or CMake) to produce a Linux `aarch64` cartridge tree or `.cmx`
 archive. The kit uses no container or VM. The supported development hosts
-are Apple Silicon macOS, Linux x64, Linux ARM64 and Windows x64.
+are Apple Silicon macOS, Linux (x64 or ARM64) and Windows (x64 or ARM64).
 
 ### Install
 
@@ -16,7 +16,7 @@ Pre-release installers and the standalone CLI are published on GitHub
 Releases (starting with `v0.1.0-alpha.1`) and can also be assembled locally
 (see [Working on the kit](#working-on-the-kit)). From a release, download
 `install.sh` (macOS and Linux) and run `sh install.sh`, or download
-`install.ps1` (Windows x64) and run `. ./install.ps1` in PowerShell. The
+`install.ps1` (Windows) and run `. ./install.ps1` in PowerShell. The
 installer puts `couchmix` on PATH, sets up tab completion and ends with the
 next steps: `couchmix new my-game`, `cd my-game`, `couchmix dev`.
 
@@ -319,7 +319,7 @@ set `export COUCHMIX_ARTIFACT_DIR="$PWD/dist"` and run `sh dist/install.sh`.
 macOS's `/usr/bin/python3` stub when Xcode Command Line Tools are not
 installed, and automatically installs a pinned standalone Python 3.13 runtime
 under `~/.local/share/couchmix/` if no suitable Python 3.9+ is on `PATH`.
-In PowerShell on Windows x64, set `$env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path`
+In PowerShell on Windows, set `$env:COUCHMIX_ARTIFACT_DIR = (Resolve-Path dist).Path`
 and run `. ./dist/install.ps1`. Both installers check local artifacts against
 the same SHA-256 digests as downloads.
 
@@ -335,9 +335,9 @@ repository. A release into the source repository uses its existing tag.
 
 Manual release builds and pushes to `verify/release-candidate` assemble the
 kit and test the installed CLI. The gates cover installation and static cart
-auditing on four hosts, and embedded Python on Windows x64. No gate plays a
-game, so try a candidate against a paired TV (`couchmix new`, then
-`couchmix dev`) before tagging it.
+auditing on five hosts, and embedded Python on Windows x64 and ARM64. No
+gate plays a game, so try a candidate against a paired TV (`couchmix new`,
+then `couchmix dev`) before tagging it.
 
 Publication uploads and checks every asset on a draft, and verifies the
 public downloads after publishing. Rerun the failed job after correcting a

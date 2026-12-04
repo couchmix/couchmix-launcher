@@ -51,9 +51,9 @@ POLKIT_RULES = {
 # What developer mode's helper takes from the card's boot partition at boot
 # (system/couchmix_system/devhelper.py), each a trigger for its boot unit.
 CARD_FILES = ("couchmix-dev.pub", "couchmix-system-dev", "couchmix-dev.secret", "couchmix-wifi.json")
-# Where it looks for them: the Pi's boot partition, the ROCK 5C image's own
-# FAT partition (image/card-part.sh), and /boot itself.
-CARD_DIRS = ("/boot/firmware", "/boot/couchmix-card", "/boot")
+# Where it looks for them: the Pi's boot partition and the ROCK 5C image's
+# own FAT partition (image/card-part.sh).
+CARD_DIRS = ("/boot/firmware", "/boot/couchmix-card")
 # Out of the base image on purpose (image/customize.sh), with what only it
 # brought (the build's removed-from-base.txt).
 REMOVED_FROM_BASE = ("rpi-connect-lite",)
