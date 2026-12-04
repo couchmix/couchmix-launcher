@@ -425,12 +425,17 @@ while not (state / "finish").exists():
     def test_exit_before_first_launch_reports_sim_state_without_quitting_another_cart(self):
         cli = load_tool()
         sim = Mock(spec=cli.Sim)
-        for state, message in (("idle", "down --target sim"), ("running", "in use")):
-            with self.subTest(state=state), patch.object(cli, "Agent") as make_agent, patch.object(cli, "say") as say:
+        session = "a" * 32
+        for accepted, state, message in ((True, "idle", "down --target sim"),
+                                         (True, "running", "in use"),
+                                         (False, "idle", "in use")):
+            with self.subTest(accepted=accepted, state=state), patch.object(cli, "Agent") as make_agent, \
+                    patch.object(cli, "say") as say:
                 cleanup = make_agent.return_value
-                cleanup.sup.return_value = {"state": state}
-                cli.finish_dev_sim(argparse.Namespace(idle_timeout=0), sim, Mock(), Mock(dev_launch_attempted=False))
-                cleanup.sup.assert_called_once_with("status")
+                cleanup.sup.return_value = {"ok": True, "accepted": accepted, "state": state}
+                cli.finish_dev_sim(argparse.Namespace(idle_timeout=0), sim, Mock(),
+                                   Mock(dev_launch_attempted=False, dev_session=session))
+                cleanup.sup.assert_called_once_with("sim_idle_stop", dev_session=session, seconds=0, keep_running=True)
                 self.assertIn(message, say.call_args.args[0])
                 sim.down.assert_not_called()
 

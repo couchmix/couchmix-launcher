@@ -168,6 +168,7 @@ class Sim(LocalSimulator):
         super().__init__(container=container, volume=volume, port=port)
 
     def ready(self, *, auto_start=False, open_browser=False):
+        delay, explicit = resolve_idle_timeout(None) if auto_start else (None, False)
         with self.lifecycle(wait=auto_start):
             if auto_start:
                 started = self.up(require_viewer=False)
@@ -185,7 +186,6 @@ class Sim(LocalSimulator):
                     self.viewer_ready()
                 return
         if started:
-            delay, explicit = resolve_idle_timeout(None)
             if explicit:
                 with closing(Agent(self)) as agent:
                     reply = agent.sup("sim_idle_stop", seconds=delay * 60)
@@ -2026,7 +2026,11 @@ def finish_dev_sim(args, target, project, agent):
         if agent.dev_launch_attempted:
             finish_dev_game(cleanup, project, agent)
         if not (immediate or delay):
-            if cleanup.sup("status").get("state") == "idle":
+            reply = cleanup.sup("sim_idle_stop", dev_session=agent.dev_session, seconds=0, keep_running=True)
+            if not reply.get("ok"):
+                raise Fail(refusal(reply))
+            state = reply.get("state")
+            if reply.get("accepted") and (state or cleanup.sup("status").get("state")) == "idle":
                 say_quiet(f"Simulator is idling for fast restarts. Run {COMMAND} down --target sim to stop it.")
             else:
                 say_quiet("Simulator is in use. Keeping it running.")

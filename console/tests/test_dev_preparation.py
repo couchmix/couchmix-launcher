@@ -757,9 +757,7 @@ mod.main()
             self.assertEqual(Path(listed["covers"]["beta.cmx"]).read_bytes(), png_b)
 
 
-class SimIdleStop(Base):
-    extra = ("--drain-on-stop",)
-
+class _SimIdleBase(Base):
     def sup_env(self):
         # A disposable stand-in for the guest start shell receives the
         # supervisor's TERM. Never signal the test runner's shell.
@@ -767,6 +765,10 @@ class SimIdleStop(Base):
         self.addCleanup(self.start_shell.wait)
         self.addCleanup(self.start_shell.terminate)
         return {"COUCHMIX_DEV_START_PID": str(self.start_shell.pid)}
+
+
+class SimIdleStop(_SimIdleBase):
+    extra = ("--drain-on-stop",)
 
     def test_reuse_cancels_timer_and_other_sessions_prevent_shutdown(self):
         first, next_session = "a" * 32, "b" * 32
@@ -848,6 +850,61 @@ class SimIdleStop(Base):
         # Re-arming without dev_session stops the idle simulator automatically.
         self.assertTrue(self.c.call("sim_idle_stop", seconds=0.2)["accepted"])
         self.assertEqual(self.start_shell.wait(timeout=4), -signal.SIGTERM)
+
+    def test_sim_activity_delays_idle_stop(self):
+        self.assertTrue(self.c.call("sim_idle_stop", seconds=0.8)["accepted"])
+        for _ in range(5):
+            time.sleep(0.25)
+            self.assertTrue(self.c.call("sim_activity")["ok"])
+            self.assertIsNone(self.start_shell.poll(), "sim_activity should keep pushing back the deadline")
+        self.assertEqual(self.start_shell.wait(timeout=4), -signal.SIGTERM)
+
+    def test_dev_keep_running_disables_base_idle_stop(self):
+        session, other = "d" * 32, "e" * 32
+        self.assertTrue(self.c.call("sim_idle_stop", seconds=0.5)["accepted"])
+        self.assertTrue(self.c.call("status", dev_session=session)["ok"])
+        self.assertFalse(self.c.call("sim_idle_stop", dev_session=session, seconds=1, keep_running=True)["ok"])
+        denied = self.c.call("sim_idle_stop", dev_session=other, seconds=0, keep_running=True)
+        self.assertTrue(denied["ok"] and not denied["accepted"])
+        reply = self.c.call("sim_idle_stop", dev_session=session, seconds=0, keep_running=True)
+        self.assertEqual((reply["ok"], reply["accepted"], reply["state"]), (True, True, "idle"))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.start_shell.wait(timeout=1.3)
+
+
+class SimBaseIdleStop(_SimIdleBase):
+    extra = ("--drain-on-stop", "--sim-idle-timeout", "0.4")
+
+    def test_base_alone_stops(self):
+        self.assertEqual(self.start_shell.wait(timeout=4), -signal.SIGTERM)
+
+    def test_base_survives_dev_then_retaining_command(self):
+        session = "a" * 32
+        dev = self.sup.client()
+        self.assertTrue(dev.call("status", dev_session=session)["ok"])
+        self.assertTrue(dev.call("sim_idle_stop", dev_session=session, seconds=0.4)["accepted"])
+        dev.close()
+        retainer = self.sup.client()
+        self.assertTrue(retainer.call("status", retain_sim=True)["ok"])
+        retainer.close()
+        self.assertEqual(self.start_shell.wait(timeout=4), -signal.SIGTERM)
+
+    def test_base_survives_dev_session_that_dies(self):
+        session = "b" * 32
+        dev = self.sup.client()
+        self.assertTrue(dev.call("status", dev_session=session)["ok"])
+        dev.close()
+        self.assertEqual(self.start_shell.wait(timeout=4), -signal.SIGTERM)
+
+    def test_dev_keep_running_overrides_cli_base_timeout(self):
+        session = "c" * 32
+        dev = self.sup.client()
+        self.assertTrue(dev.call("status", dev_session=session)["ok"])
+        reply = dev.call("sim_idle_stop", dev_session=session, seconds=0, keep_running=True)
+        self.assertEqual((reply["ok"], reply["accepted"], reply["state"]), (True, True, "idle"))
+        dev.close()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.start_shell.wait(timeout=1.3)
 
 
 if __name__ == "__main__":

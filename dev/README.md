@@ -142,9 +142,9 @@ To change the idle shutdown window, pass `--idle-timeout MINUTES` to `couchmix u
 `couchmix dev` (for example `couchmix up --target sim --idle-timeout 15`) or set
 `COUCHMIX_IDLE_TIMEOUT`. Set the timeout to 0 to keep the simulator running indefinitely.
 Games, downloads, pack transfers and active dev sessions pause the idle timer; a full idle
-interval starts again when they finish. Leaving a browser TV open on the idle launcher lets
-the timer expire, and closing the browser pauses launcher animations so the idle VM uses
-minimal CPU.
+interval starts again when they finish. Browsing the launcher resets the timer, while leaving
+a browser TV open and untouched lets it expire, and closing the browser pauses launcher
+animations so the idle VM uses minimal CPU.
 A dev session on a paired LAN simulator pauses the simulator's idle timer while connected.
 Stop that simulator from its host with `couchmix down --target sim`.
 From another terminal, `couchmix input --pad 1 A right:500ms`

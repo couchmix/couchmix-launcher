@@ -223,6 +223,9 @@ SLEEP_LEVELS = ("awake", "dim", "off")
 # launcher awake, and no press would ask again.
 SCREEN_ON_RETRY_S = (2.0, 5.0, 10.0, 30.0)
 SCREEN_ON_PRESS_S = 2.0
+# In the local simulator, report user activity to the supervisor at most once
+# per interval so browsing the launcher resets the VM's idle auto-stop timer.
+SIM_ACTIVITY_INTERVAL_S = 10.0
 # The test screen (Settings > Controllers): the pad's buttons by position,
 # named as its own labels say. Positions are SDL's: a is the bottom face
 # button, b the right, x the left, y the top.
@@ -459,12 +462,14 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     safe_text = staticmethod(safe)
 
     def __init__(self, sup, inp, bt, log, timer, clock=time.monotonic, system=None, place_path=None,
-                 boot_path=None):
+                 boot_path=None, sim_activity=False):
         self.sup, self.inp, self.bt = sup, inp, bt
         self.log = log
         self.timer = timer
         self.clock = clock
         self.started = clock()
+        self.sim_activity = bool(sim_activity)
+        self.sim_activity_at = None
         self.init_linkdrop()
         self.init_catalogs()
         # The supervisor.
@@ -2885,6 +2890,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
     def on_sup_up(self):
         self.has_library = None  # it may be a different supervisor now
         self.storage = None
+        self.sim_activity_at = None
         self.sup.send(cmd="list")
         self.sup.send(cmd="status")
         self.refresh_library()
@@ -3764,6 +3770,15 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
             self.log("screen_power", on=False)
             self.system.send(cmd="screen_power", on=False)
 
+    def note_sim_activity(self):
+        if not self.sim_activity or not getattr(self.sup, "up", False):
+            return
+        if (self.sim_activity_at is not None
+                and self.active_at - self.sim_activity_at < SIM_ACTIVITY_INTERVAL_S):
+            return
+        if self.sup.send(cmd="sim_activity"):
+            self.sim_activity_at = self.active_at
+
     def woken_by(self, source, action, repeat):
         """A press, the power button or a pad connecting: the last activity.
         If the screen is dim or off it wakes, and that press does nothing
@@ -3773,6 +3788,7 @@ class Console(netsetup.NetSetup, devmode.DevModeScreen, timezone.TimeZoneScreens
         if not repeat:
             self.wake_hold = False
         self.active_at = self.clock()
+        self.note_sim_activity()
         if self.sleep == "awake":
             if self.output_dark() and self.clock() - (self.screen_on_asked or -1e9) >= SCREEN_ON_PRESS_S:
                 self.screen_on("press")  # still dark from an on that failed: try again

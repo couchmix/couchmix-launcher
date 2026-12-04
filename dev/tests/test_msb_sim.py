@@ -670,6 +670,14 @@ class Simulator(unittest.TestCase):
                 cli.main(["up", "--target", "sim", "--no-open"])
             self.assertEqual(bad.exception.code, 1)
 
+    def test_ready_auto_start_validates_idle_timeout_before_boot(self):
+        for raw in ("abc", "-5", "inf"):
+            with self.subTest(raw=raw), patch.dict(os.environ, COUCHMIX_IDLE_TIMEOUT=raw), \
+                    patch.object(self.sim, "up") as boot:
+                with self.assertRaises(cli.Fail):
+                    self.sim.ready(auto_start=True)
+                boot.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

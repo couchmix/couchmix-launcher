@@ -3030,5 +3030,34 @@ class LogFile(unittest.TestCase):
         log.close()
 
 
+class SimActivity(Base):
+    def test_disabled_by_default_for_hardware_consoles(self):
+        self.connect()
+        self.sup.sent.clear()
+        self.c.on_input({"event": "press", "slot": 0, "action": "right"})
+        self.assertNotIn("sim_activity", self.sup.cmds())
+
+    def test_reports_rate_limited_sim_activity_when_enabled(self):
+        self.c = self.console_class(self.sup, self.inp, self.bt, self.log, self.timer,
+                                    clock=self.clock, sim_activity=True)
+        self.connect()
+        self.sup.sent.clear()
+        self.c.on_input({"event": "press", "slot": 0, "action": "right"})
+        self.assertEqual(self.sup.cmds().count("sim_activity"), 1)
+        # Rapid presses inside the interval are coalesced.
+        self.advance(2.0)
+        self.c.on_input({"event": "press", "slot": 0, "action": "left"})
+        self.assertEqual(self.sup.cmds().count("sim_activity"), 1)
+        # Activity after the interval sends another ping.
+        self.advance(10.0)
+        self.c.on_input({"event": "press", "slot": 0, "action": "right"})
+        self.assertEqual(self.sup.cmds().count("sim_activity"), 2)
+        # Supervisor reconnect resets the rate limit.
+        self.c.on_sup_up()
+        self.advance(1.0)
+        self.c.on_input({"event": "press", "slot": 0, "action": "left"})
+        self.assertEqual(self.sup.cmds().count("sim_activity"), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

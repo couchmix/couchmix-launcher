@@ -1048,28 +1048,31 @@ class Supervisor:
     def _default_sim_idle_timeout(self):
         if self.sim_start_pid <= 1:
             return None
-        raw = os.environ.get("COUCHMIX_DEV_IDLE_TIMEOUT", "").strip()
-        if not raw:
-            return SIM_DEFAULT_IDLE_S
-        try:
-            seconds = float(raw)
-        except ValueError:
-            return SIM_DEFAULT_IDLE_S
-        if not (seconds >= 0 and math.isfinite(seconds)):
+        seconds = getattr(self.args, "sim_idle_timeout", SIM_DEFAULT_IDLE_S)
+        if type(seconds) not in (int, float) or not (seconds >= 0 and math.isfinite(seconds)):
             return SIM_DEFAULT_IDLE_S
         return seconds or None
 
     def active_idle_timeout(self):
         return self.sim_idle_timeout if self.sim_idle_timeout is not None else self.sim_base_idle_timeout
 
+    def touch_sim_idle(self):
+        timeout = self.active_idle_timeout()
+        if (self.sim_start_pid > 1 and timeout is not None
+                and self.sim_work_idle() and not any(c.dev_session or c.retained for c in self.clients)):
+            self.sim_idle_deadline = time.monotonic() + timeout
+        return {"ok": True}
+
     def sim_work_idle(self):
         return (self.state == "idle" and not self.game and not self.dev_prepares
                 and not self.library.dl and not self.library.packs.transfer and not self.library.packs.retiring)
 
-    def arm_idle_stop(self, session, seconds):
-        if (self.sim_start_pid <= 1 or type(seconds) not in (int, float)
+    def arm_idle_stop(self, session, seconds, keep_running=False):
+        if (self.sim_start_pid <= 1 or type(keep_running) is not bool
+                or type(seconds) not in (int, float)
                 or not 0 <= seconds <= sys.float_info.max
-                or (session is not None and not isinstance(session, str))):
+                or (session is not None and not isinstance(session, str))
+                or (keep_running and (not isinstance(session, str) or seconds))):
             return {"ok": False, "error": "invalid simulator idle shutdown request"}
         if session is None:
             if any(c.dev_session for c in self.clients):
@@ -1081,18 +1084,28 @@ class Supervisor:
                                       if seconds and self.sim_work_idle()
                                       and not any(c.retained for c in self.clients) else None)
             return {"ok": True, "accepted": True}
-        if (session != self.last_dev_session or any(c.dev_session and c.dev_session != session for c in self.clients)
-                or (not seconds and not self.sim_work_idle())):
-            return {"ok": True, "accepted": False}
-        # Zero requests immediate host-side 'msb stop' under the lifecycle
-        # lock. A positive delay lives in this guest boot only.
-        if seconds:
-            self.sim_idle_timeout = seconds
-            self.sim_idle_deadline = time.monotonic() + seconds if self.sim_work_idle() else None
+        if keep_running:
+            if session != self.last_dev_session or any(c.dev_session and c.dev_session != session for c in self.clients):
+                return {"ok": True, "accepted": False, "state": self.state}
+            self.sim_base_idle_timeout = self.sim_idle_timeout = self.sim_idle_deadline = None
             for client in self.clients:
                 if client.dev_session == session:
                     client.dev_session = None
                     client.retained = False
+            return {"ok": True, "accepted": True, "state": self.state}
+        if (session != self.last_dev_session or any(c.dev_session and c.dev_session != session for c in self.clients)
+                or (not seconds and (not self.sim_work_idle() or any(c.retained for c in self.clients)))):
+            return {"ok": True, "accepted": False}
+        # Zero requests immediate host-side 'msb stop' under the lifecycle
+        # lock. A positive delay lives in this guest boot only.
+        if seconds:
+            for client in self.clients:
+                if client.dev_session == session:
+                    client.dev_session = None
+                    client.retained = False
+            self.sim_idle_timeout = seconds
+            self.sim_idle_deadline = (time.monotonic() + seconds
+                                      if self.sim_work_idle() and not any(c.retained for c in self.clients) else None)
         return {"ok": True, "accepted": True}
 
     def check_idle_stop(self):
@@ -3916,6 +3929,7 @@ class Supervisor:
                 if session:
                     self.sim_idle_timeout = None
                     conn.dev_session = self.last_dev_session = session
+                    conn.retained = False
                 else:
                     self.last_dev_session = None
             return reply
@@ -3963,7 +3977,7 @@ class Supervisor:
             if self.sim_start_pid > 1 and isinstance(session, str) and re.fullmatch(r"[0-9a-f]{32}", session):
                 conn.dev_session = self.last_dev_session = session
                 conn.retained = False
-                self.sim_idle_deadline = self.sim_idle_timeout = self.sim_base_idle_timeout = None
+                self.sim_idle_deadline = self.sim_idle_timeout = None
             elif msg.get("retain_sim") is True:
                 conn.retained = True
                 self.sim_idle_deadline = self.sim_idle_timeout = self.last_dev_session = None
@@ -4016,7 +4030,10 @@ class Supervisor:
                 self.save_failures(key)
             return {"ok": True}
         if cmd == "sim_idle_stop":
-            return self.arm_idle_stop(msg.get("dev_session"), msg.get("seconds"))
+            return self.arm_idle_stop(msg.get("dev_session"), msg.get("seconds"),
+                                      keep_running=msg.get("keep_running", False))
+        if cmd == "sim_activity":
+            return self.touch_sim_idle()
         if cmd == "sync":
             # Answered from the writers' threads, so the loop doesn't wait:
             # the library's, then the event log's.
@@ -4211,6 +4228,8 @@ def arg_parser():
     p.add_argument("--runtime-dir", default=rt)
     p.add_argument("--drain-on-stop", action="store_true",
                    help="dev guest: stop when runtime-dir/stopping exists, quitting the game and flushing saves")
+    p.add_argument("--sim-idle-timeout", type=float, default=SIM_DEFAULT_IDLE_S,
+                   help="dev guest: idle seconds before auto-stop (default: 3600, 0 disables)")
     p.add_argument("--carts", default=os.path.expanduser("~/couchmix/carts"),
                    help="dev carts, launched by file name")
     p.add_argument("--results", default=os.path.expanduser("~/couchmix/results"))

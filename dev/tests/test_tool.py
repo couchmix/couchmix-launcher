@@ -762,7 +762,7 @@ class FakeSupervisor:
                     self.cart, after = msg["cart"], self.start
                     r["launch_id"] = str(self.runs + 1)
             elif cmd == "sim_idle_stop":
-                r["accepted"] = self.state == "idle"
+                r.update(accepted=self.state == "idle", state=self.state)
             elif cmd == "quit_dev_session":
                 r["stopping"] = self.state != "idle" and self.dev_session == msg["dev_session"]
                 if r["stopping"]:

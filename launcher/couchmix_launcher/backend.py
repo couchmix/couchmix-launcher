@@ -270,15 +270,16 @@ class Backend(QObject):
                                  self.wrap(lambda m: self.console.on_system(m)),
                                  self.wrap(lambda: self.console.on_system_up()),
                                  self.wrap(lambda: self.console.on_system_down()), parent=self)
+        self.viewer_active_path = getattr(args, "viewer_active", None)
         self.console = LauncherMenus(self.sup, self.inp, self.bt, log, self.timer, system=self.system,
-                               place_path=args.state, boot_path=args.boot_mark)
+                               place_path=args.state, boot_path=args.boot_mark,
+                               sim_activity=bool(self.viewer_active_path))
         # The power button is watched from the first frame on (on_first_frame):
         # its scan, systemd-inhibit and python3-evdev's import are 0.15 s of a
         # cold start at boot, and nothing can show a press before then anyway.
         self.power = None
         self.power_wanted = power
         self.closed = False
-        self.viewer_active_path = getattr(args, "viewer_active", None)
         self.viewer_watcher = None
         if self.viewer_active_path:
             parent = os.path.dirname(os.path.abspath(self.viewer_active_path))
